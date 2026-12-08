@@ -6,7 +6,7 @@ process. This module lets the service answer instead: it records when the stop b
 parse still running at a deadline (``PARSING_DRAIN_ANSWER_SECONDS`` after it began) with a 503 marked
 ``X-Parsing-Draining: 1``, which the indexing side sends again to another pod without counting a failure.
 
-``install_drain_notice`` wraps the handlers uvicorn installed; uvicorn stays the only owner of the shutdown.
+The shutdown gate owns the signal handlers and calls ``set_drain_notice`` when its delay ends; uvicorn stays the only owner of the shutdown.
 """
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ import asyncio
 import contextlib
 import logging
 import os
-import signal
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -38,7 +37,6 @@ CANCEL_CLEANUP_WAIT_S = 5.0
 UNWIND_JOIN_SECONDS = 20.0
 # Parses cut at the deadline that are still unwinding after their answer went out: held so they are not collected.
 _unwinding: set[asyncio.Task[Any]] = set()
-_WRAPPED = "_parsing_drain_wrapped"
 
 
 def _wake(waiter: asyncio.Future[None]) -> None:
@@ -117,29 +115,10 @@ def drain_answer_seconds() -> float:
     return value if value >= 0 else DEFAULT_DRAIN_ANSWER_SECONDS
 
 
-def install_drain_notice(notice: DrainNotice | None = None) -> DrainNotice:
-    """Wrap the SIGTERM and SIGINT handlers in place so that they also set the notice, then call the original.
-
-    Call it from the app's startup, once uvicorn has installed its own handlers. A signal with no Python handler
-    installed (or a thread that cannot set one) is left alone: the parse is then cut without a mark, which is counted.
-    """
-    notice = notice or get_drain_notice()
-    loop = asyncio.get_running_loop()
-    for signum in (signal.SIGTERM, signal.SIGINT):
-        original = signal.getsignal(signum)
-        if not callable(original) or getattr(original, _WRAPPED, False):
-            continue
-
-        def wrapper(received: int, frame: Any, _original: Any = original) -> None:  # noqa: ANN401
-            loop.call_soon_threadsafe(notice.set)
-            _original(received, frame)
-
-        setattr(wrapper, _WRAPPED, True)
-        try:
-            signal.signal(signum, wrapper)
-        except ValueError:
-            logger.warning("The stop notice could not be installed for %s: not the main thread", signum.name)
-    return notice
+def set_drain_notice() -> None:
+    """Record the stop on the process's notice. The shutdown gate (``app.services.parsing.shutdown_gate``) calls it when the
+    stop begins, which is the only place the notice is set from a signal."""
+    get_drain_notice().set()
 
 
 def draining_response() -> JSONResponse:

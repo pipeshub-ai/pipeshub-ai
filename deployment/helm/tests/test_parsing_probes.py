@@ -60,9 +60,13 @@ class ParsingProbes(unittest.TestCase):
         subprocess.run(["helm", "dependency", "build", str(CHART)], check=True, capture_output=True)
 
     def test_drain_answer_leaves_time_before_the_kill(self) -> None:
+        # With no delay the window is the grace period less 20 s, as it was; with the default delay it is what the
+        # stop sequence leaves (see test_parsing_drain.py).
         for grace, expected in (("120", "100"), ("10", "5"), ("3", "5")):
             with self.subTest(grace=grace):
-                env = parsing_env("--set", f"parsing.terminationGracePeriodSeconds={grace}")
+                env = parsing_env(
+                    "--set", f"parsing.terminationGracePeriodSeconds={grace}", "--set", "parsing.drain.delaySeconds=0"
+                )
                 self.assertEqual(env.get("PARSING_DRAIN_ANSWER_SECONDS"), expected)
 
     def test_a_user_value_replaces_the_drain_answer_and_is_rendered_once(self) -> None:

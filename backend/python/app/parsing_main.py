@@ -74,8 +74,8 @@ from app.services.llm_gateway.wire import hook_status as wire_hook_status
 from app.services.messaging.config import messaging_env
 from app.services.parsing.drain import (
     UNWIND_JOIN_SECONDS,
-    install_drain_notice,
     join_unwinding_parses,
+    set_drain_notice,
 )
 from app.services.parsing.interface import ParserProvider
 from app.services.parsing.load import parse_load, render_metrics
@@ -85,6 +85,11 @@ from app.services.parsing.providers.ocr_parser import OCRParser
 from app.services.parsing.providers.pdfplumber_parser import PdfPlumberParser
 from app.services.parsing.providers.smart_pdf_parser import SmartPDFParser
 from app.services.parsing.registry import ParserRegistry
+from app.services.parsing.shutdown_gate import (
+    get_shutdown_gate,
+    inflight_drain_seconds,
+    install_shutdown_gate,
+)
 from app.services.resource_governor import ResourceGovernor
 from app.services.resource_governor.controller import run_for_health
 from app.services.resource_governor.lanes import lanes_health
@@ -109,9 +114,10 @@ PARSE_THREAD_POOL_HEADROOM = 4
 
 # No SIGTERM/SIGINT handler is installed at import. uvicorn installs its own while it serves and drains
 # in-flight requests before it exits; this module is imported again behind uvicorn's import string
-# (``app.parsing_main:app``), so a handler set at import would be a second owner of those signals. The
-# lifespan startup (which runs once uvicorn has installed its handlers) only wraps them, so that a stop is also
-# recorded for the parse route (``app.services.parsing.drain``); uvicorn stays the owner of the shutdown.
+# (``app.parsing_main:app``), so a handler set at import would be a second owner of those signals. The lifespan startup
+# (which runs once uvicorn has installed its handlers) only wraps them, so that a stop runs in one order: not ready
+# first, serving for ``PARSING_DRAIN_DELAY_SECONDS``, then the stop notice for the parse route (``app.services.parsing.drain``)
+# and uvicorn's own shutdown (``app.services.parsing.shutdown_gate``). uvicorn stays the owner of the shutdown.
 
 # Stop at load on a store setting this edition does not run.
 check_runtime_settings()
@@ -298,7 +304,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # What the imports built lives as long as the process: frozen out of the cyclic collector, so no generation-2 collection
     # walks it again (up to 700 ms each on the imported app). Frozen before anything starts, so no work in flight is kept for good.
     _ = freeze_startup_heap(HarnessLog(logging.getLogger(__name__)))
-    install_drain_notice()
+    install_shutdown_gate(on_stop=set_drain_notice)
     app_container = await _get_initialized_container()
     app.container = app_container  # type: ignore[attr-defined]
 
@@ -482,9 +488,13 @@ async def readiness() -> JSONResponse:
     """Ready to take parses: this process is up and the Docling service it calls on localhost answers.
 
     ``/health`` stays the liveness signal and does not look at Docling, so a busy Docling cannot get a
-    pod restarted; this one is for readiness probes, which only take the pod out of rotation.
+    pod restarted; this one is for readiness probes, which only take the pod out of rotation. Once the process has been
+    told to stop it answers 503 at once, so the router stops sending work while the service still serves what arrives.
     """
     import httpx
+
+    if get_shutdown_gate().draining:
+        return JSONResponse(status_code=503, content={"status": "draining"})
 
     url = os.getenv("DOCLING_SERVICE_URL", "http://localhost:8081").rstrip("/") + "/health"
     try:
@@ -497,6 +507,11 @@ async def readiness() -> JSONResponse:
         status_code=200 if ready else 503,
         content={"status": "ready" if ready else "unavailable", "docling": "ok" if ready else "unavailable"},
     )
+
+
+def _graceful_shutdown_seconds() -> int | None:
+    seconds = inflight_drain_seconds()
+    return None if seconds is None else max(1, int(seconds))
 
 
 def run(host: str | None = None, port: int | None = None, workers: int | None = None, *, reload: bool = False) -> None:
@@ -532,6 +547,8 @@ def run(host: str | None = None, port: int | None = None, workers: int | None = 
         reload=reload,
         workers=workers,
         timeout_worker_healthcheck=uvicorn_worker_healthcheck_timeout(),
+        # None (the default) waits for in-flight requests without a bound.
+        timeout_graceful_shutdown=_graceful_shutdown_seconds(),
     )
 
 

@@ -259,6 +259,7 @@ class TestLifespan:
                 patch("app.parsing_main._build_registry", return_value=MagicMock()),
                 patch("app.parsing_main.is_local_cpu_embedding_configured", new=AsyncMock(return_value=False)),
                 patch("app.parsing_main.ResourceGovernor", return_value=governor),
+                patch("app.parsing_main.install_shutdown_gate"),  # a real gate would wrap pytest's own signal handlers
             ):
                 async with lifespan(app):
                     assert parse_pool._State.governor is governor
@@ -304,6 +305,7 @@ class TestLifespan:
                 patch("app.parsing_main._build_registry", return_value=MagicMock()),
                 patch("app.parsing_main.is_local_cpu_embedding_configured", new=AsyncMock(return_value=False)),
                 patch("app.parsing_main.ResourceGovernor", return_value=governor),
+                patch("app.parsing_main.install_shutdown_gate"),  # a real gate would wrap pytest's own signal handlers
             ):
                 async with lifespan(MagicMock()):
                     parse_pool._State.pool = pool

@@ -118,15 +118,16 @@ MARKED_SERVICE = textwrap.dedent(
     import uvicorn
     from fastapi import FastAPI
 
-    from app.services.parsing.drain import install_drain_notice, until_drain_deadline
+    from app.services.parsing.drain import set_drain_notice, until_drain_deadline
+    from app.services.parsing.shutdown_gate import install_shutdown_gate
 
     @asynccontextmanager
     async def lifespan(_app):
         before = signal.getsignal(signal.SIGTERM)
-        install_drain_notice()
+        install_shutdown_gate(on_stop=set_drain_notice)
         after = signal.getsignal(signal.SIGTERM)
         pathlib.Path(sys.argv[4]).write_text(
-            "wrapped" if after is not before and getattr(after, "_parsing_drain_wrapped", False) else "not wrapped"
+            "wrapped" if after is not before and getattr(after, "_parsing_shutdown_gate_wrapped", False) else "not wrapped"
         )
         yield
 
