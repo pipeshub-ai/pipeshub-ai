@@ -166,8 +166,8 @@ def _char_level_table_extraction(test: Callable[..., None]) -> Callable[..., Non
     def by_page(page: MagicMock, settings: Optional[dict[str, object]] = None, target: object = None, info: object = None) -> object:
         return page.extract_table(settings) if settings else page.extract_table()
 
-    def with_spans(page: MagicMock, settings: Optional[dict[str, object]] = None) -> object:
-        return by_page(page, settings), None
+    def with_spans(page: MagicMock, settings: Optional[dict[str, object]] = None, target: object = None, info: object = None) -> object:
+        return by_page(page, settings, target, info), None
 
     return patch.object(ola, "_extract_table_by_words", new=by_page)(
         patch.object(ola, "_extract_table_and_spans", new=with_spans)(
