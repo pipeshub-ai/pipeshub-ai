@@ -14,6 +14,7 @@ import { ServiceAccountDelegation } from '../../../src/modules/oauth_provider/sc
 import { TokenScopes } from '../../../src/libs/enums/token-scopes.enum'
 import { PAT_TOKEN_PREFIX } from '../../../src/modules/oauth_provider/constants/constants'
 import { NO_APP_CREATOR } from '../../../src/libs/repositories/oauth-app'
+import { AdminOnlyScopes } from '../../../src/modules/oauth_provider/config/scopes.config'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -567,6 +568,67 @@ describe('AuthMiddleware', () => {
       expect(req.user).to.not.have.property('knowledgeLimit')
     })
 
+    describe("a personal access token's admin-only scopes follow its owner's live role", () => {
+      async function authenticateAs(scope: string, account: Record<string, unknown>, clientId = 'pat-system:org1') {
+        sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: clientId, iss: 'https://example.com' })
+        mockOAuthTokenService.verifyAccessToken.resolves({ userId: 'user1', orgId: 'org1', client_id: clientId, scope })
+        sinon.stub(Users, 'findOne').returns(createMockQuery({ email: 'test@example.com', ...account }))
+        const req = createMockRequest({ headers: { authorization: 'Bearer phpat_token' } })
+        const next = createMockNext()
+        await authMiddleware.authenticate(req, createMockResponse(), next)
+        return { req, next }
+      }
+
+      it("keeps an admin's admin-only scopes", async () => {
+        const { req, next } = await authenticateAs('kb:read org:admin user:invite', { role: 'admin' })
+        expect(next.firstCall.args).to.have.length(0)
+        expect(req.user.oauthScopes).to.deep.equal(['kb:read', 'org:admin', 'user:invite'])
+      })
+
+      it("drops them from a demoted owner's token and keeps the rest", async () => {
+        const { req, next } = await authenticateAs('kb:read org:admin team:write crawl:write', { role: 'member' })
+        expect(next.firstCall.args).to.have.length(0)
+        expect(req.user.role).to.equal('member')
+        expect(req.user.oauthScopes).to.deep.equal(['kb:read'])
+      })
+
+      it('leaves a member token without admin-only scopes as it was', async () => {
+        const { req } = await authenticateAs('kb:read semantic:read', { role: 'member' })
+        expect(req.user.oauthScopes).to.deep.equal(['kb:read', 'semantic:read'])
+      })
+
+      for (const scope of ['org:admin data_explorer:read', 'config:write org:admin']) {
+        it(`refuses a token left with nothing it may use (${scope})`, async () => {
+          const { req, next } = await authenticateAs(scope, { role: 'member' })
+          expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
+          expect(next.firstCall.args[0].message).to.equal('Token carries no scopes this account may use')
+          expect(req.user).to.equal(undefined)
+        })
+      }
+
+      it('still authenticates a token that only ever held a retired scope, with none', async () => {
+        const { req, next } = await authenticateAs('config:write', { role: 'member' })
+        expect(next.firstCall.args).to.have.length(0)
+        expect(req.user.oauthScopes).to.deep.equal([])
+      })
+
+      it('reads the shared set, so a scope a module adds at startup is dropped too', async () => {
+        AdminOnlyScopes.add('test:admin-only')
+        try {
+          const { req } = await authenticateAs('kb:read test:admin-only', { role: 'member' })
+          expect(req.user.oauthScopes).to.deep.equal(['kb:read'])
+        } finally {
+          AdminOnlyScopes.delete('test:admin-only')
+        }
+      })
+
+      it("leaves a member's authorization-code or device token from an admin-registered app as it was", async () => {
+        const { req, next } = await authenticateAs('kb:read team:write', { role: 'member' }, 'client123')
+        expect(next.firstCall.args).to.have.length(0)
+        expect(req.user.oauthScopes).to.deep.equal(['kb:read', 'team:write'])
+      })
+    })
+
     it('SYNCMAIN2: carries a limited OAuth app token\'s signed limit on req.user for the harness, apart from a PAT\'s', async () => {
       sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: 'client123', iss: 'https://example.com' })
       const knowledgeLimit = { apps: ['app-1'], recordGroups: [], records: [] }
@@ -888,6 +950,23 @@ describe('AuthMiddleware', () => {
 
       expect(next.firstCall.args).to.have.length(0)
       expect(req.user.principalKind).to.equal('app')
+    })
+
+    it("leaves a client_credentials token's admin-only scopes as they were, whatever its identity's role", async () => {
+      sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: 'client123', iss: 'https://example.com' })
+      mockOAuthTokenService.verifyAccessToken.resolves({
+        userId: 'client123', orgId: 'org1', client_id: 'client123', scope: 'kb:read team:write crawl:write',
+        createdBy: 'svc-account', accountType: 'enterprise',
+      })
+      sinon.stub(OAuthApp, 'findOne').returns(createMockQuery({ createdBy: 'admin1', tokenIdentityUserId: 'svc-account' }))
+      sinon.stub(Users, 'findOne').returns(createMockQuery({ email: 'svc@example.com', role: 'member', kind: 'service' }))
+
+      const req = createMockRequest({ headers: { authorization: 'Bearer oauth-token' } })
+      const next = createMockNext()
+      await authMiddleware.authenticate(req, createMockResponse(), next)
+
+      expect(next.firstCall.args).to.have.length(0)
+      expect(req.user.oauthScopes).to.deep.equal(['kb:read', 'team:write', 'crawl:write'])
     })
 
     for (const act of [{}, 'the-service-account', null, { sub: 'the-person' }]) {

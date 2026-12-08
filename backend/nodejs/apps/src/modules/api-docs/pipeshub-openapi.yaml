@@ -138,8 +138,8 @@ tags:
       **Session only**
       - Every `/personal-access-tokens/*` route requires the user's interactive
         session JWT. OAuth access tokens and personal access tokens (`phpat_...`)
-        are rejected with `403`. `scopes` is capped at the instance's `MCP_SCOPES`,
-        not at the caller's own token, so a narrowly scoped token could otherwise
+        are rejected with `403`. `scopes` is capped by the caller's role, not by
+        the caller's own token, so a narrowly scoped token could otherwise
         mint itself a full-scope, non-expiring PAT.
 
       **How it's issued**
@@ -154,9 +154,12 @@ tags:
 
       **Expiry and scopes**
       - `expiryDays`: `7`, `30` (default), `90`, or `365`.
-      - Scopes default to the org's full configured `MCP_SCOPES` set if none
-        are requested; `GET /personal-access-tokens/scopes` lists what's
-        available.
+      - A PAT may carry any scope an OAuth app registered by the same user
+        may carry (admin-only scopes for org admins only), except a scope from
+        the stock `MCP_SCOPES` list that the instance's `MCP_SCOPES` leaves out.
+      - Scopes default to the instance's `MCP_SCOPES` set (cut to what the
+        caller may hold) if none are requested; `GET
+        /personal-access-tokens/scopes` lists what's available.
 
       **What a token can see**
       - `knowledgeLimit` on create limits the token to the sources, record
@@ -8431,9 +8434,11 @@ components:
             type: string
           minItems: 1
           description: |
-            Scopes to grant, validated against the org's configured `MCP_SCOPES`
-            (not the full role-aware OAuth-app scope set). Defaults to every
-            scope in `MCP_SCOPES` if omitted.
+            Scopes to grant. Each must be one an OAuth app registered by the
+            caller may carry (admin-only scopes for org admins only), and not a
+            scope from the stock `MCP_SCOPES` list that the instance's
+            `MCP_SCOPES` leaves out. Defaults to the instance's `MCP_SCOPES`,
+            cut to those, if omitted.
           example: ["kb:read", "semantic:write"]
           maxItems: 100
         expiryDays:
@@ -8602,8 +8607,9 @@ components:
       description: |
         Response body for `GET /personal-access-tokens/scopes` (`listScopes`).
         Unlike `GET /oauth-clients/scopes`, this is a **flat array**, not
-        grouped by category, and reflects the org's configured `MCP_SCOPES`
-        rather than the full role-aware OAuth-app scope catalog.
+        grouped by category, and leaves out `offline_access` (a PAT gets no
+        refresh token) and any stock `MCP_SCOPES` scope the instance's
+        `MCP_SCOPES` leaves out. Like it, it depends on the caller's role.
       required:
         - scopes
       properties:
@@ -35717,8 +35723,8 @@ paths:
         `scopes_supported` lists the scopes the MCP tools use, plus
         `offline_access` for refresh tokens, limited to the instance's
         `MCP_SCOPES`. MCP clients that request every listed scope therefore
-        ask only for what they need. `MCP_SCOPES` remains the
-        limit on the scopes any personal access token or OAuth token can hold.
+        ask only for what they need. `MCP_SCOPES` also limits service tokens,
+        dynamically registered clients and the device sign-in app.
 
         **Use Cases:**
 
@@ -36725,9 +36731,11 @@ paths:
         that org — the same signing, hashing, and revocation machinery as
         `/oauth2/token`, reused rather than duplicated.
 
-        `scopes` is validated against the org's configured `MCP_SCOPES`
-        env var, not the full role-aware OAuth-app scope catalog — a
-        non-admin can request any scope in that set.
+        `scopes` is validated against the caller's role, as for an OAuth app
+        the caller registers: a member may request any scope except the
+        admin-only ones, an org admin any scope. A scope from the stock
+        `MCP_SCOPES` list that the instance's `MCP_SCOPES` leaves out is
+        refused, so an operator can still narrow PATs that way.
 
         **Session only.** The bearer token must be the user's interactive
         session JWT. OAuth access tokens and personal access tokens
@@ -36759,9 +36767,11 @@ paths:
           description: |
             Invalid request: a `VALIDATION_ERROR` from the body validator (missing,
             empty or over-long `name`, `scopes` not a non-empty list, `expiryDays`
-            other than 7, 30, 90 or 365, a `knowledgeLimit` with a key other than `apps`, `recordGroups` and `records`, an id that is not a UUID, or no id at all or more than 50 once duplicates are dropped), or a requested scope that isn't in
-            the org's configured `MCP_SCOPES` (refused by the service, code
-            `OAUTH_INVALID_SCOPE`).
+            other than 7, 30, 90 or 365, a `knowledgeLimit` with a key other than `apps`, `recordGroups` and `records`, an id that is not a UUID, or no id at all or more than 50 once duplicates are dropped), or a requested scope the caller
+            may not grant a PAT (see above; refused by the service, code
+            `OAUTH_INVALID_SCOPE`). A request without `scopes` is refused the
+            same way ("No scopes this personal access token may carry") when
+            none of the `MCP_SCOPES` defaults is allowed for the caller's role.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -36797,11 +36807,13 @@ paths:
         - Personal Access Tokens
       summary: List scopes available for a new personal access token
       description: |
-        Returns the org's configured `MCP_SCOPES` as a flat array of scope
-        definitions, for populating the create-token scope picker. Unlike
-        `GET /oauth-clients/scopes`, this is **not** grouped by category and
-        **not** role-aware — every org member sees the same set, since PAT
-        scope selection isn't gated by admin status. The handler reads no query
+        Returns the scopes the caller may grant a new PAT as a flat array of
+        scope definitions, for populating the create-token scope picker: what
+        `GET /oauth-clients/scopes` offers the same caller (admin-only scopes
+        for org admins only), less `offline_access` (a PAT gets no refresh
+        token) and any stock `MCP_SCOPES` scope the instance's `MCP_SCOPES`
+        leaves out.
+        Unlike that route, it is **not** grouped by category. The handler reads no query
         parameters and ignores any that are sent.
       operationId: listPersonalAccessTokenScopes
       x-pipeshub-sdk: true
@@ -75728,8 +75740,6 @@ paths:
       operationId: updateMcpInstance
       security:
         - bearerAuth: []
-        - oauth2:
-            - mcp:write
       parameters:
         - $ref: '#/components/parameters/McpInstanceId'
       requestBody:
@@ -75776,7 +75786,6 @@ paths:
         '403':
           description: |
             Forbidden — one of:
-            - the OAuth token lacks the `mcp:write` scope
             - the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds
             - the caller may not manage this instance, or a custom `stdio` server was requested and the deployment does not allow them (`MCP_ALLOW_CUSTOM_STDIO`)
             - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
@@ -76971,8 +76980,6 @@ paths:
       operationId: updateMcpOAuthConfig
       security:
         - bearerAuth: []
-        - oauth2:
-            - mcp:write
       parameters:
         - $ref: '#/components/parameters/McpInstanceId'
       requestBody:
@@ -77030,7 +77037,6 @@ paths:
         '403':
           description: |
             Forbidden — one of:
-            - the OAuth token lacks the `mcp:write` scope
             - the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds
             - the caller may not manage this instance
             - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
@@ -78163,7 +78169,6 @@ paths:
       operationId: createApiToolset
       security:
         - bearerAuth: []
-        - oauth2: [connector:write]
       requestBody:
         description: The toolset to add
         required: true
@@ -78197,7 +78202,6 @@ paths:
         '403':
           description: |
             Forbidden — one of:
-            - the OAuth token lacks the `connector:write` scope (`Insufficient scope. Required: connector:write`)
             - the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds
             - the caller is not an administrator, or API Toolsets are disabled
           content:
@@ -78274,7 +78278,6 @@ paths:
       operationId: updateApiToolset
       security:
         - bearerAuth: []
-        - oauth2: [connector:write]
       requestBody:
         description: The toolset's new settings
         required: true
@@ -78307,7 +78310,6 @@ paths:
         '403':
           description: |
             Forbidden — one of:
-            - the OAuth token lacks the `connector:write` scope (`Insufficient scope. Required: connector:write`)
             - the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds
             - the caller is not an administrator
           content:
