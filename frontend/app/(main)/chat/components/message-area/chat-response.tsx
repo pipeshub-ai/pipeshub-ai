@@ -1876,7 +1876,8 @@ export const ChatResponse = React.memo(function ChatResponse({
           <Text size="2" color="gray">
             {answerHidden.reason === 'access_check_unavailable'
               ? t('chat.answerHidden.unconfirmed')
-              : t('chat.answerHidden.lost')}
+              : // Only the chat's owner is offered Ask again, so only they are told about it.
+                t(isChatOwner ? 'chat.answerHidden.lost' : 'chat.answerHidden.lostReader')}
           </Text>
           {answerHidden.reason === 'access_check_unavailable'
             ? !columnMode && (
