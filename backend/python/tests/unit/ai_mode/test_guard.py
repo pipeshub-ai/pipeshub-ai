@@ -432,9 +432,8 @@ async def test_models_for_one_server_built_at_the_same_time_keep_their_own_local
 
 async def test_an_unhashable_model_with_no_client_is_still_refused_in_a_private_mode() -> None:
     """Voyage's embeddings are a pydantic model (no ``__hash__``) holding no HTTP client a hook could see."""
-    from app.utils.aimodels import get_embedding_model
-
     from app.services.llm_gateway.embed_rate import unwrap_embeddings
+    from app.utils.aimodels import get_embedding_model
 
     model = get_embedding_model("voyage", {"provider": "voyage", "configuration": {"model": "voyage-3", "apiKey": "k"}})
     with pytest.raises(TypeError):
