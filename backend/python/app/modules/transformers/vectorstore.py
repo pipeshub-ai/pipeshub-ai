@@ -3329,11 +3329,12 @@ class VectorStore(Transformer):
         witness_out: list[tuple[str, bool]] | None,
         embedder: Embeddings | None = None,
         service_name: str | None = None,
-        signal_backpressure: bool = True,
+        admitted: "embed_admission.Attempt | None" = None,
     ) -> list[list[float]]:
         """One embedding request with every control a batch has: the bulk gate slot, the per-attempt timeout, the
         precision witness, the wire scope with failed-send charging, 429 backpressure and progress. It raises what
-        the provider raised; whether to send again is the caller's decision."""
+        the provider raised; whether to send again is the caller's decision. ``admitted`` is the rate-limit admission the
+        request is sent under (settling it is the caller's); without one, a limited key charges the send by the wire floor."""
         if embedder is None:
             embedder = self.dense_embeddings
         if service_name is None:
@@ -3367,12 +3368,13 @@ class VectorStore(Transformer):
                     if gateway is not None:
                         gateway.note_success()
                     return vectors
-                vectors = await asyncio.wait_for(
-                    embedder.aembed_documents(texts, single_attempt=True)
-                    if gate is not None
-                    else embedder.aembed_documents(texts),
-                    timeout=attempt_timeout,
-                )
+                with admitted.send_scope() if admitted is not None else contextlib.nullcontext():
+                    vectors = await asyncio.wait_for(
+                        embedder.aembed_documents(texts, single_attempt=True)
+                        if gate is not None
+                        else embedder.aembed_documents(texts),
+                        timeout=attempt_timeout,
+                    )
                 if gateway is not None:
                     gateway.note_success()
                 return vectors
@@ -3390,12 +3392,15 @@ class VectorStore(Transformer):
                 get_default_downstream_feedback().report_timeout(service_name)
             raise
         except Exception as e:
-            if signal_backpressure:  # off when the key's shared bucket owns throttling (the whole fleet pauses)
+            if admitted is None:
                 signal_backpressure_if_rate_limited(
                     e,
                     service_name=service_name,
                     coordinator=get_default_backpressure_coordinator(),
                 )
+            elif gateway is not None and gateway.retry_kind(e) is RetryKind.THROTTLE:
+                # The shared bucket owns throttling: the whole fleet pauses, not just this consumer.
+                await admitted.throttle(retry_after_of(e))
             if attempt_wire is not None:
                 wire.charge_failed_sends(attempt_wire.requests)
             raise
@@ -3436,18 +3441,14 @@ class VectorStore(Transformer):
                     admitted = await embed_admission.begin_attempt(
                         limiter, [text], dims=self.embedding_size or 0, extra_bytes=0, slept_s=0.0, progress=current_progress(),
                     )
-                with admitted.send_scope() if admitted is not None else contextlib.nullcontext():
-                    got = await self._embed_once(
-                        [text], attempt_timeout=batch.attempt_timeout, gate=gate, gateway=gateway,
-                        witness_out=single_witness, embedder=batch.embedder, service_name=batch.service_name,
-                        signal_backpressure=admitted is None,
-                    )
+                got = await self._embed_once(
+                    [text], attempt_timeout=batch.attempt_timeout, gate=gate, gateway=gateway,
+                    witness_out=single_witness, embedder=batch.embedder, service_name=batch.service_name, admitted=admitted,
+                )
                 single_ok = True
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                if admitted is not None and gateway is not None and gateway.retry_kind(e) is RetryKind.THROTTLE:
-                    await admitted.adapter.bucket.throttled(admitted.ticket, retry_after_of(e))
                 if gateway is not None:
                     limited = gateway.hand_back_throttle(e)
                     if limited is not None:
@@ -3511,15 +3512,11 @@ class VectorStore(Transformer):
                     limiter, texts, dims=self.embedding_size or 0, extra_bytes=extra_bytes, slept_s=slept_s, progress=progress,
                 )
             attempt_ok = False
-            pause_armed = False  # the shared pause was written for this attempt's 429
             try:
-                with admitted.send_scope() if admitted is not None else contextlib.nullcontext():
-                    vectors = await self._embed_once(
-                        texts, attempt_timeout=attempt_timeout, gate=gate, gateway=gateway,
-                        witness_out=witness_out, embedder=embedder, service_name=service_name,
-                        # The shared bucket owns throttling when the key has a limit: the whole fleet pauses, not just this consumer.
-                        signal_backpressure=admitted is None,
-                    )
+                vectors = await self._embed_once(
+                    texts, attempt_timeout=attempt_timeout, gate=gate, gateway=gateway,
+                    witness_out=witness_out, embedder=embedder, service_name=service_name, admitted=admitted,
+                )
                 attempt_ok = True
                 return vectors
             except asyncio.CancelledError:
@@ -3527,8 +3524,6 @@ class VectorStore(Transformer):
             except asyncio.TimeoutError as e:
                 last_error = e
             except Exception as e:
-                if admitted is not None and gateway is not None and gateway.retry_kind(e) is RetryKind.THROTTLE:
-                    pause_armed = await admitted.adapter.bucket.throttled(admitted.ticket, retry_after_of(e))
                 # A remote provider's failure is classified by the gateway (a 500 is transient there); the local
                 # server keeps the narrower filter.
                 retriable = (
@@ -3556,7 +3551,7 @@ class VectorStore(Transformer):
                 # The gateway's full-jitter wait, already capped to the call's sleep allowance: no fixed floor.
                 delay = decision.delay_s
                 slept_s += delay
-            if pause_armed and last_error is not None:
+            if admitted is not None and admitted.pause_written and last_error is not None:
                 # The fleet pause is written; the next attempt's admission waits it out. Its length still counts into
                 # slept_s, so repeated throttles end in a hand-back; the time spent queued for admission does not. When the
                 # pause could not be written the local delay stays, so the retry cannot reach the provider early.
@@ -3637,11 +3632,11 @@ class VectorStore(Transformer):
                     if doc.metadata.get(_SPARSE_EXTRA) else doc.page_content
                     for doc in documents
                 ])
-            if len(sparse) != len(documents):
-                # Our own computation, so there is nothing to re-ask: a shift here would pair vectors with the wrong chunks.
-                raise EmbeddingError(
-                    f"Sparse embedding returned {len(sparse)} vectors for {len(documents)} documents (record {record_id})"
-                )
+        if len(sparse) != len(documents):
+            # Our own computation, so there is nothing to re-ask: a shift here would pair vectors with the wrong chunks.
+            raise EmbeddingError(
+                f"Sparse embedding returned {len(sparse)} vectors for {len(documents)} documents (record {record_id})"
+            )
         hold = ReservationHold()
         try:
             with stage(
@@ -3677,7 +3672,7 @@ class VectorStore(Transformer):
 
     async def _embed_repacked(
         self,
-        documents: List[Document],
+        documents: list[Document],
         sparse: list[SparseVector | None],
         repack: RepackNeeded,
         record_id: str,
@@ -3699,7 +3694,7 @@ class VectorStore(Transformer):
 
     async def _write_embedded_batch(
         self,
-        documents: List[Document],
+        documents: list[Document],
         sparse_embeddings: list[SparseVector | None],
         dense_embeddings: list[list[float]],
         witnessed: list[tuple[str, bool]],

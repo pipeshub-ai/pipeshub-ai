@@ -394,7 +394,7 @@ def metrics_snapshot() -> dict[str, Any] | None:
     of the four things holds a limited key down (the key with the most to say wins), and how often it said too few records."""
     with _WINDOWS_LOCK:
         windows = list(_WINDOWS.values())
-    limited = [w for w in windows if w._limits is not None and w._limits() is not None]  # noqa: SLF001
+    limited = [w for w in windows if w._limits is not None and w._limits() is not None]
     if not limited:
         return None
     shares = [w.used_share() for w in limited]
