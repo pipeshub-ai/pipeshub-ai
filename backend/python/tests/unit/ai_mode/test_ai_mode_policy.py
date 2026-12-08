@@ -144,10 +144,10 @@ def test_meet_of_two_cloud_policies_is_cloud() -> None:
 
 def test_meet_allows_agents_and_side_calls_only_where_both_do() -> None:
     contract = load_contract()
-    met = meet(contract.policy("gpu_small"), contract.policy("cloud"))
+    met = meet(contract.policy("gpu_large"), contract.policy("cloud"))
     assert met.built_agents is True
-    assert met.side_calls == frozenset({"intent"})
-    assert met.prompt_profile == "compact_plus"
+    assert met.side_calls == contract.policy("gpu_large").side_calls
+    assert met.prompt_profile == "standard"
     met = meet(contract.policy("cloud"), contract.policy("cpu"))
     assert (met.built_agents, met.agent_chat_mode, met.side_calls) == (False, "quick", frozenset())
     assert met.prompt_profile == "compact"

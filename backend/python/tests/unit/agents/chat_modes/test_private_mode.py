@@ -75,14 +75,22 @@ class TestCpu:
 
 
 class TestGpuSmall:
-    def test_agents_stay_but_web_search_is_left_out(self) -> None:
+    def test_chats_as_cpu_does_a_quick_search_with_no_side_calls(self) -> None:
         small = _profile("gpu_small")
-        policy = private_mode_policy(resolve_agent_policy(AgentCapabilities(web_search=True, deep_search=True)), small)
+        assert private_mode_policy(AGENT_POLICY, small) is INTERNAL_SEARCH_POLICY
+        assert private_mode_policy(WEB_SEARCH_POLICY, small) is INTERNAL_SEARCH_POLICY
+        assert not small.side_call("intent") and not small.side_call("grep")
+        assert small.compact and small.tools == _profile("cpu").tools and not small.built_agents
+
+
+class TestGpuLarge:
+    def test_agents_stay_but_web_search_is_left_out(self) -> None:
+        large = _profile("gpu_large")
+        policy = private_mode_policy(resolve_agent_policy(AgentCapabilities(web_search=True, deep_search=True)), large)
         assert policy.name == "agent" and not policy.include_web_search and not policy.deep_research
-        assert small.side_call("intent") and not small.side_call("grep")
 
 
-@pytest.mark.parametrize(("mode", "default"), [("cpu", "none"), ("gpu_small", "low"), ("gpu_large", "high")])
+@pytest.mark.parametrize(("mode", "default"), [("cpu", "none"), ("gpu_small", "none"), ("gpu_large", "high")])
 def test_with_no_choice_the_mode_decides_and_a_choice_always_wins(mode: str, default: str) -> None:
     profile = _profile(mode)
     assert profile.reasoning_effort(None) == default
