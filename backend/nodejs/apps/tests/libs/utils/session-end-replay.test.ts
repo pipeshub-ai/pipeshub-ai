@@ -13,7 +13,9 @@ import {
   orgSessionEndedKey,
   retryStrandedSessionEnds,
   sessionEndedKey,
+  setSessionEndedLister,
   setSessionEndedReader,
+  setSessionEndedRemover,
   setSessionEndedWriter,
   setSessionEndStoreReady,
   strandedCount,
@@ -140,6 +142,8 @@ describe('session-end records rewritten at start-up', () => {
   afterEach(() => {
     setSessionEndedWriter();
     setSessionEndedReader();
+    setSessionEndedLister();
+    setSessionEndedRemover();
     setSessionEndStoreReady();
     setSessionClockSource(async () => Date.now());
     clearStrandedSessionEnds();
@@ -450,6 +454,64 @@ describe('session-end records rewritten at start-up', () => {
   });
 
   describe('startSessionEndReplay', () => {
+    const useStoreListing = (): string[] => {
+      const removed: string[] = [];
+      setSessionEndedLister(async (dir) =>
+        [...store.keys()].filter((k) => k.startsWith(dir)),
+      );
+      setSessionEndedRemover(async (key) => {
+        removed.push(key);
+        store.delete(key);
+      });
+      return removed;
+    };
+
+    it('removes what an earlier process left of an erased organisation, and nothing of another', async () => {
+      const removed = useStoreListing();
+      // left behind: the earlier process stopped before its cleanup, or every try of it failed
+      store.set(sessionEndedKey(B, U1), JSON.stringify({ at: T - HOUR, type: 'LOGOUT' }));
+      store.set(orgSessionEndedKey(B), JSON.stringify({ at: T - HOUR, type: ORG_REMOVED }));
+      store.set(sessionEndedKey(A, U1), JSON.stringify({ at: T - HOUR, type: 'LOGOUT' }));
+      const deps = { ...fakes({ orgs: [] }), erased: async (orgId: string) => orgId === B };
+      await startSessionEndReplay({ windowMs: WINDOW, deps });
+      expect(removed.sort()).to.deep.equal([orgSessionEndedKey(B), sessionEndedKey(B, U1)].sort());
+      expect(store.has(sessionEndedKey(A, U1))).to.equal(true);
+      expect(state()?.state).to.equal('done');
+    });
+
+    it('also clears them with the rewrite switched off', async () => {
+      useStoreListing();
+      store.set(sessionEndedKey(B, U1), JSON.stringify({ at: T - HOUR, type: 'LOGOUT' }));
+      const deps = { ...fakes({ orgs: [] }), erased: async (orgId: string) => orgId === B };
+      await startSessionEndReplay({ windowMs: 0, deps });
+      expect(store.has(sessionEndedKey(B, U1))).to.equal(false);
+    });
+
+    it('a clearing that fails does not hold up the rewrite, and is tried again on the next try of the start-up', async () => {
+      const removed = useStoreListing();
+      store.set(sessionEndedKey(B, U1), JSON.stringify({ at: T - HOUR, type: 'LOGOUT' }));
+      let listings = 0;
+      setSessionEndedLister(async (dir) => {
+        if (++listings === 1) throw new Error('store down');
+        return [...store.keys()].filter((k) => k.startsWith(dir));
+      });
+      const warn = sinon.stub(Logger.prototype, 'warn');
+      // the first pass fails too, so the start-up runs a second time
+      const deps = { ...fakes({ orgs: [{ orgId: A, removedAt: null }] }), erased: async (orgId: string) => orgId === B };
+      const original = deps.identity.orgsForSessionEnds;
+      let passes = 0;
+      deps.identity.orgsForSessionEnds = async (s) => {
+        if (++passes === 1) throw new TypeError('down');
+        return original(s);
+      };
+      sinon.stub(Logger.prototype, 'error');
+      await startSessionEndReplay({ windowMs: WINDOW, deps, delaysMs: [1] });
+      expect(warn.getCalls().some((c) => c.args[0] === 'session_end_replay.erased_sweep_failed')).to.equal(true);
+      expect(removed).to.deep.equal([sessionEndedKey(B, U1)]);
+      expect(listings).to.equal(2);
+      expect(state()?.state).to.equal('done');
+    });
+
     it('runs once per process', async () => {
       const seen: Seen[] = [];
       const deps = fakes({ orgs: [{ orgId: A, removedAt: null }] }, seen);

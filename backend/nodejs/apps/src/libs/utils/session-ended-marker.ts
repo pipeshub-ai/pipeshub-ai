@@ -40,10 +40,12 @@ export type SessionEndedWriter = (
 Promise<boolean | void>;
 export type SessionEndedReader = (key: string) => Promise<unknown>;
 export type SessionEndedRemover = (key: string) => Promise<void>;
+export type SessionEndedLister = (directory: string) => Promise<string[]>;
 
 let writer: SessionEndedWriter | undefined;
 let reader: SessionEndedReader | undefined;
 let remover: SessionEndedRemover | undefined;
+let lister: SessionEndedLister | undefined;
 
 /** Replaces how the marker is written (tests); no argument restores the key-value store. */
 export const setSessionEndedWriter = (w?: SessionEndedWriter): void => {
@@ -58,6 +60,11 @@ export const setSessionEndedReader = (r?: SessionEndedReader): void => {
 /** Replaces how a marker is removed (tests); no argument restores the key-value store. */
 export const setSessionEndedRemover = (r?: SessionEndedRemover): void => {
   remover = r;
+};
+
+/** Replaces how the markers under a directory are listed (tests); no argument restores the key-value store. */
+export const setSessionEndedLister = (l?: SessionEndedLister): void => {
+  lister = l;
 };
 
 async function connectedStore(): Promise<KeyValueStoreService> {
@@ -86,6 +93,9 @@ const defaultReader: SessionEndedReader = async (key) =>
 
 const defaultRemover: SessionEndedRemover = async (key) =>
   (await connectedStore()).delete(key);
+
+const defaultLister: SessionEndedLister = async (directory) =>
+  (await connectedStore()).listKeysInDirectory(directory);
 
 /** The time in a stored marker (a record, a JSON text or a bare number), or 0 when there is none. */
 export function markerTime(stored: unknown): number {
@@ -361,6 +371,40 @@ export const replaySessionEnd = (
   at: number,
   type: string,
 ): Promise<void> => record(key, at, type);
+
+/**
+ * Removes the records of every organisation whose erase has finished, and answers how many went. Run when the process starts, so a
+ * record that an earlier process could not clear (it stopped first, or every try failed) does not stay. An organisation that
+ * cannot be asked about, or whose records cannot all be removed, is left for the next start and the others go on.
+ */
+export async function sweepErasedOrgRecords(
+  erased: (orgId: string) => Promise<boolean>,
+): Promise<number> {
+  const byOrg = new Map<string, string[]>();
+  for (const key of await (lister ?? defaultLister)(SESSION_ENDED_PREFIX)) {
+    const org = orgOfKey(key);
+    if (org === undefined) continue;
+    const keys = byOrg.get(org) ?? [];
+    keys.push(key);
+    byOrg.set(org, keys);
+  }
+  let removed = 0;
+  for (const [org, keys] of byOrg) {
+    try {
+      if (!(await erased(org))) continue;
+      for (const key of keys) {
+        await (remover ?? defaultRemover)(key);
+        removed++;
+      }
+    } catch (error) {
+      Logger.getInstance({ service: 'SessionEndedMarker' }).warn(
+        'session_ended_marker.erased_sweep_failed',
+        { error_type: error instanceof Error ? error.name : typeof error },
+      );
+    }
+  }
+  return removed;
+}
 
 /** How many records are held, waiting for the store. */
 export const strandedCount = (): number => stranded.size;

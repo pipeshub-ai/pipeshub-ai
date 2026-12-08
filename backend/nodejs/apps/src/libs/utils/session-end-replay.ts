@@ -28,6 +28,7 @@ import {
   setHeldRecordGuard,
   setSessionEndRetriesStopped,
   sessionEndedKey,
+  sweepErasedOrgRecords,
   strandedCount,
   unsettledCount,
   refreshReplayRunning,
@@ -201,6 +202,28 @@ export const defaultReplayDeps = (): ReplayDeps => ({
   users: getUserRepository(),
   erased: erasedByNow,
 });
+
+/**
+ * Clears what an earlier process left of organisations whose erase has finished (see sweepErasedOrgRecords). Answers whether it
+ * ran; a failure is logged and the start-up goes on.
+ */
+async function sweepErased(
+  erased: (orgId: string) => Promise<boolean>,
+): Promise<boolean> {
+  try {
+    const removed = await sweepErasedOrgRecords(erased);
+    if (removed > 0)
+      logger().info('session_end_replay.erased_records_removed', {
+        records: removed,
+      });
+    return true;
+  } catch (error) {
+    logger().warn('session_end_replay.erased_sweep_failed', {
+      error_type: errorType(error),
+    });
+    return false;
+  }
+}
 
 /** One pass over every organisation. Never throws: what failed shows as `complete: false`. */
 export async function replaySessionEnds(
@@ -502,6 +525,7 @@ export function startSessionEndReplay(
         }, options.refreshMs ?? REFRESH_MS);
       }
       let passStart: number | undefined;
+      let swept = false;
       let last: ReplayResult = { complete: false, orgs: 0, records: 0 };
       for (let attempt = 0; ; attempt++) {
         let finished = false;
@@ -516,6 +540,9 @@ export function startSessionEndReplay(
             return;
           }
           await writeAnnouncement(windowMs);
+          // stores given without an erase check: nothing is asked, as in the pass
+          const erased = options.deps ? options.deps.erased : erasedByNow;
+          if (!swept && erased !== undefined) swept = await sweepErased(erased);
           if (windowMs === 0) return;
           if (passStart === undefined) {
             await ensureSessionClock();

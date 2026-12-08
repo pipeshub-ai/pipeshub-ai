@@ -22,6 +22,8 @@ import {
   strandedCount,
   unsettledCount,
   unsweptCount,
+  sweepErasedOrgRecords,
+  setSessionEndedLister,
 } from '../../../src/libs/utils/session-ended-marker'
 import { setSessionClockSource } from '../../../src/libs/utils/session-clock'
 import { Logger } from '../../../src/libs/services/logger.service'
@@ -58,6 +60,33 @@ describe('the session end the Python services read', () => {
     setSessionEndedReader()
     clearStrandedSessionEnds()
     sinon.restore()
+  })
+
+  it('at start-up, removes the records of erased organisations only, and goes on past one it cannot ask about', async () => {
+    const erased = new mongoose.Types.ObjectId()
+    const unknown = new mongoose.Types.ObjectId()
+    const kept = [`${SESSION_ENDED_PREFIX}${ORG}/${USER}`, `${SESSION_ENDED_PREFIX}${unknown}/${USER}`, `${SESSION_ENDED_PREFIX}_replay`]
+    const gone = [`${SESSION_ENDED_PREFIX}${erased}/${USER}`, `${SESSION_ENDED_PREFIX}${erased}/_org`]
+    for (const key of [...kept, ...gone]) store.set(key, '{"at":1,"type":"LOGOUT"}')
+    setSessionEndedLister(async (dir) => [...store.keys()].filter((k) => k.startsWith(dir)))
+    setSessionEndedRemover(async (key) => {
+      store.delete(key)
+    })
+    sinon.stub(Logger.prototype, 'warn')
+    const asked: string[] = []
+    try {
+      const removed = await sweepErasedOrgRecords(async (orgId) => {
+        asked.push(orgId)
+        if (orgId === String(unknown)) throw new Error('erase record unreadable')
+        return orgId === String(erased)
+      })
+      expect(removed).to.equal(2)
+      expect([...store.keys()].sort()).to.deep.equal([...kept].sort())
+      expect(asked.sort()).to.deep.equal([String(ORG), String(erased), String(unknown)].sort())
+    } finally {
+      setSessionEndedLister()
+      setSessionEndedRemover()
+    }
   })
 
   describe('markSessionEndingActivities', () => {
