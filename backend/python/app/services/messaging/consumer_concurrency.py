@@ -1964,8 +1964,9 @@ async def reserve_record_memory(
         )
     budget = governor.memory_budget
     info = _reservation_info(shape, size_bytes, estimate, exclusive) if shape is not None else None
+    held_bytes = (size_bytes or 0) if downloaded else 0
     if shape is not None and current is not None and not current.released:
-        return await _resize_reservation(budget, current, cost, info, timeout, exclusive=exclusive)
+        return await _resize_reservation(budget, current, cost, info, timeout, exclusive=exclusive, held=held_bytes)
     if shape is None and current is not None and not current.released and current.cost >= cost:
         return current
     release_admission(current)
@@ -1973,7 +1974,6 @@ async def reserve_record_memory(
         return None
     if ctx is not None:
         level = wiring.class_of(ctx, size_bytes)
-    held_bytes = (size_bytes or 0) if downloaded else 0
     # Passed only when set: an unshaped reservation makes exactly the call it always made.
     only_alone = {"exclusive": True} if exclusive else {}
     if wiring.classes_enabled():
@@ -2036,12 +2036,13 @@ def _bind_reservation(
 
 async def _resize_reservation(
     budget: Any, current: "Admission", cost: int, info: dict[str, Any] | None, timeout: float | None,  # noqa: ANN401
-    *, exclusive: bool = False,
+    *, exclusive: bool = False, held: int = 0,
 ) -> "Admission | None":
     """Change a held reservation to *cost* (and to *exclusive* or not) with no moment in which it holds nothing: the
     difference is reserved before anything is given back, and a smaller figure only gives back the difference (the
     download's size-only figure becomes the shaped one). When the difference does not fit now, the whole reservation
-    is given back and the full figure is queued for (never held while waiting)."""
+    is given back and the full figure is queued for (never held while waiting), with *held*, the downloaded content,
+    counted against the budget meanwhile, as a first reservation at the parse counts it."""
     old, was_exclusive = current.cost, isinstance(current, MemoryAdmission) and current.exclusive
     if cost == old and exclusive == was_exclusive:
         _bind_reservation_info(budget, current, info)
@@ -2058,10 +2059,10 @@ async def _resize_reservation(
             _bind_reservation(budget, current, cost, info, exclusive=exclusive)
             return current
         # Not now: holding the old figure while waiting for the rest could deadlock two records that each wait for the
-        # other's share. The body is on disk, so the record holds no parse memory: give everything back and queue for
-        # the full figure through the ordinary path. Nothing parses until it is held.
+        # other's share. Give everything back and queue for the full figure through the ordinary path; nothing parses
+        # until it is held. A text reader's body was read into memory before START_PARSING, so it counts as held.
         release_admission(current)
-        if not await budget.reserve(cost, timeout, exclusive=exclusive):
+        if not await budget.reserve(cost, timeout, held=held, exclusive=exclusive):
             raise MemoryAdmissionTimeout("record_memory", timeout or 0.0)
         admission = MemoryAdmission(tier=current.tier, cost=cost, _release=lambda: None)
         _bind_reservation(budget, admission, cost, info, exclusive=exclusive)

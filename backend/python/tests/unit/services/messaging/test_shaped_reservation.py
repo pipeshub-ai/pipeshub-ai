@@ -312,3 +312,22 @@ async def test_two_upgrades_that_each_need_the_others_share_both_finish_in_order
     assert second is not None and second.cost == first.cost
     cc.release_admission(second)
     assert governor.memory_budget.stats()["reserved_bytes"] == 0
+
+
+async def test_an_upgrade_that_waits_counts_the_downloaded_body_as_held(host, governor) -> None:
+    """A text reader's body is in memory from before START_PARSING: an upgrade that gives its figure back and queues
+    must count it against the budget while it waits, as a first reservation at the parse does."""
+    size = 60 * MIB
+    a = await _reserve(host, size, _download())
+    b = await _reserve(host, size, _download())
+    budget = governor.memory_budget
+    waiting = asyncio.ensure_future(
+        cc.reserve_record_memory(host, ParseTier.LIGHT, size, shape=_parse(density=0.0235), downloaded=True, current=a)
+    )
+    assert await until(lambda: budget.stats()["waiting"] == 1)
+    assert budget.stats()["waiting_held_bytes"] == size
+    cc.release_admission(b)
+    upgraded = await settle(waiting)
+    assert budget.stats()["waiting_held_bytes"] == 0
+    cc.release_admission(upgraded)
+    assert budget.stats()["reserved_bytes"] == 0
