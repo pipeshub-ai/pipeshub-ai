@@ -100,6 +100,9 @@ async def test_in_progress_then_cleared() -> None:
     assert seen == [WAITING_FOR_PARSING_CAPACITY]
     assert record["reason"] is None
     assert [c.args[2] for c in _reason_writes(ep)] == [{"reason": WAITING_FOR_PARSING_CAPACITY}, {"reason": None}]
+    # Both hold only in the attempt this delivery started: the stamp its start write put on the record.
+    assert record["processingStartedAt"] is not None
+    assert {c.args[3]["processingStartedAt"] for c in _reason_writes(ep)} == {record["processingStartedAt"]}
 
 
 @pytest.mark.asyncio
@@ -198,7 +201,7 @@ async def test_sink_released_when_cleanup_raises() -> None:
         return _make_parse_result()
 
     ep = _processor(record, parse)
-    wait_reason.bind_wait_reason_sink("rec-1", ep.graph_provider)  # bound by the delivery, which this stand-in skips
+    wait_reason.bind_wait_reason_sink("rec-1", ep.graph_provider, attempt_started_at=1)  # bound by the delivery, which this stand-in skips
     with (
         patch.object(ep, "_dispatch_event", lambda *_a, **_k: _FailingToClose()),
         pytest.raises(RuntimeError),

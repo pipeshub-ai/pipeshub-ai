@@ -2889,10 +2889,6 @@ class EventProcessor:
                     doc,
                 )
 
-            # While the parse waits for a parsing slot, the record says so (never on a store-only run).
-            if not store_only:
-                bind_wait_reason_sink(record_id, self.graph_provider)
-
             # The blob and the vectors are shared through the duplicate's
             # virtualRecordId, but block nodes are keyed by record, so a deduped
             # code file would otherwise be searchable and yet missing from the
@@ -3087,6 +3083,13 @@ class EventProcessor:
                 # phase boundary we can hook, keep the historical behaviour.
                 await self.mark_record_status(
                     doc, ProgressStatus.IN_PROGRESS, content_rev=content_rev, parsing_starts=True
+                )
+
+            # While the parse waits for a parsing slot, the record says so (never on a store-only run). Bound after the
+            # attempt's start write, whose processingStartedAt fences the writes to this attempt.
+            if not store_only:
+                bind_wait_reason_sink(
+                    record_id, self.graph_provider, attempt_started_at=doc.get("processingStartedAt"),
                 )
 
             if self.stage_ingress is not None and bool(event_data.get("forceReindex")):

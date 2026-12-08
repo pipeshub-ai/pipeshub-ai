@@ -120,7 +120,7 @@ class TestApplyEmpty:
 
         graph = MagicMock()
         graph.update_node_fields_if_match = AsyncMock(return_value=True)
-        wait_reason.bind_wait_reason_sink("rec-1", graph)
+        wait_reason.bind_wait_reason_sink("rec-1", graph, attempt_started_at=1)
         try:
             wait_reason.note_parsing_capacity_wait()
             assert await until(lambda: wait_reason._sink.get().landed)  # the write has applied

@@ -5,7 +5,8 @@ show for it; this module writes ``WAITING_FOR_PARSING_CAPACITY`` as its reason s
 text away once the parse has gone through.
 
 Writes are conditional, so a reason the record already has is never overwritten, and neither is a record that has
-left IN_PROGRESS. At most two writes and two clears are made per delivery.
+left IN_PROGRESS or is in another attempt (``processingStartedAt``, stamped by each attempt's start write). At most two
+writes and two clears are made per delivery.
 """
 from __future__ import annotations
 
@@ -38,9 +39,12 @@ _IN_PROGRESS = "IN_PROGRESS"
 class _Sink:
     """The record one delivery writes its wait text to, and what has been written so far."""
 
-    def __init__(self, record_id: str, graph_provider: GraphWriter) -> None:
+    def __init__(self, record_id: str, graph_provider: GraphWriter, attempt_started_at: int) -> None:
         self.record_id = record_id
         self.graph_provider = graph_provider
+        # Writes and clears hold only in this attempt. ``inherited`` covers a late write in this process; a delivery
+        # whose next one runs on another worker never hears of its late write, so the store has to refuse it.
+        self.attempt = {"processingStartedAt": attempt_started_at}
         self.writes = 0
         self.clears = 0
         # A write has been scheduled since the last settle that finished with it.
@@ -64,9 +68,14 @@ _sink: ContextVar[_Sink | None] = ContextVar("parsing_wait_reason_sink", default
 _late_writes: dict[str, set[asyncio.Task[bool]]] = {}
 
 
-def bind_wait_reason_sink(record_id: str, graph_provider: GraphWriter) -> None:
-    """Make waits in this delivery write to ``record_id``. Called once the attempt has started."""
-    sink = _Sink(record_id, graph_provider)
+def bind_wait_reason_sink(record_id: str, graph_provider: GraphWriter, *, attempt_started_at: int | None) -> None:
+    """Make waits in this delivery write to ``record_id``. Called once the attempt's start write has stamped the record
+    with ``attempt_started_at`` (its ``processingStartedAt``). Without a stamp no sink is bound: nothing would tell
+    this attempt's record from the next one's."""
+    if attempt_started_at is None:
+        _sink.set(None)
+        return
+    sink = _Sink(record_id, graph_provider, attempt_started_at)
     # An earlier delivery's write that is still in flight can land after this delivery set the record IN_PROGRESS.
     sink.inherited = bool(_late_writes.get(record_id))
     _sink.set(sink)
@@ -96,13 +105,14 @@ def release_wait_reason_sink() -> None:
 
 async def _write(sink: _Sink) -> bool:
     try:
-        # Only while the record is still IN_PROGRESS: a write that arrives after a terminal status was written is refused.
+        # Only in this attempt and while IN_PROGRESS: a write that arrives after a terminal status, or in a later
+        # attempt, is refused.
         sink.landed = bool(
             await sink.graph_provider.update_node_fields_if_match(
                 sink.record_id,
                 CollectionNames.RECORDS.value,
                 {"reason": WAITING_FOR_PARSING_CAPACITY},
-                {"indexingStatus": _IN_PROGRESS, "reason": None},
+                {"indexingStatus": _IN_PROGRESS, **sink.attempt, "reason": None},
             )
         )
         return sink.landed
@@ -176,7 +186,7 @@ async def settle_wait_reason(*, clear: bool = True) -> None:
             sink.record_id,
             CollectionNames.RECORDS.value,
             {"reason": None},
-            {"reason": WAITING_FOR_PARSING_CAPACITY, "indexingStatus": _IN_PROGRESS},
+            {"indexingStatus": _IN_PROGRESS, **sink.attempt, "reason": WAITING_FOR_PARSING_CAPACITY},
         )
         sink.landed = False  # only once the clear went through: a failed one leaves the text for the run-end write
         sink.uncertain = False

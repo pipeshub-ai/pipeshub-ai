@@ -33,7 +33,7 @@ async def test_the_completed_write_clears_the_wait_text(run: str) -> None:
     orch.logger = MagicMock()
     graph = MagicMock()
     graph.update_node_fields_if_match = AsyncMock(return_value=True)
-    wr.bind_wait_reason_sink("rec-1", graph)
+    wr.bind_wait_reason_sink("rec-1", graph, attempt_started_at=1)
     if run == "with_attempt":
         begin_attempt(EmbedAttempt(delivery_id="d1", rev="r", vrid="v1", prior=None, resume=False))
     if run == "parse_now":

@@ -26,8 +26,15 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 RECORDS = "records"
-WRITE = ({"reason": WAITING_FOR_PARSING_CAPACITY}, {"indexingStatus": "IN_PROGRESS", "reason": None})
-CLEAR = ({"reason": None}, {"reason": WAITING_FOR_PARSING_CAPACITY, "indexingStatus": "IN_PROGRESS"})
+STARTED = 1_796_646_808_937  # this attempt's processingStartedAt
+WRITE = (
+    {"reason": WAITING_FOR_PARSING_CAPACITY},
+    {"indexingStatus": "IN_PROGRESS", "processingStartedAt": STARTED, "reason": None},
+)
+CLEAR = (
+    {"reason": None},
+    {"indexingStatus": "IN_PROGRESS", "processingStartedAt": STARTED, "reason": WAITING_FOR_PARSING_CAPACITY},
+)
 
 
 class _Graph:
@@ -71,8 +78,10 @@ def _task() -> asyncio.Task[bool]:
 
 
 def _bound(record: dict[str, Any] | None = None) -> _Graph:
-    graph = _Graph(record if record is not None else {"indexingStatus": "IN_PROGRESS", "reason": None})
-    bind_wait_reason_sink("rec-1", graph)
+    record = record if record is not None else {"indexingStatus": "IN_PROGRESS", "reason": None}
+    record.setdefault("processingStartedAt", STARTED)  # what this attempt's start write stamped
+    graph = _Graph(record)
+    bind_wait_reason_sink("rec-1", graph, attempt_started_at=STARTED)
     return graph
 
 
@@ -399,3 +408,36 @@ async def test_a_failing_store_is_logged_by_class_without_its_text(caplog: pytes
     with caplog.at_level(logging.DEBUG, logger=wait_reason.logger.name):
         await _written()
     failure_line(caplog.records, "wait_reason.write_failed", "unavailable", logging.WARNING, "graph down")
+
+
+@pytest.mark.asyncio
+async def test_a_late_write_does_not_land_on_the_next_attempt_run_by_another_worker() -> None:
+    """The next delivery may run in another process, which never hears of this one's late write (``_late_writes`` is
+    per process), so its run-end write would not clear the text: the store must refuse the write instead."""
+    graph = _bound()
+    graph.hold = asyncio.Event()
+    note_parsing_capacity_wait()
+    await graph.entered.wait()
+    late = _task()
+    release_wait_reason_sink()
+    wait_reason._late_writes.clear()  # what the other worker knows of it
+
+    # That worker's attempt start: IN_PROGRESS again, with its own stamp, and no reason.
+    graph.record.update({"indexingStatus": "IN_PROGRESS", "processingStartedAt": STARTED + 60_000, "reason": None})
+    bind_wait_reason_sink("rec-1", graph, attempt_started_at=STARTED + 60_000)
+    assert wait_reason.clearing_fields() == {}  # nothing it knows of to take away
+    graph.hold.set()
+    await late
+
+    assert graph.record["reason"] is None
+
+
+@pytest.mark.asyncio
+async def test_no_sink_without_an_attempt_stamp() -> None:
+    graph = _Graph({"indexingStatus": "IN_PROGRESS", "reason": None})
+    bind_wait_reason_sink("rec-1", graph, attempt_started_at=None)
+
+    note_parsing_capacity_wait()
+
+    assert wait_reason._sink.get() is None
+    assert graph.calls == []
