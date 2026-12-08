@@ -1505,7 +1505,7 @@ def _make_vectorstore_p1(supports_sparse=False):
 
     # Dense embeddings pre-configured
     dense = MagicMock()
-    dense.aembed_documents = AsyncMock(return_value=[[0.1] * 1024])
+    dense.aembed_documents = AsyncMock(side_effect=lambda texts, **_: [[0.1] * 1024 for _ in texts])  # one vector per text, as a provider answers
     dense.aembed_query = AsyncMock(return_value=[0.1] * 1024)
     vs.dense_embeddings = dense
     vs.embedding_provider = None
