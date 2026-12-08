@@ -1,0 +1,94 @@
+"""A collection takes vectors of one embedding model: another model's write is refused, another model's search errors."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.services.vector_db.collection_manifest import ManagedCollection
+from app.services.vector_db.embedder_fingerprint import (
+    EmbedderMismatchError,
+    same_embedder,
+)
+from app.services.vector_db.models import VectorCollectionInfo
+from app.services.vector_db.strategy import QueryContext, RecordContext
+from tests.unit.services.vector_db.test_collection_registry import (
+    _make_registry,
+    _make_vdb,
+)
+
+LARGE = "BAAI/bge-large-en-v1.5"
+M3 = "BAAI/bge-m3"
+
+
+def test_names_of_one_model_match_whoever_serves_it() -> None:
+    assert same_embedder(M3, "bge-m3")
+    assert not same_embedder(LARGE, M3)
+    # An entry written before models were recorded is named by its next writer.
+    assert same_embedder(None, M3)
+
+
+async def _registry_holding(model: str | None, points: int):  # noqa: ANN202
+    vdb = _make_vdb(exists=True, dimension=1024)
+    vdb.get_collection_info = AsyncMock(return_value=VectorCollectionInfo(
+        name="records", exists=True, dense_dimension=1024, points_count=points,
+    ))
+    registry = _make_registry(vector_db_service=vdb)
+    await registry.manifest_store.record(ManagedCollection(
+        name="records", collection_type="records", embedding_dimension=1024, strategy_name="single", embedding_model=model,
+    ))
+    return registry
+
+
+class TestWrites:
+    async def test_another_models_write_into_a_collection_with_points_is_refused(self) -> None:
+        registry = await _registry_holding(LARGE, points=500)
+        with pytest.raises(EmbedderMismatchError):
+            await registry._record_in_manifest("records", RecordContext(org_id="o", embedding_model=M3), 1024)
+        assert (await registry.manifest_store.get("records", fresh=True)).embedding_model == LARGE
+
+    async def test_the_same_model_writes(self) -> None:
+        registry = await _registry_holding(M3, points=500)
+        await registry._record_in_manifest("records", RecordContext(org_id="o", embedding_model="bge-m3"), 1024)
+
+    @pytest.mark.parametrize(("model", "points"), [(LARGE, 0), (None, 500)], ids=["empty collection", "unnamed entry"])
+    async def test_an_empty_collection_or_an_unnamed_entry_takes_the_new_model(self, model, points) -> None:
+        registry = await _registry_holding(model, points=points)
+        await registry._record_in_manifest("records", RecordContext(org_id="o", embedding_model=M3), 1024)
+        assert (await registry.manifest_store.get("records", fresh=True)).embedding_model == M3
+
+
+class TestSearches:
+    async def test_a_search_with_another_model_is_refused(self) -> None:
+        registry = await _registry_holding(LARGE, points=500)
+        with pytest.raises(EmbedderMismatchError):
+            await registry.resolve_for_query(QueryContext(org_id="o", embedding_model=M3))
+
+    async def test_a_search_with_the_collections_model_runs(self) -> None:
+        registry = await _registry_holding(M3, points=500)
+        assert await registry.resolve_for_query(QueryContext(org_id="o", embedding_model=M3)) == ["records"]
+
+    async def test_the_other_direction_is_refused_too(self) -> None:
+        registry = await _registry_holding(M3, points=500)
+        with pytest.raises(EmbedderMismatchError):
+            await registry.resolve_for_query(QueryContext(org_id="o", embedding_model=LARGE))
+
+
+async def test_the_search_answers_an_explicit_error_never_an_empty_result() -> None:
+    from tests.unit.modules.retrieval.test_evidence_permission_order import _points
+    from tests.unit.modules.retrieval.test_narrow_access_fallback import (
+        ORG,
+        _Access,
+        _FakeStore,
+        _graph,
+        _service,
+    )
+
+    readable = {f"r{i}" for i in range(5)}
+    service = _service(_FakeStore(_points(5, 0)), _graph(_Access(readable, readable)))
+    service.collection_registry.resolve_for_query = AsyncMock(side_effect=EmbedderMismatchError("records"))
+    response = await service.search_with_filters(["q"], "alice", ORG, limit=5)
+    assert response["status"] == "SEARCH_INDEX_UNAVAILABLE" or response["status_code"] >= 500
+    assert response.get("searchResults", []) == []
+    assert "different embedding model" in response["message"]

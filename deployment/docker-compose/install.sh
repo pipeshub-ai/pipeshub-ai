@@ -81,7 +81,8 @@ if [[ $EUID -ne 0 ]] && \
               HARNESS_ENGINE_IMAGE_REGISTRY PIPESHUB_ENGINES_WITHOUT_GVISOR ENGINES_DOCTOR_WAIT_SECS PG_MONITOR_PASSWORD \
               PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT PIPESHUB_AI_MODE HF_TOKEN LOCAL_LLM_SLOTS LOCAL_LLM_CTX \
               LOCAL_LLM_THREADS LOCAL_LLM_GID LOCAL_LLM_API_KEY_FILE LOCAL_LLM_MODEL_FILE LOCAL_LLM_MODELS_DIR \
-              LOCAL_LLM_MEMORY_LIMIT; do
+              LOCAL_LLM_MEMORY_LIMIT EMBEDDING_SERVER_RUNTIME EMBEDDING_SERVER_MAX_SEQ_LENGTH EMBEDDING_SERVER_RERANK_THREADS \
+              EMBEDDING_SERVER_THREADS; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -977,6 +978,28 @@ local_llm_resident_mb() {
   esac
 }
 
+# The CPU embedder (OpenVINO int8 weights, a 384-token window, the cores the same-host model server and the reranker
+# leave, at least 2), for a new install only: one with no .env yet, as the security profile reads it. The runtime
+# decides the stored vectors' precision, so changing it on an existing install means re-indexing; an existing install
+# is never switched here. The embedding server also never runs more threads than its container's CPUs.
+cpu_embedder_for_new_install() { # args: env_existed(true|false; anything else counts as true) host_cores model_server_threads(on this host, 0 if none)
+  local rerank left llm="${3:-0}"
+  if [[ "$1" != false ]]; then
+    info "Embedder runtime left as it is: changing it on an existing install means re-indexing (EMBEDDING_SERVER_RUNTIME)."
+    return 0
+  fi
+  persist_env_var EMBEDDING_SERVER_RUNTIME "${EMBEDDING_SERVER_RUNTIME:-openvino}"
+  persist_env_var EMBEDDING_SERVER_MAX_SEQ_LENGTH "${EMBEDDING_SERVER_MAX_SEQ_LENGTH:-384}"
+  rerank="${EMBEDDING_SERVER_RERANK_THREADS:-4}"
+  persist_env_var EMBEDDING_SERVER_RERANK_THREADS "$rerank"
+  [[ "$rerank" =~ ^[1-9][0-9]*$ ]] || rerank=4
+  # An unreadable model server size reserves every core, so the embedder never oversubscribes it.
+  [[ "$llm" =~ ^[0-9]+$ ]] || llm="$2"
+  # Indexing must not slow a chat turn: the model server's threads and the reranker's are left free.
+  left=$(( $2 - llm - rerank ))
+  persist_env_var EMBEDDING_SERVER_THREADS "${EMBEDDING_SERVER_THREADS:-$(( left > 2 ? left : 2 ))}"
+}
+
 # Writes KEY=VALUE to .env and to the shell's copy: .env was sourced with `set -a`, and Compose prefers the exported
 # value to --env-file's, so a changed setting written to .env alone would not reach this launch.
 ai_mode_set_env() { # args: key value
@@ -985,7 +1008,7 @@ ai_mode_set_env() { # args: key value
   persist_env_var "$1" "$2"
 }
 
-apply_ai_mode() {
+apply_ai_mode() { # args: env_existed(true|false), as security_profile_choice takes it
   local mode="$CLI_AI_MODE" url="$CLI_MODEL_URL" key threads cpus key_file gid
   if [[ -z "$mode" ]]; then
     # No --ai-mode: the mode this install was given is applied again, with the model server it was given.
@@ -1104,6 +1127,7 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
   # The limit accepted above, kept for later runs and for a plain `docker compose up`; without the space Compose allows
   # before the unit ("12 G"), which would break the .env this script sources.
   [[ -n "${LOCAL_LLM_MEMORY_LIMIT:-}" ]] && ai_mode_set_env LOCAL_LLM_MEMORY_LIMIT "${LOCAL_LLM_MEMORY_LIMIT// /}"
+  cpu_embedder_for_new_install "${1:-true}" "$cpus" "${LOCAL_LLM_THREADS:-$threads}"
   # The helper does not read .env: it is given the directory Compose mounts, in the printed command and the download.
   local models_dir="${LOCAL_LLM_MODELS_DIR:-./local-ai/models}"
   if $FLAG_PRINT_ENV_ONLY; then
@@ -1114,6 +1138,31 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
       "$LOCAL_LLM_MODEL_FILE") || die "The local model could not be downloaded or checked; see above. Run the install again when it can be."
   fi
   success "AI mode: cpu, with a local chat model at http://local-llm:8080/v1 (add it in Workspace -> AI Models, declared local)"
+}
+
+# A Private AI mode loads its models only from the model volume (app/ai_mode/prefetch.py): fetch them with the app
+# image before the stack starts, so the first embed does not fail. Skipped when the volume already holds them.
+# Args: --build for a source install, so the fetch runs this checkout's code, not an older local image.
+prefetch_private_models() {
+  local mode fetch="cd /app/python && python -m app.ai_mode.prefetch"
+  local run=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" run --rm --no-deps "$@"
+    -e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c)
+  mode="$(ai_mode_floor)"
+  [[ -n "$mode" && "$mode" != cloud ]] || return 0
+  if "${run[@]}" "$fetch --check" >/dev/null 2>&1; then
+    success "AI mode ${mode}: its models are already in the model volume"
+    return 0
+  fi
+  info "AI mode ${mode}: fetching its models into the model volume (about 3 to 5 GB, once)..."
+  if "${run[@]}" "$fetch"; then
+    success "AI mode ${mode}: models fetched"
+    return 0
+  fi
+  die "Could not fetch the AI mode's models (this needs a route to huggingface.co); the stack was not started.
+  Where huggingface.co is reachable, re-run install.sh, or run:
+    docker compose -p ${PROJECT_NAME} run --rm --no-deps pipeshub-ai sh -c '${fetch}'
+  Air-gapped: run '${fetch}' on a connected machine with HF_HOME set to an empty folder, copy that folder into
+  the volume ${PROJECT_NAME}_pipeshub_hf_cache, then re-run install.sh (it checks the volume and downloads nothing)."
 }
 
 # Derive the COMPOSE_PROFILES that the *currently configured* services require,
@@ -3767,13 +3816,14 @@ if ! ${SKIP_WIZARD:-false}; then
   # model endpoints reach internal addresses again without anyone noticing.
   PIPESHUB_BLOCK_PRIVATE_ADDRESSES="$(get_existing_val PIPESHUB_BLOCK_PRIVATE_ADDRESSES "${PIPESHUB_BLOCK_PRIVATE_ADDRESSES:-}")"
 
-  # And every Private AI mode setting --ai-mode wrote or the admin set since: the mode and its switch, and the model
-  # server's URL, key, key file, group and size. Saved values only, so that changing the mode takes --ai-mode;
-  # apply_ai_mode applies it again.
+  # And every Private AI mode setting --ai-mode wrote or the admin set since: the mode and its switch, the model
+  # server's URL, key, key file, group and size, and the embedder the stored vectors were indexed with (changing it
+  # means re-indexing). Saved values only, so that changing the mode takes --ai-mode; apply_ai_mode applies it again.
   AI_MODE_ENV_LINES=""
   for _k in PIPESHUB_AI_MODE PIPESHUB_PRIVATE_AI_MODES PIPESHUB_LOCAL_LLM_URL LOCAL_LLM_API_KEY LOCAL_LLM_API_KEY_FILE \
             LOCAL_LLM_GID LOCAL_LLM_MODEL_FILE LOCAL_LLM_MODELS_DIR LOCAL_LLM_SLOTS LOCAL_LLM_CTX LOCAL_LLM_THREADS \
-            LOCAL_LLM_MEMORY_LIMIT; do
+            LOCAL_LLM_MEMORY_LIMIT EMBEDDING_SERVER_RUNTIME EMBEDDING_SERVER_MAX_SEQ_LENGTH EMBEDDING_SERVER_RERANK_THREADS \
+            EMBEDDING_SERVER_THREADS; do
     if [[ -f "$ENV_FILE" ]] && grep -qE "^${_k}=" "$ENV_FILE"; then
       AI_MODE_ENV_LINES="${AI_MODE_ENV_LINES}${_k}=$(get_existing_val "$_k" "")"$'\n'
     fi
@@ -4418,7 +4468,9 @@ if [[ "$DATA_STORE" == "neo4j" ]]; then
   fi
 fi
 
-apply_ai_mode
+_ai_mode_env_existed="$ENV_EXISTS"
+${INSTALL_SEPARATE:-false} && _ai_mode_env_existed=false
+apply_ai_mode "$_ai_mode_env_existed"
 # Repair COMPOSE_PROFILES if it disagrees with the configured services. Without
 # this, reusing an .env written by an older installer (or hand-edited) can start
 # the app while leaving its graph DB / broker container down, so the health
@@ -5963,6 +6015,7 @@ if $_USE_BUILD; then
   persist_requested_image_source
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch build; fi
+  prefetch_private_models --build
   prepare_local_model_server
   if ! compose_up_with_mongo_heal "up --build" --build; then
     die "Fix the error above and re-run install.sh."
@@ -6015,6 +6068,7 @@ else
   persist_requested_image_source
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch; fi
+  prefetch_private_models
   info "Starting containers..."
   prepare_local_model_server
   if ! compose_up_with_mongo_heal "up"; then

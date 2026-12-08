@@ -56,6 +56,15 @@ while IFS= read -r capacity_line; do
 done <<< "$capacity_facts"
 unset capacity_facts capacity_line capacity_value
 
+# A Private AI mode calls no public model hub: every Python process loads its models from HF_HOME (the image or
+# the model volume) and a missing one fails with the command that fetches it (app/ai_mode/prefetch.py).
+# Cloud mode keeps download on first use.
+ai_mode=$(printf '%s' "${PIPESHUB_AI_MODE:-}" | tr -d '[:space:]')
+if [ -n "$ai_mode" ] && [ "$ai_mode" != cloud ]; then
+    export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 OPENVINO_TELEMETRY_OPTOUT=1
+fi
+unset ai_mode
+
 # Knowledge Hub read workers (KH_READ_WORKERS, app/capacity/kh_read.py): blank picks by the container's size, 0 runs none.
 # Decided before Node starts, so Node is pointed at the read service only when there is one; until it answers, Node
 # reads from the connector service. Anything but a plain count runs none.

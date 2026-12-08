@@ -44,6 +44,10 @@ from app.services.vector_db.const.const import (
     SCOPE_INTEGER_INDEXES,
     SCOPE_KEYWORD_INDEXES,
 )
+from app.services.vector_db.embedder_fingerprint import (
+    EmbedderMismatchError,
+    same_embedder,
+)
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import CollectionConfig, MemoryTier
 from app.services.vector_db.precision_guard import PrecisionGuard
@@ -588,6 +592,12 @@ class CollectionRegistry:
     async def _record_in_manifest(
         self, name: str, ctx: RecordContext, embedding_size: int
     ) -> None:
+        existing = await self._manifest_store.get(name, fresh=True)
+        # No entry is an index the manifest never named: judged like an entry that names no model.
+        if not same_embedder(existing.embedding_model if existing else None, ctx.embedding_model):
+            if await self._holds_points(name):
+                # Recording the new model would relabel vectors of the old one: the write is refused instead.
+                raise EmbedderMismatchError(name)
         await self._manifest_store.record(
             ManagedCollection(
                 name=name,
@@ -597,6 +607,10 @@ class CollectionRegistry:
                 embedding_model=ctx.embedding_model,
             )
         )
+
+    async def _holds_points(self, name: str) -> bool:
+        info = await self._vector_db_service.get_collection_info(name)
+        return bool(info.exists and info.points_count)
 
     async def _existing_dimension(self, name: str) -> int | None:
         info = await self._vector_db_service.get_collection_info(name)
@@ -853,6 +867,14 @@ class CollectionRegistry:
             sanitize_collection_name(name)
             for name in self._strategy.resolve_read_collections(ctx, managed)
         ]
+        models = {entry.name: entry.embedding_model for entry in managed}
+        for name in candidates:
+            stored = models.get(name)
+            # An index that names no model is judged only once it holds vectors: before the first write there is
+            # nothing to mismatch, and the search answers "nothing indexed yet".
+            if not same_embedder(stored, ctx.embedding_model) and (stored or await self._holds_points(name)):
+                # Scores against another model's vectors mean nothing: an explicit error, never an empty result.
+                raise EmbedderMismatchError(name)
         existing: list[str] = []
         for name in candidates:
             if self._existence.is_fresh(name):
