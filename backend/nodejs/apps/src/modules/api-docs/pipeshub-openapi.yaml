@@ -1058,7 +1058,7 @@ components:
             status: { type: string }
         ignored:
           type: integer
-          description: Installed files that do not count here (signature, trusted key or web address).
+          description: Installed files that do not count here (signature, trusted key, installation or web address).
         upgradeGrace:
           type: object
           nullable: true
@@ -6646,6 +6646,14 @@ components:
           properties:
             isAuthenticated:
               type: boolean
+            deauthReason:
+              type: string
+              nullable: true
+              description: |
+                Why the sign-in provider signed this credential out (for example
+                `refresh_token_invalid`), or null. Set only while `isAuthenticated` is false; the
+                server then needs a reconnect, and `toolsErrorCode` is `auth_expired`. A refused
+                refresh sets `toolsErrorCode` to `auth_expired` before the sign-out, too.
             tools:
               type: array
               items:
@@ -7434,8 +7442,8 @@ components:
         client_secret:
           type: string
           description: |
-            Client secret, here or in the `Authorization: Basic` header. Introspection needs it for public and
-            confidential clients alike: missing or wrong - `401 invalid_client`.
+            Client secret, here or in the `Authorization: Basic` header. Required for a confidential client
+            (missing or wrong - `401 invalid_client`); a public client sends only `client_id`.
       required:
         - token
     OAuthIntrospectResponse:
@@ -7705,8 +7713,8 @@ components:
           type: array
           items:
             type: string
-          description: Client authentication methods the introspection endpoint accepts.
-          example: ["client_secret_basic", "client_secret_post"]
+          description: Client authentication methods the introspection endpoint accepts. `none` is a public client that sends only `client_id`.
+          example: ["none", "client_secret_basic", "client_secret_post"]
         subject_types_supported:
           type: array
           items:
@@ -32106,6 +32114,34 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /health/live:
+    get:
+      tags:
+        - Health
+      summary: Liveness of the Node.js API process
+      description: |
+        Answers `200` with `{"status":"alive"}` while the process is serving requests. It reads no
+        data store and calls no other service, so a slow or unavailable dependency cannot change the
+        answer; use `GET /health` for the state of the dependencies. Meant for a container
+        orchestrator's liveness probe.
+
+        No authentication is required, and the request is not counted by the rate limiter.
+      operationId: getHealthLive
+      security: []
+      responses:
+        '200':
+          description: The process is alive.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - alive
   /csp-report:
     post:
       tags:
@@ -35617,7 +35653,7 @@ paths:
                 grant_types_supported: ["authorization_code", "client_credentials", "refresh_token"]
                 token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"]
                 revocation_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"]
-                introspection_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"]
+                introspection_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"]
                 code_challenge_methods_supported: ["S256"]
   /.well-known/oauth-authorization-server:
     get:
@@ -35661,7 +35697,7 @@ paths:
                 grant_types_supported: ["authorization_code", "client_credentials", "refresh_token"]
                 token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"]
                 revocation_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"]
-                introspection_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"]
+                introspection_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"]
                 code_challenge_methods_supported: ["S256"]
   /.well-known/jwks.json:
     get:
@@ -43973,7 +44009,7 @@ paths:
                   status:
                     $ref: '#/components/schemas/LicenseStatus'
         '400':
-          description: "The file was refused. `code` is `HTTP_LICENSE_<REASON>`: MALFORMED, UNSUPPORTED_FORMAT, NO_TRUSTED_KEY, BAD_SIGNATURE, ISSUED_IN_FUTURE, INVALID_DATES, EXPIRED, NEVER_IN_FORCE, ADDRESS_REQUIRED or WRONG_ADDRESS."
+          description: "The file was refused. `code` is `HTTP_LICENSE_<REASON>`: MALFORMED, UNSUPPORTED_FORMAT, NO_TRUSTED_KEY, BAD_SIGNATURE, ISSUED_IN_FUTURE, INVALID_DATES, EXPIRED, NEVER_IN_FORCE, ADDRESS_REQUIRED, WRONG_ADDRESS or WRONG_INSTALL (a key the billing service bound to an installation, refused because this installation has no stored install ID yet or a different one)."
           content:
             application/json:
               schema:
