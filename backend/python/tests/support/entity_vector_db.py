@@ -141,6 +141,10 @@ class FakeEntityVectorDB:
     async def create_index(self, collection_name: str, field_name: str, field_schema: dict) -> None:
         self._require(collection_name)
 
+    async def existing_payload_indexes(self, collection_name: str, fields: dict) -> None:
+        """Cannot tell, as a provider without a schema read answers: every index is created."""
+        self._require(collection_name)
+
     async def filter_collection(
         self, must: dict[str, Any] | None = None, should: dict[str, Any] | None = None, **_: object,
     ) -> dict[str, dict[str, Any]]:

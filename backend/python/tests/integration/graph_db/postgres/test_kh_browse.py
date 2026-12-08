@@ -6,10 +6,6 @@ import asyncio
 import json
 import os
 import re
-import subprocess
-import sys
-from pathlib import Path
-from typing import TYPE_CHECKING
 
 import pytest
 
@@ -20,7 +16,7 @@ from app.services.graph_db.postgres.kg import listing as kgl
 from app.services.graph_db.postgres.kg import read as kg_read
 from tests.support import plan_gate
 
-from .pg_support import new_org
+from .pg_support import KG_TABLES, new_org, run_kg_analyze
 from .test_kh_listing_flat import (
     _admin,
     _generic_plan,
@@ -32,9 +28,6 @@ from .test_kh_listing_flat import (
     prov,
     seed_folder,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
@@ -515,36 +508,6 @@ CUSTOM_ONLY = ("wide ", "children ", "undecided ", "count ", "once ")
 NODE_COND = re.compile(r"\b(parent_sk|sk|child_sk|id|app_sk|group_sk)\b\)?(::text)?\s*>?=")
 
 
-KG_TABLES = ("kg.records", "kg.links", "kg.node_keys")
-
-
-def run_kg_analyze() -> None:
-    """The maintenance worker's analyze job (``python -m db.maintain analyze``) as it runs in a deployment: the migrate login as the owner role, the jobs login for the
-    requests. With no interval between two ANALYZEs, so every run of the test is served (the worker waits 10 minutes)."""
-    need = ("PG_TEST_MIGRATE_URL", "PG_TEST_JOBS_URL")
-    assert all(os.environ.get(k) for k in need), f"set {need} (scripts/prepare_pg_test_db.sh prints them)"
-    env = {**os.environ, "PG_MIGRATE_URL": os.environ["PG_TEST_MIGRATE_URL"], "PG_JOBS_URL": os.environ["PG_TEST_JOBS_URL"], "PG_KG_ANALYZE_EVERY_S": "0"}
-    ran = subprocess.run([os.environ.get("PG_TEST_MAINTAIN_PYTHON") or sys.executable, "-m", "db.maintain", "analyze"], cwd=Path(__file__).parents[5],
-                         env=env, capture_output=True, text=True, timeout=300, check=False)
-    assert ran.returncode == 0, ran.stdout + ran.stderr
-
-
-@pytest.fixture
-async def kg_statistics_held() -> AsyncIterator[None]:
-    """The statistics of the kg tables change only when the test says so. The tables autoanalyze after 200 rows and 2 % of their
-    size, so the rows this test adds could be analyzed by the server at any moment between the insert and the plan check: the
-    ``after_first_load`` case then planned from statistics it had not been told about, and ``after_analyze`` from a second pass."""
-    from asyncpg import connect
-
-    con = await connect(os.environ["PG_ADMIN_URL"])
-    try:
-        for table in KG_TABLES:
-            await con.execute(f"ALTER TABLE {table} SET (autovacuum_enabled = false)")
-        yield
-    finally:
-        for table in KG_TABLES:
-            await con.execute(f"ALTER TABLE {table} RESET (autovacuum_enabled)")
-        await con.close()
 
 
 # after_first_load: the statistics are those the worker took when the connectors' first loads asked for them (kg.analyze_requests), and the org has grown tenfold since.
