@@ -138,6 +138,18 @@ async def test_a_gitignore_that_was_pushed_is_honoured_at_index_time(env):
     assert env.repo.meta()["excludedFiles"] == {"secrets/key.py": "gitignore", "a.local": "gitignore"}
 
 
+async def test_a_newly_gitignored_file_whose_record_cannot_be_removed_is_not_reported_excluded_yet(env):
+    push(env.repo, **{"a.local": "x = 1\n", "app.py": "a = 1\n"})
+    await env.c.run_sync()
+    assert "a.local" in env.graph.records
+    push(env.repo, **{".gitignore": "*.local\n"})
+    with patch.object(env.c, "_delete", AsyncMock(side_effect=lambda ids: list(ids))):  # every delete fails: retried next sync
+        await env.c.run_sync()
+    assert "a.local" in env.graph.records and "a.local" not in env.repo.meta().get("excludedFiles", {})
+    await env.c.run_sync()  # the retry removes the record: now it is reported
+    assert "a.local" not in env.graph.records and env.repo.meta()["excludedFiles"] == {"a.local": "gitignore"}
+
+
 def test_the_root_resolution_refuses_a_missing_mirror(tmp_path, monkeypatch):
     monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
     c, _ = connector()

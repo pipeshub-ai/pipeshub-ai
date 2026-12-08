@@ -566,7 +566,8 @@ class FolderConnector(BaseConnector):
             "Folder sync of %s: %d walked, %d changed, %d removed, %d unreadable, %d delete failures, %d files left out by path rules",
             self.root, len(entries), changed, len(gone) + len(gone_dirs) - deleted_fail, failed, deleted_fail, left_out,
         )
-        await self._sync_finished({r: manifest[r][1] for r in live if r in manifest}, set(manifest) | set(gitignored))
+        # A path whose record could not be retired still has it: not reported as left out until the retry removes it.
+        await self._sync_finished({r: manifest[r][1] for r in live if r in manifest}, (set(manifest) | set(gitignored)) - set(undeleted))
         await self.record_sync_point.update_sync_point(self._sync_key(), {
             # A JSON string: the Neo4j store refuses a list of lists as a property.
             "files": json.dumps([[r, *v] for r, v in manifest.items()]),

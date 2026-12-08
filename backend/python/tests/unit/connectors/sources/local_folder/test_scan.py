@@ -155,6 +155,8 @@ def test_only_files_a_gitignore_leaves_out_are_collected_as_gitignore(tmp_path) 
     write(tmp_path, "build-cache/node_modules/y.js")  # but not what the defaults leave out anyway
     write(tmp_path, "node_modules/z.js")
     write(tmp_path, "big.py", "x" * 50)  # too big: left out, but not by the .gitignore
+    write(tmp_path, "big.local", "x" * 50)  # ignored, but too big as well: the .gitignore is not the only reason
+    os.link(tmp_path / "node_modules/z.js", tmp_path / "linked.local")  # ignored, but a hard link as well
     write(tmp_path, "app.py")
     skipped: dict[str, str] = {}
     assert sorted(e.rel for e in scan.walk(tmp_path, max_bytes=30, skipped=skipped)) == [".gitignore", "app.py"]

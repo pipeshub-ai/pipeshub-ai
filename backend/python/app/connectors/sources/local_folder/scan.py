@@ -399,7 +399,7 @@ def walk(
                     continue
                 if is_dir:
                     stack.append((rel, rules, True))
-                elif stat.S_ISREG(st.st_mode):
+                elif stat.S_ISREG(st.st_mode) and st.st_size <= max_bytes and st.st_nlink <= max_links:  # else not the only reason
                     skipped[safe_name(rel)] = "gitignore"
                 continue
             if is_dir:
