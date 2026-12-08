@@ -10545,6 +10545,7 @@ components:
         - "ZAMMAD"
         - "ZENDESK"
         - "ZOOM"
+        - "HUBSPOT"
         - "GITLAB"
         - "GITLAB PERSONAL"
         - "SNOWFLAKE"

@@ -89,6 +89,7 @@ dependencies = [
     { name = "html-to-markdown" },
     { name = "httpx" },
     { name = "httpx2" },
+    { name = "hubspot-api-client" },
     { name = "jinja2" },
     { name = "json-repair" },
     { name = "jsonschema" },
@@ -271,6 +272,7 @@ requires-dist = [
     { name = "html-to-markdown", specifier = "==3.18.6" },
     { name = "httpx", specifier = "==0.28.1" },
     { name = "httpx2", specifier = "==2.16.0" },
+    { name = "hubspot-api-client", specifier = "==13.0.0" },
     { name = "hypothesis", marker = "extra == 'dev'" },
     { name = "hypothesis-jsonschema", marker = "extra == 'dev'" },
     { name = "import-linter", marker = "extra == 'dev'" },
@@ -3540,6 +3542,22 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/43/73/5ca2cedf5e4e50423d1c258877865a6b62793633b561c58499f8aeb33b7e/httpx2-2.16.0.tar.gz", hash = "sha256:0d54c98128e8f2ff7fbbde0fca8c359e5f032edeaaaac443cdb7f31f685bcd7f", size = 103116, upload-time = "2026-10-21T07:09:46.348Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/7b/3d/2e4bc4fd1ef9770871669adb348d612a6e4786b303a23f9935b81c48dd60/httpx2-2.16.0-py3-none-any.whl", hash = "sha256:fd2c5d7909e8d86fe92d53020c310ca0e4e431b838c207c5754b9bbf0308d49a", size = 97880, upload-time = "2026-10-21T07:09:44.01Z" },
+]
+
+[[package]]
+name = "hubspot-api-client"
+version = "13.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "certifi" },
+    { name = "python-dateutil" },
+    { name = "requests" },
+    { name = "six" },
+    { name = "urllib3" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/d7/2d/3eb4088be3fb93ad94831c3aafa6432cc03f294a598cc1d766d1102d2440/hubspot_api_client-13.0.0.tar.gz", hash = "sha256:ee9bc41dbd6a424ba776780b861335a35f8aa849207d8c995b9879e416da8596", size = 1947138, upload-time = "2026-11-02T20:13:23.21Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ea/50/cebbd476c313d1e4a62bbe51b660212f38fd9132c142ebca8b93e27ba010/hubspot_api_client-13.0.0-py3-none-any.whl", hash = "sha256:99e19433f2bb7accb53bd2d0f5578ae3443274cff5a4f96bd4adbb6a74dba0ae", size = 4338050, upload-time = "2026-11-02T20:13:20.817Z" },
 ]
 
 [[package]]
