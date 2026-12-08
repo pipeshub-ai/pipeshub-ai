@@ -5983,7 +5983,7 @@ async def get_connector_instance_config(
             )
 
         # The config carries the owner's credentials, so being able to see a personal
-        # connector (as a share recipient can, in the enterprise edition) is not enough to read it.
+        # connector (as a share recipient can, where connectors are shared) is not enough to read it.
         if instance.get("scope") == ConnectorScope.PERSONAL.value and instance.get("createdBy") != user_id:
             logger.warning(f"Config read refused for personal connector {connector_id}: caller is not its creator")
             raise HTTPException(
