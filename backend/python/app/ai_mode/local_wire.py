@@ -446,6 +446,8 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         with _prefix_lock:
             current = _prefixes.get(self._key)
             if current is not None and current.digest == digest:
+                # The same prefix keeps its warm slots, but warm-ups go out with this request's key (it may have rotated).
+                current.headers, current.transport = kept, self
                 return digest
             _prefixes[self._key] = _Prefix(digest, template, kept, self)
         _schedule_warm(self._key)
@@ -593,13 +595,18 @@ def _schedule_warm(key: str, *, restarted: bool = False) -> None:
 
 
 async def warm_endpoint(url: str, api_key: str | None, caps: EndpointCaps) -> int:
-    """After a probe: warm every free slot with the last shared prefix this process sent to ``url``."""
-    del api_key  # the prefix keeps the headers its requests were sent with
+    """After a probe: warm every free slot with the last shared prefix this process sent to ``url``, with the key the
+    probe just used (the prefix's own may have been rotated since)."""
+    from app.ai_mode.guard import bundled_server_key
+
     if caps.server_kind != "llama_cpp":
         return 0
     key = endpoint_key(url)
+    server_key = bundled_server_key(url) or api_key
     with _prefix_lock:
         prefix = _prefixes.get(key)
+        if prefix is not None and server_key:
+            prefix.headers = {"authorization": f"Bearer {server_key}"}
     # The warmed set is kept: a probe cannot tell a restart, and a slot a conversation used is not warmed again here.
     # Forgetting it would hide a cold slot from the first call that finds one, which is what warms every slot again.
     return await _warm(key) if prefix is not None else 0

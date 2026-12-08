@@ -492,6 +492,44 @@ async def test_a_probe_after_a_restart_does_not_hide_the_cold_slots() -> None:
     assert paid <= 1, f"{paid} new conversations paid the shared prefix after the restart"
 
 
+async def _ask_with_key(client: httpx.AsyncClient, key: str, messages: list[dict[str, Any]]) -> httpx.Response:
+    body = {"model": "gemma", "messages": messages, "tools": TOOLS}
+    response = await client.post(f"{ENDPOINT}/chat/completions", json=body, headers={"Authorization": f"Bearer {key}"})
+    await response.aread()
+    await response.aclose()
+    return response
+
+
+async def test_a_rotated_server_key_reaches_the_warm_up_of_an_unchanged_prefix() -> None:
+    """The server's key rotates; chat requests carry the new key with the same system prompt and tools. When a restart
+    then empties the slots, the warm-up must send the new key, not the one the prefix was first seen with."""
+    server = FakeLlama(total_slots=3, api_key="old-key")
+    _, client = await _world("cpu", server)
+    question = [STATIC, {"role": "user", "content": "what is the policy?"}]
+    with bind_call_context(_ctx("u1", "a")):
+        await _ask_with_key(client, "old-key", question)
+    await _warmed()
+    server.api_key = "new-key"
+    server.slots = [[] for _ in range(server.total_slots)]  # the server restarted with its new key
+    warm_before = sum(b["max_tokens"] == 1 for b in server.bodies)
+    with bind_call_context(_ctx("u1", "a")):
+        assert (await _ask_with_key(client, "new-key", question)).json()["timings"]["cache_n"] == 0
+    await _warmed()
+    assert sum(b["max_tokens"] == 1 for b in server.bodies) - warm_before == server.total_slots - 1
+
+
+async def test_a_warm_up_after_a_probe_uses_the_key_the_probe_used() -> None:
+    server = FakeLlama(total_slots=2, api_key="new-key")
+    config, client = await _world("cpu", server)
+    with bind_call_context(_ctx("u1", "a")):
+        await _ask_with_key(client, "old-key", [STATIC, {"role": "user", "content": "q"}])  # refused: a stale key
+    await _warmed()
+    assert not [b for b in server.bodies if b["max_tokens"] == 1]
+    caps = await CapsStore(config).get(ENDPOINT)
+    assert caps is not None
+    assert await local_wire.warm_endpoint(ENDPOINT, "new-key", caps) == 1  # the slot no conversation used
+
+
 async def test_a_restart_found_during_a_warm_up_is_not_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
     """A warm-up already running (after a probe) must not swallow the restart a call just found: the restart pass,
     which also refills the slots conversations used, runs after it."""
