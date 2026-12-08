@@ -861,7 +861,7 @@ def test_late_memory_negative_controls() -> None:
             marks=pytest.mark.xfail(
                 strict=True,
                 reason="known limitation: with the ratio read over the same records in both terms this seed peaks at 1.001 of the "
-                "limit (the base 0.986, 13.7 s over the hard line); the population over 60 neighbouring seeds shows no adaptive-only run",
+                "limit (the base 0.986, 13.7 s over the hard line); the nightly gate over fresh seeds is unchanged by the ratio read (the heavy-tail worlds: 9 and 5 adaptive-only runs of 1000, the others 0 or 2 of 300)",
             ),
         ),
     ],
