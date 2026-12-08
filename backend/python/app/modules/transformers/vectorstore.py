@@ -2177,14 +2177,20 @@ class VectorStore(Transformer):
             except LeaseLost:
                 raise
             except Exception as e:  # a backstop must not fail an indexed record
-                self.logger.warning(f"Stray point sweep of {vrid} could not refresh the store: {e}")
+                log_failure(
+                    self.logger, "stray_sweep.refresh_failed", e,
+                    level=logging.WARNING, include_error_text=False, virtual_record_id=vrid,
+                )
             return None
         try:
             if await self._run_superseded(record):
                 self.logger.info(f"Stray point sweep of {vrid} skipped: the record is on another revision now")
                 return None
         except Exception as e:  # cannot tell: a backstop that cannot tell does not delete
-            self.logger.warning(f"Stray point sweep of {vrid} skipped, the record could not be read: {e}")
+            log_failure(
+                self.logger, "stray_sweep.record_read_failed", e,
+                level=logging.WARNING, include_error_text=False, virtual_record_id=vrid,
+            )
             return None
         keep = {b.id for b in revision.blocks} | {g.id for g in revision.block_groups}
         keep |= {self.record_summary_block_id(vrid), code_residue_block_id(vrid)}
@@ -2209,7 +2215,10 @@ class VectorStore(Transformer):
         except LeaseLost:
             raise
         except Exception as e:  # a backstop must not fail an indexed record
-            self.logger.warning(f"Stray point sweep of {vrid} failed: {e}")
+            log_failure(
+                self.logger, "stray_sweep.failed", e,
+                level=logging.WARNING, include_error_text=False, virtual_record_id=vrid,
+            )
         return None
 
     # ------------------------------------------------------------------

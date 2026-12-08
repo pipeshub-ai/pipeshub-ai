@@ -159,6 +159,11 @@ from app.services.parsing.text_fallback import (
     INDEXING_NOTE_KEY,
     is_clearable_parse_note,
 )
+from app.services.parsing.wait_reason import (
+    bind_wait_reason_sink,
+    release_wait_reason_sink,
+    settle_wait_reason,
+)
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
 from app.services.resource_governor import reader_tier
@@ -1236,15 +1241,22 @@ class EventProcessor:
         provider = ParserProvider(os.getenv("PARSER_BACKEND") or ParserProvider.DEFAULT.value)
         # What the paid calls of this revision use is listed in its manifest, for retention by reference.
         paid_run = start_run(content_revision(bytes(file_content)), "index")
-        parse_result = await self.parsing_client.parse(
-            file_content=file_content,
-            record_name=record_name,
-            mime_type=mime_type,
-            extension=extension,
-            org_id=org_id,
-            provider=provider,
-            file_path=file_path,
-        )
+        try:
+            parse_result = await self.parsing_client.parse(
+                file_content=file_content,
+                record_name=record_name,
+                mime_type=mime_type,
+                extension=extension,
+                org_id=org_id,
+                provider=provider,
+                file_path=file_path,
+            )
+        except BaseException:
+            # Only wait for a pending wait-reason write: the failure path writes the record's reason next, and a late
+            # write must not land after it.
+            await settle_wait_reason(clear=False)
+            raise
+        await settle_wait_reason()
         # The parsing service has the file; the blocks are what is left to index. The bytes are kept only until the page limit has
         # decided, when it still has to (a parser that reports no page count is counted by pdfium on them).
         held_for_count = file_content if late_page_limit is not None else None
@@ -2672,6 +2684,8 @@ class EventProcessor:
                 await abandon_run(scope, self.config_service, self.logger)
             raise
         finally:
+            # First, before any await that can raise: nothing later in this task may write to this record's reason.
+            release_wait_reason_sink()
             await inner.aclose()
             record_key = (event_data.get("payload") or {}).get("recordId")
             if isinstance(record_key, str):
@@ -2875,7 +2889,6 @@ class EventProcessor:
                     doc,
                 )
 
-
             # The blob and the vectors are shared through the duplicate's
             # virtualRecordId, but block nodes are keyed by record, so a deduped
             # code file would otherwise be searchable and yet missing from the
@@ -3070,6 +3083,13 @@ class EventProcessor:
                 # phase boundary we can hook, keep the historical behaviour.
                 await self.mark_record_status(
                     doc, ProgressStatus.IN_PROGRESS, content_rev=content_rev, parsing_starts=True
+                )
+
+            # While the parse waits for a parsing slot, the record says so (never on a store-only run). Bound after the
+            # attempt's start write, whose processingStartedAt fences the writes to this attempt.
+            if not store_only:
+                bind_wait_reason_sink(
+                    record_id, self.graph_provider, attempt_started_at=doc.get("processingStartedAt"),
                 )
 
             if self.stage_ingress is not None and bool(event_data.get("forceReindex")):

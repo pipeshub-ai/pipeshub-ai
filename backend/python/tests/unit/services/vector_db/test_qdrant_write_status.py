@@ -19,9 +19,9 @@ from app.services.vector_db.models import (
     VectorPoint,
     VectorWriteNotCompleted,
 )
+from app.services.vector_db.qdrant import write_status
 from app.services.vector_db.qdrant.config import QdrantConfig
 from app.services.vector_db.qdrant.qdrant import QdrantService
-from app.services.vector_db.qdrant.write_status import WRITE_STATUS
 from app.services.vector_db.traffic import transient_failure_kind
 from tests.support.qdrant_writes import completed_client, update_result
 
@@ -29,10 +29,37 @@ ORG = "a" * 24
 BAD = [UpdateStatus.WAIT_TIMEOUT, UpdateStatus.ACKNOWLEDGED]
 
 
+class _RecordingCounter:
+    def __init__(self) -> None:
+        self.incs: list[tuple[str, ...]] = []
+
+    def inc(self, *labels: str, value: float = 1.0) -> None:
+        self.incs.append(labels)
+
+
+@pytest.fixture(autouse=True)
+def counter(monkeypatch: pytest.MonkeyPatch) -> _RecordingCounter:
+    recording = _RecordingCounter()
+    monkeypatch.setattr(write_status, "WRITE_STATUS", recording)
+    return recording
+
+
 def _service(client) -> QdrantService:
     svc = QdrantService(QdrantConfig("localhost", 6333, "", True, False, 180))
     svc.client = client
     return svc
+
+
+def _grpc_service(client) -> QdrantService:
+    svc = _service(client)
+    svc._client_kwargs = {"prefer_grpc": True, "check_compatibility": False}
+    return svc
+
+
+async def _upsert_prepared(s: QdrantService) -> None:
+    prepared = await s.prepare_points([VectorPoint(id="p", dense_vector=[1.0], payload={"metadata": {"orgId": ORG}})])
+    assert type(prepared).__name__ == "PreparedGrpcPoints"
+    await s.upsert_points("c", prepared)
 
 
 def _filter() -> FilterExpression:
@@ -89,20 +116,33 @@ METHOD = {"upsert": "upsert", "delete": "delete", "overwrite_payload": "overwrit
 
 @pytest.mark.parametrize("status", BAD, ids=lambda s: s.value)
 @pytest.mark.parametrize("name", OPS)
-async def test_non_completed_status_raises(name: str, status: UpdateStatus) -> None:
+async def test_non_completed_status_raises(name: str, status: UpdateStatus, counter: _RecordingCounter) -> None:
     run, op = OPS[name]
     result = [update_result(status)] if name == "batch_update_points" else update_result(status)
     with pytest.raises(VectorWriteNotCompleted) as caught:
         await run(_service(_client_returning(METHOD[name], result)))
     assert (caught.value.op, caught.value.status) == (op, status.value)
+    assert counter.incs == [(op, status.value)]
 
 
 @pytest.mark.parametrize("name", OPS)
-async def test_completed_passes_and_is_counted(name: str) -> None:
+async def test_completed_passes_and_is_counted(name: str, counter: _RecordingCounter) -> None:
     run, op = OPS[name]
-    WRITE_STATUS._metric.clear()
     await run(_service(completed_client()))
-    assert WRITE_STATUS._metric.labels(op, "completed")._value.get() >= 1
+    assert counter.incs and set(counter.incs) == {(op, "completed")}
+
+
+@pytest.mark.parametrize("status", BAD, ids=lambda s: s.value)
+async def test_a_prepared_grpc_upsert_that_is_not_completed_raises(status: UpdateStatus, counter: _RecordingCounter) -> None:
+    with pytest.raises(VectorWriteNotCompleted) as caught:
+        await _upsert_prepared(_grpc_service(_client_returning("upsert", update_result(status))))
+    assert (caught.value.op, caught.value.status) == ("upsert", status.value)
+    assert counter.incs == [("upsert", status.value)]
+
+
+async def test_a_completed_prepared_grpc_upsert_is_counted(counter: _RecordingCounter) -> None:
+    await _upsert_prepared(_grpc_service(completed_client()))
+    assert counter.incs == [("upsert", "completed")]
 
 
 async def test_one_failed_element_of_a_batch_fails_the_call() -> None:
@@ -118,12 +158,13 @@ async def test_a_result_without_a_status_is_not_completed() -> None:
     assert caught.value.status == "unknown"
 
 
-async def test_clock_rejected_value_error_is_mapped() -> None:
+async def test_clock_rejected_value_error_is_mapped(counter: _RecordingCounter) -> None:
     client = completed_client()
     client.upsert.side_effect = ValueError("invalid UpdateStatus model: 3")
     with pytest.raises(VectorWriteNotCompleted) as caught:
         await _upsert(_service(client))
     assert caught.value.status == "clock_rejected"
+    assert counter.incs == [("upsert", "clock_rejected")]
 
 
 async def test_any_other_value_error_propagates_unchanged() -> None:

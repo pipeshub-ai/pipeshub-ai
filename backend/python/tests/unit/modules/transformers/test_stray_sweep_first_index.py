@@ -2,6 +2,7 @@
 and the run wrote only blocks the record holds. The store is still made searchable once, as the sweep always did."""
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
@@ -10,6 +11,7 @@ import pytest
 from app.modules.indexing.embed_resume import end_attempt, mark_fresh_vrid
 from tests.support.in_memory_vector_db import InMemoryVectorDBService
 from tests.support.index_world import COLL, VRID, Blob, index, make_store
+from tests.support.log_capture import failure_line
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -73,11 +75,14 @@ async def test_a_reconciliation_sweeps_even_when_the_id_is_marked_fresh(monkeypa
     assert scroll.await_count >= 1
 
 
-async def test_a_failing_refresh_does_not_fail_the_first_index() -> None:
+async def test_a_failing_refresh_does_not_fail_the_first_index(caplog: pytest.LogCaptureFixture) -> None:
     db, scroll, searchable = await _world()
-    searchable.side_effect = RuntimeError("store down")
+    searchable.side_effect = RuntimeError("store down sentinel-7f3a")
     mark_fresh_vrid(VRID)
     store = make_store(db)
-    await index(store, Blob(), TEXT)
+    store.logger = logging.getLogger("test.stray_sweep_first_index")
+    with caplog.at_level(logging.DEBUG, logger=store.logger.name):
+        await index(store, Blob(), TEXT)
     assert len(db.collections[COLL]) == 3 and scroll.await_count == 0
-    store.logger.warning.assert_called_once()
+    fields = failure_line(caplog.records, "stray_sweep.refresh_failed", "internal", logging.WARNING, "sentinel-7f3a")
+    assert fields["virtual_record_id"] == VRID

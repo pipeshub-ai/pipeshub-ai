@@ -99,6 +99,7 @@ from app.services.vector_db.models import (
     VectorDBCapabilities,
     VectorDBHealth,
     VectorPoint,
+    WireCosts,
 )
 from app.services.vector_db.opensearch.config import OpenSearchConfig
 from app.services.vector_db.opensearch.errors import classify_opensearch_search_error
@@ -470,6 +471,11 @@ class OpenSearchService(IVectorDBService):
     # ------------------------------------------------------------------
     # Capabilities and health
     # ------------------------------------------------------------------
+
+    def wire_costs(self) -> WireCosts:
+        # as the REST transport; no sparse vector in the document. per_point holds the bulk action line (with a 64-character
+        # index name), point_id and the empty arrays of a document, so that even a one-dimension point is covered
+        return WireCosts(per_point=208, dense_per_dim=25, sparse_per_nnz=0, payload_factor=1.0, per_key=0, text_escaped=True, per_flush=0)
 
     def get_capabilities(self) -> VectorDBCapabilities:
         return _OS_CAPABILITIES

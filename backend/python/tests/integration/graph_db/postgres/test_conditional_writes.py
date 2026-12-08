@@ -257,3 +257,42 @@ async def test_a_delete_that_fails_after_the_node_is_gone_changes_nothing(pg_pro
         assert (await pg_provider.get_document(key, SKILLS), await _edges_of(pg_provider, key)) == before
         assert await pg_provider.delete_node_if_match(key, SKILLS, {"generation": "g1"})
         assert await _edges_of(pg_provider, key) == (0, 0)
+
+
+async def test_update_if_match_stored_null(pg_provider, org, org_ctx) -> None:
+    """A reason stored as null matches ``reason: None``; the clear lets the next write match again."""
+    wait = "Waiting for parsing capacity. Indexing continues automatically."
+    with org_ctx(org):
+        key = "cw-reason-null"
+        node = {"id": key, "switchSeq": 1, "documentId": "seed", "indexingStatus": "IN_PROGRESS", "reason": None}
+        assert await pg_provider.create_node_if_absent(key, MAPPING, node)
+
+        write = ({"reason": wait}, {"indexingStatus": "IN_PROGRESS", "reason": None})
+        clear = ({"reason": None}, {"reason": wait, "indexingStatus": "IN_PROGRESS"})
+        assert await pg_provider.update_node_fields_if_match(key, MAPPING, *write)
+        assert (await pg_provider.get_document(key, MAPPING))["reason"] == wait
+        assert not await pg_provider.update_node_fields_if_match(key, MAPPING, *write)
+        assert await pg_provider.update_node_fields_if_match(key, MAPPING, *clear)
+        assert await pg_provider.update_node_fields_if_match(key, MAPPING, *write)
+
+
+async def test_update_if_match_reason_fenced_on_the_attempt(pg_provider, org, org_ctx) -> None:
+    """A late wait write from an earlier attempt (``processingStartedAt``, epoch ms) does not land on the next one."""
+    wait = "Waiting for parsing capacity. Indexing continues automatically."
+    first, second = 1_796_646_808_937, 1_796_646_868_937
+    with org_ctx(org):
+        key = "cw-reason-fence"
+        node = {"id": key, "switchSeq": 1, "documentId": "seed", "indexingStatus": "IN_PROGRESS", "processingStartedAt": first}
+        assert await pg_provider.create_node_if_absent(key, MAPPING, node)
+
+        def write(started: int) -> tuple[dict, dict]:
+            return {"reason": wait}, {"indexingStatus": "IN_PROGRESS", "processingStartedAt": started, "reason": None}
+
+        assert await pg_provider.update_node_fields_if_match(key, MAPPING, *write(first))
+        assert await pg_provider.update_node_fields_if_match(
+            key, MAPPING, {"reason": None}, {"indexingStatus": "IN_PROGRESS", "processingStartedAt": first, "reason": wait},
+        )
+        assert await pg_provider.update_node_fields_if_match(key, MAPPING, {"processingStartedAt": second}, {"processingStartedAt": first})
+        assert not await pg_provider.update_node_fields_if_match(key, MAPPING, *write(first))
+        assert (await pg_provider.get_document(key, MAPPING)).get("reason") is None
+        assert await pg_provider.update_node_fields_if_match(key, MAPPING, *write(second))
