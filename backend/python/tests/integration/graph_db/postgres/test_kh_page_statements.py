@@ -20,6 +20,7 @@ async def test_a_page_sets_the_window_settings_once_not_around_every_window(pg_d
     await seed(p, pg_db, org, 300, readable=3)
     expected, _, _ = await walk(p, org, 2, granted=3)
     monkeypatch.setattr(kh_listing, "WINDOW_MAX", 50)
+    monkeypatch.setattr(kh_listing, "ADMITTED_WINDOW_MAX", 50)
     with statements(monkeypatch) as seen:
         got, _, _ = await walk(p, org, 2, granted=3)
     windows = seen["kg.listing_page"] + seen["kg.listing_page_admitted"]
@@ -56,6 +57,7 @@ async def test_an_admitted_window_hands_back_the_rows_the_classes_open_and_its_b
     await seed(p, pg_db, org, 300, readable=3)
     expected, _, _ = await walk(p, org, 2, granted=3)
     monkeypatch.setattr(kh_listing, "WINDOW_MAX", 50)
+    monkeypatch.setattr(kh_listing, "ADMITTED_WINDOW_MAX", 50)
     windows: list[tuple[int, int, int]] = []      # rows returned, rows the classes opened, rows the window read
     real = uow.Tx._run
 
@@ -70,3 +72,21 @@ async def test_an_admitted_window_hands_back_the_rows_the_classes_open_and_its_b
     assert len(windows) >= 6, windows
     assert all(n <= ok + 1 for n, ok, _ in windows), windows
     assert sum(read for _, _, read in windows) >= 300, windows
+
+
+async def test_a_sparse_listing_reads_its_admitted_windows_wide_and_lists_the_same_rows(pg_db, monkeypatch) -> None:
+    """1,200 records, the viewer may read the last 3 in the order: the classes admit in each window's statement, so past the first window the windows grow to
+    ADMITTED_WINDOW_MAX (400 here) rather than WINDOW_MAX (50). The listing is the one windows of 50 give, in a fifth of the windows and fewer statements."""
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 1200, readable=3)
+    monkeypatch.setattr(kh_listing, "WINDOW_MAX", 50)
+    runs = {}
+    for cap in (50, 400):
+        monkeypatch.setattr(kh_listing, "ADMITTED_WINDOW_MAX", cap)
+        with statements(monkeypatch) as seen:
+            got, sizes, first = await walk(p, org, 2, granted=3, sort_dir="DESC")
+        runs[cap] = (got, sizes, first["total"], seen["kg.listing_page_admitted"], sum(seen.values()))
+    narrow, wide = runs[50], runs[400]
+    assert wide[:3] == narrow[:3] and wide[0] == [f"r{i:04d}" for i in (2, 1, 0)], runs
+    assert (narrow[3], wide[3]) == (25, 5), runs      # windows of the two pages: 50, 400, 400, 350 (the end) and the second page's one
+    assert (narrow[4], wide[4]) == (60, 35), runs      # every statement of the two pages

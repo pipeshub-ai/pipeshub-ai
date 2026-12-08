@@ -71,6 +71,10 @@ CLASS_WINDOW_MAX = 2_000
 CLASS_COVER = 2_000
 COUNT_SCAN = 500            # candidates the total asks the access check about when kg does not serve the connector (the check is the expensive part during a sync); more than that is reported as "at least"
 WINDOW_MAX = 2_000
+# A window the classes admit in its statement (``kgl.page_sql`` with ``admit``) hands back only the rows they open and its boundary, never its other rows, so once it grows
+# it reads up to this many rows: a viewer who sees few of a large connector's rows reads it in a quarter of the windows, and each window binds the viewer's class arrays
+# (thousands of keys, encoded on the event loop) once. A window that hands back every row it reads stays at WINDOW_MAX.
+ADMITTED_WINDOW_MAX = 8_000
 ADMIT_CHUNK = 2_000
 ARROW_CHILDREN = 200         # the children of a row asked about for its arrow when the access check decides them (a sample: a row whose only readable child is further down shows no arrow)
 # shortcut: each placeholder's own walk follows its way down for LEAD_NODES rows, LEAD_DEPTH levels and LEAD_PER children of a node; past those it is taken as leading nowhere (not listed, never a leak).
@@ -581,7 +585,8 @@ class KhListingMixin(PgBase):
                         if len(kept) < need:
                             resume = boundary
                         break
-                    window = min(WINDOW_MAX, window * 8)
+                    # never past the scan budget: the windows stop at MAX_SCANNED rows whatever their size
+                    window = min(ADMITTED_WINDOW_MAX if admit_sql is not None else WINDOW_MAX, window * 8, MAX_SCANNED - scanned)
                     if len(kept) >= need:      # past a full page only the count reads on: no more than what is left of COUNT_SCAN
                         window = min(window, COUNT_SCAN - scanned)
                 dropped = await by_class.refuse(kept[:need]) if by_class is not None else set()
