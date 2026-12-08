@@ -119,7 +119,11 @@ from app.services.vector_db.models import (
 from app.services.vector_db.qdrant import layout_tuning
 from app.services.vector_db.qdrant.config import QdrantConfig
 from app.services.vector_db.qdrant.errors import classify_qdrant_search_error
-from app.services.vector_db.qdrant.memory_sizing import assess_memory, parse_memory_size
+from app.services.vector_db.qdrant.memory_sizing import (
+    assess_memory,
+    named_dense_vectors,
+    parse_memory_size,
+)
 from app.services.vector_db.qdrant.utils import (
     MAX_HNSW_EF_CONSTRUCT,
     MAX_TIE_READ,
@@ -167,6 +171,27 @@ _MEMORY_REPORT_CONCURRENCY = 8
 _QUANTIZATION_CACHE_SECONDS = 300.0
 _REPLICATION_CACHE_SECONDS = 60.0
 _REPLICATION_READ_ATTEMPTS = 3
+
+
+def _stored_dense_vectors(telemetry: Mapping, infos: Mapping[str, Mapping]) -> dict[str, dict[str, int]]:
+    """Per collection, the vectors each dense vector name holds on this node's local shards (``num_vectors_by_name``)."""
+    out: dict[str, dict[str, int]] = {}
+    for collection in ((telemetry.get("collections") or {}).get("collections") or []):
+        name = collection.get("id") if isinstance(collection, Mapping) else None
+        if name not in infos:
+            continue
+        params = (infos[name].get("config") or {}).get("params") or {}
+        counts: dict[str, int] = {}
+        for vector_name, _ in named_dense_vectors(params):
+            total = sum(
+                int((((shard or {}).get("local") or {}).get("num_vectors_by_name") or {}).get(vector_name) or 0)
+                for shard in collection.get("shards") or []
+            )
+            if total:
+                counts[vector_name] = total
+        if counts:
+            out[name] = counts
+    return out
 
 
 def _is_not_found_error(exc: Exception) -> bool:
@@ -1020,10 +1045,16 @@ class QdrantService(IVectorDBService):
         infos = dict(zip(names, await asyncio.gather(*(_info(n) for n in names))))
 
         host_ram_bytes = None
+        cores = None
+        stored: dict[str, int] = {}
         try:
-            telemetry = await self._rest_get("/telemetry", params={"details_level": 1})
-            ram_kib = ((telemetry.get("app") or {}).get("system") or {}).get("ram_size")
+            # Level 3 adds each collection's shard counts: vectors stored per name, deleted-not-vacuumed included.
+            telemetry = await self._rest_get("/telemetry", params={"details_level": 3})
+            system = (telemetry.get("app") or {}).get("system") or {}
+            ram_kib = system.get("ram_size")
             host_ram_bytes = int(ram_kib) * 1024 if ram_kib else None
+            cores = int(system["cores"]) if system.get("cores") else None
+            stored = _stored_dense_vectors(telemetry, infos)
         except Exception as e:
             logger.debug("Qdrant telemetry unavailable for the memory report: %s", e)
 
@@ -1049,6 +1080,8 @@ class QdrantService(IVectorDBService):
             host_ram_bytes=host_ram_bytes,
             nodes=nodes,
             reported_is_container_limit=version is not None and version >= _CONTAINER_AWARE_RAM_SIZE,
+            cores=cores,
+            stored_vectors=stored,
         )
 
     # ------------------------------------------------------------------

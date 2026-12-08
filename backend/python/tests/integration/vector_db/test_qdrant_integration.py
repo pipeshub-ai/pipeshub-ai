@@ -145,6 +145,24 @@ class TestQdrantCollectionLifecycle:
 # Upsert and query
 # ---------------------------------------------------------------------------
 
+class TestQdrantMemoryReport:
+    async def test_the_report_reads_stored_vectors_and_cores_from_telemetry(self, qdrant_service) -> None:
+        # Qdrant 1.20 telemetry at details_level 3 names each collection's stored vectors per name; the report
+        # counts them for the collection and judges indexing next to search.
+        col = make_collection("qdrant_memory")
+        try:
+            await qdrant_service.create_collection(col, make_collection_config())
+            await qdrant_service.upsert_points(col, sample_points("org1"))
+            report = await qdrant_service.memory_report()
+            (fp,) = [c for c in report.collections if c.name == col]
+            assert fp.stored_vectors == 3
+            assert fp.max_segment_size_kb is None or fp.max_segment_size_kb > 0
+            assert report.write_needed_bytes is not None and report.write_needed_bytes >= report.needed_bytes
+            assert report.write_status in {"ok", "insufficient", "unknown"}
+        finally:
+            await qdrant_service.delete_collection(col)
+
+
 class TestQdrantUpsertQuery:
     async def test_upsert_and_dense_query(self, qdrant_service):
         col = make_collection("qdrant_upsert")
