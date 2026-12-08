@@ -14,6 +14,7 @@ from app.config.constants.arangodb import Connectors
 from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
+from app.connectors.sources.github_teams import repo_scope
 from tests.integration.github_teams.helpers import fail_from_nth, on
 from tests.integration.github_teams.sim.model import Fault
 
@@ -231,7 +232,7 @@ async def test_window_that_moved_past_the_checkpoint_still_checks_removals(world
     assert "I0" not in await world.names("TICKET")
 
 
-async def test_repository_shifted_out_of_an_org_listing_is_not_removed(world, org) -> None:
+async def test_repository_shifted_out_of_an_org_listing_is_not_removed(world, org, clock) -> None:
     """A legacy configuration selects the whole organization. Its repository listing is
     paged by offset: a repository deleted while the listing is read shifts a live one
     out of view. Only GitHub's direct answer may remove a repository."""
@@ -251,7 +252,10 @@ async def test_repository_shifted_out_of_an_org_listing_is_not_removed(world, or
     # The listing still returned the deleted repository, so syncing it fails: reported.
     await world.sync(index=False, expect_error=True)
     assert "Issue in the last repository" in await world.names("TICKET")
-    await world.sync(index=False)  # next sync: everything settles
+    await world.sync(index=False)  # next sync: the deleted repository is hidden, the live one stays
+    assert "Issue in the last repository" in await world.names("TICKET")
+    clock(repo_scope.MISSING_REPO_GRACE_MS + 1)
+    await world.sync(index=False)  # the deleted repository's grace period is over
     assert "Issue in the last repository" in await world.names("TICKET")
     diff = await world.diff(check_missing=False)
     assert not diff.stale, diff

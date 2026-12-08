@@ -1618,6 +1618,16 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       await users.correctEmail(u._id, again);
       expect((await users.getLive(org, u._id))!.email).to.equal(again);
     });
+
+    it('changeEmail with onlyLive leaves a removed account as it is', async () => {
+      const org = await fx.newOrg();
+      const u = await person(org);
+      const next = email();
+      expect((await users.changeEmail(u._id, next, { onlyLive: true }))!.email).to.equal(next);
+      await users.markDeleted(org, u._id);
+      expect(await users.changeEmail(u._id, email(), { onlyLive: true })).to.equal(null);
+      expect(await users.getAny(org, u._id)).to.include({ email: next, isDeleted: true });
+    });
   });
 
   describe('service accounts', () => {

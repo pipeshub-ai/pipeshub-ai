@@ -139,6 +139,7 @@ def test_every_arango_writer_that_takes_a_collection_and_a_document_marks_or_del
         "ensure_taxonomy_hierarchy_edge": "edges", "increment_node_field": "counters on named non-status fields",
         "migrate_legacy_relation_edge": "edges", "move_taxonomy_edges": "edges", "update_edge": "edges",
         "update_sync_point_if": "sync points", "upsert_sync_point": "sync points",
+        "upsert_authenticated_as": "authenticatedAs edges; the collection names the account's node, which it updates with nothing",
     }
     unexplained = sorted(n for n in found if n not in delegating_or_unrelated and not any(k in found[n] for k in ("self.batch_upsert_nodes(", "self.update_node(", "self.batch_update_nodes(", "aql_parts(", "self.create_node_if_absent(", "self.update_node_fields_if_match(")))
     assert not unexplained, f"generic writers that can receive a record and neither mark nor delegate: {unexplained}"

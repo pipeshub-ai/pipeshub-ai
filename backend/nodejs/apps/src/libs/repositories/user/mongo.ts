@@ -1188,9 +1188,13 @@ export class MongoUserRepository implements UserRepository {
     return result.modifiedCount;
   }
 
-  async changeEmail(id: string, email: string): Promise<UserDto | null> {
-    const row = await Users.findByIdAndUpdate(
-      id,
+  async changeEmail(
+    id: string,
+    email: string,
+    extra?: { onlyLive?: boolean },
+  ): Promise<UserDto | null> {
+    const row = await Users.findOneAndUpdate(
+      { _id: id, ...(extra?.onlyLive ? { isDeleted: { $ne: true } } : {}) },
       { email },
       { returnDocument: 'after' },
     );

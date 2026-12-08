@@ -78,6 +78,9 @@ class Behaviour:
     # Compare reports a pure move as "renamed" (GitHub's rename detection) rather than
     # as removed + added.
     compare_detects_renames: bool = True
+    # Does a new comment move a pull request in `/pulls?sort=updated`? Live (D5-2): `updated_at`
+    # moves and the position does not, so that listing is not strictly by `updated_at`.
+    pull_list_ignores_comments: bool = False
     # github.com/user-attachments with an API token: live-verified 404 on a public
     # repository; without one, 302 to signed storage for a public repository and 404 for
     # a private one. A personal access token opens a private repository's attachments
@@ -221,6 +224,12 @@ class PullRequest:
     review_comments: list[ReviewComment] = field(default_factory=list)
     files: list[dict[str, Any]] = field(default_factory=list)  # diff-entry fields
     commits: list[str] = field(default_factory=list)  # shas
+    comment_bumped_at: int | None = None  # `pull_list_ignores_comments`: when the last comment moved it
+    listed_before_comment: int = 0  # the `updated_at` the listing keeps sorting it by
+
+    @property
+    def list_updated_at(self) -> int:
+        return self.listed_before_comment if self.updated_at == self.comment_bumped_at else self.updated_at
 
 
 @dataclass
@@ -241,6 +250,7 @@ class Repo:
     default_branch: str = "main"
     archived: bool = False
     has_issues: bool = True
+    has_pull_requests: bool = True
     deleted: bool = False
     collaborators: dict[int, str] = field(default_factory=dict)  # direct grants
     issues: dict[int, Issue] = field(default_factory=dict)
@@ -446,6 +456,10 @@ class World:
         self.tick(1)
         c = Comment(next_id(), body, user or self.users[self.sync_token.user_id], self.clock.now(), self.clock.now())
         issue.comments.append(c)
+        if self.behaviour.pull_list_ignores_comments and isinstance(issue, PullRequest):
+            if issue.updated_at != issue.comment_bumped_at:
+                issue.listed_before_comment = issue.updated_at
+            issue.comment_bumped_at = self.clock.now()
         issue.updated_at = self.clock.now()  # documented: a new comment updates the issue
         return c
 
@@ -522,8 +536,9 @@ class World:
     def org_of(self, repo: Repo) -> Org | None:
         return repo.owner if isinstance(repo.owner, Org) else None
 
-    def role(self, user: User | None, repo: Repo) -> str | None:
-        """The user's highest role on the repository from every source of grants."""
+    def role(self, user: User | None, repo: Repo, team_members: dict[int, set[int]] | None = None) -> str | None:
+        """The user's highest role on the repository from every source of grants. ``team_members`` (team id ->
+        members, child teams included) saves a caller that asks for many users working them out per user."""
         if user is None or repo.deleted:
             return None
         org = self.org_of(repo)
@@ -537,7 +552,8 @@ class World:
             roles.append(org.base_permission)
             roles.extend(
                 team.repo_roles[repo.id] for team in org.teams.values()
-                if repo.id in team.repo_roles and user.id in team.all_members(self)
+                if repo.id in team.repo_roles
+                and user.id in (team_members[team.id] if team_members is not None else team.all_members(self))
             )
         return best(*roles)
 
@@ -554,8 +570,10 @@ class World:
     def collaborators(self, repo: Repo) -> list[tuple[User, str]]:
         """``affiliation=all``: everyone holding a role, by any source."""
         out = []
+        org = self.org_of(repo)
+        teams = {t.id: t.all_members(self) for t in org.teams.values()} if org is not None else None
         for user in self.users.values():
-            role = self.role(user, repo)
+            role = self.role(user, repo, teams)
             if role:
                 out.append((user, role))
         return out

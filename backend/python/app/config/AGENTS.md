@@ -43,6 +43,12 @@ Root AGENTS.md ("Logging and errors") says there is no compare-and-set. `create_
 **Cache only what every writer invalidates.**
 `use_cache=True` is safe for org-level config, because writes from Python and from the Node admin API publish an invalidation for the key. Don't cache credential paths whose tokens are refreshed out of band. Pass `keep_in_cache=False` for keys that are many, large or short-lived, so they don't push org config out of the LRU. For a cached key you act on, pass `max_age_seconds`, which bounds how stale a hit may be if the invalidation subscription has died.
 
+**A read in flight across an invalidation is returned but not cached.**
+`get_config` notes the key's invalidation generation before it awaits the store and caches the value only if no invalidation of that key (a change notification, `__CLEAR_ALL__`, a local write or delete) arrived meanwhile. Without this, a read that started before a change and finished after it put the old value back in the cache for every later caller. Pinned by `tests/unit/config/test_config_cache_generation.py`.
+
+**Whether the change subscription is alive is a fact you can ask.**
+`change_feed_seen_at()` is the monotonic time the subscription last delivered anything; `publish_change_heartbeat()` publishes `CHANGE_HEARTBEAT_KEY` so a quiet deployment still has something to deliver. A caller that falls back to a cached value when the store fails (`app/ai_mode/resolver.py`) does so only while the subscription has delivered recently, since a dead one would leave it trusting a value that has changed.
+
 **Every backend keeps the same contract.**
 `delete_key` returns `True` if it deleted the key and `False` if the key was absent, and raises when the store is unavailable. `create_key(..., overwrite=False)` returns `False` for an existing key and raises on failure, so "already exists" never stands for an outage. `get_key(..., raise_on_error=True)` raises instead of answering `None`. A backend with cross-process notification overrides `subscribe_changes`, `publish_change` and `unsubscribe_changes`, so `ConfigurationService` never branches on store type. Pinned by `test_key_value_store_contract.py` and `test_etcd3_store.py` (`test_delete_key_absent_returns_false`, `test_delete_key_failure_raises`).
 

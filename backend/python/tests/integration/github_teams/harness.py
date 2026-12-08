@@ -25,11 +25,11 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from unittest.mock import MagicMock
 
 import httpx
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.base.connector.connector_service import IncompleteSyncError
 from app.connectors.core.base.content_cache.content_fetch import GitRemote
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
@@ -59,6 +59,7 @@ from tests.integration.real_graph import (
     connect_neo4j,
 )
 from tests.support.git_host import GitHttpHost, https_pki
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from app.models.entities import Record
@@ -135,15 +136,18 @@ class Producer:
         return [m for _, m in self.events if isinstance(m, dict) and m.get("eventType") == event_type]
 
 
-class ConfigService:
+class ConfigService(InMemoryConfigService):
+    """The shared in-memory store (every key the processor writes, such as the source-account state, is kept), with the connector's
+    config and the platform settings this world sets."""
+
     def __init__(self, connector_id: str, config: dict[str, Any]) -> None:
+        super().__init__()
         self.connector_id = connector_id
         self.config = config
         self.platform: dict[str, Any] = {}
         self.fail_reads = 0  # the next N reads of the connector config raise
-        self.store: dict[str, Any] = {}  # every other key (the learned rates, the owed-calls ledger)
 
-    async def get_config(self, path: str, default: Any = None, **_: Any) -> Any:  # noqa: ANN401
+    async def get_config(self, path: str, default: Any = None, **kwargs: Any) -> Any:  # noqa: ANN401
         if path == f"/services/connectors/{self.connector_id}/config":
             if self.fail_reads:
                 self.fail_reads -= 1
@@ -151,23 +155,13 @@ class ConfigService:
             return json.loads(json.dumps(self.config))
         if path == "/services/platform/settings":
             return self.platform or default
-        return self.store.get(path, default)
+        return await super().get_config(path, default, **kwargs)
 
-    async def set_config(self, path: str, value: Any, **_: Any) -> bool:  # noqa: ANN401
-        self.store[path] = json.loads(json.dumps(value))
-        return True
-
-    async def create_config_if_absent(self, path: str, value: Any, **_: Any) -> bool:  # noqa: ANN401
-        if path in self.store:
+    async def compare_and_set_config(self, key, expected, new) -> bool:
+        # The connector processor keeps its per-connector account state by compare-and-set (SourceAccounts).
+        if await self.get_config(key) != expected:
             return False
-        self.store[path] = json.loads(json.dumps(value))
-        return True
-
-    async def delete_config(self, path: str) -> bool:
-        return self.store.pop(path, None) is not None
-
-    async def list_keys_in_directory(self, directory: str) -> list[str]:
-        return [key for key in self.store if key.startswith(directory)]
+        return await self.set_config(key, new)
 
 
 class LogCapture(logging.Handler):
@@ -224,7 +218,7 @@ class World:
         self.logger.addHandler(self.logs)
         self.producer = Producer()
         self.store = GraphDataStore(self.logger, graph)
-        self.processor = DataSourceEntitiesProcessor(self.logger, self.store, MagicMock())
+        self.processor = DataSourceEntitiesProcessor(self.logger, self.store, InMemoryConfigService())
         self.processor.org_id = self.org_id
         self.processor.messaging_producer = self.producer
         self.users: dict[str, str] = {}  # email -> PipesHub userId
@@ -481,12 +475,24 @@ class World:
             await self.graph.delete_sync_points_by_connector_id(connector_id=self.connector_id)
             processor, seen = sync_runner._begin_full_sync_run(self.connector, self.connector_id)
         try:
-            await self.connector.run_sync()
+            incomplete: IncompleteSyncError | None = None
+            try:
+                await self.connector.run_sync()
+            except IncompleteSyncError as exc:
+                incomplete = exc  # ran to the end: the runner still settles the full sync, then fails the run
             if seen is not None:
-                assert await sync_runner._unlink_what_full_sync_missed(
+                settled = await sync_runner._unlink_what_full_sync_missed(
                     self.connector, self.connector_id, self.graph, self.logger, seen
-                ), "the unlink after the full sync failed"
+                )
+                if incomplete is None:
+                    assert settled, "the unlink after the full sync failed"
+                elif not settled:
+                    self.pending_full_sync = True  # the one retry an incomplete full sync owes
+            if incomplete is not None:
+                raise incomplete
         except Exception as exc:
+            if full and not isinstance(exc, IncompleteSyncError):
+                self.pending_full_sync = True  # cut short: the runner owes the next sync in full
             await self._drain()
             if index:
                 await self.index()
@@ -587,6 +593,8 @@ class World:
                 issue = repo.issues.get(int(tail))
                 return repo, issue if issue and not issue.deleted and issue.transferred_to is None else None
             if kind == "pull":
+                if not repo.has_pull_requests:  # GitHub hides every pull request (404) while they are off
+                    return repo, None
                 return repo, repo.pulls.get(int(tail))
             tree = self.tree(repo)
             if kind == "blob":
@@ -603,7 +611,7 @@ class World:
                 continue
             items: list[Any] = [i for i in repo.issues.values()
                                 if repo.has_issues and not i.deleted and i.transferred_to is None]
-            items += list(repo.pulls.values())
+            items += list(repo.pulls.values()) if repo.has_pull_requests else []
             for item in items:
                 texts = [item.body or "", *(c.body for c in item.comments)]
                 texts += [c.body for c in getattr(item, "review_comments", [])]
@@ -644,7 +652,7 @@ class World:
                 for issue in (repo.issues.values() if repo.has_issues else ()):
                     if not issue.deleted and issue.transferred_to is None and f"{rid}/issues/{issue.number}" not in docs:
                         out.missing.append(f"issue {repo.name}#{issue.number}")
-                for pr in repo.pulls.values():
+                for pr in (repo.pulls.values() if repo.has_pull_requests else ()):
                     if f"{rid}/pull/{pr.number}" not in docs:
                         out.missing.append(f"pr {repo.name}#{pr.number}")
                 for path in self.tree(repo):
@@ -711,6 +719,7 @@ class World:
     # ------------------------------------------------------------------ teardown
 
     async def destroy(self) -> None:
+        sync_runner._INCOMPLETE_FULL_SYNC_RETRYING.discard(self.connector_id)
         if self.connector is not None:
             with contextlib.suppress(Exception):
                 await self.connector.cleanup()
