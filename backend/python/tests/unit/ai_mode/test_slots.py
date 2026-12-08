@@ -145,6 +145,29 @@ async def test_a_waiter_whose_grant_was_taken_back_after_its_deadline_times_out(
         await waiter
 
 
+async def test_a_slot_taken_back_from_a_dead_holder_reaches_the_queue_when_the_waiter_ahead_is_cancelled() -> None:
+    """H dies holding the slot while A waits for its expiry. C arrives after the expiry, before A wakes: C takes the
+    slot back and queues behind A. A is then cancelled. C must get the slot, though nothing will ever release H's."""
+    clock = Clock()
+    lease = SlotLease(1, ttl_s=10, clock=clock)
+    await lease.acquire("h", interactive=True, timeout_s=1)  # never released
+    a = asyncio.create_task(lease.acquire("a", interactive=True, timeout_s=None))
+    await _queued(lease)
+    clock.now = 11  # H's lease is past its time to live; A's real-time wake-up for it has not fired
+    c = asyncio.create_task(lease.acquire("c", interactive=True, timeout_s=None))
+    await asyncio.sleep(0)  # one turn of the loop: C queues; A is cancelled before it runs again
+    assert any(w.conversation == "c" for w in lease._waiters)
+    a.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await a
+
+    assert await until(c.done, timeout=2), "the free slot never reached the next waiter"
+    got = await c
+    assert got.slot == 0 and lease.held() == 1
+    lease.release(got)
+    assert lease.held() == 0
+
+
 async def test_try_take_never_jumps_a_waiting_call_nor_takes_a_used_slot() -> None:
     lease = SlotLease(1, ttl_s=60)
     held = await lease.acquire("a", interactive=True, timeout_s=1)

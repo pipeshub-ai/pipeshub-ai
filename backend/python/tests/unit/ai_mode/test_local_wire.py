@@ -1000,3 +1000,42 @@ async def test_a_request_whose_stable_block_is_not_named_shares_and_warms_nothin
     assert server.bodies[-1]["messages"][0]["content"].startswith("<conversation id=")
     assert response.json()["timings"]["cache_n"] <= 8
     assert not local_wire._prefixes
+
+
+async def test_a_tool_schema_with_an_int64_bound_is_sent_and_its_prefix_kept_exactly() -> None:
+    """A valid JSON integer no double holds (an MCP tool's int64 ``maximum``) must not stop the call nor hold its
+    slot; prefixes that differ only in such an integer stay apart, and other prefixes keep their canonical digest."""
+    from app.ai_mode.slots import lease_for
+    from harness_core.contracts.canonical_json import canonical_digest
+
+    def tools(bound: int) -> list[dict[str, Any]]:
+        schema = {"type": "object", "properties": {"n": {"type": "integer", "maximum": bound}}}
+        return [{"type": "function", "function": {"name": "count", "parameters": schema}}]
+
+    server = FakeLlama(total_slots=1)
+    _, client = await _world("cpu", server)
+    digests = []
+    for bound in (2**63 - 1, 2**63 - 2):
+        with bind_call_context(_ctx("u1", "x")):
+            response = await _ask(client, [STATIC, {"role": "user", "content": "q"}], tools=tools(bound))
+        assert response.status_code == 200
+        assert server.bodies[-1]["tools"] == tools(bound)
+        digests.append(local_wire._prefixes["http://llm.internal:8080"].digest)
+    assert digests[0] != digests[1]
+    assert lease_for("http://llm.internal:8080", 1).held() == 0
+    template = {"model": "gemma", "tools": TOOLS, "messages": [STATIC]}
+    assert local_wire._prefix_digest(template) == canonical_digest(template)
+
+
+async def test_a_failure_recording_the_prefix_frees_the_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.ai_mode.slots import lease_for
+
+    def broken(template: dict[str, Any]) -> str:
+        raise RuntimeError("prefix bookkeeping failed")
+
+    monkeypatch.setattr(local_wire, "_prefix_digest", broken)
+    server = FakeLlama(total_slots=1)
+    _, client = await _world("cpu", server)
+    with bind_call_context(_ctx("u1", "x")), pytest.raises(RuntimeError):
+        await _ask(client, [STATIC, {"role": "user", "content": "q"}])
+    assert lease_for("http://llm.internal:8080", 1).held() == 0

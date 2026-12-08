@@ -34,7 +34,7 @@ from app.ai_mode import cache_params, runtime
 from app.ai_mode.budget import UNCHANGED, EndpointBudget, budget_for
 from app.ai_mode.caps import CapsStore, EndpointCaps, endpoint_key
 from app.ai_mode.provider_targets import entry_is_local, target_address
-from harness_core.contracts.canonical_json import canonical_digest
+from harness_core.contracts.canonical_json import CanonicalJsonError, canonical_digest
 
 if TYPE_CHECKING:
     from app.ai_mode.contract import AiMode
@@ -114,6 +114,16 @@ def _note_fresh_reuse(prefix: _Prefix, cache_n: int) -> bool:
         prefix.boundary = cache_n
         return False
     return cache_n > prefix.boundary + SUSPECT_SLACK_TOKENS
+
+
+def _prefix_digest(template: dict[str, Any]) -> str:
+    """A stable digest of any request JSON: the canonical one, else (an integer no double holds, such as a tool
+    schema's int64 bound) Python's sorted JSON, which keeps every value exactly."""
+    try:
+        return canonical_digest(template)
+    except CanonicalJsonError:
+        text = json.dumps(template, sort_keys=True, separators=(",", ":"))
+        return "sha256-json:" + hashlib.sha256(text.encode()).hexdigest()
 
 
 def suspect_endpoints() -> frozenset[str]:
@@ -363,8 +373,7 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         elif llama:
             # Nothing to salt: the server must not reuse a cached prompt for this request.
             body["cache_prompt"] = False
-        prefix_digest = self._remember_prefix(body, request.headers, shared) if llama and salted and shared else None
-
+        prefix_digest: str | None = None
         released = False
 
         def done(timings: dict[str, Any] | None) -> None:
@@ -377,6 +386,8 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
             self._observe(plan, lease, timings, started, prefix_digest)
 
         try:
+            if llama and salted and shared:
+                prefix_digest = self._remember_prefix(body, request.headers, shared)
             remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
             response = await asyncio.wait_for(self._inner.handle_async_request(_rebuilt(request, body)), remaining)
         except (TimeoutError, httpx.ReadTimeout) as exc:
@@ -453,7 +464,7 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
                          "cache_prompt", "n", "logprobs", "top_logprobs")
         }
         template["messages"] = static
-        digest = canonical_digest(template)
+        digest = _prefix_digest(template)
         kept = {k: v for k, v in headers.items() if k.lower() in ("authorization", "api-key")}
         with _prefix_lock:
             current = _prefixes.get(self._key)
