@@ -32100,6 +32100,34 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /health/live:
+    get:
+      tags:
+        - Health
+      summary: Liveness of the Node.js API process
+      description: |
+        Answers `200` with `{"status":"alive"}` while the process is serving requests. It reads no
+        data store and calls no other service, so a slow or unavailable dependency cannot change the
+        answer; use `GET /health` for the state of the dependencies. Meant for a container
+        orchestrator's liveness probe.
+
+        No authentication is required, and the request is not counted by the rate limiter.
+      operationId: getHealthLive
+      security: []
+      responses:
+        '200':
+          description: The process is alive.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - alive
   /csp-report:
     post:
       tags:

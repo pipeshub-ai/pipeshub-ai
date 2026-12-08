@@ -87,7 +87,8 @@ image:
   # (docker image inspect <image> --format '{{ index .Config.Labels "ai.pipeshub.capabilities" }}').
   # The default is this chart's own image. Set "none" for an image older than the
   # label: the chart then renders what the upstream chart did for it (SECRET_KEY as
-  # a variable, docker code execution, the agent harness off).
+  # a variable, docker code execution, the agent harness off). `live-probes` (the app's /api/v1/health/live route)
+  # is not in the default: the liveness probe stays on /api/v1/health until you add it.
   capabilities: "sandbox-broker,secret-key-file,agent-harness"
 
 imagePullSecrets: []
@@ -404,6 +405,12 @@ healthCheck:
   
   # Liveness probe configuration
   livenessProbe:
+    # Where the liveness probe asks. Empty picks the path from image.capabilities: /api/v1/health/live (answers from
+    # the process alone, no store or service call) when the list has `live-probes`, else /api/v1/health. The deep route
+    # also probes the connectors service (up to 4.5 s), which can push a busy pod's answer past timeoutSeconds and get
+    # it restarted. An image without the live route answers it 404, so name it here only when every image you run
+    # has it. Readiness and the startup probe stay on /api/v1/health.
+    path: null
     initialDelaySeconds: 120
     periodSeconds: 15
     timeoutSeconds: 5
