@@ -53,6 +53,7 @@ def test_throttle_pauses_inside_one_admission_still_count_toward_the_hand_back()
         t0 = loop.time()
         with pytest.raises(EmbeddingRateLimited):
             await b.admit(rb.Cost(1, 100), allowance=rb.AdmitAllowance(limit_s=60.0))
+        # wall-clock-ok: loop.time() is the virtual-time loop's own clock, not the host's
         assert loop.time() - t0 <= 120, f"handed back only after {loop.time() - t0:.0f} s of pauses"
 
     run_virtual(main)
