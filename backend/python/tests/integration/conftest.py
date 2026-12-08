@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import os
 
+from tests.support.mock_config_ai_mode import (
+    _ai_mode_of_a_mock_config_is_cloud,  # noqa: F401  (autouse) the AI mode a mock configuration service reads as, as in tests/unit
+)
+
 from .vhost_pin import install
 
 if os.environ.get("STORAGE_IT_S3_VHOST_ADDR"):
