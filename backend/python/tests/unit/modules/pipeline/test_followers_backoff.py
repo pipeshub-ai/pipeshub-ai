@@ -169,17 +169,34 @@ async def test_a_copy_waiting_on_a_pending_twin_backs_off_and_is_given_up_after_
 
 
 @pytest.mark.asyncio
-async def test_a_twin_stuck_in_progress_past_the_stale_window_is_not_waited_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(followers, "_stale_extraction_after_ms", lambda: 2 * HOUR)
-    stuck = {"extractionStatus": "IN_PROGRESS", "processingStartedAt": NOW - 3 * HOUR}
-    graph, enrichment, _clock, row = _legacy(stuck)
+async def test_a_twin_in_progress_past_the_stale_window_is_waited_on_and_the_copy_takes_its_enrichment_when_it_ends() -> None:
+    """Nothing stamps ``lastExtractionTimestamp`` while a classification runs, so one that overruns stale recovery's window looks like a dead one;
+    recovery re-queues the dead one and the live one still ends. The copy stays owed (never SKIPPED on it) and takes the twin's enrichment once
+    the twin has ended, even when no follower job reports the end."""
+    overran = {"extractionStatus": "IN_PROGRESS", "processingStartedAt": NOW - 400 * HOUR, "lastExtractionTimestamp": NOW - 400 * HOUR}
+    graph, enrichment, clock, row = _legacy(overran, **{OWED_SINCE_FIELD: NOW - HOUR})
     result = await enrichment.settle_or_defer(row, "classify", RevisionState(state=None, recorded=False), legacy=True)
-    assert result is SettleResult.SETTLED, "nothing to wait for: the copy is finalised and healed when the twin's classification ends"
-    assert graph.settle_owed_copy.await_args.args[3]["extractionStatus"] == "SKIPPED"
+    assert result is SettleResult.IN_FLIGHT, "the copy waits: the twin's classification may still end"
+    graph.settle_owed_copy.assert_not_awaited()
+    assert graph.set_owed_due_time.await_args.args[3] == clock.now + HOUR, "read again later, on the backoff the retry cap bounds"
 
-    fresh = {"extractionStatus": "IN_PROGRESS", "processingStartedAt": NOW - HOUR}
-    graph, enrichment, _clock, row = _legacy(fresh)
-    assert await enrichment.settle_or_defer(row, "classify", RevisionState(state=None, recorded=False), legacy=True) is SettleResult.IN_FLIGHT
+    ended = {"extractionStatus": "COMPLETED", "lastExtractionTimestamp": NOW, "processingStartedAt": NOW - 400 * HOUR}
+    graph, enrichment, _clock, row = _legacy(ended, **{OWED_SINCE_FIELD: NOW - HOUR})
+    graph.copy_document_relationships = AsyncMock(return_value=True)
+    result = await enrichment.settle_or_defer(row, "classify", RevisionState(state=None, recorded=False), legacy=True)
+    assert result is SettleResult.SETTLED
+    graph.copy_document_relationships.assert_awaited_once()
+    assert graph.settle_owed_copy.await_args.args[3]["extractionStatus"] == "COMPLETED"
+
+
+@pytest.mark.asyncio
+async def test_a_twin_that_never_ends_ends_the_copys_wait_at_the_give_up_age() -> None:
+    stuck = {"extractionStatus": "IN_PROGRESS", "processingStartedAt": NOW - 400 * HOUR}
+    graph, enrichment, _clock, row = _legacy(stuck, **{OWED_SINCE_FIELD: NOW - OWED_GIVE_UP_MS})
+    result = await enrichment.settle_or_defer(row, "classify", RevisionState(state=None, recorded=False), legacy=True)
+    assert result is SettleResult.SETTLED
+    assert graph.settle_owed_copy.await_args.args[3]["reason"] == OWED_UNSETTLED
+    graph.set_owed_due_time.assert_not_awaited()
 
 
 @pytest.mark.asyncio

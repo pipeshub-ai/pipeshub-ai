@@ -113,13 +113,6 @@ def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
-def _stale_extraction_after_ms() -> float:
-    """How long a classification may sit IN_PROGRESS before it counts as abandoned: stale recovery's own window."""
-    from app.services.messaging.config import messaging_env
-
-    return messaging_env.stale_recovery_after_seconds * 1000
-
-
 def _clock_of(value: object) -> int | None:
     return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
@@ -572,20 +565,19 @@ class FollowerEnrichment:
                 if document.get("lastExtractionTimestamp") is None and not await self._holds_an_enrichment_edge(key, group):
                     continue
                 return document, None, None
-            if status == ProgressStatus.IN_PROGRESS.value and not self._fresh_extraction(document):
-                continue  # a classification abandoned mid-run (stale recovery's window) is nothing to wait for
             if status in _IN_FLIGHT_EXTRACTION or (
                 status == ProgressStatus.NOT_STARTED.value and document.get("extractionDeferred")
             ):
-                pending = document  # an indexed twin's hand-off outranks one that is being indexed again
+                # An indexed twin's hand-off outranks one that is being indexed again. A classification that has sat IN_PROGRESS past stale
+                # recovery's window is waited on too: nothing stamps ``lastExtractionTimestamp`` while it runs, so a slow classification looks the
+                # same as a dead one, and recovery (``_enrichment_cut_short``) re-queues the dead one. Finalising the copy on it would leave
+                # the copy without the enrichment for good when the classification ends by a path no follower job reports. The copy stays
+                # owed instead, so the sweep reads it again, and the retry cap (``OWED_GIVE_UP_MS``) ends the wait on a twin that never ends.
+                pending = document
             elif status == ProgressStatus.SKIPPED.value or (status == ProgressStatus.FAILED.value and final is None):
                 # SKIPPED is a decision about the content; FAILED may be retried, so it is taken only when no sibling decided.
                 final = document
         return None, pending, (final if pending is None else None)
-
-    def _fresh_extraction(self, document: Mapping[str, Any]) -> bool:
-        started = max(_clock_of(document.get("processingStartedAt")) or 0, _clock_of(document.get("lastExtractionTimestamp")) or 0)
-        return self._clock_ms() - started < _stale_extraction_after_ms()
 
     async def _probe_enrichment_edge(self, record_id: str) -> bool:
         links = await self._graph.get_record_taxonomy_links([record_id], include_departments=True)
