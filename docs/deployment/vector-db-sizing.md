@@ -183,8 +183,10 @@ Where the figures come from:
 - **What the index needs** comes from Qdrant's collection information: the point
   count, the vector size, the quantization settings, the HNSW `m` and the number
   of points in each payload index, multiplied by the per-point figures above.
-  It lands within about 5% of the files on disk, on the low side, because points
-  deleted but not yet cleaned up are not counted.
+  It lands within about 5% of the files on disk, on the low side. Points deleted
+  but not yet cleaned up are counted for the quantized copy and the graph when
+  Qdrant reports its stored vectors (from its telemetry); without that figure
+  they are not counted, and the estimate reads lower.
 - **What Qdrant has** is `QDRANT_MEMORY_LIMIT` when the deployment states it. Without it, Qdrant's own figure is
   used, and what that is depends on the release. From 1.20 Qdrant reports its cgroup (container) limit when it runs
   under one, and the host's RAM otherwise: the figure is what Qdrant can actually use, so it can show that memory

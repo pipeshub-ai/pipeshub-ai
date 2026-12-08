@@ -31729,7 +31729,7 @@ paths:
                       - ok
                       - insufficient
                       - unknown
-                    description: The indexing verdict, separate from `status` - the same rules applied to `writeNeededBytes`, so a report can be `status` ok and `writeStatus` insufficient.
+                    description: The indexing verdict, separate from `status` - the same rules applied to `writeNeededBytes`, so a report can be `status` ok and `writeStatus` insufficient. Like `status`, it is never insufficient while the index itself is under 1 GiB, even when `writeNeededBytes` exceeds `availableBytes`, so ok there does not prove indexing fits.
                   recommendation:
                     type: string
                     nullable: true
