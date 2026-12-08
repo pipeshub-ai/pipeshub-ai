@@ -2889,6 +2889,12 @@ def _detect_aligned_tables(
         and not any(_word_center_in_bbox(w, r.bbox) for r in existing)
     ]
     image_bboxes = [r.bbox for r in existing if r.type == LayoutRegionType.IMAGE]
+    taken = [r.bbox for r in existing]
+
+    def free_char(obj: dict[str, Any]) -> bool:
+        # a candidate's bbox can enclose a region whose words were left out: its characters stay out of the grid too
+        return obj.get("object_type") != "char" or not any(_word_center_in_bbox(obj, b) for b in taken)
+
     out: list[LayoutRegion] = []
     for words in _aligned_candidates(free, gutter_x):
         bbox = (
@@ -2897,6 +2903,8 @@ def _detect_aligned_tables(
         )
         try:
             sub = page.within_bbox(_clamp_bbox(bbox, page_w, page_h))
+            if any(b[0] < bbox[2] and b[2] > bbox[0] and b[1] < bbox[3] and b[3] > bbox[1] for b in taken):
+                sub = sub.filter(free_char)
             grid, spans = _extract_table_and_spans(sub, _ALIGNED_SETTINGS)
         except Exception:
             continue
