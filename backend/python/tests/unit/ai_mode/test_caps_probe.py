@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 import pytest
 
@@ -231,3 +233,82 @@ async def test_the_probe_never_goes_through_an_environment_proxy(monkeypatch: py
     with pytest.raises(httpx.ConnectError):
         await probe_module.probe_and_store(config, entry)
     assert dialled == ["10.0.0.5"], f"the probe dialled {dialled}"
+
+
+async def test_a_props_page_that_is_not_json_falls_back_to_the_model_list() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/props":
+            return httpx.Response(200, text="<html>not here</html>", headers={"content-type": "text/html"})
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "g", "owned_by": "vllm", "max_model_len": 32768}]})
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        caps = await probe_endpoint("http://gpu:8000/v1", None, client=client, now=1.0)
+    assert caps is not None and (caps.server_kind, caps.n_ctx_per_slot) == ("vllm", 32768)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, text="<html/>"))) as client:
+        assert await probe_endpoint("http://gpu:8000/v1", None, client=client, now=1.0) is None
+
+
+def test_the_model_list_answer_is_the_configured_models() -> None:
+    listing = {"data": [{"id": "big", "owned_by": "vllm", "max_model_len": 32768},
+                        {"id": "small", "owned_by": "vllm", "max_model_len": 1024}]}
+    assert caps_from_models(listing, 0, "small").n_ctx_per_slot == 1024
+    assert caps_from_models(listing, 0, "absent").n_ctx_per_slot is None  # never another model's context
+    alias = {"data": [{"id": "served-name", "owned_by": "vllm", "max_model_len": 8192}]}
+    assert caps_from_models(alias, 0, "configured-name").n_ctx_per_slot == 8192
+
+
+async def test_two_models_on_one_endpoint_each_get_their_own_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(probe_module, "refresh_in_background", lambda *_: True)
+    url = "http://gpu:8000/v1"
+    big = {**LOCAL_ENTRY, "modelKey": "big", "configuration": {"endpoint": url, "model": "big"}}
+    small = {**LOCAL_ENTRY, "modelKey": "small", "isDefault": False, "configuration": {"endpoint": url, "model": "small"}}
+    config = ModeConfig(ai_models={"llm": [big, small]})
+    store = CapsStore(config)
+    await store.put(url, EndpointCaps("vllm", 32768, None, "big", None, 1e12), "big")
+    await store.put(url, EndpointCaps("vllm", 1024, None, "small", None, 1e12), "small")
+    budget_probe = CapsBudgetProbe(config)
+    small_budget = await budget_probe.probed("cpu", "small")
+    big_budget = await budget_probe.probed("cpu", "big")
+    assert small_budget is not None and small_budget.max_output_tokens == 256
+    assert big_budget is not None and big_budget.max_output_tokens == 500
+    # A llama.cpp answer is the whole server's: every model configured on it reads it.
+    await store.put("http://llm:8080/v1", EndpointCaps("llama_cpp", 8192, 2, "gemma", None, 1e12), "gemma")
+    assert (await store.get("http://llm:8080/v1", "any-name")) is not None
+
+
+async def test_a_service_that_may_not_store_the_answer_probes_once_and_uses_it(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The indexing service reads the stored answers but may not write them. Its model calls start a probe when the
+    answer is missing; a refused write must not start another probe on every later call."""
+    import logging
+
+    from app.ai_mode import caps as caps_module
+
+    monkeypatch.setattr(caps_module, "_unstored", {})
+    probes: list[str] = []
+
+    async def fake_probe(url: str, api_key: str | None, **_: object) -> EndpointCaps:
+        probes.append(url)
+        return EndpointCaps("llama_cpp", 4096, 2, None, None, 1e12)
+
+    monkeypatch.setattr(probe_module, "probe_endpoint", fake_probe)
+    config = ModeConfig(ai_models={"llm": [LOCAL_ENTRY]})
+
+    async def refused(key: str, value: object, **_: object) -> bool:
+        return False
+
+    monkeypatch.setattr(config, "set_config", refused)
+    caplog.set_level(logging.WARNING, logger="app.ai_mode.probe")
+    budgets = []
+    for _ in range(3):
+        budgets.append(await CapsBudgetProbe(config).probed("cpu", "k1"))
+        await asyncio.gather(*[t for t in asyncio.all_tasks() if t.get_name() == "ai-mode-probe"])
+    assert probes == ["http://llm:8080/v1"]
+    assert budgets[0] is None  # the first call keeps the mode's starting budget while the probe runs
+    assert all(b is not None and b.max_prompt_tokens == 4096 - 500 - probe_module.CONTEXT_MARGIN_TOKENS for b in budgets[1:])
+    assert ENDPOINT_CAPS_KEY not in config.values
+    assert [r.getMessage() for r in caplog.records].count("ai_mode.endpoint_caps_unstored") == 1

@@ -306,7 +306,7 @@ async def build_multimodal_embeddings(config_service: ConfigurationService, prov
     await require_placement(
         config_service,
         str(provider_config.provider or "default"),
-        {"configuration": configuration},
+        {"configuration": configuration, "locality": provider_config.locality},
         provider_config.model_name,
         what="embedding model",
         model_type="embedding",

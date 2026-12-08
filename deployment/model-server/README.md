@@ -79,7 +79,9 @@ the private interface. On a cloud VM, also restrict the port in its security gro
 ## Key rotation
 
 1. On the model machine: `rm secrets/api-key && ./install-model-server.sh --mode <mode>`. A new key is written and
-   the server restarts with it.
+   the server restarts with it. The run keeps the saved address, port and models directory, and settings you added to
+   `.env` such as `MEMORY_LIMIT`. If it stops before the server starts, run it again: the server is still restarted
+   with the new key.
 2. Copy the new key to the PipesHub host and run
    `./install.sh --ai-mode <mode> --model-url <url> --model-key-file <new key>`, then restart the app
    (`docker compose up -d`). Calls fail with 401 between the two steps.
@@ -89,9 +91,34 @@ the private interface. On a cloud VM, also restrict the port in its security gro
 The server speaks plain HTTP on the private network. To encrypt it, put a reverse proxy on the model machine (for
 example Caddy or nginx) that terminates TLS with a certificate from your internal CA, listens on the private address,
 and forwards to the server on `127.0.0.1`. Then bind the server to loopback behind the proxy by editing
-`docker-compose.yml`'s `ports`, use `https://<private ip or private name>:<port>/v1` as `--model-url`, and add your CA
-to the PipesHub host's trust store. The proxy's address must still be private: the locality rule is the same for
-HTTPS.
+`docker-compose.yml`'s `ports`, and use `https://<private ip or private name>:<port>/v1` as `--model-url`. The proxy's
+address must still be private: the locality rule is the same for HTTPS.
+
+The app calls the model from its Python services inside the `pipeshub-ai` container, which does not see the Docker
+host's trust store. Mount a CA bundle into that container and point `SSL_CERT_FILE` at it: the app's HTTP client
+(httpx, under the OpenAI and Ollama clients) then trusts that file instead of its built-in roots. So the bundle must
+hold the usual public roots as well as your internal CA, or calls to cloud providers stop verifying. On the PipesHub
+host, in `deployment/docker-compose`:
+
+```bash
+# The host's public roots: /etc/ssl/certs/ca-certificates.crt on Debian and Ubuntu,
+# /etc/pki/tls/certs/ca-bundle.crt on RHEL and its relatives.
+cat /etc/ssl/certs/ca-certificates.crt /path/to/internal-ca.pem > ca-bundle.pem
+cat > ca.override.yml <<'EOF'
+services:
+  pipeshub-ai:
+    volumes:
+      - ./ca-bundle.pem:/etc/pipeshub/ca-bundle.pem:ro
+    environment:
+      - SSL_CERT_FILE=/etc/pipeshub/ca-bundle.pem
+EOF
+PIPESHUB_COMPOSE_OVERRIDES="$PWD/ca.override.yml" ./install.sh --ai-mode cpu \
+  --model-url https://<private name>:<port>/v1 --model-key-file /path/to/api-key
+```
+
+`install.sh` saves the override in `.env`, so later runs keep it. Rebuild `ca-bundle.pem` when the internal CA or the
+host's roots change. Keep certificate verification on: do not switch to `http://` or turn verification off to get past
+a certificate error; fix the bundle instead.
 
 ## Operating it
 

@@ -363,12 +363,17 @@ def _forwarding_configuration(configuration: Mapping[str, Any] | None) -> dict[s
     }
 
 
-def _media_client_kwargs(base_url: str | None, identity_forwarding: Mapping[str, Any] | None) -> dict[str, Any]:
+def _media_client_kwargs(
+    base_url: str | None,
+    identity_forwarding: Mapping[str, Any] | None,
+    ai_mode_entry: tuple[str, str, Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
     """HTTP arguments for an image, TTS or STT client.
 
     ``identity_forwarding`` is the connection's forwarding configuration (see
-    ``_forwarding_configuration``). A connection with no custom endpoint is only given a
-    client of its own when forwarding is on, so the default path is unchanged.
+    ``_forwarding_configuration``). ``ai_mode_entry`` (model type, provider, model entry) gives the client the AI
+    mode's request and dial guards (``app/ai_mode/guard.py``), so a request is refused once the org is in a Private
+    mode and is not local, or would go through a proxy. A connection with neither keeps the SDK's own client.
     """
     from app.services.model_identity.transport.instrument import (
         model_http_client,
@@ -377,10 +382,16 @@ def _media_client_kwargs(base_url: str | None, identity_forwarding: Mapping[str,
 
     config = {"configuration": dict(identity_forwarding or {})}
     if base_url:
-        return _endpoint_client_kwargs(base_url, config)
-    if settings_from_config(config).enabled:
-        return {"http_client": model_http_client("", config)}
-    return {}
+        kwargs = _endpoint_client_kwargs(base_url, config)
+    elif settings_from_config(config).enabled or ai_mode_entry is not None:
+        kwargs = {"http_client": model_http_client("", config)}
+    else:
+        return {}
+    if ai_mode_entry is not None:
+        from app.ai_mode.guard import guard_http_client
+
+        guard_http_client(kwargs["http_client"], *ai_mode_entry)
+    return kwargs
 
 
 # Where each kind of model keeps its SDK clients; shared with identity forwarding.
@@ -492,6 +503,8 @@ def embedding_config_hash(embedding_configs: "list[dict[str, Any]] | None") -> s
             "provider": cfg.get("provider"),
             "isDefault": cfg.get("isDefault"),
             "isMultimodal": cfg.get("isMultimodal"),
+            # Which guards the client carries and whether the image provider may be built in a Private mode.
+            "locality": cfg.get("locality"),
             "model": configuration.get("model"),
             "endpoint": configuration.get("endpoint"),
             "dimensions": configuration.get("dimensions"),
@@ -2855,6 +2868,8 @@ class ImageGenerationAdapter:
     """
 
     identity_forwarding: Mapping[str, Any] | None = None
+    # (model type, provider, model entry), set by the factory: the AI mode's guards for its clients.
+    ai_mode_entry: tuple[str, str, Mapping[str, Any]] | None = None
 
     provider: str
     model: str
@@ -2917,7 +2932,7 @@ class _OpenAIImageAdapter(ImageGenerationAdapter):
             "api_key": self._api_key,
             "organization": self._organization,
         }
-        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding))
+        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding, self.ai_mode_entry))
         client = AsyncOpenAI(**client_kwargs)
 
         # The ``response_format`` parameter is **only** accepted by DALL-E
@@ -2982,7 +2997,7 @@ class _OpenAIImageAdapter(ImageGenerationAdapter):
             "api_key": self._api_key,
             "organization": self._organization,
         }
-        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding))
+        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding, self.ai_mode_entry))
         client = AsyncOpenAI(**client_kwargs)
 
         image_file = io.BytesIO(input_image)
@@ -3291,6 +3306,7 @@ def get_image_generation_model(
     configuration = vetted_model_configuration(provider, configuration, config)
     adapter = builder(configuration, model_name)
     adapter.identity_forwarding = _forwarding_configuration(configuration)
+    adapter.ai_mode_entry = ("imageGeneration", provider, config)
     return adapter
 
 
@@ -3320,6 +3336,8 @@ class TTSAdapter:
     """Thin wrapper around a TTS provider SDK that returns raw audio bytes."""
 
     identity_forwarding: Mapping[str, Any] | None = None
+    # (model type, provider, model entry), set by the factory: the AI mode's guards for its clients.
+    ai_mode_entry: tuple[str, str, Mapping[str, Any]] | None = None
     provider: str
     model: str
     default_voice: str = _OPENAI_TTS_DEFAULT_VOICE
@@ -3374,7 +3392,7 @@ class _OpenAITTSAdapter(TTSAdapter):
             "api_key": self._api_key,
             "organization": self._organization,
         }
-        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding))
+        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding, self.ai_mode_entry))
 
         client = AsyncOpenAI(**client_kwargs)
         try:
@@ -3676,6 +3694,7 @@ def get_tts_model(
     configuration = vetted_model_configuration(provider, configuration, config)
     adapter = builder(configuration, model_name)
     adapter.identity_forwarding = _forwarding_configuration(configuration)
+    adapter.ai_mode_entry = ("tts", provider, config)
     return adapter
 
 
@@ -3717,6 +3736,8 @@ class STTAdapter:
     """Thin wrapper around an STT provider SDK that returns a transcript."""
 
     identity_forwarding: Mapping[str, Any] | None = None
+    # (model type, provider, model entry), set by the factory: the AI mode's guards for its clients.
+    ai_mode_entry: tuple[str, str, Mapping[str, Any]] | None = None
     provider: str
     model: str
 
@@ -3777,7 +3798,7 @@ class _OpenAISTTAdapter(STTAdapter):
             "api_key": self._api_key,
             "organization": self._organization,
         }
-        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding))
+        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding, self.ai_mode_entry))
         client = AsyncOpenAI(**client_kwargs)
         file_tuple = (
             _stt_filename_for_mime(mime, filename),
@@ -4387,4 +4408,5 @@ def get_stt_model(
     configuration = vetted_model_configuration(provider, configuration, config)
     adapter = builder(configuration, model_name)
     adapter.identity_forwarding = _forwarding_configuration(configuration)
+    adapter.ai_mode_entry = ("stt", provider, config)
     return adapter

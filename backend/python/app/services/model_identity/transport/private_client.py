@@ -63,7 +63,11 @@ def _transport_settings(client: Any) -> tuple[Any, ...]:  # noqa: ANN401 - SDK c
 
 
 def _is_egress_guarded(client: Any) -> bool:  # noqa: ANN401 - SDK clients and models are duck-typed across providers
-    from app.utils.model_egress import VettedAsyncBackend, VettedSyncBackend, backend_wraps
+    from app.utils.model_egress import (
+        VettedAsyncBackend,
+        VettedSyncBackend,
+        backend_wraps,
+    )
 
     pool = getattr(getattr(client, "_transport", None), "_pool", None)
     # Another guard may wrap the vetted backend (a local model's dial guard).

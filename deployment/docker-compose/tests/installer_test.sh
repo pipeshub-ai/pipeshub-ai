@@ -1064,11 +1064,13 @@ STUB
 # across sudo. Not inputs: bash's own variables, internal flags read inside functions defined before they are set (the platform
 # probes, IMAGE_SOURCE, SANDBOX_PLAN), and the secrets the installer reads from .env or generates (SECRET_KEY, SECRET_KEY_PREVIOUS,
 # the PostgreSQL passwords set with printf -v), never from the environment. PG_MONITOR_PASSWORD is the one exception (kept: checked below).
+# The local model's download script runs as the installer's child, so what it reads from the environment counts too.
 _read="$(awk '
+  FNR == 1 { delete set }
   { a=""; rest=$0
     if (match($0, /^[[:space:]]*(export |local |readonly )?[A-Z][A-Z0-9_]*=/)) { a=substr($0, RSTART, RLENGTH); sub(/^[[:space:]]*(export |local |readonly )?/, "", a); sub(/=$/, "", a); rest=substr($0, RSTART+RLENGTH) }
     s=rest; while (match(s, /\$\{?[A-Z][A-Z0-9_]*/)) { n=substr(s, RSTART, RLENGTH); gsub(/[${]/, "", n); if (!(n in set)) print n; s=substr(s, RSTART+RLENGTH) }
-    if (a != "") set[a]=1 }' "$INNER_INSTALLER" | grep -vE '^(BASH_[A-Z_]+|EUID|SECONDS|USER|IS_MACOS|IS_WINDOWS|IS_LINUX|IS_WSL|ARCH|IMAGE_SOURCE|SANDBOX_PLAN|SECRET_KEY|SECRET_KEY_PREVIOUS|TOTAL_RAM_MB|PG_[A-Z]+_PASSWORD)$' | sort -u)"
+    if (a != "") set[a]=1 }' "$INNER_INSTALLER" "$COMPOSE_DIR/scripts/local-ai-model.sh" | grep -vE '^(BASH_[A-Z_]+|EUID|SECONDS|USER|IS_MACOS|IS_WINDOWS|IS_LINUX|IS_WSL|ARCH|IMAGE_SOURCE|SANDBOX_PLAN|SECRET_KEY|SECRET_KEY_PREVIOUS|TOTAL_RAM_MB|PG_[A-Z]+_PASSWORD)$' | sort -u)"
 _kept="$(awk '/^    _keep=""/{g=1} g&&/; do$/{print; exit} g{print}' "$INNER_INSTALLER" | grep -oE '\b[A-Z][A-Z0-9_]*\b' | sort -u)"
 check_exact "the sudo re-exec list covers every setting the installer reads" "$(comm -23 <(printf '%s\n' "$_read") <(printf '%s\n' "$_kept"))" ""
 check "the guard finds settings without the PIPESHUB_ prefix" "$_read" "HEALTH_WAIT_SECS"
@@ -2657,8 +2659,13 @@ EOF
   check_exact "a second run keeps the server key" "$(grep '^LOCAL_LLM_API_KEY=' "$work/.env" | tail -1 | cut -d= -f2-)" "$key"
   check_exact "the server reads the same key from its file" "$(cat "$work/local-ai/api-key")" "$key"
   key_mode="$(stat -c %a "$work/local-ai/api-key" 2>/dev/null || stat -f %Lp "$work/local-ai/api-key")"
-  check_exact "the key file is the installer's, readable by its group (0640) when not installed as root" "$key_mode" "640"
-  check "the server reads it with the installer's group" "$(cat "$work/.env")" "LOCAL_LLM_GID=$(id -g)"
+  # Not as root only: as root the key goes to the server's user, 0600 (tested with a stand-in root identity below).
+  if [[ "$(id -u)" == 0 ]]; then
+    pass "the key file's mode and group when not installed as root (skipped: these tests run as root)"
+  else
+    check_exact "the key file is the installer's, readable by its group (0640) when not installed as root" "$key_mode" "640"
+    check "the server reads it with the installer's group" "$(cat "$work/.env")" "LOCAL_LLM_GID=$(id -g)"
+  fi
   [[ "$(cat "$work/.env")" != *"LOCAL_LLM_UID="* ]] && pass "the server's user is not the installer's" \
     || fail "the server's user is not the installer's"
   check "the local model server runs as its own user" "$(cat "$work/docker-compose.yml")" 'user: "10001:${LOCAL_LLM_GID:-10001}"'
@@ -2705,37 +2712,48 @@ EOF
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"; chmod +x "$work/scripts/local-ai-model.sh"
   group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
-  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' >"$work/.env"
-  out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=4G bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+  # Each run starts from an install with no limit saved: an accepted limit is saved, and the saved .env is read over
+  # the shell's variables.
+  fresh() { printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' >"$work/.env"; }
+  fresh; out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=4G bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
     && fail "a model memory limit below what the model holds is refused" || pass "a model memory limit below what the model holds is refused"
   check "the refusal names the setting and the need" "$out" "LOCAL_LLM_MEMORY_LIMIT (4G) is below the"
   [[ "$(cat "$work/.env")" != *"PIPESHUB_AI_MODE=cpu"* ]] && pass "a refused limit writes no AI mode" \
     || fail "a refused limit writes no AI mode"
-  out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=100000G bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+  fresh; out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=100000G bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
     && fail "a model memory limit larger than the machine is refused" || pass "a model memory limit larger than the machine is refused"
   check "the refusal says the machine is too small" "$out" "less than the local model's LOCAL_LLM_MEMORY_LIMIT (100000G)"
-  (cd "$work" && LOCAL_LLM_MEMORY_LIMIT=9G bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1) \
+  fresh; (cd "$work" && LOCAL_LLM_MEMORY_LIMIT=9G bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1) \
     && pass "a model memory limit that holds the model is accepted" || fail "a model memory limit that holds the model is accepted"
+  check "the accepted limit is saved" "$(cat "$work/.env")" "LOCAL_LLM_MEMORY_LIMIT=9G"
+  (cd "$work" && bash ./install.sh --yes --print-env-only >/dev/null 2>&1) \
+    && pass "a re-run without the limit in the shell exits 0" || fail "a re-run without the limit in the shell exits 0"
+  check_exact "and keeps the saved limit" "$(grep '^LOCAL_LLM_MEMORY_LIMIT=' "$work/.env" | tail -1)" "LOCAL_LLM_MEMORY_LIMIT=9G"
   # Every unit Compose reads gets the floor: a size written another way must not slip under it.
   for v in 4gb 4096mb 4000000000 5.5g 4194304k 5.9GB; do
-    out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT="$v" bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+    fresh; out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT="$v" bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
       && fail "LOCAL_LLM_MEMORY_LIMIT=$v is below the floor" \
       || check "LOCAL_LLM_MEMORY_LIMIT=$v is below the floor" "$out" "LOCAL_LLM_MEMORY_LIMIT ($v) is below the"
   done
   for v in 6g 6.5G 8192m 12G 12gb 8589934592 12GiB "12 G" 1e10 6.g 0.006t; do
-    (cd "$work" && LOCAL_LLM_MEMORY_LIMIT="$v" bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1) \
+    fresh; (cd "$work" && LOCAL_LLM_MEMORY_LIMIT="$v" bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1) \
       && pass "LOCAL_LLM_MEMORY_LIMIT=$v is accepted" || fail "LOCAL_LLM_MEMORY_LIMIT=$v is accepted"
   done
+  # Saved without the space Compose allows before the unit: the installer sources .env, where "12 G" would run "G".
+  fresh; (cd "$work" && LOCAL_LLM_MEMORY_LIMIT="12 G" bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1)
+  check_exact "a limit written \"12 G\" is saved as 12G" "$(grep '^LOCAL_LLM_MEMORY_LIMIT=' "$work/.env" | tail -1)" "LOCAL_LLM_MEMORY_LIMIT=12G"
+  out="$(cd "$work" && bash ./install.sh --yes --print-env-only 2>&1)" && pass "and the next run reads it" \
+    || fail "and the next run reads it: $(tail -3 <<<"$out")"
   # Only what Compose refuses too: no number, a negative one, another unit, a stray space, past 64 bits (no crash).
   for v in lots -1 "12G " 12gibb 0x10g 99999999999999999999g; do
-    out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT="$v" bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+    fresh; out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT="$v" bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
       && fail "LOCAL_LLM_MEMORY_LIMIT=$v is refused as not a size" \
       || check "LOCAL_LLM_MEMORY_LIMIT=$v is refused as not a size" "$out" "LOCAL_LLM_MEMORY_LIMIT ($v) is not a size Compose reads"
     [[ "$out" != *"syntax error"* ]] && pass "LOCAL_LLM_MEMORY_LIMIT=$v is refused without a shell error" \
       || fail "LOCAL_LLM_MEMORY_LIMIT=$v is refused without a shell error"
   done
   # 0 is no limit to Compose: accepted, with a warning that the model may then be swapped out.
-  out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=0 bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+  fresh; out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=0 bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
     && pass "LOCAL_LLM_MEMORY_LIMIT=0 (no limit) is accepted" || fail "LOCAL_LLM_MEMORY_LIMIT=0 (no limit) is accepted"
   check "with a warning that the model may be swapped out" "$out" "sets no memory limit on the local model"
 )
@@ -2970,6 +2988,22 @@ for r in json.load(open(sys.argv[1], encoding="utf-8"))["cases"]: print(("1" if 
   check "--model-url needs a key file" "$out" "--model-url needs --model-key-file"
   out="$(cd "$work" && bash ./install.sh --model-url http://10.1.2.3:8080/v1 --model-key-file model.key --yes --print-env-only 2>&1)"
   check "--model-url needs a Private --ai-mode" "$out" "--model-url needs --ai-mode cpu, gpu_small or gpu_large"
+  # .env is sourced by the installer and read by Compose: a value either reads differently (& $ ' and the like) is
+  # refused before anything is written, never saved for the next run to misread.
+  printf "$base_env" >"$work/.env"
+  out="$(cd "$work" && bash ./install.sh --ai-mode cpu --model-url 'http://10.1.2.3:18080/v1?a=1&b=2' --model-key-file model.key \
+    --yes --print-env-only 2>&1)" && fail "a --model-url with & is refused" \
+    || check "a --model-url with & is refused" "$out" "cannot be saved in .env as written"
+  printf 'k$HOME;x\n' >"$work/odd.key"
+  out="$(cd "$work" && bash ./install.sh --ai-mode cpu --model-url http://10.1.2.3:18080/v1 --model-key-file odd.key \
+    --yes --print-env-only 2>&1)" && fail "a key with shell characters is refused" \
+    || check "a key with shell characters is refused" "$out" "cannot be saved in .env as written"
+  [[ "$out" != *'k$HOME'* ]] && pass "and the refusal does not print the key" || fail "and the refusal does not print the key"
+  check_exact "a refused value writes nothing" "$(cat "$work/.env")" "$(printf "$base_env")"
+  printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://10.1.2.3:18080/v1?a=1&b=2\nLOCAL_LLM_API_KEY=k\n" >"$work/.env"
+  out="$(cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --yes --print-env-only 2>&1)" \
+    && fail "a saved model URL with & is refused on a re-run" \
+    || check "a saved model URL with & is refused on a re-run" "$out" "cannot be saved in .env as written"
 )
 
 # A re-run without --ai-mode keeps every Private AI mode setting, --reconfigure included (it rewrites .env): the mode,
@@ -3025,10 +3059,108 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   [[ "$out" != *"$secret"* ]] && pass "--reconfigure never prints the remote key" || fail "--reconfigure never prints the remote key"
 )
 
+# LOCAL_LLM_API_KEY_FILE names the file Compose mounts as the server's key: that file is the one written, kept and
+# written again, not the default one.
+(
+  work="$TMP_ROOT/ai-mode-key-file"; mkdir -p "$work/scripts"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"; chmod +x "$work/scripts/local-ai-model.sh"
+  group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
+  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\nLOCAL_LLM_API_KEY_FILE=./keys/llm-key\n' >"$work/.env"
+  (cd "$work" && bash ./install.sh --ai-mode cpu --yes --print-env-only </dev/null >/dev/null 2>&1) \
+    && pass "--ai-mode cpu with LOCAL_LLM_API_KEY_FILE exits 0" || fail "--ai-mode cpu with LOCAL_LLM_API_KEY_FILE exits 0"
+  key="$(grep '^LOCAL_LLM_API_KEY=' "$work/.env" | tail -1 | cut -d= -f2-)"
+  check_exact "the key goes to the file LOCAL_LLM_API_KEY_FILE names" "$(cat "$work/keys/llm-key" 2>/dev/null)" "$key"
+  [[ ! -e "$work/local-ai/api-key" ]] && pass "and to no other file" || fail "and to no other file"
+  want=640; [[ "$(id -u)" == 0 ]] && want=600
+  check_exact "that file gets the key file's mode" "$(stat -c %a "$work/keys/llm-key" 2>/dev/null || stat -f %Lp "$work/keys/llm-key")" "$want"
+  rm -f "$work/keys/llm-key"
+  (cd "$work" && bash ./install.sh --yes --print-env-only </dev/null >/dev/null 2>&1)
+  check_exact "a re-run writes that file again, with the same key" "$(cat "$work/keys/llm-key" 2>/dev/null)" "$key"
+  printf 'LOCAL_LLM_API_KEY_FILE=%s/abs-key\n' "$work" >>"$work/.env"
+  (cd "$work" && bash ./install.sh --yes --print-env-only </dev/null >/dev/null 2>&1)
+  check_exact "an absolute LOCAL_LLM_API_KEY_FILE is used as it is" "$(cat "$work/abs-key" 2>/dev/null)" "$key"
+  # A key file written by hand with a character .env cannot hold as written is refused before anything changes.
+  printf 'k$y\n' >"$work/abs-key"; before="$(cat "$work/.env")"
+  out="$(cd "$work" && bash ./install.sh --yes --print-env-only </dev/null 2>&1)" && fail "a key file with shell characters is refused" \
+    || check "a key file with shell characters is refused" "$out" "cannot be saved in .env as written"
+  check_exact "and .env is left as it was" "$(cat "$work/.env")" "$before"
+)
+
+# A re-run keeps the model file .env names (a pinned one other than the default), and names it to the download.
+(
+  work="$TMP_ROOT/ai-mode-model-file"; mkdir -p "$work/scripts"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"; chmod +x "$work/scripts/local-ai-model.sh"
+  group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
+  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\nPIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=k\nLOCAL_LLM_MODEL_FILE=gemma-4-26B_q4_0-it.gguf\n' >"$work/.env"
+  out="$(cd "$work" && bash ./install.sh --yes --print-env-only </dev/null 2>&1)" \
+    && pass "a re-run with a saved model file exits 0" || fail "a re-run with a saved model file exits 0"
+  check_exact "a re-run keeps the saved model file" "$(grep '^LOCAL_LLM_MODEL_FILE=' "$work/.env" | tail -1)" \
+    "LOCAL_LLM_MODEL_FILE=gemma-4-26B_q4_0-it.gguf"
+  check "the download it names is that file's" "$out" "local-ai-model.sh '' gemma-4-26B_q4_0-it.gguf"
+)
+
+# Past --print-env-only, with stand-ins for Docker (it records what `up` is started with, then refuses to start),
+# the model download and the health check. .env was sourced with `set -a` before the AI mode is applied, and Compose
+# prefers the exported values to --env-file's: what the mode changes must reach `up`, not only .env.
+(
+  work="$TMP_ROOT/ai-mode-launch"; mkdir -p "$work/scripts" "$work/run" "$work/models"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\necho "model $2 umask $(umask)" >>"%s/model.log"\n' "$work" >"$work/scripts/local-ai-model.sh"
+  {
+    printf '#!/bin/sh\n'
+    printf 'case "$1 $2" in\n  "--version "*) echo "Docker version 27.0.0"; exit 0 ;;\n'
+    printf '  "compose version") echo "2.29.0"; exit 0 ;;\n  "info "*) exit 0 ;;\n  "volume "*) exit 1 ;;\nesac\n'
+    printf 'case " $* " in *" rm "*) echo "$*" >>"%s/rm.log" ;;\nesac\n' "$work"
+    printf 'case " $* " in *" up "*) echo "up url=$PIPESHUB_LOCAL_LLM_URL key=$LOCAL_LLM_API_KEY private=$PIPESHUB_PRIVATE_AI_MODES model=$LOCAL_LLM_MODEL_FILE" >>"%s/up.log"; exit 1 ;;\n' "$work"
+    printf '  *" run "*|*" pull "*|*" start "*) exit 1 ;;\nesac\nexit 0\n'
+  } >"$work/run/docker"
+  printf '#!/bin/sh\nexit 7\n' >"$work/run/curl"
+  chmod +x "$work/scripts/local-ai-model.sh" "$work/run/docker" "$work/run/curl"
+  group_shim "$work" "$(id -un)" ""
+  base_env="IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=39978\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,local-ai\nLOCAL_LLM_MODELS_DIR=$work/models\n"
+  # A bundled install, its Private modes since switched off by the admin, moved to a model server on another machine.
+  printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=false\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=old-key\n" >"$work/.env"
+  printf 'remote-key\n' >"$work/model.key"
+  out="$(cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --ai-mode cpu --model-url http://10.1.2.3:18080/v1 \
+    --model-key-file model.key --yes </dev/null 2>&1)"
+  up="$(cat "$work/up.log" 2>/dev/null)"
+  check "the installer goes on to start the stack" "$up" "up url="
+  check "Compose is started with the new model server's URL" "$up" "url=http://10.1.2.3:18080/v1 "
+  check "and its key" "$up" "key=remote-key "
+  check "and Private modes on again" "$up" "private=true "
+  # Compose leaves a running service of a profile that is no longer selected: the bundled server is removed, not left
+  # holding its model in memory.
+  check "moving off the bundled server removes it before the start" "$(cat "$work/rm.log" 2>/dev/null)" \
+    "--profile local-ai rm -f -s local-llm"
+  # A re-run of a bundled install whose .env names the other pinned model: that file reaches the download and Compose.
+  : >"$work/up.log"; : >"$work/rm.log"
+  printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=k\nLOCAL_LLM_MODEL_FILE=gemma-4-26B_q4_0-it.gguf\n" >"$work/.env"
+  out="$(cd "$work" && umask 077 && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null 2>&1)"
+  check "the download is given the saved model file" "$(cat "$work/model.log" 2>/dev/null)" "model gemma-4-26B_q4_0-it.gguf "
+  check "and downloads it readable by the server's own user, whatever the caller's umask" "$(cat "$work/model.log" 2>/dev/null)" "umask 0022"
+  check "Compose is started with that model file" "$(cat "$work/up.log" 2>/dev/null)" "model=gemma-4-26B_q4_0-it.gguf"
+  [[ ! -s "$work/rm.log" ]] && pass "a bundled re-run leaves its server alone" || fail "a bundled re-run leaves its server alone"
+  # --print-env-only starts nothing, so it removes nothing either.
+  printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=k\n" >"$work/.env"
+  (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --ai-mode cloud --yes --print-env-only </dev/null >/dev/null 2>&1)
+  [[ ! -s "$work/rm.log" ]] && pass "--print-env-only removes no server" || fail "--print-env-only removes no server"
+  # A launch that never ran the bundled server (here a cloud install) has none to remove.
+  printf "${base_env}PIPESHUB_AI_MODE=\nPIPESHUB_LOCAL_LLM_URL=\n" | sed 's/,local-ai//' >"$work/.env"
+  (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null >/dev/null 2>&1)
+  [[ ! -s "$work/rm.log" ]] && pass "a cloud install that never ran the bundled server removes nothing" \
+    || fail "a cloud install that never ran the bundled server removes nothing"
+)
+
 # Not as root, the key file is readable by the server's group (the installer's). Only a group no one else is in may
 # read it: a shared or common group, one this user is not in, or one that cannot be checked is refused, before the
-# key is written, with the two ways out (sudo, or LOCAL_LLM_GID).
+# key is written, with the two ways out (sudo, or LOCAL_LLM_GID). Root is never asked about a group: skipped as root.
 (
+  [[ "$(id -u)" != 0 ]] || { pass "the key group's checks when not installed as root (skipped: these tests run as root)"; exit 0; }
   work="$TMP_ROOT/ai-mode-group"; mkdir -p "$work/scripts"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
@@ -3053,6 +3185,14 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   mkdir -p "$work/bin"; printf '#!/bin/sh\nexit 2\n' >"$work/bin/getent"; chmod +x "$work/bin/getent"
   out="$(cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --ai-mode cpu --yes --print-env-only </dev/null 2>&1)" \
     && fail "a group that cannot be checked is refused" || check "a group that cannot be checked is refused" "$out" "Re-run with sudo"
+  # The group is found and only this user is in it, but the accounts cannot be listed: whose primary group it is
+  # cannot be checked, so it is refused too.
+  mkdir -p "$work/no-passwd"; printf '#!/bin/sh\ncase "$1" in group) echo "mine:x:$2:" ;; *) exit 2 ;; esac\n' >"$work/no-passwd/getent"
+  chmod +x "$work/no-passwd/getent"
+  out="$(cd "$work" && PATH="$work/no-passwd:$PATH" bash ./install.sh --ai-mode cpu --yes --print-env-only </dev/null 2>&1)" \
+    && fail "a group whose accounts cannot be listed is refused" \
+    || check "a group whose accounts cannot be listed is refused" "$out" "Re-run with sudo"
+  [[ ! -e "$work/local-ai/api-key" ]] && pass "and no key is written" || fail "and no key is written"
   rm -rf "$work/local-ai" "$work/bin"; printf "$base_env" >"$work/.env"
   group_shim "$work" "$(id -un)" "$(id -un)"
   (cd "$work" && PATH="$work/bin:$PATH" LOCAL_LLM_GID="$(id -g)" bash ./install.sh --ai-mode cpu --yes --print-env-only </dev/null >/dev/null 2>&1) \

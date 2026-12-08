@@ -28,6 +28,7 @@ from app.services.model_identity.principal import user_principal
 from app.services.model_identity.workload import Workload
 from tests.support.ai_mode_world import ModeConfig
 from tests.support.fake_llama import FakeLlama
+from tests.support.log_capture import assert_not_logged
 
 ENDPOINT = "http://llm.internal:8080/v1"
 ENTRY = {
@@ -160,14 +161,12 @@ async def test_counts_are_logged_and_the_salt_never_is(caplog: pytest.LogCapture
     assert len(lines) == 1
     assert isinstance(lines[0].prompt_n, int) and isinstance(lines[0].cache_n, int)
     salt = server.bodies[0]["messages"][1]["content"].split("id=", 1)[1].split("/>", 1)[0]
-    for record in caplog.records:
-        text = json.dumps(record.__dict__, default=str)
-        assert salt not in text and "secret question text" not in text
+    assert_not_logged(caplog.records, salt, "secret question text")
 
 
 async def test_a_call_past_its_time_limit_is_ended_and_its_slot_freed(monkeypatch: pytest.MonkeyPatch) -> None:
     async def slow(request: httpx.Request) -> httpx.Response:
-        await asyncio.sleep(5)
+        await asyncio.Event().wait()  # never answers: the call's time limit ends it
         return httpx.Response(200, json={})
 
     async def short_budget(*_: object, **__: object) -> EndpointBudget:
@@ -181,7 +180,7 @@ async def test_a_call_past_its_time_limit_is_ended_and_its_slot_freed(monkeypatc
         await _ask(client, [STATIC, {"role": "user", "content": "q"}])
     from app.ai_mode.slots import lease_for
 
-    assert lease_for("http://llm.internal:8080", 1, ttl_s=1).held() == 0
+    assert lease_for("http://llm.internal:8080", 1).held() == 0
 
 
 async def test_a_fresh_call_reusing_more_than_the_prefix_trips_the_alarm(caplog: pytest.LogCaptureFixture) -> None:
@@ -217,6 +216,46 @@ async def test_warm_up_sends_only_the_shared_prefix_and_a_random_nonce() -> None
         nonce = body["messages"][1]["content"]
         assert nonce.startswith("<conversation id=") and "u1" not in nonce and "private words" not in nonce
     assert all(h.get("authorization") == "Bearer server-key" for h in server.headers)
+
+
+@pytest.mark.parametrize("mode", ["cloud", "cpu"])
+async def test_a_responses_api_request_is_refused_in_a_private_mode_only(mode: str) -> None:
+    """A Responses body has no ``messages`` to salt and no ``max_tokens`` to lower: a Private mode does not send it
+    without them. Cloud sends it untouched."""
+    from app.ai_mode.guard import LocalityRefused
+
+    server = FakeLlama()
+    _, client = await _world(mode, server)
+    sent: list[bytes] = []
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request.content)
+        return httpx.Response(200, json={"output": []})
+
+    client._transport._inner = httpx.MockTransport(answer)
+    body = {"model": "gemma", "input": [{"role": "user", "content": "q"}], "max_output_tokens": 4000}
+    with bind_call_context(_ctx("u1", "x")):
+        if mode == "cloud":
+            await client.post(f"{ENDPOINT}/responses", json=body)
+            assert sent == [httpx.Request("POST", f"{ENDPOINT}/responses", json=body).content]
+            return
+        with pytest.raises(LocalityRefused, match="Responses API"):
+            await client.post(f"{ENDPOINT}/responses", json=body)
+    assert sent == []
+
+
+async def test_the_blocking_wire_refuses_a_responses_request_once_the_org_was_seen_private() -> None:
+    from app.ai_mode.guard import LocalityRefused
+    from app.ai_mode.local_wire import LocalRuntimeSyncTransport
+
+    sent: list[httpx.Request] = []
+    client = httpx.Client(transport=LocalRuntimeSyncTransport(httpx.MockTransport(lambda r: sent.append(r) or httpx.Response(200))))
+    config = ModeConfig("cpu", ai_models={"llm": [ENTRY]})
+    runtime.remember_config_service(config)
+    await runtime.resolve_for_call(config, "org-1")
+    with bind_call_context(_ctx("u1", "x")), pytest.raises(LocalityRefused):
+        client.post(f"{ENDPOINT}/responses", json={"model": "gemma", "input": "q"})
+    assert sent == []
 
 
 async def test_a_private_call_without_the_secret_is_refused_before_it_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -277,7 +316,7 @@ async def test_sdk_retries_share_the_call_time_limit(monkeypatch: pytest.MonkeyP
     async def slow(request: httpx.Request) -> httpx.Response:
         nonlocal sends
         sends += 1
-        await asyncio.sleep(5)
+        await asyncio.Event().wait()  # never answers: the call's time limit ends it
         return httpx.Response(200, json={})
 
     async def short_budget(*_: object, **__: object) -> EndpointBudget:
@@ -326,6 +365,38 @@ async def test_a_timed_out_call_is_sent_once_by_the_sdk_and_the_agent_retry(monk
     with bind_call_context(_ctx("u1", "x")), pytest.raises(TransportError):
         await retry(model_call)
     assert sends == 1
+
+
+async def test_a_switch_to_cloud_during_the_retry_wait_does_not_resend_a_timed_out_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Private call timed out once sent; the org switches to Cloud before the SDK's retry. The retry is not sent (the
+    server may still be working on the first send), and the next call, a new one, goes out to Cloud as it came."""
+    import openai
+
+    server = FakeLlama(total_slots=1)
+    config, client = await _world("cpu", server)
+    inner = client._transport._inner
+    sends = 0
+
+    async def times_out_then_answers(request: httpx.Request) -> httpx.Response:
+        nonlocal sends
+        sends += 1
+        if sends == 1:
+            config.set_mode("cloud")
+            raise httpx.ReadTimeout("no answer in time", request=request)
+        return await inner.handle_async_request(request)
+
+    client._transport._inner = httpx.MockTransport(times_out_then_answers)
+    sdk = _sdk_client(client, monkeypatch)
+    question = [STATIC, {"role": "user", "content": "q"}]
+    with bind_call_context(_ctx("u1", "x")):
+        with pytest.raises(openai.APITimeoutError):
+            await sdk.chat.completions.create(model="gemma", messages=question)
+        assert sends == 1
+        await sdk.chat.completions.create(model="gemma", messages=question)
+    assert sends == 2
+    assert server.bodies[-1]["messages"] == question
 
 
 async def test_a_retry_within_the_time_limit_is_still_sent(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -420,25 +491,124 @@ async def test_a_probe_after_a_restart_does_not_hide_the_cold_slots() -> None:
     assert paid <= 1, f"{paid} new conversations paid the shared prefix after the restart"
 
 
+async def _ask_with_key(client: httpx.AsyncClient, key: str, messages: list[dict[str, Any]]) -> httpx.Response:
+    body = {"model": "gemma", "messages": messages, "tools": TOOLS}
+    response = await client.post(f"{ENDPOINT}/chat/completions", json=body, headers={"Authorization": f"Bearer {key}"})
+    await response.aread()
+    await response.aclose()
+    return response
+
+
+async def test_a_rotated_server_key_reaches_the_warm_up_of_an_unchanged_prefix() -> None:
+    """The server's key rotates; chat requests carry the new key with the same system prompt and tools. When a restart
+    then empties the slots, the warm-up must send the new key, not the one the prefix was first seen with."""
+    server = FakeLlama(total_slots=3, api_key="old-key")
+    _, client = await _world("cpu", server)
+    question = [STATIC, {"role": "user", "content": "what is the policy?"}]
+    with bind_call_context(_ctx("u1", "a")):
+        await _ask_with_key(client, "old-key", question)
+    await _warmed()
+    server.api_key = "new-key"
+    server.slots = [[] for _ in range(server.total_slots)]  # the server restarted with its new key
+    warm_before = sum(b["max_tokens"] == 1 for b in server.bodies)
+    with bind_call_context(_ctx("u1", "a")):
+        assert (await _ask_with_key(client, "new-key", question)).json()["timings"]["cache_n"] == 0
+    await _warmed()
+    assert sum(b["max_tokens"] == 1 for b in server.bodies) - warm_before == server.total_slots - 1
+
+
+async def test_a_warm_up_after_a_probe_uses_the_key_the_probe_used() -> None:
+    server = FakeLlama(total_slots=2, api_key="new-key")
+    config, client = await _world("cpu", server)
+    with bind_call_context(_ctx("u1", "a")):
+        await _ask_with_key(client, "old-key", [STATIC, {"role": "user", "content": "q"}])  # refused: a stale key
+    await _warmed()
+    assert not [b for b in server.bodies if b["max_tokens"] == 1]
+    caps = await CapsStore(config).get(ENDPOINT)
+    assert caps is not None
+    assert await local_wire.warm_endpoint(ENDPOINT, "new-key", caps) == 1  # the slot no conversation used
+
+
+async def test_a_warm_up_has_one_time_limit_for_headers_and_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Headers and body each within the limit but not together: the warm-up still ends at the limit (its lease must
+    not outlive it), and its answer is closed before its slot is freed."""
+    from app.ai_mode.slots import lease_for
+
+    server = FakeLlama(total_slots=1)
+    _, client = await _world("cpu", server)
+    with bind_call_context(_ctx("u1", "a")):
+        await _ask(client, [STATIC, {"role": "user", "content": "q"}])
+    await _warmed()
+    monkeypatch.setattr(local_wire, "WARM_TIMEOUT_S", 0.3)
+    pool = lease_for("http://llm.internal:8080", 1)
+    order: list[str] = []
+    real_release = pool.release
+    monkeypatch.setattr(pool, "release", lambda lease: (order.append("released"), real_release(lease)))
+
+    class SlowBody(httpx.AsyncByteStream):
+        async def __aiter__(self):  # noqa: ANN204
+            await asyncio.sleep(0.2)  # the server's own pace, not a wait of this test
+            yield b"{}"
+
+        async def aclose(self) -> None:
+            order.append("closed")
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.2)
+        return httpx.Response(200, stream=SlowBody())
+
+    client._transport._inner = httpx.MockTransport(slow)
+    local_wire._prefixes["http://llm.internal:8080"].warmed.clear()  # the server restarted
+    with pytest.raises(TimeoutError):
+        await local_wire._warm("http://llm.internal:8080", restarted=True)
+    assert order == ["closed", "released"]
+    assert pool.held() == 0
+
+
 async def test_a_restart_found_during_a_warm_up_is_not_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
     """A warm-up already running (after a probe) must not swallow the restart a call just found: the restart pass,
     which also refills the slots conversations used, runs after it."""
     calls: list[bool] = []
     hold = asyncio.Event()
 
+    entered = asyncio.Event()
+
     async def warm(key: str, *, restarted: bool = False) -> int:
         calls.append(restarted)
         if len(calls) == 1:
+            entered.set()
             await hold.wait()
         return 0
 
     monkeypatch.setattr(local_wire, "_warm", warm)
     local_wire._schedule_warm("http://llm.internal:8080")
-    await asyncio.sleep(0)
+    await entered.wait()
     local_wire._schedule_warm("http://llm.internal:8080", restarted=True)
     hold.set()
     await _warmed()
     assert calls == [False, True]
+
+
+@pytest.mark.parametrize("floor", [None, "cpu"], ids=["no-floor", "private-floor"])
+async def test_without_a_configuration_service_the_deployment_floor_decides(
+    floor: str | None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A process with no configuration service has no stored mode: with no Private floor it is cloud and the request
+    goes out byte for byte; under a Private floor it is salted."""
+    if floor is None:
+        monkeypatch.delenv("PIPESHUB_AI_MODE", raising=False)
+    else:
+        monkeypatch.setenv("PIPESHUB_AI_MODE", floor)
+    runtime.reset_for_tests()
+    server = FakeLlama()
+    client = httpx.AsyncClient(transport=LocalRuntimeTransport(server.transport(), ENDPOINT, ENTRY))
+    body = {"model": "gemma", "messages": [STATIC, {"role": "user", "content": "q"}]}
+    with bind_call_context(_ctx("u1", "x")):
+        await client.post(f"{ENDPOINT}/chat/completions", json=body)
+    if floor is None:
+        assert server.raw == [httpx.Request("POST", f"{ENDPOINT}/chat/completions", json=body).content]
+    else:
+        assert server.bodies[0]["messages"][1]["content"].startswith("<conversation id=")
 
 
 async def test_a_call_is_salted_when_the_mode_cannot_be_read() -> None:
@@ -458,3 +628,178 @@ async def test_a_call_is_salted_when_the_mode_cannot_be_read() -> None:
     lines = [b["messages"][1]["content"].split("\n", 1)[0] for b in server.bodies]
     assert all(re.fullmatch(r"<conversation id=[0-9a-f]{32}/>", line) for line in lines), lines
     assert lines[0] != lines[1]
+
+
+@pytest.mark.parametrize("floor", [None, "cpu"], ids=["no-floor", "private-floor"])
+def test_the_blocking_wire_acts_on_the_mode_its_request_hook_decided(
+    floor: str | None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no configuration service there is no observation of the org's mode: the hook decides by the deployment
+    floor, and the wire acts on that decision. Only a confirmed cloud sends untouched; a Private floor salts a chat
+    request and refuses a Responses one."""
+    from app.ai_mode.guard import LocalityRefused, guard_http_client
+    from app.ai_mode.local_wire import LocalRuntimeSyncTransport
+
+    if floor is None:
+        monkeypatch.delenv("PIPESHUB_AI_MODE", raising=False)
+    else:
+        monkeypatch.setenv("PIPESHUB_AI_MODE", floor)
+    runtime.reset_for_tests()
+    sent: list[httpx.Request] = []
+    client = httpx.Client(transport=LocalRuntimeSyncTransport(httpx.MockTransport(lambda r: sent.append(r) or httpx.Response(200))))
+    guard_http_client(client, "llm", "openAICompatible", ENTRY)
+    body = {"model": "gemma", "messages": [STATIC, {"role": "user", "content": "q"}]}
+    with bind_call_context(_ctx("u1", "x")):
+        client.post(f"{ENDPOINT}/chat/completions", json=body)
+        if floor is None:
+            client.post(f"{ENDPOINT}/responses", json={"model": "gemma", "input": "q"})
+        else:
+            with pytest.raises(LocalityRefused, match="Responses API"):
+                client.post(f"{ENDPOINT}/responses", json={"model": "gemma", "input": "q"})
+    if floor is None:
+        assert sent[0].content == httpx.Request("POST", f"{ENDPOINT}/chat/completions", json=body).content
+        assert len(sent) == 2
+    else:
+        assert json.loads(sent[0].content)["messages"][1]["content"].startswith("<conversation id=")
+        assert len(sent) == 1
+
+
+def test_the_blocking_wire_salts_a_request_whose_mode_is_undecided(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A client without the guard's hook: the wire decides itself and an undecided mode is not taken for cloud."""
+    from app.ai_mode import guard
+    from app.ai_mode.local_wire import LocalRuntimeSyncTransport
+
+    monkeypatch.setattr(guard, "_private_now_sync", lambda: None)
+    sent: list[httpx.Request] = []
+    client = httpx.Client(transport=LocalRuntimeSyncTransport(httpx.MockTransport(lambda r: sent.append(r) or httpx.Response(200))))
+    with bind_call_context(_ctx("u1", "x")):
+        client.post(f"{ENDPOINT}/chat/completions", json={"model": "gemma", "messages": [{"role": "user", "content": "q"}]})
+    assert json.loads(sent[0].content)["messages"][0]["content"].startswith("<conversation id=")
+
+
+async def test_models_sharing_one_client_are_each_budgeted_by_their_own_capacity() -> None:
+    """LangChain shares one HTTP client between models at one endpoint and timeout. The larger model is built first;
+    the smaller one's calls must still get the smaller output cap."""
+    from app.utils.aimodels import get_generator_model
+
+    def entry(key: str, model: str) -> dict[str, Any]:
+        return {**ENTRY, "modelKey": key, "isDefault": key == "big",
+                "configuration": {**ENTRY["configuration"], "model": model}}
+
+    big, small = entry("big", "gemma-big"), entry("small", "gemma-small")
+    config = ModeConfig("cpu", ai_models={"llm": [big, small]})
+    runtime.remember_config_service(config)
+    store = CapsStore(config)
+    await store.put(ENDPOINT, EndpointCaps("vllm", 32768, None, "gemma-big", "b", 1e12), "gemma-big")
+    await store.put(ENDPOINT, EndpointCaps("vllm", 1024, None, "gemma-small", "b", 1e12), "gemma-small")
+    big_llm = get_generator_model("openAICompatible", big)
+    small_llm = get_generator_model("openAICompatible", small)
+    client = local_runtime_async_client(small_llm)
+    assert client is not None and client is local_runtime_async_client(big_llm)
+    server = FakeLlama()
+    original = client._transport._inner
+    client._transport._inner = server.transport()
+    try:
+        with bind_call_context(_ctx("u1", "x")):
+            await small_llm.ainvoke([("human", "hello")], max_tokens=4000)
+            await big_llm.ainvoke([("human", "hello")], max_tokens=4000)
+    finally:
+        client._transport._inner = original
+    sent = [(b["model"], b["max_completion_tokens"]) for b in server.bodies]
+    assert sent == [("gemma-small", 256), ("gemma-big", 500)]
+
+
+OLLAMA_ENDPOINT = "http://ollama.internal:11434"
+OLLAMA_ENTRY = {
+    "provider": "ollama", "modelKey": "o1", "isDefault": True, "locality": "local",
+    "configuration": {"endpoint": OLLAMA_ENDPOINT, "model": "gemma3"},
+}
+
+
+async def _ollama_world(mode: str) -> tuple[ModeConfig, httpx.AsyncClient, list[bytes]]:
+    config = ModeConfig(mode, ai_models={"llm": [OLLAMA_ENTRY]})
+    runtime.remember_config_service(config)  # held weakly: the caller keeps it
+    sent: list[bytes] = []
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request.content)
+        return httpx.Response(200, json={"message": {"role": "assistant", "content": "ok"}, "done": True})
+
+    client = httpx.AsyncClient(
+        transport=LocalRuntimeTransport(httpx.MockTransport(answer), OLLAMA_ENDPOINT, OLLAMA_ENTRY),
+    )
+    return config, client, sent
+
+
+async def test_native_ollama_chat_in_cloud_mode_sends_the_same_bytes() -> None:
+    _config, client, sent = await _ollama_world("cloud")
+    body = {"model": "gemma3", "messages": [STATIC, {"role": "user", "content": "hi"}], "options": {"num_predict": 4000}}
+    with bind_call_context(_ctx("u1", "x")):
+        await client.post(f"{OLLAMA_ENDPOINT}/api/chat", json=body)
+    assert sent == [httpx.Request("POST", f"{OLLAMA_ENDPOINT}/api/chat", json=body).content]
+
+
+@pytest.mark.parametrize(("asked", "sent_limit"), [(4000, 500), (100, 100), (-1, 500), (None, 500)])
+async def test_native_ollama_chat_in_a_private_mode_is_salted_and_its_output_lowered(
+    asked: int | None, sent_limit: int,
+) -> None:
+    _config, client, sent = await _ollama_world("cpu")
+    body: dict[str, Any] = {"model": "gemma3", "messages": [STATIC, {"role": "user", "content": "what is the policy?"}]}
+    if asked is not None:
+        body["options"] = {"num_predict": asked, "temperature": 0}
+    with bind_call_context(_ctx("u1", "x")):
+        await client.post(f"{OLLAMA_ENDPOINT}/api/chat", json=body)
+    out = json.loads(sent[0])
+    assert out["messages"][0] == STATIC
+    assert out["messages"][1]["content"].startswith("<conversation id=")
+    assert out["messages"][1]["content"].endswith("\nwhat is the policy?")
+    assert out["options"]["num_predict"] == sent_limit
+    assert "max_tokens" not in out and "id_slot" not in out and "cache_prompt" not in out
+
+
+async def test_native_ollama_chat_past_its_time_limit_is_ended(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def short_budget(*_: object, **__: object) -> EndpointBudget:
+        return EndpointBudget(4000, 1200, 1200, 500, 0.05)
+
+    monkeypatch.setattr(local_wire, "budget_for", short_budget)
+    config = ModeConfig("cpu", ai_models={"llm": [OLLAMA_ENTRY]})
+    runtime.remember_config_service(config)
+
+    async def never(request: httpx.Request) -> httpx.Response:
+        await asyncio.Event().wait()  # never answers: the call's time limit ends it
+        return httpx.Response(200)
+
+    client = httpx.AsyncClient(
+        transport=LocalRuntimeTransport(httpx.MockTransport(never), OLLAMA_ENDPOINT, OLLAMA_ENTRY),
+    )
+    body = {"model": "gemma3", "messages": [{"role": "user", "content": "q"}]}
+    with bind_call_context(_ctx("u1", "x")), pytest.raises(local_wire.CallTimedOut):
+        await client.post(f"{OLLAMA_ENDPOINT}/api/chat", json=body)
+
+
+async def test_a_chat_ollama_model_built_by_the_funnel_sends_through_the_wire() -> None:
+    from app.utils.aimodels import get_generator_model
+
+    config = ModeConfig("cpu", ai_models={"llm": [OLLAMA_ENTRY]})
+    runtime.remember_config_service(config)
+    llm = get_generator_model("ollama", OLLAMA_ENTRY)
+    client = local_runtime_async_client(llm)
+    assert client is not None
+    sent: list[dict[str, Any]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "model": "gemma3", "created_at": "2026-01-01T00:00:00Z", "done": True, "done_reason": "stop",
+            "message": {"role": "assistant", "content": "ok"},
+        })
+
+    original = client._transport._inner
+    client._transport._inner = httpx.MockTransport(answer)
+    try:
+        with bind_call_context(_ctx("u1", "x")):
+            await llm.ainvoke([("system", STATIC["content"]), ("human", "hello")])
+    finally:
+        client._transport._inner = original
+    assert sent[0]["messages"][1]["content"].startswith("<conversation id=")
+    assert sent[0]["options"]["num_predict"] == 500

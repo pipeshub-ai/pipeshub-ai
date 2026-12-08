@@ -856,6 +856,7 @@
       "fileTypeNotSupported": "फ़ाइल प्रकार समर्थित नहीं",
       "notStarted": "शुरू नहीं हुआ",
       "queued": "कतार में",
+      "waitingForParsingCapacity": "पार्सिंग क्षमता की प्रतीक्षा है। इंडेक्सिंग अपने आप जारी रहती है।",
       "manualIndexing": "मैन्युअल इंडेक्सिंग",
       "empty": "खाली",
       "paused": "रोका गया",

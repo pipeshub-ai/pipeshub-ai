@@ -7,9 +7,10 @@ only one, and an edition that keeps one per org answers its own default for an e
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import weakref
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 if TYPE_CHECKING:
     from app.ai_mode.resolver import AiModeResolver, ResolvedMode
@@ -20,8 +21,9 @@ _lock = threading.Lock()
 _resolvers: dict[int, tuple[Any, AiModeResolver]] = {}
 # The configuration service the model funnel last checked a model with: what a model's wire reads the mode through.
 _process_config: weakref.ref[Any] | None = None
-# Whether each org's mode was Private when last resolved for a model call, for code that cannot await a read.
-_last_private: dict[str, bool] = {}
+# The event loop model calls last resolved the mode on: where a blocking client in a worker thread has it read.
+_process_loop: weakref.ref[asyncio.AbstractEventLoop] | None = None
+BLOCKING_RESOLVE_TIMEOUT_S: Final = 10.0
 
 
 class _ChangeFeedView:
@@ -77,14 +79,33 @@ def process_config_service() -> Any | None:  # noqa: ANN401
     return ref() if ref is not None else None
 
 
-def note_mode(org_id: str, *, private: bool) -> None:
-    with _lock:
-        _last_private[org_id] = private
-
-
 def last_known_private(org_id: str) -> bool | None:
-    with _lock:
-        return _last_private.get(org_id)
+    """Whether the org's mode was Private when last read, while no change was announced since; None otherwise."""
+    config_service = process_config_service()
+    return shared_resolver(config_service).last_private(org_id) if config_service is not None else None
+
+
+def resolve_blocking(org_id: str) -> bool | None:
+    """Whether the org's mode is Private, read on the process's event loop from a thread that is not that loop's.
+    None on the loop's own thread (it cannot wait for itself) or before any model call resolved a mode. Raises
+    ``AiModeUnavailable`` when it cannot be decided."""
+    from app.ai_mode.errors import AiModeUnavailable
+
+    config_service = process_config_service()
+    loop = _process_loop() if _process_loop is not None else None
+    if config_service is None or loop is None or loop.is_closed() or not loop.is_running():
+        return None
+    try:
+        if asyncio.get_running_loop() is loop:
+            return None
+    except RuntimeError:
+        pass
+    future = asyncio.run_coroutine_threadsafe(resolve_for_call(config_service, org_id), loop)
+    try:
+        return future.result(BLOCKING_RESOLVE_TIMEOUT_S).private
+    except TimeoutError as exc:
+        future.cancel()
+        raise AiModeUnavailable("transient") from exc
 
 
 def call_org_id() -> str:
@@ -117,16 +138,16 @@ def call_is_interactive() -> bool:
 
 async def resolve_for_call(config_service: Any, org_id: str | None = None) -> ResolvedMode:  # noqa: ANN401
     """The mode for this call's org. Raises ``AiModeUnavailable`` when it cannot be decided."""
+    global _process_loop  # noqa: PLW0603 - one event loop serves a process's model calls
     org = org_id if org_id is not None else call_org_id()
     remember_config_service(config_service)
-    resolved = await shared_resolver(config_service).resolve(org)
-    note_mode(org, private=resolved.private)
-    return resolved
+    _process_loop = weakref.ref(asyncio.get_running_loop())
+    return await shared_resolver(config_service).resolve(org)
 
 
 def reset_for_tests() -> None:
-    global _process_config  # noqa: PLW0603
+    global _process_config, _process_loop  # noqa: PLW0603
     with _lock:
         _resolvers.clear()
-        _last_private.clear()
     _process_config = None
+    _process_loop = None

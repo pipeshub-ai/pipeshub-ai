@@ -75,8 +75,13 @@ PATH="$TMP_ROOT/own-group:$PATH"
   key="$(cat "$dir/secrets/api-key")"
   [[ ${#key} -ge 32 ]] && pass "a key is generated" || fail "a key is generated"
   mode="$(stat -c %a "$dir/secrets/api-key" 2>/dev/null || stat -f %Lp "$dir/secrets/api-key")"
-  check "the key file is the installer's, readable by its group (0640) when not installed as root" "$mode" "640"
-  check "the server reads it with the installer's group" "$env_text" "MODEL_SERVER_GID=$(id -g)"
+  # Not as root only: as root the key goes to the server's user, 0600 (tested with a stand-in root identity below).
+  if [[ "$(id -u)" == 0 ]]; then
+    pass "the key file's mode and group when not installed as root (skipped: these tests run as root)"
+  else
+    check "the key file is the installer's, readable by its group (0640) when not installed as root" "$mode" "640"
+    check "the server reads it with the installer's group" "$env_text" "MODEL_SERVER_GID=$(id -g)"
+  fi
   refute "the server's user is not the installer's" "$env_text" "MODEL_SERVER_UID="
   env_mode="$(stat -c %a "$dir/.env" 2>/dev/null || stat -f %Lp "$dir/.env")"
   check ".env is 0600" "$env_mode" "600"
@@ -162,8 +167,10 @@ PATH="$TMP_ROOT/own-group:$PATH"
 )
 
 # Not as root, the key file is readable by the server's group. Only a group no one else is in may read it: a shared
-# or common group, or one this user is not in, is refused before the key is written, with the two ways out.
+# or common group, or one this user is not in, is refused before the key is written, with the two ways out. Root is
+# never asked about a group: skipped as root.
 (
+  [[ "$(id -u)" != 0 ]] || { pass "the key group's checks when not installed as root (skipped: these tests run as root)"; exit 0; }
   for c in "a primary group with other members|devs|$(id -un),alice|" \
            "a primary group another account also has|devs||carol:x:4242:$(id -g)::/home/carol:/bin/sh" \
            "a common primary group (users)|users||" "a common primary group (staff)|staff||"; do
@@ -175,6 +182,13 @@ PATH="$TMP_ROOT/own-group:$PATH"
     check "$desc: the refusal names MODEL_SERVER_GID" "$out" "MODEL_SERVER_GID"
     [[ ! -e "$dir/secrets/api-key" && ! -e "$dir/.env" ]] && pass "$desc: nothing is written" || fail "$desc: nothing is written"
   done
+  # The group is found and only this user is in it, but the accounts cannot be listed: refused, as unchecked.
+  dir="$(copy group-no-passwd)"; mkdir -p "$dir/bin"
+  printf '#!/bin/sh\ncase "$1" in group) echo "mine:x:$2:" ;; *) exit 2 ;; esac\n' >"$dir/bin/getent"; chmod +x "$dir/bin/getent"
+  out="$(PATH="$dir/bin:$PATH" bash "$dir/install-model-server.sh" --mode cpu --bind 10.0.0.5 --print-env-only 2>&1)" \
+    && fail "a group whose accounts cannot be listed is refused" \
+    || check "a group whose accounts cannot be listed is refused" "$out" "Re-run with sudo"
+  [[ ! -e "$dir/secrets/api-key" ]] && pass "and no key is written" || fail "and no key is written"
   dir="$(copy group-not-mine)"
   out="$(MODEL_SERVER_GID=4242 bash "$dir/install-model-server.sh" --mode cpu --bind 10.0.0.5 --print-env-only 2>&1)" \
     && fail "a MODEL_SERVER_GID this user is not in is refused" || check "a MODEL_SERVER_GID this user is not in is refused" "$out" "MODEL_SERVER_GID"
@@ -182,6 +196,82 @@ PATH="$TMP_ROOT/own-group:$PATH"
   MODEL_SERVER_GID="$(id -g)" bash "$dir/install-model-server.sh" --mode cpu --bind 10.0.0.5 --print-env-only >/dev/null 2>&1 \
     && pass "a MODEL_SERVER_GID only this user is in is accepted" || fail "a MODEL_SERVER_GID only this user is in is accepted"
   check "the server runs with that group" "$(cat "$dir/.env" 2>/dev/null)" "MODEL_SERVER_GID=$(id -g)"
+)
+
+# A full run, with stand-ins for the download, Docker (it records each call) and the health check.
+(
+  dir="$(copy run)"; bin="$TMP_ROOT/run-bin"; mkdir -p "$bin"
+  printf '#!/bin/sh\n[ -z "$FAIL_DOWNLOAD" ] || exit 1\nmkdir -p "$1" && echo weights >"$1/$2"\n' \
+    >"$dir/../docker-compose/scripts/local-ai-model.sh"
+  printf '#!/bin/sh\necho "$*" >>"%s/docker.log"\necho "$BIND_ADDRESS $PORT $COMPOSE_PROFILES $MODELS_DIR" >>"%s/docker.env"\ncase "$*" in *" up "*) [ -z "$FAIL_UP" ] || exit 1 ;; esac\n' "$dir" "$dir" >"$bin/docker"
+  printf '#!/bin/sh\nexit 0\n' >"$bin/curl"
+  chmod +x "$dir/../docker-compose/scripts/local-ai-model.sh" "$bin/docker" "$bin/curl"
+  # The caller's umask is the strictest: the server's own user (10001) must still read the model.
+  umask 077
+  run() { : >"$dir/docker.log"; PATH="$bin:$PATH" bash "$dir/install-model-server.sh" --mode "$1" --bind 10.0.0.5 >/dev/null 2>&1; }
+  run cpu && pass "a full --mode cpu run exits 0" || fail "a full --mode cpu run exits 0"
+  perms="$(stat -c %a "$dir/models" "$dir/models/gemma-4-E4B_q4_0-it.gguf" 2>/dev/null \
+    || stat -f %Lp "$dir/models" "$dir/models/gemma-4-E4B_q4_0-it.gguf")"
+  [[ "$perms" == $'755\n644' ]] && pass "the model and its directory are readable by the server's user" \
+    || fail "the model and its directory are readable by the server's user (got ${perms//$'\n'/ })"
+  check ".env stays 0600" "$(stat -c %a "$dir/.env" 2>/dev/null || stat -f %Lp "$dir/.env")" "600"
+  want=640; [[ "$(id -u)" == 0 ]] && want=600
+  check "the key stays private" "$(stat -c %a "$dir/secrets/api-key" 2>/dev/null || stat -f %Lp "$dir/secrets/api-key")" "$want"
+  # Compose does not recreate a container for a changed secret file, and llama.cpp reads the key once: a new key
+  # takes a new container. The other mode's server holds the same port: it is removed first.
+  log="$(cat "$dir/docker.log")"
+  check "a new key recreates the server" "$log" "compose up -d --force-recreate"
+  check "the gpu server is removed before the cpu one starts" "$(head -1 <<<"$log")" "compose --profile gpu rm -f -s llama-gpu"
+  run cpu; log="$(cat "$dir/docker.log")"
+  check "a re-run starts the server" "$log" "compose up -d"
+  refute "a re-run that keeps the key does not recreate the server" "$log" "--force-recreate"
+  run gpu_small; log="$(cat "$dir/docker.log")"
+  check "switching to gpu removes the cpu server first" "$(head -1 <<<"$log")" "compose --profile cpu rm -f -s llama-cpu"
+  check "then starts the gpu one" "$(sed -n 2p <<<"$log")" "compose up -d"
+  rm "$dir/secrets/api-key"; run gpu_small
+  check "rotating the key (README) recreates the server" "$(cat "$dir/docker.log")" "compose up -d --force-recreate"
+  # A rotation whose run stops before the server starts (download or Compose failed) still recreates it next time,
+  # until a server has started with the new key.
+  rm "$dir/secrets/api-key"
+  FAIL_DOWNLOAD=1 run gpu_small && fail "a rotation whose download fails exits non-zero" || pass "a rotation whose download fails exits non-zero"
+  FAIL_UP=1 run gpu_small && fail "a rotation whose docker compose up fails exits non-zero" || pass "a rotation whose docker compose up fails exits non-zero"
+  run gpu_small
+  check "the next run after a failed rotation recreates the server" "$(cat "$dir/docker.log")" "compose up -d --force-recreate"
+  run gpu_small
+  refute "once the new key is applied, a re-run does not recreate the server" "$(cat "$dir/docker.log")" "--force-recreate"
+  # Compose takes a variable from the shell before .env: the checked settings are passed to every call, and up starts
+  # the selected service only.
+  : >"$dir/docker.env"
+  BIND_ADDRESS=0.0.0.0 PORT=80 COMPOSE_PROFILES=gpu MODELS_DIR=/elsewhere run cpu
+  [[ "$(sort -u "$dir/docker.env")" == "10.0.0.5 8080 cpu ./models" ]] \
+    && pass "an exported BIND_ADDRESS, PORT, COMPOSE_PROFILES or MODELS_DIR does not reach Compose" \
+    || fail "an exported BIND_ADDRESS, PORT, COMPOSE_PROFILES or MODELS_DIR does not reach Compose (got $(sort -u "$dir/docker.env" | tr '\n' '|'))"
+  check "up starts the selected service" "$(grep ' up ' "$dir/docker.log")" "up -d llama-cpu"
+  # A relative --models-dir is a directory beside the package for both the download and the Compose mount.
+  : >"$dir/docker.log"
+  PATH="$bin:$PATH" bash "$dir/install-model-server.sh" --mode cpu --bind 10.0.0.5 --models-dir weights >/dev/null 2>&1
+  check "a relative --models-dir is written as a path" "$(cat "$dir/.env")" "MODELS_DIR=./weights"
+  [[ -f "$dir/weights/gemma-4-E4B_q4_0-it.gguf" ]] && pass "and the model is downloaded there" || fail "and the model is downloaded there"
+)
+
+# A re-run keeps the saved address, port, models directory and the settings the installer does not write; --mode
+# writes its own again. Explicit arguments still win. Saved values are read as data, never run.
+(
+  dir="$(copy rerun)"
+  bash "$dir/install-model-server.sh" --mode cpu --bind 10.0.0.6 --port 9090 --models-dir /srv/models --print-env-only >/dev/null 2>&1
+  printf 'MEMORY_LIMIT=40G\nCOMPOSE_PROJECT_NAME=llm\nEXTRA=$(touch %s/ran)\n' "$dir" >>"$dir/.env"
+  rm "$dir/secrets/api-key"
+  bash "$dir/install-model-server.sh" --mode gpu_small --print-env-only >/dev/null 2>&1 \
+    && pass "a rotation with only --mode exits 0" || fail "a rotation with only --mode exits 0"
+  env_text="$(cat "$dir/.env")"
+  for want in BIND_ADDRESS=10.0.0.6 PORT=9090 MODELS_DIR=/srv/models MEMORY_LIMIT=40G COMPOSE_PROJECT_NAME=llm \
+              COMPOSE_PROFILES=gpu SLOTS=4; do
+    check "a rotation keeps or sets $want" "$env_text" "$want"
+  done
+  [[ "$(grep -c '^PORT=' "$dir/.env")" == 1 ]] && pass "each setting is written once" || fail "each setting is written once"
+  [[ ! -e "$dir/ran" ]] && pass "saved settings are not run" || fail "saved settings are not run"
+  bash "$dir/install-model-server.sh" --mode cpu --port 7070 --print-env-only >/dev/null 2>&1
+  check "an explicit --port replaces the saved one" "$(cat "$dir/.env")" "PORT=7070"
 )
 
 # The two installers share the private-address rule and the key-group rule word for word.
@@ -222,6 +312,10 @@ PATH="$TMP_ROOT/own-group:$PATH"
       health="$(printf '%s' "$json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"][sys.argv[1]]["healthcheck"]["test"])' "$svc")"
       check "$svc has a health check" "$health" "/health"
     done
+    dir2="$(copy compose-weights)"
+    bash "$dir2/install-model-server.sh" --mode cpu --bind 10.0.0.5 --models-dir weights --print-env-only >/dev/null 2>&1
+    vol="$(cd "$dir2" && docker compose config --format json 2>&1 | python3 -c 'import json,sys; v=json.load(sys.stdin)["services"]["llama-cpu"]["volumes"][0]; print(v["type"], v["source"])' 2>&1)"
+    check "a relative --models-dir is mounted as that directory" "$vol" "bind $dir2/weights"
     check "the gpu service puts every layer on the GPU" \
       "$(cd "$dir" && COMPOSE_PROFILES=gpu docker compose config 2>/dev/null)" "-ngl"
     out="$(cd "$TMP_ROOT" && mkdir -p bare && cp "$SERVER_DIR/docker-compose.yml" bare/ && cd bare && mkdir -p secrets && : > secrets/api-key \

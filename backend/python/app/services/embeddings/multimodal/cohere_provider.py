@@ -60,10 +60,12 @@ def cohere_image_input_type(model_name: str | None) -> str:
 def _install_wire_hooks(client: object) -> None:
     """Count this client's requests in the wire scope of a gateway attempt (a client built outside the model factories has
     no hooks of its own)."""
+    from app.ai_mode.guard import install_ai_mode_guards
     from app.services.llm_gateway import wire
 
     for http in wire.find_http_clients(client):
         wire.install_wire_hook(http)
+    install_ai_mode_guards(client, "embedding", "cohere", None)
 
 
 class CohereMultimodalProvider(IMultimodalEmbeddingProvider):

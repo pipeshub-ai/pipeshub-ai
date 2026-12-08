@@ -141,7 +141,11 @@ def test_deploy_parity_the_deployment_floor_is_set_only_by_the_installer() -> No
     compose = COMPOSE.read_text(encoding="utf-8")
     assert "- PIPESHUB_AI_MODE=${PIPESHUB_AI_MODE:-}\n" in compose
     assert "\nPIPESHUB_AI_MODE=\n" in COMPOSE_ENV.read_text(encoding="utf-8")
-    assert "persist_env_var PIPESHUB_AI_MODE" in INSTALL_SH.read_text(encoding="utf-8")
+    install = INSTALL_SH.read_text(encoding="utf-8")
+    # The floor is written through ai_mode_set_env, which saves to .env and exports for this launch.
+    assert "ai_mode_set_env PIPESHUB_AI_MODE " in install
+    setter = re.search(r"\nai_mode_set_env\(\) \{[^\n]*\n(.*?)\n\}\n", install, re.S)
+    assert setter and 'persist_env_var "$1" "$2"' in setter.group(1) and 'export "${1?}"' in setter.group(1)
     for path in (HELM_HELPERS, HELM_VALUES):
         assert "PIPESHUB_AI_MODE=" not in path.read_text(encoding="utf-8").replace("PIPESHUB_AI_MODES", ""), path
         assert "name: PIPESHUB_AI_MODE\n" not in path.read_text(encoding="utf-8"), path

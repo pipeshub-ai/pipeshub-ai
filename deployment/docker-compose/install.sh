@@ -80,8 +80,9 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_ENGINES HARNESS_ENGINE_RUNS PIPESHUB_APP_PINNED AGENT_HARNESS_WORKER_ENABLED \
               HARNESS_ENGINE_IMAGE_REGISTRY PIPESHUB_ENGINES_WITHOUT_GVISOR ENGINES_DOCTOR_WAIT_SECS PG_MONITOR_PASSWORD \
               PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT PIPESHUB_AI_MODE HF_TOKEN LOCAL_LLM_SLOTS LOCAL_LLM_CTX \
-              LOCAL_LLM_THREADS LOCAL_LLM_GID LOCAL_LLM_MEMORY_LIMIT EMBEDDING_SERVER_RUNTIME \
-              EMBEDDING_SERVER_MAX_SEQ_LENGTH EMBEDDING_SERVER_RERANK_THREADS EMBEDDING_SERVER_THREADS; do
+              LOCAL_LLM_THREADS LOCAL_LLM_GID LOCAL_LLM_API_KEY_FILE LOCAL_LLM_MODEL_FILE LOCAL_LLM_MODELS_DIR \
+              LOCAL_LLM_MEMORY_LIMIT EMBEDDING_SERVER_RUNTIME EMBEDDING_SERVER_MAX_SEQ_LENGTH EMBEDDING_SERVER_RERANK_THREADS \
+              EMBEDDING_SERVER_THREADS; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -822,13 +823,14 @@ sys.exit(0 if ip not in metadata and any(ip.version == n.version and ip in n for
 # primary group), and it is no common group. A group that cannot be looked up counts as shared.
 # shortcut: accounts a directory service does not list (getent passwd) are not seen; ask for sudo if that matters.
 group_is_only_mine() {
-  local gid="$1" me line m
+  local gid="$1" me line m accounts
   me="$(id -un)" || return 1
   [[ " $(id -G) " == *" ${gid} "* ]] || return 1
   line="$(getent group "$gid" 2>/dev/null)" || return 1
   case "${line%%:*}" in ""|users|staff|wheel|admin|adm|sudo|docker|everyone) return 1 ;; esac
   for m in $(printf '%s' "${line##*:}" | tr ',' ' '); do [[ "$m" == "$me" ]] || return 1; done
-  getent passwd 2>/dev/null | awk -F: -v g="$gid" -v me="$me" '$4 == g && $1 != me { o = 1 } END { exit !o }' && return 1
+  accounts="$(getent passwd 2>/dev/null)" || return 1
+  printf '%s\n' "$accounts" | awk -F: -v g="$gid" -v me="$me" '$4 == g && $1 != me { o = 1 } END { exit !o }' && return 1
   return 0
 }
 
@@ -889,6 +891,12 @@ print(host)
   return 0
 }
 
+# Whether a value can be saved in .env as written. The installer sources .env with Bash and Compose reads it as an env
+# file; unquoted, both read these characters literally. No quoting reads the same in both (Compose escapes a quote
+# inside single quotes, Bash cannot; Compose interpolates $ unquoted and in double quotes), so any other is refused.
+ENV_STORABLE_HINT="it holds a character that cannot be saved in .env as written (only letters, digits and . _ : / ? = % + , @ [ ] - are read the same by this installer and by Compose)"
+env_value_storable() { local re='^[][A-Za-z0-9._:/?=%+,@-]*$'; [[ "$1" =~ $re ]]; }
+
 # Whether this install runs its own model server (profile local-ai) rather than one on another machine.
 ai_mode_uses_bundled_server() {
   local url="$CLI_MODEL_URL"
@@ -934,6 +942,9 @@ if [[ -n "$CLI_MODEL_URL" || -n "$CLI_MODEL_KEY_FILE" ]]; then
   [[ -r "$CLI_MODEL_KEY_FILE" && -s "$CLI_MODEL_KEY_FILE" ]] || die "cannot read the model key file ${CLI_MODEL_KEY_FILE}"
   CLI_MODEL_KEY_FILE="$(cd "$(dirname "$CLI_MODEL_KEY_FILE")" && pwd)/$(basename "$CLI_MODEL_KEY_FILE")"
   _refusal="$(model_url_refusal "$CLI_MODEL_URL")" || die "refusing --model-url ${CLI_MODEL_URL}: ${_refusal}"
+  env_value_storable "$CLI_MODEL_URL" || die "refusing --model-url ${CLI_MODEL_URL}: ${ENV_STORABLE_HINT}"
+  env_value_storable "$(head -n 1 "$CLI_MODEL_KEY_FILE" | tr -d '\r\n')" \
+    || die "refusing the key in ${CLI_MODEL_KEY_FILE}: ${ENV_STORABLE_HINT}"
 fi
 
 # Write the AI mode's settings to .env (--ai-mode). cpu also gets the bundled model server: its key (only the app and
@@ -966,6 +977,14 @@ cpu_embedder_for_new_install() { # args: env_existed(true|false; anything else c
   persist_env_var EMBEDDING_SERVER_THREADS "${EMBEDDING_SERVER_THREADS:-$(( left > 2 ? left : 2 ))}"
 }
 
+# Writes KEY=VALUE to .env and to the shell's copy: .env was sourced with `set -a`, and Compose prefers the exported
+# value to --env-file's, so a changed setting written to .env alone would not reach this launch.
+ai_mode_set_env() { # args: key value
+  printf -v "$1" '%s' "$2"
+  export "${1?}"
+  persist_env_var "$1" "$2"
+}
+
 apply_ai_mode() { # args: env_existed(true|false), as security_profile_choice takes it
   local mode="$CLI_AI_MODE" url="$CLI_MODEL_URL" key threads cpus key_file gid
   if [[ -z "$mode" ]]; then
@@ -979,10 +998,20 @@ apply_ai_mode() { # args: env_existed(true|false), as security_profile_choice ta
     if [[ -n "$url" && "$mode" != cloud ]]; then
       local refusal
       refusal="$(model_url_refusal "$url")" || die "refusing the saved PIPESHUB_LOCAL_LLM_URL ${url}: ${refusal}"
+      env_value_storable "$url" || die "refusing the saved PIPESHUB_LOCAL_LLM_URL ${url}: ${ENV_STORABLE_HINT}"
     fi
   fi
   # The bundled server reads its key with this group: checked before anything is written.
   if [[ "$mode" == cpu && -z "$url" ]]; then
+    # The key lives in a 0600 file the server reads as a Compose file secret (a read-only service takes no other kind),
+    # and in .env for the app. An existing key is kept: the file's, else the one an earlier install put in .env.
+    # The file is the one Compose mounts: LOCAL_LLM_API_KEY_FILE, read from this directory (the project's) when relative.
+    key_file="${LOCAL_LLM_API_KEY_FILE:-./local-ai/api-key}"
+    [[ "$key_file" == /* ]] || key_file="${SCRIPT_DIR}/${key_file#./}"
+    key=""
+    [[ -s "$key_file" ]] && key="$(head -n 1 "$key_file" | tr -d '\r\n')"
+    [[ -n "$key" ]] || key="$(_unquote "$(_saved_env_val LOCAL_LLM_API_KEY)")"
+    env_value_storable "$key" || die "The local model's key (${key_file}, else LOCAL_LLM_API_KEY in .env): ${ENV_STORABLE_HINT}"
     if [[ "$(id -u)" == 0 ]]; then
       gid="$LOCAL_LLM_SERVER_UID"
     else
@@ -1009,20 +1038,18 @@ than the local model's LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT:-12G}), 
 Use a larger machine, or run the model on its own machine (deployment/model-server, --model-url)."
     fi
   fi
-  PIPESHUB_AI_MODE="$(ai_mode_floor)"
-  export PIPESHUB_AI_MODE
-  persist_env_var PIPESHUB_AI_MODE "$PIPESHUB_AI_MODE"
+  ai_mode_set_env PIPESHUB_AI_MODE "$(ai_mode_floor)"
   if [[ "$mode" == cloud ]]; then
-    persist_env_var PIPESHUB_LOCAL_LLM_URL ""
+    ai_mode_set_env PIPESHUB_LOCAL_LLM_URL ""
     success "AI mode: cloud (the admin chooses the models)"
     return 0
   fi
   # Turned on by --ai-mode; applying the saved mode again keeps whatever the admin set since.
-  [[ -n "$CLI_AI_MODE" ]] && persist_env_var PIPESHUB_PRIVATE_AI_MODES true
+  [[ -n "$CLI_AI_MODE" ]] && ai_mode_set_env PIPESHUB_PRIVATE_AI_MODES true
   if [[ -n "$url" ]]; then
     # The app sends this key to that URL alone; .env is 0600. Without --model-key-file the saved key stays.
-    persist_env_var PIPESHUB_LOCAL_LLM_URL "$url"
-    [[ -n "$CLI_MODEL_KEY_FILE" ]] && persist_env_var LOCAL_LLM_API_KEY "$(head -n 1 "$CLI_MODEL_KEY_FILE" | tr -d '\r\n')"
+    ai_mode_set_env PIPESHUB_LOCAL_LLM_URL "$url"
+    [[ -n "$CLI_MODEL_KEY_FILE" ]] && ai_mode_set_env LOCAL_LLM_API_KEY "$(head -n 1 "$CLI_MODEL_KEY_FILE" | tr -d '\r\n')"
     local root="${url%/}"; root="${root%/v1}"
     if curl -fsS --max-time 5 "${root}/health" >/dev/null 2>&1; then
       success "The model server at ${url} answers its health check"
@@ -1033,18 +1060,12 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
     return 0
   fi
   if [[ "$mode" != cpu ]]; then
-    persist_env_var PIPESHUB_LOCAL_LLM_URL ""
+    ai_mode_set_env PIPESHUB_LOCAL_LLM_URL ""
     success "AI mode: ${mode}. Add your GPU model server in Workspace -> AI Models, declared local."
     return 0
   fi
-  # The key lives in a 0600 file the server reads as a Compose file secret (a read-only service takes no other kind),
-  # and in .env for the app. An existing key is kept: the file's, else the one an earlier install put in .env.
-  key_file="${SCRIPT_DIR}/local-ai/api-key"
-  key=""
-  [[ -s "$key_file" ]] && key="$(head -n 1 "$key_file" | tr -d '\r\n')"
-  [[ -n "$key" ]] || key="$(_unquote "$(_saved_env_val LOCAL_LLM_API_KEY)")"
   [[ -n "$key" ]] || key="$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-  mkdir -p "${SCRIPT_DIR}/local-ai"
+  mkdir -p "$(dirname "$key_file")"
   (umask 077 && printf '%s\n' "$key" > "$key_file")
   # The server runs as its own user (LOCAL_LLM_SERVER_UID), never a login user, whose shell could signal it. As root
   # the key file goes to that user, 0600; otherwise it stays the installer's, 0640, readable by a group only the
@@ -1056,21 +1077,25 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
     chgrp "$gid" "$key_file" || die "Cannot give the local model's key file to group ${gid}."
     chmod 640 "$key_file"
   fi
-  persist_env_var LOCAL_LLM_GID "$gid"
+  ai_mode_set_env LOCAL_LLM_GID "$gid"
   cpus="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)"
   threads=$(( cpus > 16 ? 16 : cpus ))
-  persist_env_var LOCAL_LLM_API_KEY "$key"
-  persist_env_var PIPESHUB_LOCAL_LLM_URL "http://local-llm:8080/v1"
-  persist_env_var LOCAL_LLM_MODEL_FILE "gemma-4-E4B_q4_0-it.gguf"
-  persist_env_var LOCAL_LLM_SLOTS "${LOCAL_LLM_SLOTS:-2}"
-  persist_env_var LOCAL_LLM_CTX "${LOCAL_LLM_CTX:-16384}"
-  persist_env_var LOCAL_LLM_THREADS "${LOCAL_LLM_THREADS:-$threads}"
+  ai_mode_set_env LOCAL_LLM_API_KEY "$key"
+  ai_mode_set_env PIPESHUB_LOCAL_LLM_URL "http://local-llm:8080/v1"
+  ai_mode_set_env LOCAL_LLM_MODEL_FILE "${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"
+  ai_mode_set_env LOCAL_LLM_SLOTS "${LOCAL_LLM_SLOTS:-2}"
+  ai_mode_set_env LOCAL_LLM_CTX "${LOCAL_LLM_CTX:-16384}"
+  ai_mode_set_env LOCAL_LLM_THREADS "${LOCAL_LLM_THREADS:-$threads}"
+  # The limit accepted above, kept for later runs and for a plain `docker compose up`; without the space Compose allows
+  # before the unit ("12 G"), which would break the .env this script sources.
+  [[ -n "${LOCAL_LLM_MEMORY_LIMIT:-}" ]] && ai_mode_set_env LOCAL_LLM_MEMORY_LIMIT "${LOCAL_LLM_MEMORY_LIMIT// /}"
   cpu_embedder_for_new_install "${1:-true}" "$cpus" "${LOCAL_LLM_THREADS:-$threads}"
   if $FLAG_PRINT_ENV_ONLY; then
-    info "Download the local model before starting: ${SCRIPT_DIR}/scripts/local-ai-model.sh"
+    info "Download the local model before starting: ${SCRIPT_DIR}/scripts/local-ai-model.sh '' ${LOCAL_LLM_MODEL_FILE}"
   else
-    "${SCRIPT_DIR}/scripts/local-ai-model.sh" "$(_unquote "$(_saved_env_val LOCAL_LLM_MODELS_DIR)")" \
-      || die "The local model could not be downloaded or checked; see above. Run the install again when it can be."
+    # The server runs as its own user (10001): the weights must be readable by it, whatever this shell's umask.
+    (umask 022 && "${SCRIPT_DIR}/scripts/local-ai-model.sh" "$(_unquote "$(_saved_env_val LOCAL_LLM_MODELS_DIR)")" \
+      "$LOCAL_LLM_MODEL_FILE") || die "The local model could not be downloaded or checked; see above. Run the install again when it can be."
   fi
   success "AI mode: cpu, with a local chat model at http://local-llm:8080/v1 (add it in Workspace -> AI Models, declared local)"
 }
@@ -4401,9 +4426,17 @@ fi
 # this, reusing an .env written by an older installer (or hand-edited) can start
 # the app while leaving its graph DB / broker container down, so the health
 # check can never pass. Derive the correct set, fix it in memory, and persist it.
+# Whether this run leaves the bundled model server: it ran (local-ai in the profiles .env started) and the mode now
+# applied uses no bundled server (cloud, another Private mode, or a server on another machine).
+_ran_bundled_server=false
+[[ ",${COMPOSE_PROFILES:-}," == *",local-ai,"* ]] && _ran_bundled_server=true
 _ai_mode_env_existed="$ENV_EXISTS"
 ${INSTALL_SEPARATE:-false} && _ai_mode_env_existed=false
 apply_ai_mode "$_ai_mode_env_existed"
+LEAVES_BUNDLED_SERVER=false
+if $_ran_bundled_server && ! { [[ "$(ai_mode_floor)" == cpu ]] && ai_mode_uses_bundled_server; }; then
+  LEAVES_BUNDLED_SERVER=true
+fi
 _EXPECTED_PROFILES="$(derive_compose_profiles)"
 if [[ "${COMPOSE_PROFILES:-}" != "$_EXPECTED_PROFILES" ]]; then
   warn "COMPOSE_PROFILES in .env ('${COMPOSE_PROFILES:-}') does not match the configured services"
@@ -5561,6 +5594,14 @@ _USE_BUILD=false
 _is_tty=false; [[ -t 1 ]] && _is_tty=true
 _PROGRESS=(--progress "$(resolve_compose_progress "$_is_tty")")
 
+# Compose leaves a running service of a profile that is no longer selected: a launch that leaves the bundled model
+# server removes it, so it does not keep the model in memory. Run once the images are verified, just before the start.
+remove_left_local_model_server() {
+  $LEAVES_BUNDLED_SERVER || return 0
+  docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" --profile local-ai rm -f -s local-llm \
+    >/dev/null 2>&1 || warn "Could not remove the bundled model server (local-llm); remove it with docker compose rm -f -s local-llm."
+}
+
 compose_up()        { docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d "$@"; }
 compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" logs --tail 30 2>&1 || true; }
 
@@ -5918,6 +5959,7 @@ if $_USE_BUILD; then
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch build; fi
   prefetch_private_models --build
+  remove_left_local_model_server
   if ! compose_up_with_mongo_heal "up --build" --build; then
     die "Fix the error above and re-run install.sh."
   fi
@@ -5971,6 +6013,7 @@ else
   if $ENGINES_REQUESTED; then engines_prepare_for_launch; fi
   prefetch_private_models
   info "Starting containers..."
+  remove_left_local_model_server
   if ! compose_up_with_mongo_heal "up"; then
     die "Fix the error above and re-run install.sh."
   fi
