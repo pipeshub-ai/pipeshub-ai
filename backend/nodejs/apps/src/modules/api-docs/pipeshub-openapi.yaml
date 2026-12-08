@@ -25166,6 +25166,10 @@ components:
         region:
           type: string
           description: AWS region (Bedrock)
+        endpoint_url:
+          type: string
+          nullable: true
+          description: Private endpoint for Bedrock runtime (for example an interface VPC endpoint). Absent or empty uses the regional endpoint.
         project:
           type: string
           description: GCP project ID (Vertex AI)

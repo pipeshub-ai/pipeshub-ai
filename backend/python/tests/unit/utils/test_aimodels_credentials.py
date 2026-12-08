@@ -513,6 +513,58 @@ def test_bedrock_no_keys_ambient_allowed_uses_default_chain() -> None:
     }
 
 
+_VPCE = "https://vpce-0a1b2c3d.bedrock-runtime.eu-west-1.vpce.amazonaws.com"
+_KEYS = {"region": "eu-west-1", "awsAccessKeyId": "AK", "awsAccessSecretKey": "SK"}
+
+
+def test_bedrock_endpoint_url_reaches_a_real_botocore_client() -> None:
+    from app.utils.aimodels import _create_bedrock_client
+
+    client = _create_bedrock_client({**_KEYS, "endpoint_url": f" {_VPCE} "}, allow_ambient=False)
+    assert client.meta.endpoint_url == _VPCE
+
+
+@pytest.mark.parametrize("value", [None, "", "   ", "absent"])
+def test_bedrock_without_endpoint_url_keeps_the_regional_endpoint(value) -> None:
+    from app.utils.aimodels import _create_bedrock_client
+
+    config = dict(_KEYS) if value == "absent" else {**_KEYS, "endpoint_url": value}
+    client = _create_bedrock_client(config, allow_ambient=False)
+    assert client.meta.endpoint_url == "https://bedrock-runtime.eu-west-1.amazonaws.com"
+
+
+def test_bedrock_endpoint_url_is_not_applied_to_the_control_plane_client() -> None:
+    from app.utils.aimodels import _create_bedrock_client
+
+    client = _create_bedrock_client(
+        {**_KEYS, "endpoint_url": _VPCE}, allow_ambient=False, service_name="bedrock"
+    )
+    assert client.meta.endpoint_url == "https://bedrock.eu-west-1.amazonaws.com"
+
+
+def test_bedrock_endpoint_url_must_pass_the_endpoint_guard() -> None:
+    from app.utils.aimodels import _create_bedrock_client
+
+    with pytest.raises(ValueError, match="never allowed"):
+        _create_bedrock_client(
+            {**_KEYS, "endpoint_url": "http://169.254.169.254/latest"}, allow_ambient=False
+        )
+
+
+def test_bedrock_embedding_model_passes_endpoint_url_to_the_client() -> None:
+    from app.utils import aimodels
+
+    config = {"configuration": {**_KEYS, "endpoint_url": _VPCE, "model": "cohere.embed-multilingual-v3"}}
+    with patch.object(aimodels, "_create_bedrock_client", return_value=MagicMock()) as made, patch(
+        "langchain_aws.BedrockEmbeddings", MagicMock()
+    ):
+        try:
+            aimodels.get_embedding_model("bedrock", config, "cohere.embed-multilingual-v3")
+        except Exception:  # noqa: BLE001 - only the client the factory asked for matters here
+            pass
+    assert made.call_args.args[0]["endpoint_url"] == _VPCE
+
+
 def test_bedrock_no_keys_ambient_refused_raises() -> None:
     with patch("boto3.Session") as session, pytest.raises(ValueError, match=_KEYS_REQUIRED):
         from app.utils.aimodels import _create_bedrock_client
