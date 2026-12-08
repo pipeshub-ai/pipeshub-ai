@@ -80,7 +80,7 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_ENGINES HARNESS_ENGINE_RUNS PIPESHUB_APP_PINNED AGENT_HARNESS_WORKER_ENABLED \
               HARNESS_ENGINE_IMAGE_REGISTRY PIPESHUB_ENGINES_WITHOUT_GVISOR ENGINES_DOCTOR_WAIT_SECS PG_MONITOR_PASSWORD \
               PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT PIPESHUB_AI_MODE HF_TOKEN LOCAL_LLM_SLOTS LOCAL_LLM_CTX \
-              LOCAL_LLM_THREADS LOCAL_LLM_GID LOCAL_LLM_API_KEY_FILE \
+              LOCAL_LLM_THREADS LOCAL_LLM_GID LOCAL_LLM_API_KEY_FILE LOCAL_LLM_MODEL_FILE \
               LOCAL_LLM_MEMORY_LIMIT; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
@@ -1048,15 +1048,15 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
   threads=$(( cpus > 16 ? 16 : cpus ))
   ai_mode_set_env LOCAL_LLM_API_KEY "$key"
   ai_mode_set_env PIPESHUB_LOCAL_LLM_URL "http://local-llm:8080/v1"
-  ai_mode_set_env LOCAL_LLM_MODEL_FILE "gemma-4-E4B_q4_0-it.gguf"
+  ai_mode_set_env LOCAL_LLM_MODEL_FILE "${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"
   ai_mode_set_env LOCAL_LLM_SLOTS "${LOCAL_LLM_SLOTS:-2}"
   ai_mode_set_env LOCAL_LLM_CTX "${LOCAL_LLM_CTX:-16384}"
   ai_mode_set_env LOCAL_LLM_THREADS "${LOCAL_LLM_THREADS:-$threads}"
   if $FLAG_PRINT_ENV_ONLY; then
-    info "Download the local model before starting: ${SCRIPT_DIR}/scripts/local-ai-model.sh"
+    info "Download the local model before starting: ${SCRIPT_DIR}/scripts/local-ai-model.sh '' ${LOCAL_LLM_MODEL_FILE}"
   else
     "${SCRIPT_DIR}/scripts/local-ai-model.sh" "$(_unquote "$(_saved_env_val LOCAL_LLM_MODELS_DIR)")" \
-      || die "The local model could not be downloaded or checked; see above. Run the install again when it can be."
+      "$LOCAL_LLM_MODEL_FILE" || die "The local model could not be downloaded or checked; see above. Run the install again when it can be."
   fi
   success "AI mode: cpu, with a local chat model at http://local-llm:8080/v1 (add it in Workspace -> AI Models, declared local)"
 }
