@@ -33,6 +33,7 @@ GATE_RUNS: dict[str, str] = {
         "local-ai live gate, by hand against a llama.cpp with the profile's flags (PIPESHUB_LIVE_LLAMA_URL)"
     ),
     "tests/perf/indexing_throughput/test_embed_throughput.py": "Embedding throughput cases against a fake provider (perf-embedding.yml: nightly and by hand)",
+    "tests/perf/indexing_throughput/test_record_concurrency_tail.py": "Record-concurrency heavy-tail worlds over fresh seeds (perf-embedding.yml: nightly and by hand)",
     "tests/unit/harness/engines/test_live_claude_code.py": "live model lane (spends; keys)",
     "tests/unit/harness/engines/test_live_skill_packs.py": "live model lane (spends; keys)",
     "tests/unit/harness/engines/test_e2e4_live_matrix.py": "live tool matrix (spends; keys; E2E4 §8)",
