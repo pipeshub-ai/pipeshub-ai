@@ -2934,6 +2934,22 @@ for r in json.load(open(sys.argv[1], encoding="utf-8"))["cases"]: print(("1" if 
   check "--model-url needs a key file" "$out" "--model-url needs --model-key-file"
   out="$(cd "$work" && bash ./install.sh --model-url http://10.1.2.3:8080/v1 --model-key-file model.key --yes --print-env-only 2>&1)"
   check "--model-url needs a Private --ai-mode" "$out" "--model-url needs --ai-mode cpu, gpu_small or gpu_large"
+  # .env is sourced by the installer and read by Compose: a value either reads differently (& $ ' and the like) is
+  # refused before anything is written, never saved for the next run to misread.
+  printf "$base_env" >"$work/.env"
+  out="$(cd "$work" && bash ./install.sh --ai-mode cpu --model-url 'http://10.1.2.3:18080/v1?a=1&b=2' --model-key-file model.key \
+    --yes --print-env-only 2>&1)" && fail "a --model-url with & is refused" \
+    || check "a --model-url with & is refused" "$out" "cannot be saved in .env as written"
+  printf 'k$HOME;x\n' >"$work/odd.key"
+  out="$(cd "$work" && bash ./install.sh --ai-mode cpu --model-url http://10.1.2.3:18080/v1 --model-key-file odd.key \
+    --yes --print-env-only 2>&1)" && fail "a key with shell characters is refused" \
+    || check "a key with shell characters is refused" "$out" "cannot be saved in .env as written"
+  [[ "$out" != *'k$HOME'* ]] && pass "and the refusal does not print the key" || fail "and the refusal does not print the key"
+  check_exact "a refused value writes nothing" "$(cat "$work/.env")" "$(printf "$base_env")"
+  printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://10.1.2.3:18080/v1?a=1&b=2\nLOCAL_LLM_API_KEY=k\n" >"$work/.env"
+  out="$(cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --yes --print-env-only 2>&1)" \
+    && fail "a saved model URL with & is refused on a re-run" \
+    || check "a saved model URL with & is refused on a re-run" "$out" "cannot be saved in .env as written"
 )
 
 # A re-run without --ai-mode keeps every Private AI mode setting, --reconfigure included (it rewrites .env): the mode,
@@ -3010,6 +3026,11 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   printf 'LOCAL_LLM_API_KEY_FILE=%s/abs-key\n' "$work" >>"$work/.env"
   (cd "$work" && bash ./install.sh --yes --print-env-only </dev/null >/dev/null 2>&1)
   check_exact "an absolute LOCAL_LLM_API_KEY_FILE is used as it is" "$(cat "$work/abs-key" 2>/dev/null)" "$key"
+  # A key file written by hand with a character .env cannot hold as written is refused before anything changes.
+  printf 'k$y\n' >"$work/abs-key"; before="$(cat "$work/.env")"
+  out="$(cd "$work" && bash ./install.sh --yes --print-env-only </dev/null 2>&1)" && fail "a key file with shell characters is refused" \
+    || check "a key file with shell characters is refused" "$out" "cannot be saved in .env as written"
+  check_exact "and .env is left as it was" "$(cat "$work/.env")" "$before"
 )
 
 # A re-run keeps the model file .env names (a pinned one other than the default), and names it to the download.

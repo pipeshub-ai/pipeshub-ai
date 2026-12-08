@@ -890,6 +890,12 @@ print(host)
   return 0
 }
 
+# Whether a value can be saved in .env as written. The installer sources .env with Bash and Compose reads it as an env
+# file; unquoted, both read these characters literally. No quoting reads the same in both (Compose escapes a quote
+# inside single quotes, Bash cannot; Compose interpolates $ unquoted and in double quotes), so any other is refused.
+ENV_STORABLE_HINT="it holds a character that cannot be saved in .env as written (only letters, digits and . _ : / ? = % + , @ [ ] - are read the same by this installer and by Compose)"
+env_value_storable() { local re='^[][A-Za-z0-9._:/?=%+,@-]*$'; [[ "$1" =~ $re ]]; }
+
 # Whether this install runs its own model server (profile local-ai) rather than one on another machine.
 ai_mode_uses_bundled_server() {
   local url="$CLI_MODEL_URL"
@@ -935,6 +941,9 @@ if [[ -n "$CLI_MODEL_URL" || -n "$CLI_MODEL_KEY_FILE" ]]; then
   [[ -r "$CLI_MODEL_KEY_FILE" && -s "$CLI_MODEL_KEY_FILE" ]] || die "cannot read the model key file ${CLI_MODEL_KEY_FILE}"
   CLI_MODEL_KEY_FILE="$(cd "$(dirname "$CLI_MODEL_KEY_FILE")" && pwd)/$(basename "$CLI_MODEL_KEY_FILE")"
   _refusal="$(model_url_refusal "$CLI_MODEL_URL")" || die "refusing --model-url ${CLI_MODEL_URL}: ${_refusal}"
+  env_value_storable "$CLI_MODEL_URL" || die "refusing --model-url ${CLI_MODEL_URL}: ${ENV_STORABLE_HINT}"
+  env_value_storable "$(head -n 1 "$CLI_MODEL_KEY_FILE" | tr -d '\r\n')" \
+    || die "refusing the key in ${CLI_MODEL_KEY_FILE}: ${ENV_STORABLE_HINT}"
 fi
 
 # Write the AI mode's settings to .env (--ai-mode). cpu also gets the bundled model server: its key (only the app and
@@ -966,10 +975,20 @@ apply_ai_mode() {
     if [[ -n "$url" && "$mode" != cloud ]]; then
       local refusal
       refusal="$(model_url_refusal "$url")" || die "refusing the saved PIPESHUB_LOCAL_LLM_URL ${url}: ${refusal}"
+      env_value_storable "$url" || die "refusing the saved PIPESHUB_LOCAL_LLM_URL ${url}: ${ENV_STORABLE_HINT}"
     fi
   fi
   # The bundled server reads its key with this group: checked before anything is written.
   if [[ "$mode" == cpu && -z "$url" ]]; then
+    # The key lives in a 0600 file the server reads as a Compose file secret (a read-only service takes no other kind),
+    # and in .env for the app. An existing key is kept: the file's, else the one an earlier install put in .env.
+    # The file is the one Compose mounts: LOCAL_LLM_API_KEY_FILE, read from this directory (the project's) when relative.
+    key_file="${LOCAL_LLM_API_KEY_FILE:-./local-ai/api-key}"
+    [[ "$key_file" == /* ]] || key_file="${SCRIPT_DIR}/${key_file#./}"
+    key=""
+    [[ -s "$key_file" ]] && key="$(head -n 1 "$key_file" | tr -d '\r\n')"
+    [[ -n "$key" ]] || key="$(_unquote "$(_saved_env_val LOCAL_LLM_API_KEY)")"
+    env_value_storable "$key" || die "The local model's key (${key_file}, else LOCAL_LLM_API_KEY in .env): ${ENV_STORABLE_HINT}"
     if [[ "$(id -u)" == 0 ]]; then
       gid="$LOCAL_LLM_SERVER_UID"
     else
@@ -1022,14 +1041,6 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
     success "AI mode: ${mode}. Add your GPU model server in Workspace -> AI Models, declared local."
     return 0
   fi
-  # The key lives in a 0600 file the server reads as a Compose file secret (a read-only service takes no other kind),
-  # and in .env for the app. An existing key is kept: the file's, else the one an earlier install put in .env.
-  # The file is the one Compose mounts: LOCAL_LLM_API_KEY_FILE, read from this directory (the project's) when relative.
-  key_file="${LOCAL_LLM_API_KEY_FILE:-./local-ai/api-key}"
-  [[ "$key_file" == /* ]] || key_file="${SCRIPT_DIR}/${key_file#./}"
-  key=""
-  [[ -s "$key_file" ]] && key="$(head -n 1 "$key_file" | tr -d '\r\n')"
-  [[ -n "$key" ]] || key="$(_unquote "$(_saved_env_val LOCAL_LLM_API_KEY)")"
   [[ -n "$key" ]] || key="$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
   mkdir -p "$(dirname "$key_file")"
   (umask 077 && printf '%s\n' "$key" > "$key_file")
