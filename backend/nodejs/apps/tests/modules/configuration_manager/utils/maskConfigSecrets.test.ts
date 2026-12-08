@@ -192,6 +192,44 @@ describe('maskConfigSecrets', () => {
     })
   })
 
+  // `configuration.rateLimit` is a setting, not a secret: GET shows it, and an update that leaves it out keeps it.
+  describe('rateLimit', () => {
+    const limit = { requestsPerMinute: 3000, tokensPerMinute: 1000000 }
+
+    it('is returned by GET as stored, beside the other public keys and never a credential', () => {
+      const entry = { provider: 'openAI', configuration: { model: 'e', apiKey: 'sk-secret', rateLimit: limit } }
+      expect(strip(entry).configuration).to.deep.equal({ model: 'e', rateLimit: limit })
+    })
+
+    it('is returned as null when it was cleared, and left out when it was never stored', () => {
+      expect(strip({ provider: 'p', configuration: { model: 'e', rateLimit: null } }).configuration).to.deep.equal({
+        model: 'e',
+        rateLimit: null,
+      })
+      expect(strip({ provider: 'p', configuration: { model: 'e' } }).configuration).to.not.have.property('rateLimit')
+    })
+
+    it('returns a malformed stored value as stored (the next valid save replaces it)', () => {
+      const entry = { provider: 'p', configuration: { model: 'e', rateLimit: 'fast' } }
+      expect(strip(entry).configuration.rateLimit).to.equal('fast')
+    })
+
+    it('is kept by the merge when the update leaves it out', () => {
+      expect(mergeAiModelCredentials<Record<string, unknown>>({ model: 'e2' }, { model: 'e', rateLimit: limit }).rateLimit).to.deep.equal(limit)
+    })
+
+    it('is cleared by null, and replaced as a whole by an object (a sub-key left out is gone)', () => {
+      expect(mergeAiModelCredentials({ rateLimit: null }, { rateLimit: limit }).rateLimit).to.equal(null)
+      expect(
+        mergeAiModelCredentials({ rateLimit: { requestsPerMinute: 5000 } }, { rateLimit: limit }).rateLimit,
+      ).to.deep.equal({ requestsPerMinute: 5000 })
+    })
+
+    it('is on the public allowlist, which the batch route also reads per model', () => {
+      expect(AI_PUBLIC_CONFIG_KEYS).to.include('rateLimit')
+    })
+  })
+
   describe('maskSmtpConfig', () => {
     it('should mask SMTP secret fields', () => {
       const result = maskSmtpConfig({ host: 'smtp.ex.com', port: 587, username: 'u', password: 'p', fromEmail: 'f' })

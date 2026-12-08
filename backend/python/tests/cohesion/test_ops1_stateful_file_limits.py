@@ -65,6 +65,8 @@ STATELESS_IMAGES = frozenset(
         "nginx",
         "searxng/searxng",
         "unclecode/crawl4ai",
+        # The local-ai profile's model server: reads its weights read-only, stores nothing.
+        "ghcr.io/ggml-org/llama.cpp",
         # Main's schema migration job (#5274): runs once against PostgreSQL, keeps nothing.
         "pipeshubai/pipeshub-migrate",
         # Main's PostgreSQL metrics exporters (#6342): they read statistics over a connection and keep nothing.

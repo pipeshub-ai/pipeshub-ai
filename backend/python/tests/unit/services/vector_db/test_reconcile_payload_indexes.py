@@ -12,6 +12,7 @@ from tests.support.vector_db import make_manifest_store
 def _registry(names: tuple[str, ...], create_index: AsyncMock) -> CollectionRegistry:
     vdb = MagicMock()
     vdb.create_index = create_index
+    vdb.existing_payload_indexes = AsyncMock(return_value=None)  # cannot tell: every index is created
     return CollectionRegistry(
         vector_db_service=vdb, strategy=SingleCollectionStrategy(),
         collection_config_factory=lambda size: CollectionConfig(embedding_size=size),

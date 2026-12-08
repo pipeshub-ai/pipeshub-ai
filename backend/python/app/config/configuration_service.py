@@ -425,6 +425,11 @@ class ConfigurationService:
         """``listener(key)`` on every cross-process change notification (``__CLEAR_ALL__`` included)."""
         self._change_listeners.append(listener)
 
+    def cached_at(self, key: str) -> float | None:
+        """When the cached value of ``key`` was read from the store (monotonic seconds); None when none is cached."""
+        with self._cache_lock:
+            return self._cached_at.get(key) if key in self.cache else None
+
     def change_feed_seen_at(self) -> float | None:
         """When the change subscription last delivered a notification, heartbeats included (monotonic seconds);
         ``None`` when it never has: no subscription, a store that notifies no one (etcd publishes nothing of its own,
@@ -536,6 +541,25 @@ class ConfigurationService:
                 self.cache.pop(key, None)
             self.logger.debug("Config key %s already exists; leaving it untouched", key)
         return created
+
+    async def compare_and_set_config(
+        self, key: str, expected: str | int | float | bool | dict | list | None, new: str | int | float | bool | dict | list,  # noqa: FBT001
+    ) -> bool:
+        """Atomically replace ``key`` with ``new`` only if it still holds ``expected`` (None: the key is absent).
+
+        For read-modify-write across processes: read with ``get_config(key, use_cache=False, raise_on_error=True)``,
+        change it, then call this; False means another writer got there first, so read again and retry. Like
+        :meth:`create_config_if_absent` a store failure raises instead of answering False, which a retry loop
+        would read as "lost the race" forever.
+        """
+        swapped = await self.store.compare_and_set(key, expected, new)
+        # Evicted either way. On a win, ``new`` is not cached: a later writer's invalidation can arrive while the
+        # store call is still returning, and caching after it would serve ``new`` over that writer's value.
+        # On a loss, the value is not what the caller last read, so the cached one may be stale too.
+        self._evict(key)
+        if swapped:
+            await self._publish_cache_invalidation(key)
+        return swapped
 
     async def update_config(self, key: str, value: str | int | float | bool | dict | list) -> bool:
         """Update configuration value with optional encryption"""
@@ -674,9 +698,9 @@ class ConfigurationService:
         except Exception as e:
             self.logger.warning("Error closing ConfigurationService: %s", str(e))
 
-    async def get_redis_config(self) -> RedisConfig:
-        """Get typed Redis connection configuration."""
-        raw = await self.get_config(config_node_constants.REDIS.value) or {}
+    async def get_redis_config(self, *, raise_on_error: bool = False) -> RedisConfig:
+        """Get typed Redis connection configuration. A failed read falls back to the environment unless ``raise_on_error``."""
+        raw = await self.get_config(config_node_constants.REDIS.value, raise_on_error=raise_on_error) or {}
         # A stored value of null (an install with no Redis writes its Redis entry from unset variables) reads as absent
         return RedisConfig(
             host=raw.get("host") or os.getenv(RedisEnv.HOST, RedisDefaults.HOST),

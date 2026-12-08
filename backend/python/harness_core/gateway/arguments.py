@@ -14,6 +14,7 @@ the forgiven form; the tool still receives the arguments as sent.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 from dataclasses import dataclass
@@ -22,7 +23,9 @@ from typing import TYPE_CHECKING, Any, Final, cast
 from jsonschema import Draft202012Validator, FormatChecker, SchemaError
 from jsonschema import exceptions as _exceptions
 from jsonschema.validators import validator_for
+from referencing.exceptions import Unresolvable
 
+from harness_core.gateway.rust_patterns import with_rust_patterns
 from harness_core.tools.base import fuzzy_match_enum
 
 if TYPE_CHECKING:
@@ -53,6 +56,8 @@ _WORDS: Final[Mapping[str, str]] = {
     "maxProperties": "at most",
 }
 
+_log = logging.getLogger(__name__)
+_SCHEMA_FORMATS: Final = FormatChecker([f for f in FormatChecker.checkers if f != "regex"])
 _INTEGER = re.compile(r"[+-]?\d+")
 _best_match = cast("BestMatch", _exceptions.best_match)  # pyright: ignore[reportUnknownMemberType]
 
@@ -247,9 +252,11 @@ class ArgumentCheck:
         if cached is not None and cached[0] == schema:
             return cached[1]
         document = dict(schema)
-        cls = validator_for(document, default=Draft202012Validator)
+        # `pattern` and `patternProperties` are matched with the engine pydantic uses (rust_patterns).
+        cls = with_rust_patterns(validator_for(document, default=Draft202012Validator))
         try:
-            cls.check_schema(document)
+            # Not the `regex` format: a pattern Rust reads and Python's `re` does not (`^a$*`) is still a pattern.
+            cls.check_schema(document, format_checker=_SCHEMA_FORMATS)
             validator: Validator | None = cls(document, format_checker=FormatChecker())
         except SchemaError:
             validator = None
@@ -266,8 +273,14 @@ class ArgumentCheck:
         if validator is None:
             return ()
         found: list[FieldError] = []
-        for error in validator.iter_errors(cast("dict[str, Any]", _lenient(schema, dict(arguments)))):
-            found.extend(e for e in _field_errors(error) if e not in found)
+        try:
+            for error in validator.iter_errors(cast("dict[str, Any]", _lenient(schema, dict(arguments)))):
+                found.extend(e for e in _field_errors(error) if e not in found)
+        except Unresolvable:
+            # A `$ref` that points nowhere: this call is not judged, and the next one is judged afresh. Nothing is
+            # cached, so one call that reaches the broken branch cannot switch the check off for the tool.
+            _log.warning("gateway.arguments_unresolvable_ref", extra={"tool_name": name})
+            return ()
         return tuple(sorted(found, key=lambda e: e.field)[:MAX_FIELD_ERRORS])
 
 

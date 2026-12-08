@@ -4,7 +4,7 @@
 `app.edition_services.sql_extension`). `SqlExtension` itself is the default: a
 query's full result rows are saved in the background as a CSV file of the
 conversation, a fetched SQL table is given the tables its foreign keys link it
-to, and no table is given concept context. An edition only overrides what it
+to, and no table is given concept context. An override only replaces what it
 changes.
 
 Imports here stay lazy: `app.edition_services` imports this module early.

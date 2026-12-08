@@ -62,6 +62,31 @@ async def test_two_listings_of_a_connector_at_one_epoch_read_its_classes_once(pg
     assert seen["kg.listing_classes"] == 1 and seen["kg.read_literals"] <= 1, dict(seen)
 
 
+async def test_a_connector_over_the_class_bound_is_counted_once_per_epoch_and_lists_as_one_that_kept_nothing(pg_db, monkeypatch) -> None:
+    """Every connector over CLASS_MAX (set to 0): its pages are decided window by window. The count that puts it over is read once while the epoch holds, again after a
+    write, and the listing is the one a process with nothing kept gives."""
+    p, org = prov(pg_db), new_org()
+    await _tree(p, pg_db, org)
+    monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    with monkeypatch.context() as m:
+        m.setattr(kg_read, "CLASSES_KEPT", kg_read._classes_kept())
+        expected, _, _ = await walk(p, org, 50, granted_ids=sorted(GRANTED))
+    with statements(monkeypatch) as seen:
+        first, _, _ = await walk(p, org, 50, granted_ids=sorted(GRANTED))
+        again, _, _ = await walk(p, org, 50, granted_ids=sorted(GRANTED))
+    assert first == again == expected and first
+    assert seen["kg.listing_classes"] == 1, dict(seen)
+    granted = set(GRANTED)
+    await _grant_added(p, org, granted)
+    await drain_org(pg_db, org)
+    with statements(monkeypatch) as seen:
+        after, _, _ = await walk(p, org, 50, granted_ids=sorted(granted))
+    assert seen["kg.listing_classes"] == 1, dict(seen)
+    with monkeypatch.context() as m:
+        m.setattr(kg_read, "CLASSES_KEPT", kg_read._classes_kept())
+        assert after == (await walk(p, org, 50, granted_ids=sorted(granted)))[0]
+
+
 async def _grant_added(p, org: str, granted: set[str]) -> None:
     with ctx(org):
         await p.batch_create_edges([edge("u1", "users", "r2", "records", type="USER", role="READER")], "permission")

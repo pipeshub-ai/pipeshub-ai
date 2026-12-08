@@ -372,7 +372,7 @@
       },
       "aiMode": {
         "title": "AI 模式",
-        "description": "选择 AI 模式"
+        "description": "选择 AI 调用在哪里运行"
       }
     },
     "systemConfig": "系统配置",
@@ -454,8 +454,8 @@
       "completedDescription": "一切就绪。如需了解更多，请查看<docs>文档</docs>。"
     },
     "stepAiMode": {
-      "title": "选择 AI 模式",
-      "intro": "除非此部署指定了私有模式，否则默认是云端模型。选择私有模式会保存该模式，把你的模型分配改为标记为本地的模型，并对这些模型做健康检查。该模式目前还不会限制模型调用。你可以稍后在 设置 → AI 模型 中更改。"
+      "title": "AI 调用应在哪里运行？",
+      "intro": "除非此部署指定了私有模式或你切换到私有模式，否则将继续使用云端模型。你可以稍后在 设置 → AI 模型 中更改。"
     }
   },
   "nav": {
@@ -2545,7 +2545,11 @@
         "deleteSuccess": "用户组已删除",
         "deleteError": "删除用户组失败",
         "managePermissions": "管理权限",
-        "deleteSystemTooltip": "只能删除自定义组"
+        "deleteSystemTooltip": "只能删除自定义组",
+        "deleteConfirmTitle": "删除群组？",
+        "deleteConfirmMessage": "\"{{name}}\" 将被删除，其成员将失去该群组授予的权限。此操作无法撤销。",
+        "deleteConfirmButton": "删除群组",
+        "deleting": "正在删除…"
       },
       "create": {
         "title": "创建用户组",
@@ -3259,6 +3263,14 @@
       },
       "fetchingModels": "正在加载模型…",
       "savedLeaveBlank": "已保存 — 留空则保持不变",
+      "rateLimitTitle": "提供商速率限制",
+      "rateLimitHelp": "输入提供商为此密钥显示的限制。PipesHub 会控制索引速度以保持在限制之下，并把搜索计入限制，但绝不延迟搜索。两项都留空表示不限制。",
+      "rateLimitRpmLabel": "每分钟请求数（RPM）",
+      "rateLimitTpmLabel": "每分钟令牌数（TPM）",
+      "rateLimitPlaceholder": "无限制",
+      "rateLimitInvalid": "请输入 1 到 {{max}} 之间的整数，或留空表示不限制。",
+      "rateLimitLowRpm": "每分钟请求数低于 {{floor}} 时，索引会非常慢。",
+      "rateLimitLowTpm": "每分钟令牌数低于 {{floor}} 时，大文本块会很慢，需要超过 60 秒此速率的文本会被拒绝。在此限制下，不超出限制的最大文本块约为 {{chunk}} 个令牌。仍然可以保存。",
       "modelPickerEmpty": "没有与搜索匹配的模型。",
       "modelPickerDefault": "默认",
       "modelPickerFriendlyName": "{{model}} 的显示名称",
@@ -3371,7 +3383,7 @@
         "advanced": "高级",
         "use": "使用此模式",
         "propagation": "30 秒内对新请求生效。",
-        "privateGuarantee": "选择后会保存该模式，把模型分配改为标记为本地的模型，并对这些模型做健康检查。该模式目前还不会限制模型调用。",
+        "privateGuarantee": "每次 AI 调用都只使用你标记为本地的模型。",
         "modes": {
           "cloud": {
             "name": "云端模型",
@@ -3411,7 +3423,8 @@
           "EMBEDDING_NOT_LOCAL": "请先在嵌入设置中更换嵌入模型；这会重新建立索引。",
           "CAPS_TOO_LOW": "本地模型服务器对此模式来说太小。",
           "SETTINGS_LOCKED": "此工作区的 AI 模型设置由其他地方管理，在这里为只读。",
-          "PRIVATE_ENDPOINTS_BLOCKED": "模型端点策略阻止了私有网络地址。"
+          "PRIVATE_ENDPOINTS_BLOCKED": "模型端点策略阻止了私有网络地址。",
+          "BELOW_DEPLOYMENT_FLOOR": "此部署已设为私有模式，因此无法选择此模式。"
         },
         "liveness": {
           "live": "即时",
@@ -3492,9 +3505,10 @@
           "loading": "正在计算会有哪些变化…",
           "roles": "改用本地模型的角色",
           "defaults": "改用本地模型的默认项",
-          "blocked": "未标记为本地的模型（该模式目前还不会阻止使用它们）",
+          "blocked": "此模式下不会使用的模型",
           "policy": "随模式变化的设置",
-          "unresolved": "没有本地模型的角色（保持不变）",
+          "unresolved": "没有本地模型的角色（改用默认模型）",
+          "unresolvedDefaults": "没有本地替代的模型（此模式下需要它们的调用会被拒绝）",
           "noChanges": "其他内容不变。",
           "change": "{{name}}：{{from}} → {{to}}",
           "confirm": "应用",
@@ -3549,7 +3563,7 @@
       },
       "locality": {
         "label": "在此网络上运行（本地）",
-        "hint": "私有 AI 模式会把模型分配改为标记为本地的模型。端点必须是回环、私有或内部地址。",
+        "hint": "私有 AI 模式只使用标记为本地的模型。端点必须是回环、私有或内部地址。",
         "notPrivate": "此端点是公网地址，因此不能将模型标记为本地。请使用回环、私有或内部主机名。",
         "chip": "本地",
         "removed": "此模型的端点不是本地地址，因此不再标记为本地。"
@@ -6751,8 +6765,6 @@
       "keyPlaceholder": "在此粘贴许可证密钥文件",
       "upload": "上传文件",
       "install": "安装密钥",
-      "getTrial": "获取试用密钥",
-      "requestExtension": "申请延长 14 天",
       "toasts": {
         "installed": "许可证密钥已安装",
         "alreadyInstalled": "此许可证密钥已安装"
@@ -6760,13 +6772,86 @@
       "errors": {
         "badSignature": "此密钥的签名不匹配。文件可能在签发后被修改，或并非由 PipesHub 签发。请按收到时的原样粘贴文件。",
         "wrongAddress": "此密钥适用于其他网址。密钥只能在用户访问的地址（即 FRONTEND_PUBLIC_URL）上使用。请申请为此安装实例地址签发的密钥。",
+        "wrongInstall": "此密钥是为其他安装签发的。密钥只能在获取它的安装上使用。",
         "expired": "此密钥已到期。请获取新密钥并安装。",
         "malformed": "这不是许可证密钥文件。请粘贴完整文件，包括开头和结尾的大括号。",
         "generic": "无法安装许可证密钥。请重试。",
         "fileRead": "无法读取该文件。请重试，或直接粘贴密钥。"
       },
       "startsOn": "此密钥将于 {{date}} 生效。",
-      "keyLacksPermissionSync": "此密钥不包含权限同步。从数据源复制访问权限的全公司连接器仅限其创建者使用。没有删除任何内容：安装包含权限同步的密钥后，当某次完整同步读完连接器的全部数据源时，其访问权限就会恢复。"
+      "keyLacksPermissionSync": "此密钥不包含权限同步。从数据源复制访问权限的全公司连接器仅限其创建者使用。没有删除任何内容：安装包含权限同步的密钥后，当某次完整同步读完连接器的全部数据源时，其访问权限就会恢复。",
+      "needMoreTime": "需要更多时间？请发送邮件至 <mail>{{email}}</mail>。",
+      "procurement": {
+        "trialTitle": "免费试用 14 天",
+        "trialDescription": "为最多 100 名用户试用全部功能，包括权限同步。无需银行卡。我们会通过电子邮件发送验证码以确认您的地址。",
+        "startTrial": "开始 14 天试用",
+        "emailLabel": "工作邮箱",
+        "sendCode": "发送验证码",
+        "codeSent": "我们已向 {{email}} 发送 6 位验证码，10 分钟内有效。",
+        "codeLabel": "6 位验证码",
+        "verify": "验证并安装",
+        "cancel": "取消",
+        "trialInstalled": "试用密钥已安装",
+        "buyTitle": "购买许可证",
+        "buyDescription": "通过 Stripe 用银行卡按月或按年付费。我们会先发送验证码到您的邮箱以确认地址。付款返回后，密钥会安装到这里，并在订阅期间自动续期。",
+        "buy": "购买",
+        "seatsLabel": "用户数",
+        "billingEmailLabel": "接收收据和密钥的邮箱",
+        "continueToPayment": "继续付款",
+        "claiming": "正在安装您购买的密钥…",
+        "pending": "正在等待付款。密钥也会通过电子邮件发送，收到后可粘贴到下方。",
+        "checkAgain": "再次检查",
+        "purchaseInstalled": "许可证密钥已安装。感谢您的购买。",
+        "cancelled": "付款已取消，未产生任何费用。",
+        "planLabel": "计费周期",
+        "planAnnual": "按年",
+        "planMonthly": "按月",
+        "continue": "继续",
+        "devTitle": "免费开发密钥",
+        "devDescription": "用于开发和测试：最多 10 位用户，有效期一年，不可用于生产环境。我们会发送验证码到您的邮箱以确认地址。用同一地址再次获取即可续期一年。",
+        "getDevKey": "获取免费开发密钥",
+        "devInstalled": "开发密钥已安装",
+        "processing": "您的银行付款正在处理中。到账后我们会通过邮件发送密钥；届时请选择“再次检查”。",
+        "checkoutClosed": "此次付款未完成，或其链接已过期。未产生任何费用。请重新开始购买。",
+        "refunded": "此次购买已退款，因此没有密钥。",
+        "subscriptionTitle": "订阅",
+        "subscriptionDescription": "订阅期间，此安装每天获取一个新密钥。",
+        "subscriptionSeats": "{{seats}} 位用户，{{plan}}计费",
+        "renewsOn": "将于 {{date}} 续订",
+        "cancelledEndsOn": "已取消，将于 {{date}} 结束",
+        "pastDue": "上次付款失败。请在“管理订阅”中更新银行卡以保留许可证。",
+        "revoked": "此订阅已被撤销。这里的密钥在到期前仍可使用，之后还有 14 天宽限期。",
+        "changeSeats": "更改席位",
+        "seatsChanged": "席位已更改。新密钥已安装。",
+        "manageSubscription": "管理订阅",
+        "subscriptionLoadFailed": "无法读取订阅。这里的密钥仍可使用；请稍后重试。",
+        "errors": {
+          "domain_used": "贵公司已使用过试用。请购买许可证，如需更多时间请联系 PipesHub。",
+          "email_used": "此邮箱地址已使用过试用。",
+          "install_used": "此安装已使用过试用。",
+          "install_licensed": "此安装已有许可证密钥，因此无法开始试用。",
+          "wrong_code": "验证码不正确。请检查邮件后重试。",
+          "too_many_tries": "错误次数过多。请重新发送验证码。",
+          "unreachable": "无法从此服务器连接 PipesHub 计费服务。请改为从 PipesHub 获取密钥并粘贴到下方。",
+          "no_address": "购买前，请将 FRONTEND_PUBLIC_URL 设置为用户访问的网址，然后重启。",
+          "no_checkout": "此安装未发起任何购买。如已付款，密钥会通过电子邮件发送；请将其粘贴到下方。",
+          "disposable_email": "不会向临时邮箱发送密钥。请使用工作邮箱。",
+          "code_expired": "此验证码已过期。请重新发送。",
+          "not_found": "找不到该验证码请求。请重新发送验证码。",
+          "already_licensed": "此安装或此邮箱已有付费许可证。",
+          "development_used": "此邮箱已在另一安装上拥有开发密钥，或此安装已有其他邮箱的开发密钥。",
+          "email_not_verified": "请重新验证邮箱。验证有效期为一小时。",
+          "seats_in_use": "已占用席位的人数超过该数量。请选择更大的数字，或先移除部分人员。",
+          "payment_failed": "银行卡被拒，因此没有任何更改。请在“管理订阅”中更新银行卡。",
+          "subscription_not_active": "订阅未处于有效状态。请先在“管理订阅”中处理。",
+          "license_expired": "这里的密钥已到期。它会在下次每日刷新时被替换，或打开“管理订阅”。",
+          "license_revoked": "此订阅已被撤销。",
+          "rate_limited": "请求过多。请等待一分钟后重试。",
+          "too_many_checkouts": "此安装发起的购买过多。请一小时后重试。",
+          "no_subscription": "此处未安装已购买的密钥。",
+          "generic": "出了点问题。请重试。"
+        }
+      }
     }
   },
   "filePreview": {
@@ -6831,6 +6916,7 @@
     "identityLoadError": "无法加载服务账号。",
     "identityRetry": "重试",
     "identityNone": "尚无服务账号。请在“工作区 → 服务账号”中创建。",
+    "identityAdminOnly": "只有管理员才能更改该智能体检索时使用的身份。请联系管理员更改。",
     "nameRequired": "请输入名称以继续。",
     "saveAsServiceAgentFirst": "请先将该智能体保存为服务智能体，然后再配置工具集凭据。",
     "hidePalette": "隐藏面板",

@@ -269,7 +269,7 @@ jobs:
           E2E_PRIVATE_AI_MODES: '1'
         run: npx playwright test --project=authenticated tests/e2e/workspace/ai-mode.spec.ts 2>&1
 
-      # A skipped journey would leave the step green: all three cases must have run and passed.
+      # A skipped journey would leave the step green: every case must have run and passed.
       - name: Check the AI mode test ran and skipped nothing
         if: matrix.lane == 'private-ai-modes'
         run: python3 scripts/assert_no_skips.py frontend/test-results/playwright-junit.xml --min-tests 3 --expect-suite 'workspace/ai-mode.spec.ts=3'

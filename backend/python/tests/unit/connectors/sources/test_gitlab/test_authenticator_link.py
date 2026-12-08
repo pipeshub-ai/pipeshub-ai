@@ -244,7 +244,8 @@ class TestTheListing:
 
         await users.sync_users()
 
-        assert rows[0].reads <= {"id", "email", "public_email", "username", "name"}
+        # ``state`` and ``membership_state`` are member fields too (https://docs.gitlab.com/api/members/): they decide who is linked
+        assert rows[0].reads <= {"id", "email", "public_email", "username", "name", "state", "membership_state"}
         assert c._user_listing.emails == {"a@corp.com"}
 
     async def test_a_real_row_for_the_token_account_is_listed(self) -> None:

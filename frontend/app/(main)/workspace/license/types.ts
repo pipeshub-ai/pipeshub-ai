@@ -31,3 +31,35 @@ export interface InstallResult {
   alreadyInstalled: boolean;
   status: LicenseStatusView;
 }
+
+/** What the trial and email-check start routes answer. */
+export interface CodeSent {
+  requestId: string;
+  expiresAt: string;
+}
+
+/** A checkout's status from POST /api/v1/license/checkout/poll; `paid` carries the install result. */
+export type CheckoutPoll =
+  | { checkout: 'open' | 'processing' | 'expired' | 'failed' | 'refunded'; emailedTo: string | null }
+  | ({ checkout: 'paid'; emailedTo: string | null } & InstallResult);
+
+/** The purchased subscription as the billing service has it (backend `SubscriptionView`). */
+export interface SubscriptionView {
+  /** Stripe's status: `active`, `past_due`, `canceled`, ... */
+  status: string;
+  plan: 'enterprise_monthly' | 'enterprise_annual' | string;
+  seats: number;
+  currentPeriodEnd: string | null;
+  cancelAtPeriodEnd: boolean;
+  licenseExpiresAt: string;
+}
+
+/** What GET /api/v1/license/subscription answers. */
+export interface SubscriptionAnswer {
+  subscription: SubscriptionView | null;
+  revoked: boolean;
+  /** A newer key was installed while reading it. */
+  keyUpdated: boolean;
+}
+
+export type Plan = 'enterprise_monthly' | 'enterprise_annual';
