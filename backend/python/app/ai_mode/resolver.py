@@ -197,6 +197,19 @@ class AiModeResolver:
             if previous is None or started > previous.read_started:
                 self._observations[org_id] = _Observation(mode, dict(overrides), started)
 
+    def last_private(self, org_id: str) -> bool | None:
+        """Whether the org's last read mode was Private, for code that cannot await a read; None once a change was
+        announced after that read started, or the read is older than a cached document may be."""
+        now = self._clock()
+        with self._lock:
+            observed = self._observations.get(org_id)
+            if observed is None or observed.read_started <= self._invalidated_at:
+                return None
+        max_age = MAX_AGE_WITH_CHANGE_FEED_S if self._change_feed_live(now) else MAX_AGE_WITHOUT_CHANGE_FEED_S
+        if now - observed.read_started > max_age:
+            return None
+        return self._contract.is_private(observed.mode)
+
     def _fallback(self, org_id: str, exc: Exception) -> ResolvedMode:
         if isinstance(exc, AiModeUnavailable):
             raise exc

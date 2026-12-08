@@ -13,8 +13,8 @@ embeddings model is decorated, ``app/utils/aimodels.py``), and the embedding-ser
 - **for a local model, a dial guard** that resolves the name when a connection opens and refuses it unless every
   address is on this machine or a private network. A name that looks local but resolves to a public address never
   gets a connection, in any mode;
-- **for a botocore client**, a ``before-send`` refusal while the org's last resolved mode was Private (botocore
-  cannot await a read). Such clients only ever serve cloud models.
+- **for a botocore client**, a ``before-send`` refusal while the org's mode is Private or cannot be decided
+  (``_private_now_sync``: botocore cannot await a read). Such clients only ever serve cloud models.
 
 A model that has no client to hook is recorded; the funnel refuses it in a Private mode (``refuse_unguarded``).
 """
@@ -124,11 +124,21 @@ def _floor_is_private() -> bool:
         return True
 
 
-def _private_now_sync() -> bool:
-    """The org's mode as last resolved in this process, for code that cannot await: unknown reads as the
-    deployment's floor."""
-    known = runtime.last_known_private(runtime.call_org_id())
-    return known if known is not None else _floor_is_private()
+def _private_now_sync() -> bool | None:
+    """The org's mode for code that cannot await: the last read while no change was announced since, else a read
+    made on the process's event loop. None when it cannot be decided; with no configuration service, the floor."""
+    from app.ai_mode.errors import AiModeUnavailable
+
+    if runtime.process_config_service() is None:
+        return _floor_is_private()
+    org = runtime.call_org_id()
+    known = runtime.last_known_private(org)
+    if known is not None:
+        return known
+    try:
+        return runtime.resolve_blocking(org)
+    except AiModeUnavailable:
+        return None
 
 
 def bundled_server_key(url: str) -> str | None:
@@ -168,7 +178,13 @@ def _request_hooks(client: Any) -> Any:  # noqa: ANN401
 
     def sync_hook(request: httpx.Request) -> None:
         local = local_now()
-        if _private_now_sync():
+        private = _private_now_sync()
+        if private is None:
+            # As ``check_request`` does for a mode it cannot read.
+            if not local:
+                raise LocalityRefused(MODE_UNKNOWN)
+            _refuse_proxied(ref(), request)
+        elif private:
             _refuse_private(ref(), request, local=local)
         if local:
             _authorize_bundled(request)
@@ -338,7 +354,10 @@ def _separate_shared_clients(model: Any, *, local: bool, endpoint: str | None) -
 
 
 def _boto_refusal(**_: object) -> None:
-    if _private_now_sync():
+    private = _private_now_sync()
+    if private is None:
+        raise LocalityRefused(MODE_UNKNOWN)
+    if private:
         raise LocalityRefused(NOT_LOCAL)
 
 

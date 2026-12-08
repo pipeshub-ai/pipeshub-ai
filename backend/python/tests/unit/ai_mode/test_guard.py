@@ -3,6 +3,7 @@ resolves to a public address and a client no hook can see all send nothing."""
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 import socket
 from typing import Any
@@ -102,15 +103,45 @@ async def test_with_no_configuration_service_the_deployment_floor_decides(monkey
     assert len(sink.requests) == 1
 
 
-def test_a_blocking_client_follows_the_mode_last_resolved_for_the_org() -> None:
+async def test_a_blocking_client_follows_the_mode_last_resolved_for_the_org() -> None:
+    config = ModeConfig("cpu")
+    await runtime.resolve_for_call(config)
     sink = Sink()
     client = httpx.Client(transport=httpx.MockTransport(sink))
     guard_http_client(client, "llm", "openAI", CLOUD)
-    client.get("https://api.openai.com/v1/models")
-    runtime.note_mode("", private=True)
     with pytest.raises(LocalityRefused):
         client.get("https://api.openai.com/v1/models")
+    assert sink.requests == []
+
+
+async def test_a_blocking_client_in_a_worker_thread_is_refused_once_the_switch_is_announced() -> None:
+    """Entity search awaits a read, then embeds in a worker thread: a switch announced in between must hold."""
+    config = ModeConfig("cloud")
+    await runtime.resolve_for_call(config)
+    sink = Sink()
+    client = httpx.Client(transport=httpx.MockTransport(sink))
+    guard_http_client(client, "embedding", "openAI", CLOUD)
+    await asyncio.to_thread(client.get, "https://api.openai.com/v1/models")
+    config.set_mode("cpu")
+    with pytest.raises(LocalityRefused):
+        await asyncio.to_thread(client.get, "https://api.openai.com/v1/models")
     assert len(sink.requests) == 1
+    config.set_mode("cloud")
+    await asyncio.to_thread(client.get, "https://api.openai.com/v1/models")
+    assert len(sink.requests) == 2
+
+
+async def test_a_blocking_client_on_the_event_loop_refuses_a_cloud_request_once_its_mode_is_stale() -> None:
+    """The loop's own thread cannot wait for a read the loop would make: an undecided mode sends nothing to the cloud."""
+    config = ModeConfig("cloud")
+    await runtime.resolve_for_call(config)
+    sink = Sink()
+    client = httpx.Client(transport=httpx.MockTransport(sink))
+    guard_http_client(client, "embedding", "openAI", CLOUD)
+    config.set_mode("cloud")
+    with pytest.raises(LocalityRefused, match="could not be read"):
+        client.get("https://api.openai.com/v1/models")
+    assert sink.requests == []
 
 
 class Dialled(httpcore.AsyncNetworkBackend):
@@ -173,9 +204,12 @@ async def test_a_model_no_hook_can_see_is_refused_in_a_private_mode() -> None:
         await refuse_unguarded(ModeConfig("cpu"), model)
 
 
-def test_a_botocore_client_is_refused_while_the_org_is_private() -> None:
+async def test_a_botocore_client_is_refused_while_the_org_is_private() -> None:
+    config = ModeConfig("cloud")
+    await runtime.resolve_for_call(config)
     guard._boto_refusal()
-    runtime.note_mode("", private=True)
+    config.set_mode("cpu")
+    await runtime.resolve_for_call(config)
     with pytest.raises(LocalityRefused):
         guard._boto_refusal()
 
