@@ -313,17 +313,16 @@ class IndexingPipeline:
         # turns that org's own release into an org mismatch, and the sweep then retries only this org, so the other
         # org's points would never be released. The row stays as it was for that org's release, or the unscoped sweep.
         name_the_row = not row_org and not held and not await self._another_org_holds_points(org_id, virtual_record_id)
-        if row is None and name_the_row:
-            await self.graph_provider.create_node_if_absent(
-                virtual_record_id, mapping, {"id": virtual_record_id, "orgId": org_id}
-            )
-        if row is not None and name_the_row:
-            # The row is the sweep's only handle on the stored content, and storage is filed by org: name the org on it
-            # before anything is deleted, so a failed purge can be retried by the sweep.
-            await self.graph_provider.update_node(virtual_record_id, mapping, {"orgId": org_id})
+        if name_the_row:
+            await self._name_the_mapping_row(virtual_record_id, org_id, row)
         not_released: list[str] = []
 
         async def release(ids: list[str]) -> list[str]:
+            # Reached only once the membership check found no other org with points. Two orgs releasing at once can both
+            # have seen the other's points before either deleted them, and then neither named the row: the handle the
+            # sweep needs for the stored content is made sure of here, before the purge.
+            if not row_org and not held and not name_the_row:
+                await self._name_the_mapping_row(virtual_record_id, org_id, row)
             # The org this release runs under: a row that names none, and stage states that name none, would otherwise
             # read as "no owner" in the cleanup, which skips the purge and drops the row.
             left = await self._forget_virtual_record_mappings(ids, org_id=org_id)
@@ -348,6 +347,17 @@ class IndexingPipeline:
                 return "content_pending"
             return "deleted"
         return "skipped" if outcome == "skipped" else "kept"
+
+    async def _name_the_mapping_row(self, virtual_record_id: str, org_id: str, row: dict | None) -> None:
+        """Make sure the copy's mapping row exists and names ``org_id``: the sweep's only handle on its stored content.
+        Idempotent: a row that already names an org is left as it is."""
+        mapping = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
+        if row is None:
+            await self.graph_provider.create_node_if_absent(
+                virtual_record_id, mapping, {"id": virtual_record_id, "orgId": org_id}
+            )
+        elif not _mapping_row_org(row):
+            await self.graph_provider.update_node(virtual_record_id, mapping, {"orgId": org_id})
 
     async def _another_org_holds_points(self, org_id: str, virtual_record_id: str) -> bool:
         collections = await self.collection_locator.all_collections(fresh=True, strict=True)

@@ -283,6 +283,24 @@ async def test_a_copy_two_orgs_have_points_on_is_named_only_by_the_last(row: dic
     assert VRID not in world.graph.rows
 
 
+async def test_two_orgs_releasing_at_once_still_leave_a_sweep_handle_when_the_last_purge_fails() -> None:
+    # Kills: naming the row only before the points are deleted. Both orgs can see the other's points at that check and
+    # neither names the row; the one that then finds the points gone purges the content with nothing for the sweep to find.
+    world = World()
+    answers = iter([True, False])  # the pre-check sees the other org's points, the membership check finds them gone
+
+    async def other_org_holds(vrid: str, org_id: str) -> bool:
+        return next(answers, False)
+
+    world.vectors.other_orgs_hold_virtual_record = other_org_holds  # type: ignore[method-assign]
+    world.blobs.fail = {1}
+
+    assert await world.pipeline.release_abandoned_virtual_record(ORG, VRID) == "content_pending"
+    assert world.graph.rows[VRID] == {"id": VRID, "orgId": ORG}  # the handle the sweep needs
+    assert await world.cleanup.release_virtual_records([VRID]) == []  # and the sweep purges under it
+    assert world.blobs.purges == [(ORG, VRID), (ORG, VRID)]
+
+
 # a copy another record holds -----------------------------------------------------------------------------------
 
 
