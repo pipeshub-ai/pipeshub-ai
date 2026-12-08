@@ -78,7 +78,8 @@ beforeEach(() => {
   listUsers.mockReset().mockResolvedValue({ users: [DANA], totalCount: 1 });
   explainAccess.mockReset();
   searchNodes.mockReset().mockResolvedValue({ items: [] });
-  getNodeChildren.mockReset().mockRejectedValue(new Error('no path'));
+  // Never settles: a failed lookup would schedule a retry that outlives the test file.
+  getNodeChildren.mockReset().mockReturnValue(new Promise(() => {}));
 });
 afterEach(() => cleanup());
 
