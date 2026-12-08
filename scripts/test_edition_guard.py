@@ -6,6 +6,8 @@ Run: python3 -m unittest discover -s scripts -p 'test_*.py'
 from __future__ import annotations
 
 import ast
+import contextlib
+import io
 import subprocess
 import sys
 import tempfile
@@ -928,6 +930,26 @@ class AgainstGit(unittest.TestCase):
         added, changed, messages = edition_guard.collect("main", worktree=False)
         self.assertEqual(edition_guard.check(added, changed, messages).errors,
                          ["backend/python/app/x.py:2: imports an edition package; use an extension point instead"])
+
+    def test_a_python_file_in_its_declared_encoding_is_still_checked(self) -> None:
+        """A source that declares latin-1 is valid Python; reading it as UTF-8 failed, and the line check alone misses
+        ``from app import ee``."""
+        self.git("checkout", "-q", "-b", "change")
+        source = b"# coding: latin-1\n# caf\xe9\nfrom app import ee\n"
+        (self.repo / "backend/python/app/y.py").write_bytes(source)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "a latin-1 module")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(edition_guard.main(["--base", "main"]), 1)
+        self.assertIn("error: backend/python/app/y.py:3: imports an edition package; use an extension point instead", out.getvalue())
+
+    def test_an_untracked_python_file_in_its_declared_encoding_is_still_checked(self) -> None:
+        (self.repo / "backend/python/app/y.py").write_bytes(b"# coding: latin-1\n# caf\xe9\nfrom app import ee\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(edition_guard.main(["--worktree"]), 1)
+        self.assertIn("error: backend/python/app/y.py:3: imports an edition package; use an extension point instead", out.getvalue())
 
     def test_a_clean_tree_passes_and_main_says_so(self) -> None:
         self.assertEqual(edition_guard.main(["--worktree"]), 0)
