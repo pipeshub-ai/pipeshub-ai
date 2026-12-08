@@ -871,7 +871,7 @@ def test_payload_sizer_does_not_encode_a_cached_500_id_array_again(monkeypatch: 
 def test_wire_gate_formula() -> None:
     stores = _stores()
     gate64 = 16 * MIB  # 0.25 x the 64 MiB floor
-    assert vb.flush_points(stores["qdrant-grpc"], 3072, gate64) == 500
+    assert vb.flush_points(stores["qdrant-grpc"], 3072, gate64) == 429  # the built messages are on the gate too (3.0 KiB + 12 B per dim of wire and built bytes)
     assert vb.flush_points(stores["pgvector"], 3072, gate64) == 417
     assert vb.flush_points(stores["qdrant-rest"], 3072, gate64) == 218
     assert vb.flush_points(stores["opensearch"], 3072, gate64) == 217
@@ -974,7 +974,7 @@ async def test_flush_cut_never_exceeds_gate() -> None:
                 assert measured <= gate, f"seed {seed}: {name} {shape} {text}: {cut} points are {measured} B over the {gate} B gate"
                 if shape == "sentence" and text == "ascii":
                     cuts[name] = cut
-    assert cuts["qdrant-grpc"] == 500 and cuts["redis32"] == 500
+    assert cuts["redis32"] == 500 and abs(cuts["qdrant-grpc"] - 382) <= 8, cuts  # gRPC: built messages count, so about 380 at 3,072-d
     assert abs(cuts["opensearch"] - 215) <= 3 and abs(cuts["qdrant-rest"] - 212) <= 3 and abs(cuts["pgvector"] - 401) <= 4, cuts
     # never fewer than 50, even when 50 points are still over the gate (they go alone)
     huge = wp.make_points(rng, 120, 3072, shape="block", text_kind="cjk")

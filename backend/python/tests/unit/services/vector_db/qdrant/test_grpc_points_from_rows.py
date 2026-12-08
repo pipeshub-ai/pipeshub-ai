@@ -34,7 +34,8 @@ def _row(values: list[float]) -> np.ndarray:
     return np.asarray(values, dtype=np.float32)
 
 
-_BIG = np.arange(8, dtype=">f4") * 0.37  # big endian
+_BIG = (np.arange(8) * 0.37).astype(">f4")  # big endian: the product of an array is native, so it is cast after
+assert _BIG.dtype.str == ">f4"
 _STRIDED = np.arange(32, dtype=np.float32)[::4] * 1.1
 SHAPES = {
     "row": _row([0.1, -2.5, 3.75, 1e-30, 1e30, 0.0, 7.0, 8.0]),
@@ -44,6 +45,9 @@ SHAPES = {
     "strided view": _STRIDED,
     "big endian": _BIG,
     "empty row": np.zeros(0, dtype=np.float32),
+    "big endian strided": (np.arange(32) * 1.7).astype(">f4")[::4],
+    "signalling nan": np.array([0x7F800001, 0x7FA00000, 0xFF800001, 0x3F800000], dtype=np.uint32).view(np.float32),
+    "a row of one dimension": _row([2.5]),
     "empty payload": _row([1.0, 2.0, 3.0, 4.0]),
     "wide row": np.random.default_rng(3).standard_normal(1536).astype(np.float32),
     "a list stays a list": [0.25, 0.5, 0.75],
@@ -66,6 +70,19 @@ def test_a_point_serialises_to_the_same_bytes_as_the_reference_builder(name: str
 
 
 @pytest.mark.parametrize("name", [n for n in SHAPES if SHAPES[n] is not None and not isinstance(SHAPES[n], list)])
+def test_a_two_dimensional_row_is_refused_as_the_list_path_refused_it() -> None:
+    point = VectorPoint(id="00000001-0000-4000-8000-000000000001", dense_vector=np.ones((1, 4), dtype=np.float32), payload=dict(PAYLOAD))
+    with pytest.raises(TypeError):
+        _reference(point)
+    with pytest.raises(TypeError):
+        QdrantUtils.vector_points_to_grpc([point])
+
+
+def test_the_big_endian_case_is_not_native() -> None:
+    # The byte-equality case for big-endian rows must really be one, or dropping the little-endian cast would go unnoticed.
+    assert SHAPES["big endian"].dtype.str == ">f4" and SHAPES["big endian strided"].dtype.str == ">f4"
+
+
 def test_the_dense_values_read_back_are_the_rows_values(name: str) -> None:
     point = _point(name)
     built = QdrantUtils.vector_points_to_grpc([point])[0]

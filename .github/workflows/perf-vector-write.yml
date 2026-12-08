@@ -32,6 +32,8 @@ on:
       - 'backend/python/tests/perf/indexing_throughput/test_vector_write_client_cpu.py'
       - 'backend/python/app/modules/transformers/point_writer.py'
       - 'backend/python/app/services/vector_db/qdrant/utils.py'
+      - 'backend/python/app/modules/transformers/vectorstore.py'
+      - 'backend/python/app/modules/transformers/vector_budget.py'
   workflow_dispatch:
     inputs:
       gate:

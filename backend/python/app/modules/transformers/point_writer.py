@@ -286,8 +286,7 @@ class PointWriter:
         self._in_flight += count
         self._flush_count += 1
         take = wire_take(self._store, self._dims, points, sizes)
-        if self._builds:
-            take += built_bytes(self._store, points, sizes)  # the built messages are memory too: held with the wire bytes, given back with them
+        take += built_bytes(self._store, points, sizes)  # the built messages are memory too (0 unless the store builds): held with the wire bytes, given back with them
         return _Flush(self._flush_count, key, points, docs, reservations, take)
 
     def _schedule(self, *, everything: bool) -> None:

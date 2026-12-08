@@ -29,7 +29,7 @@ from app.services.vector_db.qdrant.qdrant import QdrantService
 
 pytestmark = pytest.mark.asyncio
 
-POINTS = 12_000
+POINTS = {384: 36_000, 1536: 12_000, 3072: 12_000}  # the 384-d cell is cheap per point, so it gets three times the points: a total of about 0.6 s CPU
 BATCH = 50
 PER_RECORD = 5
 ROUNDS = ("batch", "writer", "writer", "batch", "batch", "writer")
@@ -64,7 +64,7 @@ def _make_points(dim: int, records: int) -> list[list[VectorPoint]]:
                 id=f"{r:08x}-0000-4000-8000-{i:012x}", dense_vector=pool[i % len(pool)],
                 payload={"page_content": text, "metadata": {"orgId": "o", "virtualRecordId": f"v{r}", "blockId": f"b{i}", "isBlock": True}},
             )
-            for i in range(POINTS // records)
+            for i in range(POINTS[dim] // records)
         ])
     return out
 

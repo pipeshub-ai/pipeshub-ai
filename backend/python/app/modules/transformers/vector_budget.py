@@ -239,12 +239,14 @@ def built_bytes(store: IVectorDBService, points: Sequence[VectorPoint], sizes: S
     if not (costs.built_per_point or costs.built_per_dim or costs.built_payload_factor):
         return 0
     sized = sizes if sizes is not None else _sizes(costs, points)
-    return sum(
-        math.ceil(
-            costs.built_per_point + costs.built_per_dim * (0 if p.dense_vector is None else len(p.dense_vector))
-            + costs.built_payload_factor * (z.payload_bytes + z.text_bytes)
-        )
-        for p, z in zip(points, sized, strict=True)
+    return sum(_built_point(costs, p, z) for p, z in zip(points, sized, strict=True))
+
+
+def _built_point(costs: WireCosts, point: VectorPoint, size: PointSize) -> int:
+    """One point's share of ``built_bytes`` (0 for a store that builds nothing)."""
+    return math.ceil(
+        costs.built_per_point + costs.built_per_dim * (0 if point.dense_vector is None else len(point.dense_vector))
+        + costs.built_payload_factor * (size.payload_bytes + size.text_bytes)
     )
 
 
@@ -258,7 +260,7 @@ def flush_points(store: IVectorDBService, dims: int, wire_reserve: int | None = 
     bytes alone, within 50 and 500."""
     reserve = wire_slots().limit if wire_reserve is None else wire_reserve
     c = store.wire_costs()
-    per_point = max(1.0, c.per_point + c.dense_per_dim * dims)
+    per_point = max(1.0, c.per_point + c.dense_per_dim * dims + c.built_per_point + c.built_per_dim * dims)
     return min(MAX_FLUSH_POINTS, max(MIN_FLUSH_POINTS, math.floor(max(reserve - c.per_flush, 0) / per_point)))
 
 
@@ -268,7 +270,7 @@ def cut_flush(
 ) -> int:
     """How many of ``points`` (in order) go in the next flush.
 
-    At most ``flush_points``, ending at the last point whose running ``wire_bytes``, from the flush's ``per_flush``, still fits the gate, and never fewer
+    At most ``flush_points``, ending at the last point whose running ``wire_bytes`` and built bytes, from the flush's ``per_flush``, still fit the gate, and never fewer
     than 50 (or all of them when there are fewer): a 50-point flush that is still over the gate is granted alone.
     """
     reserve = wire_slots().limit if wire_reserve is None else wire_reserve
@@ -279,7 +281,7 @@ def cut_flush(
     sizer = PayloadSizer(costs) if sizes is None else None
     for i in range(limit):
         size = sizes[i] if sizes is not None else sizer.measure(points[i])  # type: ignore[union-attr]
-        running += wire_bytes(costs, points[i], size)
+        running += wire_bytes(costs, points[i], size) + _built_point(costs, points[i], size)
         if running > reserve:
             break
         fit = i + 1
@@ -292,7 +294,8 @@ def undersized(capacity: int, store: IVectorDBService, dims: int, one_batch: Seq
     text = sum(_text_reserve(p) for p in one_batch)
     sparse = sum(_nnz(p.sparse_vector) for p in one_batch)
     batch = batch_bytes(len(one_batch), dims, text) + SPARSE_BYTES_PER_NNZ * sparse + ids_extra_bytes(len(one_batch), ids)
-    flush = wire_take(store, dims, one_batch[: cut_flush(store, dims, one_batch, capacity // 4)])
+    cut = one_batch[: cut_flush(store, dims, one_batch, capacity // 4)]
+    flush = wire_take(store, dims, cut) + built_bytes(store, cut)
     return capacity < batch + flush
 
 

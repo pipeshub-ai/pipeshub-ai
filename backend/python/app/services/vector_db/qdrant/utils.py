@@ -330,7 +330,7 @@ class QdrantUtils:
         out: list[grpc.PointStruct] = []
         for group in QdrantUtils._group_points(points):
             for p in group:
-                if isinstance(p.dense_vector, np.ndarray):
+                if isinstance(p.dense_vector, np.ndarray) and p.dense_vector.ndim == 1:  # any other shape takes the list path, which refuses it
                     # A float32 row is already the packed bytes the wire carries: parse them once instead of turning the row into a
                     # list of Python floats for the message to copy back into the same bytes.
                     point = grpc.PointStruct(
@@ -366,7 +366,13 @@ class QdrantUtils:
         ``PointStruct.vectors`` > ``Vectors.vectors`` > ``NamedVectors.vectors["dense"]`` (a map entry: key 1, value 2) >
         ``Vector.dense`` > ``DenseVector.data``. The field numbers are read from the message descriptors, never written as literals.
         """
-        data = _length_delimited(_DENSE_DATA_FIELD, row.astype("<f4", copy=False).tobytes())
+        row = row.astype("<f4", copy=False)
+        if np.isnan(row).any():
+            # A signalling NaN turns into a quiet one on its way through a Python float; the bytes are the same for both paths.
+            bits = row.view("<u4").copy()
+            bits[np.isnan(row)] |= 0x00400000
+            row = bits.view("<f4")
+        data = _length_delimited(_DENSE_DATA_FIELD, row.tobytes())
         entry = _DENSE_KEY + _length_delimited(2, _length_delimited(_VECTOR_DENSE_FIELD, data))
         return _length_delimited(_POINT_VECTORS_FIELD, _length_delimited(_VECTORS_VECTORS_FIELD, _length_delimited(_NAMED_VECTORS_FIELD, entry)))
 
