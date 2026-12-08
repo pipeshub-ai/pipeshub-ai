@@ -53,9 +53,10 @@ _CITATION_REF = re.compile(r"ref\d+\b")
 # the end while the answer is still streaming. A link is matched as a whole first, so a label written as code
 # (``[`report.pdf`](sandbox:/mnt/data/report.pdf)``) still makes it a link.
 _TOKEN_RE = re.compile(
-    # fenced block (LF or CRLF); a backtick fence's info string holds no backtick, or the line is inline code
-    r"^ {0,3}(?:(?P<b>`{3,})[^`\n]*|(?P<t>~{3,})[^\n]*)"
-    r"(?:\n.*?(?:^ {0,3}(?(b)(?P=b)`*|(?P=t)~*)[ \t]*\r?$|\Z)|\Z)"
+    # fenced block (LF or CRLF), also inside a list item or a quote; a backtick fence's info string holds no backtick,
+    # or the line is inline code
+    r"^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?(?:(?P<b>`{3,})[^`\n]*|(?P<t>~{3,})[^\n]*)"
+    r"(?:\n.*?(?:^[ \t>]*(?(b)(?P=b)`*|(?P=t)~*)[ \t]*\r?$|\Z)|\Z)"
     r"|\[(?:[^\]\n`\\]|\\.|`[^`\n]+`)*\]\([^)\n]*\)"  # link, its label may hold code or escaped characters
     r"|\\."  # an escaped character: an escaped backtick opens no code span
     r"|`[^`\n]+`",  # inline code
@@ -69,9 +70,25 @@ def _flatten_unusable_markdown_links(answer: str) -> str:
     out, pos = [], 0
     for token in _TOKEN_RE.finditer(answer):
         text = token.group(0)
-        out += [_flatten_links_in_prose(answer[pos : token.start()]), _flatten_links_in_prose(text) if text[0] == "[" else text]
+        out += [_flatten_links_in_prose(answer[pos : token.start()]), _flatten_whole_link(text) if text[0] == "[" else text]
         pos = token.end()
     return "".join(out) + _flatten_links_in_prose(answer[pos:])
+
+
+def _link_is_usable(url: str) -> bool:
+    scheme_match = _URL_SCHEME_RE.match(url)
+    if scheme_match is None:
+        # An app route, an in-page anchor or a citation ref (`refN`, resolved after this runs) is kept; any other
+        # relative target (a sandbox path such as `out/report.pdf`) resolves against the chat page and is dead.
+        return bool(url.startswith("#") or (url.startswith("/") and not url.startswith("//")) or _CITATION_REF.match(url))
+    return scheme_match.group(1).lower() in _ALLOWED_LINK_SCHEMES
+
+
+def _flatten_whole_link(link: str) -> str:
+    """A link token from ``_TOKEN_RE``: its label may hold code and escapes, which ``_MARKDOWN_LINK_RE`` cannot parse,
+    so the outer label and destination are split here and the label is kept as written."""
+    label, _, rest = link[1:].rpartition("](")
+    return link if _link_is_usable(rest[:-1].strip()) else label
 
 
 def _flatten_links_in_prose(answer: str) -> str:
@@ -79,16 +96,7 @@ def _flatten_links_in_prose(answer: str) -> str:
         return answer
 
     def _flatten_if_unusable(match: "re.Match[str]") -> str:
-        text, url = match.group(1), match.group(2).strip()
-        scheme_match = _URL_SCHEME_RE.match(url)
-        if scheme_match is None:
-            # An app route, an in-page anchor or a citation ref (`refN`, resolved after this runs) is kept; any other
-            # relative target (a sandbox path such as `out/report.pdf`) resolves against the chat page and is dead.
-            keep = url.startswith("#") or (url.startswith("/") and not url.startswith("//")) or _CITATION_REF.match(url)
-            return match.group(0) if keep else text
-        if scheme_match.group(1).lower() in _ALLOWED_LINK_SCHEMES:
-            return match.group(0)
-        return text
+        return match.group(0) if _link_is_usable(match.group(2).strip()) else match.group(1)
 
     return _MARKDOWN_LINK_RE.sub(_flatten_if_unusable, answer)
 

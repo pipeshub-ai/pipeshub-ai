@@ -571,6 +571,17 @@ class TestAppendTaskMarkers:
     def test_an_escaped_backtick_in_a_link_label_keeps_the_link_whole(self) -> None:
         assert _flatten_unusable_markdown_links("[a\\`b](out/x.pdf)") == "a\\`b"
 
+    def test_code_in_an_outer_links_label_is_kept_as_written(self) -> None:
+        text = "[a\\] `d[k](v)`](https://example.com)"
+        assert _flatten_unusable_markdown_links(text) == text
+        assert _flatten_unusable_markdown_links("[a\\] `d[k](v)`](out/x.pdf)") == "a\\] `d[k](v)`"
+
+    def test_a_fence_inside_a_list_item_or_quote_is_code(self) -> None:
+        text = "- ```python\n  d[k](v)\n  ```\n\n[report](out/r.pdf)"
+        assert _flatten_unusable_markdown_links(text) == "- ```python\n  d[k](v)\n  ```\n\nreport"
+        code = "1. Run:\n   ```py\n   d[k](v)\n   ```\n> ```\n> e[k](v)\n> ```\n"
+        assert _flatten_unusable_markdown_links(code + "[a](out/a.pdf)") == code + "a"
+
     def test_flatten_unusable_markdown_links_direct(self):
         assert (
             _flatten_unusable_markdown_links("[Download](attachment://x.pdf)")
