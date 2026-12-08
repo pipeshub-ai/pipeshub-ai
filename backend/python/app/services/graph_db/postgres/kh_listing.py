@@ -470,20 +470,30 @@ class KhListingMixin(PgBase):
         if app_sk is None:
             return await self._kh_not_ready(org, start_id, at_app=not scoped, access=access, transaction=transaction, include_scope=include_scope, include_total=include_total)
         admit = self._kh_admitter(org, access, transaction, served=served)
-        # the classes decide the rows they can, as the page's own rows and a browse's start and trail (``_kh_browse``): only the rest is asked of the access check
         admitted_of = self._kh_admitted_of(sets, gset, admit)
+        # A flatten below a start: the classes decide the start, each level of the walk down and the trail, as they do the page's rows, but never more than the check would.
+        # A connector this snapshot's gate left out is the check's alone (``read.decide`` refuses it), and so is an id kg holds in two collections (its "ambiguous": the walk
+        # answers by id).
+        below = sets if app_id in set(access.get("gated_app_ids") or ()) else None
+        below_of = self._kh_admitted_of(below, gset, admit)
+
+        async def opened_of(rows: list[Any]) -> set[str]:
+            if below is None or not rows:
+                return await below_of(rows) if rows else set()
+            twice = {r["id"] for r in await self._kq(lambda tx: tx.fetch(kgl.HELD_TWICE, org, [r["sk"] for r in rows]), transaction)}
+            return await below_of([r for r in rows if r["id"] not in twice]) | (await admit(sorted(twice)) if twice else set())
         scope: list[int] | None = None
         deep: tuple[list[int], list[int], int] | None = None      # a depth bound too wide to carry as rows: each row's way up is part of the conditions
         crumbs: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None
         named = None
         if scoped:
             # a start of this connector that is live, not hidden by a group above it and that the viewer may open (else the flatten's 404, as the browse's)
-            if start["app_sk"] != app_sk or start["deleted"] or start["alien"] or start["sk"] in set(hidden) or start_id not in await admitted_of([start]):
+            if start["app_sk"] != app_sk or start["deleted"] or start["alien"] or start["sk"] in set(hidden) or start_id not in await opened_of([start]):
                 return self._kh_v3_empty_page(start_id, include_scope=include_scope, include_total=include_total, admitted=False)
-            scope = await self._kh_flat_below(org, start["sk"], app_sk, hidden, admitted_of, max_depth, transaction)
+            scope = await self._kh_flat_below(org, start["sk"], app_sk, hidden, opened_of, max_depth, transaction)
             if include_scope:
                 trail = await self._kq(lambda tx: self._kh_browse_trail(tx, org, start), transaction)
-                opened = await admitted_of([r for sk, r in trail[4].items() if sk != start["sk"] and r["kind"] != 1]) | {start_id}
+                opened = await opened_of([r for sk, r in trail[4].items() if sk != start["sk"] and r["kind"] != 1]) | {start_id}
                 crumbs = self._kh_browse_scope(app_id, app_doc, start["sk"], trail, opened, set(gated_app_ids))
         elif max_depth < 50:
             within = await self._kh_flat_within(org, app_id, app_sk, max_depth, transaction)

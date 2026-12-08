@@ -76,8 +76,8 @@ async def test_an_admitted_window_hands_back_the_rows_the_classes_open_and_its_b
 
 async def test_a_navigate_three_levels_below_a_group_makes_a_pinned_number_of_round_trips(pg_db, monkeypatch) -> None:
     """The agent's navigate of g0 (20 records, each with one child) three levels down, on a connector kg serves whose classes decide every row: the start, each level
-    of the walk down and the breadcrumbs' trail are decided by the classes the page holds, not each by a check of its own (fourteen round trips apiece); the start is read
-    once, in the page's snapshot; a savepoint's PROFILE goes with its SAVEPOINT, and its ROLLBACK TO with its RELEASE. The rows are the same. A change to this pin is a
+    of the walk down and the breadcrumbs' trail are decided by the classes the page holds (after one read of which of their ids kg holds twice), not each by a check of
+    its own (about a dozen round trips apiece); the start is read once, in the page's snapshot; a savepoint's PROFILE goes with its SAVEPOINT, and its ROLLBACK TO with its RELEASE. The rows are the same. A change to this pin is a
     change in the round trips of every navigate: recount it on purpose."""
     p, org = prov(pg_db), new_org()
     await _wide_world(p, pg_db, org)
@@ -92,4 +92,5 @@ async def test_a_navigate_three_levels_below_a_group_makes_a_pinned_number_of_ro
     assert seen["kg.read_rows"] == 2, seen                 # the node's own check and the breadcrumbs' names: no check per level
     assert seen["kg.browse_start"] == 1, seen
     assert seen["kg.read_profile"] == 0 and seen["RELEASE"] == 0, seen
-    assert sum(seen.values()) == 83, seen
+    assert seen["kg.held_twice"] == 3, seen           # the start and the two levels it walks down: whose id kg holds twice
+    assert sum(seen.values()) == 86, seen
