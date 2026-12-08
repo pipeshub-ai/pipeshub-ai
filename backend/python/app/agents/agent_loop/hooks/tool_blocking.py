@@ -40,7 +40,7 @@ _DEFAULT_COOLDOWN_TURNS = 2
 # Failures that say the tool's service was down, not that the call was wrong: blocking the tool would not stop a
 # flailing model, it would take the tool away for the rest of the run once the service is back (FIX-P1 S2: a
 # sandbox broker restart disabled run_code and the task's next effect was lost).
-_SERVICE_DOWN = frozenset({"unavailable"})
+SERVICE_DOWN = frozenset({"unavailable"})
 # Outage failures keep their own, longer streak, and it only ever pauses the tool (never for the whole request): a
 # service that stays down still stops the model retrying every turn (a SWE-bench run made 73 failing run_code calls
 # while the sandbox was down), and a probe after each pause picks the tool back up once the service returns.
@@ -170,8 +170,8 @@ class ToolErrorTracker:
         turn_index = ctx.scope.turn.turn_index if ctx.scope is not None else None
         self.record(
             ctx.tool_path, is_error=not response.success, turn_index=turn_index,
-            outage=not response.success and response.error_code in _SERVICE_DOWN,
+            outage=not response.success and response.error_code in SERVICE_DOWN,
         )
 
 
-__all__ = ["ToolErrorTracker"]
+__all__ = ["SERVICE_DOWN", "ToolErrorTracker"]
