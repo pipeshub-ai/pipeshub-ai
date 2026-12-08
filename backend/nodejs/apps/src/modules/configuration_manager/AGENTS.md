@@ -63,9 +63,6 @@ Slack bots, web search providers and the AI models document hold many entries in
 **Secrets leave masked unless the admin asked to see them.**
 Unless `HIDE_SECRET_CONFIG` is `false` (unset hides them), a read masks secret fields with `CONFIG_SECRET_PLACEHOLDER` unless `canRevealSecrets(req)`, which an OAuth-app token never passes. A save that gets the placeholder back keeps the stored value (`restoreSecretPlaceholders`) and refuses a placeholder with nothing to restore. Pinned by `cm_controller.authSecrets.test.ts`.
 
-**An embedding model's `configuration.rateLimit` is a setting, and an edit that changes only it skips the health check.**
-The provider's per-minute limits are `{requestsPerMinute, tokensPerMinute}`: strict (an unknown key is a 400), whole numbers from 1 to 1,000,000,000 or null, embedding models only (`rateLimitSchema` and `refuseRateLimitUnlessEmbedding` in `validator/validators.ts`, which every write schema uses: add, update, the batch route's shared and per-model configuration, and the bulk `aiModelsConfig` route). It is in `AI_PUBLIC_CONFIG_KEYS`, so GET returns it and the batch route reads it per model; add a key there and to the batch schema in the same commit. An update replaces the object as a whole, leaving it out keeps the stored value, `null` clears it. `isRateLimitOnlyUpdate` (`utils/ai-model-rate-limit.ts`) lets `updateAIModelProvider` save without the probe, because the probe can be refused while the provider is limiting requests, when a lower limit is needed. Any other difference, a flip of `isDefault` or a change of the active embedding model keeps the probe. Pinned by `ai_model_rate_limit_health.test.ts`.
-
 **Every route says who may call it.**
 `/internal/` routes check a scoped service token first and never take a user session; every other route needs a signed-in user and `userAdminCheck`, except the routes in `MEMBER_ROUTES` and `PUBLIC_ROUTES` of `cm_routes.guards.test.ts`, which walks the real router.
 
@@ -111,7 +108,7 @@ npx cross-env TS_NODE_PROJECT=tsconfig.test.json mocha --grep 'Configuration man
 - `tests/modules/configuration_manager/config-audit.test.ts`: the section map, the wrapper, every admin write route over HTTP, what is not audited.
 - `tests/modules/configuration_manager/cm.logging-once.test.ts`: one failure line per request, no stored or provider text.
 - `tests/modules/configuration_manager/routes/cm_routes.guards.test.ts`: who may call each route.
-- `tests/modules/configuration_manager/controller/`: handlers, secrets, stored-settings races, unparseable values, the `rateLimit` setting (`ai_model_rate_limit*.test.ts`).
+- `tests/modules/configuration_manager/controller/`: handlers, secrets, stored-settings races, unparseable values.
 
 ## Keeping this file true
 
