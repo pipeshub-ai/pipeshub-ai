@@ -1841,3 +1841,21 @@ def test_records_split_out_of_a_ruled_band_each_cite_their_own_lines() -> None:
         assert all(a[1] <= b[0] for a, b in zip(body, body[1:]))
     finally:
         pdf.close()
+
+
+@pytest.mark.parametrize("keys", [
+    ("POR_XY0", "POR_XY1a", "POR_XY2"),
+    ("POR_XY0a", "POR_XY1", "POR_XY2"),
+    ("POR_XY0", "POR_XY1", "POR_XY2b"),
+])
+def test_an_alias_stack_with_a_footnoted_alias_is_one_record(keys: tuple[str, str, str]) -> None:
+    """A footnote letter after a digit ("1a") does not stop an alias from being a complete code
+    under the one above, so the stack is one record exactly as without the footnote."""
+    lines = [["Enables", "the", "buffer"], ["domain", "bit", "when"], ["Selects", "one."]]
+    specs = []
+    for i, (key, words) in enumerate(zip(keys, lines)):
+        top = 10.0 + 9 * i
+        specs.append((key, 2.0, top))
+        specs += _flow(words, 62.0, top)
+    assert _groups(specs, ALIAS_COLS) == [3]
+

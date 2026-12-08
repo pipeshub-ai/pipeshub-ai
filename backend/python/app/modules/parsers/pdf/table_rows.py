@@ -30,6 +30,16 @@ ANNOT = re.compile(r"^\s*(\(|See\b|Note\b|NOTE\b|—)")
 CODE = re.compile(r"^[A-Z0-9_≥≤<>+-][A-Z0-9_.:\[\]≥≤<>=+-]*$")
 
 
+def _without_footnote(t: str) -> str:
+    """``t`` without a lower-case footnote letter glued to a digit ("2a"): it does not make a token plain text."""
+    return t[:-1] if len(t) > 1 and t[-1].islower() and t[-2].isdigit() else t
+
+
+def _is_code(t: str) -> bool:
+    t = _without_footnote(t)
+    return bool(CODE.match(t)) and any(ch.isdigit() or ch == "_" for ch in t)
+
+
 def _cx(w: dict[str, Any]) -> float:
     return (float(w["x0"]) + float(w["x1"])) / 2.0
 
@@ -174,10 +184,7 @@ def split_band_records(
         return " ".join(str(w["text"]) for w in ln["w"] if in_column(w, 0)).strip()
 
     def code(ln: Line) -> bool:
-        t = key_text(ln)
-        # a lower-case footnote letter glued to a digit ("2a") does not make a token plain text
-        t = t[:-1] if len(t) > 1 and t[-1].islower() and t[-2].isdigit() else t
-        return bool(CODE.match(t)) and any(ch.isdigit() or ch == "_" for ch in t)
+        return _is_code(key_text(ln))
 
     def whole(a: Line, b: Line) -> bool:
         """``b`` is a complete code after ``a``: ``a`` does not fill the key cell, so ``b`` is not the
@@ -272,8 +279,8 @@ def split_band_records(
         if k is not None and prev_key is not None:
             kt = key_text(ln)
             complete_code = (
-                len(kt.split()) == 1 and bool(CODE.match(kt)) and any(ch.isdigit() or ch == "_" for ch in kt)
-                and not kt.startswith("_") and bool(CODE.match(prev_key[3]))
+                len(kt.split()) == 1 and _is_code(kt)
+                and not kt.startswith("_") and bool(CODE.match(_without_footnote(prev_key[3])))
                 and (prev_key[1] - prev_key[0]) < FILL * (key_w - 2)
             )
         if (k is not None and prev_key is not None and groups[-1] and not start
