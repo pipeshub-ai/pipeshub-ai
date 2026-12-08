@@ -31,7 +31,11 @@ from pydantic import ValidationError
 from pydantic_core import SchemaValidator, core_schema
 
 from harness_core.contracts import validate_contract
-from harness_core.gateway.arguments import pattern_program
+from harness_core.gateway.portable_patterns import (
+    SCHEMA_DATA_KEYWORDS,
+    SCHEMA_NAME_MAPS,
+    portable_pattern,
+)
 
 from .support import (
     CONTRACTS_ROOT,
@@ -87,25 +91,33 @@ def _engine_defined(pattern: str) -> bool:
 _BMP = tuple(chr(c) for c in range(0x10000) if not 0xD800 <= c < 0xE000)
 
 
-_DATA_KEYWORDS = frozenset({"examples", "default", "const", "enum"})
-
-
-def _pattern_keywords(node: object, where: str = "#") -> Iterator[tuple[str, str]]:
+def _pattern_keywords(
+    node: object, where: str = "#", *, names: bool = False
+) -> Iterator[tuple[str, str]]:
     """Every ``pattern`` and ``patternProperties`` key in a schema, leaving out values that are data, not schema.
 
+    It reads the schema as the Tool Gateway does (one keyword set, imported from ``portable_patterns``):
     ``examples``, ``default``, ``const`` and ``enum`` hold instances, and an instance may have a field called
-    ``pattern`` (``pending-approvals`` does). Under ``properties`` those words name a field, so they stay.
+    ``pattern`` (``pending-approvals`` does). In a name-to-schema map such as ``properties`` the keys are names
+    the author chose, so those words are fields there.
     """
     if isinstance(node, dict):
         for key, value in node.items():
-            if key in _DATA_KEYWORDS and not where.endswith("/properties"):
+            if names:
+                yield from _pattern_keywords(value, f"{where}/{key}")
+                continue
+            if key in SCHEMA_DATA_KEYWORDS:
                 continue
             if key == "pattern" and isinstance(value, str):
                 yield value, where
             elif key == "patternProperties" and isinstance(value, dict):
                 for pattern in value:
                     yield pattern, f"{where}/patternProperties"
-            yield from _pattern_keywords(value, f"{where}/{key}")
+            yield from _pattern_keywords(
+                value,
+                f"{where}/{key}",
+                names=key in SCHEMA_NAME_MAPS and isinstance(value, dict),
+            )
     elif isinstance(node, list):
         for i, value in enumerate(node):
             yield from _pattern_keywords(value, f"{where}/{i}")
@@ -129,7 +141,7 @@ def _bases(pattern: str) -> list[str]:
     """The simplest few strings the pattern accepts (deterministic: ``find`` shrinks, it does not draw)."""
     anchored = pattern.startswith("^") and pattern.endswith("$")
     strategy = st.from_regex(
-        pattern_program(pattern),
+        re.compile(portable_pattern(pattern)),
         fullmatch=anchored,
     )
     out = []
@@ -219,8 +231,8 @@ def test_c4_every_pattern_reads_the_same_in_python_pydantic_and_zod() -> None:
     disagreements = []
     accepted: set[str] = set()
     for (pattern, strings), js_verdicts in zip(jobs, js, strict=True):
-        # What the Tool Gateway's jsonschema runs: `pattern_program` reads a closing `$` as the end of the text.
-        python_re = pattern_program(pattern)
+        # What the Tool Gateway's jsonschema runs: `portable_pattern` reads an anchoring `$` as the end of the text.
+        python_re = re.compile(portable_pattern(pattern))
         rust = SchemaValidator(core_schema.str_schema(pattern=pattern))
         for text, in_js in zip(strings, js_verdicts, strict=True):
             in_python = python_re.search(text) is not None
@@ -281,22 +293,77 @@ def test_c4_every_whitespace_class_in_a_schema_is_the_whole_class() -> None:
     assert partial == []
 
 
-_QUANTIFIED_CLASS = re.compile(r"(\[(?:\\.|[^\]\\])*\])\{\d+(?:,\d*)?\}")
+_COUNTED = re.compile(r"\{\d+(?:,\d*)?\}")
+_ESCAPE_ABOVE_ASCII = re.compile(r"\\u[0-9a-fA-F]{4}|\\x[89a-fA-F][0-9a-fA-F]")
+
+
+def _reaches_beyond_ascii(fragment: str) -> bool:
+    """A negated class, a non-ASCII character, or an escape that names one: it can take an astral character."""
+    return (
+        "[^" in fragment
+        or not fragment.isascii()
+        or _ESCAPE_ABOVE_ASCII.search(fragment) is not None
+    )
+
+
+def _counted_operands(pattern: str) -> Iterator[str]:
+    """The ``[...]`` class or ``(...)`` group each ``{n,m}`` repeats."""
+    for found in _COUNTED.finditer(pattern):
+        end = found.start()
+        if end and pattern[end - 1] == "]":
+            start = end - 1
+            while start > 0 and not (
+                pattern[start] == "[" and pattern[start - 1 : start] != "\\"
+            ):
+                start -= 1
+            yield pattern[start:end]
+        elif end and pattern[end - 1] == ")":
+            depth, start = 0, end - 1
+            while start >= 0:
+                if pattern[start] == ")" and pattern[start - 1 : start] != "\\":
+                    depth += 1
+                elif pattern[start] == "(" and pattern[start - 1 : start] != "\\":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                start -= 1
+            yield pattern[max(start, 0) : end]
 
 
 def test_c4_no_counted_repeat_sits_on_a_class_that_reaches_beyond_the_bmp() -> None:
     """zod's RegExp has no ``u`` flag, so ``{n,m}`` counts UTF-16 units there and code points in Python and pydantic.
 
-    A negated class (or one holding a non-ASCII character) takes an astral character as one unit in two engines and
-    two in the third. Bound the length with ``maxLength`` instead, which every engine counts in code points.
+    A repeated negated class, a class with a non-ASCII character or a non-ASCII escape, or a counted group around
+    one, takes an astral character as one unit in two engines and two in the third. Bound the length with
+    ``maxLength`` instead, which every engine counts in code points.
     """
     bad = {
-        where: found.group(0)
+        where: pattern
         for pattern, where in _patterns().items()
-        for found in _QUANTIFIED_CLASS.finditer(pattern)
-        if found.group(1).startswith("[^") or not found.group(1).isascii()
+        if any(_reaches_beyond_ascii(part) for part in _counted_operands(pattern))
     }
     assert bad == {}
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "^[^x]{1,5}$",
+        "^(?:[^x]){1,5}$",
+        "^(?:a|[^x]){2}$",
+        r"^[\u0100-\uffff]{1,5}$",
+        r"^[\x80-\xff]{1,5}$",
+    ],
+)
+def test_c4_the_counted_repeat_check_sees_what_it_is_for(pattern: str) -> None:
+    assert any(_reaches_beyond_ascii(part) for part in _counted_operands(pattern))
+
+
+@pytest.mark.parametrize(
+    "pattern", ["^[a-z]{1,5}$", "^(?:[A-Za-z0-9]){2}$", "^[0-9a-f]{64}$"]
+)
+def test_c4_the_counted_repeat_check_leaves_ascii_alone(pattern: str) -> None:
+    assert not any(_reaches_beyond_ascii(part) for part in _counted_operands(pattern))
 
 
 def test_c4_pattern_walk_leaves_out_data_and_keeps_fields_named_pattern() -> None:
