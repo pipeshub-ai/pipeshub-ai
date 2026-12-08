@@ -3661,7 +3661,7 @@ class VectorStore(Transformer):
 
     async def _embed_repacked(
         self,
-        documents: List[Document],
+        documents: list[Document],
         sparse: list[SparseVector | None],
         repack: RepackNeeded,
         record_id: str,
@@ -3683,9 +3683,9 @@ class VectorStore(Transformer):
 
     async def _write_embedded_batch(
         self,
-        documents: List[Document],
+        documents: list[Document],
         sparse_embeddings: list[SparseVector | None],
-        dense_embeddings: List[List[float]],
+        dense_embeddings: list[list[float]],
         witnessed: list[tuple[str, bool]],
         reservation: Any,  # noqa: ANN401 - a Reservation or None
         record_id: str,

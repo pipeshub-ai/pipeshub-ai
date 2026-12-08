@@ -344,8 +344,8 @@ def _limited_window(clock: _Clock) -> EmbedWindow:
     from app.services.llm_gateway.rate_bucket import RateLimits
 
     w = EmbedWindow(clock=clock, capacity=lambda: 0, max_inflight=200, limits=lambda: RateLimits(tpm=1_000_000))
-    w._w = 40  # noqa: SLF001
-    w._hold = 4.0  # noqa: SLF001
+    w._w = 40
+    w._hold = 4.0
     return w
 
 
@@ -384,7 +384,7 @@ async def test_the_exporter_snapshot_names_the_bottleneck_and_the_share() -> Non
     assert embed_window.metrics_snapshot() is None  # no limited key, no series
     clock = _Clock()
     w = _limited_window(clock)
-    embed_window._WINDOWS["k"] = w  # noqa: SLF001
+    embed_window._WINDOWS["k"] = w
     w.note_live(1)
     await _run_seconds(w, clock, 40, 3_500)
     snap = embed_window.metrics_snapshot()
