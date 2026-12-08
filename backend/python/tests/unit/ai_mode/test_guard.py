@@ -103,6 +103,26 @@ async def test_with_no_configuration_service_the_deployment_floor_decides(monkey
     assert len(sink.requests) == 1
 
 
+async def test_a_local_model_with_identity_forwarding_built_after_an_unmarked_one_still_sends() -> None:
+    """Forwarding copies the shared client with its hooks: the copy must not keep the request hook of the original."""
+    from app.services.llm_gateway.wire import find_http_clients
+    from app.utils.aimodels import get_generator_model
+
+    endpoint = f"http://llm-{secrets.token_hex(4)}.internal:8080/v1"
+    configuration = {**LOCAL["configuration"], "endpoint": endpoint}
+    get_generator_model("openAICompatible", {"provider": "openAICompatible", "configuration": configuration})
+    forwarding = {**configuration, "identityForwarding": {"enabled": True}}
+    local = get_generator_model("openAICompatible", dict(LOCAL, configuration=forwarding))
+    config = ModeConfig("cpu")
+    runtime.remember_config_service(config)
+    sink = Sink()
+    (client,) = [c for c in find_http_clients(local) if isinstance(c, httpx.AsyncClient)]
+    client._transport = httpx.MockTransport(sink)
+    await client.get(f"{endpoint}/models")
+    assert len(sink.requests) == 1
+    assert sum(getattr(hook, guard.GUARD_MARKER, None) is True for hook in client.event_hooks["request"]) == 1
+
+
 async def test_a_blocking_client_follows_the_mode_last_resolved_for_the_org() -> None:
     config = ModeConfig("cpu")
     await runtime.resolve_for_call(config)

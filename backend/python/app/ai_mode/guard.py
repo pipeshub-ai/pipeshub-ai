@@ -303,7 +303,9 @@ def guard_http_client(client: Any, model_type: str, provider: str, config: Mappi
     local = entry_is_local(model_type, _entry(provider, config))
     if getattr(client, GUARD_MARKER, None) is None:
         hooks = client.event_hooks
-        hooks["request"] = [_request_hooks(client), *hooks.get("request", [])]
+        # A copy of a guarded client (``private_copy``) carries the original's hook, bound to the original's locality.
+        inherited = [hook for hook in hooks.get("request", []) if getattr(hook, GUARD_MARKER, None) is not True]
+        hooks["request"] = [_request_hooks(client), *inherited]
         client.event_hooks = hooks
         setattr(client, GUARD_MARKER, local)
     if local and not _install_dial_guard(client):
@@ -334,10 +336,6 @@ def _own_client(client: Any, *, local: bool, endpoint: str | None) -> Any:  # no
             # Not copyable (a transport someone built for it): neither model may count as local through it.
             setattr(client, GUARD_MARKER, False)
             return client
-        twin.event_hooks = {
-            name: [hook for hook in hooks if getattr(hook, GUARD_MARKER, None) is not True]
-            for name, hooks in twin.event_hooks.items()
-        }
         if getattr(client, WIRE_MARKER, False) is True:
             setattr(twin, WIRE_MARKER, True)  # the copy carries the wire hooks already
         twins[local] = twin
