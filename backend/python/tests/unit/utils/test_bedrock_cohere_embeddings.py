@@ -7,7 +7,6 @@ import asyncio
 import io
 import json
 import threading
-import time
 from unittest.mock import patch
 
 import pytest
@@ -16,20 +15,23 @@ from langchain_core.embeddings import Embeddings
 
 from app.utils.aimodels import EmbeddingProvider, get_embedding_model
 
-LATENCY_SECONDS = 0.05
+OVERLAP = 4  # sends that must be in flight together for any of them to finish
 MODEL_CONFIG = {"isDefault": True, "configuration": {"apiKey": "k", "region": "us-east-1", "model": "any"}}
 
 
 class FakeBedrockRuntime:
     """``invoke_model`` that records each body, tracks concurrent calls and answers like Cohere.
 
-    The vector of a text is ``[n, 0, 1]`` where ``n`` is the number in ``"doc-<n>"``."""
+    With ``overlap`` set, a send answers only once that many sends are in flight together (a barrier, not a sleep), so a
+    test that passes has proved the sends overlap. The vector of a text is ``[n, 0, 1]`` where ``n`` is the number in
+    ``"doc-<n>"``."""
 
-    def __init__(self) -> None:
+    def __init__(self, overlap: int | None = None) -> None:
         self.bodies: list[dict] = []
         self._active = 0
         self.peak = 0
         self._lock = threading.Lock()
+        self._barrier = threading.Barrier(overlap) if overlap else None
 
     def invoke_model(self, body, modelId, accept, contentType) -> dict:
         payload = json.loads(body)
@@ -37,7 +39,8 @@ class FakeBedrockRuntime:
             self.bodies.append(payload)
             self._active += 1
             self.peak = max(self.peak, self._active)
-        time.sleep(LATENCY_SECONDS)
+        if self._barrier is not None:
+            self._barrier.wait(timeout=10)  # BrokenBarrierError if the sends do not overlap
         with self._lock:
             self._active -= 1
         vectors = [[float(t.split("-")[1].split()[0]), 0.0, 1.0] for t in payload["texts"]]
@@ -57,33 +60,23 @@ def _vector_index(vector: list[float]) -> int:
     return int(vector[0])
 
 
-async def _timed(coro) -> float:
-    start = time.perf_counter()
-    await coro
-    return time.perf_counter() - start
-
-
 async def test_documents_go_as_search_document_with_todays_concurrency() -> None:
-    texts = _documents(50)
+    texts = _documents(2 * OVERLAP)
 
-    today = FakeBedrockRuntime()
-    today_seconds = await _timed(
-        BedrockEmbeddings(model_id="cohere.embed-english-v3", client=today).aembed_documents(texts)
-    )
+    # The library's own path overlaps its sends this way; the barrier proves it, and proves the same of ours.
+    today = FakeBedrockRuntime(overlap=OVERLAP)
+    await BedrockEmbeddings(model_id="cohere.embed-english-v3", client=today).aembed_documents(texts)
 
-    client = FakeBedrockRuntime()
+    client = FakeBedrockRuntime(overlap=OVERLAP)
     model = _model("cohere.embed-english-v3", client)
-    start = time.perf_counter()
     vectors = await model.aembed_documents(texts)
-    seconds = time.perf_counter() - start
 
-    assert len(client.bodies) == 50
+    assert len(client.bodies) == 2 * OVERLAP
     assert {body["input_type"] for body in client.bodies} == {"search_document"}
     assert all(len(body["texts"]) == 1 for body in client.bodies)
-    assert client.peak > 1
+    assert client.peak >= OVERLAP
     assert client.peak >= today.peak * 0.75
-    assert seconds < 2 * today_seconds + 0.2
-    assert [_vector_index(v) for v in vectors] == list(range(50))
+    assert [_vector_index(v) for v in vectors] == list(range(2 * OVERLAP))
 
 
 async def test_a_query_is_still_a_search_query() -> None:
@@ -159,12 +152,15 @@ class _Throttled(Exception):
 
 async def test_every_send_finishes_before_the_first_error_is_raised() -> None:
     finished: list[str] = []
+    failed = threading.Event()
 
     class FailingFirstRuntime(FakeBedrockRuntime):
         def invoke_model(self, body, modelId, accept, contentType) -> dict:
             text = json.loads(body)["texts"][0]
             if text.startswith("doc-1 "):
+                failed.set()
                 raise _Throttled("429")
+            assert failed.wait(10)  # every other send is still running when the failure happens
             try:
                 return super().invoke_model(body, modelId, accept, contentType)
             finally:

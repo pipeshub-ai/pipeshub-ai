@@ -580,6 +580,10 @@ def _bedrock_embeddings_class() -> type:
             if self._inferred_provider != "cohere":
                 return await super().aembed_documents(texts)
             # Every send finishes before an error is raised, so no request is still in flight when the attempt ends.
+            # The trade-off: when one send is throttled and another hangs past the attempt's timeout, the attempt ends
+            # as a timeout and the throttle is not seen by the caller's backpressure signal. The retry that follows meets
+            # the throttle again and pauses the consumer then; a request left running past its attempt (the other choice)
+            # would be paid for twice and hold a provider slot the retry needs.
             results = await asyncio.gather(
                 *[run_in_executor(None, self._embed_document, text) for text in texts], return_exceptions=True,
             )
