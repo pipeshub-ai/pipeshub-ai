@@ -259,7 +259,9 @@ async def test_all_records_grant_blocks_grow_by_a_fraction_of_a_block_per_grant(
 
     The reads are judged on tables the test has analysed: a table the planner has not seen the rows of is estimated as empty, and kg's read of the grants then takes
     ``scope_members_by_node`` (the whole organisation, under the grants' filter) where it takes ``scope_members_viewer`` (the viewer's range) once it knows them. Whether
-    autovacuum had analysed ``kg.scope_members`` by then followed the tests that ran before this one: 120 blocks a read at 5,000 grants analysed, 847 not."""
+    autovacuum had analysed ``kg.scope_members`` by then followed the tests that ran before this one: 120 blocks a read at 5,000 grants analysed, 847 not.
+    Analysing changes what the planner knows, not what is read: the statements are still the ones the service runs for the viewer (``u1``, scoped by principal and
+    connector), the bound is unchanged, and the reads are still measured as the viewer's."""
     real = uow.Tx.fetch
     blocks: list[int] = []
     reads: list[tuple[str, int, str]] = []      # (statement, blocks, the indexes it read): what a failure of the bound below is read from
