@@ -48,6 +48,7 @@ from app.services.vector_db.qdrant.utils import (
     dense_search_params,
 )
 from app.utils.logger import log_record_fields
+from tests.support.log_capture import assert_not_logged
 
 if TYPE_CHECKING:
     from app.services.vector_db.opensearch.opensearch import OpenSearchService
@@ -493,8 +494,9 @@ class TestQdrantReconcile:
         settled.optimizer_status = "indexing"
         svc.client.get_collection = AsyncMock(return_value=settled)
         with caplog.at_level(logging.DEBUG, logger="qdrant_service"):
+            logging.getLogger("qdrant_service").debug("test.control")  # a capture that sees nothing would pass assert_not_logged by accident
             assert await svc.reconcile_storage_layout("c", CollectionConfig()) is None
-        assert not [r for r in caplog.records if r.getMessage().startswith("vector_db.storage_reconcile")]
+        assert_not_logged(caplog.records, "vector_db.storage_reconcile")
         assert "c" not in svc._reconcile_deferred_logged
 
     async def test_an_applied_change_is_logged_at_info(self, caplog) -> None:
