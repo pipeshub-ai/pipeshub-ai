@@ -138,6 +138,9 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     _no_admin("PUT", f"{_CM}/ai-models/roles",
               "reassigns which model plays each role for the org; no validator follows the check"),
     AdminRoute("GET", f"{_CM}/ai-models/download-progress"),
+    AdminRoute("GET", f"{_CM}/ai-mode"),
+    AdminRoute("POST", f"{_CM}/ai-mode/preview", admin="invalid"),
+    AdminRoute("PUT", f"{_CM}/ai-mode", admin="invalid"),
     AdminRoute("GET", f"{_CM}/ai-models/:modelType", admin="invalid"),
     AdminRoute("POST", f"{_CM}/ai-models/providers", admin="invalid"),
     AdminRoute("POST", f"{_CM}/ai-models/discover", admin="invalid"),
@@ -196,6 +199,8 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
               "exchanges an OAuth code and stores the result; no validator follows the check"),
     # tokens_manager/routes/health.routes.ts (read-only: estimates index memory)
     AdminRoute("GET", "/api/v1/health/vector-db/memory"),
+    # Same file (read-only: status of the health checks that are not critical)
+    AdminRoute("GET", "/api/v1/health/services/extra"),
     # ee/modules/license/license-boot.ts (ORG_ADMIN scope, then userAdminCheck)
     AdminRoute("GET", "/api/v1/license"),
     # The admin's body is not a licence file, so the licence check refuses it (400) before anything is stored.

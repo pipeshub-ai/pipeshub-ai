@@ -1,4 +1,5 @@
 import type { TFunction } from 'i18next';
+import { isWaitReasonText } from '@/lib/utils/wait-reason';
 
 /** The lines any reader other than the uploader reads in place of a reason written for the uploader. */
 export interface ReasonForOthers {
@@ -36,7 +37,8 @@ export interface IndexingReasonReader {
 
 /**
  * A record's failure reason as this reader should read it. Only a viewer known to be the uploader gets their own
- * words; anyone else reads about the uploader, by name when it is known.
+ * words; anyone else reads about the uploader, by name when it is known. The wait for parsing capacity reads in the
+ * reader's language.
  */
 export function indexingReasonFor<T extends string | null | undefined>(
   reason: T,
@@ -44,6 +46,8 @@ export function indexingReasonFor<T extends string | null | undefined>(
   reader: IndexingReasonReader = { readerIsUploader: false },
 ): T | string {
   const stored = reason?.trim();
+  // The server stores this one as a fixed English sentence and the UI recognises it by its wording, so every reader gets it translated.
+  if (isWaitReasonText(stored)) return t('kb.indexingStatus.waitingForParsingCapacity');
   const forOthers = !reader.readerIsUploader && stored ? spokenToUploader.get(stored) : undefined;
   if (!forOthers) return reason;
   const name = reader.uploaderName?.trim();
