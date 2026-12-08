@@ -548,8 +548,8 @@ async def test_a_warm_up_after_a_probe_uses_the_key_the_probe_used() -> None:
 
 
 async def test_a_warm_up_has_one_time_limit_for_headers_and_body(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Headers and body each within the limit but not together: the warm-up still ends at the limit (its lease must
-    not outlive it), and its answer is closed before its slot is freed."""
+    """The limit the headers start under still covers the body (its lease must not outlive it), and the answer is
+    closed before its slot is freed."""
     from app.ai_mode.slots import lease_for
 
     server = FakeLlama(total_slots=1)
@@ -557,28 +557,48 @@ async def test_a_warm_up_has_one_time_limit_for_headers_and_body(monkeypatch: py
     with bind_call_context(_ctx("u1", "a")):
         await _ask(client, [STATIC, {"role": "user", "content": "q"}])
     await _warmed()
-    monkeypatch.setattr(local_wire, "WARM_TIMEOUT_S", 0.3)
+    limits: list[asyncio.Timeout] = []
+    real_timeout = asyncio.timeout
+
+    def recorded(delay: float | None) -> asyncio.Timeout:
+        limit = real_timeout(delay)
+        if delay == local_wire.WARM_TIMEOUT_S:
+            limits.append(limit)
+        return limit
+
+    monkeypatch.setattr(asyncio, "timeout", recorded)
     pool = lease_for("http://llm.internal:8080", 1)
     order: list[str] = []
     real_release = pool.release
     monkeypatch.setattr(pool, "release", lambda lease: (order.append("released"), real_release(lease)))
+    headers_asked, headers_sent, body_asked = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
-    class SlowBody(httpx.AsyncByteStream):
+    class SilentBody(httpx.AsyncByteStream):
         async def __aiter__(self):  # noqa: ANN204
-            await asyncio.sleep(0.2)  # the server's own pace, not a wait of this test
+            body_asked.set()
+            await asyncio.Event().wait()  # only the time limit ends the body
             yield b"{}"
 
         async def aclose(self) -> None:
             order.append("closed")
 
     async def slow(request: httpx.Request) -> httpx.Response:
-        await asyncio.sleep(0.2)
-        return httpx.Response(200, stream=SlowBody())
+        headers_asked.set()
+        await headers_sent.wait()
+        return httpx.Response(200, stream=SilentBody())
 
     client._transport._inner = httpx.MockTransport(slow)
     local_wire._prefixes["http://llm.internal:8080"].warmed.clear()  # the server restarted
+    warm = asyncio.create_task(local_wire._warm("http://llm.internal:8080", restarted=True))
+    await headers_asked.wait()
+    [limit] = limits
+    started_at = limit.when()
+    headers_sent.set()
+    await body_asked.wait()
+    assert limits == [limit] and limit.when() == started_at  # the body runs under the headers' limit
+    limit.reschedule(asyncio.get_running_loop().time())  # that limit is reached
     with pytest.raises(TimeoutError):
-        await local_wire._warm("http://llm.internal:8080", restarted=True)
+        await warm
     assert order == ["closed", "released"]
     assert pool.held() == 0
 

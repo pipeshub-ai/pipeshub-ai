@@ -192,16 +192,13 @@ async def test_the_probe_after_a_health_check_never_dials_a_local_name_that_reso
 async def test_the_background_probe_never_dials_a_local_name_that_resolves_public(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import asyncio
-
     config = _private_world(monkeypatch)
     _resolves_public(monkeypatch)
     dialled = _record_dials(monkeypatch)
     assert await CapsBudgetProbe(config).probed("cpu", "k2") is None
-    for _ in range(500):
-        if not probe_module._in_flight:
-            break
-        await asyncio.sleep(0.01)
+    probes = [t for t in asyncio.all_tasks() if t.get_name() == "ai-mode-probe"]
+    assert probes, "no background probe started"
+    await asyncio.gather(*probes)
     assert not probe_module._in_flight, "the background probe did not finish"
     assert dialled == [], f"the background probe dialled {dialled}"
 
