@@ -16,6 +16,8 @@ import pytest
 
 REQUIRED = os.environ.get("PIPESHUB_REQUIRE_PARSING_PAGE_OCR_COST") == "1"
 CAP = 25
+# The workflow measures each arm this many times; fewer means a run failed.
+EXPECTED_RUNS = 3
 OVER_CAP_PAGES = 175
 # The stage deadline the budgets are shares of: the record's PDF budget.
 DEFAULT_STAGE_DEADLINE_S = 3600.0
@@ -28,7 +30,7 @@ def _load(variable: str) -> list[dict]:
     path = os.environ.get(variable)
     assert path and Path(path).exists(), f"{variable} must name the driver's output; the stack did not run"
     runs = [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
-    assert runs, f"{path} holds no run"
+    assert len(runs) == EXPECTED_RUNS, f"{path} holds {len(runs)} runs, expected {EXPECTED_RUNS}: a measurement failed"
     return runs
 
 

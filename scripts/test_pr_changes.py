@@ -447,6 +447,13 @@ class TestIntegrationShards(unittest.TestCase):
         self.assertIn("PIPESHUB_TEST_USER_EMAIL", env)
         self.assertIn("PIPESHUB_TEST_USER_PASSWORD", env)
 
+    def test_the_cost_workflow_runs_on_its_overlay_fails_on_a_failed_run_and_waits_for_the_services(self) -> None:
+        text = (ROOT / ".github" / "workflows" / "parsing-page-ocr-cost.yml").read_text()
+        paths = yaml.safe_load(text)[True]["pull_request"]["paths"]
+        self.assertIn("deployment/docker-compose/integration/docker-compose.integration.parsing.yml", paths)
+        self.assertIn("set -euo pipefail", text)
+        self.assertLess(text.index("/api/v1/health/services"), text.index("seed_fake_ai.py"))
+
     def test_a_connectors_tests_run_its_shard(self) -> None:
         self.assertEqual(shards("integration-tests/connectors/zendesk/test_zendesk_full.py"), {"connectors-2", "connectors-6"})
         self.assertEqual(shards("integration-tests/connectors/sharepoint/test_x.py"), {"connectors-1", "connectors-3"})

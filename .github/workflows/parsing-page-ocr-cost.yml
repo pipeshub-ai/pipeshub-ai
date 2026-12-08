@@ -14,7 +14,7 @@ on:
       - 'backend/python/tests/perf/parsing_page_ocr_cost_driver.py'
       - 'backend/python/tests/unit/modules/parsers/page_ocr_fixtures.py'
       - 'integration-tests/perf/fake_ai/**'
-      - 'deployment/docker-compose/docker-compose.parsing.yml'
+      - 'deployment/docker-compose/integration/docker-compose.integration.parsing.yml'
       - 'deployment/docker-compose/integration/docker-compose.integration.fake-ai.yml'
       - 'deployment/docker-compose/integration/docker-compose.integration.neo4j.yml'
       - '.github/workflows/parsing-page-ocr-cost.yml'
@@ -90,13 +90,16 @@ jobs:
         env:
           PDFS: ${{ runner.temp }}/page-ocr-pdfs
         run: |
-          set -eu
+          # pipefail: a driver run that fails must fail the step, not leave fewer results for the budget test.
+          set -euo pipefail
           FILES="-f integration/docker-compose.integration.neo4j.yml -f integration/docker-compose.integration.fake-ai.yml -f integration/docker-compose.integration.parsing.yml"
           mkdir -p "$RUNNER_TEMP/cost"
           for arm in branch baseline; do
             if [ "$arm" = baseline ]; then export PDF_PAGE_OCR_MAX_PAGES=0; else export PDF_PAGE_OCR_MAX_PAGES=25; fi
             docker compose $FILES up -d
             timeout 600 bash -c 'until curl -sf http://localhost:3000/api/v1/health | grep -q healthy; do sleep 5; done'
+            # The model settings are checked against the services behind the app, which start after it answers.
+            timeout 600 bash -c 'until curl -sf http://localhost:3000/api/v1/health/services | grep -q "\"status\":\"healthy\""; do sleep 5; done'
             jq -n --arg name "Cost" --arg short "COST" '{
                 accountType: "business", adminFullName: "\($name) Admin", contactEmail: $ENV.PIPESHUB_TEST_USER_EMAIL,
                 password: $ENV.PIPESHUB_TEST_USER_PASSWORD, confirmPassword: $ENV.PIPESHUB_TEST_USER_PASSWORD,

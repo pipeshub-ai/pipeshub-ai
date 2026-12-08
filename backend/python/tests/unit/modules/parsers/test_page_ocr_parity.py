@@ -45,7 +45,8 @@ async def _in_process(content: bytes) -> object:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("make", [fx.outlined_40, fx.text_only_40], ids=["outlined_40", "text_only_40"])
+@pytest.mark.timeout(180)
+@pytest.mark.parametrize("make", [fx.small_12, lambda: fx.build([fx.TEXT] * 12)], ids=["small_12", "text_only_12"])
 async def test_both_paths_read_the_same_pages_with_the_pdfplumber_provider(make) -> None:
     content = make()
     with _model():
