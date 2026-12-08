@@ -402,6 +402,18 @@ class TestSharedCredentialSlot:
         assert (await mcp_service.resolve_effective_user_auth(updated, "user-1", store))["credentials"] == {"apiToken": "mine"}
         assert await mcp_service.resolve_effective_user_auth(updated, "user-2", store) is None
 
+    async def test_turning_legacy_sharing_off_removes_the_shared_credential_at_the_creators_path(self) -> None:
+        store = FakeConfigService({
+            INSTANCE_PATH: _instance(),
+            CREATOR_PATH: {"isAuthenticated": True, "credentials": {"apiToken": "shared"}},
+        })
+
+        result = await update_instance(route_request(store, user_id="admin-b"), "inst-1", _payload(use_admin_auth=False))
+
+        assert result["credentialsReset"] is True
+        assert CREATOR_PATH not in store.data
+        assert await mcp_service.resolve_effective_user_auth(store.data[INSTANCE_PATH], "admin-a", store) is None
+
     async def test_turning_sharing_back_on_starts_empty(self) -> None:
         store = FakeConfigService({INSTANCE_PATH: _marked(useAdminAuth=False), SHARED_PATH: {"isAuthenticated": True}})
 

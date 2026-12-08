@@ -924,6 +924,15 @@ async def _settle_shared_credential(
         return False
     shared_path = get_mcp_credentials_path(record["_id"], mcp_service.SHARED_CREDENTIAL_OWNER)
     removed = isinstance(await config_service.get_config(shared_path, default=None, use_cache=False), dict)
+    if shared_before and await await_or_503(
+        mcp_service.legacy_shared_credential(existing, config_service, raise_on_error=True)
+    ) is not None:
+        # Sharing turned off: the shared credential still at the creator's path must not stay
+        # usable as the creator's own.
+        removed = True
+        await await_or_503(legacy_records(config_service).remove(
+            "mcp", org_of(record) or "", record["_id"], existing["createdBy"],
+        ))
     await await_or_503(legacy_records(config_service).remove(
         "mcp", org_of(record) or "", record["_id"], mcp_service.SHARED_CREDENTIAL_OWNER,
     ))
