@@ -1324,6 +1324,20 @@ class VirtualRecordBusy(IndexingError, RecordLeaseHeld):
         IndexingError.__init__(self, message)
 
 
+@dataclass(frozen=True)
+class WriteCoverage:
+    """What one finished write of a virtual record covered, handed down the call stack and never stored.
+
+    Returned only by a first write (``is_fresh_vrid``) that wrote every chunk of the record into ``collection`` in one
+    uninterrupted run. A resumed run, a full replace of an existing virtual record, a partial update or a summary write
+    returns ``None``: they leave points the run did not write itself.
+    """
+
+    vrid: str
+    collection: str
+    full: bool
+
+
 class _PointLog:
     """What this ``apply`` knows about the record's points, to be recorded in its reconciliation metadata (``pointedBlocks``).
 
@@ -2533,6 +2547,8 @@ class VectorStore(Transformer):
         self,
         virtual_record_id: str,
         record_id: str | None = None,
+        *,
+        coverage: WriteCoverage | None = None,
     ) -> None:
         """Re-apply membership from graph once the points for this VRID exist.
 
@@ -2555,6 +2571,9 @@ class VectorStore(Transformer):
         instead would mean every ordinary index could delete the points it just
         wrote if that lookup ever came back empty for an unrelated reason — far
         more blast radius than the stale membership this method otherwise risks.
+
+        ``coverage`` says what the caller's write covered (see ``WriteCoverage``). It changes nothing yet: every call
+        recomputes membership as before.
         """
         try:
             if record_id and await self._record_is_gone(record_id):
@@ -3537,7 +3556,7 @@ class VectorStore(Transformer):
         virtual_record_id: str,
         collection_name: str,
         org_id: str | None,
-    ) -> None:
+    ) -> WriteCoverage | None:
         """Embed ``documents`` so that a retry of this event embeds only what is missing.
 
         The marker is written before the first point, and only then are old points removed, so
@@ -3545,9 +3564,12 @@ class VectorStore(Transformer):
         revision and embedding setup, and needs the same points, keeps the points that exist and
         embeds the rest; anything else is today's full replace. Errors after the first write never
         remove points: they fail the attempt, and the next one converges.
+
+        Returns a ``WriteCoverage`` only when this run started from nothing (not resuming, first index of the virtual
+        record) and wrote every document; otherwise ``None``.
         """
         if not await self._still_present(_RecordPresence(self.graph_provider, record_id, max_age_s=0.0), record_id):
-            return
+            return None
         # The epoch this record is written under, once: the ids it wants and the ids its batches write are the same ones.
         fence = _note_fence(await self._precision_guard().capture(collection_name))
         point_ids = [deterministic_point_id(d.metadata, d.page_content, fence) for d in documents]
@@ -3578,6 +3600,7 @@ class VectorStore(Transformer):
         restarted = not resuming and bool(attempt.prior) and attempt.prior.get(EMBED_DELIVERY_ID) == attempt.delivery_id
         progress = current_progress()
 
+        fresh = False
         if not resuming:
             fresh = is_fresh_vrid(virtual_record_id)
             if not fresh:
@@ -3627,10 +3650,11 @@ class VectorStore(Transformer):
 
         await self._check_for_leaks(collection_name, org_id, virtual_record_id)
         if not resuming:
-            return
+            return WriteCoverage(virtual_record_id, collection_name, full=True) if fresh else None
         await self._fence_and_verify(
             attempt, key, point_ids, record_id, virtual_record_id, collection_name, org_id
         )
+        return None
 
     async def _drop_points_of_other_runs(
         self, attempt: EmbedAttempt, key: str, virtual_record_id: str, collection_name: str, org_id: str | None,
@@ -3687,7 +3711,7 @@ class VectorStore(Transformer):
         virtual_record_id: str,
         collection_name: str,
         org_id: str | None = None,
-    ) -> None:
+    ) -> WriteCoverage | None:
         if not chunks:
             raise EmbeddingError("No chunks provided for embedding creation")
 
@@ -3709,7 +3733,7 @@ class VectorStore(Transformer):
             and not image_chunks
         ):
             try:
-                await self._embed_resumably(
+                coverage = await self._embed_resumably(
                     attempt, langchain_docs, record_id, virtual_record_id, collection_name, org_id
                 )
             except NonRetryableError:
@@ -3723,10 +3747,11 @@ class VectorStore(Transformer):
                 ) from e
             note(chunks=len(langchain_docs) + len(image_chunks))
             self.logger.debug(f"Embeddings created and stored for record '{record_id}'")
-            return
+            return coverage
 
         # Delete existing embeddings first (full replace, non-reconciliation path)
-        if is_fresh_vrid(virtual_record_id):
+        fresh = is_fresh_vrid(virtual_record_id)
+        if fresh:
             note(vector_delete="skipped_first_index")
         else:
             await self.require_matching_precision_before_delete(collection_name, org_id)
@@ -3758,6 +3783,8 @@ class VectorStore(Transformer):
         await self._check_for_leaks(collection_name, org_id, virtual_record_id)
         note(chunks=len(langchain_docs) + len(image_chunks))
         self.logger.debug(f"Embeddings created and stored for record '{record_id}'")
+        # A full replace of an existing virtual record is not covered: the delete and the write are separate steps.
+        return WriteCoverage(virtual_record_id, collection_name, full=True) if fresh else None
 
     async def _confirm_batch(
         self, guard: PrecisionGuard, collection_name: str, precision: str, fence: Fence, documents: list[Document],
@@ -4255,6 +4282,7 @@ class VectorStore(Transformer):
                 return True
 
             # ── Embed and store ──
+            coverage: WriteCoverage | None = None
             if is_reconciliation:
                 # Partial update: no full delete; only changed blocks. Points already stored
                 # under a block being re-embedded (written with random ids before point ids
@@ -4279,7 +4307,9 @@ class VectorStore(Transformer):
                     await self._store_image_points(points, collection_name)
                 await self._check_for_leaks(collection_name, org_id, virtual_record_id)
             else:
-                await self._create_embeddings(documents_to_embed, record_id, virtual_record_id, collection_name, org_id=org_id)
+                coverage = await self._create_embeddings(
+                    documents_to_embed, record_id, virtual_record_id, collection_name, org_id=org_id
+                )
 
             if progress is not None:
                 progress.finish()
@@ -4298,7 +4328,7 @@ class VectorStore(Transformer):
                 await self._cleanup_orphaned_embeddings_if_needed(
                     record_id, virtual_record_id, org_id, record
                 )
-                await self._resync_membership_after_write(virtual_record_id, record_id)
+                await self._resync_membership_after_write(virtual_record_id, record_id, coverage=coverage)
             return True
 
         except (IndexingError, VectorStoreError, DocumentProcessingError, EmbeddingError, NonRetryableError, RecordBusy):

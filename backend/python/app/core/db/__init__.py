@@ -26,6 +26,7 @@ from app.core.db.uow import (
     KernelDB,
     OrgLimits,
     Tx,
+    allowed_write,
     notify,
     refuse_writes,
     safe_request_id,
@@ -35,6 +36,6 @@ from app.core.db.uow import (
 __all__ = [
     "CapabilityError", "CommitOutcomeUnknown", "ConnectionLost", "DbConfig", "DbConfigError", "DbError", "DbTimeout",
     "DeadlockDetected", "FailedTransaction", "UowUsageError", "KernelDB", "LockTimeout", "OrgLimits", "PoolTimeout", "PrologueFailed", "ProfileEpochMismatch",
-    "RetryableConflict", "SerializationConflict", "SessionRoleLeak", "TooManyConnections", "Tx", "UnsupportedIsolation", "WritesRefused", "notify", "refuse_writes",
+    "RetryableConflict", "SerializationConflict", "SessionRoleLeak", "TooManyConnections", "Tx", "UnsupportedIsolation", "WritesRefused", "allowed_write", "notify", "refuse_writes",
     "safe_request_id", "writes_refused",
 ]

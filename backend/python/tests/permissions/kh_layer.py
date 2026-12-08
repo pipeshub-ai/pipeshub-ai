@@ -221,14 +221,19 @@ def chain_tops(reference: OracleLayer, world: World, viewer: str, node: str) -> 
     return out
 
 
-async def check_world(layer: GraphCheckLayer, world: World, scenario_id: str = "", *, browse_apps: bool = True) -> list[KhFinding]:
+async def check_world(
+    layer: GraphCheckLayer, world: World, scenario_id: str = "", *, browse_apps: bool = True, listed: dict[str, list[dict[str, Any]]] | None = None,
+) -> list[KhFinding]:
     """Every listing the viewer sees, held to the oracle. The browse starts at every App of the world (`_browse`), so an App's own children are
-    held to it as a folder's are, whatever ``browse_apps`` (kept for its callers) says."""
+    held to it as a folder's are, whatever ``browse_apps`` (kept for its callers) says. ``listed`` gets each viewer's whole listing, for a caller
+    that checks more of it without listing it again."""
     reference = OracleLayer(layer.shape)
     found: list[KhFinding] = []
     for viewer in world.users():
         seen = visible(reference, world, viewer)
         got = await listing(layer, world, viewer)
+        if listed is not None:
+            listed[viewer] = got.rows
         ids = [r["id"] for r in got.rows]
 
         def add(kind: str, detail: str, viewer: str = viewer) -> None:
