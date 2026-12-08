@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import threading
 from contextvars import ContextVar
@@ -229,8 +228,9 @@ def count_requests(counter: Any) -> Iterator[Any]:  # noqa: ANN401 - anything wi
     """Add every request the hooks see inside this block to ``counter.wire_requests`` (a ticket, or a floor count).
 
     The count is independent of ``wire_scope``: a caller's own scope keeps judging its call, and this one only counts. A hop to a
-    thread that copies the context (``asyncio.to_thread``, ``run_in_executor``) is counted; a request sent from a bare
-    ``ThreadPoolExecutor`` worker is not, so a call that fans out that way is charged its expected cost and no more."""
+    thread that copies the context is counted: ``asyncio.to_thread`` does so itself, while ``loop.run_in_executor(None, fn)`` does
+    not and needs ``contextvars.copy_context().run`` (``run_in_executor(None, ctx.run, fn)``). A request sent from a bare
+    ``ThreadPoolExecutor`` worker is not counted, so a call that fans out that way is charged its expected cost and no more."""
     token = _counter.set(counter)
     try:
         yield counter
@@ -332,38 +332,9 @@ def _request_hook(request: httpx.Request) -> None:
         cap_connect_timeout(request)
 
 
-def _wants_usage(response: httpx.Response) -> bool:
-    return _counter.get() is not None and response.status_code == 200 and response.request.url.path.endswith("/embeddings")
-
-
-def _note_usage(body: bytes) -> None:
-    """Add the provider's own count of the tokens it was sent (``usage.prompt_tokens``) to the counter in scope, when it has a
-    ``wire_tokens`` field: the bucket charged an estimate, and this is what the provider's limit is judged on. A response without a
-    count is tallied in ``wire_unreported``, so the settle can keep that request's share of the charge."""
-    counter = _counter.get()
-    if counter is None or not hasattr(counter, "wire_tokens"):
-        return
-    used = None
-    with contextlib.suppress(Exception):
-        # The count sits after the vectors: read only that object, not a body of megabytes of base64 on the event loop.
-        at = body.rfind(b'"usage"')
-        if at >= 0:
-            start = body.index(b"{", at)
-            usage, _end = json.JSONDecoder().raw_decode(body[start:].decode("utf-8", "ignore"))
-            used = usage.get("prompt_tokens", usage.get("total_tokens"))
-    with _count_lock:
-        if isinstance(used, int) and not isinstance(used, bool) and used >= 0:
-            counter.wire_tokens = (counter.wire_tokens or 0) + used
-        else:
-            counter.wire_unreported += 1
-
-
 def _response_hook(response: httpx.Response) -> None:
     with contextlib.suppress(Exception):
         note_response(response.status_code, parse_retry_after(response.headers))
-    with contextlib.suppress(Exception):
-        if _wants_usage(response):
-            _note_usage(response.read())
 
 
 async def _async_request_hook(request: httpx.Request) -> None:
@@ -371,11 +342,7 @@ async def _async_request_hook(request: httpx.Request) -> None:
 
 
 async def _async_response_hook(response: httpx.Response) -> None:
-    with contextlib.suppress(Exception):
-        note_response(response.status_code, parse_retry_after(response.headers))
-    with contextlib.suppress(Exception):
-        if _wants_usage(response):
-            _note_usage(await response.aread())
+    _response_hook(response)
 
 
 def has_wire_hook(client: Any) -> bool:  # noqa: ANN401 - SDK clients are duck-typed across providers

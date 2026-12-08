@@ -56,9 +56,8 @@ _SPARSE = "BM25 sparse vectors are computed in this process; no provider is call
 
 CALL_SITES: Final[dict[str, Site]] = {
     # indexing record path
-    "modules/transformers/vectorstore.py::VectorStore._embed_documents_with_retry": admit("text batches of an indexing record"),
+    "modules/transformers/vectorstore.py::VectorStore._embed_once": admit("text batches of an indexing record, and a batch resent one text at a time"),
     "modules/transformers/vectorstore.py::VectorStore._process_image_embeddings": admit("images of an indexing record, in sequential chunks"),
-    "modules/transformers/embed_admission.py::embed_images_admitted": admit("images of an indexing record, sent in chunks under an admission"),
     "modules/transformers/vectorstore.py::VectorStore._build_embedding_model": debit("query", "one probe request to learn the vector size"),
     "modules/transformers/vectorstore.py::VectorStore._compute_sparse_embeddings": exempt(_SPARSE),
     # entity store: writes and queries
