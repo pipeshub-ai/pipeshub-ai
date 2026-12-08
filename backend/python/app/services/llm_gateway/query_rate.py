@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from typing import TYPE_CHECKING, Any
+import logging
+from typing import Any
 
 from app.core.org_context import spawn_detached
 from app.services.llm_gateway import rate_bucket
@@ -24,9 +25,7 @@ from app.services.llm_gateway.fleet_redis import (
     get_fleet_redis,
     open_fleet_redis,
 )
-
-if TYPE_CHECKING:
-    import logging
+from app.utils.error_class import log_failure
 
 RETRY_S = 30.0
 ATTEMPT_TIMEOUT_S = 10.0
@@ -73,7 +72,7 @@ class QueryRateBinding:
                 bind_fleet_redis(fleet)
         except Exception as e:
             rate_bucket.METRICS["embed_rate_query_bind_failed_total"] += 1
-            self._log.warning("Embedding rate limiter: not bound yet (%s); query debits stay off", type(e).__name__)
+            log_failure(self._log, "embed_rate.query_bind_failed", e, level=logging.WARNING, include_error_text=False)
             return False
         return self.bound
 

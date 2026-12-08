@@ -13,7 +13,11 @@ import pytest
 from app.services.llm_gateway import embed_rate as er
 from app.services.llm_gateway import fleet_breaker, query_rate
 from app.services.llm_gateway import rate_bucket as rb
+from tests.support.embed_rate_state import (
+    isolated_embed_rate_state,  # noqa: F401 - fixture
+)
 from tests.support.eventually import until
+from tests.support.log_capture import failure_line
 from tests.support.rate_bucket_fakes import FakeStore, make_bucket
 from tests.support.settle import settle
 
@@ -44,7 +48,7 @@ class _Config:
 
 
 @pytest.fixture(autouse=True)
-def _unbound(monkeypatch: pytest.MonkeyPatch) -> None:
+def _unbound(isolated_embed_rate_state: None, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811 - a fixture argument
     monkeypatch.setattr(fleet_breaker, "_install_secret", b"unbound-install-secret")
     monkeypatch.setattr(fleet_breaker, "_install_secret_bound", False)
     monkeypatch.setattr(query_rate, "_store_bound", lambda: True)  # the store has its own tests; this is about the secret
@@ -155,6 +159,16 @@ async def test_a_missing_store_is_counted_under_its_reason_once_per_attempt(monk
     er._debit_threadsafe(adapter, rb.Cost(1, 100), "query")
     assert rb.METRICS["embed_rate_debit_skipped_total{reason=no_store}"] == 2
     assert rb.METRICS["embed_rate_debits_skipped_total"] == 0  # not counted a second time as a lookup failure
+
+
+async def test_a_failed_bind_is_one_text_free_failure_record(caplog: pytest.LogCaptureFixture) -> None:
+    """The binding is where a failed read is handled: one structured record, the class in a field and no error text."""
+    cfg = _Config()  # every read raises "store down"
+    logger = logging.getLogger("embed_rate_bind_test")
+    with caplog.at_level(logging.DEBUG, logger="embed_rate_bind_test"):
+        assert await query_rate.QueryRateBinding(cfg, logger).attempt() is False
+    records = [r for r in caplog.records if r.name == "embed_rate_bind_test"]
+    failure_line(records, "embed_rate.query_bind_failed", "unavailable", logging.WARNING, "store down")
 
 
 async def test_a_failed_redis_config_read_binds_no_store(monkeypatch: pytest.MonkeyPatch) -> None:
