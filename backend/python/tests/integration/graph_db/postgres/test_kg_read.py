@@ -6,6 +6,7 @@ time (the switch, the connector's state, a stamp, a literal, the database) and r
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import json
@@ -548,6 +549,7 @@ async def test_a_read_never_returns_another_orgs_rows(layer, pg_provider, pg_db)
 
 
 N = 12_000
+VACUUM_WAIT_S = 120      # how long the plan gate waits for an older snapshot (an autovacuum's ANALYZE of a large table) to end
 # The key column of each index a statement of the reader may use: a probe of one is bounded by the org and that key.
 KEY_OF = {"records_id": "id", "records_pkey": "sk", "records_parent": "parent_sk", "links_pkey": "parent_sk", "node_keys_org_id_sk_key": "sk", "scope_classes_pkey": "id"}
 
@@ -582,6 +584,29 @@ def _not_seeks(plan: dict[str, Any], indexes: set[str], levels: dict[str, int]) 
         elif loops and pages > levels[bounds[0][0]] + 3:
             found.append(f"{bounds[0][0]}: more pages than a descent of its {levels[bounds[0][0]] + 1} levels, the next leaf and one heap or visibility map page: {seen}")
     return found + [f"{i} is not used" for i in sorted(indexes - used)]
+
+
+async def _vacuum_all_visible(tables: tuple[str, ...]) -> None:
+    """VACUUM ``tables`` until every page of them is all-visible, so that a probe counts only its own pages: the rows earlier tests deleted (this file stores the same
+    worlds, so the same keys) would leave dead index entries in the probes' ranges and heap fetches on their pages. INDEX_CLEANUP ON: with dead rows on under 2 % of
+    a table's pages a VACUUM leaves the indexes alone (PostgreSQL 14+), and those pages and entries with it. A snapshot older than the deletes keeps VACUUM from
+    removing them until it ends, so the VACUUM is repeated until none is left."""
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        deadline = time.monotonic() + VACUUM_WAIT_S
+        while True:
+            await con.execute(f"VACUUM (INDEX_CLEANUP ON) {', '.join(tables)}")
+            short = await con.fetch("SELECT oid::regclass::text AS rel, relpages, relallvisible FROM pg_class WHERE oid = ANY($1::regclass[]) AND relallvisible < relpages",
+                                    list(tables))
+            if not short:
+                return
+            if time.monotonic() > deadline:
+                held = await con.fetch("SELECT pid, backend_type, state, backend_xmin::text, left(query, 120) AS query FROM pg_stat_activity "
+                                       "WHERE backend_xmin IS NOT NULL AND pid <> pg_backend_pid()")
+                pytest.fail(f"pages still not all-visible after {VACUUM_WAIT_S} s of VACUUM: {[dict(r) for r in short]}; snapshots held: {[dict(r) for r in held]}")
+            await asyncio.sleep(0.5)
+    finally:
+        await con.close()
 
 
 async def _btree_levels(indexes: set[str]) -> dict[str, int]:
@@ -625,8 +650,7 @@ async def test_every_statement_of_the_reader_is_answered_by_index_searches(layer
     c = await _case(layer, pg_provider, pg_db, literal_kind=3)
     await _admin("INSERT INTO kg.records (org_id, sk, coll, id, kind, app_sk, leaf) SELECT $1, 50000000 + g, 3, 'plans-r' || g, 3, $2, true FROM generate_series(1, $3) g", c.org, c.app_sk, N)
     await _admin("INSERT INTO kg.links (org_id, parent_sk, kind, child_sk) SELECT $1, 50000000 + g, 1, 60000000 + g FROM generate_series(1, $2) g", c.org, N)
-    # pages are counted per probe: dead index entries (the rows earlier tests and runs deleted, before autovacuum reaches them) would be counted too
-    await _admin("VACUUM kg.records, kg.node_keys, kg.scope_classes, kg.links")
+    await _vacuum_all_visible(("kg.records", "kg.node_keys", "kg.scope_classes", "kg.links"))
     ids = [*c.ids, *(f"plans-r{j}" for j in range(1, N, 240))]
     sks = [c.lit, c.x_sk, *(50000000 + j for j in range(1, N, 240))]
     wants = {

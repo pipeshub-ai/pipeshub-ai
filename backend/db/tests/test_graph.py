@@ -1638,7 +1638,7 @@ _DDL = re.compile(r"^(CREATE (UNIQUE )?INDEX|DROP INDEX|ALTER INDEX|REINDEX)\b",
 
 
 def _populate(c, n: int = 3000) -> str:
-    """Rows every online index of graph_0014..0037 holds; returns the leaf they are in."""
+    """Rows every online index of graph_0014..0038 holds; returns the leaf they are in."""
     as_role(c, "pipeshub_connectors", A)
     c.execute("INSERT INTO graph.nodes SELECT %s, 'records', 'r' || i, jsonb_build_object('orgId', %s::text, 'recordType', 'TICKET', "
               "'webUrl', 'https://s.atlassian.net/browse/K-' || i, 'pendingVirtualRecordId', 'v' || i, 'refreshIntentId', 'ri' || i, "

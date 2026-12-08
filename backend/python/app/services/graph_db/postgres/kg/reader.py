@@ -117,16 +117,18 @@ async def load_sks(tx: Tx, org: str, keys: set[Key]) -> dict[Key, int]:
 # off, the only plan left is the index whose order the read asks for. A leaf analysed before the org's rows came puts the org at one row, and every index on the org then looks as
 # cheap as the seek; once the org is analysed, a bitmap read of a large parent and a sort look cheaper than stopping at its first child. JIT is off: a disabled node's cost would
 # compile the statement. They are put back after the read, which runs inside a writer's unit; a read that fails takes them with its unit or savepoint.
-SEEK_READ = ("/* pipeshub:kg.seek_read */ SELECT current_setting('enable_sort'), current_setting('enable_incremental_sort'), current_setting('enable_bitmapscan'), "
-             "current_setting('enable_seqscan'), current_setting('jit')")
+# SEEK_ON reads the settings and turns them off in one round trip: the materialized ``s`` is read before the outer select list sets them (as read.SORTS_OFF).
+SEEK_ON = ("/* pipeshub:kg.seek_on */ WITH s AS MATERIALIZED (SELECT current_setting('enable_sort') AS a, current_setting('enable_incremental_sort') AS b, "
+           "current_setting('enable_bitmapscan') AS c, current_setting('enable_seqscan') AS d, current_setting('jit') AS e) "
+           "SELECT s.a, s.b, s.c, s.d, s.e, set_config('enable_sort', 'off', true), set_config('enable_incremental_sort', 'off', true), "
+           "set_config('enable_bitmapscan', 'off', true), set_config('enable_seqscan', 'off', true), set_config('jit', 'off', true) FROM s")
 SEEK_SET = ("/* pipeshub:kg.seek_set */ SELECT set_config('enable_sort', $1, true), set_config('enable_incremental_sort', $2, true), set_config('enable_bitmapscan', $3, true), "
             "set_config('enable_seqscan', $4, true), set_config('jit', $5, true)")
 
 
 @asynccontextmanager
 async def seeks(tx: Tx) -> AsyncIterator[None]:
-    was = tuple(await tx.fetchrow(SEEK_READ))
-    await tx.fetchval(SEEK_SET, "off", "off", "off", "off", "off")
+    was = tuple(await tx.fetchrow(SEEK_ON))[:5]
     yield
     await tx.fetchval(SEEK_SET, *was)
 

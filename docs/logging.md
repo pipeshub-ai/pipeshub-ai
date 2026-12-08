@@ -1446,7 +1446,7 @@ After a sync toggle or a sync-settings save, the schedule is brought in line in 
 
 | Case | Level | `outcome` | `reason` | Other fields |
 | --- | --- | --- | --- | --- |
-| one read of the connector's settings failed | DEBUG (its call line already warned); ERROR for a 2xx without the settings or our own bug | `failure` | `non_2xx`, `no_envelope`, `no_type`, `request_failed` | `status`, `error` |
+| one read of the connector's settings (by id, with a service token) failed | DEBUG (its call line or the service already logged it); ERROR for a 2xx without the connector, one of another org, or our own bug | `failure` | `non_2xx`, `not_readable`, `no_envelope`, `other_org`, `no_type`, `request_failed` | `status`, `error` |
 | every read failed (3 tries); the hourly repair applies the settings | WARNING | `failure` | `snapshot_failed` | `attempt` |
 | every read failed, and recording the change for the hourly repair failed too | ERROR `Could not record a schedule change for the hourly repair` (with `error`), before the WARNING above | | | |
 
