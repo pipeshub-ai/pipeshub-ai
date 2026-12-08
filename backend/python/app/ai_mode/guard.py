@@ -403,11 +403,16 @@ def is_unguarded(model: Any) -> bool:  # noqa: ANN401
 
 
 async def refuse_unguarded(config_service: Any, model: Any, *, org_id: str | None = None) -> None:  # noqa: ANN401
-    """Refuse, in a Private mode, a model whose requests no hook can see."""
+    """Refuse, in a Private mode, a model whose requests no hook can see. An undecided mode raises what the funnel
+    raises (``errors.for_chat`` or ``errors.for_indexing``)."""
     if not is_unguarded(model):
         return
+    from app.ai_mode.errors import AiModeUnavailable, for_chat, for_indexing
     from app.utils.llm import ModelNotAllowedError
 
-    resolved = await runtime.resolve_for_call(config_service, org_id)
+    try:
+        resolved = await runtime.resolve_for_call(config_service, org_id)
+    except AiModeUnavailable as exc:
+        raise (for_chat(exc) if runtime.call_is_interactive() else for_indexing(exc)) from exc
     if resolved.private:
         raise ModelNotAllowedError(NOT_LOCAL)
