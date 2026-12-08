@@ -62,9 +62,15 @@ def caps_from_props(props: Mapping[str, Any], now: float) -> EndpointCaps | None
     )
 
 
-def caps_from_models(listing: Mapping[str, Any], now: float) -> EndpointCaps:
+def caps_from_models(listing: Mapping[str, Any], now: float, model: str | None = None) -> EndpointCaps:
+    """The listed ``model``'s answer. A listing of one model is that model's (a server may list it under an alias);
+    among several, a model not listed has no known context."""
     data = listing.get("data")
-    first = cast("Mapping[str, Any]", data[0]) if isinstance(data, list) and data and isinstance(data[0], Mapping) else {}
+    items = [cast("Mapping[str, Any]", d) for d in data if isinstance(d, Mapping)] if isinstance(data, list) else []
+    chosen = next((d for d in items if d.get("id") == model), None) if model else None
+    if chosen is None and items and (model is None or len(items) == 1):
+        chosen = items[0]
+    first = chosen or {}
     max_len = first.get("max_model_len")
     vllm = first.get("owned_by") == "vllm" or isinstance(max_len, int)
     model = first.get("id")
@@ -84,6 +90,14 @@ def _json(response: httpx.Response) -> Any:  # noqa: ANN401 - whatever the serve
         return response.json()
     except ValueError:
         return None
+
+
+def _configured_model(entry: Mapping[str, Any] | None) -> str | None:
+    """The model a chat model entry calls: the first name its ``configuration.model`` holds."""
+    from app.utils.aimodels import iter_model_names
+
+    names = iter_model_names(entry.get("configuration")) if entry is not None else []
+    return names[0] if names else None
 
 
 def _probe_client(url: str, entry: Mapping[str, Any] | None) -> httpx.AsyncClient:
@@ -112,7 +126,7 @@ def _probe_client(url: str, entry: Mapping[str, Any] | None) -> httpx.AsyncClien
 
 async def probe_endpoint(
     url: str, api_key: str | None = None, *, entry: Mapping[str, Any] | None = None,
-    client: httpx.AsyncClient | None = None, now: float | None = None,
+    client: httpx.AsyncClient | None = None, now: float | None = None, model: str | None = None,
 ) -> EndpointCaps | None:
     """What the server at ``url`` (the local model ``entry``'s endpoint) says it can serve; None when it answers
     neither ``/props`` nor ``/v1/models``. Raises on a transport failure (the server is down: nothing is stored)."""
@@ -134,7 +148,7 @@ async def probe_endpoint(
         if response.status_code != 200:
             return None
         body = _json(response)
-        return caps_from_models(body, stamp) if isinstance(body, Mapping) else None
+        return caps_from_models(body, stamp, model) if isinstance(body, Mapping) else None
     finally:
         if owned:
             await http.aclose()
@@ -158,10 +172,11 @@ async def probe_and_store(config_service: Any, entry: Mapping[str, Any]) -> Endp
     if target is None:
         return None
     url, api_key = target
-    caps = await probe_endpoint(url, api_key, entry=entry)
+    model = _configured_model(entry)
+    caps = await probe_endpoint(url, api_key, entry=entry, model=model)
     if caps is None:
         return None
-    await CapsStore(config_service).put(url, caps)
+    await CapsStore(config_service).put(url, caps, model)
     logger.info(
         "ai_mode.endpoint_probed",
         extra={"server_kind": caps.server_kind, "n_ctx_per_slot": caps.n_ctx_per_slot, "total_slots": caps.total_slots},
@@ -266,7 +281,7 @@ class CapsBudgetProbe:
         self, mode: str, url: str, *, entry: Mapping[str, Any] | None = None
     ) -> EndpointBudget | None:
         try:
-            caps = await self._store.get(url)
+            caps = await self._store.get(url, _configured_model(entry))
         except Exception:
             return None
         if entry is not None and (caps is None or caps.age_s() > STALE_AFTER_S):

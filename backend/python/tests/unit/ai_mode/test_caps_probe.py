@@ -247,3 +247,31 @@ async def test_a_props_page_that_is_not_json_falls_back_to_the_model_list() -> N
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, text="<html/>"))) as client:
         assert await probe_endpoint("http://gpu:8000/v1", None, client=client, now=1.0) is None
+
+
+def test_the_model_list_answer_is_the_configured_models() -> None:
+    listing = {"data": [{"id": "big", "owned_by": "vllm", "max_model_len": 32768},
+                        {"id": "small", "owned_by": "vllm", "max_model_len": 1024}]}
+    assert caps_from_models(listing, 0, "small").n_ctx_per_slot == 1024
+    assert caps_from_models(listing, 0, "absent").n_ctx_per_slot is None  # never another model's context
+    alias = {"data": [{"id": "served-name", "owned_by": "vllm", "max_model_len": 8192}]}
+    assert caps_from_models(alias, 0, "configured-name").n_ctx_per_slot == 8192
+
+
+async def test_two_models_on_one_endpoint_each_get_their_own_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(probe_module, "refresh_in_background", lambda *_: True)
+    url = "http://gpu:8000/v1"
+    big = {**LOCAL_ENTRY, "modelKey": "big", "configuration": {"endpoint": url, "model": "big"}}
+    small = {**LOCAL_ENTRY, "modelKey": "small", "isDefault": False, "configuration": {"endpoint": url, "model": "small"}}
+    config = ModeConfig(ai_models={"llm": [big, small]})
+    store = CapsStore(config)
+    await store.put(url, EndpointCaps("vllm", 32768, None, "big", None, 1e12), "big")
+    await store.put(url, EndpointCaps("vllm", 1024, None, "small", None, 1e12), "small")
+    budget_probe = CapsBudgetProbe(config)
+    small_budget = await budget_probe.probed("cpu", "small")
+    big_budget = await budget_probe.probed("cpu", "big")
+    assert small_budget is not None and small_budget.max_output_tokens == 256
+    assert big_budget is not None and big_budget.max_output_tokens == 500
+    # A llama.cpp answer is the whole server's: every model configured on it reads it.
+    await store.put("http://llm:8080/v1", EndpointCaps("llama_cpp", 8192, 2, "gemma", None, 1e12), "gemma")
+    assert (await store.get("http://llm:8080/v1", "any-name")) is not None

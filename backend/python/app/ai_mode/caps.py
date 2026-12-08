@@ -106,6 +106,13 @@ def endpoint_key(url: str) -> str:
     return f"{parts.scheme.lower()}://{netloc}{path}"
 
 
+def caps_key(url: str, model: str | None = None) -> str:
+    """Where an endpoint's answer is stored: the endpoint, and for a server that lists several models (vLLM, a gateway)
+    the model too (``<endpoint>#<model>``), since each model has its own context."""
+    base = endpoint_key(url)
+    return f"{base}#{model}" if model else base
+
+
 class CapsStore:
     """Reads and writes ``/services/aiEndpointCaps``. Writes are read-modify-write without compare-and-set: two
     probes finishing together can drop one result, which the next probe restores."""
@@ -125,14 +132,17 @@ class CapsStore:
                 found[key] = caps
         return found
 
-    async def get(self, url: str) -> EndpointCaps | None:
-        return (await self.all()).get(endpoint_key(url))
+    async def get(self, url: str, model: str | None = None) -> EndpointCaps | None:
+        """``model``'s answer at ``url``, else the endpoint's own (llama.cpp's ``/props``, one model per server)."""
+        found = await self.all()
+        return (found.get(caps_key(url, model)) if model else None) or found.get(endpoint_key(url))
 
-    async def put(self, url: str, caps: EndpointCaps) -> bool:
+    async def put(self, url: str, caps: EndpointCaps, model: str | None = None) -> bool:
+        """Store ``caps`` for ``model`` at ``url``; a llama.cpp answer is the whole server's, stored for the endpoint."""
         current = await self._config.get_config(ENDPOINT_CAPS_KEY, use_cache=False, raise_on_error=True)
         document = dict(current) if isinstance(current, dict) else {}
         endpoints = dict(document.get("endpoints") or {}) if isinstance(document.get("endpoints"), dict) else {}
-        endpoints[endpoint_key(url)] = caps.to_json()
+        endpoints[caps_key(url, None if caps.server_kind == "llama_cpp" else model)] = caps.to_json()
         document["endpoints"] = endpoints
         document["version"] = 1
         return bool(await self._config.set_config(ENDPOINT_CAPS_KEY, document))
