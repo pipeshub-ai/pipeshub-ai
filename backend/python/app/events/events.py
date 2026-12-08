@@ -1250,6 +1250,7 @@ class EventProcessor:
                 org_id=org_id,
                 provider=provider,
                 file_path=file_path,
+                record_id=record_id,
             )
         except BaseException:
             # Only wait for a pending wait-reason write: the failure path writes the record's reason next, and a late

@@ -38,11 +38,13 @@ import argparse
 import ast
 import builtins
 import fnmatch
+import io
 import math
 import posixpath
 import re
 import subprocess
 import sys
+import tokenize
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1357,8 +1359,25 @@ def check_admin_surfaces(paths: Sequence[str], read: Callable[[str], str | None]
 
 
 def _git(*args: str) -> str:
-    # Decoded without newline translation: a bare CR inside a line stays part of it, as git counts lines.
-    return subprocess.run(["git", *args], cwd=REPO, check=True, capture_output=True).stdout.decode("utf-8")
+    # Decoded without newline translation: a bare CR inside a line stays part of it, as git counts lines. A file git
+    # diffs as text need not be UTF-8 (a PDF without NUL bytes): its bytes are replaced, and its ASCII still checked.
+    return subprocess.run(["git", *args], cwd=REPO, check=True, capture_output=True).stdout.decode("utf-8", "replace")
+
+
+def _decode(path: str, data: bytes) -> str | None:
+    """A file's text, or ``None`` when it is not text. A Python source is read in the encoding it declares (PEP 263),
+    as the interpreter reads it: a latin-1 module that imports an edition package must not pass as unreadable. A source
+    whose declaration is unknown or does not fit its bytes is still text, so its ASCII (a licence marker) is checked."""
+    if path.endswith(PYTHON_SOURCES):
+        try:
+            encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
+            return data.decode(encoding)
+        except (SyntaxError, UnicodeDecodeError, LookupError):
+            return data.decode("utf-8", "replace")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
 
 
 def _untracked() -> list[str]:
@@ -1370,8 +1389,10 @@ def _untracked_diff(paths: list[str]) -> str:
     parts: list[str] = []
     for path in paths:
         try:
-            text = (REPO / path).read_bytes().decode("utf-8")  # no newline translation: git's lines end at LF
-        except (UnicodeDecodeError, OSError):
+            text = _decode(path, (REPO / path).read_bytes())  # no newline translation: git's lines end at LF
+        except OSError:
+            continue
+        if text is None:
             continue
         lines = text.removesuffix("\n").split("\n") if text else []
         parts.append(f"+++ b/{path}\n@@ -0,0 +1,{len(lines)} @@\n" + "".join(f"+{line}\n" for line in lines))
@@ -1399,8 +1420,8 @@ def tree(worktree: bool) -> tuple[list[str], Callable[[str], str | None]]:
 
         def read_file(path: str) -> str | None:
             try:
-                return (REPO / path).read_bytes().decode("utf-8")  # no newline translation: git's lines end at LF
-            except (OSError, UnicodeDecodeError):
+                return _decode(path, (REPO / path).read_bytes())  # no newline translation: git's lines end at LF
+            except OSError:
                 return None
 
         return files, read_file
@@ -1408,10 +1429,7 @@ def tree(worktree: bool) -> tuple[list[str], Callable[[str], str | None]]:
 
     def read_blob(path: str) -> str | None:
         shown = subprocess.run(["git", "show", f"HEAD:{path}"], cwd=REPO, capture_output=True)
-        try:
-            return shown.stdout.decode("utf-8") if shown.returncode == 0 else None
-        except UnicodeDecodeError:  # a binary file, now that new files under an open root are read
-            return None
+        return _decode(path, shown.stdout) if shown.returncode == 0 else None  # None: a binary file
 
     return files, read_blob
 

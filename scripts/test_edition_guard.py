@@ -6,6 +6,8 @@ Run: python3 -m unittest discover -s scripts -p 'test_*.py'
 from __future__ import annotations
 
 import ast
+import contextlib
+import io
 import subprocess
 import sys
 import tempfile
@@ -916,6 +918,59 @@ class AgainstGit(unittest.TestCase):
             "docs/ee/new.md:2: a proprietary licence marker; code here is Apache-2.0, or under the Enterprise License in an"
             " ee/ directory's LICENSE",
         ])
+
+    def test_a_committed_file_that_is_not_utf8_is_read_and_still_checked(self) -> None:
+        """git diffs a PDF without NUL bytes as text; its bytes must not stop the check of the rest of the change."""
+        self.git("checkout", "-q", "-b", "change")
+        (self.repo / "backend/python/tests/fixtures").mkdir(parents=True)
+        (self.repo / "backend/python/tests/fixtures/tables.pdf").write_bytes(b"%PDF-1.3\n%\x93\x8c\x8b\x9e ReportLab\n")
+        self.write("backend/python/app/x.py", "x = 1\nfrom app.ee import y\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "a fixture")
+        added, changed, messages = edition_guard.collect("main", worktree=False)
+        self.assertEqual(edition_guard.check(added, changed, messages).errors,
+                         ["backend/python/app/x.py:2: imports an edition package; use an extension point instead"])
+
+    def test_a_python_file_in_its_declared_encoding_is_still_checked(self) -> None:
+        """A source that declares latin-1 is valid Python; reading it as UTF-8 failed, and the line check alone misses
+        ``from app import ee``."""
+        self.git("checkout", "-q", "-b", "change")
+        source = b"# coding: latin-1\n# caf\xe9\nfrom app import ee\n"
+        (self.repo / "backend/python/app/y.py").write_bytes(source)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "a latin-1 module")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(edition_guard.main(["--base", "main"]), 1)
+        self.assertIn("error: backend/python/app/y.py:3: imports an edition package; use an extension point instead", out.getvalue())
+
+    def test_an_untracked_python_file_in_its_declared_encoding_is_still_checked(self) -> None:
+        (self.repo / "backend/python/app/y.py").write_bytes(b"# coding: latin-1\n# caf\xe9\nfrom app import ee\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(edition_guard.main(["--worktree"]), 1)
+        self.assertIn("error: backend/python/app/y.py:3: imports an edition package; use an extension point instead", out.getvalue())
+
+    def test_a_python_file_whose_encoding_cannot_be_read_is_still_checked(self) -> None:
+        """An unknown coding cookie, or bytes the declared encoding refuses, does not make a file binary: read as UTF-8
+        before declared encodings were honoured, both showed their marker, and skipping them would let it through."""
+        sources = {
+            "backend/python/app/a.py": (b"# coding: unknown\n# " + MARKER.encode() + b"\n", 2),
+            "backend/python/app/b.py": (b"# coding: ascii\n# caf\xe9\n# " + MARKER.encode() + b"\n", 3),
+        }
+        for path, (source, _) in sources.items():
+            (self.repo / path).write_bytes(source)
+        for argv in (["--worktree"], ["--base", "main"]):
+            with self.subTest(argv=argv):
+                if argv[0] == "--base":
+                    self.git("checkout", "-q", "-b", "change")
+                    self.git("add", "-A")
+                    self.git("commit", "-q", "-m", "modules in an encoding that cannot be read")
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(edition_guard.main(argv), 1)
+                for path, (_, number) in sources.items():
+                    self.assertIn(f"error: {path}:{number}: a proprietary licence marker", out.getvalue())
 
     def test_a_clean_tree_passes_and_main_says_so(self) -> None:
         self.assertEqual(edition_guard.main(["--worktree"]), 0)

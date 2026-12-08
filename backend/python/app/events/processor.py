@@ -470,7 +470,7 @@ class Processor:
 
             # Phase 1: Parse PDF layout (no LLM calls)
             source = spool_handle if spool_handle is not None else pdf_binary
-            parsed_data = await processor.parse_document(record_name, source)
+            parsed_data = await processor.parse_document(record_name, source, table_model=True, record_id=recordId)
             # Pages drawn as outlines have no text layer; read them with OCR, replacing their regions.
             await ocr_textless_pages(source, parsed_data, self.config_service, self.logger)
             pdf_binary = source = spool_handle = None
