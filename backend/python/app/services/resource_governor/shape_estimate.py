@@ -24,6 +24,7 @@ import enum
 from dataclasses import dataclass
 from typing import Final
 
+from app.config.file_types import Route
 from app.exceptions.non_retryable import NonRetryableError
 
 MIB: Final = 2**20
@@ -73,26 +74,26 @@ class BinaryRow:
 # --- Text readers, tree column: the parent and its workers, cold-inclusive ("Text readers"). ---
 _TREE: Final[dict[str, TextRow]] = {
     # density = newlines per byte
-    "csv": TextRow(
+    Route.CSV: TextRow(
         36.0,
         ((0.0013, 8.4), (0.0089, 33.8), (0.0148, 58.4), (0.0235, 93.0), (0.0312, 131.1)),
         3.00, 4098.0,
     ),
     # density = '<' per byte
-    "html": TextRow(
+    Route.HTML: TextRow(
         30.0,
         ((0.0108, 14.9), (0.0363, 39.1), (0.0464, 42.7), (0.1213, 113.6), (0.1604, 132.9)),
         14.99, 813.0,
     ),
     # density = (newlines + 2 x list starts) per byte
-    "md": TextRow(
+    Route.MD: TextRow(
         50.0,
         ((0.0037, 17.3), (0.0312, 68.7), (0.0321, 68.7), (0.0474, 75.5), (0.0946, 133.1), (0.1949, 270.0)),
         33.89, 1211.0,
     ),
     # density = (':' + JSON_BRACKET_WEIGHT x '[') per byte. Fitted on the five original fit shapes and the four list shapes
     # measured in docs/parse-memory-estimate.md, "JSON lists" (cells, fit and the sweep of w).
-    "json": TextRow(
+    Route.JSON: TextRow(
         11.0,
         (
             (0.0, 15.6), (0.0024, 15.6), (0.0042, 15.6), (0.0215, 22.9), (0.0313, 30.5), (0.0625, 57.0),
@@ -105,43 +106,43 @@ _TREE: Final[dict[str, TextRow]] = {
 # --- Text readers, parent column ("Text readers", "Parent column"). Used for admission only, and only
 # where lane admission charges the workers. ---
 _PARENT: Final[dict[str, TextRow]] = {
-    "csv": TextRow(
+    Route.CSV: TextRow(
         3.0,
         ((0.0013, 4.3), (0.0089, 29.4), (0.0148, 37.3), (0.0235, 79.5), (0.0312, 90.9)),
         8.70, 3018.0,
     ),
-    "html": TextRow(
+    Route.HTML: TextRow(
         11.0,
         ((0.0108, 14.9), (0.0363, 36.2), (0.0464, 43.4), (0.1213, 114.1), (0.1604, 133.4)),
         14.33, 823.0,
     ),
     # json's parent equals its tree (its blocks live in the parent); not measured again for the list shapes.
-    "json": _TREE["json"],
+    Route.JSON: _TREE[Route.JSON],
 }
 
 # No md parent row: its parent fit is poor (r2 0.774, table ends at density 0.0946) and the tree is an upper bound
 # for it in lanes mode, so md and txt are admitted on the tree column in every mode ("Text readers", "Parent column").
 
 # ``.txt`` goes to the same parser as ``.md``, so it takes the md scan and table.
-_ALIASES: Final[dict[str, str]] = {"txt": "md"}
+_ALIASES: Final[dict[str, str]] = {Route.TXT: Route.MD}
 
 # The density of the reader's median measured shape, whose row is reserved before the download: the dense end would
 # be 31 GB for a 190 MiB csv and serialise every download behind it ("Margin and refusal").
-MEDIAN_DENSITY: Final[dict[str, float]] = {"csv": 0.0089, "html": 0.0108, "md": 0.0037, "json": 0.0215}
+MEDIAN_DENSITY: Final[dict[str, float]] = {Route.CSV: 0.0089, Route.HTML: 0.0108, Route.MD: 0.0037, Route.JSON: 0.0215}
 
 # --- Binary readers ("Binary readers"): first record of a process, file spooled; ``floor`` is the cost of a text-dense
 # one-MiB file of the type, which a small file still needs. Reservation = MARGIN x max(floor, base + slope x size). ---
 _BINARY_TREE: Final[dict[str, BinaryRow]] = {
-    "pdf": BinaryRow(1084.9, 736.2, 6.324),
-    "docx": BinaryRow(398.8, 340.0, 4.346),
-    "pptx": BinaryRow(372.7, 336.4, 4.403),
-    "xlsx": BinaryRow(0.0, 123.9, 35.547),
+    Route.PDF: BinaryRow(1084.9, 736.2, 6.324),
+    Route.DOCX: BinaryRow(398.8, 340.0, 4.346),
+    Route.PPTX: BinaryRow(372.7, 336.4, 4.403),
+    Route.XLSX: BinaryRow(0.0, 123.9, 35.547),
 }
 _BINARY_PARENT: Final[dict[str, BinaryRow]] = {
-    "pdf": BinaryRow(170.9, 45.8, 3.052),
-    "docx": BinaryRow(398.7, 340.0, 4.345),
-    "pptx": BinaryRow(372.7, 336.2, 4.404),
-    "xlsx": BinaryRow(0.0, 93.5, 15.050),
+    Route.PDF: BinaryRow(170.9, 45.8, 3.052),
+    Route.DOCX: BinaryRow(398.7, 340.0, 4.345),
+    Route.PPTX: BinaryRow(372.7, 336.2, 4.404),
+    Route.XLSX: BinaryRow(0.0, 93.5, 15.050),
 }
 
 # The same relation for the same file read into memory instead of spooled ("Binary readers"). Not used to reserve (a record that fell back to memory keeps the old rule); kept so the test that
@@ -150,7 +151,7 @@ BYTES_TREE_PDF: Final = BinaryRow(1084.9, 728.8, 8.204)
 
 # --- The refusal line, as a fraction of the memory limit ("Margin and refusal"): csv and json measured to 1.07 times
 # under-predicted at worst, so 0.9 / 1.07; md, html and txt have no completing 190 MiB point for their dense shapes. ---
-REFUSE_FRACTION: Final[dict[str, float]] = {"csv": 0.84, "json": 0.84, "md": 0.80, "html": 0.80}
+REFUSE_FRACTION: Final[dict[str, float]] = {Route.CSV: 0.84, Route.JSON: 0.84, Route.MD: 0.80, Route.HTML: 0.80}
 
 # A record whose reservation is above this share of the budget is exclusive: nothing else reserves beside a record
 # that nearly fills the memory.
@@ -163,7 +164,7 @@ BINARY_READERS: Final = frozenset(_BINARY_TREE)
 # nine shapes against 0.66 without the brackets). md and csv: see ``shape_scan``.
 JSON_BRACKET_WEIGHT: Final = 0.25
 DENSITY_BYTES: Final[dict[str, tuple[tuple[bytes, float], ...]]] = {
-    "csv": ((b"\n", 1.0),), "html": ((b"<", 1.0),), "json": ((b":", 1.0), (b"[", JSON_BRACKET_WEIGHT)), "md": ((b"\n", 1.0),),
+    Route.CSV: ((b"\n", 1.0),), Route.HTML: ((b"<", 1.0),), Route.JSON: ((b":", 1.0), (b"[", JSON_BRACKET_WEIGHT)), Route.MD: ((b"\n", 1.0),),
 }
 
 
