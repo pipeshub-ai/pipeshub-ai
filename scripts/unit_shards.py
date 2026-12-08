@@ -99,11 +99,13 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/utils",
     ),
     # Keeps tests/unit/modules/parsers: unit-test.yml installs LibreOffice for this shard. The resource governor's and
-    # telemetry's suites keep services, the largest shard, under the bound.
+    # telemetry's suites keep services, the largest shard, under the bound; so do the shared rate bucket's suites (about 200
+    # CPU-seconds under coverage), which made core run past its job's time limit.
     "modules": (
         "tests/unit/modules",
         "tests/unit/services/resource_governor",
         "tests/unit/telemetry",
+        "tests/unit/services/llm_gateway/test_rate_bucket*.py",
     ),
     # The agent harness: its service tests and its engines; and the SharePoint folder-filter behaviour suite proper
     # (~14 min, the largest file of the four), which held connectors-a over the bound.
@@ -123,7 +125,7 @@ SHARDS: dict[str, tuple[str, ...]] = {
     # Top-level test files, sources, models and the rest, the parser engine's suite, which makes room for
     # services/messaging in connectors-b, and the shared rate bucket's suites (about 200 CPU-seconds under coverage,
     # which kept services at its time limit on a slow runner).
-    "core": (UNIT_ROOT, "tests/unit/modules/parse_engine", "tests/unit/services/llm_gateway/test_rate_bucket*.py"),
+    "core": (UNIT_ROOT, "tests/unit/modules/parse_engine"),
 }
 
 # A marker expression a shard adds. The harness's `slow` modules are gate runs (quiet-host benchmarks, crash and
