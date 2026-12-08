@@ -51,6 +51,7 @@ import re
 import time
 from collections.abc import Mapping
 from dataclasses import replace
+from collections.abc import Iterable
 from typing import Any, Dict, List, Optional, Union
 
 from opensearchpy import AsyncOpenSearch  # type: ignore
@@ -1249,11 +1250,15 @@ class OpenSearchService(IVectorDBService):
             self._unrefreshed.pop(collection_name, None)
 
     def _note_unrefreshed(self, collection_name: str, points: list[VectorPoint]) -> None:
+        self._note_unrefreshed_keys(
+            collection_name, [((p.payload or {}).get("metadata") or {}).get("virtualRecordId") or _ANY for p in points]
+        )
+
+    def _note_unrefreshed_keys(self, collection_name: str, keys: Iterable[str]) -> None:
         now = time.monotonic()
         pending = self._unrefreshed.setdefault(collection_name, {})
-        for p in points:
-            meta = (p.payload or {}).get("metadata") or {}
-            pending[meta.get("virtualRecordId") or _ANY] = now
+        for key in keys:
+            pending[key] = now
         window = self._visible_after.get(collection_name, (_DEFAULT_VISIBLE_AFTER_SECONDS, 0.0))[0]
         if len(pending) > _UNREFRESHED_MAX and window is not None:  # old entries are visible by now
             for key in [k for k, t in pending.items() if now - t > window]:
@@ -1281,6 +1286,19 @@ class OpenSearchService(IVectorDBService):
         self._visible_after[collection_name] = (window, now)
         return window
 
+    @staticmethod
+    def _pinned_virtual_records(filter: FilterExpression) -> set[str]:  # noqa: A002
+        """The virtual records a filter names (empty when it names none: it could match any record)."""
+        pinned: set[str] = set()
+        for cond in filter.must:
+            if cond.key == "metadata.virtualRecordId":
+                # Only real ids pin: a length-bound condition (values_count_lte) carries none.
+                if cond.values is not None:
+                    pinned.update(cond.values)
+                elif cond.value is not None:
+                    pinned.add(cond.value)
+        return pinned
+
     async def _needs_refresh_before_delete(self, collection_name: str, filter: FilterExpression) -> bool:  # noqa: A002
         """Whether a point the index has not refreshed yet could match the filter (asked before a delete-by-query and an update-by-query)."""
         window = await self._visible_after_seconds(collection_name)
@@ -1294,14 +1312,7 @@ class OpenSearchService(IVectorDBService):
         if not live:
             self._unrefreshed.pop(collection_name, None)
             return False
-        pinned: set = set()
-        for cond in filter.must:
-            if cond.key == "metadata.virtualRecordId":
-                # Only real ids pin: a length-bound condition (values_count_lte) carries none.
-                if cond.values is not None:
-                    pinned.update(cond.values)
-                elif cond.value is not None:
-                    pinned.add(cond.value)
+        pinned = self._pinned_virtual_records(filter)
         # A filter that names no virtual record (entities, a connector) could match any pending point.
         return not pinned or _ANY in live or bool(pinned & live)
 
@@ -1407,6 +1418,7 @@ class OpenSearchService(IVectorDBService):
             refreshed_at = time.monotonic()
             await self.client.indices.refresh(index=collection_name)  # type: ignore
             self._forget_refreshed(collection_name, refreshed_at)
+        started = time.monotonic()
         await self.client.update_by_query(  # type: ignore
             index=collection_name,
             # A version conflict means the document was rewritten underneath us —
@@ -1425,6 +1437,13 @@ class OpenSearchService(IVectorDBService):
                 },
             },
         )
+        # The update is a new version of every point it touched, which the index shows only after its next refresh: a second update of the
+        # same points before then would search the old version and hit a version conflict that ``conflicts="proceed"`` skips (the scope write
+        # and then the membership write of one resync). So it is a pending write like an upsert, unless it refreshed.
+        if refresh:
+            self._forget_refreshed(collection_name, started)
+        else:
+            self._note_unrefreshed_keys(collection_name, self._pinned_virtual_records(points) or {_ANY})
 
     async def set_payload(
         self,

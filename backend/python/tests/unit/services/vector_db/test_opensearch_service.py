@@ -1148,7 +1148,48 @@ class TestOverwritePayload:
 
         assert order == (["refresh", "update"] if refreshes else ["update"])
         if refreshes:
-            assert "my-idx" not in connected_service._unrefreshed
+            # what was pending is gone; the update's own write is the only one left
+            assert set(connected_service._unrefreshed.get("my-idx", {})) <= {write_vrid}
+
+    @pytest.mark.asyncio
+    async def test_a_second_update_of_the_same_record_refreshes_first_because_the_first_left_a_pending_write(self, connected_service) -> None:
+        """The scope write and then the membership write of one resync: the first update is a new version the index has not refreshed,
+        so the second would search the old version, hit a version conflict that conflicts=proceed skips, and change nothing."""
+        client = connected_service.client
+        order: list[str] = []
+        client.indices.refresh = AsyncMock(side_effect=lambda **k: order.append("refresh"))
+        client.update_by_query = AsyncMock(side_effect=lambda **k: order.append("update"))
+        connected_service._unrefreshed = {}
+        flt = TestDeletePoints._vr_filter("vr-1")
+
+        await connected_service.overwrite_payload("my-idx", {"stamp": "s1"}, flt)
+        await connected_service.overwrite_payload("my-idx", {"connectorIds": ["c2"]}, flt)
+
+        assert order == ["update", "refresh", "update"]
+
+    @pytest.mark.asyncio
+    async def test_an_update_of_another_record_does_not_make_the_next_one_refresh(self, connected_service) -> None:
+        client = connected_service.client
+        client.indices.refresh = AsyncMock()
+        client.update_by_query = AsyncMock()
+        connected_service._unrefreshed = {}
+
+        await connected_service.overwrite_payload("my-idx", {"a": 1}, TestDeletePoints._vr_filter("vr-1"))
+        await connected_service.overwrite_payload("my-idx", {"a": 1}, TestDeletePoints._vr_filter("vr-2"))
+
+        client.indices.refresh.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_an_update_that_refreshes_leaves_nothing_pending(self, connected_service) -> None:
+        client = connected_service.client
+        client.indices.refresh = AsyncMock()
+        client.update_by_query = AsyncMock()
+        connected_service._unrefreshed = {}
+
+        await connected_service.overwrite_payload("my-idx", {"a": 1}, TestDeletePoints._vr_filter("vr-1"), refresh=True)
+        await connected_service.overwrite_payload("my-idx", {"b": 1}, TestDeletePoints._vr_filter("vr-1"))
+
+        client.indices.refresh.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_overwrite_payload_success(self, connected_service):

@@ -304,6 +304,24 @@ class TestOpenSearchMutations:
         finally:
             await opensearch_service.delete_collection(col)
 
+    async def test_two_updates_in_a_row_of_a_point_written_a_moment_ago_both_land(self, opensearch_service) -> None:
+        """The scope write and then the membership write of one resync: the second searched the old version of what the first updated, hit a
+        version conflict that conflicts=proceed skips, and changed nothing."""
+        col = make_collection("os_set_twice")
+        try:
+            await opensearch_service.create_collection(col, make_collection_config())
+            points = sample_points("org1")
+            await opensearch_service.upsert_points(col, points)  # no refresh
+            org1 = FilterExpression(must=[FieldCondition(key="metadata.orgId", value="org1")])
+
+            await opensearch_service.set_payload(col, {"stamp": "s1"}, org1)
+            await opensearch_service.set_payload(col, {"connectorIds": ["c2"]}, org1)
+
+            held = await opensearch_service.retrieve_points(col, [p.id for p in points])
+            assert len(held) == 3 and all(p.payload.get("connectorIds") == ["c2"] for p in held), [p.payload for p in held]
+        finally:
+            await opensearch_service.delete_collection(col)
+
     async def test_scroll(self, opensearch_service):
         col = make_collection("os_scroll")
         cfg = make_collection_config()
