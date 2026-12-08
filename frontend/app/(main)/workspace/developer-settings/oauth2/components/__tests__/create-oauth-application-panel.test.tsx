@@ -38,6 +38,8 @@ vi.mock('../../../../service-accounts/api', () => ({
 }));
 
 import { Oauth2Api } from '../../api';
+import { ServiceAccountsApi } from '../../../../service-accounts/api';
+import { useUserStore } from '@/lib/store/user-store';
 import { CreateOAuthApplicationPanel } from '../create-oauth-application-panel';
 
 afterEach(async () => {
@@ -214,5 +216,61 @@ describe('CreateOAuthApplicationPanel General tab validation (one pattern for cr
     fireEvent.click(scopesTab);
     expect(scopesTab.getAttribute('aria-selected')).toBe('false');
     expect(screen.getByText('App name is required.')).toBeTruthy();
+  });
+});
+
+describe('CreateOAuthApplicationPanel client credentials', () => {
+  function setAdmin(isAdmin: boolean) {
+    useUserStore.setState({
+      profile: {
+        userId: 'u1',
+        firstName: null,
+        lastName: null,
+        fullName: 'Someone',
+        email: 'someone@example.com',
+        isAdmin,
+        avatarUrl: null,
+        hasLoggedIn: true,
+      },
+    });
+  }
+
+  function clientCredentialsBox(): HTMLElement {
+    const row = screen.getByText('Client credentials').closest('div');
+    return row?.querySelector('[role="checkbox"]') as HTMLElement;
+  }
+
+  afterEach(() => {
+    useUserStore.setState({ profile: null });
+    vi.mocked(ServiceAccountsApi.list).mockClear();
+  });
+
+  it('a member cannot tick it, is told why, and never asks for the admin-only service account list', async () => {
+    setAdmin(false);
+    installBrowserShims();
+    renderInTheme(<CreateOAuthApplicationPanel open onOpenChange={() => {}} />);
+    await screen.findAllByRole('tab');
+
+    expect(clientCredentialsBox().hasAttribute('disabled')).toBe(true);
+    fireEvent.click(clientCredentialsBox());
+    expect(clientCredentialsBox().getAttribute('data-state')).toBe('unchecked');
+    expect(
+      screen.getByText('Only an administrator can create an application that uses client credentials.')
+    ).toBeTruthy();
+    expect(ServiceAccountsApi.list).not.toHaveBeenCalled();
+  });
+
+  it('an administrator can tick it and the service account list loads', async () => {
+    setAdmin(true);
+    installBrowserShims();
+    renderInTheme(<CreateOAuthApplicationPanel open onOpenChange={() => {}} />);
+    await screen.findAllByRole('tab');
+
+    expect(clientCredentialsBox().hasAttribute('disabled')).toBe(false);
+    fireEvent.click(clientCredentialsBox());
+    await waitFor(() => expect(ServiceAccountsApi.list).toHaveBeenCalledTimes(1));
+    expect(
+      screen.queryByText('Only an administrator can create an application that uses client credentials.')
+    ).toBeNull();
   });
 });
