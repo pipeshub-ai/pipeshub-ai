@@ -116,7 +116,7 @@ async def test_a_record_that_wrote_nothing_reads_no_epoch() -> None:
 
 async def test_the_record_summary_is_checked_against_the_epoch_it_was_written_under(store, monkeypatch) -> None:
     """The summary is written outside ``apply``: a reset during its write raises, so the stage writes it again."""
-    store._build_record_summary_document = MagicMock(return_value=MagicMock())
+    store._build_record_summary_document = MagicMock(return_value=MagicMock(page_content="the record's summary"))
     store._collection_with_model = AsyncMock(return_value=COLL)
     store.delete_blocks_by_ids = AsyncMock()
     store._bind_membership = AsyncMock(return_value=None)

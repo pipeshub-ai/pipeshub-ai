@@ -250,7 +250,7 @@ async def test_oversized_flushes_on_two_records_do_not_deadlock(gates) -> None:
     assert sum(len(c) for c in store.calls) == 400 and wire.in_use == 0
 
 
-# a record whose flush failed still holds a partial buffer when the writer exits: those reservations are released.
+# a record whose flush failed gives back its partial buffer when the failure is recorded, before the writer exits.
 async def test_exit_after_a_failure_releases_the_partial_buffer(gates) -> None:
     b, w = gates
     store = Store(delay=0.05, fail_on={1})
@@ -259,5 +259,5 @@ async def test_exit_after_a_failure_releases_the_partial_buffer(gates) -> None:
             await wr.push(pts(10), [None] * 10, None, KEY)  # flush 1, fails after 50 ms
             await wr.push(pts(5, 10), [None] * 5, None, KEY)  # partial, stays buffered
             await asyncio.sleep(0.1)
-            assert wr.failed and wr._buffered == 5
+            assert wr.failed and wr._buffered == 0 and b.held == 0
             await wr.drain()
