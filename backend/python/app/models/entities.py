@@ -4255,6 +4255,18 @@ class EntityRecord(BaseModel):
         """A member's point (KG-13)."""
         return cls.for_linked(EntityType.PERSON, user_id, name, org_id, connector_id, record_group_id)
 
+    @classmethod
+    def for_named_entity(
+        cls, entity_id: str, name: str, org_id: str, kind: str,
+        connector_id: str | None, record_group_id: str | None,
+    ) -> "EntityRecord":
+        """A named entity's point, from one record that mentions it. Like a
+        linked entity it spans records, so it is written with
+        ``merge_membership=True``."""
+        return cls.for_linked(
+            EntityType.NAMED_ENTITY, entity_id, name, org_id, connector_id, record_group_id,
+        ).model_copy(update={"kind": kind})
+
     def to_vector_payload(self) -> dict:
         """Serialise to the flat metadata dict stored on each vector point.
 

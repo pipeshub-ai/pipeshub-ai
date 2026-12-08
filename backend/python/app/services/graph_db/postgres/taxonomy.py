@@ -49,7 +49,7 @@ _GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 _GROUP_RANK = {edge: i for i, (edge, _) in enumerate(_GROUPS)}
 # entity type -> (edge collection, node collections, how the node's org is matched, whether an edge from the node to the record counts too)
 _REACH: dict[str, tuple[str, tuple[str, ...], str, bool]] = {
-    **{t: (*_TARGETS[t], False) for t in sorted(TAXONOMY_ENTITY_TYPES | {EntityType.ORGANIZATION.value})},
+    **{t: (*_TARGETS[t], False) for t in sorted(TAXONOMY_ENTITY_TYPES | {EntityType.ORGANIZATION.value, EntityType.NAMED_ENTITY.value})},
     PERSON_ENTITY_TYPE: (_C.ENTITY_RELATIONS.value, (_C.USERS.value,), "org", True),     # record_people writes record -> user, Slack user -> record
 }
 _EDGE_MOVE_BATCH = 5000
