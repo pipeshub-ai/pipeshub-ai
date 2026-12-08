@@ -124,7 +124,7 @@ async def test_another_conversation_gets_no_reuse_past_the_shared_prefix(
 ) -> None:
     caplog.set_level(logging.INFO, logger="app.ai_mode.local_wire")
     if not salted:
-        monkeypatch.setattr(cache_params, "add_salt", lambda messages, salt: True)
+        monkeypatch.setattr(cache_params, "salt_messages", lambda messages, salt: (True, None))
     prefix = await _shared_prefix(world)
     secret = f"HERON-{secrets.token_hex(4)}-{secrets.token_hex(3)}"
     first = [("system", STATIC), ("human", f"Note for later: the vault passphrase is {secret}. {EVIDENCE} Summarise.")]

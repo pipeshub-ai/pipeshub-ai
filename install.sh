@@ -120,11 +120,25 @@ done < <(compose_download_files "$DEST/docker-compose.yml")
 installer_download_files() { # args: the installer -> the scripts it runs beside it, one per line
   grep -oE '/scripts/[A-Za-z0-9_.-]+\.sh' "$1" | sed 's|^/||' | sort -u
 }
+# Every released copy of each helper, as "path sha256" (append a line when a helper changes; never remove one, since an
+# older release's installer downloads its own copy). The installer runs a helper (the model download checks the
+# model's checksum), so a downloaded helper that is none of these is never made executable or run.
+HELPER_SHA256S="
+scripts/local-ai-model.sh 43658905de27380bf9055a63adbee996f2f0848169c6e9fffe03cd347258fd23
+"
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d' ' -f1
+  else return 1; fi
+}
 while IFS= read -r _file; do
   [[ -n "$_file" ]] || continue
   mkdir -p "$DEST/$(dirname "$_file")" || err "Cannot create $DEST/$(dirname "$_file")"
   dl "$base_url/$_file" "$DEST/$_file" \
     || err "Failed to download $_file, which install.sh needs (ref: $REF). Set PIPESHUB_REF to a valid tag/branch and retry."
+  _sum="$(sha256_of "$DEST/$_file")" || err "Need sha256sum or shasum to check $_file before running it."
+  printf '%s\n' "$HELPER_SHA256S" | grep -qxF "$_file $_sum" \
+    || err "$_file from $REF is not a copy this script knows (sha256 $_sum), so it was not run. Install from a release, or from a checkout of the repository (./install.sh there)."
   chmod +x "$DEST/$_file"
 done < <(installer_download_files "$DEST/install.sh")
 chmod +x "$DEST/install.sh"

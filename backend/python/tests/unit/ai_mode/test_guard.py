@@ -438,3 +438,23 @@ def test_an_undecided_mode_salts_a_blocking_call_to_a_local_model() -> None:
     (sent,) = sink.requests
     assert json.loads(sent.content)["messages"][0]["content"].startswith("<conversation id=")
     assert runtime.process_config_service() is config
+
+
+async def test_a_blocking_mode_read_runs_with_the_calling_threads_org() -> None:
+    """The read a worker thread runs on the event loop carries that thread's org, as request child work."""
+    from app.core.org_context import OrgContext, bind, bound_org_id
+
+    loop = asyncio.get_running_loop()
+    seen: list[str | None] = []
+
+    async def read() -> str | None:
+        seen.append(bound_org_id())
+        return bound_org_id()
+
+    def in_worker() -> str | None:
+        ctx = OrgContext(org_id="org-7", user_id="u1", kind="user", source="jwt", request_id="r1")
+        with bind(ctx):
+            return runtime.run_blocking(loop, read)
+
+    assert await asyncio.to_thread(in_worker) == "org-7"
+    assert seen == ["org-7"]

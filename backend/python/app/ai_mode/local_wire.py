@@ -44,6 +44,10 @@ logger = logging.getLogger(__name__)
 CHAT_PATH_SUFFIX: Final = "/chat/completions"
 RESPONSES_PATH_SUFFIX: Final = "/responses"
 OLLAMA_CHAT_PATH_SUFFIX: Final = "/api/chat"
+OLLAMA_UNPLANNED: Final = (
+    "Nothing was sent: in a Private AI mode a blocking call to a native Ollama model is made from a worker thread, "
+    "where its output limit can be set."
+)
 RESPONSES_REFUSED: Final = (
     "Nothing was sent: in a Private AI mode a local model is called through Chat Completions only, and this model is "
     "set up to use the Responses API."
@@ -334,7 +338,7 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         if not isinstance(body, dict):
             raise httpx.LocalProtocolError("a chat request body must be a JSON object")
         messages = list(body.get("messages") or [])
-        salted = cache_params.add_salt(messages, plan.salt)
+        salted, shared = cache_params.salt_messages(messages, plan.salt)
         body["messages"] = messages
         ollama = _is_ollama_chat_call(request)
         if ollama:
@@ -359,7 +363,7 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         elif llama:
             # Nothing to salt: the server must not reuse a cached prompt for this request.
             body["cache_prompt"] = False
-        prefix_digest = self._remember_prefix(body, request.headers) if llama and salted else None
+        prefix_digest = self._remember_prefix(body, request.headers, shared) if llama and salted and shared else None
 
         released = False
 
@@ -440,11 +444,9 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         if cold:
             _schedule_warm(self._key, restarted=True)
 
-    def _remember_prefix(self, body: dict[str, Any], headers: httpx.Headers) -> str | None:
-        """The digest of this request's shared prefix, remembered for warm-up; None when it has none."""
-        static = cache_params.static_prefix_messages(body.get("messages") or [])
-        if not static:
-            return None
+    def _remember_prefix(self, body: dict[str, Any], headers: httpx.Headers, static: list[Any]) -> str | None:
+        """The digest of this request's shared prefix (``salt_messages``: the org's salt and the stable block),
+        remembered for warm-up."""
         template = {
             k: v for k, v in body.items()
             if k not in ("messages", "stream", "stream_options", "max_tokens", "max_completion_tokens", "id_slot",
@@ -466,12 +468,18 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
 
 class LocalRuntimeSyncTransport(httpx.BaseTransport):
     """The blocking twin, for a model called without ``await``. It acts on the mode the client's request hook decided
-    for this request (``_private_now_sync``): only a confirmed cloud sends the request untouched. Private adds the
-    conversation salt; an undecided mode adds a random one, as the async wire does. Either refuses a Responses
-    request."""
+    for this request (``_private_now_sync``): only a confirmed cloud sends the request untouched. Otherwise, from a
+    worker thread, the call is planned on the process's event loop as the async wire plans it (salt and output
+    limit; no slot lease or call deadline). Where it cannot be planned, Private adds the conversation salt and an
+    undecided mode a random one, and a native Ollama call, whose output limit is then unknown, is refused. A
+    Responses request is always refused."""
 
-    def __init__(self, inner: httpx.BaseTransport) -> None:
+    def __init__(
+        self, inner: httpx.BaseTransport, endpoint: str | None = None, entry: Mapping[str, Any] | None = None,
+    ) -> None:
         self._inner = inner
+        self._endpoint = endpoint
+        self._entry = dict(entry) if entry is not None else None
 
     def __getattr__(self, name: str) -> Any:  # noqa: ANN401 - whatever the wrapped transport holds
         return getattr(self.__dict__["_inner"], name)
@@ -479,8 +487,20 @@ class LocalRuntimeSyncTransport(httpx.BaseTransport):
     def close(self) -> None:
         self._inner.close()
 
+    def _plan(self) -> tuple[bool, CallPlan | None]:
+        """(planned, plan): ``plan_call`` run on the process's event loop; not planned on that loop's own thread."""
+        loop = runtime.blocking_loop()
+        if loop is None or self._endpoint is None:
+            return False, None
+        endpoint = self._endpoint
+        try:
+            return True, runtime.run_blocking(loop, lambda: plan_call(endpoint, self._entry))
+        except TimeoutError:
+            return False, None
+
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        chat = _is_chat_call(request)
+        ollama = _is_ollama_chat_call(request)
+        chat = _is_chat_call(request) or ollama
         if not chat and not _is_responses_call(request):
             return self._inner.handle_request(request)
         from app.ai_mode.guard import (
@@ -496,19 +516,31 @@ class LocalRuntimeSyncTransport(httpx.BaseTransport):
             return self._inner.handle_request(request)
         if not chat:
             _refuse_responses()
+        planned, plan = self._plan()
+        if planned and plan is None:
+            return self._inner.handle_request(request)  # read again on the loop: cloud now
         body = json.loads(request.read())
         if not isinstance(body, dict):
             raise httpx.LocalProtocolError("a chat request body must be a JSON object")
         messages = list(body.get("messages") or [])
-        if private is None:
+        limit = None
+        if plan is not None:
+            salt, limit = plan.salt, plan.budget.max_output_tokens
+        elif ollama:
+            raise LocalityRefused(OLLAMA_UNPLANNED)
+        elif private is None:
             salt = cache_params.random_salt()
         else:
             try:
                 salt = cache_params.call_salt()
             except cache_params.SaltSecretMissing as exc:
                 raise LocalityRefused(NO_SECRET) from exc
-        cache_params.add_salt(messages, salt)
+        cache_params.salt_messages(messages, salt)
         body["messages"] = messages
+        if ollama:
+            cache_params.lower_ollama_output_limit(body, limit)
+        else:
+            cache_params.lower_output_limit(body, limit)
         return self._inner.handle_request(_rebuilt(request, body))
 
 
@@ -643,7 +675,7 @@ def install_local_runtime(model: Any, provider: str, config: Mapping[str, Any] |
                 client._transport = LocalRuntimeTransport(client._transport, endpoint, entry)
             client._transport.add_model(model_name if isinstance(model_name, str) else None, entry)
         elif isinstance(client, httpx.Client) and not isinstance(client._transport, LocalRuntimeSyncTransport):
-            client._transport = LocalRuntimeSyncTransport(client._transport)
+            client._transport = LocalRuntimeSyncTransport(client._transport, endpoint, entry)
     return model
 
 

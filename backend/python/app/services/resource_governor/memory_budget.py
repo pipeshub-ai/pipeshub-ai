@@ -21,6 +21,16 @@ from app.services.resource_governor.policy import (
     INDEX_LIGHT_WORKING_SET_GB,
     HeavyWorkingSet,
 )
+from app.services.resource_governor.shape_estimate import (
+    EXCLUSIVE_SHARE,
+    Basis,
+    Column,
+    Estimate,
+    RecordNeedsMoreMemory,
+    RecordShape,
+    estimate,
+)
+from app.utils.spool import spool_threshold_bytes
 
 # A record's own peak as a multiple of its size. A web page of inline photos,
 # the worst case measured, peaks at 2.5x (its bytes and text while its images
@@ -31,6 +41,12 @@ _GIB = 1024 ** 3
 # Between re-checks of a waiter nobody woke; a new limit is set from another
 # thread and does not wake anyone.
 _RECHECK_SECONDS = 1.0
+# Most estimates a stats() call lists (a busy node holds few big reservations).
+_MAX_TRACKED_SHOWN = 50
+
+
+def _assumed_bytes(tier: ParseTier) -> float:
+    return (INDEX_HEAVY_WORKING_SET_GB if tier is ParseTier.HEAVY else INDEX_LIGHT_WORKING_SET_GB) * _GIB
 
 
 def record_memory_cost(tier: ParseTier, size_bytes: int | None) -> int:
@@ -41,6 +57,48 @@ def record_memory_cost(tier: ParseTier, size_bytes: int | None) -> int:
     estimate = size_bytes * RECORD_MEMORY_FACTOR
     assumed = (INDEX_HEAVY_WORKING_SET_GB if tier is ParseTier.HEAVY else INDEX_LIGHT_WORKING_SET_GB) * _GIB
     return estimate if estimate > assumed else 0
+
+
+def shaped_cost(
+    tier: ParseTier,
+    size_bytes: int | None,
+    base_cost: int,
+    shape: RecordShape,
+    *,
+    workers_charged: bool,
+    budget_limit: int | None,
+    refusal_memory: tuple[int, int] | None,
+) -> tuple[int, Estimate | None, bool]:
+    """A spooled record's reservation from the measured relation (``shape_estimate``), the estimate it came
+    from, and whether it is exclusive; ``(base_cost, None, False)`` when the record is not spooled, below the spool
+    threshold, or of a reader the table does not cover (shown as ``unshaped``).
+
+    Never below *base_cost* (the flat rule). At the parse stage a scanned text record whose unmargined estimate
+    plus idle baseline is above its reader's fraction of the memory limit raises ``RecordNeedsMoreMemory``.
+    A reservation above half the budget is exclusive: the budget admits nothing beside it until it is released,
+    whatever the limit becomes meanwhile (``MemoryBudget``).
+    """
+    if not size_bytes or size_bytes <= 0:
+        return base_cost, None, False
+    if shape.stage == "download":
+        if size_bytes < spool_threshold_bytes():
+            return base_cost, None, False
+        basis = Basis.SIZE_ONLY
+    elif not shape.spooled:
+        return base_cost, None, False
+    else:
+        basis = Basis.SCANNED if shape.density is not None else Basis.DENSE_END
+    column = Column.PARENT if workers_charged else Column.TREE
+    est = estimate(shape.reader, size_bytes, shape.density, basis=basis, column=column)
+    if est is None:
+        return base_cost, None, False
+    if shape.stage == "parse" and refusal_memory is not None:
+        limit, idle = refusal_memory
+        refusal = est.refusal(size_bytes, idle, limit)
+        if refusal is not None:
+            raise RecordNeedsMoreMemory(refusal)
+    cost = max(base_cost, int(max(0.0, est.reservation_bytes - _assumed_bytes(tier))))
+    return cost, est, bool(budget_limit) and cost > EXCLUSIVE_SHARE * budget_limit
 
 
 def kind_reservation_cost(
@@ -102,8 +160,24 @@ class MemoryBudget:
         # Waiters queued with ``ahead``: served after those holding content, before the rest, in arrival order.
         self._ahead: set[_Waiter] = set()
         self._held = 0
+        # What each reserving record is estimated to need, for stats(): token -> a few scalars, no identifiers.
+        self._tracked: dict[int, dict[str, object]] = {}
+        # Reservations held exclusively: while one is, nothing else is admitted. A state, not a charge equal to the
+        # limit, because the limit moves with every sample and a raised one would let others in beside it.
+        self._exclusive = 0
 
-    def _fits(self, nbytes: int, held: int) -> bool:
+    def track(self, token: int, info: dict[str, object]) -> None:
+        self._tracked[token] = info
+
+    def untrack(self, token: int) -> None:
+        self._tracked.pop(token, None)
+
+    def _fits(self, nbytes: int, held: int, *, exclusive: bool = False, own: int = 0, own_exclusive: bool = False) -> bool:
+        """*own* (and *own_exclusive*) is what the caller already holds when it resizes its reservation."""
+        if self._exclusive - own_exclusive > 0:
+            return False
+        if exclusive:
+            return self._reserved - own == 0
         if self.limit is None or self._reserved == 0:
             return True
         # The caller's own held bytes are part of *nbytes*, not in addition to it.
@@ -125,29 +199,34 @@ class MemoryBudget:
         self._held_by[waiter] = held
         self._held += held
 
-    async def reserve(self, nbytes: int, timeout: float | None = None, *, held: int = 0, ahead: bool = False) -> bool:
+    async def reserve(
+        self, nbytes: int, timeout: float | None = None, *, held: int = 0, ahead: bool = False, exclusive: bool = False
+    ) -> bool:
         """Reserve *nbytes*; False if *timeout* passed first.
 
         *held* is what the caller already holds and is part of *nbytes*: a
         record that reserves after its download. It counts against the budget
         while the caller waits, so waiting records cannot hide their buffers
         between the governor's samples.
+
+        *exclusive* waits until nothing else is reserved, and admits nothing beside it until it is released with
+        ``release(..., exclusive=True)``.
         """
         loop = asyncio.get_running_loop()
         if self._loop is None:
             self._loop = loop
         elif loop is not self._loop:
             raise RuntimeError("MemoryBudget is bound to another event loop")
-        if not self._waiters and self._fits(nbytes, 0):
-            self._reserved += nbytes
+        if not self._waiters and self._fits(nbytes, 0, exclusive=exclusive):
+            self._take(nbytes, exclusive)
             return True
         deadline = None if timeout is None else loop.time() + timeout
         waiter = _Waiter(loop)
         self._enqueue(waiter, held, ahead)
         try:
             while True:
-                if self._waiters[0] is waiter and self._fits(nbytes, held):
-                    self._reserved += nbytes
+                if self._waiters[0] is waiter and self._fits(nbytes, held, exclusive=exclusive):
+                    self._take(nbytes, exclusive)
                     return True
                 remaining = None if deadline is None else deadline - loop.time()
                 if remaining is not None and remaining <= 0:
@@ -160,18 +239,38 @@ class MemoryBudget:
                 self._waiters.remove(waiter)
             self._wake_head()
 
-    def release(self, nbytes: int) -> None:
+    def try_reserve(self, nbytes: int, *, exclusive: bool = False, own: int = 0, own_exclusive: bool = False) -> bool:
+        """Reserve *nbytes* more now or not at all: never waits, and never passes a queued waiter. *own* and
+        *own_exclusive* are the caller's current reservation, which the new one (*exclusive* or not) replaces."""
+        if not self._waiters and self._fits(nbytes, 0, exclusive=exclusive, own=own, own_exclusive=own_exclusive):
+            self._take(nbytes, exclusive)
+            if own_exclusive:
+                self._exclusive -= 1
+            return True
+        return False
+
+    def _take(self, nbytes: int, exclusive: bool) -> None:  # noqa: FBT001
+        self._reserved += nbytes
+        if exclusive:
+            self._exclusive += 1
+
+    def release(self, nbytes: int, *, exclusive: bool = False) -> None:
         self._reserved = max(0, self._reserved - nbytes)
+        if exclusive:
+            self._exclusive = max(0, self._exclusive - 1)
         self._wake_head()
 
     def _wake_head(self) -> None:
         if self._waiters:
             self._waiters[0].wake()
 
-    def stats(self) -> dict[str, int | None]:
-        return {
+    def stats(self) -> dict[str, object]:
+        stats: dict[str, object] = {
             "limit_bytes": self.limit,
             "reserved_bytes": self._reserved,
             "waiting": len(self._waiters),
             "waiting_held_bytes": self._held,
         }
+        if self._tracked:  # absent while nothing is reserved, so an idle governor reports what it always did
+            stats["estimates"] = list(self._tracked.values())[:_MAX_TRACKED_SHOWN]
+        return stats

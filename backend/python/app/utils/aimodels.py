@@ -5,9 +5,11 @@ import asyncio
 import hashlib
 import ipaddress
 import json
+import math
 import os
 import re
 import socket
+from dataclasses import dataclass
 from enum import Enum
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any, Dict, Mapping, TypeVar
@@ -90,10 +92,20 @@ def _decorate_embeddings(
 
     # Every OpenAI-protocol embeddings client decodes its responses off the event loop (see the adapter's docstring);
     # the decoder sends through the SDK's own client, so the AI-mode guards installed on it still see every request.
-    guarded = install_ai_mode_guards(
+    inner = install_ai_mode_guards(
         instrument_model(decode_embedding_responses(embeddings), provider, config), "embedding", provider, config
     )
-    return decorate_embeddings(guarded, provider, model_name, config)
+    configuration = config.get("configuration") or {}
+    if is_local_cpu_embedding_provider(provider, configuration.get("endpoint"), rate_limit_of(configuration)):
+        # Local hardware is not a provider with a rate limit: nothing to charge and nothing to wait for.
+        return decorate_embeddings(inner, provider, model_name, config)
+    # Every remote client charges what it sends to its provider key (a pass-through while no limit is configured).
+    from app.services.llm_gateway.embed_rate import attach, mark_rate_adapter
+
+    limited = attach(inner, provider, config, model_name)
+    outer = decorate_embeddings(limited, provider, model_name, config)
+    mark_rate_adapter(outer, limited)
+    return outer
 
 def coerce_message_content_to_text(content: Any) -> str:
     """Normalize a LangChain message ``content`` value to plain text.
@@ -410,7 +422,7 @@ def _guard_clients(model: _SdkModel, sdk_clients: tuple[str, ...], endpoint: str
 
 
 def is_local_cpu_embedding_provider(
-    provider: str | None, endpoint: str | None = None
+    provider: str | None, endpoint: str | None = None, rate_limit: "RateLimits | None" = None
 ) -> bool:
     """Whether *provider* embeds on hardware this deployment shares.
 
@@ -421,9 +433,14 @@ def is_local_cpu_embedding_provider(
 
     ``None`` counts as local: an unconfigured deployment falls back to
     ``get_default_embedding_model()``.
+
+    A ``rate_limit`` (the model's configured limits) means the admin treats the endpoint as a
+    rate-limited provider, so a self-hostable provider with one is not local whatever its address.
     """
     if provider is None or provider in LOCAL_CPU_EMBEDDING_PROVIDERS:
         return True
+    if rate_limit is not None:
+        return False
     return (
         provider in SELF_HOSTABLE_EMBEDDING_PROVIDERS
         and _is_locally_served_endpoint(endpoint)
@@ -525,6 +542,89 @@ def embedding_config_hash(embedding_configs: "list[dict[str, Any]] | None") -> s
     return hashlib.sha256(
         json.dumps(serialisable, sort_keys=True, default=str).encode()
     ).hexdigest()[:16]
+
+
+def embedding_client_key(embedding_configs: "list[dict[str, Any]] | None") -> str:
+    """The cache key of a built embedding client: ``embedding_config_hash`` plus whether the selected entry has a rate limit.
+
+    A configured limit decides whether the client is wrapped to charge a bucket and whether a private endpoint counts as
+    local, so a client cached before a limit was set must be built again. The limit's value is not part of the key (it is
+    applied to the registry without a rebuild), and an entry with no limit keeps the plain hash it always had.
+    """
+    key = embedding_config_hash(embedding_configs)
+    if not embedding_configs:
+        return key
+    entry = next((c for c in embedding_configs if c.get("isDefault", False)), embedding_configs[0])
+    return f"{key}:limited" if rate_limit_of(entry.get("configuration")) is not None else key
+
+
+# The provider's own per-minute limits for an embedding model, from
+# ``configuration.rateLimit``: ``{"requestsPerMinute": int, "tokensPerMinute": int}``,
+# either one null or left out. The admin API validates the same shape (whole numbers from
+# 1 to 10**9, no other keys); this reader holds to it again because the stored value is
+# also whatever an older, looser API let through.
+RATE_LIMIT_MAX = 10**9
+_RATE_LIMIT_KEYS = {"requestsPerMinute": "rpm", "tokensPerMinute": "tpm"}
+
+
+@dataclass(frozen=True)
+class RateLimits:
+    """The provider's limits on one dimension each; ``None`` means no limit of that kind."""
+
+    rpm: int | None
+    tpm: int | None
+
+
+def _rate_limit_number(value: object) -> int:
+    """A whole number from 1 to ``RATE_LIMIT_MAX``, or ``ValueError``. A float counts when it is
+    finite and integral (JSON has one number type, so ``3000.0`` is 3000); a bool never does."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("not a number")
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            raise ValueError("not a whole number")
+        value = int(value)
+    if not 1 <= value <= RATE_LIMIT_MAX:
+        raise ValueError("out of range")
+    return value
+
+
+def rate_limit_of(configuration: object) -> RateLimits | None:
+    """The limits stored on a model's ``configuration``, or ``None`` for no limit.
+
+    Absent, ``None``, ``{}`` and every key null all mean no limit. A value that is not an object,
+    or a key that is not a whole number in range, makes the whole value ``None`` with one warning
+    (never "unlimited at a guessed number", and never an exception). An unknown key is ignored,
+    with a warning, so a short ``rpm`` / ``tpm`` typo reads as no limit rather than as a limit.
+    The warning names the key, never the value.
+    """
+    if not isinstance(configuration, Mapping):
+        return None
+    raw = configuration.get("rateLimit")
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        logger.warning("Ignoring configuration.rateLimit: it is not an object")
+        return None
+    unknown = sorted(str(key) for key in raw if key not in _RATE_LIMIT_KEYS)
+    if unknown:
+        logger.warning(
+            "Ignoring unknown configuration.rateLimit key(s): %s", ", ".join(unknown)
+        )
+    parsed: dict[str, int | None] = {}
+    for key, name in _RATE_LIMIT_KEYS.items():
+        value = raw.get(key)
+        if value is None:
+            parsed[name] = None
+            continue
+        try:
+            parsed[name] = _rate_limit_number(value)
+        except ValueError as error:
+            logger.warning("Ignoring configuration.rateLimit: %s is %s", key, error)
+            return None
+    if parsed["rpm"] is None and parsed["tpm"] is None:
+        return None
+    return RateLimits(rpm=parsed["rpm"], tpm=parsed["tpm"])
 
 
 def get_default_embedding_model() -> Embeddings:
@@ -702,6 +802,7 @@ def _set_openai_client_limits_kwargs(
     kwargs: Dict[str, Any],
     provider: str | None = None,
     endpoint: str | None = None,
+    rate_limit: "RateLimits | None" = None,
 ) -> None:
     """Bound one HTTP attempt and disable the SDK's own retry loop.
 
@@ -716,7 +817,7 @@ def _set_openai_client_limits_kwargs(
     slower per request than hosted APIs, so they get the same generous timeout
     the local embedding server uses.
     """
-    if is_local_cpu_embedding_provider(provider, endpoint):
+    if is_local_cpu_embedding_provider(provider, endpoint, rate_limit):
         kwargs["timeout"] = EMBEDDING_SERVER_REQUEST_TIMEOUT_SECONDS
     else:
         kwargs["timeout"] = REMOTE_EMBEDDING_REQUEST_TIMEOUT_SECONDS
@@ -1136,7 +1237,7 @@ def _get_embedding_model_impl(
             check_embedding_ctx_length=_accepts_token_array_embedding_input(base_url),
         )
         _set_embedding_dimensions_kwarg(compat_kwargs, dimensions)
-        _set_openai_client_limits_kwargs(compat_kwargs, provider, base_url)
+        _set_openai_client_limits_kwargs(compat_kwargs, provider, base_url, rate_limit_of(configuration))
         return _guard_clients(OpenAIEmbeddings(**compat_kwargs), _OPENAI_RESOURCE_CLIENTS, configuration.get("endpoint"))
 
     elif provider == EmbeddingProvider.OPENROUTER.value:
@@ -1162,7 +1263,7 @@ def _get_embedding_model_impl(
             check_embedding_ctx_length=False,
         )
         _set_embedding_dimensions_kwarg(lms_emb_kwargs, dimensions)
-        _set_openai_client_limits_kwargs(lms_emb_kwargs, provider, configuration["endpoint"])
+        _set_openai_client_limits_kwargs(lms_emb_kwargs, provider, configuration["endpoint"], rate_limit_of(configuration))
         return _guard_clients(OpenAIEmbeddings(**lms_emb_kwargs), _OPENAI_RESOURCE_CLIENTS, configuration.get("endpoint"))
 
     elif provider == EmbeddingProvider.LITELLM_PROXY.value:
@@ -1175,7 +1276,7 @@ def _get_embedding_model_impl(
             check_embedding_ctx_length=False,
         )
         _set_embedding_dimensions_kwarg(llp_emb_kwargs, dimensions)
-        _set_openai_client_limits_kwargs(llp_emb_kwargs, provider, configuration["endpoint"])
+        _set_openai_client_limits_kwargs(llp_emb_kwargs, provider, configuration["endpoint"], rate_limit_of(configuration))
         return _guard_clients(OpenAIEmbeddings(**llp_emb_kwargs), _OPENAI_RESOURCE_CLIENTS, configuration.get("endpoint"))
 
     elif provider == EmbeddingProvider.TOGETHER.value:

@@ -761,6 +761,13 @@ config:
 # The worker is a separate process supervised inside each app pod and uses the
 # same broker abstraction as indexing, so Kafka and Redis Streams have identical
 # semantics. Leases, relay timing and the worker group are code constants.
+# Knowledge Hub read workers: processes in each app pod that serve Knowledge Hub browsing and listing on an internal port
+# (8089), beside the connector service, which keeps serving the same routes. Blank picks by the pod's limits: 2 when the
+# graph is PostgreSQL and the pod has at least 4 CPUs and 12Gi (the limits above give 2), else 0. 0 runs none; at most 8.
+# Each worker is a few hundred MB and opens up to 6 PostgreSQL connections as the connector login.
+khRead:
+  workers: ""
+
 agentHarness:
   # The agent harness (Beta) and its switch (ADR-OPS-06, amended 2026-11-20), on
   # by default: the relay, worker and gateways run idle until an org admin turns
@@ -1289,6 +1296,10 @@ vectorDb:
   # the smaller of this and 8). It replaces qdrant.env.QDRANT__STORAGE__WAL__WAL_CAPACITY_MB for those collections;
   # existing ones keep their size.
   qdrantWalCapacityMb: ""
+  # QDRANT_MAX_SEGMENT_SIZE_KB: largest segment Qdrant's optimizer may build in each collection PipesHub creates, in KB
+  # of vector data (code default 300000; 0 leaves it to Qdrant for new collections). The storage reconcile moves existing
+  # collections to it (to 300000 when empty); 0 stops reconcile from setting a cap but does not remove an existing one.
+  qdrantMaxSegmentSizeKb: ""
   # QDRANT_DENSE_DATATYPE: float16 (code default) or float32, the datatype of the dense vectors of each collection
   # PipesHub creates. Qdrant fixes it at creation: existing collections keep theirs.
   qdrantDenseDatatype: ""

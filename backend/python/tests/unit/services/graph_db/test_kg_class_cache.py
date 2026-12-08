@@ -61,6 +61,23 @@ async def test_the_index_judges_every_viewer_as_the_evaluation_of_every_clause(m
     assert _judged(CLASSES, ANSWERS, granted, by_sk) == await _verdicts(monkeypatch, CLASSES, ANSWERS, granted, by_sk)
 
 
+@pytest.mark.parametrize("viewer", sorted(VIEWERS))
+@pytest.mark.parametrize("by_sk", [False, True], ids=["by_id", "by_sk"])
+def test_two_merged_indexes_judge_every_viewer_as_one_index_of_both(viewer, by_sk) -> None:
+    """``merge_index`` (a root's kept index grown by the classes a later browse reads): split the classes in two, each indexed against the answers of its own literals, and the
+    merged index gives the sets one index of every class gives, and holds every class id once."""
+    granted = VIEWERS[viewer]
+    if by_sk:
+        granted = {sk for sk, a in ANSWERS.items() if a is not None and a[0] in granted}
+    whole = _ix(CLASSES, ANSWERS)
+    ids = sorted(CLASSES)
+    halves = [{c: CLASSES[c] for c in ids[::2]}, {c: CLASSES[c] for c in ids[1::2]}]
+    parts = [_ix(h, {sk: a for sk, a in ANSWERS.items() if any(sk in clause for cl in h.values() for clause in cl)}) for h in halves]
+    merged = kg_read.merge_index(*parts)
+    assert merged.ids == whole.ids and merged.n == whole.n == len(CLASSES) and merged.unvouched == whole.unvouched and merged.clauses == whole.clauses
+    assert kg_read.judge(merged, granted, by_sk=by_sk) == kg_read.judge(whole, granted, by_sk=by_sk)
+
+
 async def test_a_revoked_grant_is_judged_from_the_same_index(monkeypatch) -> None:
     """The index holds nothing of a viewer: the same index judges the grants before and after one is revoked, each as the full evaluation does."""
     ix = _ix(CLASSES, ANSWERS)
@@ -154,11 +171,22 @@ async def test_a_read_that_saw_a_later_write_is_used_but_never_kept(seen) -> Non
     assert kg_read.CLASSES_KEPT.at(("o1", 7), 1) is None and kg_read.CLASSES_KEPT.at(("o1", 7), 2) is None
 
 
-async def test_a_connector_over_the_bound_is_never_kept_and_a_kept_one_is_bounded_per_caller() -> None:
+async def test_a_connector_over_the_bound_is_counted_once_per_epoch_and_a_kept_one_is_bounded_per_caller() -> None:
     tx = _Tx(CLASSES)
-    assert await kg_read.connector_classes(tx, "o1", 7, 3) is None and kg_read.CLASSES_KEPT.by_key == {}
-    assert await kg_read.connector_classes(tx, "o1", 7, 100) is not None
+    assert await kg_read.connector_classes(tx, "o1", 7, 3) is None
+    assert await kg_read.connector_classes(tx, "o1", 7, 3) is None and tx.reads == 1      # the count over the bound is kept for the epoch
+    assert await kg_read.connector_classes(tx, "o1", 7, 2) is None and tx.reads == 1      # and answers a lower bound too
+    assert await kg_read.connector_classes(tx, "o1", 7, 100) is not None and tx.reads == 2      # a higher bound: the kept count says nothing of it
     assert await kg_read.connector_classes(tx, "o1", 7, 3) is None and tx.reads == 2      # kept, but a caller with a lower bound decides none by class
+    tx.epoch = tx.classes_epoch = tx.literals_epoch = 2
+    assert await kg_read.connector_classes(tx, "o1", 7, 3) is None and tx.reads == 3      # a write: counted again
+
+
+async def test_a_count_over_the_bound_that_saw_a_later_write_is_never_kept() -> None:
+    tx = _Tx(CLASSES, epoch=1, classes_epoch=2)
+    assert await kg_read.connector_classes(tx, "o1", 7, 3) is None
+    assert kg_read.CLASSES_KEPT.by_key == {}
+    assert await kg_read.connector_classes(tx, "o1", 7, 3) is None and tx.reads == 2
 
 
 async def test_a_large_class_document_is_parsed_off_the_event_loop_with_the_callers_context(monkeypatch) -> None:

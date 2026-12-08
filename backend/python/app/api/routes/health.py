@@ -849,7 +849,11 @@ def _settings_wording(refused: Exception) -> str:
 def _ai_mode_refusal(status: int, message: str, code: str) -> JSONResponse:
     return JSONResponse(
         status_code=status,
-        content={"status": "not healthy", "error": message, "code": code, "timestamp": get_epoch_timestamp_in_ms()},
+        # ``message`` is what the admin UI shows (``ai-model-health.ts``); ``error`` and ``code`` stay for other callers.
+        content={
+            "status": "not healthy", "error": message, "message": message, "code": code,
+            "timestamp": get_epoch_timestamp_in_ms(),
+        },
     )
 
 
