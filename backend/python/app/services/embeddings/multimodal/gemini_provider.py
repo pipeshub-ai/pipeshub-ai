@@ -101,6 +101,9 @@ class GeminiMultimodalProvider(IMultimodalEmbeddingProvider):
 
             for http in find_http_clients(client):
                 install_wire_hook(http)
+            from app.ai_mode.guard import install_ai_mode_guards
+
+            install_ai_mode_guards(client, "embedding", "gemini", None)
         semaphore = asyncio.Semaphore(_CONCURRENCY_LIMIT)
 
         async def embed_single(i: int, image_ref: str) -> ImageEmbeddingResult:

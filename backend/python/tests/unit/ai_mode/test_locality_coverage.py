@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -129,8 +130,6 @@ async def test_a_kept_client_built_in_cloud_mode_sends_nothing_after_the_switch(
 
 async def test_image_embeddings_keep_the_entry_declared_local() -> None:
     """Indexing builds the image-embedding provider from the dense embedding entry it was configured with."""
-    from types import SimpleNamespace
-
     from app.modules.transformers.vectorstore import VectorStore
     from app.utils.llm import build_multimodal_embeddings
 
@@ -148,3 +147,57 @@ async def test_image_embeddings_keep_the_entry_declared_local() -> None:
         else:
             with pytest.raises(ModelNotLocalError):
                 await build_multimodal_embeddings(config, provider_config)
+
+
+async def test_queued_image_batches_are_refused_after_a_switch_to_a_private_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Jina image job built in cloud mode sends its queued batches through a client the per-request hook guards."""
+    from app.services.embeddings.multimodal import jina_provider
+
+    config = ModeConfig("cloud")
+    runtime.remember_config_service(config)
+    sent: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        config.set_mode("cpu")  # the admin switches while the first batch is in flight
+        return httpx.Response(200, json={"data": [{"index": i, "embedding": [0.1]} for i in range(32)]})
+
+    class Answered(httpx.AsyncClient):
+        def __init__(self, **kwargs: Any) -> None:  # noqa: ANN401
+            super().__init__(transport=httpx.MockTransport(answer), **kwargs)
+
+    monkeypatch.setattr(jina_provider, "_CONCURRENCY_LIMIT", 1)
+    monkeypatch.setattr(jina_provider, "httpx", SimpleNamespace(AsyncClient=Answered))
+    provider = jina_provider.JinaMultimodalProvider("k", "jina-clip-v2", normalize_fn=lambda image: image)
+    results = await provider.embed_images(["img"] * 40)
+    assert len(sent) == 1
+    assert [r.embedding is not None for r in results] == [True] * 32 + [False] * 8
+
+
+@pytest.mark.parametrize(("locality", "sends"), [("local", True), (None, False)])
+async def test_image_batches_to_an_openai_compatible_server_follow_its_declared_locality(
+    locality: str | None, sends: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services.embeddings.multimodal import openai_compat_provider
+    from app.services.embeddings.multimodal.config import MultimodalProviderConfig
+    from app.services.embeddings.multimodal.factory import MultimodalEmbeddingFactory
+
+    config = _world()  # held: the runtime keeps only a weak reference
+    sent: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [0.1]}]})
+
+    monkeypatch.setattr(
+        openai_compat_provider, "guarded_async_client",
+        lambda _endpoint, **kw: httpx.AsyncClient(transport=httpx.MockTransport(answer), **kw),
+    )
+    provider = MultimodalEmbeddingFactory.create(MultimodalProviderConfig(
+        provider="openAICompatible", model_name="clip", base_url=LOCAL["configuration"]["endpoint"],
+        locality=locality, normalize_fn=lambda image: image,
+    ))
+    assert provider is not None
+    results = await provider.embed_images(["data:image/png;base64,AAAA"])
+    assert bool(sent) is sends and (results[0].embedding is not None) is sends
+    assert config.reads
