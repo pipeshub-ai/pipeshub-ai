@@ -360,6 +360,11 @@ class LimitsRegistry:
             limits = self._limits.get(key)
         return None if limits is None or limits.is_empty else limits
 
+    def has_limits(self) -> bool:
+        """Whether any key has a limit in this process (one length read; no key needs to be known)."""
+        with self._lock:
+            return bool(self._limits)
+
     def set(self, key: BucketKey, limits: RateLimits | None) -> None:
         with self._lock:
             if limits is None or limits.is_empty:
