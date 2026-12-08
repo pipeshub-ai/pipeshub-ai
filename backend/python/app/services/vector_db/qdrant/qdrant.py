@@ -155,6 +155,14 @@ MAX_WAL_CAPACITY_MB = 1024
 # float16 (default) or float32 for the dense originals of collections created after it is set: Qdrant fixes a
 # vector's datatype at creation and cannot change it. float32 sends no datatype, the request as before.
 QDRANT_DENSE_DATATYPE_ENV = "QDRANT_DENSE_DATATYPE"
+# The largest segment the optimizer may build, in KB of vector data; 0 leaves it to Qdrant, which picks about 256 MB per
+# CPU. A merge reads every vector of the segments it joins, at random, while it builds the new graph. Under a 4 GiB
+# limit about 1.6 GiB is left for the page cache, so merges into 0.6-0.85 GiB segments evicted what they were about to
+# read: 15-23 GiB read back from disk per test run, against 0.1 GiB at 300000 (about 50k points at 3072-dim float16),
+# with the same search results (docs/deployment/qdrant-search-tuning.md). Reconcile moves older collections to it.
+QDRANT_MAX_SEGMENT_SIZE_KB_ENV = "QDRANT_MAX_SEGMENT_SIZE_KB"
+DEFAULT_MAX_SEGMENT_SIZE_KB = 300_000
+MAX_MAX_SEGMENT_SIZE_KB = 64 * 1024 * 1024
 _MEMORY_REPORT_CONCURRENCY = 8
 _QUANTIZATION_CACHE_SECONDS = 300.0
 _REPLICATION_CACHE_SECONDS = 60.0
@@ -234,6 +242,11 @@ def _with_store_default(config: CollectionConfig, version: Optional[tuple[int, i
         turbo_bits=BALANCED_QUANTIZATION.turbo_bits,
         tiers=replace(config.tiers, quantized=BALANCED_QUANTIZATION.memory, hnsw=BALANCED_HNSW_MEMORY),
     )
+
+
+def _max_segment_size_kb() -> int | None:
+    """The operator's segment cap in KB, or None to leave it to Qdrant."""
+    return int(env_number(QDRANT_MAX_SEGMENT_SIZE_KB_ENV, DEFAULT_MAX_SEGMENT_SIZE_KB, 0, MAX_MAX_SEGMENT_SIZE_KB, int)) or None
 
 
 def _wal_capacity_mb(config: CollectionConfig) -> int:
@@ -585,15 +598,16 @@ def _pending_storage_patches(
 ) -> List[StoragePatch]:
     """List the storage-layout changes still needed, in the order they must run.
 
-    Ordering is deliberate: bounding optimizer concurrency comes first so every
-    later rebuild costs one segment of transient disk rather than many, and
+    Ordering is deliberate: bounding optimizer concurrency and segment size comes
+    first so every later rebuild costs one small segment of transient disk and
+    page cache rather than many large ones, and
     releasing the RAM-pinned quantized copy comes next so the heavier vector
     rewrite has headroom to work in.
 
     The whole desired state is compared with the whole current one, but only
     what ``config`` chose is enforced: see ``_quantization_patch`` and
-    ``_tier_change``. Payload index tiers are not reconciled: they apply to the
-    indexes of collections created after they are set.
+    ``_tier_change``. Payload index tiers and placement are not reconciled:
+    they apply to the indexes of collections created after they are set.
     """
     collection_config = getattr(info, "config", None)
     params = getattr(collection_config, "params", None)
@@ -606,6 +620,15 @@ def _pending_storage_patches(
             StoragePatch(
                 "optimizers.max_optimization_threads",
                 {"optimizers_config": OptimizersConfigDiff(max_optimization_threads=1)},
+            )
+        )
+    segment_cap = _max_segment_size_kb()
+    if segment_cap is not None and getattr(optimizer_config, "max_segment_size", None) != segment_cap:
+        # Takes effect for the merges that follow; existing larger segments are not split, they stop growing.
+        pending.append(
+            StoragePatch(
+                "optimizers.max_segment_size",
+                {"optimizers_config": OptimizersConfigDiff(max_segment_size=segment_cap)},
             )
         )
 
@@ -673,7 +696,9 @@ def payload_index_params(field_schema: dict) -> object:
     kind = field_schema.get("type")
     if kind == "keyword":
         if tier is None:
-            return KeywordIndexParams(type=KeywordIndexType.KEYWORD)
+            # ``on_disk`` without a tier: memory-mapped, as the indexes of a new collection are created (see
+            # CollectionRegistry). Absent, the index is created where Qdrant puts it by default (in memory).
+            return KeywordIndexParams(type=KeywordIndexType.KEYWORD, on_disk=True if field_schema.get("on_disk") else None)
         return KeywordIndexParams(
             type=KeywordIndexType.KEYWORD, on_disk=_on_disk(tier, legacy=False), memory=_memory(tier)  # type: ignore[arg-type]
         )
@@ -1076,8 +1101,11 @@ class QdrantService(IVectorDBService):
             else None
         )
         # One optimization job per shard at a time: unlimited jobs on a big first load saturate the disk and stall
-        # every write. Reconcile moves older collections to the same value (_pending_storage_patches).
-        optimizers_config = OptimizersConfigDiff(default_segment_number=8, max_optimization_threads=1)
+        # every write. Segments capped so a merge's reads fit the page cache (QDRANT_MAX_SEGMENT_SIZE_KB). Reconcile
+        # moves older collections to the same values (_pending_storage_patches).
+        optimizers_config = OptimizersConfigDiff(
+            default_segment_number=8, max_optimization_threads=1, max_segment_size=_max_segment_size_kb()
+        )
 
         hnsw_kwargs: dict = {
             "on_disk": _on_disk(tiers.hnsw, legacy=config.on_disk_hnsw),
