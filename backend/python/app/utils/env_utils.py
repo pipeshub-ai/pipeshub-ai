@@ -15,17 +15,20 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import overload
+from typing import TYPE_CHECKING, overload
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 
-def hf_hub_offline() -> bool:
+def hf_hub_offline(environ: Mapping[str, str] = os.environ) -> bool:
     """True iff `huggingface_hub` would run in offline mode.
 
     Mirrors its own parsing: `HF_HUB_OFFLINE`, falling back to
     `TRANSFORMERS_OFFLINE` when the former is unset or empty, upper-cased and
     compared to `1/ON/YES/TRUE` with no `strip()`.
     """
-    value = os.environ.get("HF_HUB_OFFLINE") or os.environ.get("TRANSFORMERS_OFFLINE") or ""
+    value = environ.get("HF_HUB_OFFLINE") or environ.get("TRANSFORMERS_OFFLINE") or ""
     return value.upper() in {"1", "ON", "YES", "TRUE"}
 
 
