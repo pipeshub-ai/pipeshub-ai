@@ -228,6 +228,7 @@ async def discover_tools_for_owner(
     """
     config = instance_config_from_dict(instance)
     listing, auth = await discover_listing_for_owner(instance, auth, owner_id, config_service, timeout_seconds=timeout_seconds)
+    await note_credential_refused(config_service, instance, owner_id, auth, refused=False)
     tools = tool_infos_from_listing(listing.tools, config, namespace)
     await tool_cache.write(
         config_service, instance=instance, config=config, owner_id=owner_id, auth=auth,
@@ -275,15 +276,12 @@ async def _discover_listing_for_owner(
     credentials = credentials_to_discovery_dict(auth_mode, auth)
     try:
         runner = await stdio_target(config, credentials, tenant=config.org_id, owner=owner_id)
-        listing = await discover_tool_listing(config, credentials, timeout_seconds, runner=runner)
+        return await discover_tool_listing(config, credentials, timeout_seconds, runner=runner), auth
     except MCPConnectionError as exc:
         if auth_mode != MCPAuthMode.OAUTH.value or not is_http_unauthorized(exc):
             if is_http_unauthorized(exc):
                 await note_credential_refused(config_service, instance, owner_id, auth, refused=True)
             raise
-    else:
-        await note_credential_refused(config_service, instance, owner_id, auth, refused=False)
-        return listing, auth
     # DEBUG: the refresh's own `credential_refresh.end` says it happened, and how it went.
     logger.debug("The MCP server rejected discovery with HTTP 401; refreshing the token once", extra={"mcp_server_id": config.id})
     tokens = await refresh_credential_record(
