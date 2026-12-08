@@ -93,9 +93,9 @@ class Rig:
     """A governor on a manual clock, a scripted probe and fake sources; ``tick`` is one 5 s record tick."""
 
     def __init__(self, *, env_index: int | None = None, workers: int = 1, adaptive: bool = True, limit_gb: float = 64.0, cpus: float = 16.0,
-                 keys: FakeKeys | None = None, memory=None) -> None:
+                 keys: FakeKeys | None = None, memory=None, build_gb: float = 1.0) -> None:
         self.clock = ManualClock()
-        self.probe = ScriptedProbe([_snap(1.0, limit_gb, cpu_quota=cpus)])
+        self.probe = ScriptedProbe([_snap(build_gb, limit_gb, cpu_quota=cpus)])
         self.feedback = DownstreamFeedback()
         set_default_downstream_feedback(self.feedback)
         self.keys = keys or FakeKeys()

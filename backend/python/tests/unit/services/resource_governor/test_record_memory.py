@@ -163,12 +163,29 @@ def test_an_idle_reading_needs_every_pool_empty_parse_workers_included() -> None
     assert reader.read(LIGHT, {}).k_obs == pytest.approx(4.0, rel=0.01)
 
 
-def test_the_idle_reading_is_fixed_by_the_first_empty_sample() -> None:
+def test_the_idle_reading_never_rises() -> None:
     reader = DeclaredMemoryReader()
     reader.observe(sample(1.0))
     reader.observe(sample(3.0))  # empty again, but 2 GiB higher: memory left behind, not idle
     reader.observe(sample(1.0 + 20 * INDEX_LIGHT_WORKING_SET_GB * 4, light=20))
     assert reader.read(LIGHT, {}).k_obs == pytest.approx(4.0, rel=0.01)
+
+
+def test_a_build_that_still_counted_a_previous_processs_memory_recovers_at_the_next_empty_sample() -> None:
+    """A restart while the cgroup still holds the old process's memory: the build-time reading is high, a later empty sample is not."""
+    held = DeclaredMemoryReader()
+    held.observe(sample(4.0))  # 3 GiB of the previous process's memory still counted
+    held.observe(sample(4.0 + 20 * INDEX_LIGHT_WORKING_SET_GB, light=20))
+    stuck = held.read(LIGHT, {}).room
+    recovered = DeclaredMemoryReader()
+    recovered.observe(sample(4.0))
+    recovered.observe(sample(1.0))  # the old memory is gone and nothing is in use: the true idle
+    recovered.observe(sample(1.0 + 20 * INDEX_LIGHT_WORKING_SET_GB, light=20))
+    truth = DeclaredMemoryReader()
+    truth.observe(sample(1.0))
+    truth.observe(sample(1.0 + 20 * INDEX_LIGHT_WORKING_SET_GB, light=20))
+    assert recovered.read(LIGHT, {}).room == truth.read(LIGHT, {}).room
+    assert recovered.read(LIGHT, {}).room > stuck + 100  # 3 GiB of room, in light records
 
 
 def test_the_learned_ratio_still_charges_records_whose_memory_reads_low_for_a_moment() -> None:
@@ -254,3 +271,21 @@ async def test_in_the_production_order_the_first_sample_sees_records_already_adm
     await rig.tick()
     assert LIGHT in rig.governor._record.owned, rig.governor.stats()["records"]["pools"][LIGHT.value]
     assert rig.limit(LIGHT) > start
+
+
+@pytest.mark.asyncio
+async def test_a_running_parse_keeps_the_governor_from_lowering_the_idle_reading(rig_factory) -> None:  # noqa: F811
+    """Through the governor: the index gates are empty but a parse is running, so that sample is not an idle one."""
+    reader = DeclaredMemoryReader()
+    rig = rig_factory(memory=reader, build_gb=4.0)  # the build counted memory that is not the process's own
+    soft = MEM_SOFT * 64.0
+    parse = await rig.gates[Pool.HEAVY_PARSE].acquire()
+    assert parse is not None
+    rig.probe._snapshots = [snap(2.0, limit_gb=64.0)]  # 2 GiB with a parse running: not idle
+    await rig.sample()
+    assert reader.read(LIGHT, {}).room == pytest.approx((soft - 4.0) / INDEX_LIGHT_WORKING_SET_GB, abs=1)
+    rig.gates[Pool.HEAVY_PARSE].release(permit=parse)
+    rig.probe._snapshots = [snap(2.0, limit_gb=64.0)]
+    rig.clock.now += 15.0
+    await rig.sample()  # now every gate is empty: the reading falls
+    assert reader.read(LIGHT, {}).room == pytest.approx((soft - 2.0) / INDEX_LIGHT_WORKING_SET_GB, abs=1)

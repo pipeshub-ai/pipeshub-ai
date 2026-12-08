@@ -93,10 +93,11 @@ class DeclaredMemoryReader:
         resident = _resident_gb(snap)
         if resident is None:
             return
-        if self._idle_gb is None and not any(sample.in_use.values()):
-            # The idle reading is fixed once, at the first sample taken with nothing in use anywhere (index and parse pools alike): the
-            # governor takes one when it is built, before any gate exists. A later reading would count memory left behind as idle.
-            self._idle_gb = resident
+        if not any(sample.in_use.values()):
+            # The idle reading is taken at a sample with nothing in use anywhere (index and parse pools alike): the governor takes one
+            # when it is built, before any gate exists. A later such sample may only lower it (a build that still counted a previous
+            # process's memory recovers); it never rises, which would count memory left behind as idle.
+            self._idle_gb = resident if self._idle_gb is None else min(self._idle_gb, resident)
         if self._idle_gb is not None and snap.mem_baseline_bytes is not None:
             self._idle_gb = max(self._idle_gb, snap.mem_baseline_bytes / _GIB)
         k = self._ratio(0.0)
