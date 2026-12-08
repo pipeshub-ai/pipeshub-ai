@@ -151,6 +151,7 @@ export function DataExplorer() {
     if (id && narrow) setShowInspector(true);
   }, [controller, narrow]);
   const expand = useCallback((id: string) => void controller.expand(id), [controller]);
+  const toggle = useCallback((id: string) => void controller.toggle(id), [controller]);
   const selectEdge = useCallback((id: string) => {
     controller.selectEdge(id);
     if (narrow) setShowInspector(true);
@@ -279,6 +280,7 @@ export function DataExplorer() {
               edgeCounts={snap.detail?.edgeCounts ?? null}
               onSelect={select}
               onExpand={expand}
+              onToggle={toggle}
               onExpandEdge={expandEdge}
               onHide={hide}
               onUnsupported={() => setView('table')}

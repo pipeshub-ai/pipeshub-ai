@@ -11639,6 +11639,7 @@
       "keys": {
         "title": "Atajos",
         "expand": "expandir",
+        "toggle": "expandir o contraer",
         "hide": "ocultar",
         "fit": "ajustar a la pantalla",
         "clear": "quitar la selección",
