@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 
 from app.services.parsing.drain import (
     CANCEL_CLEANUP_WAIT_S,
+    DrainNotice,
     reset_drain_notice,
     until_drain_deadline,
 )
@@ -136,3 +137,23 @@ async def test_a_parse_that_finishes_after_the_stop_but_before_the_deadline_gets
     await asyncio.sleep(0)
     proceed.set()
     assert (await settle(answer)).status_code == 200
+
+
+def test_a_waiter_on_another_event_loop_is_woken_too() -> None:
+    # Kills: waiting on an event created in the first loop that waited, which fails in any later loop (a loop per test).
+    notice = DrainNotice()
+
+    async def wait_and_give_up() -> None:
+        waiter = asyncio.ensure_future(notice.wait())
+        await asyncio.sleep(0)  # parked in this loop
+        waiter.cancel()
+
+    async def wait_then_set() -> bool:
+        waiter = asyncio.ensure_future(notice.wait())
+        await asyncio.sleep(0)
+        notice.set()
+        await asyncio.wait_for(waiter, 5)
+        return notice.is_set
+
+    asyncio.run(wait_and_give_up())  # the first loop waits and goes away, the stop not begun
+    assert asyncio.run(wait_then_set())  # a second loop waits on the same notice and is woken

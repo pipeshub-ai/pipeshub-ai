@@ -11,6 +11,7 @@ parse still running at a deadline (``PARSING_DRAIN_ANSWER_SECONDS`` after it beg
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import signal
@@ -38,11 +39,19 @@ _unwinding: set[asyncio.Task[Any]] = set()
 _WRAPPED = "_parsing_drain_wrapped"
 
 
+def _wake(waiter: asyncio.Future[None]) -> None:
+    if not waiter.done():
+        waiter.set_result(None)
+
+
 class DrainNotice:
-    """Whether this process was told to stop, and when (monotonic)."""
+    """Whether this process was told to stop, and when (monotonic).
+
+    ``wait`` may be called from any event loop, one after the other (the notice lives as long as the process, and a
+    test runs a loop per test): each call waits on a future of its own loop, not on an event bound to the first one."""
 
     def __init__(self) -> None:
-        self._event: asyncio.Event | None = None
+        self._waiters: list[asyncio.Future[None]] = []
         self._set_at: float | None = None
 
     @property
@@ -54,19 +63,26 @@ class DrainNotice:
         return self._set_at
 
     def set(self) -> None:
-        """Record the stop (once). Runs on the event loop."""
+        """Record the stop (once) and wake the waiters, each on its own loop."""
         if self._set_at is None:
             self._set_at = time.monotonic()
-        if self._event is not None:
-            self._event.set()
+        waiters, self._waiters = self._waiters, []
+        for waiter in waiters:
+            if not waiter.done():
+                with contextlib.suppress(RuntimeError):  # that waiter's loop is closed: nobody is waiting any more
+                    waiter.get_loop().call_soon_threadsafe(_wake, waiter)
 
     async def wait(self) -> None:
         """Return once the stop has begun."""
-        if self._event is None:
-            self._event = asyncio.Event()
-            if self._set_at is not None:
-                self._event.set()
-        await self._event.wait()
+        if self._set_at is not None:
+            return
+        waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._waiters.append(waiter)
+        try:
+            await waiter
+        finally:
+            if waiter in self._waiters:
+                self._waiters.remove(waiter)
 
     def seconds_until_answer(self) -> float | None:
         """Seconds left until a parse still running must be answered; None before the stop began."""
