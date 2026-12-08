@@ -526,7 +526,6 @@ async def decide(tx: Tx, org: str, ids: list[str], access: dict[str, Any]) -> De
 
 
 async def _read(tx: Tx, org: str, ids: list[str], access: dict[str, Any]) -> tuple[Decision, list[dict[str, Any]]]:
-    await tx.fetchval(PROFILE)
     d = await decide(tx, org, ids, access)
     return d, (await access_sql.admitted_rows(tx, org, sorted(d.admit)) if d.admit else [])
 
@@ -536,11 +535,11 @@ class _Kept(Exception):
         self.value = value
 
 
-async def in_savepoint(tx: Tx, fn: Callable[[Tx], Awaitable[Any]]) -> Any:  # noqa: ANN401
+async def in_savepoint(tx: Tx, fn: Callable[[Tx], Awaitable[Any]], *, profiled: bool = False) -> Any:  # noqa: ANN401
     """``fn`` inside a longer read-only transaction, in a savepoint that is always rolled back: the settings it makes (:data:`PROFILE`) end with it, and a statement
-    of it that fails (its own timeout) leaves the transaction usable."""
+    of it that fails (its own timeout) leaves the transaction usable. ``profiled``: ``fn`` runs under :data:`PROFILE`, set in the savepoint's own round trip."""
     try:
-        async with tx.savepoint("kg_read"):
+        async with tx.savepoint("kg_read", prelude=PROFILE if profiled else None):
             raise _Kept(await fn(tx))
     except _Kept as k:
         return k.value
@@ -549,7 +548,8 @@ async def in_savepoint(tx: Tx, fn: Callable[[Tx], Awaitable[Any]]) -> Any:  # no
 async def accessible_rows(run: Callable[[Callable[[Tx], Awaitable[Any]]], Awaitable[Any]], org: str, ids: list[str], vrids: list[str], access: dict[str, Any],
                           walk: Callable[[list[str], list[str], dict[str, Any]], Awaitable[list[dict[str, Any]]]], db: KernelDB | None = None,
                           sample_run: Callable[[Callable[[Tx], Awaitable[Any]]], Awaitable[Any]] | None = None) -> list[dict[str, Any]]:
-    """``access.accessible_rows`` with kg answering for the nodes it may. ``run`` opens a read unit (one snapshot, the kg planner profile); ``walk(ids, vrids, access)`` is the walk.
+    """``access.accessible_rows`` with kg answering for the nodes it may. ``run`` opens a read unit (one snapshot) under the kg planner profile (:data:`PROFILE`, as
+    ``in_savepoint(..., profiled=True)`` sets it); ``walk(ids, vrids, access)`` is the walk.
     With ``db``, a share of the answers kg gave is repeated by the walk off this call's path (:mod:`net`), and a difference takes the connector back to the walk; the samples
     read by ``sample_run`` (default ``run``), which must outlive the call."""
     if access.get("probe"):                                            # grants tested from the node: the walk reads them (access.probe_grants)

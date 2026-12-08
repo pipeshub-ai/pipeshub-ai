@@ -599,10 +599,9 @@ class KhBrowseMixin(PgBase):
                 refs = {s for r in by_judges for s in r["judges"]} | {s for sk in fast for s in (top.parents[sk], group_of[sk])}
             if by_class and refs:
                 async def judge(t: Tx) -> grant_marks.Judged:
-                    await t.fetchval(kg_read.PROFILE)
                     return await grant_marks.decide_sks(t, org, sorted(refs - top.groups - {app_sk}), access)
                 try:
-                    judged = await kg_read.in_savepoint(tx, judge)
+                    judged = await kg_read.in_savepoint(tx, judge, profiled=True)
                 except Exception as e:      # as the check's own kg read: a slow or failed read leaves every judge to the check
                     error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False, level=logging.WARNING, op="_kh_root_tops", step="root_judges")
             known = judged.rows if judged else {}
