@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import pytest
 
+from app.agents.actions.knowledge_graph.navigator import GraphNavigator
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres import kh_listing
 
-from .pg_support import new_org, statements
+from .pg_support import new_org, round_trips, statements
+from .test_kg_derivation import ctx
 from .test_kg_read import _admin
-from .test_kh_listing_flat import prov, seed, walk
+from .test_kh_listing_flat import _wide_world, prov, seed, walk
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
@@ -70,3 +72,25 @@ async def test_an_admitted_window_hands_back_the_rows_the_classes_open_and_its_b
     assert len(windows) >= 6, windows
     assert all(n <= ok + 1 for n, ok, _ in windows), windows
     assert sum(read for _, _, read in windows) >= 300, windows
+
+
+async def test_a_navigate_three_levels_below_a_group_makes_a_pinned_number_of_round_trips(pg_db, monkeypatch) -> None:
+    """The agent's navigate of g0 (20 records, each with one child) three levels down, on a connector kg serves whose classes decide every row: the start, each level
+    of the walk down and the breadcrumbs' trail are decided by the classes the page holds (after one read of which of their ids kg holds twice), not each by a check of
+    its own (about a dozen round trips apiece); the start is read once, in the page's snapshot; a savepoint's PROFILE goes with its SAVEPOINT, and its ROLLBACK TO with its RELEASE. The rows are the same. A change to this pin is a
+    change in the round trips of every navigate: recount it on purpose."""
+    p, org = prov(pg_db), new_org()
+    await _wide_world(p, pg_db, org)
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "u1", "orgId": org, "email": "u@example.com", "userId": "mu1", "isActive": True}], "users")
+    nav = GraphNavigator(p, "mu1", "u1", org)
+    with ctx(org):
+        await nav.navigate(node_id="g0", depth=3, page=1)      # warm: the per-epoch class cache, as a viewer's second page finds it
+    with round_trips(monkeypatch) as seen, ctx(org):
+        view = await nav.navigate(node_id="g0", depth=3, page=1)
+    assert sorted(r.id for r in view.rows) == sorted([f"a0_{i:02d}" for i in range(20)] + [f"b0_{i:02d}" for i in range(20)])
+    assert seen["kg.read_rows"] == 2, seen                 # the node's own check and the breadcrumbs' names: no check per level
+    assert seen["kg.browse_start"] == 1, seen
+    assert seen["kg.read_profile"] == 0 and seen["RELEASE"] == 0, seen
+    assert seen["kg.held_twice"] == 3, seen           # the start and the two levels it walks down: whose id kg holds twice
+    assert sum(seen.values()) == 86, seen

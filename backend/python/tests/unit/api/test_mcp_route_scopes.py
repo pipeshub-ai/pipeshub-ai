@@ -68,7 +68,8 @@ def test_every_mcp_route_asks_for_the_scope_node_checks():
     mismatched = {
         key: {"node": node[key], "python": python.get(key)}
         for key in node
-        if python.get(key) != node[key]
+        # Python may accept more (Node also calls some of these from chat and agent runs), never less.
+        if not node[key] <= (python.get(key) or set())
     }
     assert not mismatched
 

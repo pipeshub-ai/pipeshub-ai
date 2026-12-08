@@ -69,6 +69,7 @@ EDITED = {
         "parse_ceiling", "parse_lease_pool",  # one heavy lease for both tiers, only with USE_PARSING_SERVICE and PARSING_SERVICE_CONCURRENCY set; otherwise unchanged
         "RequeueWithoutAttempt.pauses_consumer",  # read only by the PostgreSQL consumer's stage admission, not by a memory gate
         "RequeueWithoutAttempt.__init__",  # adds the level the consumer logs the hand-back at; reserves nothing
+        "RequeueWithoutAttempt.queued_reason",  # the reason a handed-back record shows while queued; reserves nothing
         "class ProgressRequeue", "ProgressRequeue.__init__", "ProgressRequeue.counts_toward_backstop",  # new exception, raised after the handler has unwound and its memory is released
         "class LeaseLost", "LeaseLost.give_up_label", "LeaseLost.pauses_consumer", "LeaseLost:Expr",  # new exception, raised after the handler is cancelled; reserves nothing
         "lease_guard_error",  # returns a LeaseLost (still a RuntimeError) instead of a bare RuntimeError

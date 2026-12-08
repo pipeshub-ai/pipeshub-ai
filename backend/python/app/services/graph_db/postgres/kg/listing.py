@@ -23,6 +23,8 @@ def held_elsewhere(a: str) -> str:
     collection by (any row of the id: deleted, placeholder or alien too). ``read.decide`` sends such an id to the walk ("ambiguous"), and a literal so held is not vouched for."""
     return (f"EXISTS (SELECT 1 FROM unnest('{{1,2,3}}'::smallint[]) AS o(coll) CROSS JOIN LATERAL (SELECT k.id FROM kg.records k WHERE k.org_id = {a}.org_id AND k.coll = o.coll "
             f"AND k.id >= {a}.id ORDER BY k.id LIMIT 1) t WHERE o.coll <> {a}.coll AND t.id = {a}.id)")
+# The ids among the rows ``$2`` (sks) that kg holds in another collection too (:func:`held_elsewhere`): the access check answers those by id.
+HELD_TWICE = f"/* pipeshub:kg.held_twice */ SELECT r.id FROM kg.records r WHERE r.org_id = $1 AND r.sk = ANY($2::bigint[]) AND {held_elsewhere('r')}"
 # The bytes of name_sort the name indexes key on (kg_0009): a name is unbounded and a btree entry is not. Ordering by (prefix, name_sort) is ordering by name_sort.
 NAME_PREFIX = 1024
 COLS = "r.sk, r.coll, r.id, r.kind, r.folder, r.placeholder, r.hide_children, r.parent_sk, r.group_sk, r.name_key, r.name_sort, r.updated_ms, r.created_ms, r.size_bytes, r.r13, r.path IS NOT NULL AS has_path, r.class_id, r.fence_job IS NOT NULL AS fenced, r.app_sk, r.deleted, r.alien"
@@ -69,6 +71,22 @@ class Params:
     def add(self, value: Any) -> str:  # noqa: ANN401
         self.values.append(value)
         return f"${len(self.values)}"
+
+
+SET_MIN = 32        # an array parameter longer than this is tested as a set by :func:`as_sets`
+_ARRAY_TEST = re.compile(r"(=\s*ANY|<>\s*ALL)\(\$(\d+)(::[a-z_ ]+\[\])\)")
+
+
+def as_sets(sql: str, values: list[Any] | tuple[Any, ...]) -> str:
+    """``sql`` with each ``= ANY($k::T[])`` and ``<> ALL($k::T[])`` whose array has more than :data:`SET_MIN` elements written as ``IN (SELECT unnest($k::T[]))`` and
+    ``NOT IN (...)``: the same three-valued test. As a constant array the planner estimated every element in every place it is tested (``listing_arrows`` and ``browse_count``
+    planned in 21-50 and 6-24 ms with 24k classes); as a subquery it does not (under 1 ms), and the executor tests each row against a hash of the set built once per statement
+    (a hashed SubPlan), as it does a constant array. Read through a one-row subquery instead, the array lost that hash and a wide node's count took 1.6 s for 20k children."""
+    big = {i + 1 for i, v in enumerate(values) if isinstance(v, (list, tuple)) and len(v) > SET_MIN}
+
+    def test(m: re.Match[str]) -> str:
+        return f"{'' if m[1].startswith('=') else 'NOT '}IN (SELECT unnest(${m[2]}{m[3]}))" if int(m[2]) in big else m[0]
+    return _ARRAY_TEST.sub(test, sql) if big else sql
 
 
 def name_prefix(alias: str = "r") -> str:
@@ -256,6 +274,7 @@ def page_sql(field_: str, sort_dir: str, direction: str, where: str, branches: l
     # Only the rows the classes open (and within ``mark``) are returned, with the window's last row (its boundary) and, on every row, how many rows the window read
     # (``window_rows``): the caller decodes each row on the event loop, and most of a window is rows the viewer may not see.
     keep = "w.ok AND w.hit" if mark is not None else "w.ok"
+    # Not written through as_sets: read as parameters the window's class arrays measured slower (8 to 65 ms a window, through a one-row subquery); the set form is not measured here.
     return (f"/* pipeshub:kg.listing_page_admitted */ SELECT w.* FROM (SELECT w.*, ({admit}) AS ok, count(*) OVER () AS window_rows, row_number() OVER (ORDER BY {ow}) AS window_at "
             f"FROM ({inner}) w) w WHERE {keep} OR w.window_at = w.window_rows ORDER BY {ow}")
 
@@ -270,15 +289,7 @@ def scan_sql(where: str, last: str) -> str:
     return f"/* pipeshub:kg.listing_scan */ SELECT r.sk, r.id, r.kind, r.folder FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 AND {LIVE}{where} AND r.sk > {last}::bigint ORDER BY r.sk LIMIT $3"
 
 
-# The connector's classes as one JSON object (id -> clauses) beside how many there are: a listing reads tens of thousands of them per page, and one document decodes in a
-# fraction of the time a row each takes.
-# Counted first, then read, each up to ``$3`` by the connector's range of scope_classes_app (kg_0032) in its order, so the plan is that index whatever the statistics say
-# (read unordered, statistics after a large churn of other connectors' classes made the read a bitmap scan of the organisation's classes): a connector with more classes than
-# a page evaluates is refused without reading or aggregating them, and the classes of a small connector (a collection has one) are read without passing the organisation's.
-CLASSES = """/* pipeshub:kg.listing_classes */ SELECT k.n, CASE WHEN k.n < $3 THEN (SELECT coalesce(json_object_agg(c.id, c.clauses), '{}')::text
-    FROM (SELECT c.id, c.clauses FROM kg.scope_classes c WHERE c.org_id = $1 AND c.app_sk = $2 ORDER BY c.app_sk, c.id LIMIT $3) c) ELSE '{}' END AS doc
-    FROM (SELECT count(*) AS n FROM (SELECT 1 FROM kg.scope_classes WHERE org_id = $1 AND app_sk = $2 ORDER BY id LIMIT $3) x) k"""
-# The same for the classes ``$3`` only, those of the connector ``$2``: each by a seek of the key (as ``read.CLASSES``), so that stale statistics cannot turn it into a read of the org.
+# The classes ``$3`` of the connector ``$2`` as one JSON object (id -> clauses), beside how many: each by a seek of the key (as ``read.CLASSES``), so that stale statistics cannot turn it into a read of the org.
 CLASSES_OF = """/* pipeshub:kg.listing_classes_of */ SELECT count(*) AS n, coalesce(json_object_agg(c.id, c.clauses), '{}')::text AS doc FROM unnest($3::bigint[]) AS q(id)
     CROSS JOIN LATERAL (SELECT * FROM (SELECT k.id, k.app_sk, k.clauses FROM kg.scope_classes k WHERE k.org_id = $1 AND k.id >= q.id ORDER BY k.id LIMIT 1) s
         WHERE s.id = q.id AND s.app_sk = $2 OFFSET 0) c"""

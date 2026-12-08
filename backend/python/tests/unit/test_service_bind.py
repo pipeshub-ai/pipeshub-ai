@@ -14,6 +14,7 @@ SERVICES = [
     ("app.connectors_main", 8088),
     ("app.indexing_main", 8091),
     ("app.query_main", 8000),
+    ("app.kh_read_main", 8089),
     ("app.embedding_main", 8002),
     ("app.docling_main", 8081),
     ("app.parsing_main", 8092),
@@ -29,11 +30,12 @@ def _clean_env(monkeypatch) -> None:
     # query_main publishes its worker count into the environment; keep it at one so run() does not exec uvicorn
     monkeypatch.setenv("QUERY_UVICORN_WORKERS", "1")
     monkeypatch.setenv("INDEXING_UVICORN_WORKERS", "1")
+    monkeypatch.setenv("KH_READ_WORKERS", "1")
 
 
 def _bound(module_name: str) -> tuple[str, int]:
     module = importlib.import_module(module_name)
-    with patch.object(module.uvicorn, "run") as uvicorn_run:
+    with patch("uvicorn.run") as uvicorn_run:
         module.run(reload=False)
     kwargs = uvicorn_run.call_args.kwargs
     return kwargs["host"], kwargs["port"]
@@ -79,7 +81,7 @@ def test_an_explicit_port_zero_is_kept(monkeypatch, module_name, port) -> None:
     # uvicorn binds port 0 to a free port; 0 is a choice, not "unset"
     monkeypatch.setenv("PIPESHUB_BIND_PORT", "45678")
     module = importlib.import_module(module_name)
-    with patch.object(module.uvicorn, "run") as uvicorn_run:
+    with patch("uvicorn.run") as uvicorn_run:
         module.run(port=0, reload=False)
     assert uvicorn_run.call_args.kwargs["port"] == 0
 

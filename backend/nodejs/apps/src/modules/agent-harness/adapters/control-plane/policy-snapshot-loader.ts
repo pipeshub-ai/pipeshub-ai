@@ -21,6 +21,7 @@ import {
 } from '../../domain/rollout';
 import type { HarnessRolloutSettingsSource } from '../../ports/harness-rollout';
 import type {
+  AiModePinSource,
   ConfiguredLlmSource,
   LabsStagesSource,
 } from '../../ports/pin-sources';
@@ -44,6 +45,8 @@ export interface PolicySnapshotLoaderOptions {
   stages?: LabsStagesSource;
   /** The deployment's configured models: the pin's `llm`, the models ceiling and the family rule. Absent: none configured. */
   models?: ConfiguredLlmSource;
+  /** The org's AI mode, folded as the org layer's `aiMode` section; absent, or `null` read: no `aiMode.*` row, so the pin keeps its bytes. */
+  aiMode?: AiModePinSource;
   /** CPD-7's installations and grants, and whether the org is recorded as migrated; absent: the snapshot holds none, so the effective set is empty and is no authority. */
   capabilities?: CapabilityStores;
   /**
@@ -132,22 +135,29 @@ export function policySnapshotLoader(
         : (await options.membership.teamsOf(orgId, actorId)).map(
             (membership) => membership.teamId,
           );
-    const [stored, labs, stages, models, { migrated, ...capabilities }] =
-      await Promise.all([
-        options.layers?.(orgId) ??
-          Promise.resolve(new Map<string, PolicyLayer>()),
-        options.rollout?.read(orgId),
-        options.stages?.read(orgId),
-        options.models?.read(orgId) ?? Promise.resolve(NO_MODELS),
-        options.capabilities === undefined
-          ? NO_CAPABILITIES
-          : loadCapabilityFacts(options.capabilities, {
-              orgId,
-              agentKey,
-              actorId,
-              actorTeams,
-            }),
-      ]);
+    const [
+      stored,
+      labs,
+      stages,
+      models,
+      aiMode,
+      { migrated, ...capabilities },
+    ] = await Promise.all([
+      options.layers?.(orgId) ??
+        Promise.resolve(new Map<string, PolicyLayer>()),
+      options.rollout?.read(orgId),
+      options.stages?.read(orgId),
+      options.models?.read(orgId) ?? Promise.resolve(NO_MODELS),
+      options.aiMode?.read(orgId) ?? Promise.resolve(null),
+      options.capabilities === undefined
+        ? NO_CAPABILITIES
+        : loadCapabilityFacts(options.capabilities, {
+            orgId,
+            agentKey,
+            actorId,
+            actorTeams,
+          }),
+    ]);
     const scopes = [
       DEPLOYMENT_SCOPE,
       DEPLOYMENT_FLOW_SCOPE,
@@ -161,7 +171,19 @@ export function policySnapshotLoader(
       const layer = stored.get(scope);
       if (layer !== undefined) layers.set(scope, layer);
     }
-    const org = layers.get(`org:${orgId}`);
+    let org = layers.get(`org:${orgId}`);
+    // The mode is the AI models document's, never a stored layer's: a stored `aiMode` section is replaced or dropped.
+    if (aiMode !== null || org?.aiMode !== undefined) {
+      const { aiMode: _stored, ...rest } = org ?? {
+        schemaVersion: 1 as const,
+        scope: { kind: 'org' as const, id: orgId },
+      };
+      org = policyLayerSchema.parse({
+        ...rest,
+        ...(aiMode !== null ? { aiMode } : {}),
+      });
+      layers.set(`org:${orgId}`, org);
+    }
     if (
       labs !== undefined ||
       stages !== undefined ||

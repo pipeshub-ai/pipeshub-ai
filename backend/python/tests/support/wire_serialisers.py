@@ -10,8 +10,9 @@
 
 from __future__ import annotations
 
+import functools
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from app.services.vector_db.opensearch.utils import OpenSearchUtils
 from app.services.vector_db.pgvector import writes as pg_writes
@@ -34,9 +35,19 @@ def grpc_request_bytes(points: Sequence[VectorPoint]) -> int:
     return grpc.UpsertPoints(collection_name=COLLECTION_64[:64], wait=True, points=protos).ByteSize() + 5
 
 
+@functools.cache
+def _rest_client() -> Any:  # noqa: ANN401
+    """One AsyncQdrantClient a process: building one costs tens of milliseconds (it deep-copies the inference schema), and the
+    per-store grid measures hundreds of flushes. It keeps no transport, loop or sizes: each call brings its own and closes it."""
+    from qdrant_client import AsyncQdrantClient
+
+    client = AsyncQdrantClient(url="http://127.0.0.1:1", prefer_grpc=False, check_compatibility=False)
+    assert hasattr(client._client.http.client, "_async_client"), "the pinned qdrant-client changed where its httpx client lives"
+    return client
+
+
 async def rest_request_bytes(points: Sequence[VectorPoint]) -> int:
     import httpx
-    from qdrant_client import AsyncQdrantClient
 
     sizes: list[int] = []
 
@@ -44,15 +55,15 @@ async def rest_request_bytes(points: Sequence[VectorPoint]) -> int:
         sizes.append(len(request.content))
         return httpx.Response(200, json={"result": {"operation_id": 1, "status": "completed"}, "status": "ok", "time": 0.0})
 
-    client = AsyncQdrantClient(url="http://127.0.0.1:1", prefer_grpc=False, check_compatibility=False)
+    client = _rest_client()
     api = client._client.http.client
-    assert hasattr(api, "_async_client"), "the pinned qdrant-client changed where its httpx client lives"
+    # shortcut: the transport is swapped on the one shared client, so two calls must not overlap; none do.
     api._async_client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://127.0.0.1:1")
     try:
         for batch in QdrantUtils.vector_points_to_batches(list(points)):
             await client.upsert(collection_name="c", points=batch)
     finally:
-        await client.close()
+        await api._async_client.aclose()
     return sum(sizes)
 
 
