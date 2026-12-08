@@ -172,3 +172,35 @@ async def test_a_copy_given_up_unsettled_is_re_owed_by_the_revisions_completed_c
     row = world.graph.rows["given-up"]
     assert world.enrichment.counters["finalised_reowed"] == 1
     assert row["extractionStatus"] == "COMPLETED" and not row.get("classifyOwed") and not row.get("reason"), row
+
+
+@pytest.mark.asyncio
+async def test_a_copy_given_up_at_the_cap_while_its_twin_ends_is_given_the_classification() -> None:
+    """The pass reads the twin still IN_PROGRESS and gives the copy up (the retry cap is over); the twin ends before that write lands. The give-up
+    ends the copy SKIPPED, so the pass heals it like any copy a legacy settle finalised, instead of leaving it for a stage follower that may not come."""
+    from app.modules.pipeline.followers import OWED_GIVE_UP_MS, OWED_UNSETTLED
+    from app.services.graph_db.interface.graph_db_provider import OWED_SINCE_FIELD
+
+    world = World(copies=0)
+    world.graph.rows["twin"] = {
+        "id": "twin", "orgId": "org-1", "virtualRecordId": VRID, "contentRev": REV, "indexingStatus": "COMPLETED",
+        "extractionStatus": "IN_PROGRESS", "lastExtractionTimestamp": 1,
+    }
+    world.add_copy("copy")
+    world.graph.rows["copy"].update(classifyOwed=True, classifyOwedDueAt=0, **{OWED_SINCE_FIELD: world.clock() - OWED_GIVE_UP_MS - 1})
+
+    async def never_seen(vrid: str, rev: str) -> bool:
+        return False
+
+    world.redriver.has_seen_revision = never_seen  # type: ignore[method-assign]
+    real_finish = world.enrichment._finish
+
+    async def twin_ends_then_finish(*args, **kwargs):  # noqa: ANN202
+        world.graph.rows["twin"].update(extractionStatus="COMPLETED", lastExtractionTimestamp=5)
+        return await real_finish(*args, **kwargs)
+
+    world.enrichment._finish = twin_ends_then_finish  # type: ignore[method-assign]
+    await world.sweep.run_org("org-1")
+    row = world.graph.rows["copy"]
+    assert world.enrichment.counters["owed_given_up"] == 1
+    assert not (row["extractionStatus"] == "SKIPPED" and row.get("reason") == OWED_UNSETTLED and not row.get("classifyOwed")), row

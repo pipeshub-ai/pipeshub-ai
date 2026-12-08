@@ -1,6 +1,7 @@
 """A copy that cannot be settled is read again after a wait that doubles with how long it has owed, at most a day, and is given up (SKIPPED
 with a reason, or the entity marker removed) once it has owed for a week: no copy is re-armed for ever. A legacy twin whose classification is
-IN_PROGRESS counts as still to finish only while that run is fresh."""
+IN_PROGRESS counts as still to finish however long it has run (nothing stamps the run while it works; recovery re-queues a dead one), so the copy
+waits on it until the twin ends or the week is over."""
 
 import logging
 from typing import Any
@@ -227,3 +228,22 @@ async def test_an_entities_give_up_is_logged_with_its_reason(caplog: pytest.LogC
         await enrichment.settle_or_defer(row, "entities", RevisionState(state=None, recorded=True))
     lines = [r.getMessage() for r in caplog.records if "followers.owed_given_up" in r.getMessage()]
     assert lines and OWED_UNSETTLED in lines[0] and "stage=entities" in lines[0]
+
+
+@pytest.mark.asyncio
+async def test_a_sibling_given_up_at_the_cap_is_no_decision_about_the_content() -> None:
+    """A copy given up (SKIPPED, OWED_UNSETTLED) says nothing about the content: a copy whose twin FAILED still ends FAILED with its marker kept
+    (the twin's retry settles it), not SKIPPED on its sibling's give-up, as it does beside a sibling with no enrichment source."""
+    clock = _Clock()
+    docs = {
+        "copy": _row(),
+        "twin": {"id": "twin", "orgId": "org", "virtualRecordId": "vr", "contentRev": "r1", "indexingStatus": "COMPLETED",
+                 "extractionStatus": "FAILED", "reason": "model_unavailable"},
+        "given-up": {"id": "given-up", "orgId": "org", "virtualRecordId": "vr", "contentRev": "r1", "indexingStatus": "COMPLETED",
+                     "extractionStatus": "SKIPPED", "reason": OWED_UNSETTLED},
+    }
+    graph = _graph(docs)
+    result = await _enrichment(graph, clock).settle_or_defer(docs["copy"], "classify", RevisionState(state=None, recorded=False), legacy=True)
+    assert result is SettleResult.KEPT
+    assert graph.settle_owed_copy.await_args.args[3]["extractionStatus"] == "FAILED"
+    assert graph.settle_owed_copy.await_args.kwargs.get("keep_marker") is True

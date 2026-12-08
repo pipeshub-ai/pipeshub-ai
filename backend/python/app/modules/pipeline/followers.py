@@ -387,8 +387,9 @@ class FollowerEnrichment:
         return marked
 
     def legacy_finalised(self) -> int:
-        """How many copies legacy settles have finalised without an enrichment so far (a sweep or a page compares before and after)."""
-        return self.counters["legacy_no_twin"] + self.counters["legacy_final_outcome"]
+        """How many copies legacy settles have finalised without an enrichment so far (a sweep or a page compares before and after). A copy given
+        up at the retry cap counts: it ends SKIPPED like the others, and the twin may have ended between the pass's read of it and that write."""
+        return self.counters["legacy_no_twin"] + self.counters["legacy_final_outcome"] + self.counters["owed_given_up"]
 
     async def heal_after_legacy(self, org_id: str, vrid: str, rev: str) -> None:
         """Once for a group a legacy pass finalised copies of: the twin may have been classified between the pass's last read and its writes, and
@@ -555,8 +556,8 @@ class FollowerEnrichment:
             if any(document.get(marker) for marker, _ in OWED_FIELDS.values()):
                 continue  # a copy that owes is not a source
             status = document.get("extractionStatus")
-            if document.get("reason") == NO_ENRICHMENT_SOURCE:
-                continue
+            if document.get("reason") in (NO_ENRICHMENT_SOURCE, OWED_UNSETTLED):
+                continue      # a copy's own outcome (no source, or given up at the retry cap) is no decision about the content
             if status == ProgressStatus.COMPLETED.value:
                 # A source holds an enrichment: every real classification stamps ``lastExtractionTimestamp``, and so does a settle. A
                 # duplicate promoted by a release up to 1.3.0 was never stamped but holds the edges the reconciler copied onto it; a copy
