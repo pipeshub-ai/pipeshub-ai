@@ -983,6 +983,67 @@ def test_a_table_evidence_failure_is_logged_without_its_text(monkeypatch, caplog
         pdf.close()
 
 
+def _tiles(c: canvas.Canvas) -> None:
+    """Four touching background fills, 150 x 100 pt, no stroke, one word in each: no rule anywhere."""
+    for i, (x, y) in enumerate([(100, 500), (250, 500), (100, 400), (250, 400)]):
+        c.setFillGray(0.85)
+        c.rect(x, y, 150, 100, stroke=0, fill=1)
+        c.setFillGray(0)
+        c.setFont("Helvetica", 10)
+        c.drawString(x + 60, y + 45, f"Tile{i}")
+
+
+def test_touching_background_fills_are_no_ruled_table() -> None:
+    pdf, page = page_of(_tiles)
+    try:
+        (lattice,) = page.find_tables()  # the default finder reads the fills' outlines as a 2 x 2 lattice
+        assert len(lattice.rows) == 2
+        assert tr.drawn_lattices(page, *tr.page_rules(page)) == []
+        (d,) = tr.reconcile(page, page.extract_words(), [(100.0, top(600), 400.0, top(400))])
+        assert d.kind != "ruled" and not d.tables
+    finally:
+        pdf.close()
+
+
+def test_a_grid_of_strokes_or_of_thin_filled_bars_is_a_drawn_lattice() -> None:
+    def bars(c: canvas.Canvas) -> None:
+        c.setFillGray(0)
+        for y in (300, 320, 340, 360):
+            c.rect(60, top(y) - 0.5, 360, 1.0, stroke=0, fill=1)
+        for x in XS:
+            c.rect(x - 0.5, top(360), 1.0, 60, stroke=0, fill=1)
+        c.setFont("Helvetica", 8)
+        for r in range(3):
+            for k in range(3):
+                c.drawString(XS[k] + 4, top(300 + 20 * r + 11), f"r{r}c{k}")
+
+    for draw, n_rows in ((simple, len(ROWS)), (bars, 3)):
+        pdf, page = page_of(draw)
+        try:
+            (lattice,) = tr.drawn_lattices(page, *tr.page_rules(page))
+            assert len(lattice.rows) == n_rows and len(lattice.rows[0].cells) == len(XS) - 1
+            assert lattice.bbox == pytest.approx(page.find_tables()[0].bbox, abs=1.0)
+        finally:
+            pdf.close()
+
+
+def test_a_fill_beside_a_ruled_grid_does_not_join_its_lattice(monkeypatch) -> None:
+    def fill_beside(c: canvas.Canvas) -> None:
+        grid_table(c, 60, 300, XS, ROWS)
+        c.setFillGray(0.85)
+        c.rect(420, top(340), 80, 40, stroke=0, fill=1)
+
+    pdf, page = page_of(fill_beside)
+    try:
+        assert page.find_tables()[0].bbox[2] == pytest.approx(500.0)  # the default finder joins the fill to the grid
+        (lattice,) = tr.drawn_lattices(page, *tr.page_rules(page))
+        assert lattice.bbox == pytest.approx((60.0, 300.0, 420.0, 300.0 + 20 * len(ROWS)), abs=1.0)
+        (t,) = tables(regions(page, [mbox(true_box())], "evidence", monkeypatch))
+        assert t.from_evidence and t.table_grid == ROWS
+    finally:
+        pdf.close()
+
+
 @pytest.mark.parametrize("scores", [(0.9, 0.8, 0.7), (0.7, 0.9, 0.8)])
 def test_near_duplicate_model_boxes_keep_one_box_for_the_evidence_path(scores, monkeypatch) -> None:
     """heron has no NMS: one table reported three times, each copy at least 0.9 inside the other two."""
