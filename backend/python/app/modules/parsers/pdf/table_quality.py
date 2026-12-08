@@ -409,7 +409,7 @@ def defects(c: Cand, words: list[Word], hrules: Sequence[Rule], vrules: Sequence
             near = [k for k, ((top, bot), _) in enumerate(body) if top - 1 <= ln["cy"] <= bot + 1]
             if near:
                 owner[i] = next((k for k in near if body[k][0][0] <= ln["cy"] < body[k][0][1]), near[-1])
-        for k, ((top, bot), row) in enumerate(body):
+        for k, (_, row) in enumerate(body):
             hit = False
             for (x0, x1, _) in row:
                 for i, ln in enumerate(lines):

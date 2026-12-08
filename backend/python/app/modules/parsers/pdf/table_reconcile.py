@@ -525,7 +525,7 @@ def drawn_rows_and_columns(
 def _trimmed_provenance(grid: list[list[Any]], row_of: list[int]) -> tuple[list[list[Any]], list[int], list[int]]:
     """What ``ola._trim_empty_rows_cols`` keeps of ``grid``, as provenance: the non-empty rows (still full width), the
     drawn row of each, and the indices of the non-empty columns."""
-    def filled(v: Any) -> bool:
+    def filled(v: object) -> bool:
         return v is not None and bool(str(v).strip())
 
     keep = [i for i, r in enumerate(grid) if any(filled(v) for v in r)]
