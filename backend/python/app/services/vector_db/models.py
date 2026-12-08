@@ -570,6 +570,11 @@ class CollectionMemoryFootprint:
     payload_index_bytes: int
     # Full-precision vectors held in the cached tier; 0 when they are only read to rescore.
     original_vectors_bytes: int = 0
+    # Dense vectors the segments hold: the points, plus deleted ones not yet vacuumed when telemetry tells.
+    stored_vectors: int = 0
+    # Bytes of the stored full-precision dense vectors, and the collection's segment cap (None: Qdrant's choice).
+    full_vector_bytes: int = 0
+    max_segment_size_kb: int | None = None
 
     @property
     def index_bytes(self) -> int:
@@ -609,6 +614,10 @@ class VectorDBMemoryReport:
     points: int
     nodes: int
     collections: list[CollectionMemoryFootprint] = field(default_factory=list)
+    # Writing: search plus the page cache the largest merge reads, judged on its own.
+    write_needed_bytes: int | None = None
+    write_status: str | None = None
+    recommendation: str | None = None  # "cap_segments" when capping merges would make writing fit
 
     def to_dict(self) -> dict[str, Any]:
         # The HTTP body: the verdict and totals an admin needs to size Qdrant.
@@ -622,6 +631,9 @@ class VectorDBMemoryReport:
             "availableSource": self.available_source,
             "points": self.points,
             "nodes": self.nodes,
+            "writeNeededBytes": self.write_needed_bytes,
+            "writeStatus": self.write_status,
+            "recommendation": self.recommendation,
         }
 
 

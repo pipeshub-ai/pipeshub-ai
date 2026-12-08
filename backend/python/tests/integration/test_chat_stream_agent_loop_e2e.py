@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import Request
 from fastapi.responses import StreamingResponse
+from starlette.datastructures import QueryParams
 
 from app.api.routes.chatbot import askAIStream
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
@@ -49,7 +50,7 @@ def _bound_as_auth() -> Iterator[None]:
 def _mock_request(body: dict) -> MagicMock:
     request = MagicMock(spec=Request)
     request.state.user = dict(_USER)
-    request.query_params = {"sendUserInfo": True}
+    request.query_params = QueryParams("sendUserInfo=true")
     request.json = AsyncMock(return_value=body)
     request.app.container.logger.return_value = MagicMock()
     return request
