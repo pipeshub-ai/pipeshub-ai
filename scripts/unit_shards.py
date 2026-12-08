@@ -65,12 +65,14 @@ SHARDS: dict[str, tuple[str, ...]] = {
     ),
     # web, localKB and the smaller connector directories, services/messaging (the record consumer's replay and sweep
     # suites, which held services and then connectors-a over the bound), and the graph modules' suites. named_entities
-    # and retrieval run in modules: the connectors' source-account suites held this shard over the bound.
+    # and retrieval run in the harness shards: the connectors' source-account suites held this shard over the bound, and
+    # with the shared rate bucket's suites they held modules over it. modules/indexing runs here to keep modules under it.
     "connectors-b": (
         "tests/unit/connectors/sources",
         "tests/unit/services/messaging",
         "tests/unit/modules/code_graph",
         "tests/unit/modules/graph_view",
+        "tests/unit/modules/indexing",
     ),
     # google, connectors outside sources/, and the API routes.
     "connectors-c": (
@@ -112,6 +114,7 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/harness",
         "tests/unit/harness_engines",
         "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_behaviour.py",
+        "tests/unit/modules/named_entities",
     ),
     # The harness kernel, its generated contracts and the control plane; and the other three SharePoint folder-filter
     # suites (~3.5 min together), which held harness over the bound with the suite proper.
@@ -120,6 +123,7 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/contracts_harness",
         "tests/unit/control_plane",
         "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_[!b]*.py",
+        "tests/unit/modules/retrieval",
     ),
     # Top-level test files, sources, models and the rest, the parser engine's suite, which makes room for
     # services/messaging in connectors-b, and the shared rate bucket's suites (about 200 CPU-seconds under coverage,
