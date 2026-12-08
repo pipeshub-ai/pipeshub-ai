@@ -152,7 +152,7 @@ async def test_incomplete_listing_syncs_and_withdraws_nobody_a_read_finds() -> N
 @pytest.mark.asyncio
 async def test_incomplete_listing_still_withdraws_an_account_it_lists_disabled() -> None:
     """b is missing from the cut listing and stays; off is listed disabled, which is stated, so it is withdrawn."""
-    c, stored = _connector(["a", "b", "off"], [_user("a"), _user("off", active=False)], complete=False)
+    c, stored = _connector(["a", "b", "off"], [_user("a"), _user("off", active=False)], complete=False, status="present")
     await c._sync_users()
     assert set(stored) == {"a", "b"}
 
