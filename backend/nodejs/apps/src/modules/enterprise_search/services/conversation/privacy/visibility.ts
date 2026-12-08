@@ -176,6 +176,8 @@ export interface Reader {
   member?: boolean;
   /** When the reader's current membership began, in `memberSinceOf`'s form; a share with them names it. */
   memberSince?: string;
+  /** The chat's team rows now (`teamWaysOf`): a share with them as a team member needs one it recorded still there. */
+  teamWays?: readonly string[];
   /**
    * What the agent check calls out as: the inbound request's identity, or `ON_BEHALF_OF_READER`; without one an agent
    * rule cannot be settled.
@@ -934,15 +936,53 @@ export function memberSinceOf(
 /**
  * A share with someone in the chat through a team (or its project) alone, who has no row of their own to name
  * (`memberSinceOf` says none): it covers them while they read the chat that way, and no longer once they are added by
- * name (another membership).
+ * name (another membership). Shares since record which team rows they were in through (`teamMembershipOf`).
  */
 export const TEAM_MEMBERSHIP = 'team';
+
+/** The chat's team rows (only `teamIds`' when given), each as `<teamId>@<when it was added>`. */
+export function teamWaysOf(
+  session: ReaderSession | undefined,
+  teamIds?: readonly string[],
+): string[] {
+  return shareRowsOf(session).flatMap((r) => {
+    const team = idOf(r.teamId);
+    if (team === undefined || (teamIds && !teamIds.includes(team))) return [];
+    const at = timeOf(r.addedAt);
+    return [`${team}@${at === undefined ? '' : new Date(at).toISOString()}`];
+  });
+}
+
+/**
+ * What a share with a member through `teamIds` alone records: `team:` and the rows of those teams then, so it ends once
+ * none of those rows is left, and losing the chat and coming back another way (a team added again, another team)
+ * starts a new membership. Bare `team` when no such row is found.
+ */
+export function teamMembershipOf(
+  session: ReaderSession | undefined,
+  teamIds: readonly string[],
+): string {
+  const ways = teamWaysOf(session, teamIds).sort();
+  return ways.length > 0
+    ? `${TEAM_MEMBERSHIP}:${ways.join(' ')}`
+    : TEAM_MEMBERSHIP;
+}
 
 const sameMembership = (
   stored: unknown,
   current: string | undefined,
+  ways: readonly string[] | undefined,
 ): boolean => {
   if (stored === TEAM_MEMBERSHIP) return current === undefined;
+  if (typeof stored === 'string' && stored.startsWith(`${TEAM_MEMBERSHIP}:`))
+    return (
+      current === undefined &&
+      ways !== undefined &&
+      stored
+        .slice(TEAM_MEMBERSHIP.length + 1)
+        .split(' ')
+        .some((way) => ways.includes(way))
+    );
   if (current === undefined) return false;
   if (typeof stored === 'string' && stored === current) return true;
   // A share that recorded the membership's start as a time names the reader's own share row.
@@ -1112,7 +1152,7 @@ export function consentCovers(
     (entry) =>
       isPlain(entry) &&
       idOf(entry.userId) === viewer.userId &&
-      sameMembership(entry.memberSince, viewer.memberSince),
+      sameMembership(entry.memberSince, viewer.memberSince, viewer.teamWays),
   );
 }
 
@@ -1145,6 +1185,7 @@ const asMember = (
     ...reader,
     member: reader.member ?? (since !== undefined || member === true),
     memberSince: reader.memberSince ?? since,
+    teamWays: reader.teamWays ?? teamWaysOf(session),
   };
 };
 
@@ -3677,6 +3718,7 @@ const epochDigestFor = async (
     Number(session?.audienceEpoch ?? 0),
     reader.member === true,
     reader.memberSince ?? '',
+    (reader.teamWays ?? []).join(' '),
   ]);
 };
 
@@ -5563,7 +5605,11 @@ const consentTakesIn = (
         (entry) =>
           isPlain(entry) &&
           idOf(entry.userId) === userId &&
-          sameMembership(entry.memberSince, memberSinceOf(session, userId)),
+          sameMembership(
+            entry.memberSince,
+            memberSinceOf(session, userId),
+            teamWaysOf(session),
+          ),
       ),
   );
 };
