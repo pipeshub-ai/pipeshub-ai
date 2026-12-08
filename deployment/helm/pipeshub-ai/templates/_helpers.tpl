@@ -1520,6 +1520,10 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: QUERY_UVICORN_WORKERS
               value: {{ .Values.config.queryUvicornWorkers | quote }}
             {{- end }}
+            {{- if ne (toString ((.Values.khRead).workers)) "" }}
+            - name: KH_READ_WORKERS
+              value: {{ .Values.khRead.workers | quote }}
+            {{- end }}
             - name: CONNECTOR_SYNC_STALE_AFTER_SEC
               value: {{ .Values.config.connectorSyncStaleAfterSec | quote }}
             - name: PIPESHUB_AGENT_TRANSPORT
@@ -1984,6 +1988,7 @@ adds what is specific to its role after it (the main pod: Node and the agent har
                   "VECTOR_SLOW_CALL_SECONDS" $vdb.slowCallSeconds
                   "QDRANT_OVERSAMPLING" $vdb.qdrantOversampling
                   "QDRANT_WAL_CAPACITY_MB" $vdb.qdrantWalCapacityMb
+                  "QDRANT_MAX_SEGMENT_SIZE_KB" $vdb.qdrantMaxSegmentSizeKb
                   "QDRANT_DENSE_DATATYPE" $vdb.qdrantDenseDatatype }}
             {{- range $name, $value := $vectorEnv }}
             {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") }}

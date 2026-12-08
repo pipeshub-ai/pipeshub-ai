@@ -196,6 +196,8 @@ export type McpToolKindSource = 'name' | 'server' | 'none';
 /** `GET /my-mcp-servers` entry — instance + the caller's effective auth/tool state. */
 export interface McpMyServerEntry extends McpServerInstance {
   isAuthenticated: boolean;
+  /** Why the provider signed this credential out (`refresh_token_invalid`, …); null while signed in. */
+  deauthReason?: string | null;
   tools: McpToolInfo[];
   toolsError?: string | null;
   /** The server missed the listing's time budget; chat still waits for it. */

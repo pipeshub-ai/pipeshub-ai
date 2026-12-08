@@ -172,6 +172,10 @@ export class OAuthAuthMiddleware {
 
       const token = authHeader.substring(7);
       const payload = await this.oauthTokenService.verifyAccessToken(token);
+      // Audience-bound tokens (RFC 8707) are only issued for /mcp, and this middleware guards no /mcp route.
+      if (payload.aud !== undefined) {
+        throw new InvalidTokenError('This token is only valid at /mcp');
+      }
       const scopes = parseScopeString(payload.scope);
       if (scopes.length === 0) {
         throw new InvalidTokenError('Token carries no scopes');
@@ -204,6 +208,7 @@ export class OAuthAuthMiddleware {
     } catch (error) {
       // RFC 6750 Section 3.1: Always include WWW-Authenticate header on 401
       if (error instanceof ExpiredTokenError) {
+        this.logger.debug('oauth.request.refused', { code: 'invalid_token' });
         res.setHeader(
           'WWW-Authenticate',
           buildWwwAuthenticateHeader(
@@ -219,6 +224,7 @@ export class OAuthAuthMiddleware {
       }
 
       if (error instanceof InvalidTokenError) {
+        this.logger.debug('oauth.request.refused', { code: 'invalid_token' });
         res.setHeader(
           'WWW-Authenticate',
           buildWwwAuthenticateHeader('invalid_token', error.message),

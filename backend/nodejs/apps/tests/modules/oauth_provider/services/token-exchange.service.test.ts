@@ -97,8 +97,8 @@ function makeService(
     .returns({ exec: async () => ({ clientId: `svc-system:${orgId}` }) } as any);
 
   return {
-    // Built as the Enterprise edition does. The exchange logic is shared
-    // between editions; only whether it is offered differs, and that has its
+    // Built with the exchange offered. The exchange logic is the same
+    // either way; only whether it is offered differs, and that has its
     // own test.
     service: new TokenExchangeService(
       logger as any,

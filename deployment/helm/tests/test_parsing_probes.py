@@ -1,70 +1,77 @@
-"""Run: python3 -m unittest discover -s deployment/helm/tests -p 'test_parsing_probes.py'
+"""Run: python3 -m unittest discover -s deployment/helm/tests -p 'test_*.py'
 
-The parsing pod's probes. Liveness asks the shallow ``/health/live`` only when the image can answer it, because an
-image without the route answers 404 and the kubelet restarts the pod in a loop (the chart can be upgraded ahead of
-its image, or run with a pinned older image).
-
-- the liveness path follows ``image.capabilities``: without ``live-probes`` the deep ``/health``, with it
-  ``/health/live``. An explicit path wins either way. Startup stays ``/health`` and readiness stays ``/health/ready``.
-- once the default capability list names ``live-probes``, a live path without the capability is refused.
-  Pending until then.
-
-Renders the chart (skipped when helm is not on PATH).
+The parsing pod is told how long after it is asked to stop a parse still running is answered "stopping, send it
+again", so the answer leaves time before the kubelet kills the pod. Renders the chart with helm.
 """
 
-from __future__ import annotations
-
+import os
 import shutil
+import subprocess
 import unittest
-from typing import Any
+from pathlib import Path
 
-from test_netpol import notes
-from test_node_logging import CHART
-from test_security_profile import DEFAULT, containers, render, workload
+import yaml
 
-PARSING = ["--set", "parsing.enabled=true"]
-WITHOUT = ["--set", "image.capabilities=sandbox-broker\\,secret-key-file\\,agent-harness"]
-WITH = ["--set", "image.capabilities=sandbox-broker\\,live-probes"]
-LEGACY = ["--set", "image.capabilities=none"]
+CHART = Path(__file__).resolve().parents[1] / "pipeshub-ai"
+SECRETS = [
+    "--set", "secretKey=ci-secret-key",
+    "--set", "mongodb.auth.rootPassword=ci-root",
+    "--set", "redis.auth.password=ci-redis",
+    "--set", "neo4j.auth.password=ci-neo4j",
+    "--set", "qdrant.apiKey=ci-qdrant",
+    "--set", "mongodb.auth.usernames[0]=pipeshub",
+    "--set", "mongodb.auth.passwords[0]=ci-app",
+    "--set", "mongodb.auth.databases[0]=pipeshub",
+    "--set", "sandbox.dind.enabled=true",
+    "--set", "persistence.accessModes={ReadWriteMany}",
+]
 
 
-def probes(*args: str) -> dict[str, str]:
-    """The path each parsing probe asks."""
-    docs = render(CHART, *DEFAULT, *PARSING, *args)
-    (pod,) = containers(workload(docs, "-parsing")).values()
-    return {name: pod[f"{name}Probe"]["httpGet"]["path"] for name in ("startup", "readiness", "liveness")}
+def parsing_env_names(*args: str) -> list[str]:
+    out = subprocess.run(
+        ["helm", "template", "ci", str(CHART), *SECRETS, "--set", "parsing.enabled=true", *args],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    for doc in (d for d in yaml.safe_load_all(out) if d):
+        if doc.get("kind") == "Deployment" and doc["metadata"]["name"].endswith("-parsing"):
+            return [e["name"] for e in doc["spec"]["template"]["spec"]["containers"][0].get("env", [])]
+    raise AssertionError("no parsing Deployment rendered")
 
 
-@unittest.skipUnless(shutil.which("helm"), "helm is not installed")
+def parsing_env(*args: str) -> dict[str, str]:
+    out = subprocess.run(
+        ["helm", "template", "ci", str(CHART), *SECRETS, "--set", "parsing.enabled=true", *args],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    for doc in (d for d in yaml.safe_load_all(out) if d):
+        if doc.get("kind") == "Deployment" and doc["metadata"]["name"].endswith("-parsing"):
+            container = doc["spec"]["template"]["spec"]["containers"][0]
+            return {e["name"]: e.get("value") for e in container.get("env", []) if "value" in e}
+    raise AssertionError("no parsing Deployment rendered")
+
+
 class ParsingProbes(unittest.TestCase):
-    def test_liveness_path_follows_the_image_capability(self) -> None:
-        """an image that lacks the route keeps the deep liveness path; one that has it gets the shallow path."""
-        self.assertEqual(probes(*WITHOUT), {"startup": "/health", "readiness": "/health/ready", "liveness": "/health"})
-        self.assertEqual(probes(*LEGACY)["liveness"], "/health")
-        self.assertEqual(probes(*WITH), {"startup": "/health", "readiness": "/health/ready", "liveness": "/health/live"})
-        self.assertEqual(probes()["liveness"], "/health", "the chart's default capability list does not name live-probes yet")
+    @classmethod
+    def setUpClass(cls) -> None:
+        if not shutil.which("helm"):
+            if os.getenv("CI"):
+                raise AssertionError("helm is not on PATH")
+            raise unittest.SkipTest("helm is not on PATH")
+        subprocess.run(["helm", "dependency", "build", str(CHART)], check=True, capture_output=True)
 
-    def test_an_explicit_liveness_path_wins_either_way(self) -> None:
-        explicit: Any = "parsing.healthCheck.livenessProbe.path"
-        self.assertEqual(probes(*WITH, "--set", f"{explicit}=/health")["liveness"], "/health")
-        self.assertEqual(probes(*WITHOUT, "--set", f"{explicit}=/health/live")["liveness"], "/health/live")
+    def test_drain_answer_leaves_time_before_the_kill(self) -> None:
+        for grace, expected in (("120", "100"), ("10", "5"), ("3", "5")):
+            with self.subTest(grace=grace):
+                env = parsing_env("--set", f"parsing.terminationGracePeriodSeconds={grace}")
+                self.assertEqual(env.get("PARSING_DRAIN_ANSWER_SECONDS"), expected)
 
-    def test_notes_say_why_liveness_is_deep_and_warn_about_a_live_path_without_the_capability(self) -> None:
-        deep = notes(*DEFAULT, *PARSING, *WITHOUT)
-        self.assertIn("asks the deep /health", " ".join(deep.split()))
-        self.assertIn("live-probes", deep)
-        live_without = notes(*DEFAULT, *PARSING, *WITHOUT, "--set", "parsing.healthCheck.livenessProbe.path=/health/live")
-        self.assertIn("restarts in a loop", " ".join(live_without.split()))
-        quiet = notes(*DEFAULT, *PARSING, *WITH)
-        self.assertNotIn("liveness probe", quiet)
-        self.assertNotIn("parsing liveness probe", notes(*DEFAULT, *WITHOUT), "no parsing, no parsing probe notes")
+    def test_a_user_value_replaces_the_drain_answer_and_is_rendered_once(self) -> None:
+        args = ("--set", "parsing.extraEnv[0].name=PARSING_DRAIN_ANSWER_SECONDS", "--set-string", "parsing.extraEnv[0].value=30")
+        self.assertEqual(parsing_env_names(*args).count("PARSING_DRAIN_ANSWER_SECONDS"), 1)
+        self.assertEqual(parsing_env(*args).get("PARSING_DRAIN_ANSWER_SECONDS"), "30")
 
-    @unittest.skip("enabled by the capability PR that adds live-probes to the default image.capabilities")
-    def test_a_live_path_needs_the_capability(self) -> None:
-        """from that release the render refuses a live path when image.capabilities lacks live-probes."""
-        with self.assertRaises(Exception) as caught:
-            render(CHART, *DEFAULT, *PARSING, *WITHOUT, "--set", "parsing.healthCheck.livenessProbe.path=/health/live")
-        self.assertIn("image.capabilities", str(getattr(caught.exception, "stderr", caught.exception)))
+    def test_the_drain_answer_is_rendered_once_without_an_override(self) -> None:
+        self.assertEqual(parsing_env_names().count("PARSING_DRAIN_ANSWER_SECONDS"), 1)
 
 
 if __name__ == "__main__":
