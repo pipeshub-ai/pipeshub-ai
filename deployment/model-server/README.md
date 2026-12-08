@@ -27,6 +27,18 @@ the image and the model are downloaded.
 
 On the model machine (it needs Docker, `curl` and `python3`), from a checkout of this repository (the package uses `deployment/docker-compose/scripts/local-ai-model.sh` to download and check the model):
 
+For `gpu_small` and `gpu_large` the machine also needs, on Linux, the NVIDIA driver and the
+[NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+registered with Docker (`sudo nvidia-ctk runtime configure --runtime=docker`, then restart Docker). Docker alone
+cannot give a container the GPU. Check that a container sees it before you run the script:
+
+```bash
+docker run --rm --gpus all ubuntu nvidia-smi
+```
+
+If that fails, fix it first: the script downloads the model and removes a running CPU server before it starts the GPU
+one, which would then not start.
+
 ```bash
 cd deployment/model-server
 ./install-model-server.sh --mode cpu            # or gpu_small, gpu_large; --bind <private ip> --port <n>
@@ -69,15 +81,23 @@ key works in the form: the app sends the real one).
 
 ## Firewall
 
-Allow the model port from the PipesHub host's address only, for example with `ufw`:
+Only the PipesHub host should reach the model port. On Linux, Docker publishes the port through its own rules, ahead
+of `ufw` and `firewalld`, so a `ufw deny` does not block it. The bind address limits which interface listens, not who
+connects: any host on that private network can reach it. Add the rule to Docker's `DOCKER-USER` chain, which Docker
+evaluates before its own (the iptables backend, Docker's default):
 
 ```bash
-sudo ufw allow from <PipesHub host ip> to any port 8080 proto tcp
-sudo ufw deny 8080/tcp
+# Drops new connections to the model port from any address but the PipesHub host's; use your --port for 8080.
+sudo iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 8080 --ctdir ORIGINAL \
+  ! -s <PipesHub host ip> -j DROP
 ```
 
-Docker publishes ports through its own iptables rules, ahead of `ufw`'s; the bind address already limits the port to
-the private interface. On a cloud VM, also restrict the port in its security group to the PipesHub host.
+`--ctorigdstport` matches the published port (Docker has rewritten the destination by then), and `--ctdir ORIGINAL`
+leaves the server's replies alone. The rule is lost on reboot: save it with your distribution's tool (for example
+`sudo netfilter-persistent save` on Debian and Ubuntu). With Docker's nftables firewall backend, which has no
+`DOCKER-USER` chain, enforce the rule in front of the machine instead: a network firewall, or the security group of a
+cloud VM (restrict it there on a cloud VM in any case). The API key still protects every request. See Docker's
+[packet filtering and firewalls](https://docs.docker.com/engine/network/packet-filtering-firewalls/).
 
 ## Key rotation
 

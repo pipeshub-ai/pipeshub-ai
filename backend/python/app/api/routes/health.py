@@ -826,11 +826,28 @@ async def _private_mode_refusal(model_type: str, config: dict) -> JSONResponse |
             config_service, model_type, str(config.get("provider") or ""), config, what="model"
         )
     except ModelNotAllowedError as refused:
-        return _ai_mode_refusal(400, _settings_wording(refused), "AI_MODE_MODEL_NOT_LOCAL")
+        # The configuration-error shape: Node shows ``message``, and reads a 400 marked "not healthy" as an
+        # embedding change refused for the vectors already stored.
+        return JSONResponse(
+            status_code=400,
+            content={
+                "status": "error",
+                "message": _settings_wording(refused),
+                "error": _settings_wording(refused),
+                "code": "AI_MODE_MODEL_NOT_LOCAL",
+                "timestamp": get_epoch_timestamp_in_ms(),
+            },
+        )
     except (LLMUnavailableError, LLMNotConfiguredError, AISettingsUnavailableError):
-        return _ai_mode_refusal(
-            503, "This workspace's AI mode could not be read just now, so nothing was sent to the model. Try again.",
-            "AI_MODE_UNREADABLE",
+        # A string ``detail`` is how Node tells a 503 sent before any check ran (``unavailableBeforeCheck``) from a
+        # check's own answer, so the outage is relayed as one and never as a refused setting.
+        return JSONResponse(
+            status_code=503,
+            content={
+                "detail": "This workspace's AI mode could not be read just now, so nothing was sent to the model. "
+                "Try again.",
+                "code": "AI_MODE_UNREADABLE",
+            },
         )
     return None
 
@@ -843,18 +860,6 @@ def _settings_wording(refused: Exception) -> str:
     return (
         f"This model can't be used here, because {reason}. If it runs on this network, mark it local; "
         "otherwise choose a model that does."
-    )
-
-
-def _ai_mode_refusal(status: int, message: str, code: str) -> JSONResponse:
-    return JSONResponse(
-        status_code=status,
-        # `details.error_code` is the field Node relays to the settings dialog and API clients as `error.reasonCode`
-        # (`cm_controller.ts` `throwUnlessHealthy`); the top-level `code` is kept for callers that read it.
-        content={
-            "status": "not healthy", "error": message, "code": code, "details": {"error_code": code},
-            "timestamp": get_epoch_timestamp_in_ms(),
-        },
     )
 
 

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from pydantic import ValidationError
+from starlette.datastructures import QueryParams
 
 from app.agents.actions.knowledge_graph.ops.search import execute_search
 from app.agents.chat_modes.prefetch import prefetch_retrieval
@@ -150,7 +151,7 @@ async def test_the_assistant_chat_route_puts_the_flag_in_the_turn_dict() -> None
 
     request = MagicMock()
     request.state.user = {"orgId": "org-1", "userId": "user-1", "email": "u@corp.com"}
-    request.query_params = {"sendUserInfo": True}
+    request.query_params = QueryParams("sendUserInfo=true")
     request.app.container.logger.return_value = MagicMock()
     graph = MagicMock()
     graph.get_user_by_user_id = AsyncMock(return_value={"id": "user-key"})

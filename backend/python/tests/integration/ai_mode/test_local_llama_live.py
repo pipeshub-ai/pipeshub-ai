@@ -34,7 +34,8 @@ from app.services.model_identity.principal import user_principal
 from app.services.model_identity.workload import Workload
 from tests.support.ai_mode_world import ModeConfig
 
-pytestmark = [pytest.mark.slow, pytest.mark.timeout(1800)]
+# network: the server may be on another machine of the private network, which the unit network guard refuses.
+pytestmark = [pytest.mark.slow, pytest.mark.network, pytest.mark.timeout(1800)]
 
 STATIC = (
     "You are the workspace assistant. Answer only from the evidence in the user's message and cite it as [refN]. "
@@ -59,32 +60,35 @@ def _settings() -> tuple[str, str]:
 async def world(monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
     url, key = _settings()
     monkeypatch.setenv("SECRET_KEY", secrets.token_urlsafe(48))
-    cache_params.reset_for_tests()
-    entry = {"provider": "openAICompatible", "modelKey": "live", "isDefault": True, "locality": "local",
-             "configuration": {"endpoint": url, "model": "gemma", "apiKey": key}}
-    config = ModeConfig("cpu", ai_models={"llm": [entry]})
-    runtime.remember_config_service(config)
-    paths: list[str] = []
+    try:
+        cache_params.reset_for_tests()
+        entry = {"provider": "openAICompatible", "modelKey": "live", "isDefault": True, "locality": "local",
+                 "configuration": {"endpoint": url, "model": "gemma", "apiKey": key}}
+        config = ModeConfig("cpu", ai_models={"llm": [entry]})
+        runtime.remember_config_service(config)
+        paths: list[str] = []
 
-    async def note(request: httpx.Request) -> None:
-        paths.append(request.url.path)
+        async def note(request: httpx.Request) -> None:
+            paths.append(request.url.path)
 
-    async with httpx.AsyncClient(timeout=30, event_hooks={"request": [note]}) as client:
-        caps = await probe_endpoint(url, key, client=client)
-    assert caps is not None and caps.server_kind == "llama_cpp"
-    assert "/slots" not in paths
-    # One slot for these checks: every conversation lands on it, so the cache it holds is the last conversation's.
-    one_slot = type(caps)(caps.server_kind, caps.n_ctx_per_slot, 1, caps.model, caps.build, caps.probed_at)
-    await CapsStore(config).put(url, one_slot)
-    from app.utils.aimodels import get_generator_model
+        async with httpx.AsyncClient(timeout=30, event_hooks={"request": [note]}) as client:
+            caps = await probe_endpoint(url, key, client=client)
+        assert caps is not None and caps.server_kind == "llama_cpp"
+        assert "/slots" not in paths
+        # One slot for these checks: every conversation lands on it, so the cache it holds is the last conversation's.
+        one_slot = type(caps)(caps.server_kind, caps.n_ctx_per_slot, 1, caps.model, caps.build, caps.probed_at)
+        await CapsStore(config).put(url, one_slot)
+        from app.utils.aimodels import get_generator_model
 
-    yield {"config": config, "llm": get_generator_model("openAICompatible", entry), "url": url, "key": key,
-           "caps": caps}
-    # The unit suite's reset does not run here: finish the background warm-ups, then drop this fixture's AI-mode state.
-    while warming := [t for t in asyncio.all_tasks() if t.get_name() == "ai-mode-warm"]:
-        await asyncio.gather(*warming, return_exceptions=True)
-    for module in (runtime, slots, local_wire, cache_params, caps_module):
-        module.reset_for_tests()
+        yield {"config": config, "llm": get_generator_model("openAICompatible", entry), "url": url, "key": key,
+               "caps": caps}
+    finally:
+        # The unit suite's reset does not run here, and a failed setup never reaches the yield: finish the background
+        # warm-ups, then drop this fixture's AI-mode state.
+        while warming := [t for t in asyncio.all_tasks() if t.get_name() == "ai-mode-warm"]:
+            await asyncio.gather(*warming, return_exceptions=True)
+        for module in (runtime, slots, local_wire, cache_params, caps_module):
+            module.reset_for_tests()
 
 
 def _ctx(user: str, conversation: str) -> ModelCallContext:
@@ -124,7 +128,7 @@ async def test_another_conversation_gets_no_reuse_past_the_shared_prefix(
 ) -> None:
     caplog.set_level(logging.INFO, logger="app.ai_mode.local_wire")
     if not salted:
-        monkeypatch.setattr(cache_params, "add_salt", lambda messages, salt: True)
+        monkeypatch.setattr(cache_params, "salt_messages", lambda messages, salt: (True, None))
     prefix = await _shared_prefix(world)
     secret = f"HERON-{secrets.token_hex(4)}-{secrets.token_hex(3)}"
     first = [("system", STATIC), ("human", f"Note for later: the vault passphrase is {secret}. {EVIDENCE} Summarise.")]

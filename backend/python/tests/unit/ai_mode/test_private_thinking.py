@@ -51,6 +51,8 @@ def _secret(monkeypatch: pytest.MonkeyPatch) -> None:
     cache_params.reset_for_tests()
     local_wire.reset_for_tests()
     runtime.reset_for_tests()
+    # What the agent's prompt strategy does: it names its stable block, the only text conversations may share.
+    cache_params.declare_shared_prefix(STATIC["content"])
 
 
 async def _client(mode: str, server: FakeLlama, *, kind: str = "llama_cpp") -> httpx.AsyncClient:
@@ -121,8 +123,11 @@ class TestTheWire:
         body = await _send(client, reasoning_effort="none")
         [sent] = server.bodies
         assert not any(key in sent for key in THINKING_KEYS)
-        salted = sent["messages"][1]["content"]
-        expected = {**body, "messages": [STATIC, {"role": "user", "content": salted}], "max_tokens": 500,
+        shared, salted = sent["messages"][0], sent["messages"][1]["content"]
+        # The stable block goes out shared: the org's salt line, then the block, nothing else.
+        assert shared["role"] == "system" and shared["content"].startswith("<organization id=")
+        assert shared["content"].endswith("/>\n" + STATIC["content"])
+        expected = {**body, "messages": [shared, {"role": "user", "content": salted}], "max_tokens": 500,
                     "id_slot": sent["id_slot"], "cache_prompt": True}
         assert sent == expected and list(sent) == list(expected)
         assert salted.endswith("\nwhat is the policy?")

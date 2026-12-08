@@ -63,6 +63,10 @@ from app.modules.retrieval.narrowing_chunks import (
     join_flags,
     merge_chunk_responses,
 )
+from app.modules.retrieval.query_embed_rate import (
+    apply_query_limits,
+    reporting_throttles,
+)
 from app.modules.retrieval.query_embedding_cache import QueryEmbeddingCache
 from app.modules.retrieval.record_cut import (
     RecordCut,
@@ -109,6 +113,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     requested_scope_ids,
 )
 from app.services.llm_gateway.embedding_gateway import EmbeddingGateway
+from app.services.llm_gateway.fleet_breaker import install_secret_bound
 from app.services.model_identity.call_context import narrow_workload
 from app.services.model_identity.workload import Workload
 from app.services.permissions import access_status
@@ -136,8 +141,9 @@ from app.services.vector_db.sparse_embeddings import SparseEmbedder
 from app.services.vector_db.strategy import ContextAxis, QueryContext
 from app.sources.client.http.exception.exception import VectorDBEmptyError
 from app.utils.aimodels import (
-    embedding_config_hash,
+    embedding_client_key,
     is_local_cpu_embedding_provider,
+    rate_limit_of,
 )
 from app.utils.chat_helpers import (
     GRAPH_BATCH_CHUNK_SIZE,
@@ -667,6 +673,9 @@ class RetrievalService:
     # Local models may load or download on first use, so their queries get no deadline.
     # A class default, so an instance built without __init__ (as some tests do) has it too.
     _cached_embedding_is_local = True
+    # What the cached client was built under: whether its config carried a limit, and whether the install secret was bound.
+    _cached_embedding_limited = False
+    _cached_rate_secret_bound = False
     _shadow = None
     _planner = None
     _ai_mode_resolver = None
@@ -851,16 +860,27 @@ class RetrievalService:
                 config_node_constants.AI_MODELS.value, use_cache=use_cache
             )
             embedding_configs = (ai_models or {}).get("embedding")
-            config_hash = embedding_config_hash(embedding_configs)
+            config_hash = embedding_client_key(embedding_configs)
 
             selected_config = (
                 next((c for c in embedding_configs if c.get("isDefault", False)), embedding_configs[0])
                 if embedding_configs
                 else None
             )
+            # Limits are applied in place and never rebuild a client. A failed read (None) leaves the registry alone: only a
+            # successful read without a limit clears one.
+            limited = (
+                apply_query_limits(self.config_service, selected_config)
+                if ai_models is not None and selected_config is not None
+                else False
+            )
             if (
                 self._cached_dense_embeddings is not None
                 and self._cached_embedding_config_hash == config_hash
+                # Rebuilt only when a limit flips the local classification, or when the install secret was bound after
+                # the client was built (its bucket key was made without it).
+                and self._cached_embedding_limited == limited
+                and self._cached_rate_secret_bound == install_secret_bound()
             ):
                 # A pin saved after the client was built binds it from the next query on (MG-15).
                 await require_embeddings_placement(self.config_service, selected_config)
@@ -870,8 +890,11 @@ class RetrievalService:
                 if (
                     self._cached_dense_embeddings is not None
                     and self._cached_embedding_config_hash == config_hash
+                    and self._cached_embedding_limited == limited
+                    and self._cached_rate_secret_bound == install_secret_bound()
                 ):
                     return self._cached_dense_embeddings
+                secret_bound = install_secret_bound()
 
                 if selected_config is None:
                     self.logger.info("No embedding config found; using default embedding model")
@@ -880,14 +903,27 @@ class RetrievalService:
                 else:
                     provider = selected_config["provider"]
                     self.logger.info(f"Using embedding provider: {provider}")
-                    dense_embeddings = await build_embeddings(self.config_service, selected_config)
-                    is_local = is_local_cpu_embedding_provider(
-                        provider, (selected_config.get("configuration") or {}).get("endpoint")
+                    # A client with a limit does not repeat a throttled request inside its SDK: the retry loop
+                    # that resends it reports each 429, so the pause reaches indexing.
+                    dense_embeddings = await build_embeddings(
+                        self.config_service, selected_config, sdk_retries=0 if limited else None
                     )
+                    is_local = is_local_cpu_embedding_provider(
+                        provider,
+                        (selected_config.get("configuration") or {}).get("endpoint"),
+                        rate_limit=rate_limit_of(selected_config.get("configuration")),
+                    )
+
+                if selected_config is not None and install_secret_bound() != secret_bound:
+                    # The secret was bound while the client was being built: the limits above were registered under the key
+                    # made without it, and this query would go out uncounted. Register them under the key it resolves now.
+                    apply_query_limits(self.config_service, selected_config)
 
                 self._cached_dense_embeddings = dense_embeddings
                 self._cached_embedding_config_hash = config_hash
                 self._cached_embedding_is_local = is_local
+                self._cached_embedding_limited = limited
+                self._cached_rate_secret_bound = secret_bound
                 return dense_embeddings
         except (ModelNotAllowedError, LLMUnavailableError):
             # Says why nothing was embedded; folded into ``None`` it would read as "no embedding model".
@@ -3333,7 +3369,10 @@ class RetrievalService:
             if cache is not None and (cached := cache.get(org_id, config_hash, text)) is not None:
                 return cached
             vector = await asyncio.wait_for(await_with_retry(
-                lambda: asyncio.wait_for(dense_embeddings.aembed_query(text), timeout=attempt_timeout),
+                # A provider 429 pauses the key for the fleet; this search still retries and answers as before.
+                lambda: reporting_throttles(
+                    dense_embeddings, asyncio.wait_for(dense_embeddings.aembed_query(text), timeout=attempt_timeout)
+                ),
                 max_retries=_RETRIEVAL_EMBED_MAX_RETRIES,
                 operation="aembed_query",
                 service_name="retrieval",

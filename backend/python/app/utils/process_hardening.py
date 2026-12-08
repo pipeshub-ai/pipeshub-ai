@@ -6,6 +6,8 @@ import os
 import sys
 from collections.abc import Iterator, MutableMapping
 
+from app.utils.env_utils import hf_hub_offline
+
 logger = logging.getLogger(__name__)
 
 _PR_SET_DUMPABLE = 4
@@ -42,6 +44,18 @@ def use_bundled_tiktoken_encodings(environ: MutableMapping[str, str] = os.enviro
             "LiteLLM's bundled tiktoken encodings not found; set TIKTOKEN_CACHE_DIR to a folder holding cl100k_base "
             "or tiktoken will download it at first use"
         )
+
+
+def use_bundled_litellm_price_map(environ: MutableMapping[str, str] = os.environ) -> None:
+    """Skip LiteLLM's model price download when this install runs offline, keeping an operator's explicit value.
+
+    LiteLLM fetches its price map from GitHub the first time it is imported unless ``LITELLM_LOCAL_MODEL_COST_MAP``
+    is ``"True"`` (``"1"`` still fetches); on an install with no internet that is a blocked request at every start.
+    The install is offline when ``HF_HUB_OFFLINE`` / ``TRANSFORMERS_OFFLINE`` say so; a connected install is untouched
+    and keeps getting current prices. Call before anything imports litellm.
+    """
+    if hf_hub_offline(environ):
+        _ = environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
 
 def mark_process_non_dumpable() -> bool:

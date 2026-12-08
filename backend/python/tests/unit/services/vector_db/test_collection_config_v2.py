@@ -55,6 +55,7 @@ if TYPE_CHECKING:
 _ALL_ENVS = (
     sl.PRESET_ENV, sl.QUANTIZATION_ENV, sl.BINARY_ENCODING_ENV, sl.BINARY_QUERY_ENCODING_ENV,
     sl.TURBO_BITS_ENV, *sl.TIER_ENVS.values(), QDRANT_OVERSAMPLING_ENV, q.QDRANT_DENSE_DATATYPE_ENV,
+    q.QDRANT_MAX_SEGMENT_SIZE_KB_ENV,
 )
 
 
@@ -303,6 +304,8 @@ class TestQdrantCreate:
 
     def test_payload_index_params(self) -> None:
         assert q.payload_index_params({"type": "keyword"}) == KeywordIndexParams(type="keyword")
+        # A new collection's keyword index without a tier is asked for on disk (CollectionRegistry).
+        assert q.payload_index_params({"type": "keyword", "on_disk": True}) == KeywordIndexParams(type="keyword", on_disk=True)
         assert q.payload_index_params({"type": "integer"}) == PayloadSchemaType.INTEGER
         cold = q.payload_index_params({"type": "keyword", "memory": "cold"})
         assert cold.memory == Memory.COLD and cold.on_disk is True
@@ -313,7 +316,10 @@ class TestQdrantCreate:
 # ---- Qdrant: reconcile -------------------------------------------------------------------------------------------------------
 
 
-def _info(quantization=None, *, hnsw=None, dense=None, sparse_index=None, payload=None, threads=1) -> SimpleNamespace:
+def _info(
+    quantization=None, *, hnsw=None, dense=None, sparse_index=None, payload=None, threads=1,
+    segment_cap=q.DEFAULT_MAX_SEGMENT_SIZE_KB,
+) -> SimpleNamespace:
     return SimpleNamespace(
         status="green",
         optimizer_status="ok",
@@ -324,7 +330,7 @@ def _info(quantization=None, *, hnsw=None, dense=None, sparse_index=None, payloa
                 payload=payload,
             ),
             hnsw_config=hnsw or HnswConfig(m=16, ef_construct=256, full_scan_threshold=10000, on_disk=True),
-            optimizer_config=SimpleNamespace(max_optimization_threads=threads),
+            optimizer_config=SimpleNamespace(max_optimization_threads=threads, max_segment_size=segment_cap),
             quantization_config=quantization,
         ),
     )
@@ -451,8 +457,25 @@ class TestQdrantReconcile:
 
     def test_threads_come_first(self, monkeypatch) -> None:
         monkeypatch.setenv(sl.PRESET_ENV, "low_memory")
-        fields = [p.field for p in q._pending_storage_patches(_info(_int8(), threads=None), _low_memory())]
-        assert fields == ["optimizers.max_optimization_threads", "quantization", "hnsw.memory"]
+        fields = [p.field for p in q._pending_storage_patches(_info(_int8(), threads=None, segment_cap=None), _low_memory())]
+        assert fields == [
+            "optimizers.max_optimization_threads", "optimizers.max_segment_size", "quantization", "hnsw.memory",
+        ]
+
+    def test_an_uncapped_collection_gets_the_segment_cap(self) -> None:
+        (patch,) = q._pending_storage_patches(_info(_int8(), segment_cap=None), CollectionConfig())
+        assert patch.field == "optimizers.max_segment_size"
+        assert patch.kwargs["optimizers_config"].model_dump(exclude_none=True) == {"max_segment_size": 300_000}
+
+    def test_the_operator_cap_replaces_another(self, monkeypatch) -> None:
+        monkeypatch.setenv(q.QDRANT_MAX_SEGMENT_SIZE_KB_ENV, "1000000")
+        (patch,) = q._pending_storage_patches(_info(_int8()), CollectionConfig())
+        assert patch.kwargs["optimizers_config"].max_segment_size == 1_000_000
+
+    def test_a_cap_left_to_qdrant_moves_nothing(self, monkeypatch) -> None:
+        monkeypatch.setenv(q.QDRANT_MAX_SEGMENT_SIZE_KB_ENV, "0")
+        assert q._pending_storage_patches(_info(_int8(), segment_cap=None), CollectionConfig()) == []
+        assert q._pending_storage_patches(_info(_int8(), segment_cap=123_456), CollectionConfig()) == []
 
     async def test_a_live_float32_collection_is_left_alone(self) -> None:
         # The float16 default applies at creation only: reconcile neither patches the datatype nor recreates.

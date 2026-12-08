@@ -27,3 +27,14 @@ VECTOR_DB_MEMORY_INSUFFICIENT = METRICS_BACKEND.gauge(
     "1 while the estimated search working set is larger than the vector database's memory",
     ["store"],
 )
+VECTOR_DB_MEMORY_WRITE_NEEDED = METRICS_BACKEND.gauge(
+    "pipeshub_vector_db_memory_write_needed_bytes",
+    "Estimated memory the vector database needs while indexing: the search figure plus the page cache the largest "
+    "segment merge reads",
+    ["store"],
+)
+VECTOR_DB_MEMORY_WRITE_INSUFFICIENT = METRICS_BACKEND.gauge(
+    "pipeshub_vector_db_memory_write_insufficient",
+    "1 while the estimated memory for indexing is larger than the vector database's memory",
+    ["store"],
+)

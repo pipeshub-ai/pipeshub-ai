@@ -36,10 +36,12 @@ export interface LicenseClockMark {
 /**
  * The time every license decision is made at. Normally the server clock; once
  * the clock reads more than the tolerance behind the last check, it counts on
- * from that check by the time that has passed since, so setting the clock back
- * gains nothing. `runningMs` is that time as measured by the process's own
- * running clock, which setting the system clock does not move; without it a
- * clock pushed back again before each check would hold license time still.
+ * from that check by `runningMs`, the time the process's own running clock
+ * measured since (setting the system clock does not move it), so setting the
+ * clock back gains nothing. Without `runningMs` (after a restart) it counts on
+ * by the wall clock only where that is ahead of the check's clock reading; a
+ * clock pushed back again before each check then holds license time still
+ * until the next check saves a mark this process can measure from.
  * Never earlier than the newest license PipesHub signed, less the clock skew an
  * upload is allowed.
  */
@@ -60,7 +62,10 @@ export function licenseTime(
     at =
       last - now <= CLOCK_ROLLBACK_TOLERANCE_MS
         ? Math.max(now, last + measured)
-        : last + Math.max(0, now - (mark?.clock?.getTime() ?? now), measured);
+        : runningMs === null
+          ? last + Math.max(0, now - (mark?.clock?.getTime() ?? now))
+          : // Measured time only: a wall clock that moved back and partly forward again is no measure of what passed.
+            last + measured;
   }
   const signed = licenses.map(
     (license) => license.issuedAt.getTime() - ISSUED_AT_LEEWAY_MS,

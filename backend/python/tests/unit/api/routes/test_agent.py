@@ -9,6 +9,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
+from starlette.datastructures import QueryParams
 
 from app.utils.user_messages import DATABASE_UNREACHABLE
 from tests.support.agent_versions import versions_beside
@@ -172,7 +173,7 @@ class TestGetUserContext:
         from app.api.routes.agent import _get_user_context
         request = MagicMock()
         request.state.user = {"userId": "u1", "orgId": "o1"}
-        request.query_params = {"sendUserInfo": True}
+        request.query_params = QueryParams("sendUserInfo=true")
         ctx = _get_user_context(request)
         assert ctx["userId"] == "u1"
         assert ctx["orgId"] == "o1"
@@ -1451,7 +1452,7 @@ class TestGetUserContextExtended:
         from app.api.routes.agent import _get_user_context
         request = MagicMock()
         request.state.user = {"userId": "u1", "orgId": "o1"}
-        request.query_params = {"sendUserInfo": False}
+        request.query_params = QueryParams("sendUserInfo=false")
         ctx = _get_user_context(request)
         assert ctx["userId"] == "u1"
 

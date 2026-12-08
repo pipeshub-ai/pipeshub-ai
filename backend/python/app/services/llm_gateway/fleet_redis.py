@@ -71,10 +71,15 @@ async def open_fleet_redis(logger: Any, redis_config: Any) -> tuple[FleetRedis, 
     return FleetRedis(registry.client, registry.provider.key_namespace), registry
 
 
-async def fleet_redis_config(config_service: Any) -> Any:  # noqa: ANN401 - ConfigurationService -> RedisConfig
+async def fleet_redis_config(config_service: Any, *, raise_on_error: bool = False) -> Any:  # noqa: ANN401 - ConfigurationService -> RedisConfig
     """The Redis every service's fleet breaker and pause budget live in: the configured one, whatever the message broker.
     It must be the same server in every process, so it is never a default chosen by broker type (a PostgreSQL broker
-    does not mean Redis is on localhost); with nothing stored, the configuration falls back to the Redis environment."""
+    does not mean Redis is on localhost); with nothing stored, the configuration falls back to the Redis environment.
+
+    ``raise_on_error`` makes a failed read raise instead of reading as "nothing stored": a caller that binds a store for
+    good (the query service) must not settle on the environment's Redis because the configuration store was briefly down."""
+    if raise_on_error:
+        return await config_service.get_redis_config(raise_on_error=True)
     return await config_service.get_redis_config()
 
 

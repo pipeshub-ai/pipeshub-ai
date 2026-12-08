@@ -4,6 +4,7 @@ health check, and a client built earlier and kept (where only the per-request ho
 
 from __future__ import annotations
 
+import json
 import logging
 import secrets
 from types import SimpleNamespace
@@ -95,6 +96,28 @@ async def test_the_model_gateway_refuses_a_cloud_route() -> None:
         await access.resolve("org-1", PinnedRoute("openai", "gpt-4o", config_key="cloud", config_model="gpt-4o"))
 
 
+@pytest.mark.parametrize(("mode", "fail_reads", "refusal"), [
+    ("tpu_huge", False, "RouteNotConfigured"), ("cpu", True, "AccessPolicyUnavailable"),
+], ids=["unknown-mode", "unreadable-mode"])
+async def test_the_model_gateway_answers_an_undecided_mode_in_its_own_error_contract(
+    mode: str, fail_reads: bool, refusal: str,
+) -> None:
+    from app.harness.access.configured import ConfiguredModelAccess
+    from harness_core.access import errors
+
+    runtime.reset_for_tests()
+    config = ModeConfig(mode, ai_models={"llm": [LOCAL]})
+    config.fail_reads = fail_reads
+    runtime.remember_config_service(config)
+
+    async def transports(*_: object) -> object:
+        raise AssertionError("no transport may be built")
+
+    access = ConfiguredModelAccess(config, transports=transports)  # type: ignore[arg-type]
+    with pytest.raises(getattr(errors, refusal)):
+        await access._private_mode_allows("org-1", "openAICompatible", LOCAL)
+
+
 async def test_a_health_check_of_a_cloud_model_is_refused_before_it_runs() -> None:
     from app.api.routes import health
 
@@ -102,9 +125,13 @@ async def test_a_health_check_of_a_cloud_model_is_refused_before_it_runs() -> No
     for model_type, entry in (("llm", CLOUD_MM), ("embedding", CLOUD_EMBEDDING)):
         response = await health._settings_refusal(model_type, entry)
         assert response is not None and response.status_code == 400
+        body = json.loads(response.body)
+        assert body["message"] == body["error"] and body["code"] == "AI_MODE_MODEL_NOT_LOCAL"
     assert config.reads
 
-async def test_a_kept_client_built_in_cloud_mode_sends_nothing_after_the_switch() -> None:
+
+@pytest.mark.parametrize("model_type", ["llm", "embedding"])
+async def test_a_kept_client_built_in_cloud_mode_sends_nothing_after_the_switch(model_type: str) -> None:
     """A service that built its model before the switch (search's process-wide model) only meets the request hook."""
     from app.services.llm_gateway.wire import find_http_clients
     from app.utils.aimodels import get_embedding_model, get_generator_model
@@ -112,9 +139,9 @@ async def test_a_kept_client_built_in_cloud_mode_sends_nothing_after_the_switch(
     config = ModeConfig("cloud")
     runtime.remember_config_service(config)
     sent: list[httpx.Request] = []
-    models = [get_generator_model("openAI", CLOUD_MM), get_embedding_model("openAI", CLOUD_EMBEDDING)]
-    clients = [c for m in models for c in find_http_clients(m) if isinstance(c, httpx.AsyncClient)]
-    assert clients
+    model = get_generator_model("openAI", CLOUD_MM) if model_type == "llm" else get_embedding_model("openAI", CLOUD_EMBEDDING)
+    clients = [c for c in find_http_clients(model) if isinstance(c, httpx.AsyncClient)]
+    assert clients, f"no async client found for the {model_type} model"
     originals = [c._transport for c in clients]
     try:
         for client in clients:

@@ -874,12 +874,14 @@ class TestRunAgentLoopStream:
         ]
         captured: dict[str, Any] = {}
 
-        async def _fake_create(self, context, llm, chat_mode, *, query, model_name="", session_id=None, model_key=None):
+        async def _fake_create(
+            self, context, llm, chat_mode, *, query, model_name="", session_id=None, model_key=None,
+        ) -> tuple[Any, MagicMock, MagicMock, list[Any]]:
             failed = MagicMock(success=False, error="LLM call failed: timeout", output=None, error_code="model_busy")
             failed.error_detail = "LLM call failed: APITimeoutError: Request timed out."
             return _stream_agent(failed, events=events_to_yield), MagicMock(), MagicMock(), []
 
-        async def _fake_finalizer_run(self, **kwargs: Any) -> dict[str, Any]:
+        async def _fake_finalizer_run(self, **kwargs: Any) -> dict[str, Any]:  # noqa: ANN401 - AnswerFinalizer.run's keywords
             captured.update(kwargs)
             await kwargs["event_sink"].write({"event": "complete", "data": {"answer": ""}})
             return {"answer": ""}

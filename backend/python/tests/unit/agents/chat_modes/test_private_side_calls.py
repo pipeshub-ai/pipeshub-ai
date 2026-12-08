@@ -95,18 +95,19 @@ class TestSearchRewrite:
 
 
 class TestBuiltAgents:
-    def test_cpu_refuses_an_agent_turn_with_its_code(self) -> None:
+    @pytest.mark.parametrize("mode", ["cpu", "gpu_small"])
+    def test_cpu_and_gpu_small_refuse_an_agent_turn_with_its_code(self, mode: str) -> None:
         from app.api.routes.agent import refuse_agents_off_by_mode
 
         with pytest.raises(HTTPException) as refused:
-            refuse_agents_off_by_mode(_profile("cpu"), "agent-key-1")
+            refuse_agents_off_by_mode(_profile(mode), "agent-key-1")
         # The shape Node relays as the refusal's code (`ai-stream.ts` `refusalFrom`): a 400 with `detail.code`.
         assert refused.value.status_code == 400
         detail: Any = refused.value.detail
         assert detail["code"] == "AI_MODE_AGENTS_OFF"
         assert detail["message"].startswith("Agents are turned off")
 
-    @pytest.mark.parametrize("profile", [CLOUD_PROFILE, _profile("gpu_small"), _profile("gpu_large")])
+    @pytest.mark.parametrize("profile", [CLOUD_PROFILE, _profile("gpu_large")])
     def test_other_modes_run_agents(self, profile: ChatProfile) -> None:
         from app.api.routes.agent import refuse_agents_off_by_mode
 
