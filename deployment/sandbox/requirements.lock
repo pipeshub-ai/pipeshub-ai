@@ -2,7 +2,7 @@
 # Install with pip install --require-hashes --no-deps -r requirements.lock.
 # CPython 3.12 on Linux (x86_64, aarch64).
 # inputs-sha256: 71d967b7cd9596d0f0b09de62210683f4edbb6aa5aa25e255d7facdb873ce56c
-# exclude-newer: 2026-11-27T00:00:00Z
+# exclude-newer: 2026-12-01T00:00:00Z
 
 cairocffi==1.7.1 ; (python_full_version < '3.13' and platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (python_full_version < '3.13' and platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') \
     --hash=sha256:2e48ee864884ec4a3a34bfa8c9ab9999f688286eb714a15a43ec9d068c36557b \
