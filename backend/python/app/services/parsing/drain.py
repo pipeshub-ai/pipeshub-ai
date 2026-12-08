@@ -34,6 +34,8 @@ DEFAULT_DRAIN_ANSWER_SECONDS = 60.0
 # How long the marked answer waits for a parse cut at the deadline to unwind. The answer interval is set 20 s under the
 # kill, so this keeps the answer well inside it.
 CANCEL_CLEANUP_WAIT_S = 5.0
+# How long the service's shutdown waits for the clean-up of parses cut at the deadline, before it closes what they write through.
+UNWIND_JOIN_SECONDS = 20.0
 # Parses cut at the deadline that are still unwinding after their answer went out: held so they are not collected.
 _unwinding: set[asyncio.Task[Any]] = set()
 _WRAPPED = "_parsing_drain_wrapped"
@@ -172,6 +174,7 @@ async def until_drain_deadline(parse: Coroutine[Any, Any, JSONResponse]) -> JSON
         return draining_response()
     work = spawn_in_request(parse, name="parse")
     stopping = spawn_in_request(notice.wait(), name="parse-drain-notice")
+    cancelled_at_deadline = False
     try:
         await asyncio.wait({work, stopping}, return_when=asyncio.FIRST_COMPLETED)
         if not work.done():
@@ -179,6 +182,7 @@ async def until_drain_deadline(parse: Coroutine[Any, Any, JSONResponse]) -> JSON
         if work.done():
             return work.result()
         work.cancel()
+        cancelled_at_deadline = True
         # The clean-up of a cancelled parse writes to the paid-output store, whose steps are each bounded far beyond the
         # margin left before the kill: the answer must not wait for all of it.
         await asyncio.wait({work}, timeout=CANCEL_CLEANUP_WAIT_S)
@@ -190,7 +194,9 @@ async def until_drain_deadline(parse: Coroutine[Any, Any, JSONResponse]) -> JSON
     except asyncio.CancelledError:
         # The request itself was cancelled: the parse goes with it, and its clean-up runs before this returns, as it
         # did when the parse ran in the request's own task.
-        work.cancel()
+        if not cancelled_at_deadline:
+            # A second cancel would cut short the clean-up the deadline's cancel already started.
+            work.cancel()
         await asyncio.wait({work})
         raise
     finally:
@@ -201,3 +207,13 @@ def _forget_unwound(task: asyncio.Task[Any]) -> None:
     _unwinding.discard(task)
     if not task.cancelled() and task.exception() is not None:
         logger.warning("A parse cut at the drain deadline failed while it unwound: %s", type(task.exception()).__name__)
+
+
+async def join_unwinding_parses(timeout: float) -> None:
+    """Wait up to *timeout* seconds for the parses cancelled at the deadline to finish their clean-up.
+
+    Called once from the service's shutdown, before it closes the pools and stores the clean-up writes through: the
+    answer did not wait for it, and uvicorn does not track the child task that runs it."""
+    pending = {task for task in _unwinding if not task.done()}
+    if pending:
+        await asyncio.wait(pending, timeout=timeout)

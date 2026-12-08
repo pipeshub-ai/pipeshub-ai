@@ -6,7 +6,7 @@ as any other failed attempt. Driven through the real service-path parse and the 
 from __future__ import annotations
 
 import logging
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import fakeredis
 import fakeredis.aioredis
@@ -89,9 +89,12 @@ async def test_one_refused_connection_after_a_mark_waits_longer() -> None:
     """A mark, one refused connection, and a budget that cannot fit another send: exactly two requests."""
     marked_now = marked()
     marked_now.headers["Retry-After"] = "0"
-    exc = await one_delivery(
-        [marked_now, CONNECT], tracker=_tracker(), client_kwargs={"read_timeout": 5.0, "retry_delay": 0.3}, record_budget=5.2,
-    )
+    # The client reads elapsed time from its own clock; frozen, the budget arithmetic is exact: the first resend fits
+    # (0 + 5.0 <= 5.2) and the next (0.3 + 5.0 > 5.2) does not, however long the worker is paused.
+    with patch("app.services.base_client.time", MagicMock(monotonic=lambda: 100.0)):
+        exc = await one_delivery(
+            [marked_now, CONNECT], tracker=_tracker(), client_kwargs={"read_timeout": 5.0, "retry_delay": 0.3}, record_budget=5.2,
+        )
     assert exc.sends == 2 and exc.delay_s == 30.0
 
 
@@ -159,3 +162,34 @@ async def test_the_cap_is_per_source_revision_when_the_bytes_sent_are_the_same(m
     assert out["failed"]
     out = await drive([[marked(), marked()]], tracker=tracker, file_content=capped, content_rev="rev-two", max_deliveries=3)
     assert [n["refund"] for n in out["nacks"]] == [True, True, True], out
+
+
+@pytest.mark.asyncio
+async def test_a_counter_that_fails_is_logged_as_a_text_free_failure_and_the_cut_is_counted(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Kills: a plain warning with the record id in its message and no failure fields.
+    from tests.support.log_capture import failure_line
+
+    class _Broken:
+        async def increment_and_check(self, key: str, limit: int) -> tuple[int, bool]:
+            raise ConnectionError("redis down SENTINEL-secret")
+
+    with caplog.at_level(logging.INFO):
+        exc = await one_delivery([marked(), marked()], tracker=_Broken())
+    assert not isinstance(exc, RequeueWithoutAttempt)  # counted as an attempt, as before
+    fields = failure_line(caplog.records, "index.parse_drain_count_failed", "unavailable", logging.WARNING, "SENTINEL-secret")
+    assert fields.get("record_id") == "r1"
+
+
+@pytest.mark.asyncio
+async def test_an_exhausted_limit_is_logged_with_its_values_as_fields(caplog: pytest.LogCaptureFixture) -> None:
+    from app.utils.logger import log_record_fields
+
+    tracker = _tracker()
+    with caplog.at_level(logging.INFO):
+        for _ in range(4):
+            await one_delivery([marked(), marked()], tracker=tracker)
+    lines = [r for r in caplog.records if r.getMessage() == "index.parse_drain_limit_reached"]
+    assert len(lines) == 1
+    assert log_record_fields(lines[0]).get("record_id") == "r1" and log_record_fields(lines[0]).get("count") == 4

@@ -190,6 +190,7 @@ from app.utils.cpu_offload import offload_if_large
 from app.utils.error_class import log_failure
 from app.utils.file_signatures import SIGNATURE_BYTES, match_metadata_file_signature
 from app.utils.indexing_timing import note, stage
+from app.utils.logging_fields import log_event
 from app.utils.spool import SpoolHandle
 from app.utils.table_row_memory import (
     PreviousRows,
@@ -391,10 +392,14 @@ class EventProcessor:
         try:
             count, _ = await tracker.increment_and_check(key, max(limit, 1))
         except Exception as counter_exc:
-            self.logger.warning("Could not count a drained parse of %s (%s); it is counted as an attempt", record_id, type(counter_exc).__name__)
+            # The cut is then counted as an attempt, as any other.
+            log_failure(
+                self.logger, "index.parse_drain_count_failed", counter_exc, level=logging.WARNING,
+                include_error_text=False, record_id=record_id,
+            )
             return None
         if count > limit:
-            self.logger.info("Parse of %s was cut by the parsing service stopping %d times; counted as an attempt", record_id, count)
+            log_event(self.logger, "index.parse_drain_limit_reached", level=logging.INFO, record_id=record_id, count=count)
             return None
         return ParseDrained(
             "The parsing service stopped while it was parsing this file; the file is parsed again without an attempt",

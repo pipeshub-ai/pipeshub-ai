@@ -3324,7 +3324,8 @@ async def _bind_drain_requeue_tracker(
                 event_processor = await event_processor
         event_processor.drain_requeue_tracker = retry_manager
     except Exception as exc:
-        logger.warning("Parses cut by the parsing service stopping will be counted as attempts: %s", type(exc).__name__)
+        # Parses cut by the parsing service stopping are then counted as attempts.
+        error_class.log_failure(logger, "index.drain_tracker_bind_failed", exc, level=logging.WARNING, include_error_text=False)
 
 
 async def start_kafka_consumers(

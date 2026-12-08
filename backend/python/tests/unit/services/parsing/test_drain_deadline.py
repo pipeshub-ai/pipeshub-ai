@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from app.services.parsing.drain import (
     CANCEL_CLEANUP_WAIT_S,
     DrainNotice,
+    join_unwinding_parses,
     reset_drain_notice,
     until_drain_deadline,
 )
@@ -157,3 +158,55 @@ def test_a_waiter_on_another_event_loop_is_woken_too() -> None:
 
     asyncio.run(wait_and_give_up())  # the first loop waits and goes away, the stop not begun
     assert asyncio.run(wait_then_set())  # a second loop waits on the same notice and is woken
+
+
+@pytest.mark.asyncio
+async def test_a_request_cancelled_while_the_deadline_clean_up_runs_does_not_cut_it_short(
+    monkeypatch: pytest.MonkeyPatch, notice: DrainNotice
+) -> None:
+    # Kills: a second cancel of the parse, which interrupts the manifest flush the deadline's cancel already started.
+    virtual_loop_time(monkeypatch)
+    parse = _Parse()
+    request = asyncio.ensure_future(until_drain_deadline(parse.run()))
+    await settle(parse.started.wait())
+    notice.set()
+    await asyncio.sleep(ANSWER_S + 1)  # the deadline has passed: the parse is cancelled and its clean-up is stalled
+    assert not request.done()
+    request.cancel()
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    parse.release_cleanup.set()
+    with pytest.raises(asyncio.CancelledError):
+        await settle(request)
+    assert parse.cleaned.is_set()  # the clean-up ran to its end
+
+
+@pytest.mark.asyncio
+async def test_shutdown_waits_for_the_clean_up_of_a_cut_parse(monkeypatch: pytest.MonkeyPatch, notice: DrainNotice) -> None:
+    # Kills: a shutdown that closes the stores while a cut parse is still flushing through them.
+    virtual_loop_time(monkeypatch)
+    parse = _Parse()
+    answer = asyncio.ensure_future(until_drain_deadline(parse.run()))
+    await settle(parse.started.wait())
+    notice.set()
+    assert (await settle(answer)).status_code == 503  # answered with the clean-up still running
+    joining = asyncio.ensure_future(join_unwinding_parses(60.0))
+    await asyncio.sleep(1)
+    assert not joining.done()  # the shutdown is held while the clean-up runs
+    parse.release_cleanup.set()
+    await settle(joining)
+    assert parse.cleaned.is_set()
+
+
+@pytest.mark.asyncio
+async def test_the_shutdown_wait_is_bounded(monkeypatch: pytest.MonkeyPatch, notice: DrainNotice) -> None:
+    virtual_loop_time(monkeypatch)
+    parse = _Parse()
+    answer = asyncio.ensure_future(until_drain_deadline(parse.run()))
+    await settle(parse.started.wait())
+    notice.set()
+    await settle(answer)
+    await settle(join_unwinding_parses(3.0))  # returns although the clean-up is still stalled
+    assert not parse.cleaned.is_set()
+    parse.release_cleanup.set()
+    await settle(parse.cleaned.wait())

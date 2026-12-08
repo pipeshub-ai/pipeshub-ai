@@ -72,7 +72,11 @@ from app.services.llm_gateway.fleet_redis import bind_fleet_redis, bind_service_
 from app.services.llm_gateway.gateway import get_llm_gateway
 from app.services.llm_gateway.wire import hook_status as wire_hook_status
 from app.services.messaging.config import messaging_env
-from app.services.parsing.drain import install_drain_notice
+from app.services.parsing.drain import (
+    UNWIND_JOIN_SECONDS,
+    install_drain_notice,
+    join_unwinding_parses,
+)
 from app.services.parsing.interface import ParserProvider
 from app.services.parsing.load import parse_load, render_metrics
 from app.services.parsing.providers.docling_service_parser import DoclingServiceParser
@@ -365,6 +369,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     yield
 
     app_logger.info("🔄 Parsing Service shutting down")
+    # A parse cut at the drain deadline may still be flushing its manifest through the stores closed below.
+    await join_unwinding_parses(UNWIND_JOIN_SECONDS)
     bind_fleet_redis(None)
     await fleet_registry.aclose()
     # The pool goes first: its workers hold leases and tokens of the governor's

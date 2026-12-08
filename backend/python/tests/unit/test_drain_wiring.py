@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.services.messaging.config import MessageBrokerType
-from tests.support.log_capture import assert_text_free
+from tests.support.log_capture import failure_line
 
 
 class _Stop(Exception):
@@ -78,5 +78,24 @@ async def test_a_failed_binding_is_logged_without_the_error_text(caplog: pytest.
     container = SimpleNamespace(_event_processor=None, event_processor=MagicMock(side_effect=RuntimeError("secret-detail")))
     with caplog.at_level(logging.WARNING):
         await _bind_drain_requeue_tracker(container, object(), logging.getLogger("t"))
-    assert "RuntimeError" in caplog.text
-    assert_text_free(caplog.records, "secret-detail")
+    failure_line(caplog.records, "index.drain_tracker_bind_failed", "internal", logging.WARNING, "secret-detail")
+
+
+def test_the_parsing_shutdown_joins_the_cut_parses_before_it_closes_what_they_write_through() -> None:
+    # Kills: a shutdown that closes the fleet, pools and stores first, while a parse cut at the drain deadline is still
+    # flushing its manifest through them (uvicorn does not track the child task that runs the clean-up).
+    import ast
+    import inspect
+
+    from app import parsing_main
+
+    tree = ast.parse(inspect.getsource(parsing_main.lifespan))
+    func = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef))
+    calls = [
+        (n.lineno, ast.unparse(n.func)) for n in ast.walk(func) if isinstance(n, ast.Call)
+    ]
+    yield_line = next(n.lineno for n in ast.walk(func) if isinstance(n, ast.Yield))
+    join = [line for line, name in calls if name == "join_unwinding_parses"]
+    closers = [line for line, name in calls if name in {"bind_fleet_redis", "shutdown_parse_pool", "shutdown_docling_pool", "governor.stop"}]
+    assert len(join) == 1 and join[0] > yield_line
+    assert closers and all(join[0] < line for line in closers if line > yield_line)
