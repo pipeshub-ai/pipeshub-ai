@@ -1417,32 +1417,38 @@ class OpenSearchService(IVectorDBService):
             refreshed_at = time.monotonic()
             await self.client.indices.refresh(index=collection_name)  # type: ignore
             self._forget_refreshed(collection_name, refreshed_at)
-        started = time.monotonic()
-        await self.client.update_by_query(  # type: ignore
-            index=collection_name,
-            # A version conflict means the document was rewritten underneath us —
-            # for membership that is a concurrent reindex, which already wrote the
-            # current arrays. Default "abort" would fail the whole update for the
-            # rest of the matched documents over a doc that is already correct.
-            conflicts="proceed",
-            # Opt-in, same reason as delete_points.
-            refresh=refresh,
-            body={
-                "query": bool_query,
-                "script": {
-                    "lang": "painless",
-                    "source": "; ".join(script_parts),
-                    "params": params,
+        pending_keys = self._pinned_virtual_records(points) or {_ANY}
+        try:
+            await self.client.update_by_query(  # type: ignore
+                index=collection_name,
+                # A version conflict means the document was rewritten underneath us —
+                # for membership that is a concurrent reindex, which already wrote the
+                # current arrays. Default "abort" would fail the whole update for the
+                # rest of the matched documents over a doc that is already correct.
+                conflicts="proceed",
+                # Opt-in, same reason as delete_points.
+                refresh=refresh,
+                body={
+                    "query": bool_query,
+                    "script": {
+                        "lang": "painless",
+                        "source": "; ".join(script_parts),
+                        "params": params,
+                    },
                 },
-            },
-        )
+            )
+        except BaseException:
+            # A request that fails (or is cancelled) part way may have applied some of its batches, and a failed refresh leaves them unseen:
+            # those points are pending writes too, whether or not the caller asked for a refresh.
+            self._note_unrefreshed_keys(collection_name, pending_keys)
+            raise
         # The update is a new version of every point it touched, which the index shows only after its next refresh: a second update of the
         # same points before then would search the old version and hit a version conflict that ``conflicts="proceed"`` skips (the scope write
-        # and then the membership write of one resync). So it is a pending write like an upsert, unless it refreshed.
-        if refresh:
-            self._forget_refreshed(collection_name, started)
-        else:
-            self._note_unrefreshed_keys(collection_name, self._pinned_virtual_records(points) or {_ANY})
+        # and then the membership write of one resync). So it is a pending write like an upsert. With ``refresh`` the index refreshed the
+        # shards the update changed (none, when it changed nothing), which says nothing about another record's pending write: the markers
+        # already held stay.
+        if not refresh:
+            self._note_unrefreshed_keys(collection_name, pending_keys)
 
     async def set_payload(
         self,

@@ -1180,16 +1180,38 @@ class TestOverwritePayload:
         client.indices.refresh.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_an_update_that_refreshes_leaves_nothing_pending(self, connected_service) -> None:
+    async def test_an_update_that_refreshes_does_not_clear_another_records_pending_write(self, connected_service) -> None:
+        """refresh=True refreshes the shards the update changed (none when it changed nothing): another record's pending marker stays, so a
+        later update or delete of that record still refreshes first."""
+        import time
+
         client = connected_service.client
         client.indices.refresh = AsyncMock()
         client.update_by_query = AsyncMock()
-        connected_service._unrefreshed = {}
+        connected_service._unrefreshed = {"my-idx": {"vr-b": time.monotonic()}}
 
         await connected_service.overwrite_payload("my-idx", {"a": 1}, TestDeletePoints._vr_filter("vr-1"), refresh=True)
-        await connected_service.overwrite_payload("my-idx", {"b": 1}, TestDeletePoints._vr_filter("vr-1"))
 
-        client.indices.refresh.assert_not_awaited()
+        assert "vr-b" in connected_service._unrefreshed["my-idx"], "the update's refresh cleared a marker it did not cover"
+        client.indices.refresh.assert_not_awaited()  # nothing of vr-1 was pending, so no pre-refresh either
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", [RuntimeError("batch 3 failed"), asyncio.CancelledError()])
+    @pytest.mark.parametrize("refresh", [False, True])
+    async def test_an_update_that_fails_part_way_leaves_its_points_pending(self, connected_service, failure, refresh) -> None:
+        """Earlier batches may have been applied (and a failed request refreshes nothing): the next update of the same points must refresh first."""
+        client = connected_service.client
+        order: list[str] = []
+        client.indices.refresh = AsyncMock(side_effect=lambda **k: order.append("refresh"))
+        client.update_by_query = AsyncMock(side_effect=[failure, None])
+        connected_service._unrefreshed = {}
+        flt = TestDeletePoints._vr_filter("vr-1")
+
+        with pytest.raises(type(failure)):
+            await connected_service.overwrite_payload("my-idx", {"a": 1}, flt, refresh=refresh)
+        await connected_service.overwrite_payload("my-idx", {"b": 1}, flt)
+
+        assert order == ["refresh"]
 
     @pytest.mark.asyncio
     async def test_overwrite_payload_success(self, connected_service):
