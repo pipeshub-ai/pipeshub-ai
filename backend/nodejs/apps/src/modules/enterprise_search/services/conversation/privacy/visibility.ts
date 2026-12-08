@@ -364,7 +364,7 @@ export interface VisibilityDeps {
   ): Promise<ReadonlyMap<string, ReaderSession>>;
   /**
    * Where `reader`'s view of `session` starts, when they were added to read it only from then on (`JoinCut`); none when
-   * they read the whole chat. This edition has no such add: unset, everyone reads the whole chat.
+   * they read the whole chat. Unset, as by default: everyone reads the whole chat.
    */
   joinCut?(
     reader: Reader,

@@ -42,7 +42,7 @@ export function notifyAnswerFinishedInBackground(slotId: string, wasStopped: boo
   if (!slot?.convId || turnOfBranchSlot(slotId)) return;
 
   const inView = isSlotInView(slotId, activeSlotId);
-  // A thread an edition shows inside another chat has no page of its own: that chat is its news, and opens at the answer.
+  // A thread an extension shows inside another chat has no page of its own: that chat is its news, and opens at the answer.
   const hostId = chatExtension.slot.hostOf(slot);
   const chat = hostId ? slots[hostId] : slot;
   if (!chat?.convId) return;

@@ -378,7 +378,7 @@ export interface ChatAccess {
   showComposer: boolean;
   /**
    * In the composer's place, once the chat is known not to be the viewer's: it was shared with them, they can only
-   * read it, and New chat. Off where the edition draws its own note there.
+   * read it, and New chat. Off where an extension draws its own note there.
    */
   readOnlyNote: boolean;
   /** Agent threads offer Share too. */
