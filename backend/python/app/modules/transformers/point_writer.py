@@ -23,6 +23,8 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 from app.exceptions.indexing_exceptions import VectorStoreError
 from app.exceptions.non_retryable import NonRetryableError
 from app.modules.transformers.vector_budget import (
@@ -138,6 +140,7 @@ class PointWriter:
         self._buffered = 0
         self._in_flight = 0
         self._tasks: set[asyncio.Task[None]] = set()
+        self._flushes: list[_Flush] = []  # formed and not finished: their reservations are released even when the task never started
         self._linger: asyncio.Task[None] | None = None
         self._failure: BaseException | None = None
         self._failure_index = 0
@@ -176,6 +179,10 @@ class PointWriter:
             await asyncio.gather(*pending, return_exceptions=True)
         self._linger = None
         self._tasks.clear()
+        for flush in self._flushes:
+            for r in flush.reservations:
+                r.release()  # idempotent: a flush that ended has released its own
+        self._flushes.clear()
         for chunk in self._chunks:
             if chunk.reservation is not None:
                 chunk.reservation.release()
@@ -284,13 +291,21 @@ class PointWriter:
                 chunk.points, chunk.docs, chunk.sizes, chunk.charges = (
                     chunk.points[k:], chunk.docs[k:], chunk.sizes[k:], chunk.charges[k:],
                 )
+                for p in chunk.points:
+                    row = p.dense_vector
+                    if isinstance(row, np.ndarray) and row.base is not None:
+                        # The rows of a batch are views of one matrix: the points that stay would keep all of it alive after the
+                        # flush that takes the others released their bytes, so they get a row of their own.
+                        p.dense_vector = row.copy()
             left -= k
         self._buffered -= count
         self._in_flight += count
         self._flush_count += 1
         take = wire_take(self._store, self._dims, points, sizes)
         take += built_bytes(self._store, points, sizes)  # the built messages are memory too (0 unless the store builds): held with the wire bytes, given back with them
-        return _Flush(self._flush_count, key, points, docs, reservations, take)
+        flush = _Flush(self._flush_count, key, points, docs, reservations, take)
+        self._flushes.append(flush)
+        return flush
 
     def _schedule(self, *, everything: bool) -> None:
         """Start a flush of every full batch buffered (and of the rest too when ``everything``)."""
@@ -372,6 +387,7 @@ class PointWriter:
                         raise
                     if flush.key.precision and self._confirm is not None:
                         await self._confirm(flush.key, flush.docs)
+                    prepared = None  # the built messages go before the wire gate is given back: the gate bounds the memory they hold
             VECTOR_WRITE_POINTS.inc(value=float(len(flush.points)))
             if self._on_ack is not None:
                 await self._on_ack(flush.points)
@@ -393,5 +409,7 @@ class PointWriter:
             for r in flush.reservations:
                 r.release()
             self._in_flight -= len(flush.points)
+            if flush in self._flushes:
+                self._flushes.remove(flush)
             VECTOR_WRITE_FLUSHES.inc(outcome)
             self._space.set()

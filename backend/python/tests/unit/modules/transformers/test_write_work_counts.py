@@ -404,3 +404,47 @@ async def test_an_empty_text_that_the_provider_answers_keeps_its_own_vector_and_
     await vs._write_and_verify(batch, "rec-1", "c")
     by_block = {p.payload["metadata"]["blockId"]: float(p.dense_vector[0]) for p in world.stored.values()}
     assert by_block == {f"b{i}": float(i) for i in range(5)}
+
+
+async def test_a_lost_lease_during_the_completion_check_is_a_handback_not_a_failed_record() -> None:
+    from app.modules.pipeline.leases import LeaseLost, RecordBusy
+
+    world = World()
+    vs = make_store(world)
+    vs.require_matching_precision_before_delete = AsyncMock()
+    vs.delete_embeddings = AsyncMock()
+    vs._write_and_verify = AsyncMock(side_effect=LeaseLost("the lease lapsed during the re-send"))
+    with pytest.raises(RecordBusy):
+        await vs._create_embeddings(docs(3), "rec-1", "vr-1", "c")
+
+
+async def test_the_providers_lists_are_dropped_before_the_handoff_waits_for_room() -> None:
+    import gc
+    import weakref
+
+    class Lists(list):
+        pass
+
+    world = World()
+    vs = make_store(world)
+    seen: list[bool] = []
+    holder: list[weakref.ref] = []
+
+    async def embed(texts, record_id, witnessed=None, **_k):  # noqa: ANN202
+        lists = Lists([[0.5] * DIM for _ in texts])
+        holder.append(weakref.ref(lists))
+        return lists
+
+    vs._embed_documents_with_retry = AsyncMock(side_effect=embed)
+    async with PointWriter(vs.vector_db_service, "c", dims=DIM) as writer:
+        real_push = writer.push
+
+        async def push(points, documents, reservation, key):  # noqa: ANN202
+            gc.collect()
+            seen.append(holder[0]() is None)
+            await real_push(points, documents, reservation, key)
+
+        writer.push = push  # type: ignore[method-assign]
+        await vs._embed_and_upsert_documents(docs(5), "rec-1", "c", fence=fence_stub(), writer=writer)
+        await writer.drain()
+    assert seen == [True], "the provider's lists were still referenced when the handoff began"
