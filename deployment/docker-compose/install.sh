@@ -5538,6 +5538,12 @@ compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --
 # message is emitted here so the prebuilt and build paths cannot drift apart.
 compose_up_with_mongo_heal() {
   local label="$1"; shift
+  # Compose leaves a running service of a profile that is no longer selected: an install moved off the bundled model
+  # server (to cloud, or a server on another machine) removes it, so it does not keep the model in memory.
+  if [[ ",${COMPOSE_PROFILES:-}," != *",local-ai,"* ]]; then
+    docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" --profile local-ai rm -f -s local-llm \
+      >/dev/null 2>&1 || warn "Could not remove the bundled model server (local-llm); remove it with docker compose rm -f -s local-llm."
+  fi
   if compose_up "$@"; then return 0; fi
 
   local mongo_tuned=false
