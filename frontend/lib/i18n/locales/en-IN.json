@@ -370,7 +370,7 @@
     },
     "stepAiMode": {
       "title": "Where should AI calls run?",
-      "intro": "Cloud models stay in use unless you switch to a private mode. You can change this later in Settings → AI Models."
+      "intro": "Cloud models stay in use unless this deployment sets a private mode or you switch to one. You can change this later in Settings → AI Models."
     }
   },
   "nav": {
@@ -3219,7 +3219,7 @@
         "advanced": "Advanced",
         "use": "Use this mode",
         "propagation": "Applies to new requests within 30 seconds.",
-        "privateGuarantee": "Every AI call stays on models you mark as local. Web search off by default.",
+        "privateGuarantee": "Every AI call stays on models you mark as local.",
         "modes": {
           "cloud": {
             "name": "Cloud models",
@@ -3343,7 +3343,7 @@
           "defaults": "Defaults moved to local models",
           "blocked": "Models that won't be used in this mode",
           "policy": "Settings that change with the mode",
-          "unresolved": "Roles with no local model (turned off in this mode)",
+          "unresolved": "Roles with no local model (the default model is used instead)",
           "noChanges": "Nothing else changes.",
           "change": "{{name}}: {{from}} → {{to}}",
           "confirm": "Apply",

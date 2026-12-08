@@ -370,7 +370,7 @@
     },
     "stepAiMode": {
       "title": "Wo sollen KI-Aufrufe laufen?",
-      "intro": "Cloud-Modelle bleiben in Gebrauch, sofern Sie nicht zu einem privaten Modus wechseln. Sie können das später unter Einstellungen → KI-Modelle ändern."
+      "intro": "Cloud-Modelle bleiben in Gebrauch, sofern diese Bereitstellung keinen privaten Modus vorgibt und Sie nicht zu einem wechseln. Sie können das später unter Einstellungen → KI-Modelle ändern."
     }
   },
   "nav": {
@@ -3219,7 +3219,7 @@
         "advanced": "Erweitert",
         "use": "Diesen Modus verwenden",
         "propagation": "Gilt innerhalb von 30 Sekunden für neue Anfragen.",
-        "privateGuarantee": "Jeder KI-Aufruf bleibt bei Modellen, die Sie als lokal markieren. Websuche standardmäßig aus.",
+        "privateGuarantee": "Jeder KI-Aufruf bleibt bei Modellen, die Sie als lokal markieren.",
         "modes": {
           "cloud": {
             "name": "Cloud-Modelle",
@@ -3343,7 +3343,7 @@
           "defaults": "Auf lokale Modelle verschobene Standards",
           "blocked": "Modelle, die in diesem Modus nicht verwendet werden",
           "policy": "Einstellungen, die sich mit dem Modus ändern",
-          "unresolved": "Rollen ohne lokales Modell (in diesem Modus aus)",
+          "unresolved": "Rollen ohne lokales Modell (stattdessen wird das Standardmodell verwendet)",
           "noChanges": "Sonst ändert sich nichts.",
           "change": "{{name}}: {{from}} → {{to}}",
           "confirm": "Anwenden",
