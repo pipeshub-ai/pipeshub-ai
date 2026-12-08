@@ -58,17 +58,32 @@ class UnitShardsTest(unittest.TestCase):
                 shard,
             )
 
-    def test_the_rate_bucket_suites_run_in_the_modules_shard(self):
+    def test_the_rate_bucket_suites_run_in_the_gateway_shard(self):
         """They cost about 200 CPU-seconds under coverage; with them services, then core, ran past the job's time limit."""
         files = [f for f in unit_shards.test_files() if "/llm_gateway/test_rate_bucket" in f]
         self.assertGreater(len(files), 5)
         for test_file in files:
             owning = [s for s in unit_shards.SHARDS if unit_shards.shard_owns(s, test_file)]
-            self.assertEqual(owning, ["modules"], test_file)
+            self.assertEqual(owning, ["gateway"], test_file)
         self.assertEqual(
             [s for s in unit_shards.SHARDS if unit_shards.shard_owns(s, "tests/unit/services/llm_gateway/test_gateway.py")],
             ["services"],
         )
+
+    def test_no_shard_is_planned_above_the_headroom_under_the_job_limit(self):
+        """A shard planned past 60 % of the job's time limit reaches it on a slow runner (the modules shard did, on every PR)."""
+        minutes = unit_shards.shard_minutes(unit_shards.load_durations())
+        over = {shard: round(m, 1) for shard, m in minutes.items() if m > unit_shards.MAX_SHARD_MINUTES}
+        self.assertEqual(over, {}, f"over {unit_shards.MAX_SHARD_MINUTES} min: split the shard")
+        wall = max(minutes.values()) * unit_shards.WALL_PER_MEASURED
+        self.assertLessEqual(wall, unit_shards.JOB_LIMIT_MINUTES * unit_shards.LIMIT_SHARE)
+
+    def test_the_balance_check_fails_a_shard_planned_above_the_headroom(self):
+        totals = dict.fromkeys(unit_shards.SHARDS, 20.0)
+        totals["modules"] = unit_shards.MAX_SHARD_MINUTES + 1
+        problems = unit_shards.balance_problems(totals)
+        self.assertTrue(any(p.startswith("modules ") and "job limit" in p for p in problems), problems)
+        self.assertEqual(unit_shards.balance_problems(dict.fromkeys(unit_shards.SHARDS, 20.0)), [])
 
     def test_every_owned_path_exists(self):
         root = unit_shards.PYTHON_ROOT
