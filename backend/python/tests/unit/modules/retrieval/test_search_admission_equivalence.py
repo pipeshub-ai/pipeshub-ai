@@ -1009,3 +1009,29 @@ async def test_a_chunks_review_ends_inside_the_chunks_deadline_so_its_hits_are_k
     finally:
         for patcher in service._patches:
             patcher.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_record_whose_enumerated_copy_is_denied_is_admitted_by_its_readable_copy_alone(service: Any) -> None:  # noqa: ANN401
+    """Enumeration takes the first copy of a virtual record, with no grant check; the access check finds the person
+    cannot read it and substitutes a copy they can. The admission cites that copy, and the denied one is in no list."""
+    def rec(rid: str, readers: frozenset[str]) -> Rec:
+        return Rec(rid=rid, vrid="v0", app="a1", dept="hr", ts=10, indexed=True, placeholder=False,
+                   groups=frozenset(), readers=readers)
+
+    world = World([rec("r00", frozenset({"c"})), rec("r01", frozenset({"u"}))], {"u": frozenset(APPS), "c": frozenset(APPS)})
+    req = Req()
+    assert _enumerate(world, "u", {}, None, frozenset()) == {"v0": "r00"}
+    _install(service, world, req, [])
+    try:
+        sink: list[Any] = []
+        result = await service.search_with_filters(
+            queries=["q"], user_id="u", org_id=ORG, filter_groups=None, limit=20, admission_sink=sink,
+        )
+        assert {r["metadata"]["virtualRecordId"] for r in result.get("searchResults", [])} == {"v0"}
+        admitted = await sink[0].admit(["v0"])
+        assert admitted.records == {"v0": "r01"}
+        assert admitted.copies == {"v0": ("r01",)}
+    finally:
+        for patcher in service._patches:
+            patcher.stop()
