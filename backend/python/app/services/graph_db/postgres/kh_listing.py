@@ -101,6 +101,10 @@ APP_DOC = "/* pipeshub:kg.chain_app */ SELECT doc FROM graph.nodes WHERE org_id 
 LINKED_ACCOUNT = """/* pipeshub:kg.chain_linked_account */ SELECT EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'authenticatedAs'
     AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll = 'sourceAccounts' AND e.doc->>'connectorId' = $3)"""
 KEYS = "/* pipeshub:kg.listing_keys */ SELECT sk, coll, id FROM kg.node_keys WHERE org_id = $1 AND sk = ANY($2::bigint[])"
+# The classes of a name search's rows (``_kh_name_hits``), each row by its key: the page decides them by those classes only (``class_sets`` with ``only``), never by every
+# class of the connector, whose literals a first page of a kg epoch read whole (43,000 literals, seconds per page at 16 at once for a connector of 49,000 classes).
+SCOPE_CLASSES = ("/* pipeshub:kg.listing_scope_classes */ SELECT coalesce(array_agg(DISTINCT r.class_id) FILTER (WHERE r.class_id IS NOT NULL), '{}') AS ids "
+                 f"FROM {kgl.keyed_rows('$2')} WHERE r.app_sk = $3")
 DOCS = """/* pipeshub:kg.listing_docs */ SELECT n.coll, n.id, n.doc FROM unnest($2::text[], $3::text[]) AS q(coll, id)
     JOIN graph.nodes n ON n.org_id = $1 AND n.coll = q.coll AND n.id = q.id"""
 FILES = """/* pipeshub:kg.listing_files */ SELECT e.from_id, f.doc->>'extension' AS ext, f.doc->>'sizeInBytes' AS size FROM graph.edges e
@@ -473,7 +477,9 @@ class KhListingMixin(PgBase):
         access, held = gset.access, gset
 
         why: list[str] = []
-        app_sk, app_doc, hidden, served, sets = await self._kq(lambda tx: head(tx, org, app_id, held, by_class=snapshot, why=why), transaction)
+        # a name search's page reads the classes once its rows are known (below), not every class of the connector first
+        searched = snapshot and not scoped and max_depth >= 50 and kgl.name_pattern(filters.get("search_query")) is not None
+        app_sk, app_doc, hidden, served, sets = await self._kq(lambda tx: head(tx, org, app_id, held, by_class=snapshot and not searched, why=why), transaction)
         if app_sk is None:
             return await self._kh_not_ready(org, start_id, at_app=not scoped, access=access, transaction=transaction, include_scope=include_scope, include_total=include_total)
         admit = self._kh_admitter(org, access, transaction, served=served)
@@ -507,6 +513,14 @@ class KhListingMixin(PgBase):
             scope, deep = (within, None) if isinstance(within, list) else (None, within)
         elif snapshot:      # its reads (the graph's names, the change log, the rows) must be of one commit: a caller's transaction reads each at a new one, and walks
             scope = await self._kh_name_hits(org, app_id, app_sk, filters, transaction)
+            if searched and served:
+                # every row the page can read is one of the scope's, so their classes decide it as every class of the connector would; a search the index could
+                # not narrow (no scope) reads every class, as before
+                async def judge(tx: Tx) -> dict[str, Any] | None:
+                    only = None if scope is None else list(await tx.fetchval(SCOPE_CLASSES, org, scope, app_sk))
+                    return await class_sets(tx, org, app_sk, held, only, app_id=app_id, why=why)
+                sets = await self._kq(judge, transaction)
+                admitted_of = self._kh_admitted_of(sets, gset, admit)
             # A search the index could not narrow walks the order with the search as a mark, as a depth bound too wide to carry: as a condition, one statement read the
             # connector until it found a window of matches (a rare one, the whole connector), past the scan budget.
             # shortcut: not in name order, whose window past a boundary reads the name index from the connector's start (``kgl.after``), so windows to a rare match
