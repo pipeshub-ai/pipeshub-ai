@@ -896,3 +896,17 @@ class FixedAdapter:
 
     def cap_growth(self, current, proposed) -> int:
         return proposed
+
+
+def nightly_seeds(world: tuple, count: int, replay_file: str | None = None, *, draw=None) -> list[int] | None:
+    """The seeds a nightly late-memory world runs: *count* fresh random ones, or, when *replay_file* (a seeds file the nightly job
+    uploaded: ``{"world": ..., "seeds": [...]}``) is given, the saved seeds of that world. ``None`` when the file is another
+    world's, so a replay runs only the world it was taken from, under the same assertions as a fresh draw."""
+    import json
+    import random
+
+    if replay_file:
+        saved = json.loads(open(replay_file).read())
+        return [int(x) for x in saved["seeds"]] if tuple(saved["world"]) == tuple(world) else None
+    rng = draw or random.SystemRandom()
+    return [rng.randrange(10**7, 10**9) for _ in range(count)]

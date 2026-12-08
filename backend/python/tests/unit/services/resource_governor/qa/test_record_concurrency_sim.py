@@ -4,8 +4,9 @@ Every gate is a function that returns its violations; the controller must return
 deliberately broken controller must return some (the negative controls). Every world runs on a fixed, recorded
 set of seeds (``CI_SEEDS`` plus ``RECORDED_SEEDS``, which once failed or sit at an edge), so a run cannot flake;
 statistical runs over fresh random seeds belong to the nightly module
-(``tests/perf/indexing_throughput/test_record_concurrency_tail.py``) and to ``bench/s7a_draws.py``, which passes its
-logged random seeds through ``RECORD_CONCURRENCY_SEEDS=1,2,3`` (the same variable replays a failure).
+(``tests/perf/indexing_throughput/test_record_concurrency_tail.py``). ``RECORD_CONCURRENCY_SEEDS=1,2,3`` replays a failure
+of a per-pull-request gate on those seeds; a failed night is replayed with ``RECORD_CONCURRENCY_TAIL_REPLAY=<seeds file>`` (see
+that module).
 """
 
 from __future__ import annotations
@@ -45,8 +46,21 @@ def replayable(fixed) -> list[int]:
     return list(fixed)
 
 
+# The controls that run on fewer seeds than the gates: the subset is taken before the seeds are reported, so what is
+# reported is what the simulator receives.
+SEED_SUBSET = {
+    "test_throughput_negative_controls": 3,
+    "test_t1e_negative_control": 1,
+    "test_a_single_total_starves_a_light_backlog": 1,
+    "test_a_pool_that_ignores_throttles_floods_the_provider": 6,
+    "test_a_probing_first_design_floods_the_provider": 6,
+    "test_staggered_join_negative_control": 4,
+    "test_a_cluster_lease_is_visible_and_respected": 6,
+}
+
+
 def _seeds(label: str) -> list[int]:
-    return replayable(CI_SEEDS)
+    return replayable(CI_SEEDS)[: SEED_SUBSET.get(label)]
 
 
 @pytest.fixture
@@ -172,19 +186,19 @@ def test_throughput_negative_controls(seeds) -> None:
     stuck = throughput_violations(
         fixed_adapter(2),
         {"t1c_light": SINGLE_WORLDS["t1c_light"]},
-        seeds[:3],
+        seeds,
         ("fixed",),
     )
     assert stuck, "a two-record pool must fail the throughput gate"
     slow_heavy = throughput_violations(
         fixed_adapter(4),
         {"t1d_heavy": SINGLE_WORLDS["t1d_heavy"]},
-        seeds[:3],
+        seeds,
         ("fixed",),
     )
     assert slow_heavy, "four records on a slow provider must fail the throughput gate"
     slow_recovery = throughput_violations(
-        fixed_adapter(2), RECOVERY_WORLDS, seeds[:3], ("fixed",), max_t80=MAX_T80
+        fixed_adapter(2), RECOVERY_WORLDS, seeds, ("fixed",), max_t80=MAX_T80
     )
     assert slow_recovery, (
         "a pool that never leaves the floor must fail the recovery gate"
@@ -211,7 +225,7 @@ def test_t1e_four_processes_on_one_bucket(seeds) -> None:
 
 
 def test_t1e_negative_control(seeds) -> None:
-    procs = [w.Spec(**FLOOR_START) for _ in range(4)]
+    procs = [w.Spec(**{**FLOOR_START, "fixed": 1}) for _ in range(4)]  # four pools at one record from the first admission
     r = w.run(w.World(**SL, tpm=1e6, procs=procs), seeds[0], fixed_adapter(1))
     assert r["total_pct"] < NOMINAL_FLOOR_PCT
 
@@ -241,11 +255,11 @@ def test_zero_wait_threshold_is_inside_the_swept_band() -> None:
 # ---------------------------------------------------------------------------------------------
 # one busy pool and one idle pool: the busy pool grows alone, the idle one stays at its warm start
 # ---------------------------------------------------------------------------------------------
-def two_pool_world(busy, idle, window) -> w.World:
+def two_pool_world(busy, idle, window, fixed=None) -> w.World:
     return w.World(
         **R4,
         tpm=1e6,
-        procs=[w.Spec(**busy), w.Spec(**idle, backlog=False)],
+        procs=[w.Spec(**busy, fixed=fixed), w.Spec(**idle, backlog=False, fixed=fixed)],
         window=window,
     )
 
@@ -261,9 +275,10 @@ def test_one_busy_pool_and_one_idle_pool(name, busy, idle, seeds) -> None:
             r = w.run(two_pool_world(busy, idle, window), seed, w.PoolAdapter)
             if r["procs"][0]["pct"] < NOMINAL_FLOOR_PCT:
                 bad.append(f"{name}/{window} seed {seed}: {r['procs'][0]['pct']}%")
-            if r["procs"][1]["reason"] != "supply" or r["procs"][1]["L"] != idle["l0"]:
+            held = {limit for _t, limit in r["pools"][1]}  # every limit the idle pool was ever given
+            if r["procs"][1]["reason"] != "supply" or held != {idle["l0"]}:
                 bad.append(
-                    f"{name}/{window} seed {seed}: idle pool {r['procs'][1]['L']} ({r['procs'][1]['reason']})"
+                    f"{name}/{window} seed {seed}: idle pool {sorted(held)} ({r['procs'][1]['reason']})"
                 )
     assert bad == [], f"seeds {seeds}"
 
@@ -271,7 +286,7 @@ def test_one_busy_pool_and_one_idle_pool(name, busy, idle, seeds) -> None:
 def test_a_single_total_starves_a_light_backlog(seeds) -> None:
     # the first design had one total of two records for both pools: an all-light backlog got one
     r = w.run(
-        two_pool_world(LIGHT_WARM, HEAVY_WARM, "fixed"), seeds[0], fixed_adapter(1)
+        two_pool_world(LIGHT_WARM, HEAVY_WARM, "fixed", fixed=1), seeds[0], fixed_adapter(1)
     )
     assert r["procs"][0]["pct"] <= 35.0
 
@@ -423,7 +438,7 @@ def test_a_pool_whose_policy_also_halves_on_a_throttle_loses_the_providers_limit
 def test_a_pool_that_ignores_throttles_floods_the_provider(seeds) -> None:
     bad = hidden_violations(
         w.ThrottleBlindAdapter,
-        seeds[:6],
+        seeds,
         2.5e5,
         configured_tpm=1e6,
         min_throughput=0.98,
@@ -433,7 +448,7 @@ def test_a_pool_that_ignores_throttles_floods_the_provider(seeds) -> None:
 
 
 def test_a_probing_first_design_floods_the_provider(seeds) -> None:
-    assert hidden_violations(w.LegacyReleaseController, seeds[:6], 4e5)
+    assert hidden_violations(w.LegacyReleaseController, seeds, 4e5)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -587,7 +602,7 @@ def test_staggered_join(seeds) -> None:
 
 def test_staggered_join_negative_control(seeds) -> None:
     # a controller that does not see the queue at the bucket grows every process to the ceiling
-    assert stagger_violations(w.QueueBlindAdapter, seeds[:4])
+    assert stagger_violations(w.QueueBlindAdapter, seeds)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -601,7 +616,7 @@ def test_a_cluster_lease_is_visible_and_respected(seeds) -> None:
         for _ in range(4)
     ]
     seen = set()
-    for seed in seeds[:6]:
+    for seed in seeds:
         r = w.run(
             w.World(**R4, tpm=1e6, procs=procs, duration=600, lease=24),
             seed,
@@ -964,3 +979,33 @@ def test_the_simulators_ratio_reads_over_every_record_when_few_have_landed() -> 
     pinned in test_memory_ratio), so two landed records at 2.0 among eight that hold nothing read 1.2, not 2.0."""
     ws = 0.02
     assert w.landed_ratio_signal(2 * ws * 2.0, 10, 8, ws, 0.0) == pytest.approx(1.2)
+
+
+def test_the_nightly_replay_runs_the_saved_seeds_of_its_own_world_only(tmp_path) -> None:
+    import json
+
+    world_a, world_b = (4.0, 1.5, 4.0, 0.0), (8.0, 1.0, 2.0, 0.9)
+    saved = tmp_path / "tail-0.json"
+    saved.write_text(json.dumps({"world": world_a, "seeds": [11, 12, 13]}))
+    assert w.nightly_seeds(world_a, 1000, str(saved)) == [11, 12, 13]  # the saved seeds, not a fresh draw of 1000
+    assert w.nightly_seeds(world_b, 1000, str(saved)) is None  # another world's file: that world is not replayed
+    fresh = w.nightly_seeds(world_a, 5)
+    assert len(fresh) == 5 and all(10**7 <= x < 10**9 for x in fresh)
+
+
+def test_no_gate_takes_a_part_of_the_seeds_it_reports() -> None:
+    """A control that runs on fewer seeds says so in ``SEED_SUBSET``; indexing or slicing ``seeds`` in a test would run seeds the
+    report does not name."""
+    import ast
+
+    tree = ast.parse(Path(__file__).read_text())
+    cut = [
+        f"{fn.name}:{node.lineno}"
+        for fn in tree.body
+        if isinstance(fn, ast.FunctionDef) and fn.name.startswith("test_")
+        for node in ast.walk(fn)
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id == "seeds"
+    ]
+    # ``seeds[0]`` of a one-seed control is the whole list
+    assert [c for c in cut if c.split(":")[0] not in {n for n, k in SEED_SUBSET.items() if k == 1}] == []
+    assert [len(_seeds(name)) for name in SEED_SUBSET] == [min(k, len(CI_SEEDS)) for k in SEED_SUBSET.values()]
