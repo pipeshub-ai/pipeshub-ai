@@ -86,7 +86,7 @@ def _store(db: _FakeDb, sequence: list[tuple[str, bool]]):  # noqa: ANN202
     store._guard = PrecisionGuard(CollectionPinStore(config, log), db, log)
     answers = iter(sequence)
 
-    async def embed(texts, record_id, witness_out=None):  # noqa: ANN202
+    async def embed(texts, record_id, witness_out=None, **_kw):  # noqa: ANN202
         witness_out.append(next(answers))
         return [[0.1, 0.2] for _ in texts]
 

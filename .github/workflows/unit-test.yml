@@ -616,6 +616,7 @@ jobs:
             --ignore=tests/integration/pg_fault \
             --ignore=tests/integration/graph_db/postgres \
             --ignore=tests/integration/skills/test_npm_import_live.py \
+            --ignore=tests/integration/ai_mode/test_local_llama_live.py \
             --ignore=tests/integration/spend \
             -v --timeout=300 --session-timeout=900
 

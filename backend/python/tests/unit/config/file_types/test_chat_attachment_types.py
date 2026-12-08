@@ -9,6 +9,7 @@ from app.utils.attachment_mime_types import (
     PRESENTATION_MIME_TYPES,
     SUPPORTED_ATTACHMENT_MIME_TYPES,
 )
+from tests.support.openapi_spec import openapi_spec
 
 PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 
@@ -49,9 +50,7 @@ def test_the_composer_accepts_every_registry_chat_type_by_mime_and_extension() -
 
 
 def test_both_upload_operations_in_the_spec_list_every_registry_chat_type() -> None:
-    import yaml
-
-    spec = yaml.safe_load((_REPO / "backend/nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml").read_text())
+    spec = openapi_spec()
     operations = {
         op.get("operationId"): op for path in spec["paths"].values() for op in path.values() if isinstance(op, dict)
     }

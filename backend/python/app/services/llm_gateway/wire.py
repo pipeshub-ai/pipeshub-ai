@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import threading
 from contextvars import ContextVar
@@ -332,9 +333,38 @@ def _request_hook(request: httpx.Request) -> None:
         cap_connect_timeout(request)
 
 
+def _wants_usage(response: httpx.Response) -> bool:
+    return _counter.get() is not None and response.status_code == 200 and response.request.url.path.endswith("/embeddings")
+
+
+def _note_usage(body: bytes) -> None:
+    """Add the provider's own count of the tokens it was sent (``usage.prompt_tokens``) to the counter in scope, when it has a
+    ``wire_tokens`` field: the bucket charged an estimate, and this is what the provider's limit is judged on. A response without a
+    count is tallied in ``wire_unreported``, so the settle can keep that request's share of the charge."""
+    counter = _counter.get()
+    if counter is None or not hasattr(counter, "wire_tokens"):
+        return
+    used = None
+    with contextlib.suppress(Exception):
+        # The count sits after the vectors: read only that object, not a body of megabytes of base64 on the event loop.
+        at = body.rfind(b'"usage"')
+        if at >= 0:
+            start = body.index(b"{", at)
+            usage, _end = json.JSONDecoder().raw_decode(body[start:].decode("utf-8", "ignore"))
+            used = usage.get("prompt_tokens", usage.get("total_tokens"))
+    with _count_lock:
+        if isinstance(used, int) and not isinstance(used, bool) and used >= 0:
+            counter.wire_tokens = (counter.wire_tokens or 0) + used
+        else:
+            counter.wire_unreported += 1
+
+
 def _response_hook(response: httpx.Response) -> None:
     with contextlib.suppress(Exception):
         note_response(response.status_code, parse_retry_after(response.headers))
+    with contextlib.suppress(Exception):
+        if _wants_usage(response):
+            _note_usage(response.read())
 
 
 async def _async_request_hook(request: httpx.Request) -> None:
@@ -342,7 +372,11 @@ async def _async_request_hook(request: httpx.Request) -> None:
 
 
 async def _async_response_hook(response: httpx.Response) -> None:
-    _response_hook(response)
+    with contextlib.suppress(Exception):
+        note_response(response.status_code, parse_retry_after(response.headers))
+    with contextlib.suppress(Exception):
+        if _wants_usage(response):
+            _note_usage(await response.aread())
 
 
 def has_wire_hook(client: Any) -> bool:  # noqa: ANN401 - SDK clients are duck-typed across providers

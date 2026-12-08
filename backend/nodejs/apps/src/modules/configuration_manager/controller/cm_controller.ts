@@ -3757,6 +3757,7 @@ const checkEmbeddingModelTakeover = async (
           ...(nextActive.modelFriendlyName && {
             modelFriendlyName: nextActive.modelFriendlyName,
           }),
+          ...localityMark(nextActive.locality),
         },
       ]
     : [];
@@ -3817,6 +3818,10 @@ const takeoverRefusalMessage = (
 // The AI service answers a failed check as `{ message }`, `{ error: text | { message } }`, or
 // FastAPI's `{ detail: text | { message } }`, and a body of plain text in places. Each of them
 // carries the reason the admin needs; a shape not read here showed only the fallback.
+/** The locality mark for a health check payload: only `local` is sent, so an unmarked model reads as before. */
+const localityMark = (locality: unknown): { locality?: 'local' } =>
+  locality === 'local' ? { locality: 'local' } : {};
+
 const healthCheckFailureMessage = (data: unknown, fallback: string): string => {
   const textOf = (value: unknown): string | undefined => {
     const text =
@@ -3886,6 +3891,7 @@ export const addAIModelProvider =
         isDefault,
         isReasoning,
         contextLength,
+        ...localityMark(locality),
       };
       if (modelType === 'embedding') {
         // Only the model that will embed may reshape the vector store; any
@@ -4189,6 +4195,10 @@ export const updateAIModelProvider =
         isReasoning,
         isDefault,
         contextLength,
+        // The mark the save keeps: the request's, else the stored one (Python still checks the address).
+        ...localityMark(
+          locality === undefined ? targetModel.locality : locality,
+        ),
       };
       const activeEmbeddingBefore =
         targetModelType === 'embedding'
@@ -4801,6 +4811,7 @@ export const updateDefaultAIModel =
               ...(targetModel.modelFriendlyName && {
                 modelFriendlyName: targetModel.modelFriendlyName,
               }),
+              ...localityMark(targetModel.locality),
             },
           });
           aiResponseData =

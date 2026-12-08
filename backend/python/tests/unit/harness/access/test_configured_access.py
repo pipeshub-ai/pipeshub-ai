@@ -73,9 +73,11 @@ class FakeConfig:
     fresh: dict[str, Any] | None = None
     reads: list[bool] = field(default_factory=list[bool])
 
-    async def get_config(self, key: str, default: object = None, use_cache: bool = False, **_: object) -> object:
+    async def get_config(self, key: str, default: object = None, use_cache: bool = False, **kwargs: object) -> object:
         assert key == config_node_constants.AI_MODELS.value
-        self.reads.append(use_cache)
+        if not kwargs.get("raise_on_error"):
+            # The AI mode's check reads the same document, raising on an outage; only the route's own reads count.
+            self.reads.append(use_cache)
         if not use_cache and self.fresh is not None:
             return self.fresh
         return self.document
