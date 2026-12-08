@@ -1683,11 +1683,9 @@ class TestAuditLogRestrictionChanges:
 
         def p1_restrictions(_request: httpx.Request) -> httpx.Response:
             restricted["n"] += 1  # the content sync's read sees it open; the audit pass's read sees it restricted
-            return json_response(
-                restricted_to(users=[{"userKey": "alice"}]) if restricted["n"] > 1 else {"viewContentRestrictions": {"results": []}}
-            )
+            return json_response(restricted_to(users=[{"userKey": "alice"}]) if restricted["n"] > 1 else restricted_to())
 
-        atlassian_api.on("GET", f"{API}/content/p1/restriction/relevantViewRestrictions", p1_restrictions)
+        atlassian_api.on("GET", f"{API}/content/p1/restriction/byOperation/read", p1_restrictions)
 
         await connector.run_sync()
 
@@ -1750,6 +1748,7 @@ class TestAuditLogRestrictionChanges:
         with_directory(atlassian_api, [user("alice", "alice@example.com")], {})
         search.add("page", 0, listing([content("p1"), content("p2")]))
         await connector.run_sync()
+        first_sync_reads = len(atlassian_api.calls("GET", AUDIT))  # the window the first sync opened at its start
         search.add("page", 0, listing([]))
 
         def event(obj_id: str) -> dict[str, Any]:
@@ -1767,7 +1766,8 @@ class TestAuditLogRestrictionChanges:
 
         await connector.run_sync()
 
-        assert [AtlassianApiStub.query(r).get("pageCursor") for r in atlassian_api.calls("GET", AUDIT)] == [None, "1700000000000,7"]
+        assert [AtlassianApiStub.query(r).get("pageCursor") for r in atlassian_api.calls("GET", AUDIT)[first_sync_reads:]] == [
+            None, "1700000000000,7"]
         assert db.records["p1"].access_rule == db.records["p2"].access_rule == AccessRule.RESTRICTED
 
     async def test_a_page_restricted_later_takes_its_stored_files_and_comments_with_it(self, atlassian_api, db, store, search) -> None:
