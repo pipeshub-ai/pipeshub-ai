@@ -245,13 +245,15 @@ async def test_a_responses_api_request_is_refused_in_a_private_mode_only(mode: s
     assert sent == []
 
 
-def test_the_blocking_wire_refuses_a_responses_request_once_the_org_was_seen_private() -> None:
+async def test_the_blocking_wire_refuses_a_responses_request_once_the_org_was_seen_private() -> None:
     from app.ai_mode.guard import LocalityRefused
     from app.ai_mode.local_wire import LocalRuntimeSyncTransport
 
     sent: list[httpx.Request] = []
     client = httpx.Client(transport=LocalRuntimeSyncTransport(httpx.MockTransport(lambda r: sent.append(r) or httpx.Response(200))))
-    runtime.note_mode("org-1", private=True)
+    config = ModeConfig("cpu", ai_models={"llm": [ENTRY]})
+    runtime.remember_config_service(config)
+    await runtime.resolve_for_call(config, "org-1")
     with bind_call_context(_ctx("u1", "x")), pytest.raises(LocalityRefused):
         client.post(f"{ENDPOINT}/responses", json={"model": "gemma", "input": "q"})
     assert sent == []
