@@ -28,5 +28,8 @@ async def isolated_embed_rate_state(monkeypatch: pytest.MonkeyPatch) -> AsyncIte
     monkeypatch.setattr(er, "_GENERATIONS", {})
     monkeypatch.setattr(fb, "_install_secret", fb._install_secret)
     monkeypatch.setattr(fb, "_install_secret_bound", fb._install_secret_bound)  # ``bind_install_secret`` sets both
+    metrics = dict(rb.METRICS)  # a test may clear or count in it; modules hold the object itself, so it is restored in place
     yield
+    rb.METRICS.clear()
+    rb.METRICS.update(metrics)
     await er.stop_periodic_limits_refresh()

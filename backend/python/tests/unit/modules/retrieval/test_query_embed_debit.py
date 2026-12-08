@@ -183,6 +183,21 @@ async def test_limits_follow_a_secret_bound_while_the_client_is_being_built() ->
     assert rb.limits_registry().get(er.bucket_key_for("openAI", configuration)) == rb.RateLimits(rpm=600)
 
 
+async def test_a_client_with_a_limit_is_built_without_sdk_retries_and_one_without_keeps_them() -> None:
+    """A provider SDK that repeats a throttled request itself hides the 429 from the retry loop that reports it to the limiter."""
+
+    def retries_of(call: Any) -> Any:  # noqa: ANN401
+        positional = call.args[3] if len(call.args) > 3 else None
+        return call.kwargs.get("sdk_retries", positional)
+
+    for rate_limit, expected in (({"requestsPerMinute": 600}, 0), (None, None)):
+        svc = _service(_models(rate_limit))
+        with patch(_build_target()) as build:
+            build.side_effect = lambda *_a, **_k: MagicMock()
+            await svc.get_embedding_model_instance()
+        assert retries_of(build.call_args) == expected, rate_limit
+
+
 async def test_a_failed_config_read_leaves_the_limits_alone() -> None:
     svc = _service(_models({"requestsPerMinute": 600}))
     with patch(_build_target(), side_effect=lambda *_a, **_k: MagicMock()):

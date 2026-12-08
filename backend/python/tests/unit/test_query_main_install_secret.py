@@ -13,9 +13,12 @@ import pytest
 from app.services.llm_gateway import embed_rate as er
 from app.services.llm_gateway import fleet_breaker, query_rate
 from app.services.llm_gateway import rate_bucket as rb
-from tests.support.eventually import until
+from tests.support.embed_rate_state import (
+    isolated_embed_rate_state,  # noqa: F401 - fixture
+)
+from tests.support.eventually import done_without_waiting, until
+from tests.support.log_capture import failure_line
 from tests.support.rate_bucket_fakes import FakeStore, make_bucket
-from tests.support.settle import settle
 
 SECRET = "s" * 64
 SKIPPED = "embed_rate_debit_skipped_total{reason=no_secret}"
@@ -44,7 +47,7 @@ class _Config:
 
 
 @pytest.fixture(autouse=True)
-def _unbound(monkeypatch: pytest.MonkeyPatch) -> None:
+def _unbound(isolated_embed_rate_state: None, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811 - a fixture argument
     monkeypatch.setattr(fleet_breaker, "_install_secret", b"unbound-install-secret")
     monkeypatch.setattr(fleet_breaker, "_install_secret_bound", False)
     monkeypatch.setattr(query_rate, "_store_bound", lambda: True)  # the store has its own tests; this is about the secret
@@ -76,7 +79,7 @@ async def _until(predicate: Any) -> None:  # noqa: ANN401
 async def test_start_up_completes_with_the_store_down_and_binds_later() -> None:
     cfg, store = _Config(), FakeStore()
     binding = query_rate.QueryRateBinding(cfg, logging.getLogger("t"), retry_s=0.02)
-    await settle(binding.start())  # returns although the first read has not come back: it happens in the background
+    done_without_waiting(binding.start())  # returns at once, though the first read has not come back: it happens in the background
     await _until(lambda: len(cfg.reads) >= 2)  # and is retried
     assert not binding.bound and not fleet_breaker.install_secret_bound()
     assert await _debit(store) == 0
@@ -105,7 +108,7 @@ async def test_start_up_does_not_wait_for_a_store_that_never_answers() -> None:
 
     cfg = Hanging()
     binding = query_rate.QueryRateBinding(cfg, logging.getLogger("t"), retry_s=0.02)
-    await settle(binding.start())
+    done_without_waiting(binding.start())  # start-up that awaited the read would suspend here and fail
     assert not binding.bound
     cfg.release.set()
     await binding.close()
@@ -155,6 +158,16 @@ async def test_a_missing_store_is_counted_under_its_reason_once_per_attempt(monk
     er._debit_threadsafe(adapter, rb.Cost(1, 100), "query")
     assert rb.METRICS["embed_rate_debit_skipped_total{reason=no_store}"] == 2
     assert rb.METRICS["embed_rate_debits_skipped_total"] == 0  # not counted a second time as a lookup failure
+
+
+async def test_a_failed_bind_is_one_text_free_failure_record(caplog: pytest.LogCaptureFixture) -> None:
+    """The binding is where a failed read is handled: one structured record, the class in a field and no error text."""
+    cfg = _Config()  # every read raises "store down"
+    logger = logging.getLogger("embed_rate_bind_test")
+    with caplog.at_level(logging.DEBUG, logger="embed_rate_bind_test"):
+        assert await query_rate.QueryRateBinding(cfg, logger).attempt() is False
+    records = [r for r in caplog.records if r.name == "embed_rate_bind_test"]
+    failure_line(records, "embed_rate.query_bind_failed", "unavailable", logging.WARNING, "store down")
 
 
 async def test_a_failed_redis_config_read_binds_no_store(monkeypatch: pytest.MonkeyPatch) -> None:

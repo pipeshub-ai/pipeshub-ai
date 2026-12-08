@@ -840,7 +840,11 @@ class RetrievalService:
                 else:
                     provider = selected_config["provider"]
                     self.logger.info(f"Using embedding provider: {provider}")
-                    dense_embeddings = await build_embeddings(self.config_service, selected_config)
+                    # A client with a limit does not repeat a throttled request inside its SDK: the retry loop
+                    # that resends it reports each 429, so the pause reaches indexing.
+                    dense_embeddings = await build_embeddings(
+                        self.config_service, selected_config, sdk_retries=0 if limited else None
+                    )
                     is_local = is_local_cpu_embedding_provider(
                         provider,
                         (selected_config.get("configuration") or {}).get("endpoint"),
