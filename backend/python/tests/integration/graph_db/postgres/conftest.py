@@ -15,6 +15,8 @@ from app.core.org_context import OrgContext, bind
 from app.services.graph_db.postgres.kg import read as kg_read
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
+from .pg_support import KG_TABLES
+
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterator
     from contextlib import AbstractContextManager
@@ -124,3 +126,19 @@ def org_ctx() -> Callable[[str], AbstractContextManager]:
     def make(org: str) -> AbstractContextManager:
         return bind(OrgContext(org, None, "job", "job:test", "t"))
     return make
+
+
+@pytest.fixture
+async def kg_statistics_held() -> AsyncIterator[None]:
+    """The statistics of the kg tables change only when the test says so. The tables autoanalyze after 200 rows and 2 % of their
+    size, so the rows this test adds could be analyzed by the server at any moment between the insert and the plan check: the
+    ``after_first_load`` case then planned from statistics it had not been told about, and ``after_analyze`` from a second pass."""
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        for table in KG_TABLES:
+            await con.execute(f"ALTER TABLE {table} SET (autovacuum_enabled = false)")
+        yield
+    finally:
+        for table in KG_TABLES:
+            await con.execute(f"ALTER TABLE {table} RESET (autovacuum_enabled)")
+        await con.close()
