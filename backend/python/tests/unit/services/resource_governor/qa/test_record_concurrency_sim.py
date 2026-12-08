@@ -912,6 +912,14 @@ def test_regrowth_with_nothing_landed_does_not_run_out_of_memory(seed: int) -> N
     assert run["oom"] == 0, f"seed {seed}: peak {run['mem_peak']}"
 
 
+# Tests about the replay path itself read the fixed lists on purpose.
+META_TESTS = {
+    "test_a_replayed_seed_list_reaches_every_gate",
+    "test_the_late_memory_gate_reports_exactly_the_seeds_it_runs",
+    "test_no_gate_takes_a_part_of_the_seeds_it_reports",
+}
+
+
 def test_every_gate_that_runs_a_fixed_seed_list_takes_it_through_replay() -> None:
     """A fixed seed list may only be read inside a ``replay`` (or ``replayable``) call: a gate that used it bare would ignore
     ``RECORD_CONCURRENCY_SEEDS`` and could not report the seeds it ran."""
@@ -920,7 +928,7 @@ def test_every_gate_that_runs_a_fixed_seed_list_takes_it_through_replay() -> Non
     tree = ast.parse(Path(__file__).read_text())
     fixed = {"TAIL_FIXED_SEEDS", "PROVIDER_FLOOR_SEEDS", "INCIDENT_SEEDS", "CI_SEEDS", "RECORDED_SEEDS"}
     bare: list[str] = []
-    for fn in (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name.startswith("test_") and n.name != "test_a_replayed_seed_list_reaches_every_gate"):
+    for fn in (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name.startswith("test_") and n.name not in META_TESTS):
         inside = {
             id(n)
             for call in ast.walk(fn)
