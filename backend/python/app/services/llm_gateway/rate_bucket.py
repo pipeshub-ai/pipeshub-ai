@@ -149,6 +149,8 @@ class Ticket:
     charged: Cost
     wait_s: float
     wire_requests: int = 0  # requests the wire hooks counted under this ticket
+    wire_tokens: int | None = None  # input tokens the provider reported (usage) for those requests, when it did
+    wire_unreported: int = 0  # successful responses that carried no count
     seq: int = -1  # this admission's place in the key's grants (-1: the store gave none, so a refund keeps the old rule)
 
 
@@ -444,18 +446,19 @@ def member_id() -> str:
 WRITE_BUSY_TRIES = 4
 
 
-async def _write_call(bucket: RateBucket, op: str, args: dict[str, str]) -> None:
-    """Send one write. A BUSY reply to a write is a lock timeout: the operation was not applied, so it is sent again after a
-    short backoff (at most ``WRITE_BUSY_TRIES`` times) instead of being dropped. A call that raised may have committed and
-    is not repeated."""
+async def _write_call(bucket: RateBucket, op: str, args: dict[str, str]) -> bool:
+    """Send one write; True when the store applied it. A BUSY reply to a write is a lock timeout: the operation was not
+    applied, so it is sent again after a short backoff (at most ``WRITE_BUSY_TRIES`` times) instead of being dropped (False).
+    A call that raised may have committed and is not repeated."""
     for attempt in range(WRITE_BUSY_TRIES):
         reply = await bucket.engine.call(bucket.key, args)
         if reply.code != ops.BUSY:
-            return
+            return True
         if attempt + 1 < WRITE_BUSY_TRIES:
             await bucket.admitter._sleep(0.2 * 2**attempt * (1 + 0.5 * bucket.admitter._rand()))
     METRICS["embed_rate_write_dropped_total"] += 1
     logger.warning("embed_rate.write_dropped", extra={"op": op})
+    return False
 
 
 class _Writes:
@@ -601,6 +604,7 @@ class _Waiter:
     fut: asyncio.Future[Any] | None = None
     cancelled: bool = False
     store_waited_s: float = 0.0
+    paused_s: float = 0.0  # time parked on a provider pause: the part of the wait the call's allowance covers
     ticket: Ticket | None = None
     consumed: bool = False
 
@@ -721,6 +725,8 @@ class Admitter:
             finally:
                 if park.kind == "store":
                     w.store_waited_s += self._clock() - t0
+                elif park.kind == "pause":
+                    w.paused_s += self._clock() - t0
         if w.allowance.reacquire is not None:
             await w.allowance.reacquire()
 
@@ -776,7 +782,9 @@ class Admitter:
                 _deliver(w, value_for(w))
 
     def _allowance_left(self, w: _Waiter) -> float:
-        return w.allowance.limit_s - w.allowance.slept_s - (self._clock() - w.enqueued_at)
+        # What the call may still spend on the provider's pauses (a 429 or Retry-After backoff). Time queued behind other
+        # waiters, which is the bucket's own fair queue and not the provider's, is not spent from it.
+        return w.allowance.limit_s - w.allowance.slept_s - w.paused_s
 
     async def _run(self) -> None:
         try:
@@ -944,19 +952,21 @@ class RateBucket:
             dr, dt = max(0, dr), max(0, dt)
         self.writes.settle(dr, dt, ok=ok, epoch=ticket.epoch)  # after a send: today's rule, see the module text
 
-    async def throttled(self, ticket: Ticket | None, hint_s: float | None) -> None:
+    async def throttled(self, ticket: Ticket | None, hint_s: float | None) -> bool:
         """The provider answered 429: pause the key for the fleet. Escalates once per pause epoch; a caller with no ticket
-        sends epoch -1 and escalates only when no pause is running. Never raises."""
+        sends epoch -1 and escalates only when no pause is running. Never raises. True when the store confirmed the pause:
+        a caller that then waits for the next admission can skip its own delay, and one that gets False keeps it."""
         limits = self.limits
         if limits is None:
-            return
+            return False
         hint_us = int(min(max(hint_s, 0.0), 3600.0) * 1e6) if hint_s is not None and math.isfinite(hint_s) else 0
         epoch = ticket.epoch if ticket is not None and ticket.epoch >= 0 else -1
         try:
-            await _write_call(self, "THROTTLE", _args("THROTTLE", limits, member=self.member, hint_us=hint_us, epoch=epoch, rand=random.random()))
+            return await _write_call(self, "THROTTLE", _args("THROTTLE", limits, member=self.member, hint_us=hint_us, epoch=epoch, rand=random.random()))
         except Exception as e:
             METRICS["embed_rate_write_failed_total"] += 1
             logger.warning("embed_rate.throttle_failed", extra={"error_class": type(e).__name__})
+            return False
 
     async def debit(self, cost: Cost, *, kind: Literal["index", "query"]) -> None:
         """Charge load that is not admitted (queries, the wire floor). Never waits, never raises."""

@@ -26,7 +26,7 @@ def test_the_vector_store_classifies_the_active_client_with_its_configured_limit
     vs = make_vectorstore()
     vs.embedding_provider = "litellmProxy"
     vs.embedding_endpoint = PRIVATE
-    vs.embedding_rate_limit = rate_limit_of(_configuration(limit))
+    vs._embedding_entry = {"provider": "litellmProxy", "configuration": _configuration(limit)}  # the entry the limits are applied to
     assert vs._is_local_cpu_embedding() is local
 
 
