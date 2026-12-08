@@ -6,6 +6,7 @@ import {
   orgPurgeRequestedKey,
   orgPurgeResultKey,
   RESULT_WAIT_MS,
+  SWEEP_RETRY_MS,
   type OrgEraserDeps,
 } from '../../../../src/libs/services/org-erase/org-eraser';
 import { defaultOrgEraseHooks, type OrgEraseHooks } from '../../../../src/libs/services/org-erase/hooks';
@@ -186,12 +187,46 @@ describe('OrgEraser', () => {
   });
 
   it('an erase whose session-end sweep fails still completes, and says so', async () => {
-    deps.kv.listKeysInDirectory = async () => {
-      throw new Error('store down');
-    };
-    answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
-    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
-    expect((deps.logger.warn as unknown as sinon.SinonStub).calledWithMatch('Session-end records of an erased organisation not swept')).to.equal(true);
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      deps.kv.listKeysInDirectory = async () => {
+        throw new Error('store down');
+      };
+      answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
+      expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
+      expect((deps.logger.warn as unknown as sinon.SinonStub).calledWithMatch('Session-end records of an erased organisation not swept')).to.equal(true);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it('a sweep that fails every try is tried again later until the records go, and no other org\'s', async () => {
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const key = `${SESSION_ENDED_PREFIX}${ORG}/u1`;
+      const other = `${SESSION_ENDED_PREFIX}o2/u1`;
+      kv.set(key, '{"at":1,"type":"LOGOUT"}');
+      kv.set(other, '{"at":1,"type":"LOGOUT"}');
+      const list = deps.kv.listKeysInDirectory;
+      let down = true;
+      deps.kv.listKeysInDirectory = async (dir: string) => {
+        if (down) throw new Error('store down');
+        return list(dir);
+      };
+      const e = eraser();
+      answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
+      expect(await e.advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
+      expect(kv.has(key)).to.equal(true);
+      // still down at the next try: kept for the one after
+      expect(await e.retryUnsweptSessionEnds()).to.equal(1);
+      down = false;
+      await clock.tickAsync(SWEEP_RETRY_MS);
+      expect(kv.has(key)).to.equal(false);
+      expect(kv.has(other)).to.equal(true);
+      expect(await e.retryUnsweptSessionEnds()).to.equal(0);
+    } finally {
+      clock.restore();
+    }
   });
 
   it('a sweep that fails once is tried again and removes the records', async () => {

@@ -115,6 +115,12 @@ const STRANDED_RETRY_MS = 2_000;
 const stranded = new Map<string, { at: number; type: string }>();
 let strandedTimer: ReturnType<typeof setTimeout> | undefined;
 
+/**
+ * Records a retry wrote whose organisation could not be asked about again (or not cleared) after the write, by
+ * organisation: asked about again on the next pass, and removed then if the organisation has been erased.
+ */
+const unswept = new Map<string, Set<string>>();
+
 /** Writes under way (including their waits between tries): a record is not in the store until its write has finished. */
 let pending = 0;
 
@@ -178,6 +184,7 @@ function scheduleRetry(): void {
 /** Drops every waiting record and its timer (tests). */
 export function clearStrandedSessionEnds(): void {
   stranded.clear();
+  unswept.clear();
   heldGuard = undefined;
   if (strandedTimer !== undefined) clearTimeout(strandedTimer);
   strandedTimer = undefined;
@@ -238,10 +245,18 @@ export async function retryStrandedSessionEnds(): Promise<number> {
       written.set(org, keys);
     }
   }
-  if (guard !== undefined)
+  if (guard !== undefined) {
+    // and those an earlier pass could not settle
+    for (const [org, keys] of unswept) {
+      const all = written.get(org) ?? [];
+      for (const key of keys) if (!all.includes(key)) all.push(key);
+      written.set(org, all);
+    }
+    unswept.clear();
     for (const [org, keys] of written)
       await removeIfErasedSince(guard, org, keys);
-  if (stranded.size > 0) scheduleRetry();
+  }
+  if (stranded.size > 0 || unswept.size > 0) scheduleRetry();
   return stranded.size;
 }
 
@@ -258,6 +273,10 @@ async function removeIfErasedSince(
     if (!(await guard(org))) return;
     for (const key of keys) await (remover ?? defaultRemover)(key);
   } catch (error) {
+    // kept, and asked about again on the next pass
+    const held = unswept.get(org) ?? new Set<string>();
+    for (const key of keys) held.add(key);
+    unswept.set(org, held);
     Logger.getInstance({ service: 'SessionEndedMarker' }).warn(
       'session_ended_marker.erase_recheck_failed',
       { error_type: error instanceof Error ? error.name : typeof error },
@@ -345,6 +364,10 @@ export const replaySessionEnd = (
 
 /** How many records are held, waiting for the store. */
 export const strandedCount = (): number => stranded.size;
+
+/** How many written records wait to be asked about again, in case their organisation has been erased. */
+export const unsweptCount = (): number =>
+  [...unswept.values()].reduce((n, keys) => n + keys.size, 0);
 
 /** How many records are held or still being written: none of them is in the store yet. */
 export const unsettledCount = (): number => stranded.size + pending;

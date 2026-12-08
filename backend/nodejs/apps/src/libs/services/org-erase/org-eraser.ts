@@ -13,6 +13,8 @@ import type { OrgEraseHooks, OrgEraseMode } from './hooks';
 
 const HOUR_MS = 3_600_000;
 const SWEEP_ATTEMPTS = 3;
+/** How long before a session-end sweep that failed every try is tried again. */
+export const SWEEP_RETRY_MS = 60_000;
 /** The answer is missing after this long: the event was lost or is stuck. */
 export const RESULT_WAIT_MS = 2 * HOUR_MS;
 const MAX_QUICK_ATTEMPTS = 10;
@@ -100,6 +102,10 @@ const sharedRedisPatterns = (orgId: string): string[] => [
 ];
 
 export class OrgEraser {
+  /** Erased organisations whose session-end records could not be swept yet: swept again until they are. */
+  private readonly unswept = new Set<string>();
+  private sweepTimer: ReturnType<typeof setTimeout> | undefined;
+
   constructor(private readonly deps: OrgEraserDeps) {}
 
   /** One step for one organisation the caller selected. */
@@ -248,7 +254,10 @@ export class OrgEraser {
       this.deps.logger.error('Org purge left data behind', { orgId, residual });
       return 'residual';
     }
-    await this.sweepSessionEnds(orgId);
+    if (!(await this.sweepSessionEnds(orgId))) {
+      this.unswept.add(orgId);
+      this.scheduleSweep();
+    }
     await hooks.afterErased(orgId);
     await this.deps.kv.delete(orgPurgeRequestedKey(orgId));
     this.deps.logger.info('Org erased', { orgId, removed });
@@ -257,10 +266,11 @@ export class OrgEraser {
 
   /**
    * Removes session-end records written for this organisation after the purge removed them (a held record retried while
-   * the erase ran). Runs once the erase is stamped: a held record written later is removed by its own writer.
+   * the erase ran). Runs once the erase is stamped: a held record written later is removed by its own writer. Answers
+   * whether the records went.
    */
-  private async sweepSessionEnds(orgId: string): Promise<void> {
-    // Tried a few times: once the erase is stamped nothing comes back to this organisation.
+  private async sweepSessionEnds(orgId: string): Promise<boolean> {
+    // Tried a few times here; an organisation whose sweep fails every try is swept again later (`unswept`).
     let failure: unknown;
     for (let attempt = 0; attempt < SWEEP_ATTEMPTS; attempt++) {
       try {
@@ -269,7 +279,7 @@ export class OrgEraser {
         )) {
           await this.deps.kv.delete(key);
         }
-        return;
+        return true;
       } catch (error) {
         failure = error;
       }
@@ -281,6 +291,25 @@ export class OrgEraser {
         error_type: failure instanceof Error ? failure.name : typeof failure,
       },
     );
+    return false;
+  }
+
+  /** Sweeps again every erased organisation whose session-end records are still left; answers how many still are. */
+  async retryUnsweptSessionEnds(): Promise<number> {
+    for (const orgId of [...this.unswept]) {
+      if (await this.sweepSessionEnds(orgId)) this.unswept.delete(orgId);
+    }
+    if (this.unswept.size > 0) this.scheduleSweep();
+    return this.unswept.size;
+  }
+
+  private scheduleSweep(): void {
+    if (this.sweepTimer !== undefined) return;
+    this.sweepTimer = setTimeout(() => {
+      this.sweepTimer = undefined;
+      void this.retryUnsweptSessionEnds();
+    }, SWEEP_RETRY_MS);
+    this.sweepTimer.unref();
   }
 
   /** Non-zero counts by store; empty means nothing of the organisation is left but its tombstone and what it keeps. */
