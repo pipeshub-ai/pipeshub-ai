@@ -14,8 +14,12 @@ vi.mock('@/app/(main)/workspace/users/api', () => ({
   UsersApi: { listUsers: (...args: unknown[]) => listUsers(...args) },
 }));
 const searchNodes = vi.fn();
+const getNodeChildren = vi.fn();
 vi.mock('@/knowledge-base/api', () => ({
-  KnowledgeHubApi: { searchNodes: (...args: unknown[]) => searchNodes(...args) },
+  KnowledgeHubApi: {
+    searchNodes: (...args: unknown[]) => searchNodes(...args),
+    getNodeChildren: (...args: unknown[]) => getNodeChildren(...args),
+  },
 }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 
@@ -30,7 +34,7 @@ import { AccessCheckDialog } from '../access-check-dialog';
 import { installDomShims } from '../../../__tests__/fixtures';
 import type { AccessExplanation } from '../../../types';
 
-const DANA = { userId: 'u-dana', id: 'k-dana', name: 'Dana Reyes', hasLoggedIn: true };
+const DANA = { userId: 'u-dana', id: 'k-dana', name: 'Dana Reyes', email: 'dana@acme.test', hasLoggedIn: true };
 const answer = (over: Partial<AccessExplanation> = {}): AccessExplanation => ({
   admitted: false,
   code: 'restricted_container',
@@ -63,14 +67,10 @@ async function open() {
 }
 
 async function pickDana() {
-  const person = screen.getByRole('combobox', { name: 'Person' });
-  fireEvent.keyDown(person, { key: 'Enter' });
-  await settle();
-  fireEvent.click(screen.getByRole('option', { name: 'Dana Reyes' }));
-  // The closed list hands focus back to the picker on a timer; wait for it, as a person's next step always does.
-  await waitFor(() => expect(document.activeElement).toBe(person));
+  const person = screen.getByLabelText('Person') as HTMLInputElement;
+  fireEvent.click(await screen.findByRole('button', { name: /Dana Reyes/ }));
+  await waitFor(() => expect(person.value).toBe('Dana Reyes'));
 }
-
 async function check(record = 'rec-1') {
   await pickDana();
   fireEvent.change(screen.getByLabelText('Record'), { target: { value: record } });
@@ -82,15 +82,48 @@ beforeEach(() => {
   listUsers.mockReset().mockResolvedValue({ users: [DANA], totalCount: 1 });
   explainAccess.mockReset();
   searchNodes.mockReset().mockResolvedValue({ items: [] });
+  getNodeChildren.mockReset().mockRejectedValue(new Error('no path'));
 });
 afterEach(() => cleanup());
 
 describe('AccessCheckDialog', () => {
+  it('shows the whole path of a match, so same-named files in different folders can be told apart', async () => {
+    searchNodes.mockResolvedValue({ items: [hit('r1', 'django.mo', 'LC_MESSAGES')] });
+    getNodeChildren.mockResolvedValue({
+      breadcrumbs: [
+        { id: 'app', name: 'GitHub Teams', nodeType: 'app' },
+        { id: 'f1', name: 'locale', nodeType: 'folder' },
+        { id: 'f2', name: 'de', nodeType: 'folder' },
+        { id: 'f3', name: 'LC_MESSAGES', nodeType: 'folder' },
+        { id: 'r1', name: 'django.mo', nodeType: 'record' },
+      ],
+    });
+    await open();
+
+    fireEvent.change(screen.getByLabelText('Record'), { target: { value: 'django' } });
+
+    expect(await screen.findByText('locale / de / LC_MESSAGES')).toBeTruthy();
+  });
+  it('finds a person by typing, on the server, and shows the email beside the name', async () => {
+    await open();
+    expect(await screen.findByText('dana@acme.test')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('Person'), { target: { value: 'dana@' } });
+
+    await waitFor(() => expect(listUsers).toHaveBeenCalledWith({ limit: 10, search: 'dana@' }, { suppressErrorToast: true }));
+  });
+
+  it('says when more people exist than are listed', async () => {
+    listUsers.mockResolvedValue({ users: [DANA], totalCount: 240 });
+    await open();
+
+    expect(await screen.findByText(/240 people in total/)).toBeTruthy();
+  });
   it('is a named dialog whose controls are labelled and which asks for both a person and a record before it checks', async () => {
     await open();
 
     expect(screen.getByRole('dialog', { name: "Check someone's access" })).toBeTruthy();
-    expect(screen.getByRole('combobox', { name: 'Person' })).toBeTruthy();
+    expect(screen.getByLabelText('Person')).toBeTruthy();
     expect(screen.getByLabelText('Record').getAttribute('aria-describedby')).toBeTruthy();
     const button = screen.getByRole('button', { name: 'Check' }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
@@ -196,7 +229,7 @@ describe('AccessCheckDialog', () => {
     renderDialog();
     fireEvent.click(trigger());
     expect(await screen.findByText('We could not load the list of people.')).toBeTruthy();
-    expect(listUsers).toHaveBeenCalledWith({ limit: 100 }, { suppressErrorToast: true });
+    expect(listUsers).toHaveBeenCalledWith({ limit: 10 }, { suppressErrorToast: true });
 
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
 
@@ -294,14 +327,13 @@ describe('AccessCheckDialog', () => {
     fireEvent.change(screen.getByLabelText('Record'), { target: { value: 'Q3' } });
     const matches = await screen.findByRole('group', { name: 'Matching records' });
     expect(searchNodes).toHaveBeenCalledTimes(1);
-    // Records only, asked of the server, so matching folders cannot fill the page.
-    expect(searchNodes.mock.calls[0][0]).toMatchObject({
-      q: 'Q3',
-      parent: { nodeType: 'app', id: 'conn-1' },
-      nodeTypes: 'record',
-    });
-    // Only records: a folder cannot be checked.
-    expect(matches.querySelectorAll('button').length).toBe(1);
+    // Every kind of node is asked for, not only records.
+    const asked = searchNodes.mock.calls[0][0];
+    expect(asked).toMatchObject({ q: 'Q3', parent: { nodeType: 'app', id: 'conn-1' } });
+    expect(asked.nodeTypes).toBeUndefined();
+    // A folder is listed too.
+    expect(matches.querySelectorAll('button').length).toBe(2);
+    expect(matches.textContent).toContain('Q3 folder');
     expect(matches.textContent).toContain('Finance');
 
     fireEvent.click(screen.getByRole('button', { name: /Q3 plan/ }));
@@ -334,7 +366,7 @@ describe('AccessCheckDialog', () => {
     await pickDana();
 
     fireEvent.change(screen.getByLabelText('Record'), { target: { value: 'nothing' } });
-    expect(await screen.findByText('No records you can open match. You can still paste a record ID.')).toBeTruthy();
+    expect(await screen.findByText('Nothing you can open matches. You can still paste a record ID.')).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Check' }) as HTMLButtonElement).disabled).toBe(false);
 
     searchNodes.mockRejectedValueOnce(new Error('down'));
@@ -352,12 +384,12 @@ describe('AccessCheckDialog', () => {
     await waitFor(() => expect(searchNodes).toHaveBeenCalledTimes(1));
 
     fireEvent.change(screen.getByLabelText('Record'), { target: { value: 'Q4' } });
-    expect(await screen.findByText('No records you can open match. You can still paste a record ID.')).toBeTruthy();
+    expect(await screen.findByText('Nothing you can open matches. You can still paste a record ID.')).toBeTruthy();
     late({ items: [hit('rec-7', 'Q3 plan')] });
     await new Promise((r) => setTimeout(r, 50));
 
     expect(screen.queryByRole('group', { name: 'Matching records' })).toBeNull();
-    expect(screen.getByText('No records you can open match. You can still paste a record ID.')).toBeTruthy();
+    expect(screen.getByText('Nothing you can open matches. You can still paste a record ID.')).toBeTruthy();
   });
 
   it('does not search for one letter', async () => {

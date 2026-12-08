@@ -1,22 +1,21 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import useSWR from 'swr';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Dialog, Flex, Heading, Select, Text, TextField } from '@radix-ui/themes';
+import { Box, Button, Dialog, Flex, Heading, Text, TextField } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { isProcessedError } from '@/lib/api/api-error';
 import { serverReason } from '../../utils/failure-messages';
 import { UsersApi } from '@/app/(main)/workspace/users/api';
-import { SWR_NS, SWR_POLICY } from '@/lib/api/swr-cache';
 import type { User } from '@/app/(main)/workspace/users/types';
 import { KnowledgeHubApi } from '@/knowledge-base/api';
+import type { NodeType } from '@/knowledge-base/types';
 import { KB_MIN_SEARCH_QUERY_LENGTH } from '@/knowledge-base/utils';
 import { KbNodeNameIcon } from '@/knowledge-base/utils/kb-node-name-icon';
 import { ConnectorsApi } from '../../api';
 import type { AccessExplanation, AccessExplanationCode } from '../../types';
 
-const MAX_PEOPLE = 100;
+const PEOPLE_SEARCH_LIMIT = 10;
 const RECORD_SEARCH_LIMIT = 10;
 const RECORD_SEARCH_DEBOUNCE_MS = 250;
 const NEXT_STEP: Partial<Record<AccessExplanationCode, true>> = {
@@ -41,6 +40,7 @@ type Phase =
 
 interface RecordHit {
   id: string;
+  nodeType: NodeType;
   name: string;
   /** The folder or group it sits in, to tell same-named records apart. */
   where?: string;
@@ -64,12 +64,59 @@ function userLabel(u: User): string {
   return u.name || u.email || u.userId;
 }
 
+type PeopleSearch = { kind: 'loading' } | { kind: 'error'; detail: string } | { kind: 'ready'; people: User[]; total: number };
+
+/** One person: the name, with the email beside it to tell two people of the same name apart. */
+function PersonMatch({ user, onPick }: { user: User; onPick: () => void }) {
+  const [hover, setHover] = useState(false);
+  const showEmail = Boolean(user.name && user.email);
+  return (
+    <button
+      type="button"
+      onClick={onPick}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      onFocus={() => setHover(true)}
+      onBlur={() => setHover(false)}
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 'var(--space-2)',
+        width: '100%',
+        minHeight: '40px',
+        padding: '0 10px',
+        border: 'none',
+        borderRadius: 'var(--radius-2)',
+        background: hover ? 'var(--olive-3)' : 'transparent',
+        cursor: 'pointer',
+        textAlign: 'left',
+        font: 'inherit',
+        flexShrink: 0,
+        transition: 'background-color 0.12s',
+      }}
+    >
+      <Text
+        size="2"
+        weight="medium"
+        truncate
+        style={{ color: hover ? 'var(--slate-12)' : 'var(--slate-11)', minWidth: 0, flexShrink: 0, maxWidth: '55%' }}
+      >
+        {userLabel(user)}
+      </Text>
+      {showEmail ? (
+        <Text size="2" truncate title={user.email} style={{ color: 'var(--slate-10)', minWidth: 0 }}>
+          {user.email}
+        </Text>
+      ) : null}
+    </button>
+  );
+}
 function RecordIcon({ hit, size }: { hit: RecordHit; size: number }) {
   return (
     <span style={{ display: 'inline-flex', flexShrink: 0, alignItems: 'center', lineHeight: 0 }} aria-hidden>
       <KbNodeNameIcon
         isKnowledgeHub
-        nodeType="record"
+        nodeType={hit.nodeType}
         connector={hit.connector || null}
         subType={hit.subType}
         mimeType={hit.mimeType}
@@ -143,21 +190,12 @@ function RecordMatch({ hit, onPick }: { hit: RecordHit; onPick: () => void }) {
 export function AccessCheckDialog({ connectorId, container }: AccessCheckDialogProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  // Read only while the dialog is open; a failed read is asked again by `mutate`.
-  const {
-    data: peopleData,
-    error: peopleError,
-    mutate: retryPeople,
-  } = useSWR(
-    open ? ([SWR_NS.userDirectory, 'access-check-people'] as const) : null,
-    // The dialog words a failed load itself, so the request raises no toast of its own.
-    () => UsersApi.listUsers({ limit: MAX_PEOPLE }, { suppressErrorToast: true }),
-    SWR_POLICY.list60s
-  );
-  const people: User[] | null = peopleData?.users ?? null;
-  const peopleFailed = peopleError !== undefined;
-  const peopleFailure = peopleFailed ? serverReason(peopleError) : '';
-  const [userId, setUserId] = useState('');
+  // What the admin typed to find a person, and the person picked from the matches.
+  const [personQuery, setPersonQuery] = useState('');
+  const [pickedPerson, setPickedPerson] = useState<User | null>(null);
+  const [people, setPeople] = useState<PeopleSearch>({ kind: 'loading' });
+  const [peopleTry, setPeopleTry] = useState(0);
+  const userId = pickedPerson?.userId ?? '';
   // What the admin typed: a name to search for, or a pasted record id.
   const [recordQuery, setRecordQuery] = useState('');
   const [picked, setPicked] = useState<RecordHit | null>(null);
@@ -171,10 +209,36 @@ export function AccessCheckDialog({ connectorId, container }: AccessCheckDialogP
   useEffect(() => {
     latest.current += 1;
     setPhase({ kind: 'idle' });
-    setUserId('');
+    setPickedPerson(null);
+    setPersonQuery('');
     setRecordQuery('');
     setPicked(null);
   }, [connectorId]);
+
+  // Searches people by name or email on the server, so an organisation of any size is found. Read only while the dialog is open.
+  useEffect(() => {
+    if (!open || pickedPerson) return;
+    setPeople({ kind: 'loading' });
+    let stale = false;
+    const q = personQuery.trim();
+    const timer = setTimeout(
+      () => {
+        // The dialog words a failed load itself, so the request raises no toast of its own.
+        UsersApi.listUsers({ limit: PEOPLE_SEARCH_LIMIT, ...(q ? { search: q } : {}) }, { suppressErrorToast: true })
+          .then((res) => {
+            if (!stale) setPeople({ kind: 'ready', people: res.users, total: res.totalCount });
+          })
+          .catch((err: unknown) => {
+            if (!stale) setPeople({ kind: 'error', detail: serverReason(err) });
+          });
+      },
+      q ? RECORD_SEARCH_DEBOUNCE_MS : 0
+    );
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [open, pickedPerson, personQuery, peopleTry]);
 
   // Searches this connector's records by name. It finds only what the admin can read; any other record is checked by its id.
   useEffect(() => {
@@ -189,8 +253,6 @@ export function AccessCheckDialog({ connectorId, container }: AccessCheckDialogP
       KnowledgeHubApi.searchNodes({
         q,
         parent: { nodeType: 'app', id: connectorId },
-        // Records only, so folders that match the name do not fill the page.
-        nodeTypes: 'record',
         limit: RECORD_SEARCH_LIMIT,
         signal: controller.signal,
       })
@@ -198,9 +260,9 @@ export function AccessCheckDialog({ connectorId, container }: AccessCheckDialogP
           // A late page for an earlier query must not replace the list for the text now in the field.
           if (controller.signal.aborted) return;
           const hits = res.items
-            .filter((n) => n.nodeType === 'record')
             .map((n) => ({
               id: n.id,
+              nodeType: n.nodeType as NodeType,
               name: n.name,
               where: n.parent?.name,
               connector: n.connector,
@@ -210,6 +272,25 @@ export function AccessCheckDialog({ connectorId, container }: AccessCheckDialogP
               isPlaceholder: n.isPlaceholder,
             }));
           setSearch({ kind: 'ready', hits });
+          // The parent's name alone cannot tell apart two files of one name (every locale folder has its own `LC_MESSAGES`), so each match asks for its whole path, as the chat @ search does.
+          for (const h of hits) {
+            KnowledgeHubApi.getNodeChildren(h.nodeType, h.id, { onlyContainers: false, limit: 1, include: 'breadcrumbs', quiet: true })
+              .then((r) => {
+                if (controller.signal.aborted) return;
+                // The first crumb is the connector itself, which every match shares.
+                const path = (r.breadcrumbs ?? [])
+                  .slice(1, -1)
+                  .map((c) => c.name)
+                  .join(' / ');
+                if (!path) return;
+                setSearch((s) =>
+                  s.kind === 'ready' ? { kind: 'ready', hits: s.hits.map((x) => (x.id === h.id ? { ...x, where: path } : x)) } : s
+                );
+              })
+              .catch(() => {
+                // The parent's name stays; the path is a help, not a need.
+              });
+          }
         })
         .catch(() => {
           if (!controller.signal.aborted) setSearch({ kind: 'error' });
@@ -229,13 +310,12 @@ export function AccessCheckDialog({ connectorId, container }: AccessCheckDialogP
   const canCheck = userId !== '' && recordId !== '' && phase.kind !== 'loading';
 
   const check = useCallback(async () => {
-    const who = people?.find((u) => u.userId === userId);
     const record = picked?.name ?? recordId;
     const mine = ++latest.current;
     setPhase({ kind: 'loading' });
     try {
       const result = await ConnectorsApi.explainAccess(connectorId, userId, recordId);
-      if (mine === latest.current) setPhase({ kind: 'done', who: who ? userLabel(who) : '', record, result });
+      if (mine === latest.current) setPhase({ kind: 'done', who: pickedPerson ? userLabel(pickedPerson) : '', record, result });
     } catch (err: unknown) {
       if (mine !== latest.current) return;
       const status = isProcessedError(err) ? err.statusCode : undefined;
@@ -244,7 +324,7 @@ export function AccessCheckDialog({ connectorId, container }: AccessCheckDialogP
       const detail = reason === 'failed' ? serverReason(err, { refusalsOnly: true }) : '';
       setPhase({ kind: 'error', reason, ...(detail ? { detail } : {}) });
     }
-  }, [connectorId, people, picked, recordId, userId]);
+  }, [connectorId, pickedPerson, picked, recordId, userId]);
 
   const changeInputs = (update: () => void): void => {
     latest.current += 1;
@@ -276,40 +356,71 @@ export function AccessCheckDialog({ connectorId, container }: AccessCheckDialogP
         >
           <Flex direction="column" gap="3" mt="4">
             <Flex direction="column" gap="1">
-              <Text as="label" size="2" weight="medium" id="access-check-person">
+              <Text as="label" size="2" weight="medium" htmlFor="access-check-person">
                 {t('workspace.connectors.accessCheck.personLabel')}
               </Text>
-              <Select.Root value={userId} onValueChange={(v) => changeInputs(() => setUserId(v))} disabled={people === null}>
-                <Select.Trigger
-                  aria-labelledby="access-check-person"
-                  placeholder={
-                    peopleFailed
-                      ? t('workspace.connectors.accessCheck.peopleFailed')
-                      : people === null
-                        ? t('workspace.connectors.accessCheck.peopleLoading')
-                        : t('workspace.connectors.accessCheck.personPlaceholder')
-                  }
-                />
-                <Select.Content container={container ?? undefined}>
-                  {(people ?? []).map((u) => (
-                    <Select.Item key={u.userId} value={u.userId}>
-                      {userLabel(u)}
-                    </Select.Item>
-                  ))}
-                </Select.Content>
-              </Select.Root>
-              {peopleFailure ? (
-                <Text size="1" color="red">
-                  {peopleFailure}
-                </Text>
+              <TextField.Root
+                id="access-check-person"
+                value={personQuery}
+                maxLength={256}
+                autoComplete="off"
+                placeholder={t('workspace.connectors.accessCheck.personPlaceholder')}
+                onChange={(e) =>
+                  changeInputs(() => {
+                    setPersonQuery(e.target.value);
+                    setPickedPerson(null);
+                  })
+                }
+              >
+                <TextField.Slot>
+                  <MaterialIcon name={pickedPerson ? 'person' : 'search'} size={16} />
+                </TextField.Slot>
+              </TextField.Root>
+              {/* Always mounted, so a screen reader announces each change. */}
+              <Text aria-live="polite" size="1" color="gray">
+                {!pickedPerson && people.kind === 'loading'
+                  ? t('workspace.connectors.accessCheck.peopleLoading')
+                  : !pickedPerson && people.kind === 'ready' && people.people.length === 0
+                    ? t('workspace.connectors.accessCheck.peopleNoMatches')
+                    : !pickedPerson && people.kind === 'ready' && people.total > people.people.length
+                      ? t('workspace.connectors.accessCheck.peopleMore', { total: people.total })
+                      : null}
+              </Text>
+              {!pickedPerson && people.kind === 'error' ? (
+                <Flex align="center" gap="2">
+                  <Text size="1" color="red">
+                    {t('workspace.connectors.accessCheck.peopleFailed')}
+                    {people.detail ? ` ${people.detail}` : ''}
+                  </Text>
+                  <Button type="button" variant="soft" size="1" onClick={() => setPeopleTry((n) => n + 1)}>
+                    {t('workspace.connectors.accessCheck.peopleRetry')}
+                  </Button>
+                </Flex>
               ) : null}
-              {peopleFailed ? (
-                <Button type="button" variant="soft" size="1" style={{ alignSelf: 'flex-start' }} onClick={() => void retryPeople()}>
-                  {t('workspace.connectors.accessCheck.peopleRetry')}
-                </Button>
+              {!pickedPerson && people.kind === 'ready' && people.people.length > 0 ? (
+                <Flex
+                  role="group"
+                  aria-label={t('workspace.connectors.accessCheck.peopleMatches')}
+                  direction="column"
+                  gap="1"
+                  p="1"
+                  style={{ maxHeight: '11rem', overflowY: 'auto', border: '1px solid var(--olive-3)', borderRadius: 'var(--radius-2)' }}
+                >
+                  {people.people.map((u) => (
+                    <PersonMatch
+                      key={u.userId}
+                      user={u}
+                      onPick={() =>
+                        changeInputs(() => {
+                          setPickedPerson(u);
+                          setPersonQuery(userLabel(u));
+                        })
+                      }
+                    />
+                  ))}
+                </Flex>
               ) : null}
             </Flex>
-
             <Flex direction="column" gap="1">
               <Text as="label" size="2" weight="medium" htmlFor="access-check-record">
                 {t('workspace.connectors.accessCheck.recordLabel')}
