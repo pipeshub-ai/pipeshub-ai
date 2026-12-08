@@ -1,4 +1,6 @@
 import React, { useEffect } from 'react';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
@@ -335,6 +337,15 @@ describe('Chat page — new chat', () => {
     const hrefs = Array.from(container.querySelectorAll('a')).map((a) => a.getAttribute('href'));
     expect(hrefs).toContain('https://github.com/pipeshub-ai/pipeshub-ai');
     expect(hrefs).toContain('https://docs.pipeshub.com/introduction');
+  });
+
+  it("the composer's column passes touches through its own box, so on a phone the strip above the box scrolls the chat", () => {
+    renderPage();
+    const column = screen.getByRole('textbox', { name: 'Message composer' }).closest<HTMLElement>('.chat-composer-column');
+    expect(column?.style.pointerEvents).toBe('none');
+    // What is in it takes them again (jsdom applies no stylesheet: the rule itself).
+    const css = readFileSync(resolve(__dirname, '../../../globals.css'), 'utf8');
+    expect(css).toMatch(/\.chat-composer-column > \* \{\s*pointer-events: auto;\s*\}/);
   });
 
   it('greets the user by name and offers the composer', () => {

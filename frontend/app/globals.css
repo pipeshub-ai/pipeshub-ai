@@ -2437,6 +2437,11 @@ th code {
   padding-inline: var(--space-4);
 }
 
+/* The docked composer's column passes touches through its own box (page.tsx); what is in it takes them. */
+.chat-composer-column > * {
+  pointer-events: auto;
+}
+
 /* ========================
    Chat answers: the typing caret and the right column's tabs.
 
