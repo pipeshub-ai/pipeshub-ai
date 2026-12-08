@@ -374,6 +374,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     _unsupported_container_filters,
     promoted_duplicate_extraction_status,
     requested_scope_ids,
+    refuse_key_field,
 )
 from app.services.graph_db.push_claim import (
     KB_DELETING_STATUS,
@@ -6707,6 +6708,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         Returns:
             int: Number of nodes removed
         """
+        refuse_key_field(field)
         query = f"""
         FOR doc IN {collection}
             FILTER doc.{field} == @value

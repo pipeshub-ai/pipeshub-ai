@@ -263,7 +263,6 @@ async def _index(records: Records, key: str, content: bytes, event_type: str = E
     processor = MagicMock()
     processor.process_blocks = process_blocks
     ep = _make_event_processor(graph_provider=graph, processor=processor)
-    ep._spawn_abandoned_vrid_cleanup = MagicMock()
     row = records.rows[key]
     event = {"eventType": event_type, "payload": {
         "recordId": key, "orgId": ORG, "virtualRecordId": row.get("virtualRecordId"), "mimeType": BLOCKS_MIME,
@@ -393,7 +392,6 @@ async def _on_event(records: Records, key: str, content: bytes, event_type: str)
     processor = MagicMock()
     processor.process_blocks = MagicMock(side_effect=AssertionError("zero bytes were parsed"))
     ep = _make_event_processor(graph_provider=graph, processor=processor)
-    ep._spawn_abandoned_vrid_cleanup = MagicMock()
     ep._drop_the_previous_vectors_of_an_emptied_record = AsyncMock()
     row = records.rows[key]
     event = {"eventType": event_type, "payload": {

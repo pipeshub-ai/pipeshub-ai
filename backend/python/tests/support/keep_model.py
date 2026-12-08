@@ -38,6 +38,10 @@ class Crash(Exception):
     pass
 
 
+class ProcessDied(BaseException):
+    """The process ends: nothing in the run's own error handling swallows it."""
+
+
 class Model:
     """Graph records, vector points with membership per (vrid, collection), stored content per vrid."""
 
@@ -176,11 +180,13 @@ def run_attempt(model: Model, *, payload_vrid, event_type, early, parser_pages, 
             raise Crash("parser died after the run prepared the record")
         return MagicMock(block_container=MagicMock(blocks=[MagicMock()], block_groups=[]), metadata={"page_count": parser_pages}, provider_used=None)
 
-    def spawn(org_id, vrid):
+    async def release(org_id, vrid):
         if crash == "before_strip":
-            raise Crash("process died between the id write and the old id's rewrite")
-        return model.cleanup_storage(org_id, vrid)
+            raise ProcessDied("process died between the id write and the old id's release")
+        await rewrite(vrid)
+        model.cleanup_storage(org_id, vrid)
 
+    processor.indexing_pipeline.release_abandoned_virtual_record = AsyncMock(side_effect=release)
     ep.parsing_client = MagicMock(circuit_open=False)
     ep.parsing_client.parse = AsyncMock(side_effect=parse)
     ep.extraction_client = MagicMock()
@@ -200,7 +206,6 @@ def run_attempt(model: Model, *, payload_vrid, event_type, early, parser_pages, 
         stack.enter_context(patch("app.events.events.notify_record_indexed", new_callable=AsyncMock))
         stack.enter_context(patch("app.modules.parsers.pdf.page_count.count_pdf_pages", new_callable=AsyncMock, return_value=early))
         stack.enter_context(patch.object(ep, "_use_service_pipeline", return_value=True))
-        stack.enter_context(patch.object(ep, "_spawn_abandoned_vrid_cleanup", side_effect=spawn))
         stack.enter_context(patch.object(ep, "_vrid_has_stored_content", side_effect=stored))
         stack.enter_context(patch.object(ep, "_persist_parsing_completed", side_effect=stop_after_commit))
         stack.enter_context(patch("app.events.events.keep_old_copy.swap_allowed", new=AsyncMock(return_value=koc)))
@@ -221,7 +226,7 @@ def run_attempt(model: Model, *, payload_vrid, event_type, early, parser_pages, 
         try:
             asyncio.run(_drain(ep.on_event(event)))
             return "ok"
-        except Crash as c:
+        except (Crash, ProcessDied) as c:
             return f"crash:{c}"
 
 

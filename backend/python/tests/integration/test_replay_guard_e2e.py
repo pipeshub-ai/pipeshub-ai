@@ -28,6 +28,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.config.constants.arangodb import CollectionNames, EventTypes, ProgressStatus
 from app.modules.indexing import run as run_module
 from app.modules.indexing.run import IndexingPipeline
@@ -133,8 +134,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         collection = await registry.ensure_collection(RecordContext(org_id=org), embedding_size=DIM)
         pipeline = IndexingPipeline(
             logger=logger, config_service=make_config_service(), graph_provider=graph,
-            collection_registry=registry, vector_db_service=qdrant,
-        )
+            collection_registry=registry, vector_db_service=qdrant, stored_content=StoredContentCleanup(logger, graph, AsyncMock()))
         w = _World(graph, qdrant, collection, pipeline, org, f"conn-rg-{suffix}", f"rec-rg-{suffix}", f"vr-rg-{suffix}")
         await graph.batch_upsert_nodes(
             [{"id": w.connector, "orgId": org, "name": "c", "type": "SLACK", "appGroup": "Slack", "scope": "team",

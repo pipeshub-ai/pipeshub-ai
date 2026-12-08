@@ -82,8 +82,7 @@ class _World:
             logging.getLogger("test"), processor, graph, MagicMock(), stage_ingress=self.ingress
         )
         self.ep._check_duplicate_by_md5 = AsyncMock(return_value=DedupDecision())
-        self.ep._spawn_abandoned_vrid_cleanup = MagicMock()
-        self.ep._rewrite_or_delete_vrid_vectors = AsyncMock()
+        self.ep._release_abandoned_vrid = AsyncMock()
 
     async def _write(self, _key: str, _collection: str, fields: dict[str, Any]) -> bool:
         self.state.update(fields)
@@ -157,8 +156,7 @@ async def test_same_bytes_update_side_effects() -> None:
     world.graph.update_node_fields_if_match.assert_not_awaited()
     world.graph.compare_and_set_record_fields.assert_not_awaited()
     assert world.state["reason"] == "an earlier failure"
-    world.ep._rewrite_or_delete_vrid_vectors.assert_not_awaited()
-    world.ep._spawn_abandoned_vrid_cleanup.assert_not_called()
+    world.ep._release_abandoned_vrid.assert_not_awaited()
     assert noted == [("rec-1", 1_700_000_000_000)]
 
 

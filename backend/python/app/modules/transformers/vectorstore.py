@@ -140,7 +140,6 @@ from app.services.vector_db.membership import (
     mark_scope_stale,
     reset_membership_context,
     resolve_virtual_record_state,
-    rewrite_or_delete_virtual_record,
     scope_fields_for_state,
     scope_org_id,
     set_membership_context,
@@ -1642,6 +1641,8 @@ def _membership_walk_wanted(app: dict | None) -> bool:
 class VectorStore(Transformer):
     # The embedding model's input window, once known; None until then and under policy A.
     model_window: _Window | None = None
+    # Releases an abandoned virtual record (points, stored content, mapping row); bound by the sink orchestrator.
+    release_abandoned_virtual_record: Callable[[str, str], Awaitable[Any]] | None = None
 
     def __init__(
         self,
@@ -2619,13 +2620,7 @@ class VectorStore(Transformer):
                 # Deletes only when no record references the VRID, behind its own
                 # confirming re-read.
                 await _require_lease("the release of an orphaned virtual record")
-                await rewrite_or_delete_virtual_record(
-                    self.vector_db_service,
-                    self.collection_locator,
-                    self.graph_provider,
-                    virtual_record_id,
-                    self.logger,
-                )
+                await self._release_abandoned(org_for_filter(), virtual_record_id)
                 return
 
             await sync_vector_membership(
@@ -2953,13 +2948,17 @@ class VectorStore(Transformer):
         # while any record, in any org, still names this VRID. A same-content
         # record on another VRID is no reason to keep them; that kept them forever.
         await _require_lease("the release of an orphaned virtual record")
-        await rewrite_or_delete_virtual_record(
-            self.vector_db_service,
-            self.collection_locator,
-            self.graph_provider,
-            virtual_record_id,
-            self.logger,
-        )
+        await self._release_abandoned(org_id, virtual_record_id)
+
+    async def _release_abandoned(self, org_id: str, virtual_record_id: str) -> None:
+        """Release a copy whose record is gone through the one release owner: points, stored content, then the mapping row."""
+        release = self.release_abandoned_virtual_record
+        if release is None:
+            self.logger.error(
+                "No release owner is wired, so virtual record %s was left for the orphan sweeper", virtual_record_id
+            )
+            return
+        await release(org_id, virtual_record_id)
 
     def _precision_guard(self) -> PrecisionGuard:
         guard = getattr(self, "_guard", None)
