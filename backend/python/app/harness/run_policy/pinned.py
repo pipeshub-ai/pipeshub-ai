@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final, cast
 
+from app.ai_mode.pinning import RunAiMode, run_ai_mode
 from app.harness.assembly.model import model_refusal, resolved_model
 from app.harness.classification import with_org_classification
 from app.harness.run_policy.resolved import (
@@ -127,6 +128,10 @@ class PinnedRunPolicy:
 
     async def engine_governance(self, approvals: RunApprovals, profile: EngineProfile) -> LayeredApprovalPolicy:
         return resolved_engine_governance(await self._dimensions(), approvals, profile)
+
+    async def ai_mode(self) -> RunAiMode | None:
+        """What the org's AI mode lets this attempt do: the pinned mode met with the org's current one."""
+        return run_ai_mode(cast("Mapping[str, JsonValue]", await self._dimensions()))
 
     def stages(self) -> Mapping[str, bool]:
         dimensions = cast("Mapping[str, Mapping[str, JsonValue]]", self._config()["dimensions"])

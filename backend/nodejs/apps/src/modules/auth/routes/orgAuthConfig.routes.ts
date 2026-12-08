@@ -14,6 +14,14 @@ import {
   RENAMED_SIGN_IN_METHODS,
 } from '../../../edition';
 import { findSignInRemovalNotice } from '../services/signInRemoval.service';
+import { getSignInGate } from '../../../libs/edition/sign-in-gate';
+import { currentOrgContext } from '../../../libs/context/orgContext';
+import { getOrgAuthConfigRepository } from '../../../libs/repositories/org-auth-config';
+import { withHeldMethodsKept } from '../utils/removedSignInMethods';
+import {
+  BadRequestError,
+  ForbiddenError,
+} from '../../../libs/errors/http.errors';
 const authMethodSchema = z.object({
   type: z.enum(AuthMethodType),
 });
@@ -40,6 +48,10 @@ export const signInMethodRemoved = (type: string): string =>
   `"${type}" sign-in was removed in PipesHub 1.0. Use password, email OTP, Google or Microsoft sign-in instead.`;
 export const signInMethodRenamed = (type: string, now: string): string =>
   `"${type}" sign-in is now "${now}". Use "${now}" instead.`;
+export const signInMethodUnavailable = (type: string): string =>
+  `"${type}" sign-in is not available: the licence key here does not cover it. Choose another method, or enter a licence key that covers it.`;
+export const SAML_KEPT_IN_ONE_STEP =
+  'This workspace has SAML single sign-on saved, which is held back until a licence key covers SSO. While it is held back, the sign-in policy can be changed only when it is one step, before and after the change, so SAML stays exactly where it was. Save a one-step policy, or enter a licence key that covers SSO first.';
 export const SAML_IN_MULTI_STEP_POLICY =
   "SAML single sign-on can't be combined with other sign-in steps yet. Use SAML on its own as a one-step sign-in, or remove it from the policy.";
 
@@ -156,6 +168,26 @@ export function createOrgAuthConfigRouter(container: Container) {
     ValidationMiddleware.validate(authMethodValidationSchema),
     async (req: AuthSessionRequest, res: Response, next: NextFunction) => {
       try {
+        const unavailable = await getSignInGate().unavailable();
+        const steps = (req.body as z.infer<typeof authMethodValidationBody>)
+          .authMethod;
+        const held = steps
+          .flatMap((step) => step.allowedMethods)
+          .find((method) => unavailable.includes(method.type));
+        if (held) throw new ForbiddenError(signInMethodUnavailable(held.type));
+        if (unavailable.length > 0) {
+          // The admin never saw the held-back methods, so a save keeps what is stored of them.
+          const stored = await getOrgAuthConfigRepository().get(
+            String(currentOrgContext().orgId),
+          );
+          const kept = withHeldMethodsKept(
+            steps,
+            stored?.authSteps,
+            unavailable,
+          );
+          if (kept === null) throw new BadRequestError(SAML_KEPT_IN_ONE_STEP);
+          (req.body as { authMethod: unknown }).authMethod = kept;
+        }
         await userAccountController.updateAuthMethod(req, res, next);
       } catch (error) {
         next(error);

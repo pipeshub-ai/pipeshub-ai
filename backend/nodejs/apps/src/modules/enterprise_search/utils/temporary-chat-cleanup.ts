@@ -56,20 +56,24 @@ export function collectTemporaryChatAttachmentRecordIds(
 export async function deleteTemporaryChatAttachments(
   appConfig: AppConfig,
   conversationId: string,
-  authorization: string,
+  // A function is called after the lookup, so a short-lived token is not spent waiting on it.
+  authorization: string | (() => string),
 ): Promise<void> {
   const rows =
     await getConversationRepository().listAttachmentsAndCitedRecords(
       conversationId,
     );
   const recordIds = collectTemporaryChatAttachmentRecordIds(rows);
+  if (recordIds.length === 0) return;
+  const bearer =
+    typeof authorization === 'function' ? authorization() : authorization;
   await Promise.all(
     recordIds.map(async (recordId) => {
       try {
         const aiUrl = `${appConfig.aiBackend}/api/v1/chat/attachments/${encodeURIComponent(recordId)}`;
         const aiRes = await fetch(aiUrl, {
           method: 'DELETE',
-          headers: { Authorization: authorization },
+          headers: { Authorization: bearer },
           signal: AbortSignal.timeout(ATTACHMENT_DELETE_TIMEOUT_MS),
         });
         if (aiRes.status >= 400 && aiRes.status !== 404) {
@@ -115,9 +119,8 @@ export async function purgeTemporaryChatSideEffects(
   owner: { authorization: string; orgId: string; userId: string },
 ): Promise<void> {
   await deleteConversationArtifactsOwnedBy(appConfig, conversationId, owner);
-  await deleteTemporaryChatAttachments(
-    appConfig,
-    conversationId,
-    owner.authorization,
+  // The chat-attachment delete asks a token for conversation:chat; the purge needs only conversation:write.
+  await deleteTemporaryChatAttachments(appConfig, conversationId, () =>
+    mintTemporaryChatCleanupAuthorization(appConfig, owner),
   );
 }

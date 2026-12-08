@@ -1,5 +1,5 @@
 """The stored hierarchy depth of kg rows (kg_0035, ``kg.depth``): a recompute stores the depths the listing's walk counts (hierarchy links included), a depth-bounded
-listing reads by them only while they are ready and lists what the walk of each row lists, and a change of the hierarchy at any moment of a recompute (before its end,
+listing in the default order (updatedAt desc, kg_0036) reads by them only while they are ready and lists what the walk of each row lists, and a change of the hierarchy at any moment of a recompute (before its end,
 during its walk, a crash, a stop) leaves the connector not ready, never ready with depths of another hierarchy."""
 from __future__ import annotations
 
@@ -14,10 +14,11 @@ from app.services.graph_db.postgres.kg import depth
 from app.services.graph_db.postgres.kg import listing as kgl
 from app.services.graph_db.postgres.kg.drainer import drain_org
 from app.services.graph_db.postgres.kg.writers import KgWriter
+from tests.support import plan_gate
 
 from .pg_support import new_org
 from .test_kg_derivation import ctx, edge
-from .test_kg_read import _bound, flip
+from .test_kg_read import _admin, _bound, flip
 from .test_kh_listing_flat import asks, prov, walk
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(600)]
@@ -26,6 +27,10 @@ EVERY = ["g1", "f1", "f2", "r1", "r2", "r3", "r4", "r9", *XS]
 # The walk's depths: r4 has two hierarchy parents (f2 and g1), so one of them is a hierarchy link and its depth is the shorter way; r9 belongs to g1 without a
 # hierarchy parent (depth 0, not reached: each row's way up decides it).
 DEPTHS = {"g1": 1, "f1": 2, "r1": 2, "r4": 2, **dict.fromkeys(XS, 2), "f2": 3, "r2": 3, "r3": 4, "r9": 0}
+# The order navigation lists in (the service's default), the one a depth-bounded listing reads by stored depth (kgl.DEPTH_SORTS); name ascending has no such index
+# and walks each row.
+DEFAULT = {"sort_field": "updatedAt", "sort_dir": "DESC"}
+BY_NAME = {"sort_field": "name", "sort_dir": "ASC"}
 
 
 async def _world(p, db, org: str) -> None:
@@ -90,15 +95,18 @@ def _scopes(monkeypatch) -> list[int]:
     return used
 
 
-async def _pages(p, org: str, d: int, granted: list[str] = EVERY) -> tuple[list[str], int]:
-    ids, _, first = await walk(p, org, 4, granted_ids=granted, max_depth=d)
+async def _pages(p, org: str, d: int, granted: list[str] = EVERY, sort: dict = DEFAULT) -> tuple[list[str], int]:
+    ids, _, first = await walk(p, org, 4, granted_ids=granted, max_depth=d, **sort)
     return ids, first["total"]
 
 
-async def test_a_recompute_stores_the_walks_depths_and_a_bounded_listing_reads_by_them_listing_the_same(pg_db, monkeypatch) -> None:
+@pytest.mark.parametrize(("sort", "by_depth"), [(DEFAULT, [2, 3, 4]), (BY_NAME, [])], ids=["updated-desc", "name-asc"])
+async def test_a_recompute_stores_the_walks_depths_and_a_bounded_listing_reads_by_them_listing_the_same(pg_db, monkeypatch, sort, by_depth) -> None:
+    """The default order reads a bound too wide to carry by stored depth; name ascending, which no index of depth then order holds, walks each row. Both list what
+    the walk lists."""
     p, org = prov(pg_db), new_org()
     await _world(p, pg_db, org)
-    carried = {d: await _pages(p, org, d) for d in (0, 1, 2, 3, 4)}      # the rows within each bound, carried (WITHIN_MAX holds them all)
+    carried = {d: await _pages(p, org, d, sort=sort) for d in (0, 1, 2, 3, 4)}      # the rows within each bound, carried (WITHIN_MAX holds them all)
     assert await _ready(pg_db, org) is None
     assert await _recompute(pg_db, org) == "ready"
     assert await _ready(pg_db, org) > 0
@@ -107,12 +115,12 @@ async def test_a_recompute_stores_the_walks_depths_and_a_bounded_listing_reads_b
     monkeypatch.setattr(kh_listing, "WITHIN_MAX", 3)                      # each bound too wide to carry: the per-row walk, or the stored depths
     used = _scopes(monkeypatch)
     for d, want in carried.items():
-        assert await _pages(p, org, d) == want, d
-    assert sorted(set(used)) == [2, 3, 4], used                         # bounds 0 and 1 hold three rows or fewer: carried
+        assert await _pages(p, org, d, sort=sort) == want, d
+    assert sorted(set(used)) == by_depth, used                          # bounds 0 and 1 hold three rows or fewer: carried
     used.clear()
     await _admin_ready(org, None)
     for d, want in carried.items():
-        assert await _pages(p, org, d) == want, d
+        assert await _pages(p, org, d, sort=sort) == want, d
     assert used == []                                                     # not ready: the per-row walk
 
 
@@ -275,8 +283,10 @@ async def test_a_sync_that_adds_and_renames_rows_keeps_the_connector_ready_with_
     assert (await _pages(p, org, 2, granted))[0] == ids                            # the walk of each row lists the same
 
 
-async def test_a_bounded_listing_by_stored_depth_reads_no_row_deeper_than_its_bound(pg_db, monkeypatch) -> None:
-    """300 records under f2 (three hops down): a page bounded at two hops reads the rows within two hops only, where the per-row walk reads them all in the order."""
+@pytest.mark.parametrize("sort", [DEFAULT, BY_NAME], ids=["updated-desc", "name-asc"])
+async def test_a_bounded_listing_by_stored_depth_reads_no_row_deeper_than_its_bound(pg_db, monkeypatch, sort) -> None:
+    """300 records under f2 (four hops down), newer than the rest: a page of the default order bounded at two hops reads the rows within two hops only, where the
+    per-row walk reads them all in the order. Name ascending walks each row whether the connector is ready or not, and lists the same."""
     p, org = prov(pg_db), new_org()
     await _world(p, pg_db, org)
     deep = [f"z{i:03d}" for i in range(300)]
@@ -296,14 +306,85 @@ async def test_a_bounded_listing_by_stored_depth_reads_no_row_deeper_than_its_bo
         return got
     monkeypatch.setattr(kh_listing.HeldProfile, "fetch", spy)
     with ctx(org):
-        walked = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=EVERY + deep), limit=50, max_depth=2)
+        walked = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=EVERY + deep), limit=50, max_depth=2, **sort)
     by_walk = sum(read)
     assert await _recompute(pg_db, org) == "ready"
     read.clear()
     with ctx(org):
-        stored = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=EVERY + deep), limit=50, max_depth=2)
+        stored = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=EVERY + deep), limit=50, max_depth=2, **sort)
     assert [r["id"] for r in stored["rows"]] == [r["id"] for r in walked["rows"]] and stored["total"] == walked["total"]
-    assert sum(read) <= 36 < by_walk, (sum(read), by_walk)               # g1 and the 35 rows two hops down
+    if sort is DEFAULT:
+        assert sum(read) <= 36 < by_walk, (sum(read), by_walk)           # g1 and the 35 rows two hops down
+    else:
+        assert sum(read) == by_walk, (sum(read), by_walk)
+
+
+async def test_a_prev_page_and_a_cursor_across_a_change_of_ready_list_what_the_walk_lists(pg_db, monkeypatch) -> None:
+    """Pages of four in the default order bounded at two hops: a page read by stored depth and the next by the walk (ready cleared between them), or the other way
+    round, resume at the same row; and a prev page from the second page's first row lists the first page."""
+    p, org = prov(pg_db), new_org()
+    await _world(p, pg_db, org)
+    carried = (await _pages(p, org, 2))[0]
+    assert await _recompute(pg_db, org) == "ready"
+    monkeypatch.setattr(kh_listing, "WITHIN_MAX", 3)
+    used = _scopes(monkeypatch)
+    ready = await _ready(pg_db, org)
+
+    async def page(after=None, direction="next") -> dict:
+        with ctx(org):
+            return await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=EVERY), limit=4, max_depth=2, after=after, direction=direction, **DEFAULT)
+
+    def cursor(row: dict) -> dict:
+        return {k: row[k] for k in ("nullRank", "sortKey", "id")}
+    for flip_to in (None, ready):                  # ready, then not ready; then not ready, then ready again
+        first = await page()
+        await _admin_ready(org, flip_to)
+        second = await page(cursor(first["rows"][-1]))
+        assert [r["id"] for r in first["rows"] + second["rows"]] == carried[:8], flip_to
+        back = await page(cursor(second["rows"][0]), "prev")
+        assert [r["id"] for r in back["rows"]] == carried[:4], flip_to
+    assert used
+
+
+@pytest.mark.pg_table_lock           # changes the planner statistics of kg.records
+async def test_the_default_order_bounded_by_depth_is_answered_by_index_searches_of_its_depth_index(pg_db, monkeypatch) -> None:
+    """EXPLAIN gate: 12,000 records four hops down (under f2), newer than every row within two hops. A page of the default order bounded at two hops, its connector
+    ready, never analysed and then analysed: every window reads records_depth_updated by one equality range per depth (no read of the connector's order), and reads
+    no more rows than the bound holds plus one a range."""
+    p, org = prov(pg_db), new_org()
+    await _world(p, pg_db, org)
+    await _admin("""INSERT INTO kg.records (org_id, sk, coll, id, kind, app_sk, parent_sk, group_sk, path, leaf, updated_ms)
+        SELECT $1, 72000000 + g, 3, 'deep-' || g, 3, f.app_sk, f.sk, f.group_sk, f.path || int8send(f.sk), true, 4000000000000 + g FROM generate_series(1, $2) g,
+          (SELECT sk, app_sk, group_sk, path FROM kg.records WHERE org_id = $1 AND coll = 3 AND id = 'f2') f""", org, 12_000)
+    assert await _recompute(pg_db, org) == "ready"
+    assert (await _stored(pg_db, org))["deep-1"] == 4
+    monkeypatch.setattr(kh_listing, "WITHIN_MAX", 3)
+    seen: list[tuple[str, tuple]] = []
+    real = kh_listing.HeldProfile.fetch
+
+    async def spy(self, sql, values) -> list:
+        if "kg.listing_page" in sql:
+            seen.append((sql, values))
+        return await real(self, sql, values)
+    monkeypatch.setattr(kh_listing.HeldProfile, "fetch", spy)
+    for state in ("fresh", "analysed"):
+        if state == "analysed":
+            await _admin("ANALYZE kg.records")
+        seen.clear()
+        with ctx(org):
+            page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=EVERY), limit=50, max_depth=2, **DEFAULT)
+        assert len(page["rows"]) == 35 and seen, (state, len(page["rows"]))       # every row within two hops: g1, f1, r1, r4, x00-x29 and r9 (depth 0)
+        for sql, values in seen:
+            async def go(tx, sql=sql, values=values) -> list:
+                await tx.fetchrow(kgl.PAGE_PROFILE)
+                return plan_gate.scans(await tx.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *values), "records")
+            with ctx(org):
+                reads = [n for n in await pg_db.run(go, custom_plan=True) if any(i.endswith(("_list_updated_desc", "_depth_updated", "_depth_name"))
+                                                                                  for i, _ in plan_gate.bounds(n)) or n["Node Type"] == "Seq Scan"]
+            bad = [f"{n['Node Type']}: {plan_gate.bounds(n)}" for n in reads if not plan_gate.keyed(n, r"\bhdepth = ", r".*records_depth_updated")]
+            assert reads and not bad, f"{state}: {bad}"
+            rows = sum(n["Actual Rows"] * n["Actual Loops"] for n in reads)
+            assert rows <= 35 + len(reads), f"{state}: {rows} rows read by {len(reads)} ranges"
 
 
 async def test_a_walk_in_pages_of_two_children_stores_the_same_depths(pg_db, monkeypatch) -> None:

@@ -2,11 +2,9 @@ import asyncio
 import gc
 import logging
 import os
-import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
-import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
@@ -45,6 +43,7 @@ from app.utils.gc_startup import freeze_startup_heap
 from app.utils.log_redaction import log_safe_validation_errors
 from app.utils.logger import install_log_redaction
 from app.utils.request_context import set_service_suffix
+from app.utils.uvicorn_launcher import run_uvicorn, worker_count
 from harness_core.logs import HarnessLog
 
 set_service_suffix("-qs")
@@ -797,98 +796,22 @@ _EXEC_SENTINEL = "QUERY_UVICORN_EXECED"
 
 
 def configured_worker_count() -> int:
-    """Worker count for this process, tolerant of a malformed value.
-
-    A bad value must not raise: this is read at the top of ``lifespan`` too, so a
-    ``ValueError`` there would crash the service before it serves and leave
-    process_monitor.sh restart-looping it behind an opaque traceback.
+    """Worker count for this process, tolerant of a malformed value (``worker_count``).
 
     ``WEB_CONCURRENCY`` is honoured as a fallback because uvicorn reads it whenever
     ``workers`` is left unset, which is what this module used to do.
     """
-    for var in ("QUERY_UVICORN_WORKERS", "WEB_CONCURRENCY"):
-        raw = (os.getenv(var) or "").strip()
-        if not raw:
-            continue
-        try:
-            return max(1, int(raw))
-        except ValueError:
-            logging.getLogger(__name__).warning(
-                "%s=%r is not an integer; falling back to a single worker", var, raw,
-            )
-            return 1
-    return 1
+    return worker_count("QUERY_UVICORN_WORKERS", "WEB_CONCURRENCY")
 
 
 def run(host: str | None = None, port: int | None = None, *, workers: int | None = None, reload: bool = True) -> None:
     """Run the application"""
-    import warnings
-
     from app.utils.env_utils import bind_host, bind_port
-    host = host or bind_host()
-    port = port if port is not None else bind_port(8000)
-    workers = workers or configured_worker_count()
-    if reload and workers > 1:
-        warnings.warn(
-            "QUERY_UVICORN_WORKERS>1 is not compatible with reload=True; falling back to 1 worker.",
-            RuntimeWarning,
-            stacklevel=2,
-        )
-        workers = 1
-    # Each worker re-imports this module in its own process and sizes its budgets from
-    # the env var, so publish the count actually used — otherwise run(workers=N), or the
-    # reload downgrade above, leaves the children scaling for a different number.
-    os.environ["QUERY_UVICORN_WORKERS"] = str(workers)
-    if workers > 1 and getattr(sys, "frozen", False):
-        # A PyInstaller build cannot do either half of this: sys.executable is the app
-        # binary and its bootloader ignores "-m uvicorn", and falling through to
-        # uvicorn.run(workers=N) needs multiprocessing.freeze_support(). Refuse rather
-        # than crash-loop. backend/python/Dockerfile produces such a build; no compose
-        # file uses it today.
-        logging.getLogger(__name__).warning(
-            "QUERY_UVICORN_WORKERS=%s ignored: multiple workers are unsupported in a "
-            "frozen build; serving with one worker", workers,
-        )
-        workers = 1
-        os.environ["QUERY_UVICORN_WORKERS"] = "1"
-    from app.utils.env_utils import uvicorn_worker_healthcheck_timeout
 
-    if workers > 1 and not os.getenv(_EXEC_SENTINEL):
-        # uvicorn spawns workers, and a spawned child re-imports the parent's __main__.
-        # Reached via `python -m app.query_main`, __main__ IS this module, so every child
-        # imports the whole app twice -- once as __mp_main__, once for the app string --
-        # and dies silently before serving, leaving the supervisor respawning forever.
-        # Hand off to the uvicorn CLI so __main__ is uvicorn's own module. execvp keeps
-        # the PID, so process_monitor.sh's restart-on-death loop still tracks us.
-        # The sentinel makes a second exec impossible: in a frozen build sys.executable
-        # is the app binary itself, which would otherwise re-enter here forever.
-        os.environ[_EXEC_SENTINEL] = "1"
-        argv = [
-            sys.executable, "-m", "uvicorn", "app.query_main:app",
-            "--host", host, "--port", str(port),
-            "--log-level", "info", "--no-access-log", "--workers", str(workers),
-            "--timeout-worker-healthcheck", str(uvicorn_worker_healthcheck_timeout()),
-        ]
-        try:
-            os.execvp(sys.executable, argv)
-            return  # execvp never returns; this only keeps mocked tests honest
-        except OSError:
-            # Falling through serves on a single worker, which beats not serving.
-            logging.getLogger(__name__).exception(
-                "Could not exec the uvicorn CLI (%s); continuing with one worker", argv,
-            )
-            os.environ.pop(_EXEC_SENTINEL, None)
-            workers = 1
-            os.environ["QUERY_UVICORN_WORKERS"] = "1"
-    uvicorn.run(
-        "app.query_main:app",
-        host=host,
-        port=port,
-        log_level="info",
-        access_log=False,
-        reload=reload,
-        workers=workers,
-        timeout_worker_healthcheck=uvicorn_worker_healthcheck_timeout(),
+    run_uvicorn(
+        "app.query_main:app", workers_env="QUERY_UVICORN_WORKERS", exec_sentinel=_EXEC_SENTINEL,
+        host=host or bind_host(), port=port if port is not None else bind_port(8000),
+        workers=workers or configured_worker_count(), reload=reload,
     )
 
 if __name__ == "__main__":

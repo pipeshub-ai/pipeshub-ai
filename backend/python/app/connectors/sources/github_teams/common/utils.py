@@ -142,6 +142,7 @@ _RESUME_FIELDS = (
     GitHubLiterals.RESUME_PAGE.value, GitHubLiterals.RESUME_CURSOR.value,
     GitHubLiterals.RESUME_SINCE.value, GitHubLiterals.RESUME_WATERMARK.value,
     GitHubLiterals.RESUME_CREATED.value, GitHubLiterals.RESUME_WINDOW.value,
+    GitHubLiterals.RESUME_TOP.value,
 )
 # GitHub's answers when a saved listing place no longer reads: a cursor it has
 # forgotten, or a page number past what it will page to.
@@ -170,8 +171,8 @@ def resume_point(
     return None
 
 
-def resume_fields_to_clear(checkpoint: dict[str, Any]) -> dict[str, Any]:
-    """Nulls for a saved place the checkpoint still holds. Sync-point writes merge."""
-    if all(checkpoint.get(field) is None for field in _RESUME_FIELDS):
+def resume_fields_to_clear(checkpoint: dict[str, Any] | None) -> dict[str, Any]:
+    """Nulls for a saved place the checkpoint still holds, or for every field when it is None. Sync-point writes merge."""
+    if checkpoint is not None and all(checkpoint.get(field) is None for field in _RESUME_FIELDS):
         return {}
     return dict.fromkeys(_RESUME_FIELDS)

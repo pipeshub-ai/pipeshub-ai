@@ -1,7 +1,11 @@
 """Unit tests for app.telemetry.pusher — the metrics push loop."""
 
 import asyncio
+import contextlib
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from app.telemetry.event_buffer import event_buffer
 from app.telemetry.pusher import (
@@ -11,6 +15,23 @@ from app.telemetry.pusher import (
     _as_bool,
     _as_dict,
 )
+from app.utils import logging_fields
+from tests.support.log_capture import assert_text_free
+
+# A Cloudflare 520 page, as the collector's proxy answered on a live install.
+PROXY_PAGE = "<!DOCTYPE html><title>collector.example | 520: Web server is returning an unknown error</title>"
+
+
+@pytest.fixture(autouse=True)
+def _fresh_log_once() -> None:
+    for key in [k for k in logging_fields._log_once_last if k.startswith("telemetry.pusher:")]:
+        del logging_fields._log_once_last[key]
+
+
+def real_logger(pusher: MetricsPusher) -> logging.Logger:
+    pusher._logger = logging.getLogger("tests.telemetry.pusher")
+    pusher._logger.setLevel(logging.DEBUG)
+    return pusher._logger
 
 
 def make_pusher(config: dict | None = None) -> MetricsPusher:
@@ -244,17 +265,40 @@ class TestRunLoop:
         pusher._push.assert_not_called()
         pusher._ship_events.assert_not_called()
 
-    async def test_config_error_is_swallowed_and_loop_continues(self):
+    async def test_config_error_is_swallowed_and_loop_continues(self, caplog):
         pusher = make_pusher()
-        pusher._config_service.get_config = AsyncMock(side_effect=RuntimeError("boom"))
+        real_logger(pusher)
+        pusher._config_service.get_config = AsyncMock(side_effect=ConnectionError("boom"))
 
-        with patch("asyncio.sleep", AsyncMock(side_effect=asyncio.CancelledError)):
+        with (
+            caplog.at_level(logging.DEBUG),
+            patch("asyncio.sleep", AsyncMock(side_effect=[None, asyncio.CancelledError])),
+        ):
             try:
                 await pusher._run()
             except asyncio.CancelledError:
                 pass
 
-        pusher._logger.warning.assert_called_once()
+        lines = [r for r in caplog.records if r.getMessage() == "telemetry.push.failed"]
+        # Two failing ticks: the first is a WARNING, the repeat within the hour is DEBUG.
+        assert [r.levelno for r in lines] == [logging.WARNING, logging.DEBUG]
+
+    async def test_failed_tick_logs_no_exception_text(self, caplog) -> None:
+        secret = "collector-said-sk_live_7f3a9c2e1b"  # shaped to pass the redactor's patterns
+        pusher = make_pusher()
+        real_logger(pusher)
+        for exc in (ConnectionError(secret), RuntimeError(secret)):  # WARNING without a stack; ERROR with one
+            pusher._config_service.get_config = AsyncMock(side_effect=exc)
+            with (
+                patch("asyncio.sleep", AsyncMock(side_effect=asyncio.CancelledError)),
+                contextlib.suppress(asyncio.CancelledError),
+            ):
+                await pusher._run()
+
+        lines = [r for r in caplog.records if r.getMessage() == "telemetry.push.failed"]
+        assert [r.levelno for r in lines] == [logging.WARNING, logging.ERROR]
+        assert lines[1].exc_text  # the stack is kept, with its messages omitted
+        assert_text_free(caplog.records, secret, "sk_live")
 
 
 class TestStartStop:
@@ -302,8 +346,9 @@ class TestPush:
         "version": "1.0.0",
     }
 
-    async def test_resets_registry_when_collector_responds_413(self):
+    async def test_resets_registry_when_collector_responds_413(self, caplog):
         pusher = make_pusher()
+        real_logger(pusher)
 
         with (
             patch("app.telemetry.pusher.METRICS_BACKEND") as backend_mock,
@@ -313,10 +358,12 @@ class TestPush:
             await pusher._push(self.PUSH_CFG)
 
         backend_mock.reset.assert_called_once()
-        pusher._logger.warning.assert_called_once()
+        assert [r.levelno for r in caplog.records] == [logging.WARNING]
+        assert_text_free(caplog.records, "too large")
 
-    async def test_does_not_reset_registry_on_other_errors(self):
+    async def test_does_not_reset_registry_on_other_errors(self, caplog):
         pusher = make_pusher()
+        real_logger(pusher)
 
         with (
             patch("app.telemetry.pusher.METRICS_BACKEND") as backend_mock,
@@ -326,7 +373,26 @@ class TestPush:
             await pusher._push(self.PUSH_CFG)
 
         backend_mock.reset.assert_not_called()
-        pusher._logger.warning.assert_called_once()
+        assert [r.levelno for r in caplog.records] == [logging.WARNING]
+
+    async def test_rejection_line_carries_status_not_body(self, caplog) -> None:
+        pusher = make_pusher()
+        real_logger(pusher)
+
+        with (
+            caplog.at_level(logging.DEBUG),
+            patch("app.telemetry.pusher.METRICS_BACKEND") as backend_mock,
+            patch("aiohttp.ClientSession", mock_session_returning(520, PROXY_PAGE)),
+        ):
+            backend_mock.serialize.return_value = 'x{a="b"} 1.0\n'
+            await pusher._push(self.PUSH_CFG)
+            await pusher._push(self.PUSH_CFG)
+
+        lines = [r for r in caplog.records if r.getMessage() == "telemetry.metrics_push.rejected"]
+        assert [r.levelno for r in lines] == [logging.WARNING, logging.DEBUG]
+        assert lines[0].status == 520
+        assert lines[0].error_class == "upstream_5xx"
+        assert_text_free(caplog.records, PROXY_PAGE, "520: Web server", "DOCTYPE")
 
 
 class TestShipEvents:
@@ -344,3 +410,21 @@ class TestShipEvents:
             )
 
         session_mock.assert_not_called()
+
+    async def test_rejection_counts_dropped_events_without_body(self, caplog) -> None:
+        event_buffer.drain()
+        event_buffer.enqueue({"event": "search_performed"})
+        event_buffer.enqueue({"event": "agent_run"})
+        pusher = make_pusher()
+        real_logger(pusher)
+
+        with patch("aiohttp.ClientSession", mock_session_returning(502, PROXY_PAGE)):
+            await pusher._ship_events(
+                {"url": "http://localhost:3031/collect-metrics", "token": "", "install_id": "i", "version": "1"}
+            )
+
+        (line,) = [r for r in caplog.records if r.getMessage() == "telemetry.events_push.rejected"]
+        assert line.levelno == logging.WARNING
+        assert line.status == 502
+        assert line.events_dropped == 2
+        assert_text_free(caplog.records, PROXY_PAGE, "DOCTYPE")
