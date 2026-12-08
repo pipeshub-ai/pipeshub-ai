@@ -1890,7 +1890,7 @@ class TestQueryAndFilterHelpers:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("field", ["_key", "_id", "id"])
-    async def test_remove_nodes_by_field_refuses_a_key_field(self, neo4j_provider: Neo4jProvider, field: str):
+    async def test_remove_nodes_by_field_refuses_a_key_field(self, neo4j_provider: Neo4jProvider, field: str) -> None:
         neo4j_provider.client.execute_query = AsyncMock(return_value=[{"deleted": 1}])
 
         with pytest.raises(ValueError, match="delete_nodes"):

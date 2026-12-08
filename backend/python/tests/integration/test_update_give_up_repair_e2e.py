@@ -24,7 +24,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
@@ -39,6 +38,7 @@ from app.models.entities import FileRecord, RecordType
 from app.modules.indexing import run as run_module
 from app.modules.indexing.connector_off_events import SameBytesSkipPending
 from app.modules.indexing.run import IndexingPipeline
+from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.modules.pipeline.coordinator import Coordinator
 from app.modules.pipeline.fingerprint import content_revision
 from app.modules.pipeline.ingress import StageIngress

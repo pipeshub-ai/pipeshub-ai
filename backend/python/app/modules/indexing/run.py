@@ -125,6 +125,11 @@ class ScanResult(NamedTuple):
     complete: bool
 
 
+def _mapping_row_org(row: dict | None) -> str | None:
+    """The org a virtual-record mapping row names, or None for a row that names none (a legacy row) or no row."""
+    return (row or {}).get("orgId") or None
+
+
 class IndexingPipeline:
     def __init__(
         self,
@@ -256,6 +261,10 @@ class IndexingPipeline:
                 release_mapping=self._forget_virtual_record_mappings,
             )
 
+    async def _mapping_owner(self, virtual_record_id: str, row: dict | None) -> str | None:
+        """The org a virtual record's stored content is filed under: its mapping row's, else its stage states'."""
+        return _mapping_row_org(row) or await self.graph_provider.stage_state_org_for_virtual_record(virtual_record_id)
+
     async def release_abandoned_virtual_record(self, org_id: str | None, virtual_record_id: str) -> str:
         """Release a copy that no record of the caller names any more: points, then stored content, then the mapping row.
 
@@ -275,7 +284,7 @@ class IndexingPipeline:
             row = await self.graph_provider.get_document(
                 virtual_record_id, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value, raise_on_error=True
             )
-            org = (row or {}).get("orgId") or await self.graph_provider.stage_state_org_for_virtual_record(virtual_record_id)
+            org = await self._mapping_owner(virtual_record_id, row)
         if not org:
             self.logger.warning(
                 "Virtual record %s names no organisation, so its copy was not released", virtual_record_id
@@ -288,7 +297,7 @@ class IndexingPipeline:
     async def _release_abandoned_guarded(self, org_id: str, virtual_record_id: str) -> str:
         mapping = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
         row = await self.graph_provider.get_document(virtual_record_id, mapping, raise_on_error=True)
-        row_org = (row or {}).get("orgId")
+        row_org = _mapping_row_org(row)
         if row_org and row_org != org_id:
             self.logger.warning(
                 "Kept the mapping and stored content of virtual record %s: it belongs to organisation %s, not %s",
@@ -304,10 +313,16 @@ class IndexingPipeline:
             await self.graph_provider.create_node_if_absent(
                 virtual_record_id, mapping, {"id": virtual_record_id, "orgId": org_id}
             )
+        if row is not None and not row_org and not held:
+            # The row is the sweep's only handle on the stored content, and storage is filed by org: name the org on it
+            # before anything is deleted, so a failed purge can be retried by the sweep.
+            await self.graph_provider.update_node(virtual_record_id, mapping, {"orgId": org_id})
         not_released: list[str] = []
 
         async def release(ids: list[str]) -> list[str]:
-            left = await self._forget_virtual_record_mappings(ids)
+            # The org this release runs under: a row that names none, and stage states that name none, would otherwise
+            # read as "no owner" in the cleanup, which skips the purge and drops the row.
+            left = await self._forget_virtual_record_mappings(ids, org_id=org_id)
             not_released.extend(left or [])
             return left
 
@@ -319,7 +334,9 @@ class IndexingPipeline:
             return "kept"  # a record of another org, or one in the trash, still uses it: the cleanup left it all in place
         if outcome == "deleted":
             if not_released:
-                self.logger.warning(
+                # The failed purge was already warned about, with its cause, by the cleanup: this line only says
+                # where the release stopped, so it is not a second warning for one failure.
+                self.logger.info(
                     "Released the points of virtual record %s but its stored content is still in storage; "
                     "the orphan sweeper will retry",
                     virtual_record_id,
@@ -1390,7 +1407,7 @@ class IndexingPipeline:
             row = await self.graph_provider.get_document(
                 vrid, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value, raise_on_error=True
             )
-            owner = (row or {}).get("orgId") or await self.graph_provider.stage_state_org_for_virtual_record(vrid)
+            owner = await self._mapping_owner(vrid, row)
             if owner:
                 by_org.setdefault(owner, []).append(vrid)
             else:

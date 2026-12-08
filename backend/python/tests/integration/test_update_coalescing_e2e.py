@@ -31,13 +31,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.config.constants.arangodb import CollectionNames, EventTypes, ProgressStatus
 from app.core.org_context import for_org
 from app.events.dedup import DedupDecision
 from app.events.events import EventProcessor
 from app.modules.indexing import run as run_module
 from app.modules.indexing.run import IndexingPipeline
+from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.modules.pipeline.coordinator import Coordinator
 from app.modules.pipeline.fingerprint import content_revision
 from app.modules.pipeline.ingress import StageIngress

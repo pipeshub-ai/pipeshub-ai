@@ -37,7 +37,8 @@ class FakeGraph:
         return dict(row) if row else None
 
     async def update_node(self, key: str, collection: str, fields: dict, transaction: Any = None) -> bool:  # noqa: ANN401
-        self.records.setdefault(key, {}).update(fields)
+        table = self.rows if collection == MAPPING else self.records
+        table.setdefault(key, {}).update(fields)
         return True
 
     async def get_records_by_virtual_record_id(

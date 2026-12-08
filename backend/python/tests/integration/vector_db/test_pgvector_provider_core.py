@@ -11,9 +11,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.core import org_context
 from app.modules.indexing.run import IndexingPipeline
+from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.services.vector_db import membership
 from app.services.vector_db.models import (
     CollectionConfig,

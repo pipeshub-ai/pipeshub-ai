@@ -1,6 +1,8 @@
 """A record deleted while it was being indexed releases its copy through the one release owner, under the copy's guard."""
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from app.modules.transformers.vectorstore import VectorStore
@@ -50,4 +52,5 @@ async def test_an_unwired_store_releases_nothing_and_says_so(caplog: pytest.LogC
     await _store(world, wired=False)._cleanup_orphaned_embeddings_if_needed("rec-gone", VRID, ORG)
 
     assert world.events == []
-    assert any(VRID in r.getMessage() for r in caplog.records)
+    errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(errors) == 1 and VRID in errors[0] and "No release owner is wired" in errors[0], errors

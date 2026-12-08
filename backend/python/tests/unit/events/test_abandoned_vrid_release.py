@@ -197,7 +197,15 @@ async def test_a_purge_that_fails_once_leaves_a_handle_for_the_sweep(caplog: pyt
         outcome = await world.pipeline.release_abandoned_virtual_record(ORG, VRID)
 
     assert outcome == "content_pending"
-    assert len([r for r in caplog.records if r.levelno == logging.WARNING and r.getMessage().startswith("Released the points")]) == 1
+    # Two warnings, both from code that predates the release owner: the cleanup's, with the cause, and the aggregate one
+    # that says the sweep will retry. The release owner adds none of its own (it logs at INFO that it stopped).
+    warnings = [
+        r.getMessage() for r in caplog.records
+        if r.levelno >= logging.WARNING and "process-local" not in r.getMessage()
+    ]
+    assert len(warnings) == 2, warnings
+    assert warnings[0].startswith("Could not remove the stored content") and "still in storage" in warnings[1], warnings
+    assert not [w for w in warnings if w.startswith("Released the points")]
     assert world.graph.rows[VRID] == {"id": VRID, "orgId": ORG}, "the tombstone is the sweep's handle"
     assert world.blobs.purges == [(ORG, VRID)]
 
@@ -233,6 +241,27 @@ async def test_an_org_that_differs_from_the_rows_keeps_the_row(caplog: pytest.Lo
     # the sweep purges under the row's own org
     assert await world.cleanup.release_virtual_records([VRID]) == []
     assert world.blobs.purges == [("org-a", VRID)]
+
+
+async def test_a_row_without_an_org_is_purged_under_the_callers_org_and_names_it() -> None:
+    # Kills: the cleanup not being told the org, which reads a legacy row with no org as "no owner", skips the purge
+    # and drops the row, reporting "deleted" while the files remain with no handle.
+    world = World()
+    world.graph.rows[VRID] = {"id": VRID, "documentId": "doc-1"}
+    outcome = await world.pipeline.release_abandoned_virtual_record(ORG, VRID)
+
+    assert outcome == "deleted"
+    assert world.blobs.purges == [(ORG, VRID)]
+
+
+async def test_a_row_without_an_org_is_given_one_before_a_failed_purge_leaves_it_for_the_sweep() -> None:
+    world = World()
+    world.graph.rows[VRID] = {"id": VRID, "documentId": "doc-1"}
+    world.blobs.fail = {1}
+    outcome = await world.pipeline.release_abandoned_virtual_record(ORG, VRID)
+
+    assert outcome == "content_pending"
+    assert world.graph.rows[VRID]["orgId"] == ORG  # the sweep can now find where the content is filed
 
 
 # a copy another record holds -----------------------------------------------------------------------------------

@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import AbstractContextManager
 from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
@@ -36,6 +37,7 @@ from app.services.messaging.error_classifier import (
 )
 from app.services.parsing.interface import ParseErrorCode, UnsupportedFormatError
 from app.utils.user_errors import to_user_reason, unsupported_file_type
+from tests.support.log_capture import failure_line
 from tests.support.raised import raised_from
 from tests.unit.attempt_start import attempt_start_via
 
@@ -3983,14 +3985,19 @@ class TestAbandonedVridReleaseIsAwaited:
         assert not [t for t in asyncio.all_tasks() - before if "abandoned" in t.get_name()]
 
     @pytest.mark.asyncio
-    async def test_a_failing_release_is_logged_and_does_not_fail_the_event(self) -> None:
-        ep, logger, processor, _ = _make_event_processor()
-        processor.indexing_pipeline.release_abandoned_virtual_record = AsyncMock(side_effect=RuntimeError("storage down"))
+    async def test_a_failing_release_is_logged_and_does_not_fail_the_event(self, caplog: pytest.LogCaptureFixture) -> None:
+        ep, _, processor, _ = _make_event_processor()
+        ep.logger = logging.getLogger("release-abandoned-test")
+        processor.indexing_pipeline.release_abandoned_virtual_record = AsyncMock(
+            side_effect=RuntimeError("storage down SENTINEL-path")
+        )
 
-        await ep._release_abandoned_vrid("org-1", "v-old")
+        with caplog.at_level(logging.WARNING, logger="release-abandoned-test"):
+            await ep._release_abandoned_vrid("org-1", "v-old")
 
         processor.indexing_pipeline.release_abandoned_virtual_record.assert_awaited_once_with("org-1", "v-old")
-        assert any("v-old" in str(c.args) for c in logger.error.call_args_list)
+        # Once, as a text-free failure line: the error's own text (a path, a name) is not in the log.
+        failure_line(caplog.records, "index.abandoned_release_failed", "internal", logging.ERROR, "SENTINEL-path")
 
 
 class TestMetadataFileSkipNote:

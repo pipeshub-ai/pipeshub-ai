@@ -20,10 +20,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 import app.indexing_main as m
 from app.config.constants.arangodb import CollectionNames
 from app.modules.indexing.run import IndexingPipeline
+from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.services.vector_db import membership
 from app.services.vector_db.collection_locator import StaticCollectionLocator
 from app.services.vector_db.models import VectorPoint

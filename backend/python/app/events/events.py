@@ -752,8 +752,10 @@ class EventProcessor:
         try:
             await pipeline.release_abandoned_virtual_record(org_id, virtual_record_id)
         except Exception as e:
-            self.logger.error(
-                "Failed to release abandoned VRID %s: %s", virtual_record_id, e
+            # Logged once, without the error's text (a storage error can echo a path or a name).
+            log_failure(
+                self.logger, "index.abandoned_release_failed", e, level=logging.ERROR,
+                virtual_record_id=virtual_record_id, include_error_text=False,
             )
 
     async def _begin_swap(

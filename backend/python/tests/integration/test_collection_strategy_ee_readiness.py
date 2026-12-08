@@ -28,7 +28,9 @@ from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.services.vector_db.collection_locator import VirtualRecordCollectionLocator
 from app.services.vector_db.collection_manifest import CollectionManifestStore
 from app.services.vector_db.collection_registry import CollectionRegistry
-from app.services.vector_db.membership import rewrite_or_delete_virtual_record as _membership_rewrite
+from app.services.vector_db.membership import (
+    rewrite_or_delete_virtual_record as _membership_rewrite,
+)
 from app.services.vector_db.membership import (
     sync_vector_membership,
 )
@@ -47,10 +49,11 @@ from tests.support.in_memory_vector_db import InMemoryVectorDBService
 from tests.support.vector_db import make_config_service
 from tests.unit.services.vector_db.test_strategy_contract import PerOrgStrategy
 
-async def rewrite_or_delete_virtual_record(vector_db, locator, graph, vrid, logger, release_mapping=None):  # noqa: ANN001, ANN201
+
+async def rewrite_or_delete_virtual_record(vector_db, locator, graph, vrid, logger, release_mapping=None):  # noqa: ANN201
     """The release runs the way the pipeline wires it: the mapping row is dropped after the points."""
 
-    async def drop_row(ids):  # noqa: ANN001, ANN202
+    async def drop_row(ids):  # noqa: ANN202
         await graph.delete_nodes(keys=ids, collection="virtualRecordToDocIdMapping")
 
     return await _membership_rewrite(vector_db, locator, graph, vrid, logger, release_mapping or drop_row)

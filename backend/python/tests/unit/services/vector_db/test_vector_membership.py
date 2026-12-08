@@ -13,7 +13,6 @@ from app.services.vector_db.const.const import (
     ROOT_RECORD_GROUP_IDS_FIELD,
 )
 from app.services.vector_db.filters import canonical_filter_key
-from app.services.vector_db.membership import rewrite_or_delete_virtual_record as _membership_rewrite
 from app.services.vector_db.membership import (
     remaining_record_keys,
     reset_membership_context,
@@ -21,6 +20,9 @@ from app.services.vector_db.membership import (
     set_membership_context,
     sync_vector_membership,
     vector_point_payload,
+)
+from app.services.vector_db.membership import (
+    rewrite_or_delete_virtual_record as _membership_rewrite,
 )
 from app.services.vector_db.models import ScrollResult
 from tests.support.vector_db import (
@@ -30,10 +32,10 @@ from tests.support.vector_db import (
 if TYPE_CHECKING:
     from app.modules.transformers.vectorstore import VectorStore
 
-async def rewrite_or_delete_virtual_record(vector_db, locator, graph, vrid, logger, release_mapping=None):  # noqa: ANN001, ANN201
+async def rewrite_or_delete_virtual_record(vector_db, locator, graph, vrid, logger, release_mapping=None):  # noqa: ANN201
     """The release runs the way the pipeline wires it: the mapping row is dropped after the points."""
 
-    async def drop_row(ids):  # noqa: ANN001, ANN202
+    async def drop_row(ids):  # noqa: ANN202
         await graph.delete_nodes(keys=ids, collection="virtualRecordToDocIdMapping")
 
     return await _membership_rewrite(vector_db, locator, graph, vrid, logger, release_mapping or drop_row)
@@ -1502,7 +1504,7 @@ class TestDeleteDuringIndexLeavesNoOrphans:
             # record_id is required: the delete branch is entered only after
             # positively confirming *that* record is gone, never inferred from
             # an empty VRID lookup.
-            async def release(_org, vrid):
+            async def release(_org, vrid) -> None:
                 await m.rewrite_or_delete_virtual_record(vdb, vs.collection_locator, gp, vrid, MagicMock(), AsyncMock(return_value=[]))
 
             vs.release_abandoned_virtual_record = release

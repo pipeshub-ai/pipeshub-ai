@@ -28,10 +28,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.config.constants.arangodb import CollectionNames, EventTypes, ProgressStatus
 from app.modules.indexing import run as run_module
 from app.modules.indexing.run import IndexingPipeline
+from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.services.messaging.config import IndexingEvent
 from app.services.messaging.kafka.handlers.record import RecordEventHandler
 from app.services.vector_db import membership as membership_module
