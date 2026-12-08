@@ -38,6 +38,7 @@ from app.services.llm_gateway.rate_bucket import (
     RateBucketStoreError,
     RateLimits,
     Ticket,
+    debits_blocked,
     default_engine,
     home_loop,
     limits_registry,
@@ -264,6 +265,8 @@ def _skip(cause: str) -> None:
 def _debit_threadsafe(adapter: EmbeddingRateAdapter, cost: Cost, kind: Literal["index", "query"]) -> None:
     """Charge ``cost`` from any thread or loop. Never waits, never raises; a process with no store or no home loop counts a skip."""
     try:
+        if debits_blocked():  # checked before the bucket is looked up: with no store there is no bucket to ask
+            return
         adapter.bucket.debit_threadsafe(cost, kind=kind)
     except RateBucketStoreError:
         _skip("no_store")
@@ -275,6 +278,8 @@ def _debit_threadsafe(adapter: EmbeddingRateAdapter, cost: Cost, kind: Literal["
 
 async def _debit(adapter: EmbeddingRateAdapter, cost: Cost, kind: Literal["index", "query"]) -> None:
     try:
+        if debits_blocked():
+            return
         bucket = adapter.bucket
         running = asyncio.get_running_loop()
         if home_loop() is running:

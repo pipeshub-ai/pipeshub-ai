@@ -32494,6 +32494,26 @@ paths:
                     format: int64
                   nodes:
                     type: integer
+                  writeNeededBytes:
+                    type: integer
+                    format: int64
+                    nullable: true
+                    description: Memory needed while indexing - the search figure plus the vectors the largest segment merge reads.
+                  writeStatus:
+                    type: string
+                    nullable: true
+                    enum:
+                      - ok
+                      - insufficient
+                      - unknown
+                    description: The indexing verdict, separate from `status` - the same rules applied to `writeNeededBytes`, so a report can be `status` ok and `writeStatus` insufficient. Like `status`, it is never insufficient while the index itself is under 1 GiB, even when `writeNeededBytes` exceeds `availableBytes`, so ok there does not prove indexing fits.
+                  recommendation:
+                    type: string
+                    nullable: true
+                    enum:
+                      - cap_segments
+                      - null
+                    description: '`cap_segments` when indexing would fit with segments capped (QDRANT_MAX_SEGMENT_SIZE_KB) and does not without; null otherwise.'
         '400':
           $ref: '#/components/responses/XssRejected'
         '401':
