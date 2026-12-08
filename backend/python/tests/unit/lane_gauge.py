@@ -225,6 +225,8 @@ def _budget(args: dict) -> LaneBudget:
         options["view_ttl"] = args["view_ttl"]
     if "warmup_seconds" in args:
         options["warmup_seconds"] = args["warmup_seconds"]
+    if "lock_budget" in args:
+        options["lock_budget"] = args["lock_budget"]
     return LaneBudget.open(plan, P(args["dir"]), **options)
 
 
