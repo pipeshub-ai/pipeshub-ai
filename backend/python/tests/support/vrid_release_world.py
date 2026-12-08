@@ -109,6 +109,8 @@ class FakeVectors:
     def __init__(self, events: list[str]) -> None:
         self.events = events
         self.deletes = 0
+        # The orgs with points of the copy, for a legacy copy shared by orgs. Empty: only the caller's org.
+        self.point_orgs: set[str] = set()
 
     def get_capabilities(self) -> Any:  # noqa: ANN401
         return MagicMock()
@@ -119,9 +121,10 @@ class FakeVectors:
     async def delete_points(self, collection_name: str, filter: dict) -> None:  # noqa: A002
         self.events.append("points")
         self.deletes += 1
+        self.point_orgs.discard((filter.get("must") or {}).get("orgId"))
 
     async def other_orgs_hold_virtual_record(self, vrid: str, org_id: str) -> bool:
-        return False
+        return bool(self.point_orgs - {org_id})
 
 
 class FakeLocator:

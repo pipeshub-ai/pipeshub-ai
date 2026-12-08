@@ -273,9 +273,9 @@ class IndexingPipeline:
         content could not be purged, so the row stays for the sweep), ``"kept"`` (a record still holds the copy, or
         another org still holds points on it), ``"org_mismatch"`` or ``"skipped"``.
 
-        When no record in any org names the copy and no mapping row exists, a minimal row is written first. The row
-        is the sweep's only handle on the stored content, which would otherwise be stranded if a later step fails. The
-        row is never deleted here: only the stored-content cleanup removes mapping rows.
+        When no record in any org names the copy, no other org has points on it and no mapping row exists, a minimal row
+        is written first. The row is the sweep's only handle on the stored content, which would otherwise be stranded if
+        a later step fails. The row is never deleted here: only the stored-content cleanup removes mapping rows.
         """
         if not virtual_record_id:
             return "skipped"
@@ -309,11 +309,15 @@ class IndexingPipeline:
             virtual_record_id=virtual_record_id, raise_on_error=True, visibility=RecordVisibility.ALL
         )
         held = bool(remaining_record_keys(holders))
-        if row is None and not held:
+        # Only the last org with points may name the row: a row filed under this org while another still has points
+        # turns that org's own release into an org mismatch, and the sweep then retries only this org, so the other
+        # org's points would never be released. The row stays as it was for that org's release, or the unscoped sweep.
+        name_the_row = not row_org and not held and not await self._another_org_holds_points(org_id, virtual_record_id)
+        if row is None and name_the_row:
             await self.graph_provider.create_node_if_absent(
                 virtual_record_id, mapping, {"id": virtual_record_id, "orgId": org_id}
             )
-        if row is not None and not row_org and not held:
+        if row is not None and name_the_row:
             # The row is the sweep's only handle on the stored content, and storage is filed by org: name the org on it
             # before anything is deleted, so a failed purge can be retried by the sweep.
             await self.graph_provider.update_node(virtual_record_id, mapping, {"orgId": org_id})
@@ -344,6 +348,10 @@ class IndexingPipeline:
                 return "content_pending"
             return "deleted"
         return "skipped" if outcome == "skipped" else "kept"
+
+    async def _another_org_holds_points(self, org_id: str, virtual_record_id: str) -> bool:
+        collections = await self.collection_locator.all_collections(fresh=True, strict=True)
+        return await _other_orgs_hold_points(self.vector_db_service, collections, virtual_record_id, org_id)
 
     async def orgs_holding_points(self, virtual_record_id: str) -> set[str]:
         """The orgs that hold points of this virtual record, read from the points themselves (see ``membership.orgs_holding_points``).

@@ -264,6 +264,25 @@ async def test_a_row_without_an_org_is_given_one_before_a_failed_purge_leaves_it
     assert world.graph.rows[VRID]["orgId"] == ORG  # the sweep can now find where the content is filed
 
 
+@pytest.mark.parametrize("row", [{"id": VRID, "documentId": "doc-1"}, None], ids=["a row without an org", "no row"])
+async def test_a_copy_two_orgs_have_points_on_is_named_only_by_the_last(row: dict | None) -> None:
+    # Kills: naming the row after the first org's release, which makes the second org's release an org mismatch and
+    # leaves its points with no release and no sweep.
+    world = World()
+    if row is not None:
+        world.graph.rows[VRID] = dict(row)
+    world.vectors.point_orgs = {"org-a", "org-b"}
+
+    assert await world.pipeline.release_abandoned_virtual_record("org-a", VRID) == "kept"
+    assert world.graph.rows.get(VRID) == row and world.graph.tombstones == []
+    assert world.blobs.purges == []
+
+    assert await world.pipeline.release_abandoned_virtual_record("org-b", VRID) == "deleted"
+    assert world.vectors.point_orgs == set()
+    assert world.blobs.purges == [("org-b", VRID)]
+    assert VRID not in world.graph.rows
+
+
 # a copy another record holds -----------------------------------------------------------------------------------
 
 
