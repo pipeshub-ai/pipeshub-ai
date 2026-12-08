@@ -511,8 +511,8 @@ class KhBrowseMixin(PgBase):
             if len(left) <= UNDECIDED_MAX:
                 c = kgl.Params(list(p.values))
                 c.values[2] = COUNT_CAP + 1
-                sql = kgl.browse_count_sql(where, c.add(sorted(sets["plain"])), c.add(sorted(sets["own"])), c.add(sorted(gset.own)), c.add(sorted(sets["unvouched"])),
-                                           c.add(sets["app_sk"]), links, by_sk=gset.by_sk)
+                sql = kgl.as_sets(kgl.browse_count_sql(where, c.add(sorted(sets["plain"])), c.add(sorted(sets["own"])), c.add(sorted(gset.own)), c.add(sorted(sets["unvouched"])),
+                                                       c.add(sets["app_sk"]), links, by_sk=gset.by_sk), c.values)
                 listed, n = await self._kh_listed(left, *walk)
                 counts, capped = capped_counts(pre[1] if pre is not None else await self._kq_page(sql, tuple(c.values), transaction))
                 for k, v in self._kh_counts(listed).items():

@@ -85,6 +85,10 @@ export function webOrigin(value: string | undefined): string | null {
   }
 }
 
+/** An install ID as the billing service issues it: a UUID in lowercase, compared exactly. */
+export const INSTALL_ID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 export const LONE_SURROGATE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
@@ -149,6 +153,14 @@ export const licensePayloadSchema = z
         message: 'must be an http or https web address',
       })
       .optional(),
+    /**
+     * The install the billing service issued this key for. A key with one runs
+     * only where the stored install ID matches, and its `url` is not checked.
+     */
+    installId: z
+      .string()
+      .regex(INSTALL_ID, 'must be a lowercase UUID')
+      .optional(),
   })
   // A field a newer issuer adds is kept, so the signature still covers it, and otherwise ignored.
   .loose()
@@ -202,6 +214,7 @@ export const licenseErrorReasons = [
   'NEVER_IN_FORCE',
   'ADDRESS_REQUIRED',
   'WRONG_ADDRESS',
+  'WRONG_INSTALL',
 ] as const;
 export type LicenseErrorReason = (typeof licenseErrorReasons)[number];
 

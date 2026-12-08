@@ -1890,11 +1890,57 @@ class TestGetUserTeams:
         gp.get_user_by_user_id.return_value = {"_key": "uk", "orgId": "org-1"}
         gp.get_user_teams.return_value = ([{"name": "T1"}], 1)
 
-        await get_user_teams(req, search=None, page=1, limit=100, created_by=None)
+        await get_user_teams(req, search=None, page=1, limit=100, created_by=None, members_only=False)
 
         kwargs = gp.get_user_teams.await_args.kwargs
         assert kwargs["is_org_admin"] is True
         assert kwargs["org_id"] == "org-1"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("scopes,all_teams", [
+        (["project:read"], False),
+        (["conversation:chat", "agent:execute"], False),
+        (["team:read"], True),
+    ])
+    async def test_an_admin_token_without_team_read_gets_only_memberships(
+        self, _caller_is_a_member, scopes: list[str], all_teams: bool,
+    ) -> None:
+        # Node treats every team id returned to a project, conversation or agent check as a membership.
+        _as_admin(_caller_is_a_member)
+        req = _make_request()
+        req.state.user = {**req.state.user, "isOAuth": True, "oauthScopes": scopes}
+        gp = _graph_provider(req)
+        gp.get_user_by_user_id.return_value = {"_key": "uk", "orgId": "org-1"}
+        gp.get_user_teams.return_value = ([{"name": "T1"}], 1)
+
+        await get_user_teams(req, search=None, page=1, limit=100, created_by=None, members_only=False)
+
+        kwargs = gp.get_user_teams.await_args.kwargs
+        assert kwargs["is_org_admin"] is all_teams
+        assert kwargs["include_service_accounts"] is all_teams
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("token", [None, ["team:read"], ["team:read", "project:read"]])
+    async def test_members_only_gives_an_admin_only_their_own_teams(self, _caller_is_a_member, token: list[str] | None) -> None:
+        # Node's project, conversation and agent checks ask for membersOnly: a session or a team:read token included.
+        _as_admin(_caller_is_a_member)
+        req = _make_request()
+        if token is not None:
+            req.state.user = {**req.state.user, "isOAuth": True, "oauthScopes": token}
+        gp = _graph_provider(req)
+        gp.get_user_by_user_id.return_value = {"_key": "uk", "orgId": "org-1"}
+
+        async def teams(**kwargs: object) -> tuple[list[dict], int]:
+            # The admin directory lists every org team; the membership query only the ones the caller joined.
+            rows = [{"id": "joined"}, {"id": "not-joined"}] if kwargs["is_org_admin"] else [{"id": "joined"}]
+            return rows, len(rows)
+
+        gp.get_user_teams.side_effect = teams
+
+        resp = await get_user_teams(req, search=None, page=1, limit=100, created_by=None, members_only=True)
+
+        assert [t["id"] for t in json.loads(resp.body.decode())["teams"]] == ["joined"]
+        assert gp.get_user_teams.await_args.kwargs["include_service_accounts"] is False
 
     @pytest.mark.asyncio
     async def test_empty_results(self):
