@@ -368,6 +368,38 @@ async def test_a_timed_out_call_is_sent_once_by_the_sdk_and_the_agent_retry(monk
     assert sends == 1
 
 
+async def test_a_switch_to_cloud_during_the_retry_wait_does_not_resend_a_timed_out_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Private call timed out once sent; the org switches to Cloud before the SDK's retry. The retry is not sent (the
+    server may still be working on the first send), and the next call, a new one, goes out to Cloud as it came."""
+    import openai
+
+    server = FakeLlama(total_slots=1)
+    config, client = await _world("cpu", server)
+    inner = client._transport._inner
+    sends = 0
+
+    async def times_out_then_answers(request: httpx.Request) -> httpx.Response:
+        nonlocal sends
+        sends += 1
+        if sends == 1:
+            config.set_mode("cloud")
+            raise httpx.ReadTimeout("no answer in time", request=request)
+        return await inner.handle_async_request(request)
+
+    client._transport._inner = httpx.MockTransport(times_out_then_answers)
+    sdk = _sdk_client(client, monkeypatch)
+    question = [STATIC, {"role": "user", "content": "q"}]
+    with bind_call_context(_ctx("u1", "x")):
+        with pytest.raises(openai.APITimeoutError):
+            await sdk.chat.completions.create(model="gemma", messages=question)
+        assert sends == 1
+        await sdk.chat.completions.create(model="gemma", messages=question)
+    assert sends == 2
+    assert server.bodies[-1]["messages"] == question
+
+
 async def test_a_retry_within_the_time_limit_is_still_sent(monkeypatch: pytest.MonkeyPatch) -> None:
     server = FakeLlama(total_slots=1)
     _, client = await _world("cpu", server)

@@ -299,6 +299,11 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         chat = _is_chat_call(request)
         if not chat and not _is_responses_call(request):
             return await self._inner.handle_async_request(request)
+        if request.headers.get(SDK_RETRY_HEADER, "0") == "0":
+            _call_deadline.set(None)  # a new call: an earlier call's time limit is not its own
+        elif (first := _call_deadline.get()) is not None and first <= time.monotonic():
+            # A retry of a call whose time ran out, whatever the mode is now: the server may still be working on it.
+            raise _timed_out()
         plan = await plan_call(self._endpoint, await self._entry_for(request))
         if plan is None:
             return await self._inner.handle_async_request(request)
