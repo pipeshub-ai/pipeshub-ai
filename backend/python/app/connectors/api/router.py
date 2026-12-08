@@ -2389,6 +2389,13 @@ async def _refuse_connector_state_for_open(graph_provider: IGraphDBProvider, doc
     refuse_connector_state(connector_instance)
 
 
+# Required and nullable in GetRecordByIdResponseSchema. Neo4j stores no null property, so a
+# record without a value (a ticket's size) comes back without the key and the SDKs reject the 200.
+RECORD_FIELDS_ANSWERED_AS_NULL = (
+    "isVLMOcrProcessed", "mimeType", "sizeInBytes", "webUrl", "fileRecord", "mailRecord", "ticketRecord",
+)
+
+
 # Node's record update (kb:write) reads the record here first.
 @router.get("/api/v1/records/{record_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ, OAuthScopes.KB_WRITE))])
 @inject
@@ -2436,7 +2443,7 @@ async def get_record_by_id(
         if isinstance(record, dict):
             if isinstance(served, int):
                 record = await _record_as_of(graph_provider, record, served)
-            has_access["record"] = api_record(record)
+            has_access["record"] = {**dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **api_record(record)}
         has_access["stageStates"] = await _stage_states_of(graph_provider, record)
         return has_access
     except HTTPException:
