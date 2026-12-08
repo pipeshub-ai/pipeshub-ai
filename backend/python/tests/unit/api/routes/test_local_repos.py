@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from app.api.routes import local_repos
 from app.connectors.sources.local_repo import store
 from app.core.org_context import OrgContext, set_request_context
+from app.services.graph_db.conditions import NOT_TRUE, Cond
 
 KEY = "repo-key-0001"
 
@@ -214,6 +215,7 @@ def test_a_partial_repository_names_its_failed_files_with_their_stored_reasons(w
     args, kwargs = world.graph.get_documents_paginated.await_args
     assert args == ("records",) and kwargs["raise_on_error"] is True and kwargs["limit"] == local_repos.FAILED_FILES_SHOWN
     assert kwargs["filters"] == {"orgId": "org1", "connectorId": "c1", "indexingStatus": "FAILED"}
+    assert kwargs["conditions"] == [Cond("isDeleted", NOT_TRUE)]  # a soft-deleted failure is not in indexing.failed either
 
 
 def test_failed_files_that_cannot_be_read_are_a_503_never_an_empty_list(world) -> None:

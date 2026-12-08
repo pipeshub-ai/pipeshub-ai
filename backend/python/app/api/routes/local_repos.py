@@ -31,6 +31,7 @@ from app.connectors.api.router import (
 from app.connectors.core.constants import ConnectorRequestKeys as K
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.modules.code_graph.enabled import CODE_GRAPH_ENABLED
+from app.services.graph_db.conditions import NOT_TRUE, Cond
 from app.connectors.core.sync.sync_dispatcher import SyncSpec, get_dispatcher
 from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_repo import store
@@ -318,6 +319,7 @@ async def _indexing(request: Request, org_id: str, user_id: str, connector_id: s
         rows = await read_or_503(graph.get_documents_paginated(
             CollectionNames.RECORDS.value, limit=FAILED_FILES_SHOWN, sort_field="externalRecordId", raise_on_error=True,
             filters={"orgId": org_id, "connectorId": connector_id, "indexingStatus": ProgressStatus.FAILED.value},
+            conditions=[Cond("isDeleted", NOT_TRUE)],  # as indexing.failed: a soft-deleted failure is not counted, so not listed
             return_fields=["externalRecordId", "reason"]))
         out["failedFiles"] = [{"path": r.get("externalRecordId"), "reason": r.get("reason")} for r in rows]
     out["state"] = state
