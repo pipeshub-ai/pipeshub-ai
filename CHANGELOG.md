@@ -48,6 +48,9 @@ Changes merged to `main` since the last release: [`v1.0.0...HEAD`](https://githu
 ### Bug fixes
 - **Search & chat:** a non-streaming chat that ends on an error answer answers that error's status (429, 403, 409, 502 and others) instead of 201/200. See the upgrade note above ([#7167](https://github.com/pipeshub-ai/pipeshub-ai/pull/7167)).
 
+### Performance & reliability
+- **Qdrant: segment cap and on-disk keyword indexes for new collections, so indexing holds up at 4 GiB.** Merges no longer re-read their vectors from disk over and over, and a new collection's keyword indexes leave process memory. See the upgrade note above.
+
 
 ### Upgrade notes (every install, harness on or off)
 **An upgrade from 1.0.0 behaves as 1.0.0 did; a fresh install starts hardened.** One switch,

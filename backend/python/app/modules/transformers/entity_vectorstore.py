@@ -985,21 +985,25 @@ class EntityVectorStore:
             self.logger.info("Created entity vector collection '%s'", name)
         # A pin left by a crash between the drop and the pin's removal; one claimed after the creation stays.
         await guard.replace_stale_for_writer(name, getattr(self._dense_embeddings, "model", None), absent_at)
-        await self._ensure_payload_indexes(name)
+        await self._ensure_payload_indexes(name, new_collection=True)
 
-    async def _ensure_payload_indexes(self, name: str) -> None:
+    async def _ensure_payload_indexes(self, name: str, *, new_collection: bool = False) -> None:
         """Create the payload indexes the collection lacks; one run per collection at a time.
 
         Only the missing ones: creating an index that is there is an update on Qdrant that takes the collection's
         segment locks, and this ran for all of them on every start. A provider that cannot read its schema gets every
         create, which is idempotent on every provider. Callers that arrive during a run wait for it; a drop made by
-        this store starts a new key, so nobody joins the run of a collection that is gone."""
+        this store starts a new key, so nobody joins the run of a collection that is gone. ``new_collection``: the
+        collection was just created, so its keyword indexes are created memory-mapped (``on_disk``); an existing
+        collection's indexes keep their placement, since re-sending one with other params rebuilds it."""
         key = (name, self._drops, asyncio.get_running_loop())  # a task is awaited only on its own loop
         ensures = self._index_ensures
         running = ensures.get(key)
         if running is None:
             # Collection-level work shared by every caller: no one request's context (org, unit of work) goes with it.
-            running = spawn_detached(self._create_missing_payload_indexes(name), name="entity-index-ensure")
+            running = spawn_detached(
+                self._create_missing_payload_indexes(name, on_disk=new_collection), name="entity-index-ensure"
+            )
             ensures[key] = running
 
             def forget(done: "asyncio.Future[None]") -> None:
@@ -1011,7 +1015,7 @@ class EntityVectorStore:
             running.add_done_callback(forget)
         await asyncio.shield(running)
 
-    async def _create_missing_payload_indexes(self, name: str) -> None:
+    async def _create_missing_payload_indexes(self, name: str, *, on_disk: bool = False) -> None:
         """connectorIds and recordGroupIds are top-level payload siblings of metadata (not nested in it), see
         ``upsert_entities_batch``."""
         wanted = [
@@ -1044,7 +1048,7 @@ class EntityVectorStore:
                 await self.vector_db_service.create_index(
                     collection_name=name,
                     field_name=field,
-                    field_schema=schema,
+                    field_schema={**schema, "on_disk": True} if on_disk else schema,
                 )
             except Exception as e:
                 # Redis reports a refused index instead of hiding it; the entity

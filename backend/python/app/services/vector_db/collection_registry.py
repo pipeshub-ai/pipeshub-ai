@@ -278,6 +278,10 @@ class CollectionRegistry:
         self._index_retries: dict[str, asyncio.Task[None]] = {}
         # One payload-index ensure per collection at a time: callers that arrive while it runs wait for its outcome.
         self._index_ensures: dict[tuple[str, asyncio.AbstractEventLoop], _IndexEnsureRun] = {}
+        # A new collection's index placement (tier, on_disk), kept until all its indexes exist: a retry after a failed
+        # create (a later ensure without it) still places the ones left. Keyed to the observation generation, so a
+        # drop or recreate under the name ends it.
+        self._pending_placement: dict[str, tuple[int, MemoryTier | None, bool]] = {}
 
     @property
     def strategy(self) -> CollectionStrategy:
@@ -669,6 +673,10 @@ class CollectionRegistry:
         # A run joins only callers that see the collection as the run did: after a drop or recreate (the observation
         # generation moved) a caller starts its own, so it never adopts the outcome of a collection that is gone.
         generation = self._indexed.generation(name)
+        pending = self._pending_placement.get(name)
+        if pending is not None and pending[0] == generation:
+            memory = memory if memory is not None else pending[1]
+            new_collection = new_collection or pending[2]
         # Keyed with the loop too: a task is awaited only on its own loop, so each loop has its own run to join.
         loop = asyncio.get_running_loop()
         key = (name, loop)
@@ -686,6 +694,8 @@ class CollectionRegistry:
             if run.memory is None:
                 run.memory = memory
             run.on_disk = run.on_disk or new_collection
+        if run.memory is not None or run.on_disk:
+            self._pending_placement[name] = (generation, run.memory, run.on_disk)
         # Shielded: a caller that is cancelled (a record's timeout) leaves the run going for the others.
         await asyncio.shield(run.task)
 
@@ -745,6 +755,7 @@ class CollectionRegistry:
         self._fence_missing.discard(name)
         self._index_retry.succeeded(name)
         self._indexed.record(name, wanted)
+        self._pending_placement.pop(name, None)
 
     def _index_failed(self, name: str, *, fence: bool) -> None:
         if fence:
@@ -1066,11 +1077,10 @@ class CollectionRegistry:
                 continue
             await self._drop(entry.name)
             absent_at = self._pins().now()
-            await self._vector_db_service.create_collection(
-                collection_name=entry.name,
-                config=self._collection_config_factory(records_dimension),
-            )
-            await self._ensure_payload_indexes(entry.name)
+            config = self._collection_config_factory(records_dimension)
+            await self._vector_db_service.create_collection(collection_name=entry.name, config=config)
+            # Placed like any new collection's indexes (see ensure_collection).
+            await self._ensure_payload_indexes(entry.name, memory=config.tiers.payload_indexes, new_collection=True)
             await self._guard().replace_stale_for_writer(entry.name, entry.embedding_model, absent_at)
             await self._manifest_store.record(
                 ManagedCollection(

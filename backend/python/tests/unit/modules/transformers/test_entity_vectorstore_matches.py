@@ -187,6 +187,8 @@ class TestLevelIndex:
         fields = [call.kwargs["field_name"] for call in service.create_index.await_args_list]
         assert "metadata.level" in fields
         assert "metadata.entityType" in fields
+        # A new collection's keyword indexes are memory-mapped, as the records collections' are.
+        assert all(c.kwargs["field_schema"].get("on_disk") is True for c in service.create_index.await_args_list)
 
 
 def _existing(entity: EntityRecord, connector_ids, record_group_ids) -> VectorPoint:
@@ -462,6 +464,8 @@ class TestInitHousekeeping:
         service.create_collection.assert_not_awaited()
         fields = {c.kwargs["field_name"] for c in service.create_index.await_args_list}
         assert {"metadata.orgId", "metadata.level", "connectorIds", "recordGroupIds"} <= fields
+        # An existing collection's indexes keep their placement: re-sent with on_disk, one would be rebuilt.
+        assert all("on_disk" not in c.kwargs["field_schema"] for c in service.create_index.await_args_list)
 
     async def test_missing_ai_models_config_uses_the_default_model(self, monkeypatch) -> None:
 
