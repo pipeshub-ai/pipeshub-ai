@@ -45,6 +45,7 @@ from app.services.resource_governor.explain import (
     project,
 )
 from app.services.resource_governor.probe import memory_domain_id, read_pressure
+from app.services.vector_db.membership_seq import MARK_RESULTS, RESYNC_OUTCOMES
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -122,6 +123,8 @@ _EPISODE_STATES = frozenset({"ok", "pending", "open", "suppressed"})
 _NOTICE_EDGES = frozenset({"enter", "recover", "reminder"})
 _UPGRADE_FROM = frozenset({"small", "large"})
 _UPGRADE_TO = frozenset({"large", "huge"})
+_RESYNC_OUTCOMES = RESYNC_OUTCOMES
+_MARK_RESULTS = MARK_RESULTS
 
 
 # The pinned series table. Adding a series is a deliberate edit of this table (and its test).
@@ -197,6 +200,14 @@ SERIES: dict[str, SeriesSpec] = {
     ),
     "pipeshub_load_evaluator_last_tick_timestamp_seconds": _g((), "max", "Last evaluator tick.", fleet=True),
     "pipeshub_load_clock_regressions_total": _c((), "Clock regressions the evaluator re-anchored.", fleet=True),
+    # The membership token (app/services/vector_db/membership_seq.py): what the post-write resync did, and the refused bumps behind the alert.
+    "pipeshub_membership_resync_total": _c(
+        ("outcome",), "Post-write membership resyncs of first-index records, by outcome.", allowed={"outcome": _RESYNC_OUTCOMES}
+    ),
+    "pipeshub_membership_seq_bump_failed_total": _c((), "Membership token bumps the coordination store did not take."),
+    "pipeshub_membership_refused_mark_total": _c(
+        ("result",), "Writes of the refused mark after a refused bump, by result.", allowed={"result": _MARK_RESULTS}
+    ),
     # The embedding rate limit, as the process sees it (the key is never a label).
     "pipeshub_embed_rate_limit_used_ratio": _g(
         ("service",), "max", "Share of the key's rate limit the process's embedding batches use, estimated for the fleet."),
@@ -222,7 +233,8 @@ CLOSED_LABELS: dict[str, frozenset[str]] = {
     "window": frozenset({"avg10", "avg60"}),
     "engine": frozenset({"docling", "cpu", "vlm"}),
     "outcome": frozenset({"ok", "failed", "retried", "abandoned_shutdown", "stale", "skipped", "completed",
-                          "partial", "off", "sequential_fallback"}),
+                          "partial", "off", "sequential_fallback"}) | RESYNC_OUTCOMES,
+    "result": MARK_RESULTS,
     "rule": frozenset({"A1", "A2", "A3", "A4"}),
     "edge": frozenset({"enter", "recover", "email", "reminder", "event"}),
     "state": frozenset({"strict", "compatible", "ok", "pending", "open", "suppressed", "unknown"}),
@@ -301,6 +313,13 @@ def embed_rate_metrics(service: str) -> dict[str, list[list[Any]]]:
     return out
 
 
+def membership_metrics() -> dict[str, list[list[Any]]]:
+    """The membership token counters of this process (resync outcomes, refused bumps, refused-mark writes); absent until one is counted."""
+    from app.services.vector_db.membership_seq import metrics_snapshot
+
+    return metrics_snapshot()
+
+
 def derive_metrics(service: str, signal: Mapping[str, Any]) -> dict[str, list[list[Any]]]:
     """The gauge series one process's signal gives, as ``{name: [[label values, value], ...]}``."""
     out: dict[str, list[list[Any]]] = {}
@@ -331,6 +350,7 @@ def derive_metrics(service: str, signal: Mapping[str, Any]) -> dict[str, list[li
     put("pipeshub_cgroup_oom_kills_total", (service,), mem.get("oomKillsTotal"))
     put("pipeshub_draining", (service,), signal.get("draining"))
     out.update(embed_rate_metrics(service))
+    out.update(membership_metrics())
     return out
 
 

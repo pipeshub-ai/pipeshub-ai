@@ -1,0 +1,91 @@
+"""Two processes on one real Redis: a first-index run in this process, membership changes applied by another (``REDIS_RUNTIME_TEST_URL``).
+
+Every schedule ends with no wrong skip and every point at the membership the graph names. The last case is the negative control: a
+process older than the bumps shows a wrong skip, which is why the release order exists."""
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from app.services.vector_db import membership_seq as seq
+from tests.support import membership_two_process as tp
+from tests.support.require_service import missing
+
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
+_real_membership_seq = seq.membership_seq
+
+
+def _redis() -> tuple[str, int]:
+    url = os.environ.get("REDIS_RUNTIME_TEST_URL", "")
+    if not url:
+        missing("REDIS_RUNTIME_TEST_URL is not set")
+    host, _, port = url.rpartition(":")
+    return host, int(port)
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(seq, "membership_seq", _real_membership_seq)
+    monkeypatch.delenv("REDIS_MODE", raising=False)
+    w = tp.TwoProcessWorld(_redis())
+    yield w
+    w.close()
+
+
+async def test_a_restoring_sync_that_fails_after_its_bump_never_lets_the_first_run_skip(world: tp.TwoProcessWorld) -> None:
+    expected = await world.first_index_run()
+    await world.write_points(0, 5, expected.connector_ids, delay=0)
+    world.other_process([tp.Step("B"), tp.Step("A", fail_after_bump=True)])
+    assert world.memberships() == {("B",)}, "the change to B was not applied"
+    vdb = await world.resync(expected)
+    assert vdb.writes > 0, "the first run skipped over points left at B"
+    assert world.memberships() == {("A",)}
+
+
+async def test_a_refused_bump_never_lets_the_first_run_skip(world: tp.TwoProcessWorld) -> None:
+    expected = await world.first_index_run()
+    await world.write_points(0, 5, expected.connector_ids, delay=0)
+    world.other_process([tp.Step("B", refuse_bump=True), tp.Step("A", refuse_bump=True, fail_after_bump=True)])
+    vdb = await world.resync(expected)
+    assert vdb.writes > 0
+    assert world.memberships() == {("A",)}
+
+
+async def test_with_no_change_at_all_the_first_run_skips(world: tp.TwoProcessWorld) -> None:
+    expected = await world.first_index_run()
+    await world.write_points(0, 5, expected.connector_ids, delay=0)
+    vdb = await world.resync(expected)
+    assert vdb.writes == 0 and world.memberships() == {("A",)}
+
+
+async def test_release_mix_a_process_with_the_skip_off_beside_a_skipper_never_skips_wrongly(world: tp.TwoProcessWorld) -> None:
+    expected = await world.first_index_run()
+    await world.write_points(0, 5, expected.connector_ids, delay=0)
+    world.other_process([tp.Step("B", skip_on=True), tp.Step("A", skip_on=True, fail_after_bump=True)])
+    vdb = await world.resync(expected, skip_on=False)
+    assert vdb.writes > 0 and world.memberships() == {("A",)}
+
+
+async def test_negative_control_a_process_that_never_bumps_beside_a_skipper_leaves_stale_points(world: tp.TwoProcessWorld) -> None:
+    """The unsupported mix (a process older than the bumps): the change to B and back is invisible to the token, so the skip is wrong."""
+    expected = await world.first_index_run()
+    await world.write_points(0, 5, expected.connector_ids, delay=0)
+    world.other_process([tp.Step("B", bumps_off=True), tp.Step("A", bumps_off=True, fail_after_bump=True)])
+    vdb = await world.resync(expected)
+    assert vdb.writes == 0 and world.memberships() == {("B",)}, "documented: a fleet with a process that does not bump must not run the skip"
+
+
+async def test_process_2_changes_membership_while_process_1_is_still_writing_its_points(world: tp.TwoProcessWorld) -> None:
+    """A real overlap: process 1 writes six points slowly; after the second it releases process 2, which changes to B and back to A (the
+    restoring write fails after its bump) while process 1 goes on writing. Whatever the timing, process 1 must not skip, and every point
+    must end at A."""
+    expected = await world.first_index_run()
+    world.start_other([tp.Step("B"), tp.Step("A", fail_after_bump=True)])
+    await world.write_points(0, 2, expected.connector_ids)
+    world.release_other()
+    await world.write_points(2, 6, expected.connector_ids)   # process 2 is changing things meanwhile
+    world.wait_other()
+    vdb = await world.resync(expected)
+    assert vdb.writes > 0, "process 1 skipped although process 2 changed membership while it wrote"
+    assert world.memberships() == {("A",)}

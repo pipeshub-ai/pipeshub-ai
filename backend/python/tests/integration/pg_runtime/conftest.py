@@ -15,6 +15,7 @@ from tests.support.require_service import missing
 
 URL = os.environ.get("PG_RUNTIME_TEST_URL", "")
 INDEXING_URL = os.environ.get("PG_TEST_INDEXING_URL", "")
+QUERY_URL = os.environ.get("PG_QUERY_URL", "")
 #: The service the runtime connects as: it must be the role of the login in ``PG_RUNTIME_TEST_URL`` (the indexing service runs
 #: the coalesced re-purge window, so that file also runs as ``indexing``: see pg-runtime.yml).
 SERVICE = os.environ.get("PG_RUNTIME_TEST_SERVICE", "connectors")
@@ -40,6 +41,18 @@ async def indexing_runtime(monkeypatch) -> RuntimeDb:
     monkeypatch.setenv("PG_CORE_URL", INDEXING_URL)
     monkeypatch.setenv("PG_POOLER", "none")
     monkeypatch.setenv("PG_RUNTIME_SERVICE", "indexing")
+    monkeypatch.delenv("PG_LISTEN_URL", raising=False)
+    return RuntimeDb()
+
+
+@pytest.fixture
+async def query_runtime(monkeypatch) -> RuntimeDb:
+    """The database runtime as the query service (its login is ``PG_QUERY_URL``, which ``scripts/prepare_pg_test_db.sh`` exports)."""
+    if not QUERY_URL:
+        missing("PG_QUERY_URL is not set")
+    monkeypatch.setenv("PG_CORE_URL", QUERY_URL)
+    monkeypatch.setenv("PG_POOLER", "none")
+    monkeypatch.setenv("PG_RUNTIME_SERVICE", "query")
     monkeypatch.delenv("PG_LISTEN_URL", raising=False)
     return RuntimeDb()
 

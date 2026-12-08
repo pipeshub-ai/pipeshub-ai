@@ -1,0 +1,82 @@
+"""The membership token counters are served by the operators' exporter (the path the shipped Prometheus scrapes), so the alert on them has data."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from app.services.vector_db import membership_seq as seq
+from app.telemetry import ops_exporter as ox
+from tests.unit.telemetry.test_ops_exporter import _admission, _FakeGovernor, _text
+
+
+def _scrape(tmp_path: Path) -> str:
+    stats = {"worker_count": 1, "cpu_utilisation": 0.5, "mem_pressure_raw": 0.4, "admission": _admission("grow", 1, None, {})}
+    ox.SnapshotWriter(tmp_path, "indexing", ox.GovernorSource(_FakeGovernor(stats), "indexing")).write()
+    return _text(ox.SignalCollector(tmp_path, cache_ttl=0, is_alive=lambda *_: True))
+
+
+def _line(text: str, prefix: str) -> str:
+    return next(line for line in text.splitlines() if line.startswith(prefix))
+
+
+def test_the_membership_counters_are_in_the_scrape_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(seq.membership_resync, "totals", {("skipped",): 7.0, ("store_unknown",): 1.0})
+    monkeypatch.setattr(seq.bump_failed, "totals", {(): 3.0})
+    monkeypatch.setattr(seq.refused_mark_writes, "totals", {("failed",): 2.0, ("written",): 5.0})
+    text = _scrape(tmp_path)
+    assert _line(text, 'pipeshub_membership_resync_total{outcome="skipped"').endswith(" 7.0")
+    assert _line(text, "pipeshub_membership_seq_bump_failed_total").endswith(" 3.0")
+    assert _line(text, 'pipeshub_membership_refused_mark_total{result="failed"').endswith(" 2.0")
+
+
+def test_a_real_refused_bump_reaches_the_scrape_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """End to end through the product's own counting: the counter the alert reads is the one the bump path increments."""
+    import asyncio
+
+    monkeypatch.setattr(seq.bump_failed, "totals", {})
+    monkeypatch.setattr(seq.refused_mark_writes, "totals", {})
+    store = seq.membership_seq()
+    store.fail_bump = True  # type: ignore[attr-defined]
+    asyncio.run(_bump_once())
+    text = _scrape(tmp_path)
+    assert _line(text, "pipeshub_membership_seq_bump_failed_total").endswith(" 1.0")
+    assert _line(text, 'pipeshub_membership_refused_mark_total{result="failed"').endswith(" 1.0")  # no mark writer registered here
+
+
+async def _bump_once() -> None:
+    async with seq.bump_before_write(["v1"]):
+        pass
+
+
+def test_every_outcome_the_code_counts_is_in_the_closed_label_set() -> None:
+    import ast
+    from pathlib import Path as P
+
+    app = P(__file__).resolve().parents[3] / "app"
+    counted: set[str] = set()
+    for path in (app / "services/vector_db/membership.py", app / "services/vector_db/membership_seq.py", app / "events/events.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "inc" and "membership_resync" in ast.unparse(node.func):
+                counted.update(a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str))
+            if isinstance(node, ast.Call) and ast.unparse(node.func) == "count" and node.args and isinstance(node.args[0], ast.Constant):
+                counted.add(node.args[0].value)
+    assert counted and counted <= seq.RESYNC_OUTCOMES, counted - seq.RESYNC_OUTCOMES
+
+
+def test_every_pipeshub_series_the_indexing_alert_rules_read_is_served_by_the_exporter() -> None:
+    import re
+    from pathlib import Path as P
+
+    rules = P(__file__).resolve().parents[5] / "deployment/monitoring/prometheus/indexing.rules.yml"
+    named = set(re.findall(r"\b(pipeshub_[a-z_]+_total)\b", "\n".join(l for l in rules.read_text().splitlines() if not l.strip().startswith("#") and "expr:" in l)))
+    assert named, "the rules name no series"
+    assert named <= set(ox.SERIES), named - set(ox.SERIES)
+
+
+def test_the_scrape_job_reads_the_port_the_exporter_defaults_to() -> None:
+    from pathlib import Path as P
+
+    scrape = (P(__file__).resolve().parents[5] / "deployment/monitoring/prometheus/indexing.scrape.yml").read_text()
+    assert f"pipeshub-ai:{ox.DEFAULT_PORT}" in scrape

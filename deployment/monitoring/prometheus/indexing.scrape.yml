@@ -1,0 +1,7 @@
+# The indexing service's operator metrics (the ops exporter, PIPESHUB_METRICS_ENABLED, port 9091), read through scrape_config_files in
+# prometheus.yml when docker-compose.monitoring.yml mounts this file. It is the exporter the Helm chart already publishes; the alert
+# rules in indexing.rules.yml read the pipeshub_membership_* series it serves.
+scrape_configs:
+  - job_name: pipeshub-indexing
+    static_configs:
+      - targets: ["pipeshub-ai:9091"]

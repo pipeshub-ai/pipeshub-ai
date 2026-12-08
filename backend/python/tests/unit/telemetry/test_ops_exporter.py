@@ -37,6 +37,9 @@ PINNED = {
     "pipeshub_downstream_events_total": ("counter", ("service", "dependency", "kind"), False),
     "pipeshub_worker_last_progress_timestamp_seconds": ("gauge", ("service",), False),
     "pipeshub_draining": ("gauge", ("service",), False),
+    "pipeshub_membership_resync_total": ("counter", ("outcome",), False),
+    "pipeshub_membership_seq_bump_failed_total": ("counter", (), False),
+    "pipeshub_membership_refused_mark_total": ("counter", ("result",), False),
     "pipeshub_embed_rate_limit_used_ratio": ("gauge", ("service",), False),
     "pipeshub_embed_rate_bound": ("gauge", ("service", "by"), False),
     "pipeshub_embed_rate_supply_bound_total": ("counter", ("service",), False),
@@ -496,7 +499,7 @@ def test_the_restart_of_every_process_with_a_kept_run_dir_does_not_double_count(
 # also raise MAX_SERIES in the exporter, which the docs and the Helm values promise.
 # 275: pgvector joined the downstream dependencies (resource_governor/explain.py), so the vector traffic lanes can report
 # its health: one more dependency value times the four downstream event kinds.
-FULL_PRODUCT_PER_SERVICE = 281
+FULL_PRODUCT_PER_SERVICE = 292
 MAX_SERIES_PROMISED = 300
 
 

@@ -19,6 +19,11 @@ on:
       - 'backend/python/app/core/**'
       - 'backend/python/app/services/vector_db/collection_pin.py'
       - 'backend/python/app/services/pg_*.py'
+      # The membership token (pg_state arm), its two-process and refused-mark tests, and what they run.
+      - 'backend/python/app/services/vector_db/membership.py'
+      - 'backend/python/app/services/vector_db/membership_seq.py'
+      - 'backend/python/tests/support/membership_*.py'
+      - 'backend/python/tests/integration/graph_db/refused_mark_contract.py'
       - 'backend/python/app/services/llm_gateway/rate_bucket*.py'
       - 'backend/python/app/services/messaging/**'
       # The window of the coalesced re-purge runs on the state tables in PostgreSQL mode (PgWindowStore).

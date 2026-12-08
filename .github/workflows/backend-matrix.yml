@@ -121,6 +121,8 @@ on:
       - 'backend/python/tests/integration/messaging/**'
       - 'backend/python/tests/integration/paid_results/**'
       - 'backend/python/tests/integration/vector_db/**'
+      - 'backend/python/tests/integration/coordination/**'
+      - 'backend/python/tests/support/membership_*.py'
       - 'backend/python/tests/integration/kv/**'
       # Where real-graph tests live.
       - 'backend/python/tests/integration/*.py'
@@ -367,7 +369,8 @@ jobs:
             backend: redis
             compose: integration/docker-compose.integration.vector-db.yml
             services: redis-vector-it
-            tests: tests/integration/vector_db tests/integration/test_multimodal_indexing.py
+            # tests/integration/coordination: the membership token on this Redis (its file names carry "redis", which `-k` selects)
+            tests: tests/integration/vector_db tests/integration/test_multimodal_indexing.py tests/integration/coordination
             select: redis
           # Redis too: the stranded-record sweep publishes onto a real stream.
           # Qdrant too: the trash's vector cleanup runs against a real collection.
@@ -483,6 +486,8 @@ jobs:
       QDRANT_GRPC_PORT: '6334'
       OPENSEARCH_HOST: localhost
       REDIS_VECTOR_HOST: localhost
+      # The coordination tests (membership token) on the redis-vector-it service (host port 6399).
+      REDIS_RUNTIME_TEST_URL: localhost:6399
 
     steps:
       - name: Checkout code
