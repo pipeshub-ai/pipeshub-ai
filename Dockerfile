@@ -226,9 +226,9 @@ LABEL ai.pipeshub.sandbox-plane.version="2"
 
 # What this image can run, for the installer and the chart to choose by (an image without the label predates them all
 # and gets the upstream layout): the sandbox broker and egress proxy, SECRET_KEY read from a file, the agent harness,
-# the engine image build files under /app/engine-src.
+# the engine image build files under /app/engine-src, and the Private AI modes (model calls held to local models).
 # release_tooling_test.sh keeps install.sh's list equal to this one.
-LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files"
+LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode"
 
 # Which build this image is; each service returns it from /health. Declared
 # last so a new commit rebuilds only these layers. With no build args the

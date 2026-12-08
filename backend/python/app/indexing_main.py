@@ -142,6 +142,7 @@ from app.services.llm_gateway.fleet_redis import (
     open_fleet_redis,
 )
 from app.services.llm_gateway.gateway import get_llm_gateway
+from app.services.llm_gateway.rate_bucket import set_home_loop
 from app.services.llm_gateway.trial_lease import get_trial_renewer
 from app.services.llm_gateway.wire import hook_status as wire_hook_status
 from app.services.messaging import consumer_concurrency
@@ -3309,6 +3310,25 @@ def _indexing_groups(record_config: Any, priority_topic: str, registry: Any) -> 
     }
 
 
+async def _bind_drain_requeue_tracker(
+    app_container: IndexingAppContainer,
+    retry_manager: Any,  # noqa: ANN401
+    logger: logging.Logger,
+) -> None:
+    """Give the event processor the retry tracker that counts parses the parsing service cut by stopping. Without it
+    such a cut is counted as an attempt, so a failure here only costs that."""
+    try:
+        event_processor = getattr(app_container, "_event_processor", None)
+        if not event_processor:
+            event_processor = app_container.event_processor()
+            if inspect.isawaitable(event_processor):
+                event_processor = await event_processor
+        event_processor.drain_requeue_tracker = retry_manager
+    except Exception as exc:
+        # Parses cut by the parsing service stopping are then counted as attempts.
+        error_class.log_failure(logger, "index.drain_tracker_bind_failed", exc, level=logging.WARNING, include_error_text=False)
+
+
 async def start_kafka_consumers(
     app_container: IndexingAppContainer,
     governor: ResourceGovernor | None = None,
@@ -3333,7 +3353,9 @@ async def start_kafka_consumers(
         retry_manager = MessagingFactory.create_retry_manager(logger, redis_config)
         await retry_manager.initialize()
         logger.info("✅ RetryManager initialized for %s consumer", broker_type.value)
+        await _bind_drain_requeue_tracker(app_container, retry_manager, logger)
         await _bind_fleet_state(app_container, logger)
+        set_home_loop(asyncio.get_running_loop())  # the embedding rate bucket's admitter and store calls run here
 
         if _distributed_leases_wanted():
             concurrency_manager = MessagingFactory.create_lease_manager(logger, redis_config)

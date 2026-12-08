@@ -17,6 +17,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from typing import TYPE_CHECKING
@@ -65,11 +66,14 @@ def start_role(
     """
     root = cwd or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     env = {**os.environ, "PYTHONPATH": root}
-    return subprocess.Popen(
+    errors = tempfile.TemporaryFile("w+")  # what the child says on its way out, for the test that finds it dead
+    proc = subprocess.Popen(
         [sys.executable, "-m", "tests.unit.lane_gauge", role, json.dumps(args)],
-        cwd=root, env=env, stdout=subprocess.PIPE,
+        cwd=root, env=env, stdout=subprocess.PIPE, stderr=errors,
         stdin=subprocess.PIPE if commands else subprocess.DEVNULL, text=True,
     )
+    proc.errors = errors  # type: ignore[attr-defined]
+    return proc
 
 
 def send(proc: subprocess.Popen, **command: object) -> dict:
@@ -83,7 +87,16 @@ def send(proc: subprocess.Popen, **command: object) -> dict:
 def first_line(proc: subprocess.Popen) -> dict:
     """The first JSON line the child prints, which says it is ready."""
     assert proc.stdout is not None
-    return json.loads(proc.stdout.readline())
+    line = proc.stdout.readline()
+    if not line.strip():
+        code = proc.wait(timeout=10)  # it printed nothing: it has ended, and its own words say why
+        errors = getattr(proc, "errors", None)
+        said = ""
+        if errors is not None:
+            errors.seek(0)
+            said = errors.read()[-2000:]
+        raise AssertionError(f"the child printed nothing before it ended (exit {code}): {said}")
+    return json.loads(line)
 
 
 def reap(*procs: subprocess.Popen) -> None:
@@ -96,6 +109,16 @@ def reap(*procs: subprocess.Popen) -> None:
             proc.stdin.close()
         if proc.stdout is not None:
             proc.stdout.close()
+        errors = getattr(proc, "errors", None)
+        if errors is not None:
+            # What the child said stays visible in the test's output (a child that raised after it printed readiness, or one
+            # a test killed, may have said something): the file replaces the inherited stderr it was before.
+            errors.seek(0)
+            said = errors.read()
+            if said.strip():
+                print(f"[lane child {proc.pid} stderr]\n{said}", file=sys.stderr)
+            errors.close()
+            proc.errors = None  # type: ignore[attr-defined]  # reaping twice is fine
 
 
 def now() -> float:

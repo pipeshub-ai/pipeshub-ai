@@ -127,13 +127,13 @@ async def test_the_text_the_provider_cannot_embed_is_named() -> None:
     assert "text 1 of 3" in str(raised.value) and "secret-chunk" not in str(raised.value)
     vs.vector_db_service.upsert_points.assert_not_awaited()
 
-    # (iii) a sparse count that is off is our own bug: raised, with no re-embedding
+    # (iii) a sparse count that is off is our own bug: raised before any paid dense request (sparse vectors come first)
     provider = Provider()
     vs = _store(provider)
     vs._compute_sparse_embeddings = AsyncMock(return_value=[None])
     with _gateway_of(vs), pytest.raises(EmbeddingError):
         await vs._embed_and_upsert_documents(_docs("a", "b"), "r1", "records")
-    assert len(provider.calls) == 1
+    assert provider.calls == []
     vs.vector_db_service.upsert_points.assert_not_awaited()
 
 

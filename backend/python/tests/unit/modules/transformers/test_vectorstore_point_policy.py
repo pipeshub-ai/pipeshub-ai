@@ -1110,5 +1110,4 @@ def test_a_store_whose_client_was_never_built_is_classified_without_a_limit() ->
 
     store = object.__new__(VectorStore)
     store.embedding_provider, store.embedding_endpoint = "openAICompatible", "http://10.0.0.5:8000/v1"
-    assert VectorStore.embedding_rate_limit is None
     assert store._is_local_cpu_embedding() is True

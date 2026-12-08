@@ -311,6 +311,12 @@ class MessagingEnvConfig:
         return _env_int("MAX_DELIVERY_ATTEMPTS", 3)
 
     @property
+    def parse_drain_requeue_limit(self) -> int:
+        """How many times one record revision may be handed back, without spending an attempt, because the parsing
+        service stopped while it parsed the file. Past it the cut counts as any other failed attempt."""
+        return max(0, _env_int("PARSE_DRAIN_REQUEUE_LIMIT", 3))
+
+    @property
     def message_batch_size_simple(self) -> int:
         """Batch size for simple consumers (entity/sync events)."""
         return int(os.getenv("MESSAGE_BATCH_SIZE_SIMPLE", "10"))
