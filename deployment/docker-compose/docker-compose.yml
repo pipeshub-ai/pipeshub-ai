@@ -1807,7 +1807,9 @@ services:
     # needs no capability, unlike a process priority the non-root server could not raise.
     cpu_shares: 4096
     # The key is required: without it any container on the network could call the server around the app's checks.
-    entrypoint: ["/bin/sh", "-c", 'test -s /run/secrets/local_llm_api_key || { echo "Run install.sh --ai-mode cpu: it writes the key file (LOCAL_LLM_API_KEY_FILE)" >&2; exit 1; }; exec /app/llama-server "$$@"', "llama-server"]
+    # llama.cpp takes every line that is not empty and does not start with # as a key, and checks none when it has
+    # none, so the file must hold such a line (a file of blank or comment lines would leave the server open).
+    entrypoint: ["/bin/sh", "-c", 'k=; while IFS= read -r l || [ -n "$$l" ]; do case "$$l" in ""|"#"*) ;; *) k=1 ;; esac; done < /run/secrets/local_llm_api_key; [ -n "$$k" ] || { echo "Run install.sh --ai-mode cpu: it writes the key file (LOCAL_LLM_API_KEY_FILE)" >&2; exit 1; }; exec /app/llama-server "$$@"', "llama-server"]
     command:
       - "-m"
       - "/models/${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"

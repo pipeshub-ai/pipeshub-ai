@@ -2945,6 +2945,11 @@ for r in json.load(open(sys.argv[1], encoding="utf-8"))["cases"]: print(("1" if 
     --yes --print-env-only 2>&1)" && fail "a key with shell characters is refused" \
     || check "a key with shell characters is refused" "$out" "cannot be saved in .env as written"
   [[ "$out" != *'k$HOME'* ]] && pass "and the refusal does not print the key" || fail "and the refusal does not print the key"
+  # The app sends the key file's first line: a blank one would save an empty key, which the server refuses.
+  printf '\nremote-key\n' >"$work/blank.key"
+  out="$(cd "$work" && bash ./install.sh --ai-mode cpu --model-url http://10.1.2.3:18080/v1 --model-key-file blank.key \
+    --yes --print-env-only 2>&1)" && fail "a key file whose first line is blank is refused" \
+    || check "a key file whose first line is blank is refused" "$out" "holds no key on its first line"
   check_exact "a refused value writes nothing" "$(cat "$work/.env")" "$(printf "$base_env")"
   printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://10.1.2.3:18080/v1?a=1&b=2\nLOCAL_LLM_API_KEY=k\n" >"$work/.env"
   out="$(cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --yes --print-env-only 2>&1)" \
@@ -3089,7 +3094,18 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   check "the download is given the saved model file" "$(cat "$work/model.log" 2>/dev/null)" "model gemma-4-26B_q4_0-it.gguf "
   check "and downloads it readable by the server's own user, whatever the caller's umask" "$(cat "$work/model.log" 2>/dev/null)" "umask 0022"
   check "Compose is started with that model file" "$(cat "$work/up.log" 2>/dev/null)" "model=gemma-4-26B_q4_0-it.gguf"
-  [[ ! -s "$work/rm.log" ]] && pass "a bundled re-run leaves its server alone" || fail "a bundled re-run leaves its server alone"
+  # llama.cpp reads its key once, at start, and Compose does not recreate a container for a changed secret file: a
+  # server never started with this key is replaced; one that was is left alone.
+  check "a server not started with this key is replaced" "$(cat "$work/rm.log" 2>/dev/null)" "rm -f -s local-llm"
+  : >"$work/rm.log"
+  (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null >/dev/null 2>&1)
+  [[ ! -s "$work/rm.log" ]] && pass "a bundled re-run with the same key leaves its server alone" \
+    || fail "a bundled re-run with the same key leaves its server alone"
+  printf 'k2\n' >"$work/local-ai/api-key"; : >"$work/up.log"
+  (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null >/dev/null 2>&1)
+  check "a changed key file replaces the server" "$(cat "$work/rm.log" 2>/dev/null)" "rm -f -s local-llm"
+  check "and the app gets the same key" "$(cat "$work/up.log" 2>/dev/null)" "key=k2 "
+  : >"$work/rm.log"
   # --print-env-only starts nothing, so it removes nothing either.
   printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=k\n" >"$work/.env"
   (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --ai-mode cloud --yes --print-env-only </dev/null >/dev/null 2>&1)
@@ -3099,6 +3115,36 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null >/dev/null 2>&1)
   [[ ! -s "$work/rm.log" ]] && pass "a cloud install that never ran the bundled server removes nothing" \
     || fail "a cloud install that never ran the bundled server removes nothing"
+)
+
+# The bundled server's entrypoint starts it only with a key file that loads a key. The pinned llama.cpp reads every
+# line that is not empty and does not start with # as a key, and with no key it checks none: a file of blank or
+# comment lines would serve anyone on the network. The script is read from the Compose file and run with sh here.
+(
+  work="$TMP_ROOT/entrypoint"; mkdir -p "$work"
+  script="$(python3 -I - "$COMPOSE_DIR/docker-compose.yml" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r"""entrypoint: \["/bin/sh", "-c", '((?:[^']|'')*)', "llama-server"\]""", text)
+print(m.group(1).replace("''", "'").replace("$$", "$") if m else "")
+PY
+)"
+  [[ "$script" == *"/run/secrets/local_llm_api_key"* ]] && pass "the local model server's entrypoint is read" \
+    || fail "the local model server's entrypoint is read"
+  starts() { # args: file content -> "started" or the refusal
+    printf '%b' "$1" >"$work/key"
+    sh -c "${script//\/run\/secrets\/local_llm_api_key/$work/key}" llama-server 2>&1 | head -1
+  }
+  script="${script//exec \/app\/llama-server/echo started}"
+  check_exact "a generated key starts the server" "$(starts '0123456789abcdef0123456789abcdef\n')" "started"
+  check_exact "a key without a newline starts it" "$(starts 'k3y')" "started"
+  check_exact "a key after a comment and a blank line starts it" "$(starts '# rotated\n\nk3y\n')" "started"
+  for c in 'an empty file|' 'blank lines|\n\n' 'comment lines|# one\n#two\n'; do
+    IFS='|' read -r desc content <<<"$c"
+    check "$desc start no server" "$(starts "$content")" "Run install.sh --ai-mode cpu"
+  done
+  rm -f "$work/key"
+  check "a missing key file starts no server" "$(sh -c "${script//\/run\/secrets\/local_llm_api_key/$work/key}" llama-server 2>&1)" "Run install.sh --ai-mode cpu"
 )
 
 # Not as root, the key file is readable by the server's group (the installer's). Only a group no one else is in may

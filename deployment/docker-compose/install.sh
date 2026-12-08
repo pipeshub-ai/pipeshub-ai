@@ -896,6 +896,16 @@ print(host)
 ENV_STORABLE_HINT="it holds a character that cannot be saved in .env as written (only letters, digits and . _ : / ? = % + , @ [ ] - are read the same by this installer and by Compose)"
 env_value_storable() { local re='^[][A-Za-z0-9._:/?=%+,@-]*$'; [[ "$1" =~ $re ]]; }
 
+# The bundled server's key file, as Compose mounts it: LOCAL_LLM_API_KEY_FILE, read from this directory (the project's)
+# when relative.
+local_llm_key_file() {
+  local f="${LOCAL_LLM_API_KEY_FILE:-./local-ai/api-key}"
+  [[ "$f" == /* ]] || f="${SCRIPT_DIR}/${f#./}"
+  printf '%s' "$f"
+}
+# What the bundled server's key file held when its container was last removed to be created again (cksum).
+LOCAL_LLM_KEY_STARTED="${SCRIPT_DIR}/local-ai/.key-started"
+
 # Whether this install runs its own model server (profile local-ai) rather than one on another machine.
 ai_mode_uses_bundled_server() {
   local url="$CLI_MODEL_URL"
@@ -942,8 +952,11 @@ if [[ -n "$CLI_MODEL_URL" || -n "$CLI_MODEL_KEY_FILE" ]]; then
   CLI_MODEL_KEY_FILE="$(cd "$(dirname "$CLI_MODEL_KEY_FILE")" && pwd)/$(basename "$CLI_MODEL_KEY_FILE")"
   _refusal="$(model_url_refusal "$CLI_MODEL_URL")" || die "refusing --model-url ${CLI_MODEL_URL}: ${_refusal}"
   env_value_storable "$CLI_MODEL_URL" || die "refusing --model-url ${CLI_MODEL_URL}: ${ENV_STORABLE_HINT}"
-  env_value_storable "$(head -n 1 "$CLI_MODEL_KEY_FILE" | tr -d '\r\n')" \
-    || die "refusing the key in ${CLI_MODEL_KEY_FILE}: ${ENV_STORABLE_HINT}"
+  # The app sends the file's first line, as the key the server reads from its own copy.
+  _model_key="$(head -n 1 "$CLI_MODEL_KEY_FILE" | tr -d '\r\n')"
+  [[ -n "$_model_key" ]] || die "refusing ${CLI_MODEL_KEY_FILE}: it holds no key on its first line, which is the key the app sends"
+  env_value_storable "$_model_key" || die "refusing the key in ${CLI_MODEL_KEY_FILE}: ${ENV_STORABLE_HINT}"
+  unset _model_key
 fi
 
 # Write the AI mode's settings to .env (--ai-mode). cpu also gets the bundled model server: its key (only the app and
@@ -982,9 +995,7 @@ apply_ai_mode() {
   if [[ "$mode" == cpu && -z "$url" ]]; then
     # The key lives in a 0600 file the server reads as a Compose file secret (a read-only service takes no other kind),
     # and in .env for the app. An existing key is kept: the file's, else the one an earlier install put in .env.
-    # The file is the one Compose mounts: LOCAL_LLM_API_KEY_FILE, read from this directory (the project's) when relative.
-    key_file="${LOCAL_LLM_API_KEY_FILE:-./local-ai/api-key}"
-    [[ "$key_file" == /* ]] || key_file="${SCRIPT_DIR}/${key_file#./}"
+    key_file="$(local_llm_key_file)"
     key=""
     [[ -s "$key_file" ]] && key="$(head -n 1 "$key_file" | tr -d '\r\n')"
     [[ -n "$key" ]] || key="$(_unquote "$(_saved_env_val LOCAL_LLM_API_KEY)")"
@@ -5542,12 +5553,26 @@ _USE_BUILD=false
 _is_tty=false; [[ -t 1 ]] && _is_tty=true
 _PROGRESS=(--progress "$(resolve_compose_progress "$_is_tty")")
 
-# Compose leaves a running service of a profile that is no longer selected: a launch that leaves the bundled model
-# server removes it, so it does not keep the model in memory. Run once the images are verified, just before the start.
-remove_left_local_model_server() {
-  $LEAVES_BUNDLED_SERVER || return 0
-  docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" --profile local-ai rm -f -s local-llm \
-    >/dev/null 2>&1 || warn "Could not remove the bundled model server (local-llm); remove it with docker compose rm -f -s local-llm."
+# The bundled model server, just before the start of a real launch (once the images are verified). Compose leaves a
+# running service of a profile that is no longer selected: a launch that leaves the bundled server removes it, so it
+# does not keep the model in memory. llama.cpp reads its key once, at start, and Compose recreates a container for a
+# changed configuration, not for a changed secret file: a server not started with this key file's contents is removed,
+# so `up` creates it again.
+prepare_local_model_server() {
+  local key_sum
+  if $LEAVES_BUNDLED_SERVER; then
+    docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" --profile local-ai rm -f -s local-llm \
+      >/dev/null 2>&1 || warn "Could not remove the bundled model server (local-llm); remove it with docker compose rm -f -s local-llm."
+    return 0
+  fi
+  [[ ",${COMPOSE_PROFILES:-}," == *",local-ai,"* ]] || return 0
+  key_sum="$(cksum <"$(local_llm_key_file)" 2>/dev/null)"
+  [[ "$key_sum" != "$(cat "$LOCAL_LLM_KEY_STARTED" 2>/dev/null)" ]] || return 0
+  if docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" rm -f -s local-llm >/dev/null 2>&1; then
+    mkdir -p "$(dirname "$LOCAL_LLM_KEY_STARTED")" && (umask 077 && printf '%s\n' "$key_sum" >"$LOCAL_LLM_KEY_STARTED")
+  else
+    warn "Could not replace the bundled model server (local-llm) for its new key; run docker compose up -d --force-recreate local-llm."
+  fi
 }
 
 compose_up()        { docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d "$@"; }
@@ -5906,7 +5931,7 @@ if $_USE_BUILD; then
   persist_requested_image_source
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch build; fi
-  remove_left_local_model_server
+  prepare_local_model_server
   if ! compose_up_with_mongo_heal "up --build" --build; then
     die "Fix the error above and re-run install.sh."
   fi
@@ -5959,7 +5984,7 @@ else
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch; fi
   info "Starting containers..."
-  remove_left_local_model_server
+  prepare_local_model_server
   if ! compose_up_with_mongo_heal "up"; then
     die "Fix the error above and re-run install.sh."
   fi
