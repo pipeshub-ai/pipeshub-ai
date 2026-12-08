@@ -3341,8 +3341,8 @@ components:
       required: [name, ask, when]
       description: "The `schedule_create` tool's arguments: exactly `contracts/harness/ext/pipeshub/api/schedule-create-arguments.schema.json` (lengths in code points, as sent), which the worker validates by before it asks the person, and which a test holds this component to; vectors in `contracts/harness/vectors/schedule-create-arguments.json`"
       properties:
-        name: { type: string, minLength: 1, maxLength: 120, pattern: '\S' }
-        ask: { type: string, minLength: 1, maxLength: 10000, pattern: '\S', description: What each run is asked }
+        name: { type: string, minLength: 1, maxLength: 120, pattern: '[^\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]' }
+        ask: { type: string, minLength: 1, maxLength: 10000, pattern: '[^\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]', description: What each run is asked }
         when:
           anyOf:
             - type: object
