@@ -87,14 +87,15 @@ def filled_set(line: Line, cuts: Sequence[float]) -> set[int]:
 def candidate_from_table(
     name: str, tier: int, t: Table,
     grid: list[list[str | None]] | None = None, row_of: Sequence[int] | None = None,
-    bbox: tuple[float, float, float, float] | None = None,
+    bbox: tuple[float, float, float, float] | None = None, cols: Sequence[int] | None = None,
 ) -> Cand:
     """A candidate from a pdfplumber table; the text is whole words by centre, as the legacy path reads it.
 
     ``grid`` (with ``row_of``, the table row each of its rows came from) is the grid as published when it is not
     one row per table row: header lines taken out of row 0, a band split into records, trailing rows cut. The
     geometry stays the drawn rows that the grid keeps; a drawn row's cells hold the text of every grid row that
-    came from it. ``bbox`` is the published extent (default: the table's)."""
+    came from it. ``bbox`` is the published extent (default: the table's). ``cols`` are the grid columns the published
+    grid keeps (default: all); a drawn column left out (an empty one the grid trims) is not scored."""
     rows = list(t.rows)
     if grid is None:
         band, body = ola._table_grid_and_band(t)
@@ -103,6 +104,7 @@ def candidate_from_table(
     if row_of is None or len(row_of) != len(grid) or any(not 0 <= r < len(rows) for r in row_of):
         raise ValueError("row_of must name a table row for every grid row")
     kept = sorted(set(row_of))
+    keep_cols = set(cols) if cols is not None else None
     tops = [min(c[1] for c in r.cells if c is not None) for r in rows]
     bands = [
         (tops[i], tops[i + 1] if i + 1 < len(rows) else max(c[3] for c in rows[i].cells if c is not None))
@@ -117,10 +119,14 @@ def candidate_from_table(
         mine = [g for g, r in zip(grid, row_of) if r == i]
         cells.append([
             (c[0], c[2], "\n".join(str(g[j]) for g in mine if j < len(g) and g[j] is not None and str(g[j]).strip()))
-            for j, c in enumerate(rows[i].cells) if c is not None
+            for j, c in enumerate(rows[i].cells) if c is not None and (keep_cols is None or j in keep_cols)
         ])
     box = bbox if bbox is not None else tuple(float(v) for v in t.bbox)
-    return Cand(name, tier, bands, cells, max(1, len(xs) - 1), grid, box)  # type: ignore[arg-type]
+    if keep_cols is None:
+        return Cand(name, tier, bands, cells, max(1, len(xs) - 1), grid, box)  # type: ignore[arg-type]
+    order = sorted(keep_cols)
+    published = [[g[j] if j < len(g) else None for j in order] for g in grid]
+    return Cand(name, tier, bands, cells, max(1, len(order)), published, box)  # type: ignore[arg-type]
 
 
 def header_segments(line: Line, cuts: Sequence[float], body_lefts: dict[int, float]) -> list[tuple[float, list[Word]]]:

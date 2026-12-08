@@ -3182,6 +3182,7 @@ def _apply_table_evidence(
     ruled-table decisions and returns ``legacy``; evidence applies them (see ``table_reconcile``).
     Returns the regions and the model boxes found not to be tables."""
     from app.modules.parsers.pdf import table_reconcile
+    from app.utils.error_class import log_failure
 
     mode = table_reconcile.table_extraction_mode()
     if mode == "legacy" or not boxes:
@@ -3198,8 +3199,9 @@ def _apply_table_evidence(
             kept.append(b)
     try:
         decisions = table_reconcile.reconcile(page, all_words, kept, legacy)
-    except Exception:  # the evidence path never loses the legacy tables
-        logger.warning("Table evidence failed; keeping the legacy tables", exc_info=True)
+    except Exception as e:  # the evidence path never loses the legacy tables
+        # a parser error can quote the page's text
+        log_failure(logger, "table_evidence.failed", e, level=logging.WARNING, include_error_text=False)
         return legacy, []
     if mode == "shadow":
         logger.info(
