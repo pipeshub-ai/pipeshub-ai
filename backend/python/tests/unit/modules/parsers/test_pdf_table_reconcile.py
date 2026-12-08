@@ -19,6 +19,7 @@ from reportlab.pdfgen import canvas
 import app.modules.parsers.pdf.opencv_layout_analyzer as ola
 from app.modules.parsers.pdf import table_reconcile as tr
 from app.modules.parsers.pdf.opencv_layout_analyzer import LayoutRegionType
+from tests.support.log_capture import failure_line
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -996,9 +997,8 @@ def test_a_page_evidence_failure_is_logged_without_its_text(monkeypatch, caplog)
         with caplog.at_level(logging.WARNING), patch.object(tr, "page_rules", side_effect=RuntimeError("Item1 secret cell text")):
             ds = tr.reconcile(page, page.extract_words(), [true_box()])
         assert [d.reason for d in ds] == ["page evidence failed"]
-        assert any(r.getMessage() == "table_evidence.page_failed" for r in caplog.records)
-        assert "secret cell text" not in caplog.text
-        assert all(r.exc_info is None for r in caplog.records)
+        failure_line(caplog.records, "table_evidence.page_failed", "internal", logging.WARNING,
+                     "secret cell text", handler="reconcile")
     finally:
         pdf.close()
 
@@ -1011,8 +1011,8 @@ def test_a_table_evidence_failure_is_logged_without_its_text(monkeypatch, caplog
         with caplog.at_level(logging.WARNING), patch.object(tr, "reconcile", side_effect=RuntimeError("Item1 secret cell text")):
             got = [(r.type, r.bbox, r.text) for r in regions(page, box, "evidence", monkeypatch)]
         assert got == legacy
-        assert any(r.getMessage() == "table_evidence.failed" for r in caplog.records)
-        assert "secret cell text" not in caplog.text
+        failure_line(caplog.records, "table_evidence.failed", "internal", logging.WARNING,
+                     "secret cell text", handler="_apply_table_evidence")
     finally:
         pdf.close()
 
