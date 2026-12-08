@@ -1955,3 +1955,16 @@ def test_long_identifiers_on_one_line_do_not_join_the_record_after_a_blank_line(
     # right below, the same lines are one record: the identifiers broke across the lines
     tight = [*specs[:3], ("Next", 1.0, 19.0), ("One", 61.0, 19.0), ("Two", 121.0, 19.0)]
     assert _groups(tight, cols) == [2]
+
+
+def test_near_duplicate_model_boxes_keep_one_table() -> None:
+    """heron has no NMS: one table reported three times, each copy at least 0.9 inside the other two."""
+    pdf, page, fx = make_page(lambda c: [draw_ruled_table(c, 60, 100)])
+    try:
+        x0, y0, x1, y1 = fx[0].bbox
+        copies = [(x0, y0, x1, y1), (x0 + 1, y0, x1, y1 + 1), (x0, y0 + 1, x1 + 1, y1)]
+        boxes = [(model_box(b)[0], s) for b, s in zip(copies, (0.7, 0.9, 0.8))]
+        (region,) = ola._prefer_model_tables(page, PAGE_W, PAGE_H, [], page.extract_words(), boxes)
+        assert norm(region.table_grid) == fx[0].expected
+    finally:
+        pdf.close()

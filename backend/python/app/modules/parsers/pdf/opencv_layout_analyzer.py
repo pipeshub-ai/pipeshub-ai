@@ -3125,6 +3125,28 @@ def _batched_model_boxes(page_number: int, raster_cache: DocumentRasterCache) ->
     return batch[page_number]
 
 
+# A model box is a group box when at least this much of two other boxes lies inside it.
+_GROUP_PART_INSIDE = 0.9
+
+
+def _without_group_boxes(items: list[Any], bbox_of: Callable[[Any], tuple[float, float, float, float]]) -> list[Any]:
+    """``items`` without the group boxes, in their order: the model also boxes a whole group of stacked or
+    side-by-side tables; keep the tables, not the group.
+
+    A part of a box lies inside it, and the box does not lie inside the part: heron has no NMS, so it reports one
+    table several times, and each copy lies inside the others. Copies are not parts, so a cluster of copies is never
+    dropped whole; a part is always smaller than its group, so the smallest box of a cluster always stays."""
+    boxes = [bbox_of(it) for it in items]
+
+    def part_of(o: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> bool:
+        return _overlap_ratio(o, b) >= _GROUP_PART_INSIDE and _overlap_ratio(b, o) < _GROUP_PART_INSIDE
+
+    return [
+        it for i, it in enumerate(items)
+        if sum(1 for j, o in enumerate(boxes) if j != i and part_of(o, boxes[i])) < 2
+    ]
+
+
 def _prefer_model_tables(
     page: "Page",
     page_w: float,
@@ -3143,13 +3165,7 @@ def _prefer_model_tables(
     the extent. Any other box is re-extracted."""
     if not boxes:
         return rule_tables
-    boxes = sorted(boxes, key=lambda b: -b[1])
-    # The model also boxes a whole group of stacked or side-by-side tables;
-    # keep the tables, not the group.
-    boxes = [
-        b for b in boxes
-        if sum(1 for o in boxes if o is not b and _overlap_ratio(o[0], b[0]) >= 0.9) < 2
-    ]
+    boxes = _without_group_boxes(sorted(boxes, key=lambda b: -b[1]), lambda b: b[0])
     model: list[LayoutRegion] = []
     # A re-extracted ruled grid is padded once every region's extent is known (``_region_bbox``).
     own_of: dict[int, tuple[tuple[float, float, float, float], tuple[float, float, float, float]]] = {}
@@ -3218,7 +3234,7 @@ def _apply_table_evidence(
         for (fx0, fy0, fx1, fy1), _score in sorted(boxes, key=lambda b: -b[1])
     ]
     pixel = [b for b in pixel if _valid_bbox(b)]
-    pixel = [b for b in pixel if sum(1 for o in pixel if o is not b and _overlap_ratio(o, b) >= 0.9) < 2]
+    pixel = _without_group_boxes(pixel, lambda b: b)
     kept: list[tuple[float, float, float, float]] = []
     for b in pixel:
         if not any(_boxes_overlap(b, k) for k in kept):

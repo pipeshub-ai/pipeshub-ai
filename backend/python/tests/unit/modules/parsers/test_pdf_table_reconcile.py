@@ -981,3 +981,30 @@ def test_a_table_evidence_failure_is_logged_without_its_text(monkeypatch, caplog
         assert "secret cell text" not in caplog.text
     finally:
         pdf.close()
+
+
+@pytest.mark.parametrize("scores", [(0.9, 0.8, 0.7), (0.7, 0.9, 0.8)])
+def test_near_duplicate_model_boxes_keep_one_box_for_the_evidence_path(scores, monkeypatch) -> None:
+    """heron has no NMS: one table reported three times, each copy at least 0.9 inside the other two."""
+    monkeypatch.setenv(tr.ENV_MODE, "evidence")
+    copies = [(100.0, 100.0, 400.0, 300.0), (101.0, 100.0, 400.0, 301.0), (100.0, 101.0, 401.0, 300.0)]
+    pdf, page = page_of(lambda c: c.drawString(60, top(60), "page"))
+    try:
+        seen: list[list] = []
+        with patch.object(tr, "reconcile", side_effect=lambda _p, _w, kept, _l: seen.append(kept) or []):
+            ola._apply_table_evidence(page, W, H, [], [], [mbox(b)[:1] + (s,) for b, s in zip(copies, scores)])
+        (kept,) = seen
+        assert len(kept) == 1
+        best = copies[scores.index(max(scores))]
+        assert kept[0] == pytest.approx(best)
+    finally:
+        pdf.close()
+
+
+def test_a_group_box_is_dropped_and_its_tables_and_copies_stay() -> None:
+    group = (60.0, 100.0, 500.0, 400.0)
+    a, b = (60.0, 100.0, 500.0, 240.0), (60.0, 260.0, 500.0, 400.0)
+    copy = (61.0, 100.0, 500.0, 241.0)
+    assert ola._without_group_boxes([group, a, b], lambda x: x) == [a, b]
+    assert ola._without_group_boxes([group, (60.0, 100.0, 501.0, 401.0), a, b], lambda x: x) == [a, b]
+    assert ola._without_group_boxes([a, copy], lambda x: x) == [a, copy]  # deduplicated later, by score
