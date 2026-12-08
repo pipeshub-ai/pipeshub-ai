@@ -13,7 +13,7 @@ import httpx
 import pytest
 from fastapi.exceptions import HTTPException
 
-from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes
+from app.config.constants.arangodb import AccessRule, Connectors, MimeTypes, OriginTypes
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.registry.filters import IndexingFilterKey, ListOperator, SyncFilterKey
@@ -5208,10 +5208,15 @@ async def test_an_issue_read_without_a_usable_attachment_field_removes_nothing(f
 async def test_a_store_failure_in_the_removal_check_holds_the_issue_instead_of_dropping_it_silently() -> None:
     conn, issue = _build_connector([{"id": "1", "filename": "kept.png", "size": 1, "created": "2024-01-01T00:00:00.000+0000"}])
     conn.data_entities_processor.get_records_by_parent = AsyncMock(side_effect=RuntimeError("store down"))
+    conn.data_entities_processor.on_new_records = AsyncMock()
     rows = await conn._build_issue_records([issue], "pid", [], is_new_project=True)
     assert conn._issue_build_failures == 1 and issue["id"] in conn._held_issues
-    # Not written at all: with its new ``updated`` stored, the next sync would skip it as unchanged.
+    # Not written with its new access: with its new ``updated`` stored, the next sync would skip it as unchanged.
     assert rows == [] and conn._stale_attachment_ids == []
+    # So the stored issue is closed (no grants, no source time) until a sync builds it: Jira may have narrowed its access.
+    [(closed, grants)] = conn.data_entities_processor.on_new_records.call_args[0][0]
+    assert closed.external_record_id == issue["id"] and grants == []
+    assert closed.access_rule == AccessRule.RESTRICTED and closed.source_updated_at == 0
 
 
 @pytest.mark.asyncio
@@ -5276,9 +5281,10 @@ async def test_a_reindexed_issue_queues_the_attachments_it_no_longer_lists() -> 
     rec.version = 1
     fresh = MagicMock(status=HttpStatusCode.OK.value, json=MagicMock(return_value=issue))
     ds = MagicMock(get_issue_v2=AsyncMock(return_value=fresh))
+    removed: list[str] = []
     with patch.object(conn, "_get_fresh_datasource", new_callable=AsyncMock, return_value=ds):
-        await conn._check_and_fetch_updated_issue(rec)
-    assert conn._stale_attachment_ids == ["gone"]
+        await conn._check_and_fetch_updated_issue(rec, removed_attachments=removed)
+    assert removed == ["gone"] and conn._stale_attachment_ids == []
 
 
 @pytest.mark.asyncio
@@ -5287,8 +5293,8 @@ async def test_a_reindex_deletes_removed_attachments_before_writing_and_writes_n
     conn.data_source = MagicMock()
     conn.data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value={"success": False})
 
-    async def changed(*_args: object, **_kwargs: object) -> tuple[TicketRecord, list]:
-        conn._stale_attachment_ids.append("gone")
+    async def changed(record: object, users: object, security: object, removed: list[str]) -> tuple[TicketRecord, list]:
+        removed.append("gone")
         return (_ticket_record(), [])
 
     with patch.object(conn, "_check_and_fetch_updated_record", side_effect=changed):
@@ -5297,3 +5303,23 @@ async def test_a_reindex_deletes_removed_attachments_before_writing_and_writes_n
     conn.data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
         ["gone"], conn.connector_id, cascade_children=False)
     conn.data_entities_processor.on_new_records.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_reindex_deletes_only_what_it_queued_and_leaves_another_operations_queue() -> None:
+    """Reindexes and a sync share the connector: one must not delete, or clear, what another queued and will delete
+    before writing its own issues."""
+    conn = _make_connector()
+    conn.data_source = MagicMock()
+    conn._stale_attachment_ids = ["the-syncs"]
+    conn.data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value={"success": True})
+
+    async def changed(record: object, users: object, security: object, removed: list[str]) -> tuple[TicketRecord, list]:
+        removed.append("this-reindexes")
+        return (_ticket_record(), [])
+
+    with patch.object(conn, "_check_and_fetch_updated_record", side_effect=changed):
+        await conn.reindex_records([_ticket_record()])
+    conn.data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
+        ["this-reindexes"], conn.connector_id, cascade_children=False)
+    assert conn._stale_attachment_ids == ["the-syncs"]

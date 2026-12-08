@@ -38,12 +38,15 @@ class _Sim:
 class _World(JiraDcWorld):
     """A world whose stack is a script: ``after`` is what PipesHub holds once the run ends, ``outcome`` how it ended."""
 
-    def __init__(self, after: dict, outcome: str, problems: list, name: str = "Edited 1", fired: bool = True) -> None:
+    def __init__(self, after: dict, outcome: str, problems: list, name: str = "Edited 1", fired: bool = True,
+                 recovered: tuple[dict, str, list] | None = None) -> None:
         self.sim = _Sim()
         self.people = {"a@x.test": "u1", "b@x.test": "u2"}
         self.switches_on = {}
         self.script = (after, outcome, problems, name, fired)
-        self.state = BASE
+        # What every sync after the first leaves (the clean one, once the fault is gone); the first's when None.
+        self.recovered = recovered
+        self.state, self.problems, self.syncs = BASE, problems, 0
 
     def usernames(self, *, active: bool = True) -> list[str]:
         return ["a", "b"]
@@ -60,14 +63,17 @@ class _World(JiraDcWorld):
         return 1
 
     async def sync(self, *, full: bool = False) -> str:
-        self.state = self.script[0]
-        return self.script[1]
+        self.syncs += 1
+        after, outcome, self.problems = (self.script[:3] if self.syncs == 1 or self.recovered is None
+                                         else self.recovered)
+        self.state = after
+        return outcome
 
     async def holdings(self) -> dict:
         return self.state
 
     async def differences(self) -> list:
-        return self.script[2]
+        return self.problems
 
     async def record_for(self, external_id: str) -> dict:
         return {"recordName": f"[K-1] {self.script[3]}"}
@@ -152,9 +158,12 @@ def test_access_lost_in_a_listed_fail_closed_pair_is_excused_but_a_lost_record_n
         await Campaign(world).case(endpoint, kind, fault(r"^/x$", 401))
 
     asyncio.run(go(w, *pair))
-    cc = Campaign(_World(closed, "succeeded", []))
+    restored = _World(closed, "succeeded", [], recovered=(BASE, "succeeded", []))
+    cc = Campaign(restored)
     asyncio.run(cc.case(*pair, fault(r"^/x$", 401)))
     assert cc.closed_seen == {pair}
+    # The faulted run took the access away; the clean one after it gave it back, and was checked against Jira.
+    assert restored.syncs == 2 and asyncio.run(restored.holdings()) == BASE
     cc.assert_outcomes(set(), "x")
     quiet = Campaign(_World(BASE, "succeeded", []))
     asyncio.run(quiet.case(*pair, fault(r"^/x$", 401)))
@@ -167,10 +176,38 @@ def test_access_lost_in_a_listed_fail_closed_pair_is_excused_but_a_lost_record_n
     assert c
 
 
+def test_access_a_fail_closed_pair_took_away_and_the_clean_sync_did_not_give_back_fails_the_case(monkeypatch) -> None:
+    from connectors.jira_data_center import sim_world
+    from connectors.jira_data_center.sim_campaign import FAILS_CLOSED
+
+    monkeypatch.setattr(sim_world, "SETTLE_TIMEOUT_SEC", 0)
+    closed = {**BASE, "a@x.test": set(), "b@x.test": set()}
+    still_closed = (closed, "succeeded", [{"type": "DENIED:other", "record": "1", "user": "a@x.test"}])
+    with pytest.raises(AssertionError, match="after the refusal ended"):
+        asyncio.run(Campaign(_World(closed, "succeeded", [], recovered=still_closed)).case(
+            *next(iter(FAILS_CLOSED)), fault(r"^/x$", 401)))
+
+
 def test_a_leak_or_copy_left_by_a_listed_fail_closed_pair_fails_before_the_clean_sync_repairs_it() -> None:
     from connectors.jira_data_center.sim_campaign import FAILS_CLOSED
 
     pair = next(iter(FAILS_CLOSED))
     for problem in ({"type": "LEAK:other", "record": "2", "user": "b@x.test"}, {"type": "DUPLICATE", "record": "1"}):
+        w = _World(BASE, "failed", [problem], recovered=(BASE, "succeeded", []))
         with pytest.raises(AssertionError, match="a refused run gave access"):
-            asyncio.run(Campaign(_World(BASE, "failed", [problem])).case(*pair, fault(r"^/x$", 401)))
+            asyncio.run(Campaign(w).case(*pair, fault(r"^/x$", 401)))
+        assert w.syncs == 1, "checked only after the clean sync, which repaired it"
+
+
+def test_a_second_copy_of_a_record_fails_the_case_even_for_one_jira_deleted() -> None:
+    """A deleted issue an unread audit log leaves in PipesHub is excused as STALE, a second copy of it never is."""
+    c = Campaign(_World({**BASE, "copies": {"2x2"}}, "succeeded", [{"type": "STALE", "record": "2"}] * 2))
+    c.gone = {"2"}
+    with pytest.raises(AssertionError, match="another copy of a record"):
+        asyncio.run(c.case("GET /rest/auditing/1.0/events", "500", fault(r"^/x$", 500)))
+
+
+def test_a_case_that_sent_a_request_the_simulator_does_not_model_fails_at_the_end() -> None:
+    c = run(_World(BASE, "succeeded", [{"type": "SIM_UNMODELED", "method": "GET", "path": "/rest/x", "hits": 1}]))
+    with pytest.raises(AssertionError, match="does not model"):
+        asyncio.run(c.finish("x"))

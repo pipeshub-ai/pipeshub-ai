@@ -25,6 +25,11 @@ from connectors.jira_data_center.sim_world import COPIES, JiraDcWorld, succeeded
 logger = logging.getLogger("jira-dc-sim-campaign")
 
 
+def _copies(held: dict[str, set[str]]) -> dict[str, int]:
+    """``holdings()[COPIES]`` as external id -> number of live records."""
+    return {c.rsplit("x", 1)[0]: int(c.rsplit("x", 1)[1]) for c in held.get(COPIES, ())}
+
+
 AUDIT_LOG = "GET /rest/auditing/1.0/events"
 
 # The (endpoint, kind) pairs whose refusal ends a run as `succeeded` with the change it could not apply left unread (stored
@@ -47,7 +52,7 @@ PARTIAL_SUCCESS: set[tuple[str, str]] = {
 # gives people their access when the account is the one that lacks the privilege (Administer Projects for a project's
 # permission scheme and its grants, Administer Jira for the application roles, Browse users and groups for the user list and search, on
 # a Jira with no /user/list). The connector then fails closed: it grants the configuring user alone, or links no one, so
-# nothing leaks, and the run is recorded as succeeded all the same. The next clean sync must restore it. Found by running the matrix; a pair not listed that does it fails.
+# nothing leaks, and the run is usually recorded as succeeded all the same (its outcome is not checked: withdrawn access is safe either way). The next clean sync must restore it. Found by running the matrix; a pair not listed that does it fails.
 FAILS_CLOSED: set[tuple[str, str]] = {
     ("GET /rest/api/2/user/search", "401"), ("GET /rest/api/2/user/search", "403"),
     ("GET /rest/api/2/project/{ref}/permissionscheme", "401"), ("GET /rest/api/2/project/{ref}/permissionscheme", "403"),
@@ -120,11 +125,15 @@ class Campaign:
         # SAFETY 1: nothing lost, in any outcome. A listed fail-closed pair may lose access, never a record.
         after = await w.holdings()
         closed = (endpoint, kind) in FAILS_CLOSED
-        # Copies are checked as DUPLICATE differences below (a deleted issue drops its ``COPIES`` entry too).
+        # Copies are checked below: a lost copy is a deletion or a repair, an added one never is.
         lost_all = {who: sorted(self.before[who] - after.get(who, set()) - self.gone) for who in self.before if who != COPIES}
         lost_all = {who: v for who, v in lost_all.items() if v}
         lost = {who: v for who, v in lost_all.items() if not (closed and who != "records")}
         assert not lost, f"{label}: a run lost records or access it could not have seen gone: {lost}"
+        # A deleted issue a run could not see gone (an unread audit log) may stay, but never as a second copy: the
+        # comparison calls both copies STALE, and the clean sync that removes them would hide it.
+        grown = {e: n for e, n in _copies(after).items() if n > _copies(self.before).get(e, 1)}
+        assert not grown, f"{label}: a run stored another copy of a record: {grown}"
         if closed:
             if lost_all:
                 self.closed_seen.add((endpoint, kind))
@@ -137,7 +146,9 @@ class Campaign:
             self.before, self.unread = None, False
             return fired
         if succeeded(outcome):
-            # SAFETY 2: a success shows no one what Jira does not show them.
+            # SAFETY 2: a success shows no one what Jira does not show them. A request the simulator does not model
+            # (SIM_UNMODELED) is not judged here: a refused read may send the connector down another route. It stays on
+            # the simulator's list until the test resets it, so ``finish`` fails on it.
             problems = await w.differences()
             # A run that could not read the audit log does not know what was deleted: only those records may still be there.
             undeleted = [p for p in problems if endpoint == AUDIT_LOG and p["type"] == "STALE" and p["record"] in self.gone]
@@ -166,7 +177,10 @@ class Campaign:
         return fired
 
     async def finish(self, label: str) -> None:
-        """Jira answers again: the next clean sync reads every change and equals Jira (SAFETY 4)."""
+        """Jira answers again: the next clean sync reads every change and equals Jira (SAFETY 4), and no case sent a
+        request the simulator does not model."""
+        unmodeled = [p for p in await self.w.differences() if p["type"] == "SIM_UNMODELED"]
+        assert not unmodeled, f"{label}: the connector sent requests the simulator does not model: {unmodeled[:10]}"
         if self.unread:
             assert succeeded(await self.w.sync()), f"{label}: the next clean sync did not succeed"
             await self.w.assert_matches_source(f"{label}: after Jira answered again")

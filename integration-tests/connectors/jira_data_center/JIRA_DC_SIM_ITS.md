@@ -14,7 +14,7 @@ First set up the integration suite as [integration-tests/README.md](../../README
 The stack reads `SECRET_KEY` from `deployment/docker-compose/integration/.env`: copy `integration/env.template` there and set the value `.env.local` has.
 
 ```bash
-cd deployment/docker-compose
+cd "$(git rev-parse --show-toplevel)/deployment/docker-compose"
 docker compose -f integration/docker-compose.integration.neo4j.yml -f integration/docker-compose.integration.jira-dc-sim.yml up -d
 cd ../../integration-tests
 set -a; . connectors/jira_dc_sim.env; set +a
@@ -46,10 +46,10 @@ encoded are Jira's, not the connector's:
 - the scope is what the sync account sees, in the projects the project-key filter allows, created and modified inside the
   date filters.
 
-MISSING, STALE, DUPLICATE, PARENT, `LEAK:<rule>`, `DENIED:<rule>` and SIM_UNMODELED fail a test, except what the test names
-as a known gap (none today: `KNOWN_GAPS` is empty). A sync whose reads were refused or failed must not report `succeeded`
-unless it read everything, must leave every record and grant as they were (`assert_holdings_kept`), and the next sync must
-match Jira. A fault that never fired fails the test.
+MISSING, STALE, DUPLICATE, PARENT, `LEAK:<rule>`, `DENIED:<rule>` and SIM_UNMODELED fail a test, except the known gaps
+in `KNOWN_GAPS` (`DENIED:user-holder-by-name` and `DENIED:leveled-issue`, both fixed by open #6114), which `assert_matches_source`
+tolerates and `jira_dc_sim_gaps_test.py` pins as strict expected failures. A fault that never fired fails the test. What a
+sync whose reads were refused or failed may do is in the failure matrix below.
 
 ## Cases
 
@@ -59,12 +59,16 @@ LIFE, VAR, SEC, PERS. The pure comparison has unit tests with negative controls 
 
 ## The failure matrix
 
-`sim_campaign.py`: every endpoint the connector calls x {401, 403, 429, 500, dropped connection, malformed body}. SAFETY
-assertions are never excused (the fault fired; nothing lost; a run that did not succeed changed nothing and gave nothing; a
-run that did succeed shows no one what Jira does not; the next clean sync equals Jira). The OUTCOME (a run that could not read
-what it needed does not report `succeeded`) is checked against `PARTIAL_SUCCESS`, the explicit set of `(endpoint, kind)` pairs
-that still end as a success with the change unread: a pair that does it and is not listed fails, and so does a listed pair that
-stops. `unit/test_jira_dc_sim_campaign.py` plants a loss, a leak, a gift and a fault that never fires to prove the assertions
+`sim_campaign.py`: every endpoint a sync calls x {401, 403, 429, 500, dropped connection, malformed body} (FAIL-002). The
+two content reads, an attachment download and the rest of an issue's comments, are not in that matrix: FAIL-008 fails them
+with every kind but a malformed body, which no test covers for them. SAFETY assertions are never excused: the fault fired;
+no record is lost and no record gains a second copy; no access is lost, except by a pair in `FAILS_CLOSED` (a lasting
+refusal of what gives people their access, answered by withdrawing it); a run that did not succeed gives no one access Jira
+does not give them (it may write what it could read, so people Jira lets read may gain); a run that did succeed shows no one
+what Jira does not, though it may leave a person Jira lets read without access (`DENIED`) when part of the change was unread;
+and the next clean sync equals Jira. The OUTCOME (a run that could not read what it needed does not report `succeeded`) is
+checked against `PARTIAL_SUCCESS`, the explicit set of `(endpoint, kind)` pairs that still end as a success with the change
+unread: a pair that does it and is not listed fails, and so does a listed pair that stops. `unit/test_jira_dc_sim_campaign.py` plants a loss, a leak, a gift and a fault that never fires to prove the assertions
 bite. Refusals are bounded (three times the attempts the connector makes for one request of the kind), with one persistent case
 per kind on the issue search.
 

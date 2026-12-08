@@ -4923,8 +4923,11 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             self._issues_not_written.add(str(issue_id))
             return []
 
-    async def _note_removed_attachments(self, issue_id: str, listed: list[dict[str, Any]]) -> None:
-        """Queue the stored attachment records of ``issue_id`` that ``listed`` no longer holds for deletion.
+    async def _note_removed_attachments(
+        self, issue_id: str, listed: list[dict[str, Any]], queue: list[str] | None = None,
+    ) -> None:
+        """Queue the stored attachment records of ``issue_id`` that ``listed`` no longer holds for deletion, on ``queue``
+        (a reindex's own list) or the sync's ``_stale_attachment_ids``.
 
         An attachment Jira removed leaves the issue's list and moves its ``updated``; nothing else tells the
         connector, and the file would stay readable by everyone who reads the issue.
@@ -4934,21 +4937,29 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             self.logger.warning("Issue %s lists an attachment without an id; its stored attachments are kept", issue_id)
             return
         listed_ids = {f"attachment_{a['id']}" for a in listed}
-        stored = await self.data_entities_processor.get_records_by_parent(
-            self.connector_id, issue_id, RecordType.FILE.value,
-        )
+        try:
+            stored = await self.data_entities_processor.get_records_by_parent(
+                self.connector_id, issue_id, RecordType.FILE.value,
+            )
+        except Exception:
+            # The issue is not written (its access may have changed), so it is closed until a sync builds it.
+            await self._close_stored_issue(issue_id)
+            raise
         gone = [
             r.id for r in stored
             if str(r.external_record_id).startswith("attachment_") and r.external_record_id not in listed_ids
         ]
         if gone:
             self.logger.info("Issue %s no longer holds %d attachment(s) its records still have", issue_id, len(gone))
-            self._stale_attachment_ids.extend(gone)
+            (self._stale_attachment_ids if queue is None else queue).extend(gone)
 
-    async def _delete_removed_attachments(self) -> None:
-        """Delete the queued attachment records. Raised on failure, so the project fails and its issues are read
-        (and these records deleted) again: a file left behind would still be read by the issue's readers."""
-        ids, self._stale_attachment_ids = list(dict.fromkeys(self._stale_attachment_ids)), []
+    async def _delete_removed_attachments(self, queue: list[str] | None = None) -> None:
+        """Delete the queued attachment records (``queue``, or the sync's). Raised on failure, so the project fails and
+        its issues are read (and these records deleted) again: a file left behind would still be read by the issue's
+        readers."""
+        if queue is None:
+            queue, self._stale_attachment_ids = self._stale_attachment_ids, []
+        ids = list(dict.fromkeys(queue))
         if not ids:
             return
         result = await self.data_entities_processor.on_records_deleted_cascade(
@@ -5991,6 +6002,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     raise_for_stream_fetch(
                         success=False, has_payload=False, connector=self.display_name, status=response.status,
                         message=f"comment listing of issue {issue_id_or_key} returned HTTP {response.status}",
+                        retry_after=response.headers.get("retry-after"),
                     )
                 self.logger.warning(
                     "⚠️ Comment pagination stopped for issue %s at startAt=%s: HTTP %s",
@@ -6228,11 +6240,13 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             non_updated_records = []
             # Each project's issue security is read once per reindex, not once per issue.
             security_by_project: dict[str, IssueSecurityContext] = {}
+            # This reindex's own: concurrent reindexes and a sync share the connector.
+            removed_attachments: list[str] = []
 
             for record in record_results:
                 try:
                     updated_record_data = await self._check_and_fetch_updated_record(
-                        record, synced_users, security_by_project
+                        record, synced_users, security_by_project, removed_attachments
                     )
                     if updated_record_data:
                         updated_record, permissions = updated_record_data
@@ -6244,7 +6258,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     continue
 
             # Raises before any write, so a failed deletion leaves the issues to be read again.
-            await self._delete_removed_attachments()
+            await self._delete_removed_attachments(removed_attachments)
             # Update DB only for records that changed at source
             if updated_records:
                 await self.data_entities_processor.on_new_records(updated_records)
@@ -6287,6 +6301,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
     async def _check_and_fetch_updated_record(
         self, record: Record, synced_users: Optional[dict[str, AppUser]] = None,
         security_by_project: Optional[dict[str, IssueSecurityContext]] = None,
+        removed_attachments: list[str] | None = None,
     ) -> Optional[tuple[Record, list[Permission]]]:
         """Fetch record from source and return data for reindexing.
 
@@ -6295,7 +6310,9 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         """
         try:
             if record.record_type == RecordType.TICKET:
-                return await self._check_and_fetch_updated_issue(record, synced_users, security_by_project)
+                return await self._check_and_fetch_updated_issue(
+                    record, synced_users, security_by_project, removed_attachments,
+                )
             elif record.record_type == RecordType.FILE:
                 return await self._check_and_fetch_updated_attachment(record)
             elif is_work_period(record):
@@ -6312,6 +6329,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
     async def _check_and_fetch_updated_issue(
         self, record: Record, synced_users: Optional[dict[str, AppUser]] = None,
         security_by_project: Optional[dict[str, IssueSecurityContext]] = None,
+        removed_attachments: list[str] | None = None,
     ) -> Optional[tuple[Record, list[Permission]]]:
         """Fetch issue from source for reindexing."""
         try:
@@ -6355,7 +6373,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             # As in a sync: once written with its new ``updated`` the issue is skipped as unchanged, so the files it
             # dropped are queued here and deleted (by ``reindex_records``) before it is written.
             if isinstance(fields.get("attachment"), list):
-                await self._note_removed_attachments(str(issue_id), fields["attachment"])
+                await self._note_removed_attachments(str(issue_id), fields["attachment"], removed_attachments)
             # Build user lookup from emailAddress if available (for _extract_issue_data).
             # Legacy DC issues expose only ``key``/``name`` on user references (no
             # ``accountId``); ``_fetch_users`` keys ``source_user_id`` by

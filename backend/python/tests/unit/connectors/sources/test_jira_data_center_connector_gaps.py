@@ -747,6 +747,20 @@ class TestBuildIssueRecordsAndCommentsGaps:
             )
 
     @pytest.mark.asyncio
+    async def test_a_throttled_comment_page_keeps_jiras_retry_after_on_the_stream_error(self) -> None:
+        conn = _make_connector()
+        conn.data_source = MagicMock()
+        ds = MagicMock()
+        ds.get_issue_comments_v2 = AsyncMock(return_value=MagicMock(status=429, headers={"retry-after": "300"}))
+
+        with patch.object(conn, "_get_fresh_datasource", new=AsyncMock(return_value=ds)), \
+                pytest.raises(HTTPException) as raised:
+            await conn._fetch_all_issue_comments(
+                "P-1", already_fetched=[{"id": "c1"}], expected_total=5, raise_on_error=True,
+            )
+        assert raised.value.status_code == 429 and raised.value.headers["Retry-After"] == "300"
+
+    @pytest.mark.asyncio
     async def test_process_issue_blockgroups_paginates_embedded_comments(self):
         conn = _make_connector()
         conn.site_url = "https://jira.example"
