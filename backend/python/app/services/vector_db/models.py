@@ -491,6 +491,17 @@ class CollectionConfig:
         )
 
 
+class VectorWriteNotCompleted(RuntimeError):
+    """A store answered a waited write without saying it was applied: ``status`` is what it reported (``wait_timeout``,
+    ``acknowledged``, ``clock_rejected``, or ``unknown`` when it reported none). The write may or may not land later, so a caller must
+    treat it as failed and try again; it never counts as stored. Retryable, unlike the org errors."""
+
+    def __init__(self, op: str, status: str) -> None:
+        super().__init__(f"vector store write '{op}' was not completed (status={status})")
+        self.op = op
+        self.status = status
+
+
 class ScrollWindowExceededError(RuntimeError):
     """A scroll offset lies past what the provider can page to (RediSearch's
     MAXSEARCHRESULTS). Every page before it was returned; the rest cannot be."""

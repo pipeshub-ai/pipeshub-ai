@@ -1,11 +1,11 @@
 """The Redis script of the shared rate bucket: a line-for-line port of ``rate_bucket_ops.step``.
 
 ``KEYS[1]`` is the state hash and ``KEYS[2]`` the member sorted set; both carry one hash tag, so a cluster serves them from
-one slot. ``ARGV`` is the sixteen arguments of ``rate_bucket_ops.ARG_NAMES``, in order.
+one slot. ``ARGV`` is the arguments of ``rate_bucket_ops.ARG_NAMES``, in order; the last, ``seq``, may be left out (it then reads -1).
 
 Time is the store's: the production text reads Redis ``TIME`` and has no clock argument. The text has exactly one place
 that makes ``now`` (the ``__NOW__`` marker); ``tests/support/rate_bucket_clock.py`` renders a variant that reads it from
-``ARGV[17]`` so simulated clocks and the Python reference can be compared op by op.
+``ARGV[18]`` so simulated clocks and the Python reference can be compared op by op.
 """
 
 from __future__ import annotations
@@ -56,9 +56,11 @@ local ok = arg(13, 0, 1)
 local rand = arg(14, 0, 0.999999999)
 local mm = arg(15, 0, 1e6)
 local single = arg(16, 0, 1)
+local seq = -1
+if ARGV[17] ~= nil then seq = arg(17, -1, 9e15) end
 if (ok ~= nil and ok ~= 0 and ok ~= 1) or (single ~= nil and single ~= 0 and single ~= 1) then return {5} end
 if rpm == nil or tpm == nil or tgt == nil or B == nil or H == nil or cost_r == nil or cost_t == nil
-   or hint == nil or epoch == nil or ok == nil or rand == nil or mm == nil or single == nil then
+   or hint == nil or epoch == nil or ok == nil or rand == nil or mm == nil or single == nil or seq == nil then
   return {5}
 end
 if (rpm ~= 0 and rpm < 1) or (tpm ~= 0 and tpm < 1) then return {5} end
@@ -118,6 +120,8 @@ if mismatch then mm_since = mm_prev or now end
 local qa = num(st['qa']) or now
 local tf_n = num(st['tf_n']) or 0
 local tf_at = tnum(st['tf_at']) or 0
+local an = num(st['an'])
+if an == nil then an = math.floor(now) end
 
 local function limited()
   local out = {}
@@ -177,7 +181,10 @@ local function admit()
   local backlog = top - now
   if backlog > B + H then return trailer({1, math.floor(backlog - (B + H))}) end
   for _, d in ipairs(lim) do tat[d] = math.max(tat[d], start) + charge[d] end
-  return trailer({0, math.floor(start - now), math.floor(pe)})
+  an = an + 1
+  local rep = trailer({0, math.floor(start - now), math.floor(pe)})
+  rep[#rep + 1] = math.floor(an)
+  return rep
 end
 
 local function debit()
@@ -211,7 +218,7 @@ elseif op == 'SETTLE' then
       if d == 't' then own = tpm end
       if own == 0 then u = 0 else u = math.min(u, MIN / (own * target)) end
     end
-    tat[d] = math.max(now, tat[d] + cost[d] * u)
+    if not (cost[d] < 0 and seq >= 0 and seq ~= an) then tat[d] = math.max(now, tat[d] + cost[d] * u) end
   end
   if ok == 1 and epoch == pe then pn = 0 end
   reply = trailer(head())
@@ -263,7 +270,7 @@ for _, d in ipairs(DIMS) do
   put(d == 'r' and 'qr' or 'qk', lim and q[d] or nil, '%.17g')
 end
 put('pz', pz); put('pn', pn); put('pe', pe); put('qa', qa)
-put('mm_since', mm_since); put('tf_n', tf_n); put('tf_at', tf_at)
+put('mm_since', mm_since); put('tf_n', tf_n); put('tf_at', tf_at); put('an', an)
 if #sets > 0 then redis.call('HSET', s, unpack(sets)) end
 if #dels > 0 then redis.call('HDEL', s, unpack(dels)) end
 redis.call('PEXPIRE', s, 900000)

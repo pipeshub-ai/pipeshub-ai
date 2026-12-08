@@ -18,6 +18,7 @@ from app.services.base_client import (
     BaseServiceClient,
     CircuitState,
     ServiceBackpressureError,
+    ServiceCallError,
     ServiceUnavailableError,
 )
 from app.services.messaging.backpressure import BackpressureCoordinator
@@ -143,8 +144,9 @@ async def test_backpressure_wait_is_capped_for_huge_retry_after() -> None:
 @pytest.mark.asyncio
 async def test_bare_429_without_retry_after_uses_ordinary_transient_path() -> None:
     """A 429 with no Retry-After header is not a backpressure signal — it
-    still counts against max_retries and can open the circuit breaker, same
-    as any other transient status."""
+    still counts against max_retries like any other transient status, but a
+    service that only answered 429 is busy, not failing, so it never opens the
+    circuit breaker."""
     client = _ConcreteClient(
         max_retries=1, retry_delay=0.0, circuit_breaker_threshold=1
     )
@@ -158,7 +160,7 @@ async def test_bare_429_without_retry_after_uses_ordinary_transient_path() -> No
         await client._post_json("/test", {})
 
     assert exc_info.value.status_code == 429
-    assert client.circuit_breaker.is_open is True
+    assert client.circuit_breaker.is_open is False
 
 
 @pytest.mark.asyncio
@@ -376,3 +378,36 @@ class TestDownstreamFeedbackReports:
         window = feedback.drain()
         assert window.timeouts == {}
         assert window.unavailable == {"FakeService": 1}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("calls", [8, 12, 26])
+async def test_exhausted_429_without_retry_after_never_opens_the_breaker(calls: int) -> None:
+    """A 429 with no Retry-After is retried as a transient status; when the retries run out the call fails, but a service that
+    only said "busy" must not trip the circuit breaker (default retry settings, more calls than the failure threshold)."""
+    client = _ConcreteClient()
+
+    async def _fake_request(method, url, **kwargs) -> httpx.Response:
+        return _make_response(429)
+
+    with _fake_http_client(client, _fake_request), patch("app.services.base_client.asyncio.sleep", new=AsyncMock()):
+        for _ in range(calls):
+            with pytest.raises(ServiceCallError) as ei:
+                await client._post_json("/test", {"key": "value"})
+            assert ei.value.status_code == 429  # never ServiceUnavailableError("circuit breaker is open")
+    assert client.circuit_breaker._state == CircuitState.CLOSED
+    assert client.circuit_breaker._consecutive_failures == 0
+
+
+@pytest.mark.asyncio
+async def test_exhausted_5xx_still_opens_the_breaker() -> None:
+    client = _ConcreteClient()
+
+    async def _fake_request(method, url, **kwargs) -> httpx.Response:
+        return _make_response(503)
+
+    with _fake_http_client(client, _fake_request), patch("app.services.base_client.asyncio.sleep", new=AsyncMock()):
+        for _ in range(client.circuit_breaker.failure_threshold):
+            with pytest.raises(ServiceCallError):
+                await client._post_json("/test", {"key": "value"})
+    assert client.circuit_breaker._state == CircuitState.OPEN

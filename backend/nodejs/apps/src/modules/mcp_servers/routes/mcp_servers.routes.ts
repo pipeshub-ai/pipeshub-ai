@@ -15,6 +15,10 @@ import { Container } from 'inversify';
 
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
+import {
+  requireSessionAuth,
+  requireSessionAuthExcept,
+} from '../../../libs/middlewares/require-session-auth.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { AppConfig } from '../../tokens_manager/config/config';
 import {
@@ -55,6 +59,20 @@ import {
   bindPathLogFields,
   guardPathParams,
 } from '../../../libs/middlewares/safe-path-params.middleware';
+
+// What a token may send when it adds a server; the same list as Python's `_MCP_INSTANCE_ALLOWED`
+// (`app/api/routes/mcp_servers.py`), which also refuses a token a STDIO `transport`. Anything else
+// (`url`, `authorizationUrl`, `tokenUrl`, `headerName`, the STDIO command fields) is session-only.
+const MCP_INSTANCE_CREATE_ALLOWED = {
+  name: true,
+  description: true,
+  typeId: true,
+  scope: true,
+  transport: true,
+  authMode: true,
+  useAdminAuth: true,
+  scopes: true,
+} as const;
 
 export function createMcpServersRouter(container: Container): Router {
   const router = Router();
@@ -99,9 +117,10 @@ export function createMcpServersRouter(container: Container): Router {
   // ---- Instances (org-wide ones admin-managed, personal ones owner-managed) --
 
   router.get('/instances', authMiddleware.authenticate, requireScopes(OAuthScopeNames.MCP_READ), listMcpInstances(config));
-  router.post('/instances', authMiddleware.authenticate, requireScopes(OAuthScopeNames.MCP_WRITE), createMcpInstance(config));
+  // Session guards mirror Python's, so a token is refused before the request is forwarded.
+  router.post('/instances', authMiddleware.authenticate, requireSessionAuthExcept(MCP_INSTANCE_CREATE_ALLOWED), requireScopes(OAuthScopeNames.MCP_WRITE), createMcpInstance(config));
   router.get('/instances/:instanceId', authMiddleware.authenticate, requireScopes(OAuthScopeNames.MCP_READ), getMcpInstance(config));
-  router.put('/instances/:instanceId', authMiddleware.authenticate, requireScopes(OAuthScopeNames.MCP_WRITE), updateMcpInstance(config));
+  router.put('/instances/:instanceId', authMiddleware.authenticate, requireSessionAuth, requireScopes(OAuthScopeNames.MCP_WRITE), updateMcpInstance(config));
   router.delete('/instances/:instanceId', authMiddleware.authenticate, requireScopes(OAuthScopeNames.MCP_DELETE), deleteMcpInstance(config));
   router.get('/instances/:instanceId/tools', authMiddleware.authenticate, requireScopes(OAuthScopeNames.MCP_READ), getMcpInstanceTools(config));
   router.put(
@@ -144,7 +163,8 @@ export function createMcpServersRouter(container: Container): Router {
   router.get('/instances/:instanceId/oauth/authorize', authMiddleware.authenticate, requireScopes(OAuthScopeNames.MCP_READ), getMcpOAuthAuthorizationUrl(config));
   router.post('/instances/:instanceId/oauth/refresh', authMiddleware.authenticate, requireScopes(OAuthScopeNames.MCP_WRITE), refreshMcpOAuthToken(config));
   router.get('/instances/:instanceId/oauth-config', authMiddleware.authenticate, requireScopes(OAuthScopeNames.MCP_READ), getMcpOAuthConfig(config));
-  router.put('/instances/:instanceId/oauth-config', authMiddleware.authenticate, requireScopes(OAuthScopeNames.MCP_WRITE), updateMcpOAuthConfig(config));
+  // An OAuth app holds a client secret.
+  router.put('/instances/:instanceId/oauth-config', authMiddleware.authenticate, requireSessionAuth, requireScopes(OAuthScopeNames.MCP_WRITE), updateMcpOAuthConfig(config));
 
   // ---- Agent-scoped (service-account agent) MCP credentials --------------
   // Mirrors toolsets' `/agents/:agentKey/...` routes; Python independently

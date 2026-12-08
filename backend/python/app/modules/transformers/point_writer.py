@@ -36,6 +36,7 @@ from app.modules.transformers.vector_budget import (
     wire_take,
 )
 from app.services.messaging.precision_flip import PrecisionFlip
+from app.services.vector_db.models import VectorWriteNotCompleted
 from app.utils.error_class import failure_reason
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.telemetry.modules.vector_write_metrics import VECTOR_WRITE_FLUSHES, VECTOR_WRITE_POINTS
@@ -112,6 +113,7 @@ class PointWriter:
         verify: Callable[[PrecisionKey], Awaitable[None]] | None = None,
         confirm: Callable[[PrecisionKey, list[Document]], Awaitable[None]] | None = None,
         on_ack: Callable[[list[VectorPoint]], Awaitable[None]] | None = None,
+        on_unconfirmed: Callable[[PrecisionKey, list[Document]], Awaitable[None]] | None = None,
         batch_points: int = DEFAULT_BATCH_POINTS,
         inflight: int = DEFAULT_INFLIGHT,
         linger_s: float = DEFAULT_LINGER_S,
@@ -127,6 +129,7 @@ class PointWriter:
         self._verify = verify
         self._confirm = confirm
         self._on_ack = on_ack
+        self._on_unconfirmed = on_unconfirmed
         self._batch_points = max(1, batch_points)
         self._inflight = max(1, inflight)
         self._linger_s = linger_s
@@ -360,7 +363,13 @@ class PointWriter:
                     if flush.key.precision and self._verify is not None:
                         await self._verify(flush.key)
                     prepared = await self._store.prepare_points(flush.points) if self._builds else flush.points
-                    await self._store.upsert_points(collection_name=self._collection, points=prepared)
+                    try:
+                        await self._store.upsert_points(collection_name=self._collection, points=prepared)
+                    except VectorWriteNotCompleted:
+                        # The store stopped waiting for the write, which it may still apply: it is as unconfirmed as a cancelled one.
+                        if flush.key.precision and self._on_unconfirmed is not None:
+                            await self._on_unconfirmed(flush.key, flush.docs)
+                        raise
                     if flush.key.precision and self._confirm is not None:
                         await self._confirm(flush.key, flush.docs)
             VECTOR_WRITE_POINTS.inc(value=float(len(flush.points)))

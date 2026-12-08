@@ -26,6 +26,11 @@ import {
   isKnownJanitorTask,
 } from '../../../libs/janitor/data-retention';
 
+const LOCAL_MODEL =
+  '"local" when calls to this model stay on this machine or a private network; its endpoint must say so';
+const LOCAL_MODEL_UPDATE =
+  '"local" marks the model local (its endpoint must be local); null removes the mark; left out keeps it while the endpoint stays local';
+
 export const baseStorageSchema = z.object({
   storageType: z.enum([
     storageTypes.LOCAL,
@@ -679,6 +684,7 @@ export const modelConfigurationSchema = z.object({
   isMultimodal: z.boolean().default(false).describe("Whether the model supports multimodal input"),
   isReasoning: z.boolean().default(false).describe("Whether the model supports reasoning"),
   isDefault: z.boolean().default(false).describe("Whether this should be the default model"),
+  locality: z.enum(['local']).optional().describe(LOCAL_MODEL),
   contextLength: z.number().optional().nullable().describe("Context length for the model")
 });
 
@@ -693,6 +699,11 @@ export const updateProviderRequestSchema = z.object({
     isMultimodal: z.boolean().default(false).describe("Whether the model supports multimodal input"),
     isReasoning: z.boolean().default(false).describe("Whether the model supports reasoning"),
     isDefault: z.boolean().default(false).describe("Whether this should be the default model"),
+    locality: z
+      .enum(['local'])
+      .nullable()
+      .optional()
+      .describe(LOCAL_MODEL_UPDATE),
     contextLength: z.number().optional().nullable().describe("Context length for the model")
   }),
 });
@@ -739,6 +750,7 @@ export const batchAddModelsRequestSchema = z.object({
     models: z.array(batchModelSchema).min(1).max(25),
     defaultModel: z.string().optional(),
     connectionId: z.string().check(guidCheck()).optional(),
+      locality: z.enum(['local']).optional().describe(LOCAL_MODEL),
   }).superRefine((body, ctx) => {
     const seen = new Set<string>();
     for (const model of body.models) {
@@ -776,6 +788,7 @@ export const addProviderRequestSchema = z.object({
     isMultimodal: z.boolean().default(false).describe("Whether the model supports multimodal input"),
     isReasoning: z.boolean().default(false).describe("Whether the model supports reasoning"),
     isDefault: z.boolean().default(false).describe("Whether this should be the default model"),
+    locality: z.enum(['local']).optional().describe(LOCAL_MODEL),
     contextLength: z.number().optional().nullable().describe("Context length for the model")
   }),
 });

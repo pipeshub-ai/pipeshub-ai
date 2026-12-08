@@ -589,3 +589,47 @@ async def test_a_store_that_builds_nothing_charges_no_built_bytes(gates):
     store = FakeStore()
     pts = points(5)
     assert vb.built_bytes(store, pts) == 0 and vb.built_bytes(store, []) == 0
+
+
+async def test_a_write_the_store_did_not_complete_is_noted_as_unconfirmed_and_fails_the_record(gates):
+    from app.services.vector_db.models import VectorWriteNotCompleted
+
+    store = FakeStore()
+
+    async def not_completed(**kw):
+        raise VectorWriteNotCompleted("upsert", "wait_timeout")
+
+    store.upsert_points = not_completed
+    noted: list[tuple[PrecisionKey, list]] = []
+
+    async def on_unconfirmed(key, docs):
+        noted.append((key, list(docs)))
+
+    key = PrecisionKey("fp32", "e1", False)
+    docs = ["d0", "d1", "d2"]
+    with pytest.raises(VectorStoreError):
+        async with writer(store, gates, on_unconfirmed=on_unconfirmed) as w:
+            await w.push(points(3), docs, await gates[0].reserve(charge(points(3))), key)
+            await w.drain()
+    assert noted == [(key, docs)]
+
+
+async def test_a_write_the_store_did_not_complete_without_a_precision_notes_nothing(gates):
+    from app.services.vector_db.models import VectorWriteNotCompleted
+
+    store = FakeStore()
+
+    async def not_completed(**kw):
+        raise VectorWriteNotCompleted("upsert", "acknowledged")
+
+    store.upsert_points = not_completed
+    noted: list = []
+
+    async def on_unconfirmed(key, docs):
+        noted.append(key)
+
+    with pytest.raises(VectorStoreError):
+        async with writer(store, gates, on_unconfirmed=on_unconfirmed) as w:
+            await push(w, gates[0], points(3))
+            await w.drain()
+    assert noted == []

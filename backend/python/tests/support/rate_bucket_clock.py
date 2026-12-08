@@ -12,12 +12,12 @@ from app.services.llm_gateway.rate_bucket_lua import render
 if TYPE_CHECKING:
     import random
 
-CLOCK_ARGV_INDEX = 17
+CLOCK_ARGV_INDEX = 18
 _TEST_NOW = f"local now = tonumber(ARGV[{CLOCK_ARGV_INDEX}])"
 
 
 def clocked_script() -> str:
-    """The script that takes ``now`` (µs) as ``ARGV[17]``."""
+    """The script that takes ``now`` (µs) as ``ARGV[18]``."""
     return render(_TEST_NOW)
 
 
@@ -34,7 +34,7 @@ _POISON = ["nan", "inf", "-1", "1e400", "abc", "-inf", ""]
 _LIMITS = [0, 0, 100, 600, 3000, 200_000, 1_000_000]
 
 
-def _random_args(rng: random.Random, pe_guess: int, members: list[str]) -> dict[str, str]:
+def _random_args(rng: random.Random, pe_guess: int, members: list[str], an_guess: int | None = None) -> dict[str, str]:
     op = rng.choice(["ADMIT"] * 6 + ["SETTLE"] * 3 + ["THROTTLE"] * 2 + ["DEBIT"] * 3 + ["MEMBERS", "LEAVE"])
     kw: dict[str, object] = {
         "rpm": rng.choice(_LIMITS), "tpm": rng.choice(_LIMITS), "member": rng.choice(members),
@@ -45,9 +45,11 @@ def _random_args(rng: random.Random, pe_guess: int, members: list[str]) -> dict[
     }  # fmt: skip
     if op == "SETTLE":
         kw["cost_r"], kw["cost_t"] = rng.choice([-2, -1, 0, 3]), rng.choice([-1500, 0, 800])
+        if an_guess is not None:  # a refund that names its grant: the last one, a stale one, one that does not exist, or none
+            kw["seq"] = rng.choice([-1, an_guess, an_guess, an_guess - 1, an_guess + 1, 0, 5])
     args = ops.args_of(op, **kw)
     if rng.random() < 0.04:
-        args[rng.choice(["rpm", "tpm", "cost_r", "cost_t", "hint_us", "epoch", "rand", "target", "B"])] = rng.choice(_POISON)
+        args[rng.choice(["rpm", "tpm", "cost_r", "cost_t", "hint_us", "epoch", "rand", "target", "B", "seq"])] = rng.choice(_POISON)
     return args
 
 

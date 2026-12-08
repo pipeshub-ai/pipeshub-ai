@@ -126,6 +126,7 @@ from app.services.vector_db.qdrant.utils import (
     QdrantUtils,
     env_number,
 )
+from app.services.vector_db.qdrant.write_status import checked_write
 from app.services.vector_db.wire_executor import vector_wire_executor
 from app.utils.env_config import env_choice
 from app.utils.error_class import log_failure
@@ -1708,10 +1709,10 @@ class QdrantService(IVectorDBService):
             # ~100 ms per 50-point upsert it was the largest single cost on
             # that loop while large records were being embedded.
             for batch in QdrantUtils.vector_points_to_batches(points[i : i + batch_size]):
-                await self.client.upsert(  # type: ignore
+                await checked_write("upsert", self.client.upsert(  # type: ignore
                     collection_name=collection_name,
                     points=batch,
-                )
+                ))
 
     async def _upsert_prepared(self, collection_name: str, prepared: "PreparedGrpcPoints", batch_size: int) -> None:
         """Send the protos ``prepare_points`` built, as they are. The client reports once per process that gRPC points are
@@ -1725,10 +1726,10 @@ class QdrantService(IVectorDBService):
             for i in range(0, len(prepared), batch_size):
                 # the client reports the deprecation of ``grpc.PointStruct`` once per process; no warnings filter is touched here, as a
                 # filter saved and restored around an await would undo what other tasks install meanwhile
-                await self.client.upsert(  # type: ignore
+                await checked_write("upsert", self.client.upsert(  # type: ignore
                     collection_name=collection_name,
                     points=list(prepared[i : i + batch_size]),
-                )
+                ))
                 sent = True
         except TypeError:
             if sent:
@@ -1760,11 +1761,11 @@ class QdrantService(IVectorDBService):
         # wait=True: callers sequence work after a delete (the connector cleanup
         # re-reads what survived, and mapping rows are dropped next), so an
         # unacknowledged delete would let them act on points still present.
-        await self.client.delete(  # type: ignore
+        await checked_write("delete", self.client.delete(  # type: ignore
             collection_name=collection_name,
             points_selector=FilterSelector(filter=qdrant_filter),
             wait=True,
-        )
+        ))
         logger.debug(f"Deleted points from Qdrant collection '{collection_name}'")
 
     async def overwrite_payload(
@@ -1785,11 +1786,11 @@ class QdrantService(IVectorDBService):
         keep_org_in_overwrite(payload, points)
         self._assert_connected()
         qdrant_filter = QdrantUtils.filter_expression_to_qdrant(points)
-        await self.client.overwrite_payload(  # type: ignore
+        await checked_write("overwrite_payload", self.client.overwrite_payload(  # type: ignore
             collection_name=collection_name,
             payload=payload,
             points=FilterSelector(filter=qdrant_filter),
-        )
+        ))
 
     async def set_payload(
         self,
@@ -1809,12 +1810,12 @@ class QdrantService(IVectorDBService):
         qdrant_filter = QdrantUtils.filter_expression_to_qdrant(filter)
         # wait=True for the same reason as delete_points: the connector cleanup
         # re-reads the matched set after each write to decide when it is done.
-        await self.client.set_payload(  # type: ignore
+        await checked_write("set_payload", self.client.set_payload(  # type: ignore
             collection_name=collection_name,
             payload=payload,
             points=FilterSelector(filter=qdrant_filter),
             wait=True,
-        )
+        ))
 
     async def update_payload_by_ids(
         self,
@@ -1838,14 +1839,14 @@ class QdrantService(IVectorDBService):
         ]))
         top, nested = split_metadata_keys(payload)
         if top:
-            await self.client.set_payload(  # type: ignore
+            await checked_write("set_payload", self.client.set_payload(  # type: ignore
                 collection_name=collection_name, payload=top, points=points, wait=True,
-            )
+            ))
         if nested:
             # Qdrant takes a dotted key literally; ``key`` merges into the nested object instead.
-            await self.client.set_payload(  # type: ignore
+            await checked_write("set_payload", self.client.set_payload(  # type: ignore
                 collection_name=collection_name, payload=nested, points=points, key="metadata", wait=True,
-            )
+            ))
 
     generation_fence = True
 
@@ -1869,7 +1870,7 @@ class QdrantService(IVectorDBService):
         # shortcut: a stored scopeFence that is not a number passes this filter (must_not on a Range matches a string), so it is overwritten;
         # only this path writes the field, so it is always a number. Upgrade if another writer may set it: read the points first and refuse.
         newer = QdrantFieldCondition(key=SCOPE_FENCE_FIELD, range=Range(gt=int(fence)))
-        await self.client.batch_update_points(  # type: ignore
+        await checked_write("batch_update_points", self.client.batch_update_points(  # type: ignore
             collection_name=collection_name,
             update_operations=[SetPayloadOperation(set_payload=SetPayload(
                 payload={**payload, SCOPE_FENCE_FIELD: int(fence)},
@@ -1877,7 +1878,7 @@ class QdrantService(IVectorDBService):
                                     QdrantFieldCondition(key="metadata.orgId", match=MatchValue(value=org_id))],
                               must_not=[newer]))) for point_id, payload in updates.items()],
             wait=True,
-        )
+        ))
 
     # ------------------------------------------------------------------
     # Internal helpers

@@ -6,6 +6,9 @@ migrated database, PG_POOLER=none); without it the case fails under CI and skips
 """
 from __future__ import annotations
 
+import json
+from typing import Any
+
 import pytest
 
 from app.core.org_context import for_org
@@ -26,18 +29,33 @@ world = world_fixture(("postgres",))
 globals().update({name: case for name, case in vars(shared).items() if name.startswith("test_")})
 
 
+async def page_buffers(world: shared.World, sql: str, *args: object, ordered: bool = True, calls: int = 3) -> int:
+    """Shared buffers (hit + read) of the least of ``calls`` calls of ``sql`` after one that warms the session, all in one connection, as
+    ``shared.postgres_buffers`` measures the page. A call on a connection that has not run the function yet also reads the catalog entries of
+    the partitioned table, over a thousand buffers whatever the page: calls each in a unit of their own can land on such connections in turn.
+    ``ordered`` runs them with sorting off, as the provider's call path does."""
+    async def measure(tx: Any) -> list[int]:  # noqa: ANN401
+        if ordered:
+            await tx.execute("/* pipeshub:graph.waiting_read_plan */ SELECT set_config('enable_sort', 'off', true)")
+        got = []
+        for _ in range(calls + 1):
+            rows = await tx.fetch("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, *args)
+            plan = (json.loads(rows[0][0]) if isinstance(rows[0][0], str) else rows[0][0])[0]["Plan"]
+            got.append(int(plan.get("Shared Hit Blocks", 0)) + int(plan.get("Shared Read Blocks", 0)))
+        return got[1:]
+
+    with for_org(world.org, job="t"):
+        return min(await world.provider._q(measure, None))
+
+
 @pytest.mark.pg_table_lock           # changes the planner statistics and the storage settings of the shared graph.nodes leaves
 async def test_the_waiting_reads_keep_their_plan_under_the_statistics_a_bulk_load_leaves(world) -> None:
     """The statistics say the table is empty (analyzed as its owner before the load, autovacuum off for the leaves, nothing after): the planner then takes a scan
     of the primary key and sorts every record of the org per page, thousands of buffers where the walk of the partial index reads dozens. Called as they are (no
     setting), the functions do that in some runs (the planner does not always flip); through the provider's call path (sorting off for the transaction) they keep the walk
     of the index in every run, which is what is asserted."""
-    import json
     import os
     import time
-
-    from app.core.org_context import for_org
-    from app.services.graph_db.postgres.records import _ordered_by_the_index
 
     c = world.connector("c1")
     now = int(time.time() * 1000)
@@ -57,22 +75,9 @@ async def test_the_waiting_reads_keep_their_plan_under_the_statistics_a_bulk_loa
             "upload": ("SELECT node_id FROM graph.records_waiting_split('upload', $1, 'NOT_STARTED', 0, 0, '', 100)", (c,)),
         }
 
-        async def buffers(sql: str, args: tuple, ordered: bool) -> int:
-            best = None
-            for _ in range(3):
-                with for_org(world.org, job="t"):
-                    if ordered:
-                        rows = await world.provider._q(lambda tx: _ordered_by_the_index(tx, ("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, *args)), None)
-                    else:
-                        rows = await world.provider._q(lambda tx: tx.fetch("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, *args), None)
-                plan = (json.loads(rows[0][0]) if isinstance(rows[0][0], str) else rows[0][0])[0]["Plan"]
-                b = int(plan.get("Shared Hit Blocks", 0)) + int(plan.get("Shared Read Blocks", 0))
-                best = b if best is None else min(best, b)
-            return best
-
         bound = 3 * 100 + 50
-        plain = {k: await buffers(sql, a, False) for k, (sql, a) in calls.items()}
-        ordered = {k: await buffers(sql, a, True) for k, (sql, a) in calls.items()}
+        plain = {k: await page_buffers(world, sql, *a, ordered=False) for k, (sql, a) in calls.items()}
+        ordered = {k: await page_buffers(world, sql, *a) for k, (sql, a) in calls.items()}
         print(f"\nreads as called (stale statistics): {plain}; through the provider's call path: {ordered}")   # the planner does not always flip: the first is for the record
         # The page, the deferral and the upload seek read a page's worth. The due seek reads in the order of its index, and the connector cannot be an index condition
         # under row-level security, so it also steps over the waiting rows of the connectors that sort before it (here about a thousand of c0): bounded by the waiting
@@ -85,12 +90,8 @@ async def test_the_waiting_reads_keep_their_plan_under_the_statistics_a_bulk_loa
 
 async def test_the_due_and_deferral_seeks_cost_a_page_at_any_depth_into_a_connector(world) -> None:
     """The cursor of a seek carries a lower bound on the clock, so the index starts at the cursor: a page deep into a connector's due rows reads as little as the first."""
-    import json
     import os
     import time
-
-    from app.core.org_context import for_org
-    from app.services.graph_db.postgres.records import _ordered_by_the_index
 
     c = world.connector("deep")
     now = int(time.time() * 1000)
@@ -98,22 +99,33 @@ async def test_the_due_and_deferral_seeks_cost_a_page_at_any_depth_into_a_connec
     base = now - 10 * 86_400_000
     docs = [record_doc(world.key(f"q{i:06d}"), world.org, c, "QUEUED", queuedAtTimestamp=base + i, retryNotBefore=base + i, deferralPending=True) for i in range(n)]
     await world.seed(docs)
-    async def buffers(sql: str, *args: object) -> int:
-        best = None
-        for _ in range(3):                       # the least of three warm calls: the first reads the function's plan and the catalogs
-            with for_org(world.org, job="t"):
-                rows = await world.provider._q(lambda tx: _ordered_by_the_index(tx, ("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, *args)), None)
-            plan = (json.loads(rows[0][0]) if isinstance(rows[0][0], str) else rows[0][0])[0]["Plan"]
-            b = int(plan.get("Shared Hit Blocks", 0)) + int(plan.get("Shared Read Blocks", 0))
-            best = b if best is None else min(best, b)
-        return best
-
     depth = n - 100
     after_clock, after_id = float(base + depth - 1), world.key(f"q{depth - 1:06d}")
-    due = await buffers("SELECT node_id FROM graph.records_waiting_split('due', $1, 'QUEUED', $2, $3, $4, 100)", c, float(now), after_clock, after_id)
-    deferral = await buffers("SELECT node_id FROM graph.records_waiting_split('deferral', '', 'QUEUED', $1, $2, $3, 100)", float(now), after_clock, after_id)
+    due = await page_buffers(world, "SELECT node_id FROM graph.records_waiting_split('due', $1, 'QUEUED', $2, $3, $4, 100)", c, float(now), after_clock, after_id)
+    deferral = await page_buffers(world, "SELECT node_id FROM graph.records_waiting_split('deferral', '', 'QUEUED', $1, $2, $3, 100)", float(now), after_clock, after_id)
     bound = 3 * 100 + 50
     assert due <= bound and deferral <= bound, f"a page {depth} rows deep read {due} (due) and {deferral} (deferral) buffers"
+
+
+async def test_the_split_seek_measure_holds_one_session_when_every_unit_gets_a_new_connection(world: shared.World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The measure of a split seek's page is not the catalog load of the connections it runs on. The deep-page case failed in CI with 1,673 buffers
+    for a due page whose plan reads about a dozen: each of its calls, in a unit of its own, had landed on a connection that had not run the function.
+    Here every unit gets a new connection, the worst the pool can do."""
+    import time
+
+    c = world.connector("c1")
+    now = int(time.time() * 1000)
+    await world.seed([record_doc(world.key(f"q{i:04d}"), world.org, c, "QUEUED", queuedAtTimestamp=now - 7_200_000 + i) for i in range(200)])
+    db = world.provider._db
+    run = db.run
+
+    async def on_a_new_connection(fn: Any, **opts: Any) -> Any:  # noqa: ANN401
+        await db._pool.expire_connections()
+        return await run(fn, **opts)
+
+    monkeypatch.setattr(db, "run", on_a_new_connection)
+    due = await page_buffers(world, "SELECT node_id FROM graph.records_waiting_split('due', $1, 'QUEUED', $2, 0, '', 100)", c, float(now))
+    assert due <= 3 * 100 + 50, f"a due page measured on new connections read {due} buffers"
 
 
 async def test_the_buffer_measure_excludes_a_fresh_sessions_catalog_load(world: shared.World) -> None:
