@@ -151,6 +151,7 @@ _NOT_CALLS = frozenset({
 })
 
 _INCLUDE_TESTS_DESC = "Include test files and test symbols in results. False by default."
+_READ_INCLUDE_TESTS_DESC = "Not needed here: a file you name is read even if it is a test file."
 _REPO_DESC = (
     "The repository, as results show it in `repo` (e.g. `acme/shop`, or just "
     "`shop`). Only needed when one connector holds several repos and a path "
@@ -819,7 +820,7 @@ class CodeGraph:
             ),
             ToolParameter(
                 name="include_tests", type=ParameterType.BOOLEAN, required=False,
-                default=False, description=_INCLUDE_TESTS_DESC,
+                default=False, description=_READ_INCLUDE_TESTS_DESC,
             ),
             ToolParameter(
                 name="repo", type=ParameterType.STRING, required=False, default=None,
