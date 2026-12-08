@@ -80,6 +80,7 @@ async def test_a_sparse_listing_reads_its_admitted_windows_wide_and_lists_the_sa
     p, org = prov(pg_db), new_org()
     await seed(p, pg_db, org, 1200, readable=3)
     monkeypatch.setattr(kh_listing, "WINDOW_MAX", 50)
+    monkeypatch.setattr(kh_listing, "BUDGET_S", float("inf"))      # the counts are of window sizing: a slow host must not hand back a page early
     runs = {}
     for cap in (50, 400):
         monkeypatch.setattr(kh_listing, "ADMITTED_WINDOW_MAX", cap)
