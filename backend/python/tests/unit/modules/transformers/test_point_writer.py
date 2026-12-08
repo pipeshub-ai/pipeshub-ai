@@ -1,0 +1,495 @@
+"""The record's point writer: flush sizes, bounds, context copies, failures, cancellation and the bytes it holds."""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import random
+
+import numpy as np
+import pytest
+
+from app.exceptions.indexing_exceptions import VectorStoreError
+from app.exceptions.non_retryable import NonRetryableError
+from app.modules.transformers import point_writer as pw
+from app.modules.transformers import vector_budget as vb
+from app.modules.transformers.point_writer import PointWriter, PrecisionKey
+from app.services.llm_gateway.limiter import ByteBudget, WireSlots
+from app.services.messaging.precision_flip import PrecisionFlip
+from app.services.vector_db import traffic
+from app.services.vector_db.models import VectorPoint, WireCosts
+
+DIMS = 8
+KEY = PrecisionKey(None, None, False)
+
+
+class FakeStore:
+    """A store that records every upsert and can be slowed, failed, or inspected at call time."""
+
+    def __init__(self, delay: float = 0.0, fail_on: set[int] | None = None, costs: WireCosts | None = None) -> None:
+        self.delay = delay
+        self.fail_on = fail_on or set()
+        self.calls: list[dict] = []
+        self.sizes: list[int] = []
+        self.prepared: list[int] = []
+        self.in_store = 0
+        self.max_in_store = 0
+        self.seen: list = []
+        self.costs = costs or WireCosts(per_point=100, dense_per_dim=4, sparse_per_nnz=9, payload_factor=1.0, per_key=0, text_escaped=False, per_flush=0)
+        self.spy = None
+
+    def wire_costs(self) -> WireCosts:
+        return self.costs
+
+    async def prepare_points(self, points):
+        self.prepared.append(len(points))
+        return points
+
+    async def upsert_points(self, **kwargs):
+        self.calls.append(kwargs)
+        n = len(self.calls)
+        self.sizes.append(len(kwargs["points"]))
+        self.in_store += 1
+        self.max_in_store = max(self.max_in_store, self.in_store)
+        try:
+            if self.spy is not None:
+                self.seen.append(self.spy())
+            await asyncio.sleep(self.delay)
+            if n in self.fail_on:
+                raise ConnectionError("store down")
+        finally:
+            self.in_store -= 1
+
+
+def points(n: int, start: int = 0, text: str = "text") -> list[VectorPoint]:
+    return [
+        VectorPoint(id=f"p{start + i}", dense_vector=np.zeros(DIMS, dtype=np.float32), payload={"page_content": text, "metadata": {"a": 1}})
+        for i in range(n)
+    ]
+
+
+def charge(pts) -> int:
+    return sum(vb.point_charge(p) for p in pts)
+
+
+@pytest.fixture
+def gates():
+    budget = ByteBudget(64 * 1024 * 1024, buffer_share=48 * 1024 * 1024)
+    wire = WireSlots(16 * 1024 * 1024)
+    yield budget, wire
+    assert budget.held == 0, "a byte reservation outlived the test"
+    assert wire.in_use == 0, "wire bytes outlived the test"
+
+
+def writer(store, gates, **kw) -> PointWriter:
+    budget, wire = gates
+    kw.setdefault("linger_s", 30.0)
+    return PointWriter(store, "col", dims=DIMS, budget=budget, wire=wire, **kw)
+
+
+async def push(w, budget, pts, key=KEY, reserve=True):
+    r = await budget.reserve(charge(pts)) if reserve else None
+    await w.push(pts, [None] * len(pts), r, key)
+
+
+async def test_flushes_are_500_and_waited_with_keyword_arguments(gates):
+    store = FakeStore()
+    async with writer(store, gates) as w:
+        for i in range(50):
+            await push(w, gates[0], points(50, i * 50))
+        await w.drain()
+    assert store.sizes == [500] * 5
+    assert all(set(c) == {"collection_name", "points"} for c in store.calls)
+    assert sum(store.sizes) == 2500 and len({p.id for c in store.calls for p in c['points']}) == 2500
+
+
+async def test_the_remainder_flushes_at_drain(gates):
+    store = FakeStore()
+    async with writer(store, gates) as w:
+        for i in range(55):
+            await push(w, gates[0], points(50, i * 50)[: 50 if i < 54 else 30])
+        await w.drain()
+    assert store.sizes.count(500) == 5 and sum(store.sizes) == 2730
+
+
+async def test_a_small_record_does_not_wait_for_the_linger(gates):
+    store = FakeStore()
+    async with writer(store, gates, linger_s=30.0) as w:
+        await push(w, gates[0], points(30))
+        t = asyncio.get_running_loop().time()
+        await w.drain()
+        assert asyncio.get_running_loop().time() - t < 0.5
+    assert store.sizes == [30]
+
+
+async def test_the_linger_flushes_a_partial_buffer(gates):
+    store = FakeStore()
+    async with writer(store, gates, linger_s=0.05) as w:
+        await push(w, gates[0], points(30))
+        await asyncio.sleep(0.3)
+        assert store.sizes == [30]
+        await w.drain()
+
+
+async def test_push_blocks_at_the_per_record_bound_and_resumes(gates):
+    store = FakeStore(delay=0.3)
+    async with writer(store, gates, batch_points=10, inflight=2, linger_s=30.0) as w:
+        bound = 3 * 10
+        for i in range(3):
+            await push(w, gates[0], points(10, i * 10))
+        extra = asyncio.ensure_future(push(w, gates[0], points(10, 100)))
+        await asyncio.sleep(0.05)
+        assert w._buffered + w._in_flight == bound
+        assert not extra.done(), "the push waits at the bound until a flush ends"
+        await extra
+        await w.drain()
+    assert sum(store.sizes) == 40
+
+
+async def test_each_flush_sees_the_records_context_and_sets_are_not_shared(gates):
+    var: contextvars.ContextVar[str] = contextvars.ContextVar("rec", default="none")
+    other: contextvars.ContextVar[int] = contextvars.ContextVar("other", default=0)
+    store = FakeStore(delay=0.02)
+    seen: list[tuple[str, int]] = []
+
+    def spy():
+        seen.append((var.get(), other.get()))
+        other.set(other.get() + 1)  # invisible to the next flush and to the record
+        return var.get()
+
+    store.spy = spy
+    var.set("record-a")
+    async with writer(store, gates, batch_points=10) as w:
+        var.set("record-b")  # after the writer opened: flushes keep the snapshot
+        for i in range(4):
+            await push(w, gates[0], points(10, i * 10))
+        await w.drain()
+        assert other.get() == 0
+    assert seen == [("record-a", 0)] * 4
+
+
+async def test_a_key_change_flushes_first(gates):
+    store = FakeStore()
+    verified: list[PrecisionKey] = []
+
+    async def verify(key):
+        verified.append(key)
+
+    a, b, c = PrecisionKey("fp32", "e1", False), PrecisionKey("fp32", "e2", False), PrecisionKey("fp32", "e1", True)
+    async with writer(store, gates, verify=verify) as w:
+        for k in (a, a, b, a, c):
+            await push(w, gates[0], points(3), key=k)
+        await w.drain()
+    assert store.sizes == [6, 3, 3, 3]
+    assert verified == [a, b, a, c]
+
+
+async def test_verify_and_confirm_run_once_per_flush_and_a_failed_verify_writes_nothing(gates):
+    store = FakeStore()
+    confirmed = []
+
+    async def verify(key):
+        raise NonRetryableError("flipped")
+
+    async def confirm(key, docs):
+        confirmed.append(len(docs))
+
+    k = PrecisionKey("fp32", "e", False)
+    with pytest.raises(NonRetryableError):
+        async with writer(store, gates, verify=verify, confirm=confirm) as w:
+            await push(w, gates[0], points(5), key=k)
+            await w.drain()
+    assert store.calls == [] and confirmed == []
+
+
+async def test_a_flush_failure_stops_pushes_and_is_classified(gates):
+    store = FakeStore(fail_on={3})
+    budget = gates[0]
+    async with writer(store, gates, batch_points=5, inflight=1) as w:
+        with pytest.raises(VectorStoreError) as err:
+            for i in range(30):
+                await push(w, budget, points(5, i * 5))
+                await asyncio.sleep(0.01)
+            await w.drain()
+        assert err.value.details["flush_index"] == 3
+    assert len(store.calls) == 3, "no flush writes after the failed one"
+
+
+@pytest.mark.parametrize("exc", [NonRetryableError("no"), PrecisionFlip])
+async def test_special_failures_pass_through_unchanged(gates, exc):
+    store = FakeStore()
+    err = exc if isinstance(exc, BaseException) else exc.__new__(exc)
+
+    async def boom(**kw):
+        raise err
+
+    store.upsert_points = boom
+    with pytest.raises(type(err)):
+        async with writer(store, gates) as w:
+            await push(w, gates[0], points(3))
+            await w.drain()
+
+
+async def test_failing_flushes_never_strand_reservations(gates):
+    rnd = random.Random(20261207)
+    budget = gates[0]
+    small = ByteBudget(8 * 1024 * 1024, buffer_share=6 * 1024 * 1024)
+    wire = WireSlots(2 * 1024 * 1024)
+
+    async def one(rec: int) -> None:
+        store = FakeStore(delay=0.001, fail_on={i for i in range(1, 40) if rnd.random() < 0.05})
+        try:
+            async with PointWriter(store, "c", dims=DIMS, budget=small, wire=wire, batch_points=20, linger_s=0.01) as w:
+                for i in range(15):
+                    pts = points(20, i * 20)
+                    await w.push(pts, [None] * 20, await small.reserve(charge(pts)), KEY)
+                await w.drain()
+        except VectorStoreError:
+            pass
+
+    await asyncio.wait_for(asyncio.gather(*[one(r) for r in range(8)]), 10)
+    assert small.held == 0 and wire.in_use == 0
+    assert budget.held == 0
+
+
+async def test_cancel_releases_everything(gates):
+    store = FakeStore(delay=5)
+    budget, wire = gates
+
+    async def run():
+        async with writer(store, gates, batch_points=10) as w:
+            for i in range(5):
+                await push(w, budget, points(10, i * 10))
+            await asyncio.sleep(10)
+
+    t = asyncio.ensure_future(run())
+    await asyncio.sleep(0.1)
+    assert budget.held > 0 and wire.in_use > 0
+    t.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t
+    assert budget.held == 0 and wire.in_use == 0
+
+
+async def test_a_push_cancelled_while_waiting_leaves_the_buffer_alone_and_releases_its_reservation(gates):
+    store = FakeStore(delay=5)
+    budget = gates[0]
+    async with writer(store, gates, batch_points=5, inflight=1) as w:
+        for i in range(2):
+            await push(w, budget, points(5, i * 5))
+        before = (w._buffered, w._in_flight, budget.held)
+        extra = asyncio.ensure_future(push(w, budget, points(5, 99)))
+        await asyncio.sleep(0.1)
+        assert not extra.done()
+        extra.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await extra
+        assert (w._buffered, w._in_flight) == before[:2]
+        assert budget.held == before[2]
+
+
+async def test_a_push_without_a_reservation_takes_one(gates):
+    store = FakeStore()
+    pts = points(10)
+    async with writer(store, gates) as w:
+        await w.push(pts, [None] * 10, None, KEY)
+        assert gates[0].held == charge(pts)
+        await w.drain()
+
+
+async def test_an_undersized_reservation_is_refused_and_released(gates):
+    store = FakeStore()
+    pts = points(4)
+    r = await gates[0].reserve(charge(pts) - 1)
+    async with writer(store, gates) as w:
+        with pytest.raises(ValueError):
+            await w.push(pts, [None] * 4, r, KEY)
+    assert gates[0].held == 0
+
+
+async def test_a_larger_reservation_shrinks_to_the_charge(gates):
+    store = FakeStore()
+    pts = points(4)
+    async with writer(store, gates) as w:
+        await w.push(pts, [None] * 4, await gates[0].reserve(charge(pts) + 10_000), KEY)
+        assert gates[0].held == charge(pts)
+        await w.drain()
+
+
+async def test_pressure_flushes_partial_buffers_so_waiters_finish():
+    budget = ByteBudget(4 * 1024 * 1024, buffer_share=3 * 1024 * 1024)
+    wire = WireSlots(1024 * 1024)
+    store = FakeStore(delay=0.01)
+
+    async def rec(n):
+        async with PointWriter(store, "c", dims=DIMS, budget=budget, wire=wire, batch_points=500, linger_s=60.0) as w:
+            for i in range(6):
+                pts = points(40, i * 40, text="y" * 20_000)
+                await w.push(pts, [None] * 40, await budget.reserve(charge(pts)), KEY)
+            await w.drain()
+
+    await asyncio.wait_for(asyncio.gather(*[rec(i) for i in range(8)]), 20)
+    assert budget.held == 0 and wire.in_use == 0
+
+
+async def test_writers_on_two_loops_share_one_budget():
+    budget = ByteBudget(8 * 1024 * 1024, buffer_share=6 * 1024 * 1024)
+    wire = WireSlots(2 * 1024 * 1024)
+
+    def in_thread():
+        async def go():
+            store = FakeStore(delay=0.005)
+            async with PointWriter(store, "c", dims=DIMS, budget=budget, wire=wire, batch_points=50, linger_s=0.05) as w:
+                for i in range(8):
+                    pts = points(30, i * 30)
+                    await w.push(pts, [None] * 30, await budget.reserve(charge(pts)), KEY)
+                await w.drain()
+
+        asyncio.run(go())
+
+    await asyncio.gather(asyncio.to_thread(in_thread), asyncio.to_thread(in_thread))
+    assert budget.held == 0 and wire.in_use == 0
+
+
+async def test_the_writer_refuses_to_open_inside_a_governed_call(gates):
+    token = traffic._in_call.set(frozenset({1}))
+    try:
+        with pytest.raises(RuntimeError):
+            async with writer(FakeStore(), gates):
+                pass
+    finally:
+        traffic._in_call.reset(token)
+
+
+async def test_flushes_in_the_store_never_exceed_the_per_record_bound(gates):
+    store = FakeStore(delay=0.02)
+    async with writer(store, gates, batch_points=10, inflight=2) as w:
+        for i in range(12):
+            await push(w, gates[0], points(10, i * 10))
+        await w.drain()
+    assert store.max_in_store <= 2
+
+
+async def test_an_empty_push_takes_nothing_and_an_empty_drain_writes_nothing(gates):
+    store = FakeStore()
+    taken: list[int] = []
+    real = gates[1].take
+
+    def spy(n):
+        taken.append(n)
+        return real(n)
+
+    gates[1].take = spy  # type: ignore[method-assign]
+    async with writer(store, gates) as w:
+        await w.push([], [], None, KEY)
+        await w.drain()
+    assert store.calls == [] and taken == []
+
+
+async def test_the_flush_gives_back_the_take_it_stored_not_a_recomputed_one(gates):
+    store = FakeStore(delay=0.05)
+    budget, wire = gates
+    async with writer(store, gates) as w:
+        await push(w, budget, points(20))
+        flush = asyncio.ensure_future(w.drain())
+        await asyncio.sleep(0.01)
+        taken = wire.in_use
+        assert taken > 0
+        # the store's constants change while the flush is in flight
+        store.costs = WireCosts(per_point=9_999, dense_per_dim=99, sparse_per_nnz=9, payload_factor=1.0, per_key=0, text_escaped=False, per_flush=50_000)
+        await flush
+    assert wire.in_use == 0
+
+
+async def test_the_take_counts_per_flush_once_and_the_points(gates):
+    costs = WireCosts(per_point=100, dense_per_dim=4, sparse_per_nnz=9, payload_factor=0.0, per_key=0, text_escaped=False, per_flush=1_000)
+    store = FakeStore(delay=0.05, costs=costs)
+    wire = gates[1]
+    async with writer(store, gates) as w:
+        pts = points(10)
+        await push(w, gates[0], pts)
+        f = asyncio.ensure_future(w.drain())
+        await asyncio.sleep(0.01)
+        sizer = vb.PayloadSizer(costs)
+        expect = vb.wire_take(store, DIMS, pts, [sizer.measure(p) for p in pts])
+        assert wire.in_use == expect and expect >= 1_000 + 10 * (100 + 4 * DIMS)
+        await f
+
+
+async def test_rows_stay_float32_views_and_are_passed_as_they_are(gates):
+    store = FakeStore()
+    pts = points(5)
+    async with writer(store, gates) as w:
+        await push(w, gates[0], pts)
+        await w.drain()
+    assert all(isinstance(p.dense_vector, np.ndarray) and p.dense_vector.dtype == np.float32 for p in store.calls[0]["points"])
+
+
+async def test_eight_records_stay_inside_the_budget():
+    cap = 32 * 1024 * 1024
+    budget = ByteBudget(cap, buffer_share=24 * 1024 * 1024)
+    wire = WireSlots(8 * 1024 * 1024)
+    store = FakeStore(delay=0.002)
+    peak = 0
+
+    async def rec(n):
+        nonlocal peak
+        async with PointWriter(store, "c", dims=DIMS, budget=budget, wire=wire, batch_points=100, linger_s=0.02) as w:
+            for i in range(30):
+                pts = points(50, i * 50, text="z" * 2000)
+                await w.push(pts, [None] * 50, await budget.reserve(charge(pts)), KEY)
+                peak = max(peak, budget.held)
+            await w.drain()
+
+    await asyncio.wait_for(asyncio.gather(*[rec(i) for i in range(8)]), 60)
+    assert peak <= 24 * 1024 * 1024 + charge(points(50, text="z" * 2000))
+    assert budget.held == 0 and wire.in_use == 0
+    assert pw.DEFAULT_BATCH_POINTS == 500
+
+
+async def test_a_store_that_builds_points_up_front_is_asked_to_and_receives_the_result(gates):
+    class Builds(FakeStore):
+        async def prepare_points(self, pts):
+            self.prepared.append(len(pts))
+            return [("built", p.id) for p in pts]
+
+    store = Builds()
+    async with writer(store, gates) as w:
+        await push(w, gates[0], points(7))
+        await w.drain()
+    assert store.prepared == [7]
+    assert store.calls[0]["points"][0] == ("built", "p0")
+
+
+async def test_a_store_with_the_default_prepare_is_not_asked(gates):
+    from app.services.vector_db.interface.vector_db import IVectorDBService
+
+    class Default(FakeStore):
+        prepare_points = IVectorDBService.prepare_points
+
+    store = Default()
+    async with writer(store, gates) as w:
+        await push(w, gates[0], points(7))
+        await w.drain()
+    assert store.prepared == []
+
+
+async def test_a_flip_between_push_and_flush_hands_only_that_flushs_documents_to_the_confirm(gates):
+    # The confirm step is what removes a flush's points when the pin turned out to hold the other precision: it must be given the
+    # documents of the flush that wrote them, no more and no fewer, and the flip must come out of drain as it went in.
+    store = FakeStore()
+    docs_a, docs_b = [f"a{i}" for i in range(3)], [f"b{i}" for i in range(4)]
+    seen: list[list[str]] = []
+
+    async def confirm(key, docs):
+        seen.append(list(docs))
+        if key.epoch == "e2":
+            raise PrecisionFlip("the index holds other weights", delay_s=0.0)
+
+    ka, kb = PrecisionKey("fp32", "e1", False), PrecisionKey("fp32", "e2", False)
+    with pytest.raises(PrecisionFlip):
+        async with writer(store, gates, confirm=confirm) as w:
+            await w.push(points(3), docs_a, await gates[0].reserve(charge(points(3))), ka)
+            await w.push(points(4, 10), docs_b, await gates[0].reserve(charge(points(4, 10))), kb)
+            await w.drain()
+    assert seen == [docs_a, docs_b]

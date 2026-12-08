@@ -21,6 +21,7 @@ from tests.unit.modules.transformers.test_vectorstore_point_ids import (
     _meta,
 )
 from tests.unit.services.vector_db.test_collection_pin import _FakeDb
+from tests.support.write_batch import write_batch
 
 log = logging.getLogger("guard-test")
 
@@ -59,7 +60,7 @@ def _store(db: _FakeDb, sequence: list[tuple[str, bool]]):  # noqa: ANN202
 
 
 async def _batch(store, name="alpha"):  # noqa: ANN202
-    await store._embed_and_upsert_documents([Document(page_content=name, metadata=_meta())], "r1", "records")
+    await write_batch(store, [Document(page_content=name, metadata=_meta())], "r1", "records")
 
 
 @pytest.mark.asyncio

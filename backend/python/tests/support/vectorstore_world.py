@@ -16,7 +16,9 @@ def make_vectorstore(supports_sparse: bool = False) -> VectorStore:  # noqa: F82
     from app.modules.transformers.vectorstore import VectorStore
     from app.services.vector_db.models import VectorDBCapabilities
 
-    vdb = AsyncMock()
+    from tests.support.write_batch import with_write_path_defaults
+
+    vdb = with_write_path_defaults(AsyncMock())
     caps = VectorDBCapabilities(
         supports_sparse_vectors=supports_sparse,
         supports_server_side_text_search=False,

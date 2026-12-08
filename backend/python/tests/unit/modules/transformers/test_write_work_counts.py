@@ -1,0 +1,406 @@
+"""What a record's write costs the store and the graph with the point writer, and what the completion check does.
+
+A counting fake store sits behind the real ``VectorStore`` write path (``_write_and_verify`` -> ``_process_document_chunks`` -> the
+writer), so the numbers are the ones a record produces.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from contextlib import nullcontext
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import numpy as np
+import pytest
+from langchain_core.documents import Document
+
+from app.exceptions.indexing_exceptions import IndexingError, VectorStoreError
+from app.modules.transformers import vectorstore as vsmod
+from app.modules.transformers.point_writer import PointWriter
+from app.modules.transformers.vector_budget import vector_budget, wire_slots
+from app.modules.transformers.vectorstore import VectorStore
+from app.services.vector_db.models import WireCosts
+from tests.unit.modules.transformers.test_vectorstore_deep import _make_vectorstore_p1
+
+pytestmark = pytest.mark.usefixtures("bound_org")
+
+DIM = 8
+BASE_UPSERTS_PER_2500 = 50  # today's path: one waited upsert per 50-document batch
+
+
+@pytest.fixture(autouse=True)
+def _nothing_held_at_the_end():
+    yield
+    assert vector_budget().held == 0, "a byte reservation outlived the test"
+    assert wire_slots().in_use == 0, "wire bytes outlived the test"
+
+
+def fence_stub():  # noqa: ANN202
+    """A fence whose ids are the plain ones (a MagicMock's ``point_id`` would give every point one id)."""
+    return SimpleNamespace(token="e1", collection="c", point_id=lambda base: base)
+
+
+def docs(n: int, start: int = 0) -> list[Document]:
+    return [
+        Document(page_content=f"block number {start + i}", metadata={"blockId": f"b{start + i}", "virtualRecordId": "vr-1", "orgId": "org-1"})
+        for i in range(n)
+    ]
+
+
+class World:
+    """A store that keeps what is written, counts calls, and can lose, delay or fail writes."""
+
+    def __init__(self) -> None:
+        self.stored: dict[str, Any] = {}
+        self.upserts: list[int] = []
+        self.id_reads: list[int] = []
+        self.order: list[str] = []
+        self.lose: set[str] = set()
+        self.appear_after_reads = 0
+        self.hidden: dict[str, int] = {}
+        self.store_delay = 0.0
+        self.fail_on: set[int] = set()
+        self.strong_error: BaseException | None = None
+        self.dtypes: set[str] = set()
+
+
+def make_store(world: World, *, local: bool = False) -> VectorStore:
+    vs = _make_vectorstore_p1()
+    vdb = vs.vector_db_service
+    vdb.wire_costs = MagicMock(return_value=WireCosts(
+        per_point=320, dense_per_dim=25, sparse_per_nnz=36, payload_factor=1.25, per_key=24, text_escaped=True, per_flush=16_384,
+    ))
+    vdb.prepare_points = AsyncMock(side_effect=lambda pts: pts)
+
+    def strong():
+        if world.strong_error is not None:
+            raise world.strong_error
+        return nullcontext()
+
+    vdb.strong_reads = MagicMock(side_effect=strong)
+
+    async def upsert(collection_name: str, points: list) -> None:
+        n = len(world.upserts) + 1
+        world.upserts.append(len(points))
+        world.order.append(f"upsert{n}")
+        for p in points:
+            world.dtypes.add(str(getattr(p.dense_vector, "dtype", "list")))
+        await asyncio.sleep(world.store_delay)
+        if n in world.fail_on:
+            raise ConnectionError("store down")
+        for p in points:
+            if p.id not in world.lose:
+                world.stored[p.id] = p
+
+    async def existing(collection_name: str, ids: list[str]) -> set[str]:
+        world.id_reads.append(len(ids))
+        world.order.append("read")
+        out = set()
+        for i in ids:
+            if i not in world.stored:
+                continue
+            left = world.hidden.get(i, 0)
+            if left > 0:
+                world.hidden[i] = left - 1
+                continue
+            out.add(i)
+        return out
+
+    vdb.upsert_points = AsyncMock(side_effect=upsert)
+    vdb.existing_point_ids = AsyncMock(side_effect=existing)
+    vs.embedding_provider = "openai"
+    vs.embedding_size = DIM
+    vs._is_local_cpu_embedding = MagicMock(return_value=local)
+    vs._batches_by_tokens = MagicMock(return_value=False)
+    vs._compute_sparse_embeddings = AsyncMock(side_effect=lambda texts: [None] * len(texts))
+
+    async def embed(texts, record_id, witnessed=None, **_kw):  # noqa: ANN202
+        world.order.append("embed")
+        return [[0.5] * DIM for _ in texts]
+
+    vs._embed_documents_with_retry = AsyncMock(side_effect=embed)
+    guard = MagicMock()
+    guard.capture = AsyncMock(return_value=fence_stub())
+    guard.verify_batch = AsyncMock()
+    vs._guard = guard
+    vs._confirm_batch = AsyncMock()
+    return vs
+
+
+# -- the numbers a record costs ---------------------------------------------------------------------------------------
+
+
+async def test_calls_and_flushes_per_record() -> None:
+    world = World()
+    vs = make_store(world)
+    await vs._write_and_verify(docs(2500), "rec-1", "c")
+    assert world.upserts == [500] * 5, "2,500 points leave in five flushes (today's path: 50 upserts)"
+    assert len(world.upserts) * 10 <= BASE_UPSERTS_PER_2500
+    assert sum(world.id_reads) == 2500 and len(world.id_reads) <= 5
+    assert len(world.upserts) + len(world.id_reads) <= 12 - 2, "5 upserts and 5 id reads leave room for the resolve and the refresh"
+    assert len(world.stored) == 2500
+
+
+async def test_the_dense_vectors_are_float32_rows() -> None:
+    world = World()
+    vs = make_store(world)
+    await vs._write_and_verify(docs(120), "rec-1", "c")
+    assert world.dtypes == {"float32"}
+
+
+async def test_no_id_is_read_before_every_flush_is_acknowledged() -> None:
+    world = World()
+    world.store_delay = 0.01
+    vs = make_store(world)
+    await vs._write_and_verify(docs(1200), "rec-1", "c")
+    first_read = world.order.index("read")
+    assert [o for o in world.order[:first_read] if o.startswith("upsert")] == [f"upsert{i}" for i in range(1, len(world.upserts) + 1)]
+
+
+async def test_precision_is_verified_and_confirmed_once_per_flush() -> None:
+    world = World()
+    vs = make_store(world)
+
+    async def embed(texts, record_id, witnessed=None, **_kw):  # noqa: ANN202
+        witnessed.append(("fp32", False))
+        return [[0.5] * DIM for _ in texts]
+
+    vs._embed_documents_with_retry = AsyncMock(side_effect=embed)
+    await vs._write_and_verify(docs(2500), "rec-1", "c")
+    assert vs._guard.verify_batch.await_count == 5, "today: one per 50-document batch (50)"
+    assert vs._confirm_batch.await_count == 5
+
+
+async def test_the_embedding_does_not_wait_for_the_store() -> None:
+    world = World()
+    world.store_delay = 0.5
+    vs = make_store(world)
+    async with PointWriter(vs.vector_db_service, "c", dims=DIM) as writer:
+        t = time.perf_counter()
+        await vs._embed_and_upsert_documents(docs(50), "rec-1", "c", fence=fence_stub(), writer=writer)
+        assert time.perf_counter() - t < 0.2, "a batch hands its points over and goes on to the next embed"
+        await writer.drain()
+    assert world.upserts == [50]
+
+
+async def test_a_local_embedder_alternates_embed_and_write() -> None:
+    world = World()
+    vs = make_store(world, local=True)
+    with patch.object(vsmod, "_LOCAL_CPU_DOCUMENT_BATCH_SIZE", 10), patch.object(vsmod, "_LOCAL_CPU_DOCUMENT_BATCH_CHARS", 10_000):
+        await vs._write_and_verify(docs(30), "rec-1", "c")
+    writes = [o for o in world.order if o != "read"]
+    assert writes == ["embed", "upsert1", "embed", "upsert2", "embed", "upsert3"]
+
+
+async def test_a_batch_that_fails_after_three_were_pushed_writes_their_points_first() -> None:
+    world = World()
+    vs = make_store(world)
+    calls = 0
+
+    async def embed(texts, record_id, witnessed=None, **_kw):  # noqa: ANN202
+        nonlocal calls
+        calls += 1
+        if calls == 4:
+            await asyncio.sleep(0.05)
+            raise RuntimeError("provider error")
+        return [[0.5] * DIM for _ in texts]
+
+    vs._embed_documents_with_retry = AsyncMock(side_effect=embed)
+    with pytest.raises(VectorStoreError) as err:
+        await vs._write_and_verify(docs(200), "rec-1", "c")
+    assert err.value.details["batch_index"] == 3
+    assert len(world.stored) == 150, "the points already embedded and paid for are written before the error is raised"
+
+
+async def test_a_flush_that_fails_fails_the_record_without_further_embedding() -> None:
+    world = World()
+    world.fail_on = {1}
+    world.store_delay = 0.02
+    vs = make_store(world)
+    with pytest.raises(VectorStoreError):
+        await vs._write_and_verify(docs(3000), "rec-1", "c")
+    assert vs._embed_documents_with_retry.await_count < 60
+
+
+# -- the completion check ---------------------------------------------------------------------------------------------
+
+
+class Apply:
+    """The apply path: a lease is held and the record is passed."""
+
+    def __init__(self) -> None:
+        self.handle = MagicMock(confirm=AsyncMock(return_value=True))
+
+    def __enter__(self):
+        self.token = vsmod._HELD_LEASE.set(self.handle)
+        return self
+
+    def __exit__(self, *a):
+        vsmod._HELD_LEASE.reset(self.token)
+
+
+@pytest.fixture
+def fast_deadline(monkeypatch):
+    monkeypatch.setattr(vsmod, "_WRITE_VERIFY_DEADLINE_S", 0.4)
+
+
+async def test_ids_that_appear_during_the_poll_are_not_written_again(fast_deadline) -> None:
+    world = World()
+    vs = make_store(world)
+    d = docs(300)
+    # every id is invisible to its first two reads: replica lag
+    ids = [vsmod.deterministic_point_id(x.metadata, x.page_content, fence_stub()) for x in d]
+    world.hidden = {i: 2 for i in ids}
+    vs._run_superseded = AsyncMock(return_value=False)
+    with Apply():
+        await vs._write_and_verify(d, "rec-1", "c", fence=fence_stub(), record=MagicMock())
+    assert sum(world.upserts) == 300, "no re-send"
+    assert len(world.id_reads) >= 3
+
+
+async def test_exactly_the_missing_documents_are_sent_again_under_the_lease(fast_deadline) -> None:
+    world = World()
+    vs = make_store(world)
+    fence = fence_stub()
+    d = docs(100)
+    lost = {vsmod.deterministic_point_id(x.metadata, x.page_content, fence) for x in d[10:14]}
+    world.lose = set(lost)
+    vs._run_superseded = AsyncMock(return_value=False)
+    real_upsert = vs.vector_db_service.upsert_points.side_effect
+
+    async def heal(collection_name, points):  # noqa: ANN202
+        if world.upserts:
+            world.lose = set()  # the second write lands
+        await real_upsert(collection_name, points)
+
+    vs.vector_db_service.upsert_points.side_effect = heal
+    with Apply() as lease, patch.object(vsmod, "_require_lease", AsyncMock()) as require:
+        await vs._write_and_verify(d, "rec-1", "c", fence=fence, record=MagicMock())
+    assert world.upserts == [100, 4]
+    assert require.await_count == 1
+    assert len(world.stored) == 100
+    del lease
+
+
+async def test_still_missing_after_the_resend_fails_naming_the_count(fast_deadline) -> None:
+    world = World()
+    vs = make_store(world)
+    fence = fence_stub()
+    d = docs(20)
+    world.lose = {vsmod.deterministic_point_id(x.metadata, x.page_content, fence) for x in d[:3]}
+    vs._run_superseded = AsyncMock(return_value=False)
+    with Apply(), patch.object(vsmod, "_require_lease", AsyncMock()):
+        with pytest.raises(IndexingError, match=r"3 of 20 points are missing after a re-send"):
+            await vs._write_and_verify(d, "rec-1", "c", fence=fence, record=MagicMock())
+
+
+async def test_a_strong_read_that_raises_falls_back_to_one_default_read(fast_deadline) -> None:
+    world = World()
+    world.strong_error = RuntimeError("not enough active replicas")
+    vs = make_store(world)
+    await vs._write_and_verify(docs(40), "rec-1", "c")
+    assert world.upserts == [40] and len(world.id_reads) == 1
+
+
+async def test_a_default_read_that_raises_too_propagates(fast_deadline) -> None:
+    world = World()
+    world.strong_error = RuntimeError("replicas")
+    vs = make_store(world)
+    vs.vector_db_service.existing_point_ids.side_effect = ConnectionError("store down")
+    with pytest.raises(ConnectionError):
+        await vs._write_and_verify(docs(10), "rec-1", "c")
+
+
+async def test_a_record_deleted_meanwhile_is_not_written_again_and_does_not_fail(fast_deadline) -> None:
+    world = World()
+    vs = make_store(world)
+    fence = fence_stub()
+    d = docs(10)
+    world.lose = {vsmod.deterministic_point_id(x.metadata, x.page_content, fence) for x in d}
+    async def get_document(*a, **k):  # noqa: ANN202
+        return {"_key": "rec-1"} if not world.upserts else None  # present for the batches, gone once they were written
+
+    vs.graph_provider.get_document = AsyncMock(side_effect=get_document)
+    vs._run_superseded = AsyncMock(return_value=False)  # so only the record's absence can end the check without a re-send
+    with Apply(), patch.object(vsmod, "_require_lease", AsyncMock()) as require:
+        await vs._write_and_verify(d, "rec-1", "c", fence=fence, record=MagicMock())
+    assert world.upserts == [10]
+    assert require.await_count == 0, "the record is gone: no re-send, so no lease is asked for"
+
+
+async def test_an_unowned_writer_reports_what_is_missing_and_never_writes_again(fast_deadline) -> None:
+    world = World()
+    vs = make_store(world)
+    fence = fence_stub()
+    d = docs(10)
+    world.lose = {vsmod.deterministic_point_id(x.metadata, x.page_content, fence) for x in d[:2]}
+    await vs._write_and_verify(d, "rec-1", "c", fence=fence)  # no lease, no record: the summary and class-unit writers
+    assert world.upserts == [10]
+
+
+async def test_a_newer_revision_is_not_overwritten_by_a_resend(fast_deadline) -> None:
+    world = World()
+    vs = make_store(world)
+    fence = fence_stub()
+    d = docs(10)
+    world.lose = {vsmod.deterministic_point_id(x.metadata, x.page_content, fence) for x in d[:2]}
+    vs._run_superseded = AsyncMock(return_value=True)
+    with Apply():
+        await vs._write_and_verify(d, "rec-1", "c", fence=fence, record=MagicMock())
+    assert world.upserts == [10]
+
+
+async def test_a_resumed_run_that_misses_a_point_fails_even_without_a_lease(fast_deadline) -> None:
+    world = World()
+    vs = make_store(world)
+    fence = fence_stub()
+    d = docs(10)
+    ids = [vsmod.deterministic_point_id(x.metadata, x.page_content, fence) for x in d]
+    attempt = MagicMock()
+    vs._drop_points_of_other_runs = AsyncMock()
+    with pytest.raises(IndexingError, match="incomplete"):
+        await vs._fence_and_verify(attempt, "key", ids, "rec-1", "vr-1", "c", "org-1", documents=d, fence=fence)
+
+
+def test_rows_are_a_matrix_view_and_a_ragged_batch_still_converts() -> None:
+    rows = vsmod._float32_rows([[0.1] * 4, [0.2] * 4])
+    assert all(r.dtype == np.float32 and r.shape == (4,) for r in rows)
+    assert rows[0].base is rows[1].base
+    ragged = vsmod._float32_rows([[0.1] * 4, [0.2] * 3])
+    assert [r.shape for r in ragged] == [(4,), (3,)]
+
+
+async def test_a_provider_that_drops_an_empty_text_writes_nothing_instead_of_shifting_vectors() -> None:
+    # An empty chunk between two real ones: the ids count it, so a provider that skips it returns one vector fewer, and without the
+    # check every later text would take its neighbour's vector.
+    world = World()
+    vs = make_store(world)
+    batch = docs(5)
+    batch[2] = Document(page_content="", metadata=batch[2].metadata)
+
+    async def embed(texts, record_id, witnessed=None, **_kw):  # noqa: ANN202
+        return [[float(i)] * DIM for i, t in enumerate(texts) if t]
+
+    vs._embed_documents_with_retry = AsyncMock(side_effect=embed)
+    with pytest.raises(VectorStoreError) as err:
+        await vs._write_and_verify(batch, "rec-1", "c")
+    assert "4 dense and 5 sparse vectors for 5 texts" in err.value.details["error"]
+    assert world.upserts == [] and world.stored == {}
+
+
+async def test_an_empty_text_that_the_provider_answers_keeps_its_own_vector_and_position() -> None:
+    world = World()
+    vs = make_store(world)
+    batch = docs(5)
+    batch[2] = Document(page_content="", metadata=batch[2].metadata)
+
+    async def embed(texts, record_id, witnessed=None, **_kw):  # noqa: ANN202
+        return [[float(i)] * DIM for i, _ in enumerate(texts)]
+
+    vs._embed_documents_with_retry = AsyncMock(side_effect=embed)
+    await vs._write_and_verify(batch, "rec-1", "c")
+    by_block = {p.payload["metadata"]["blockId"]: float(p.dense_vector[0]) for p in world.stored.values()}
+    assert by_block == {f"b{i}": float(i) for i in range(5)}

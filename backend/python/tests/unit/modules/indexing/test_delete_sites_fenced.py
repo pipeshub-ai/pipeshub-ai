@@ -201,7 +201,7 @@ def _sites(store: VectorStore) -> dict[str, object]:
     return {
         "delete_blocks_by_ids": lambda: store.delete_blocks_by_ids({"b"}, VRID, COLL, org_id=ORG),
         "delete_embeddings": lambda: store.delete_embeddings(VRID, COLL, org_id=ORG),
-        "_fence_and_verify": lambda: store._fence_and_verify(attempt, "key", [], "rec", VRID, COLL, ORG),
+        "_fence_and_verify": lambda: store._fence_and_verify(attempt, "key", [], "rec", VRID, COLL, ORG, documents=[], fence=MagicMock()),
         "orphan_release": lambda: VectorStore._cleanup_orphaned_embeddings_if_needed(store, "rec", VRID, ORG, MagicMock(md5_hash=None)),
     }
 

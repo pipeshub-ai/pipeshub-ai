@@ -19,6 +19,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import openai
 import pytest
 
+from tests.support.write_batch import with_write_path_defaults
+
 from app.exceptions.indexing_exceptions import (
     DocumentProcessingError,
     EmbeddingError,
@@ -50,7 +52,7 @@ def _make_vectorstore(supports_sparse=False):
     from app.modules.transformers.vectorstore import VectorStore
     from app.services.vector_db.models import VectorDBCapabilities
 
-    vdb = AsyncMock()
+    vdb = with_write_path_defaults(AsyncMock())
     caps = VectorDBCapabilities(
         supports_sparse_vectors=supports_sparse,
         supports_server_side_text_search=False,
@@ -1468,7 +1470,7 @@ def _make_vectorstore_p1(supports_sparse=False):
     """Full-featured VectorStore with all async DB calls mocked."""
     from app.modules.transformers.vectorstore import VectorStore
 
-    vdb = AsyncMock()
+    vdb = with_write_path_defaults(AsyncMock())
     caps = VectorDBCapabilities(
         supports_sparse_vectors=supports_sparse,
         supports_server_side_text_search=False,
@@ -1505,7 +1507,7 @@ def _make_vectorstore_p1(supports_sparse=False):
 
     # Dense embeddings pre-configured
     dense = MagicMock()
-    dense.aembed_documents = AsyncMock(return_value=[[0.1] * 1024])
+    dense.aembed_documents = AsyncMock(side_effect=lambda texts, **_k: [[0.1] * 1024 for _ in texts])
     dense.aembed_query = AsyncMock(return_value=[0.1] * 1024)
     vs.dense_embeddings = dense
     vs.embedding_provider = None

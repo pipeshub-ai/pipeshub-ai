@@ -29,6 +29,7 @@ from tests.unit.modules.transformers.test_vectorstore_precision_records import (
     _store,
 )
 from tests.unit.services.vector_db.test_collection_pin import _FakeDb
+from tests.support.write_batch import write_batch
 
 log = logging.getLogger("epoch-ids")
 
@@ -72,7 +73,7 @@ async def _race(store, db: _FakeDb, *, server: bool):  # noqa: ANN202
         if not fired:
             fired.append(True)
             await _reset_the_collection(store, db)
-            await store._embed_and_upsert_documents(documents, "rec-1", RECORDS)  # the re-index, under the new epoch
+            await write_batch(store, documents, "rec-1", RECORDS)  # the re-index, under the new epoch
         return await real(texts)
 
     store._compute_sparse_embeddings = sparse_then_rewrite
@@ -92,10 +93,10 @@ async def test_a_stale_batch_does_not_replace_the_point_a_later_batch_wrote_for_
     documents = await _race(store, db, server=server)
     if server:
         with pytest.raises(Exception) as caught:
-            await store._embed_and_upsert_documents(documents, "rec-1", RECORDS)
+            await write_batch(store, documents, "rec-1", RECORDS)
         assert precision_flip_in(caught.value) is not None  # the stale batch is handed back
     else:
-        await store._embed_and_upsert_documents(documents, "rec-1", RECORDS)
+        await write_batch(store, documents, "rec-1", RECORDS)
     new = await store._guard._pins.epochs.capture(RECORDS)
     assert new.token.startswith(RESET_TOKEN_PREFIX)
     survivors = {p["id"] for p in db.points}
@@ -114,7 +115,7 @@ async def test_control_with_the_epoch_out_of_the_id_the_stale_batch_replaces_the
         store.dense_embeddings.aembed_documents = AsyncMock(return_value=[[0.1, 0.2]])
     documents = await _race(store, db, server=server)
     with contextlib.suppress(PrecisionFlip):  # the stale batch is refused; what it left is checked below
-        await store._embed_and_upsert_documents(documents, "rec-1", RECORDS)
+        await write_batch(store, documents, "rec-1", RECORDS)
     new = await store._guard._pins.epochs.capture(RECORDS)
     later = [p for p in db.points if p["embedEpoch"] == new.token]
     # the violation: the one point is the stale batch's (or was removed with it), never the later batch's

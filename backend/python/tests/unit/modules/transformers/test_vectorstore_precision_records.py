@@ -29,7 +29,7 @@ ORG, VRID = "o1", "vr-1"
 class _Server(EmbeddingServerEmbeddings):
     def __init__(self, precision: str) -> None:
         self.model = "m"
-        self.aembed_documents_witnessed = AsyncMock(return_value=([[0.1, 0.2]], precision, False))
+        self.aembed_documents_witnessed = AsyncMock(side_effect=lambda texts, **_k: ([[0.1, 0.2] for _ in texts], precision, False))
 
     def bulk_gate(self):  # noqa: ANN202
         return None
@@ -57,7 +57,7 @@ def _store(db: _FakeDb, serving: str):  # noqa: ANN202
     async def upsert(collection_name, points):  # noqa: ANN202
         for p in points:
             meta = p.payload["metadata"]
-            db.points.append({"orgId": meta.get("orgId"), "virtualRecordId": meta.get("virtualRecordId"), "embedPrecision": meta.get("embedPrecision")})
+            db.points.append({"id": p.id, "orgId": meta.get("orgId"), "virtualRecordId": meta.get("virtualRecordId"), "embedPrecision": meta.get("embedPrecision")})
             store.stored.append(meta.get("embedPrecision"))
 
     db.upsert_points = upsert

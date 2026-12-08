@@ -34,11 +34,13 @@ from collections.abc import (
     Iterable,
     Iterator,
     Mapping,
+    Sequence,
 )
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, List, Optional, Tuple
 
+import numpy as np
 import openai
 from langchain_core.documents import Document
 
@@ -112,6 +114,7 @@ from app.modules.transformers.code_units import (
     residue_pieces,
 )
 from app.modules.transformers import embed_admission
+from app.modules.transformers.point_writer import PointWriter, PrecisionKey
 from app.modules.transformers.transformer import TransformContext, Transformer
 from app.modules.transformers.vector_budget import ids_extra_bytes, membership_id_count, point_charge, sparse_extra_bytes
 from app.services.embeddings.multimodal.config import MultimodalProviderConfig
@@ -119,7 +122,7 @@ from app.services.embeddings.multimodal.interface import ImageEmbeddingResult
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.llm_gateway import wire
 from app.services.llm_gateway.embedding_gateway import get_embedding_gateway, retry_after_of
-from app.services.llm_gateway.limiter import ReservationHold
+from app.services.llm_gateway.limiter import Reservation, ReservationHold
 from app.services.llm_gateway.rate_bucket import RepackNeeded
 from app.services.spend_guard.retry_policy import RetryKind
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
@@ -153,6 +156,11 @@ from app.services.vector_db.membership import (
     vector_point_payload,
 )
 from app.services.vector_db.models import SparseVector, VectorChunkPayload, VectorPoint
+from app.telemetry.modules.vector_write_metrics import (
+    VECTOR_WRITE_RESENT_POINTS,
+    VECTOR_WRITE_VERIFY_DEGRADED,
+    VECTOR_WRITE_VERIFY_MISSING,
+)
 from app.services.vector_db.precision_guard import (
     UNCONFIRMED_WRITE,
     PrecisionGuard,
@@ -318,6 +326,27 @@ _TOKEN_BATCH_MAX_TOKENS = 25_000
 # deleted inside the window costs at most that much extra embedding; its
 # points are still removed by _cleanup_orphaned_embeddings_if_needed.
 _RECORD_PRESENCE_MAX_AGE_S = 2.0
+# Points per flush, flushes in flight per record, how long a partial buffer waits for company, and how long the completion check
+# polls for points the store has not shown yet. A value that is not a number in range is an error naming the variable, never a
+# silent default; 0 is accepted only where it means something (no linger timer, no polling).
+def _write_knob(name: str, default: float, *, minimum: float, maximum: float | None = None, whole: bool = True) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw) if whole else float(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a number, got {raw!r}") from None
+    if value < minimum or (maximum is not None and value > maximum):
+        bound = f"at least {minimum:g}" if maximum is None else f"between {minimum:g} and {maximum:g}"
+        raise ValueError(f"{name} must be {bound}, got {raw!r}")
+    return value
+
+
+_WRITE_BATCH_POINTS = int(_write_knob("VECTOR_WRITE_BATCH_POINTS", 500, minimum=1, maximum=500))
+_WRITE_INFLIGHT = int(_write_knob("VECTOR_WRITE_INFLIGHT", 2, minimum=1))
+_WRITE_LINGER_S = _write_knob("VECTOR_WRITE_LINGER_MS", 1000, minimum=0) / 1000.0  # 0: no timer, a partial buffer leaves at drain or under pressure
+_WRITE_VERIFY_DEADLINE_S = _write_knob("VECTOR_WRITE_VERIFY_DEADLINE_S", 2.0, minimum=0, whole=False)  # 0: one read, no polling
 
 # Ids per existence request: bounds the request on every backend (one mget, one pipeline, one query).
 _EXISTENCE_CHUNK = 500
@@ -1360,16 +1389,20 @@ async def _fenced(what: str) -> AsyncIterator[None]:
 
 @contextlib.asynccontextmanager
 async def hold_virtual_record(owner: str, org_id: str | None, virtual_record_id: str | None) -> AsyncIterator[None]:
-    """Hold the lease on the virtual record for the body (unless this task already holds it, or none is bound), with the handle
-    published so every delete under it confirms the lease. A wait past the limit, or a lost lease, is a ``VirtualRecordBusy``."""
-    from app.modules.indexing.vrid_guard import guarded_scope, is_guarded, lease_key
+    """Hold the lease on the virtual record for the body (unless this task already holds it), with the handle
+    published so every delete under it confirms the lease. Without a lease manager the process-local lock of ``guard_virtual_record``
+    stands in. A wait past the limit, or a lost lease, is a ``VirtualRecordBusy``."""
+    from app.modules.indexing.vrid_guard import guard_virtual_record, guarded_scope, is_guarded, lease_key
 
     leases = VectorStore.vrid_leases
-    if (
-        _HELD_LEASE.get() is not None or is_guarded(org_id, virtual_record_id)
-        or leases is None or not leases.bound or not org_id or not virtual_record_id
-    ):
+    if _HELD_LEASE.get() is not None or is_guarded(org_id, virtual_record_id) or not org_id or not virtual_record_id:
         yield
+        return
+    if leases is None or not leases.bound:
+        # No lease manager (tests, one process without distributed concurrency): the guard's process-local lock, so two runs of one
+        # virtual record in this process never interleave. Other processes are not excluded in this mode.
+        async with guard_virtual_record(owner, org_id, virtual_record_id):
+            yield
         return
     try:
         async with leases.hold(
@@ -1568,6 +1601,17 @@ def _unknown_clock_seconds() -> float:
 
 _WITNESS_MAX_AGE_SECONDS = 5.0
 INT8_INTENT = "int8-w"
+
+
+def _float32_rows(vectors: Sequence[Sequence[float]]) -> list[Any]:
+    """The batch's dense vectors as float32 rows of one matrix: 4 bytes per dimension, and the provider's lists are free once the caller drops them."""
+    try:
+        matrix = np.asarray(vectors, dtype=np.float32)
+    except ValueError:  # rows of different lengths: the store decides what that means
+        return [np.asarray(v, dtype=np.float32) for v in vectors]
+    if matrix.ndim != 2:
+        return [np.asarray(v, dtype=np.float32) for v in vectors]
+    return list(matrix)
 
 
 def _bound_org() -> str | None:
@@ -2293,7 +2337,7 @@ class VectorStore(Transformer):
             own = _PointLog()
             handle = _POINTED.set(own)
             try:
-                await self._process_document_chunks([summary_doc], record_id, collection_name)
+                await self._write_and_verify([summary_doc], record_id, collection_name)
             finally:
                 _POINTED.reset(handle)
                 reset_membership_context(tokens)
@@ -2350,7 +2394,7 @@ class VectorStore(Transformer):
         collection_name = await self._collection_with_model(org_id, record)
         tokens = await self._bind_membership(virtual_record_id, org_id=org_id)
         try:
-            await self._process_document_chunks(documents, record_id, collection_name)
+            await self._write_and_verify(documents, record_id, collection_name)
             stale = await self._drop_superseded_units(
                 documents, groups, await stored_now(), record_id, virtual_record_id, org_id, context, collection_name,
             ) if stored_now else set()
@@ -2382,7 +2426,7 @@ class VectorStore(Transformer):
             # Nothing else would remove them: no stored metadata names these ids any more.
             await self.delete_blocks_by_ids(stale, virtual_record_id, collection_name, org_id=org_id)
         if residue_now and code_residue_block_id(virtual_record_id) in stale:
-            await self._process_document_chunks(residue_now, record_id, collection_name)
+            await self._write_and_verify(residue_now, record_id, collection_name)
         return stale
 
     async def virtual_records_with_residue_units(self, records: list[tuple[str, str, object]]) -> set[str]:
@@ -3339,9 +3383,10 @@ class VectorStore(Transformer):
         presence: Optional["_RecordPresence"] = None,
         fence: Fence | None = None,
         *,
+        writer: PointWriter,
         sparse: list[SparseVector | None] | None = None,
     ) -> None:
-        """Embed a batch of LangChain Documents and upsert to the vector DB.
+        """Embed a batch of LangChain Documents and hand its points to the record's writer.
 
         Guard: aborts if the record was deleted mid-flight (race condition fix
         restored from commit 839a29499). ``presence`` shares that check across
@@ -3358,6 +3403,7 @@ class VectorStore(Transformer):
             )
             return
 
+        writer.raise_if_failed()  # a flush of this record failed: embedding more of it is paid work nobody will use
         texts = [doc.page_content for doc in documents]
         # The epoch of the collection this batch is accepted under, read before it is embedded: a cleanup that
         # drops the collection meanwhile moves it, and the batch then claims and confirms nothing.
@@ -3388,19 +3434,13 @@ class VectorStore(Transformer):
                 )
         except RepackNeeded as repack:
             hold.release()
-            await self._embed_repacked(documents, sparse, repack, record_id, collection_name, presence, fence)
+            await self._embed_repacked(documents, sparse, repack, record_id, collection_name, presence, fence, writer)
             return
         except BaseException:
             hold.release()
             raise
-        reservation = hold.take()
-        try:
-            await self._write_embedded_batch(
-                documents, sparse, dense_embeddings, witnessed, reservation, record_id, collection_name, guard, fence,
-            )
-        finally:
-            if reservation is not None:
-                reservation.release()
+        # The writer owns the reservation from the push, and `_write_embedded_batch` releases it when it never gets that far.
+        await self._write_embedded_batch(documents, sparse, dense_embeddings, witnessed, hold.take(), record_id, fence, writer)
 
     async def _embed_repacked(
         self,
@@ -3411,6 +3451,7 @@ class VectorStore(Transformer):
         collection_name: str,
         presence: Optional["_RecordPresence"],
         fence: Fence | None,
+        writer: PointWriter,
     ) -> None:
         """A batch costs more than 60 s of the enforced limit: send it in parts that fit, one after the other.
 
@@ -3421,7 +3462,7 @@ class VectorStore(Transformer):
         )
         for start, part in parts:
             await self._embed_and_upsert_documents(
-                part, record_id, collection_name, presence, fence, sparse=sparse[start:start + len(part)],
+                part, record_id, collection_name, presence, fence, writer=writer, sparse=sparse[start:start + len(part)],
             )
 
     async def _write_embedded_batch(
@@ -3430,55 +3471,56 @@ class VectorStore(Transformer):
         sparse_embeddings: list[SparseVector | None],
         dense_embeddings: List[List[float]],
         witnessed: list[tuple[str, bool]],
-        reservation: Any,  # noqa: ANN401 - a Reservation or None
+        reservation: Reservation | None,
         record_id: str,
-        collection_name: str,
-        guard: Any,  # noqa: ANN401 - the precision guard
         fence: Fence,
+        writer: PointWriter,
     ) -> None:
-
-        # The precision of this batch is compared with the index's, right before anything is written.
-        batch_precision: str | None = None
-        if witnessed:
-            batch_precision, batch_fallback = witnessed[-1]
-            await self._precision_guard().verify_batch(
-                collection_name, _bound_org(), batch_precision,
-                fallback=batch_fallback, intent=INT8_INTENT, fence=fence,
-            )
-
-        # Added after the id is derived from the metadata, so it never changes an id.
-        attempt = current_attempt()
-        stamp = (attempt.stamp if attempt is not None else None) or {}
-        # The weights that made this batch, as its own response said: every point carries it, fp32 too.
-        precision_stamp = {POINT_PRECISION: batch_precision} if batch_precision else {}
-        if batch_precision:  # a provider that does not witness its weights is not confirmed after the write, so its points are not tagged
-            precision_stamp[POINT_EPOCH] = fence.token
-        points: List[VectorPoint] = [
-            VectorPoint(
-                id=deterministic_point_id(doc.metadata, doc.page_content, fence),
-                dense_vector=dense,
-                sparse_vector=sparse,
-                payload=vector_point_payload(
-                    {**{k: v for k, v in doc.metadata.items() if k != _SPARSE_EXTRA}, **stamp, **precision_stamp},
-                    doc.page_content,
-                ),
-            )
-            for doc, dense, sparse in zip(documents, dense_embeddings, sparse_embeddings)
-        ]
-        if reservation is not None:
-            # The reservation covered the provider's lists in flight; what the points hold is never more (it only shrinks).
-            reservation.resize_down(min(reservation.nbytes, sum(point_charge(p) for p in points)))
-        with stage("vector.upsert", detail=f"{len(points)} points"):
-            await self.vector_db_service.upsert_points(
-                collection_name=collection_name, points=points
-            )
-        if batch_precision and fence is not None:
-            await self._confirm_batch(guard, collection_name, batch_precision, fence, documents)
-        _note_points(points)
-        progress = current_progress()
-        if progress is not None:
-            progress.beat(len(points))
-            await progress.report()
+        """Build the batch's points and push them. Takes over ``reservation``: it is released here unless ``push`` was reached,
+        and from the push on the writer owns it."""
+        owned = reservation
+        try:
+            if len(dense_embeddings) != len(documents) or len(sparse_embeddings) != len(documents):
+                # A provider that drops an empty text shifts every later vector onto the wrong document: nothing is written.
+                raise EmbeddingError(
+                    f"The embedding provider returned {len(dense_embeddings)} dense and {len(sparse_embeddings)} sparse vectors "
+                    f"for {len(documents)} texts (record {record_id})"
+                )
+            batch_precision: str | None = None
+            batch_fallback = False
+            if witnessed:
+                batch_precision, batch_fallback = witnessed[-1]
+            # Added after the id is derived from the metadata, so it never changes an id.
+            attempt = current_attempt()
+            stamp = (attempt.stamp if attempt is not None else None) or {}
+            # The weights that made this batch, as its own response said: every point carries it, fp32 too.
+            precision_stamp = {POINT_PRECISION: batch_precision} if batch_precision else {}
+            if batch_precision:  # a provider that does not witness its weights is not confirmed after the write, so its points are not tagged
+                precision_stamp[POINT_EPOCH] = fence.token
+            rows = _float32_rows(dense_embeddings)
+            points: List[VectorPoint] = [
+                VectorPoint(
+                    id=deterministic_point_id(doc.metadata, doc.page_content, fence),
+                    dense_vector=dense,
+                    sparse_vector=sparse,
+                    payload=vector_point_payload(
+                        {**{k: v for k, v in doc.metadata.items() if k != _SPARSE_EXTRA}, **stamp, **precision_stamp},
+                        doc.page_content,
+                    ),
+                )
+                for doc, dense, sparse in zip(documents, rows, sparse_embeddings, strict=True)
+            ]
+            del rows, dense_embeddings
+            if owned is not None:
+                # The reservation covered the provider's lists in flight; what the points hold is never more, so this only shrinks.
+                owned.resize_down(sum(point_charge(p) for p in points))
+            key = PrecisionKey(batch_precision, fence.token if batch_precision else None, batch_fallback)
+            handed, owned = owned, None
+            with stage("vector.upsert", detail=f"{len(points)} points"):
+                await writer.push(points, documents, handed, key)
+        finally:
+            if owned is not None:
+                owned.release()
 
     async def _still_present(self, presence: "_RecordPresence", record_id: str) -> bool:
         """Checked before an epoch is captured: a capture creates the collection's epoch when it has none, so a run of a
@@ -3491,6 +3533,34 @@ class VectorStore(Transformer):
             raise VectorStoreError("Failed to read the record before embedding", details={"error": str(e)}) from e
         self.logger.warning(f"Record {record_id} not found, or its org is deleted, before embedding — skipping it")
         return False
+
+    def _point_writer(self, collection_name: str, fence: Fence, *, passthrough: bool = False) -> PointWriter:
+        """The writer one record's batches go through: each flush checks the precision pin, writes, confirms and notes its points."""
+        guard = self._precision_guard()
+
+        async def verify(key: PrecisionKey) -> None:
+            # The precision of this flush's points is compared with the index's, right before anything is written.
+            await guard.verify_batch(
+                collection_name, _bound_org(), key.precision,
+                fallback=key.fallback, intent=INT8_INTENT, fence=fence,
+            )
+
+        async def confirm(key: PrecisionKey, docs: list[Document]) -> None:
+            await self._confirm_batch(guard, collection_name, key.precision, fence, docs)
+
+        async def on_ack(points: list[VectorPoint]) -> None:
+            _note_points(points)
+            progress = current_progress()
+            if progress is not None:
+                progress.beat(len(points))
+                await progress.report()
+
+        return PointWriter(
+            self.vector_db_service, collection_name, dims=self.embedding_size or 0,
+            verify=verify, confirm=confirm, on_ack=on_ack,
+            batch_points=_WRITE_BATCH_POINTS, inflight=_WRITE_INFLIGHT, linger_s=_WRITE_LINGER_S,
+            passthrough=passthrough,
+        )
 
     async def _process_document_chunks(
         self,
@@ -3518,73 +3588,181 @@ class VectorStore(Transformer):
             else (_DEFAULT_DOCUMENT_BATCH_SIZE, _DEFAULT_DOCUMENT_BATCH_CHARS)
         )
 
-        async def process_batch(batch_start: int, batch: List[Document]) -> int:
-            await self._embed_and_upsert_documents(
-                batch, record_id, collection_name, presence, fence
-            )
-            return len(batch)
-
-        limiter = None if use_local_sequential else embed_admission.limiter_for(self.dense_embeddings)
-        cap_tokens, cap_documents = embed_admission.batch_caps(limiter) if limiter is not None else (None, None)
-        if cap_tokens is not None:
-            # One request is at most half a second of the key's rate (a text over it is sent alone).
-            batches = await to_thread_in(
-                _RECORD_CPU,
-                _batch_documents_by_tokens,
-                langchain_document_chunks,
-                min(cap_documents or _TOKEN_BATCH_MAX_DOCUMENTS, _TOKEN_BATCH_MAX_DOCUMENTS if self._packs_by_tokens_under_limit() else max_documents),
-                min(cap_tokens, _TOKEN_BATCH_MAX_TOKENS),
-            )
-        elif cap_documents is not None:
-            batches = _batch_documents_by_size(langchain_document_chunks, min(max_documents, cap_documents), max_chars)
-        elif not use_local_sequential and self._batches_by_tokens():
-            batches = await to_thread_in(
-                _RECORD_CPU,
-                _batch_documents_by_tokens,
-                langchain_document_chunks,
-                _TOKEN_BATCH_MAX_DOCUMENTS,
-                _TOKEN_BATCH_MAX_TOKENS,
-            )
-        else:
-            batches = _batch_documents_by_size(
-                langchain_document_chunks, max_documents, max_chars
-            )
-
-        if use_local_sequential:
-            for idx, (start, batch) in enumerate(batches):
-                try:
-                    await process_batch(start, batch)
-                except PrecisionFlip:
-                    raise
-                except Exception as e:
-                    note(failed_batches=1)  # sequential: the first failure stops the rest
-                    if isinstance(e, NonRetryableError):
-                        raise
-                    raise VectorStoreError(
-                        f"Failed to store batch {idx}",
-                        details={"error": str(e), "batch_index": idx},
-                    ) from e
-        else:
-            # 5 batches at a time per record; under a rate limit the key's window decides (see embed_admission).
-            with embed_admission.RecordSlots(limiter, _DEFAULT_CONCURRENCY_LIMIT) as slots:
-
-                async def limited(start, batch):
-                    async with slots.slot():
-                        return await process_batch(start, batch)
-
-                results = await asyncio.gather(
-                    *[limited(s, b) for s, b in batches], return_exceptions=True
+        async with self._point_writer(collection_name, fence, passthrough=use_local_sequential) as writer:
+            async def process_batch(batch_start: int, batch: List[Document]) -> int:
+                await self._embed_and_upsert_documents(
+                    batch, record_id, collection_name, presence, fence, writer=writer
                 )
-            # Only the first failure is raised; the count says how many batches went with it.
-            note(failed_batches=sum(isinstance(r, Exception) for r in results) or None)
-            for idx, result in enumerate(results):
-                if isinstance(result, (NonRetryableError, PrecisionFlip)):
-                    raise result
-                if isinstance(result, Exception):
-                    raise VectorStoreError(
-                        f"Failed to store batch {idx}",
-                        details={"error": str(result), "batch_index": idx},
-                    ) from result
+                return len(batch)
+
+            limiter = None if use_local_sequential else embed_admission.limiter_for(self.dense_embeddings)
+            cap_tokens, cap_documents = embed_admission.batch_caps(limiter) if limiter is not None else (None, None)
+            if cap_tokens is not None:
+                # One request is at most half a second of the key's rate (a text over it is sent alone).
+                batches = await to_thread_in(
+                    _RECORD_CPU,
+                    _batch_documents_by_tokens,
+                    langchain_document_chunks,
+                    min(cap_documents or _TOKEN_BATCH_MAX_DOCUMENTS, _TOKEN_BATCH_MAX_DOCUMENTS if self._packs_by_tokens_under_limit() else max_documents),
+                    min(cap_tokens, _TOKEN_BATCH_MAX_TOKENS),
+                )
+            elif cap_documents is not None:
+                batches = _batch_documents_by_size(langchain_document_chunks, min(max_documents, cap_documents), max_chars)
+            elif not use_local_sequential and self._batches_by_tokens():
+                batches = await to_thread_in(
+                    _RECORD_CPU,
+                    _batch_documents_by_tokens,
+                    langchain_document_chunks,
+                    _TOKEN_BATCH_MAX_DOCUMENTS,
+                    _TOKEN_BATCH_MAX_TOKENS,
+                )
+            else:
+                batches = _batch_documents_by_size(
+                    langchain_document_chunks, max_documents, max_chars
+                )
+
+            if use_local_sequential:
+                for idx, (start, batch) in enumerate(batches):
+                    try:
+                        await process_batch(start, batch)
+                    except PrecisionFlip:
+                        raise
+                    except Exception as e:
+                        note(failed_batches=1)  # sequential: the first failure stops the rest
+                        if isinstance(e, NonRetryableError):
+                            raise
+                        raise VectorStoreError(
+                            f"Failed to store batch {idx}",
+                            details={"error": str(e), "batch_index": idx},
+                        ) from e
+                await writer.drain()
+            else:
+                # 5 batches at a time per record; under a rate limit the key's window decides (see embed_admission).
+                with embed_admission.RecordSlots(limiter, _DEFAULT_CONCURRENCY_LIMIT) as slots:
+
+                    async def limited(start, batch):
+                        async with slots.slot():
+                            return await process_batch(start, batch)
+
+                    results = await asyncio.gather(
+                        *[limited(s, b) for s, b in batches], return_exceptions=True
+                    )
+                # Only the first failure is raised; the count says how many batches went with it.
+                note(failed_batches=sum(isinstance(r, Exception) for r in results) or None)
+                failed = [r for r in results if isinstance(r, BaseException)]
+                if failed and not any(isinstance(r, asyncio.CancelledError) for r in failed) and not writer.failed:
+                    # The points of the batches that did embed were paid for: write them, then raise the batch's error.
+                    with contextlib.suppress(Exception):
+                        await writer.drain()
+                for idx, result in enumerate(results):
+                    if isinstance(result, (NonRetryableError, PrecisionFlip)):
+                        raise result
+                    if isinstance(result, Exception):
+                        raise VectorStoreError(
+                            f"Failed to store batch {idx}",
+                            details={"error": str(result), "batch_index": idx},
+                        ) from result
+                await writer.drain()
+
+    # ------------------------------------------------------------------
+    # Write and check
+    # ------------------------------------------------------------------
+
+    async def _write_and_verify(
+        self,
+        documents: List[Document],
+        record_id: str,
+        collection_name: str,
+        fence: Fence | None = None,
+        *,
+        record: "Record | None" = None,
+        verify: bool = True,
+    ) -> None:
+        """Write ``documents`` and, once every flush is acknowledged, require every point they name to be there."""
+        if fence is None:
+            presence = _RecordPresence(self.graph_provider, record_id, max_age_s=_RECORD_PRESENCE_MAX_AGE_S)
+            if not await self._still_present(presence, record_id):
+                return
+            fence = await self._precision_guard().capture(collection_name)
+        wanted = {deterministic_point_id(d.metadata, d.page_content, fence): d for d in documents}
+        await self._process_document_chunks(documents, record_id, collection_name, fence)
+        if verify:
+            await self._verify_complete(wanted, record_id, collection_name, fence, record)
+
+    async def _read_ids_strong(self, collection_name: str, ids: list[str]) -> set[str]:
+        """The ids the store has, read at its strongest consistency; when that read fails for any reason, once at the default one."""
+        try:
+            with self.vector_db_service.strong_reads():
+                return await self._existing_ids(collection_name, ids)
+        except Exception as e:
+            VECTOR_WRITE_VERIFY_DEGRADED.inc()
+            self.logger.warning("vector_write.verify_degraded", extra={"error_class": type(e).__name__})
+        return await self._existing_ids(collection_name, ids)
+
+    async def _verify_complete(
+        self,
+        wanted: dict[str, Document],
+        record_id: str,
+        collection_name: str,
+        fence: Fence,
+        record: "Record | None",
+        *,
+        strict: bool = False,
+    ) -> None:
+        """Every wanted point is in the store, or the record does not complete.
+
+        Polls for a short while (a replica may still be catching up), then, when this run holds the virtual record's lease, writes
+        exactly the missing documents again. A run without the lease only reports what is missing, and with ``strict`` (the end of a
+        resumed run, which always failed on a missing point) raises.
+        """
+        if not wanted:
+            return
+        ids = list(wanted)
+        deadline = time.monotonic() + _WRITE_VERIFY_DEADLINE_S
+        missing = set(ids) - await self._read_ids_strong(collection_name, ids)
+        delay = 0.1
+        while missing and time.monotonic() < deadline:
+            await asyncio.sleep(min(delay, max(0.0, deadline - time.monotonic())))
+            delay = min(1.0, delay * 2)
+            missing -= await self._read_ids_strong(collection_name, list(missing))
+        if not missing:
+            return
+        presence = _RecordPresence(self.graph_provider, record_id, max_age_s=0.0)
+        if not await presence.check():
+            return  # the record is gone (or its org): the write path writes nothing more for it
+        if record is None or _HELD_LEASE.get() is None:
+            VECTOR_WRITE_VERIFY_MISSING.inc("unowned", value=float(len(missing)))
+            self.logger.warning("vector_write.verify_missing_unowned", extra={"missing": len(missing), "wanted": len(wanted)})
+            if strict:
+                raise IndexingError(
+                    f"Embedding of record {record_id} is incomplete: {len(missing)} of {len(wanted)} points are missing",
+                    details={"record_id": record_id},
+                )
+            return
+        VECTOR_WRITE_VERIFY_MISSING.inc("after_poll", value=float(len(missing)))
+        if await self._run_superseded(record):
+            return
+        await _require_lease("the completion re-send")
+        resend = [wanted[i] for i in ids if i in missing]
+        await self._process_document_chunks(resend, record_id, collection_name, fence)
+        VECTOR_WRITE_RESENT_POINTS.inc(value=float(len(resend)))
+        deadline = time.monotonic() + _WRITE_VERIFY_DEADLINE_S
+        still = set(missing) - await self._read_ids_strong(collection_name, list(missing))
+        delay = 0.1
+        while still and time.monotonic() < deadline:
+            await asyncio.sleep(min(delay, max(0.0, deadline - time.monotonic())))
+            delay = min(1.0, delay * 2)
+            still -= await self._read_ids_strong(collection_name, list(still))
+        if not still:
+            return
+        if not await presence.check():
+            return
+        VECTOR_WRITE_VERIFY_MISSING.inc("after_resend", value=float(len(still)))
+        raise IndexingError(
+            f"Embedding of record {record_id} is incomplete: {len(still)} of {len(wanted)} points are missing after a re-send",
+            details={"record_id": record_id},
+        )
+
 
     # ------------------------------------------------------------------
     # Resumable embedding
@@ -3635,6 +3813,7 @@ class VectorStore(Transformer):
         virtual_record_id: str,
         collection_name: str,
         org_id: str | None,
+        record: "Record | None" = None,
     ) -> None:
         """Embed ``documents`` so that a retry of this event embeds only what is missing.
 
@@ -3716,7 +3895,8 @@ class VectorStore(Transformer):
             await progress.report(force=True)
 
         if todo:
-            await self._process_document_chunks(todo, record_id, collection_name, fence)
+            # A resumed run checks every wanted point at its end (``_fence_and_verify``), so only a full run checks here.
+            await self._write_and_verify(todo, record_id, collection_name, fence, record=record, verify=not resuming)
         log = _POINTED.get()
         if present and log is not None:  # kept from the interrupted run of this same revision: they are this run's points too
             log.wrote.update(d.metadata["blockId"] for d, pid in zip(documents, point_ids) if pid in present and d.metadata.get("blockId"))
@@ -3727,7 +3907,8 @@ class VectorStore(Transformer):
         if not resuming:
             return
         await self._fence_and_verify(
-            attempt, key, point_ids, record_id, virtual_record_id, collection_name, org_id
+            attempt, key, point_ids, record_id, virtual_record_id, collection_name, org_id,
+            documents=documents, fence=fence, record=record,
         )
 
     async def _drop_points_of_other_runs(
@@ -3754,6 +3935,10 @@ class VectorStore(Transformer):
         virtual_record_id: str,
         collection_name: str,
         org_id: str | None,
+        *,
+        documents: list[Document],
+        fence: Fence,
+        record: "Record | None" = None,
     ) -> None:
         """End of a resumed run: drop points of another revision or setup, and require every wanted point.
 
@@ -3762,17 +3947,9 @@ class VectorStore(Transformer):
         counts as different.
         """
         await self._drop_points_of_other_runs(attempt, key, virtual_record_id, collection_name, org_id)
-        wanted = list(dict.fromkeys(point_ids))
+        wanted = dict(zip(point_ids, documents))
         with stage("vector.exists"):
-            present = await self._existing_ids(collection_name, wanted)
-        if len(present) != len(wanted):
-            if await self._record_is_gone(record_id):
-                return
-            raise IndexingError(
-                f"Embedding of record {record_id} is incomplete: {len(wanted) - len(present)} "
-                f"of {len(wanted)} points are missing",
-                details={"record_id": record_id},
-            )
+            await self._verify_complete(wanted, record_id, collection_name, fence, record, strict=True)
 
     # ------------------------------------------------------------------
     # Embedding creation entry point
@@ -3785,6 +3962,7 @@ class VectorStore(Transformer):
         virtual_record_id: str,
         collection_name: str,
         org_id: str | None = None,
+        record: "Record | None" = None,
     ) -> None:
         if not chunks:
             raise EmbeddingError("No chunks provided for embedding creation")
@@ -3808,7 +3986,7 @@ class VectorStore(Transformer):
         ):
             try:
                 await self._embed_resumably(
-                    attempt, langchain_docs, record_id, virtual_record_id, collection_name, org_id
+                    attempt, langchain_docs, record_id, virtual_record_id, collection_name, org_id, record=record
                 )
             except NonRetryableError:
                 raise
@@ -3844,7 +4022,7 @@ class VectorStore(Transformer):
 
         if langchain_docs:
             try:
-                await self._process_document_chunks(langchain_docs, record_id, collection_name)
+                await self._write_and_verify(langchain_docs, record_id, collection_name, record=record)
             except NonRetryableError:
                 raise
             except Exception as e:
@@ -3969,7 +4147,7 @@ class VectorStore(Transformer):
                     progress.unfinish()
                 else:
                     progress.plan(0, 0)
-            await self._process_document_chunks(docs, record_id, collection_name)
+            await self._write_and_verify(docs, record_id, collection_name, record=record)
             if progress is not None:
                 progress.finish()
 
@@ -4377,7 +4555,7 @@ class VectorStore(Transformer):
                     await self._store_image_points(points, collection_name)
                 await self._check_for_leaks(collection_name, org_id, virtual_record_id)
             else:
-                await self._create_embeddings(documents_to_embed, record_id, virtual_record_id, collection_name, org_id=org_id)
+                await self._create_embeddings(documents_to_embed, record_id, virtual_record_id, collection_name, org_id=org_id, record=record)
 
             if progress is not None:
                 progress.finish()

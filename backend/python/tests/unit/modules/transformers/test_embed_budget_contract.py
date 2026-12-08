@@ -30,6 +30,7 @@ from app.services.llm_gateway.rate_bucket import (
 )
 from app.services.spend_guard.retry_policy import RetryBudget
 from tests.support.vectorstore_world import make_vectorstore as _make_vectorstore
+from tests.support.write_batch import write_batch
 
 pytestmark = pytest.mark.usefixtures("bound_org")
 
@@ -266,9 +267,10 @@ async def test_a_batch_over_the_limit_is_repacked_into_sequential_parts_each_wit
             patch.object(type(vs), "_precision_guard"), \
             patch("app.modules.transformers.vectorstore._RecordPresence"):
         fence = type("F", (), {"token": "t", "point_id": staticmethod(lambda base: base)})()
-        await vs._embed_and_upsert_documents(docs, "rec-1", "col", _Present(), fence)
-    assert sent_batches == [2, 2, 1]
-    assert max(held_at_upsert) <= batch_bytes(2, DIMS, sum(text_reserve(d.page_content) for d in docs[:2])) + 1
+        await write_batch(vs, docs, "rec-1", "col", _Present(), fence)
+    # The three parts were embedded one after the other, each under its own reservation; their points leave in one flush.
+    assert sent_batches == [5]
+    assert max(held_at_upsert) <= batch_bytes(5, DIMS, sum(text_reserve(d.page_content) for d in docs)) + 1
     assert vector_budget().held == 0
 
 

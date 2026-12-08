@@ -46,6 +46,7 @@ from app.services.vector_db.redis.utils import (
     split_tag_values,
     vector_point_to_hash_fields,
 )
+from tests.support.write_batch import with_write_path_defaults, write_batch
 
 
 def _graph(
@@ -276,7 +277,7 @@ class TestVectorStoreWritesMembership:
         from app.services.vector_db.membership import set_membership_context
         from app.services.vector_db.models import VectorDBCapabilities
 
-        mock_vdb = AsyncMock()
+        mock_vdb = with_write_path_defaults(AsyncMock())
         mock_vdb.get_capabilities = MagicMock(return_value=VectorDBCapabilities())
         mock_vdb.get_service_name = MagicMock(return_value="mock")
         vs = VectorStore(
@@ -294,7 +295,7 @@ class TestVectorStoreWritesMembership:
 
         tokens = set_membership_context(["conn-1"], ["rg-1"])
         try:
-            await vs._embed_and_upsert_documents(
+            await write_batch(vs, 
                 [Document(page_content="hello", metadata={"virtualRecordId": "vr-1"})],
                 "rec-1",
                 "records",
@@ -321,7 +322,7 @@ class TestBulkDeleteMembership:
             config_service=AsyncMock(),
             graph_provider=AsyncMock(),
             collection_registry=_make_collection_registry(),
-            vector_db_service=AsyncMock(),
+            vector_db_service=with_write_path_defaults(AsyncMock()),
         )
         pipeline.graph_provider.get_records_by_virtual_record_id = AsyncMock(
             return_value=[]
@@ -350,7 +351,7 @@ class TestBulkDeleteMembership:
             config_service=AsyncMock(),
             graph_provider=AsyncMock(),
             collection_registry=_make_collection_registry(),
-            vector_db_service=AsyncMock(),
+            vector_db_service=with_write_path_defaults(AsyncMock()),
         )
         pipeline.graph_provider.get_records_by_virtual_record_id = AsyncMock(
             return_value=["rec-2"]
@@ -762,7 +763,7 @@ class TestVectorStoreBindMembership:
         from app.modules.transformers.vectorstore import VectorStore
         from app.services.vector_db.models import VectorDBCapabilities
 
-        mock_vdb = AsyncMock()
+        mock_vdb = with_write_path_defaults(AsyncMock())
         mock_vdb.get_capabilities = MagicMock(return_value=VectorDBCapabilities())
         mock_vdb.get_service_name = MagicMock(return_value="mock")
         vs = VectorStore(
@@ -797,7 +798,7 @@ class TestVectorStoreBindMembership:
         from app.modules.transformers.vectorstore import VectorStore
         from app.services.vector_db.models import VectorDBCapabilities
 
-        mock_vdb = AsyncMock()
+        mock_vdb = with_write_path_defaults(AsyncMock())
         mock_vdb.get_capabilities = MagicMock(return_value=VectorDBCapabilities())
         mock_vdb.get_service_name = MagicMock(return_value="mock")
         gp = AsyncMock()

@@ -31,6 +31,7 @@ from tests.support.index_world import (
     parse,
     record_of,
 )
+from tests.support.write_batch import write_batch
 
 log = logging.getLogger("record-end-epoch")
 
@@ -146,7 +147,7 @@ async def test_the_batch_writer_notes_the_epoch_it_captures(store) -> None:
     log_, handle = _collector()
     try:
         doc = Document(page_content="alpha", metadata={"orgId": ORG, "virtualRecordId": VRID, "blockId": "b1"})
-        await store._embed_and_upsert_documents([doc], RID, COLL)  # no fence passed: it captures its own
+        await write_batch(store, [doc], RID, COLL)  # no fence passed: it captures its own
     finally:
         vs._POINTED.reset(handle)
     assert log_.tokens == {COLL: {await store._guard._pins.epochs.current(COLL)}}
