@@ -2392,6 +2392,10 @@ async def _build_mcp_instance_entry(
     entry["isAuthenticated"] = bool(effective_auth is not None and (
         effective_auth == {} or effective_auth.get("isAuthenticated")
     ))
+    record = effective_auth if isinstance(effective_auth, dict) else {}
+    # Why the provider signed this credential out, so the list says "Reconnect" rather than "Connect".
+    deauth_reason = record.get("deauthReason")
+    entry["deauthReason"] = deauth_reason if isinstance(deauth_reason, str) and not entry["isAuthenticated"] else None
     entry["disabledReason"] = stdio_policy.instance_disabled_reason(instance)
     # When the sign-in was made, so a client that started another can tell it went through.
     connected_at = effective_auth.get("connectedAt") if isinstance(effective_auth, dict) else None
@@ -2405,7 +2409,11 @@ async def _build_mcp_instance_entry(
     # When the tools shown were discovered, if they came from the tool cache (epoch ms).
     entry["toolsCachedAt"] = None
 
-    if include_tools and entry["isAuthenticated"]:
+    # The provider refused to renew this sign-in: its cached tools would only hide that until the sign-out.
+    if entry["deauthReason"] or (entry["isAuthenticated"] and record.get(mcp_token_refresh.REJECTIONS_FIELD)):
+        entry["toolsErrorCode"] = MCPFailureReason.AUTH_EXPIRED.value
+        entry["toolsError"] = _REAUTH_REQUIRED
+    elif include_tools and entry["isAuthenticated"]:
         await _discover_listing_tools(
             entry, instance, effective_auth or {}, owner_id, config_service, discovery or _ListingDiscovery(),
             is_admin=is_admin, namespace=namespace,

@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import threading
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -218,7 +219,35 @@ def current_wire() -> WireOutcome | None:
     return _current.get()
 
 
+_counter: ContextVar[Any] = ContextVar("llm_wire_request_counter", default=None)
+_count_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def count_requests(counter: Any) -> Iterator[Any]:  # noqa: ANN401 - anything with an int ``wire_requests``
+    """Add every request the hooks see inside this block to ``counter.wire_requests`` (a ticket, or a floor count).
+
+    The count is independent of ``wire_scope``: a caller's own scope keeps judging its call, and this one only counts. A hop to a
+    thread that copies the context is counted: ``asyncio.to_thread`` does so itself, while ``loop.run_in_executor(None, fn)`` does
+    not and needs ``contextvars.copy_context().run`` (``run_in_executor(None, ctx.run, fn)``). A request sent from a bare
+    ``ThreadPoolExecutor`` worker is not counted, so a call that fans out that way is charged its expected cost and no more."""
+    token = _counter.set(counter)
+    try:
+        yield counter
+    finally:
+        _counter.reset(token)
+
+
+def _count_request() -> None:
+    counter = _counter.get()
+    if counter is not None:
+        with _count_lock:  # a fan-out sends from several threads at once
+            counter.wire_requests += 1
+
+
 def note_request_sent() -> None:
+    with contextlib.suppress(Exception):
+        _count_request()
     outcome = _current.get()
     if outcome is not None:
         outcome.sent = True
@@ -353,6 +382,12 @@ def _children(obj: object) -> Iterator[object]:
         yield from list(obj.values())
 
 
+def _hops(obj: object) -> int:
+    """Depth one step from ``obj`` costs. A transparent wrapper (a rate-limiting embeddings client) only forwards to what it
+    wraps, so looking through it is free: a client reached unwrapped is still reached once it is wrapped."""
+    return 0 if getattr(type(obj), "wire_transparent", False) else 1
+
+
 def find_http_clients(model: object, max_depth: int = _MAX_DEPTH) -> list[httpx.Client | httpx.AsyncClient]:
     """Every httpx client reachable from ``model`` within ``max_depth`` attribute hops.
 
@@ -376,8 +411,9 @@ def find_http_clients(model: object, max_depth: int = _MAX_DEPTH) -> list[httpx.
             return
         if depth >= max_depth:
             return
+        hop = _hops(obj)
         for child in _children(obj):
-            walk(child, depth + 1)
+            walk(child, depth + hop)
 
     walk(model, 0)
     return found
@@ -401,8 +437,9 @@ def _boto_clients(model: object) -> list[Any]:
             return
         if depth >= 2:
             return
+        hop = _hops(obj)
         for child in _children(obj):
-            walk(child, depth + 1)
+            walk(child, depth + hop)
 
     walk(model, 0)
     return found
@@ -426,8 +463,9 @@ def _genai_api_clients(model: object) -> list[Any]:
             return
         if depth >= 3:
             return
+        hop = _hops(obj)
         for child in _children(obj):
-            walk(child, depth + 1)
+            walk(child, depth + hop)
 
     walk(model, 0)
     return found

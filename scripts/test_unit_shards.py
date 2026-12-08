@@ -58,6 +58,96 @@ class UnitShardsTest(unittest.TestCase):
                 shard,
             )
 
+    def test_the_rate_bucket_suites_run_in_the_gateway_shard(self):
+        """They cost about 200 CPU-seconds under coverage; with them services, then core, ran past the job's time limit."""
+        files = [f for f in unit_shards.test_files() if "/llm_gateway/test_rate_bucket" in f]
+        self.assertGreater(len(files), 5)
+        for test_file in files:
+            owning = [s for s in unit_shards.SHARDS if unit_shards.shard_owns(s, test_file)]
+            self.assertEqual(owning, ["gateway"], test_file)
+        self.assertEqual(
+            [s for s in unit_shards.SHARDS if unit_shards.shard_owns(s, "tests/unit/services/llm_gateway/test_gateway.py")],
+            ["services"],
+        )
+
+    def test_no_shard_is_planned_above_the_headroom_under_the_job_limit(self):
+        """A shard planned past 60 % of the job's time limit reaches it on a slow runner (the modules shard did, on every PR)."""
+        minutes = unit_shards.shard_minutes(unit_shards.load_durations())
+        over = {shard: round(m, 1) for shard, m in minutes.items() if m > unit_shards.MAX_SHARD_MINUTES}
+        self.assertEqual(over, {}, f"over {unit_shards.MAX_SHARD_MINUTES} min: split the shard")
+        wall = max(minutes.values()) * unit_shards.WALL_PER_MEASURED
+        self.assertLessEqual(wall, unit_shards.JOB_LIMIT_MINUTES * unit_shards.LIMIT_SHARE)
+
+    def test_a_runs_own_timings_are_checked_for_balance_only_not_against_the_planning_cap(self):
+        """The workflow runs ``balance --durations`` on each run's timings, read at an estimated runner speed: a shard planned just
+        under the cap can read a few minutes over it there (37.8 of 36 on the run that merged the 13-shard split)."""
+        totals = dict.fromkeys(unit_shards.SHARDS, 30.0)
+        totals["connectors-a"] = unit_shards.MAX_SHARD_MINUTES + 1.8
+        self.assertEqual(unit_shards.balance_problems(totals, planned=False), [])
+        self.assertTrue(unit_shards.balance_problems(totals), "the committed plan must still fail it")
+        # and through the command, as the workflow calls it
+        import contextlib
+        import io
+        import json
+        import tempfile
+        from pathlib import Path
+
+        durations = unit_shards.load_durations()
+        owners = unit_shards.owned_paths()
+        victim = next(f for f in unit_shards.test_files() if owners[unit_shards.nearest_owner(f, owners)] == "connectors-a")
+        bumped = dict(durations)
+        bumped[victim] = bumped.get(victim, 0.0) + (unit_shards.MAX_SHARD_MINUTES + 1.8 - unit_shards.shard_minutes(durations)["connectors-a"])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "run.json"
+            path.write_text(json.dumps({"files": bumped}))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(unit_shards.main(["balance", "--durations", str(path), "--reference", str(path)]), 0)
+
+    def test_the_committed_plan_is_recognised_under_any_spelling_of_its_path(self):
+        """``--durations scripts/unit_shard_durations.json`` from the repository root is the committed plan, not a run's timings."""
+        import contextlib
+        import io
+        import json
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        durations = unit_shards.load_durations()
+        owners = unit_shards.owned_paths()
+        victim = next(f for f in unit_shards.test_files() if owners[unit_shards.nearest_owner(f, owners)] == "connectors-a")
+        over = unit_shards.MAX_SHARD_MINUTES + 1.8 - unit_shards.shard_minutes(durations)["connectors-a"]
+        bumped = {**durations, victim: durations.get(victim, 0.0) + over}
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            plan, other = Path(tmp, "plan.json"), Path(tmp, "other.json")
+            for path in (plan, other):
+                path.write_text(json.dumps({"files": bumped}))
+            before = os.getcwd()
+            os.chdir(tmp)
+            try:
+                with mock.patch.object(unit_shards, "DURATIONS", plan.resolve()):
+                    for spelling in ("plan.json", "./plan.json", str(plan)):
+                        self.assertEqual(unit_shards.main(["balance", "--durations", spelling, "--reference", spelling]), 1, spelling)
+                    self.assertEqual(unit_shards.main(["balance", "--durations", "other.json", "--reference", "other.json"]), 0)
+            finally:
+                os.chdir(before)
+
+    def test_a_runs_own_timings_keep_a_margin_over_the_plans_balance_bound(self):
+        n = len(unit_shards.SHARDS)
+        ratio = 1.4  # over the plan's bound (1.35), inside the margin a run's speed estimate needs
+        totals = dict.fromkeys(unit_shards.SHARDS, 28.0)
+        totals["connectors-b"] = ratio * 28.0 * (n - 1) / (n - ratio)
+        self.assertAlmostEqual(totals["connectors-b"] / (sum(totals.values()) / n), ratio)
+        self.assertTrue(unit_shards.balance_problems(totals, planned=True))
+        self.assertEqual(unit_shards.balance_problems(totals, planned=False), [])
+
+    def test_the_balance_check_fails_a_shard_planned_above_the_headroom(self):
+        totals = dict.fromkeys(unit_shards.SHARDS, 20.0)
+        totals["modules"] = unit_shards.MAX_SHARD_MINUTES + 1
+        problems = unit_shards.balance_problems(totals)
+        self.assertTrue(any(p.startswith("modules ") and "job limit" in p for p in problems), problems)
+        self.assertEqual(unit_shards.balance_problems(dict.fromkeys(unit_shards.SHARDS, 20.0)), [])
+
     def test_every_owned_path_exists(self):
         root = unit_shards.PYTHON_ROOT
         for shard, entries in unit_shards.SHARDS.items():

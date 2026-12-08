@@ -151,7 +151,7 @@ def _scope_generation_as_found() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _service_container_leaves_no_wiring() -> Iterator[None]:
-    """Unwire the connector service's container after each test.
+    """Unwire the connector service's containers after each test.
 
     Importing ``app.connectors_main`` builds its container, and building it wires the
     router, the signed-URL module and the others in its ``wiring_config`` (it wires again
@@ -167,9 +167,11 @@ def _service_container_leaves_no_wiring() -> Iterator[None]:
 
 
 def _unwire_connector_service() -> None:
-    container = getattr(sys.modules.get("app.connectors_main"), "container", None)
-    if container is not None:
-        container.unwire()
+    # The Knowledge Hub read service builds a connector container of its own at import, wiring the same modules.
+    for module in ("app.connectors_main", "app.kh_read_main"):
+        container = getattr(sys.modules.get(module), "container", None)
+        if container is not None:
+            container.unwire()
 
 
 @pytest.fixture

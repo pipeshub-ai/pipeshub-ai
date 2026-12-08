@@ -226,7 +226,8 @@ async def unshare_artifact(
 @artifacts_router.delete(
     "/api/v1/artifacts/conversations/{conversation_id}",
     # agent:write too: agent-chat delete takes it, and calls this first.
-    dependencies=[Depends(require_scopes(OAuthScopes.CONVERSATION_WRITE, OAuthScopes.AGENT_WRITE))],
+    # conversation:chat and agent:execute: Node clears artifacts when comparing or forking under them.
+    dependencies=[Depends(require_scopes(OAuthScopes.CONVERSATION_WRITE, OAuthScopes.AGENT_WRITE, OAuthScopes.CONVERSATION_CHAT, OAuthScopes.AGENT_EXECUTE))],
 )
 async def delete_conversation_artifacts(
     request: Request,
@@ -252,7 +253,8 @@ async def delete_conversation_artifacts(
 @artifacts_router.delete(
     "/api/v1/artifacts/{artifact_id}",
     status_code=HttpStatusCode.NO_CONTENT.value,
-    dependencies=[Depends(require_scopes(OAuthScopes.CONVERSATION_WRITE))],
+    # conversation:chat: Node deletes the losing artifact when a compare is chosen.
+    dependencies=[Depends(require_scopes(OAuthScopes.CONVERSATION_WRITE, OAuthScopes.CONVERSATION_CHAT))],
 )
 async def delete_artifact(
     request: Request,
