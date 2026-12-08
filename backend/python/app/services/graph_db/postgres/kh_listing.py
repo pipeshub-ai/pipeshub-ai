@@ -553,7 +553,6 @@ class KhListingMixin(PgBase):
             # depth 0 (not reached from the connector) as a range of their own, which each row's way up still decides (the mark). No row deeper than the bound is read. Only in the page's own
             # snapshot: a caller's transaction reads each statement at a new commit, so the depths and the rows could be of two hierarchies.
             scopes = kgl.depth_scopes(max_depth)
-            within = f"(r.hdepth > 0 OR {within})"
         if viewer is not None and scope is not None:
             # The rows of a scope are read by their keys whatever the window, so each window read them all again: the classes admit inside the read, and one window is the page.
             page_where += f" AND {kgl.class_admit('r', pbase, viewer, raw=True)}"
