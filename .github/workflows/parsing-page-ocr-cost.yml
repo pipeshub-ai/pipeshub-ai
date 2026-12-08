@@ -123,7 +123,7 @@ jobs:
             docker compose $FILES cp "$PDFS/." parsing:/tmp/cost/
             docker compose $FILES cp "$GITHUB_WORKSPACE/backend/python/tests/perf/parsing_page_ocr_cost_driver.py" parsing:/tmp/cost/driver.py
             for _ in 1 2 3; do
-              docker compose $FILES exec -T -e PAGE_OCR_COST_ORG_ID="$ORG_ID" parsing python /tmp/cost/driver.py /tmp/cost 3 | tail -n 1 >> "$RUNNER_TEMP/cost/$arm.jsonl"
+              docker compose $FILES exec -T -w /app/python -e PYTHONPATH=/app/python -e PAGE_OCR_COST_ORG_ID="$ORG_ID" parsing python /tmp/cost/driver.py /tmp/cost 3 | tail -n 1 >> "$RUNNER_TEMP/cost/$arm.jsonl"
             done
             docker compose $FILES down -v
           done

@@ -452,6 +452,8 @@ class TestIntegrationShards(unittest.TestCase):
         paths = yaml.safe_load(text)[True]["pull_request"]["paths"]
         self.assertIn("deployment/docker-compose/integration/docker-compose.integration.parsing.yml", paths)
         self.assertIn("set -euo pipefail", text)
+        # The image keeps the application under /app/python; the driver imports it from there.
+        self.assertIn("exec -T -w /app/python -e PYTHONPATH=/app/python", text)
         self.assertLess(text.index("/api/v1/health/services"), text.index("seed_fake_ai.py"))
 
     def test_a_connectors_tests_run_its_shard(self) -> None:
