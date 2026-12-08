@@ -1,8 +1,8 @@
 """Jira Cloud: a project whose issue read aborts part way still closes what failed to build and saves what to retry.
 
 Earlier batches have already moved the project checkpoint past the issues they could not finish. The project's own tail
-(saving the retry list, closing the failed builds before a full sync keeps the project) does not run once the read
-raises, so the run keeps the whole project with what that project's pass collected.
+(closing the failed builds before a full sync keeps the project) does not run once the read raises, so the project loop
+closes them as soon as the pass fails. The retry list is saved with every checkpoint move.
 """
 
 from __future__ import annotations
@@ -24,8 +24,10 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
 
-async def test_the_whole_project_keep_closes_what_failed_to_build_before_the_read_aborted() -> None:
-    c = _connector()
+def _failing_project(c, *, full_sync: bool) -> list[tuple[MagicMock, list]]:
+    c.data_entities_processor.full_sync_running = MagicMock(return_value=full_sync)
+    c._keep_stored_records = AsyncMock()
+    c._sync_project_work_periods = AsyncMock()
 
     async def sync(project, *_args) -> dict[str, int]:
         c._issues_failed_to_build, c._attachments_failed_to_build = set(), set()  # as each project's pass starts
@@ -36,23 +38,21 @@ async def test_the_whole_project_keep_closes_what_failed_to_build_before_the_rea
         return {"total_synced": 0, "new_count": 0, "updated_count": 0}
 
     c._sync_project_issues = sync
-    c._sync_project_work_periods = AsyncMock()
-    projects = [(MagicMock(short_name=k, external_group_id=f"id-{k}"), []) for k in ("A", "B")]
-    stats = await c._sync_all_project_issues(projects, [], 1)
-    assert stats["failed_project_keys"] == ["A"]
+    return [(MagicMock(short_name=k, external_group_id=f"id-{k}"), []) for k in ("A", "B")]
 
-    c._keep_stored_records = AsyncMock()
-    c._kept_after_refusal = [("project_issues", "A")]
-    await c._note_kept_after_refusal(projects)
+
+async def test_a_full_sync_closes_what_failed_to_build_as_soon_as_the_projects_read_aborts() -> None:
+    """Closed during the project loop, so no later error in run_sync can leave their old access open."""
+    c = _connector()
+    stats = await c._sync_all_project_issues(_failing_project(c, full_sync=True), [], 1)
+    assert stats["failed_project_keys"] == ["A"]
     c._keep_stored_records.assert_awaited_once_with("id-A", close={"1001"}, close_files={"attachment_5"})
 
 
-async def test_a_project_kept_with_nothing_failed_closes_nothing() -> None:
+async def test_an_incremental_sync_closes_nothing_as_the_projects_own_tail_would_not() -> None:
     c = _connector()
-    c._keep_stored_records = AsyncMock()
-    c._kept_after_refusal = [("project_issues", "A")]
-    await c._note_kept_after_refusal([(MagicMock(short_name="A", external_group_id="id-A"), [])])
-    c._keep_stored_records.assert_awaited_once_with("id-A", close=set(), close_files=set())
+    await c._sync_all_project_issues(_failing_project(c, full_sync=False), [], 1)
+    c._keep_stored_records.assert_not_awaited()
 
 
 async def test_an_aborted_read_saves_the_issues_an_earlier_batch_could_not_finish() -> None:

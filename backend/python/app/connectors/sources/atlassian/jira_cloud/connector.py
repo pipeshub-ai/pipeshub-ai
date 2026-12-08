@@ -642,9 +642,6 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # groups are unknown. They are noted as seen before run_sync returns, so a full
         # sync's unlink leaves them alone without the refusal making every full sync incomplete.
         self._kept_after_refusal: list[tuple[str, str]] = []
-        # Project key -> the issues and attachments whose build failed in that project before its issue read
-        # aborted. The whole-project keep closes them first, as the project's own tail did not run.
-        self._closures_of_failed_projects: dict[str, tuple[set[str], set[str]]] = {}
         # This sync's users-and-roles reads, which the later steps of run_sync rely on:
         # the stored app users and deactivated accounts (_fetch_users) decide the withdraw,
         # and the application-role mapping is read once and reused for project access.
@@ -980,8 +977,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     await self._keep_scheme_roles(projects, {external_id})
             elif entity == "project_issues":
                 if external_id in project_ids:
-                    close, close_files = self._closures_of_failed_projects.pop(external_id, (set(), set()))
-                    await self._keep_stored_records(project_ids[external_id], close=close, close_files=close_files)
+                    await self._keep_stored_records(project_ids[external_id])
             elif entity == "user_groups":
                 await self._keep_stored_user_groups()
             elif entity == "project_role_ids":
@@ -1196,7 +1192,6 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # 4. Sync Jira users and groups (reuse the active-user list from the guard above)
             self._kept_unread_access = False
             self._kept_after_refusal = []
-            self._closures_of_failed_projects = {}
             jira_users = await self._fetch_users(active_pipeshub_users=users)
             if self._user_read_unfinished:
                 # Access already stored is kept; what has none stored yet is saved from what
@@ -3956,9 +3951,15 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 # success, so the next sync resumes it. run_sync notifies with the keys.
                 failed_project_keys.append(project.short_name)
                 failed_project_statuses[project.short_name] = getattr(e, "status", None)
-                self._closures_of_failed_projects[project.short_name] = (
-                    set(self._issues_failed_to_build), set(self._attachments_failed_to_build))
                 self.logger.error(f"❌ Error processing issues for project {project.short_name}: {e}", exc_info=True)
+                if (self._issues_failed_to_build or self._attachments_failed_to_build) and \
+                        self.data_entities_processor.full_sync_running(self.connector_id) is True:
+                    # The pass's own tail did not run. Close what failed to build now, not at the end of run_sync,
+                    # which a later error could skip and leave their old access open.
+                    await self._keep_stored_records(
+                        project.external_group_id, close=self._issues_failed_to_build,
+                        close_files=self._attachments_failed_to_build,
+                    )
             await self._sync_project_work_periods(project)
 
         await self._warn_unreadable_security()

@@ -733,7 +733,7 @@ class TestRunSync:
             else:
                 await connector.run_sync()
 
-        assert connector._keep_stored_records.await_args_list == ([call("proj-id-1", close=set(), close_files=set())] if kept else [])
+        assert connector._keep_stored_records.await_args_list == ([call("proj-id-1")] if kept else [])
         assert connector.full_sync_coverage().complete is True
         connector.notify.assert_awaited_once()
         notify_kwargs = connector.notify.await_args.kwargs
