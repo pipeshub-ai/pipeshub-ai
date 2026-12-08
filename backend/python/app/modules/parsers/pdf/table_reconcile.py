@@ -184,8 +184,8 @@ def page_rules(page: Page) -> tuple[list[Rule], list[Rule]]:
 
 
 def _fill_rules(r: dict[str, Any]) -> tuple[list[Rule], list[Rule]]:
-    """The rule a filled, unstroked rectangle or path draws: one when it is a bar at most ``SNAP`` thick (a header rule is often
-    drawn that way), none when it is a background fill."""
+    """The rule a filled, unstroked rectangle or path draws: one when it is a bar at most ``SNAP`` thick (a header
+    rule is often drawn that way), none when it is a background fill."""
     x0, x1, t, b = float(r["x0"]), float(r["x1"]), float(r["top"]), float(r["bottom"])
     if b - t <= SNAP and x1 - x0 > SNAP:
         return [((t + b) / 2, x0, x1)], []

@@ -1032,7 +1032,8 @@ def test_the_shadow_log_has_one_entry_per_box_evidence_decides(monkeypatch, capl
 
 
 def _outline(c: canvas.Canvas, x: float, y: float, w: float, h: float, *, stroke: int, fill: int) -> None:
-    """A rectangle drawn as a path with an extra vertex on its lower side: pdfplumber reads it as a curve, not a rect."""
+    """A rectangle drawn as a path with an extra vertex on its lower side: pdfplumber reads it as a curve, not a
+    rect."""
     p = c.beginPath()
     p.moveTo(x, y)
     p.lineTo(x + w / 2, y)
