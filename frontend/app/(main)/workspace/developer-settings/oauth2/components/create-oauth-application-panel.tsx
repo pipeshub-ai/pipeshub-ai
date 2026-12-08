@@ -28,7 +28,7 @@ import {
   useFormValidation,
 } from '../../../components';
 import { useToastStore } from '@/lib/store/toast-store';
-import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
+import { useUserStore, selectRefreshedIsAdmin } from '@/lib/store/user-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 import { Oauth2Api } from '../api';
@@ -173,7 +173,7 @@ export function CreateOAuthApplicationPanel({
   // The server refuses a client_credentials app from anyone but an administrator,
   // and only they may list the service accounts it must name. Until the role is
   // known (null), treat the person as a member rather than offer a refusal.
-  const isAdmin = useUserStore(selectIsAdmin) === true;
+  const isAdmin = useUserStore(selectRefreshedIsAdmin) === true;
 
   const [activeTab, setActiveTab] = useState<CreateTab>('general');
   const [knowledgeLimit, setKnowledgeLimit] = useState<KnowledgeLimitValue>(null);
@@ -878,7 +878,10 @@ export function CreateOAuthApplicationPanel({
                     <Flex key={opt.value} align="center" gap="2">
                       <Checkbox
                         checked={grantTypes.has(opt.value)}
-                        disabled={opt.value === 'client_credentials' && !isAdmin}
+                        // Still removable if the role was lost after it was ticked.
+                        disabled={
+                          opt.value === 'client_credentials' && !isAdmin && !grantTypes.has(opt.value)
+                        }
                         onCheckedChange={(c) =>
                           toggleGrant(opt.value, Boolean(c))
                         }

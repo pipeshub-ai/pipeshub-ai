@@ -220,8 +220,10 @@ describe('CreateOAuthApplicationPanel General tab validation (one pattern for cr
 });
 
 describe('CreateOAuthApplicationPanel client credentials', () => {
-  function setAdmin(isAdmin: boolean) {
+  function setAdmin(isAdmin: boolean, error: string | null = null) {
     useUserStore.setState({
+      isInitialized: true,
+      error,
       profile: {
         userId: 'u1',
         firstName: null,
@@ -241,7 +243,7 @@ describe('CreateOAuthApplicationPanel client credentials', () => {
   }
 
   afterEach(() => {
-    useUserStore.setState({ profile: null });
+    useUserStore.setState({ profile: null, isInitialized: false, error: null });
     vi.mocked(ServiceAccountsApi.list).mockClear();
   });
 
@@ -258,6 +260,28 @@ describe('CreateOAuthApplicationPanel client credentials', () => {
       screen.getByText('Only an administrator can create an application that uses client credentials.')
     ).toBeTruthy();
     expect(ServiceAccountsApi.list).not.toHaveBeenCalled();
+  });
+
+  it('does not trust a saved admin role when the profile refresh failed', async () => {
+    setAdmin(true, 'refresh failed');
+    installBrowserShims();
+    renderInTheme(<CreateOAuthApplicationPanel open onOpenChange={() => {}} />);
+    await screen.findAllByRole('tab');
+
+    expect(clientCredentialsBox().hasAttribute('disabled')).toBe(true);
+  });
+
+  it('lets an administrator demoted mid-form untick it', async () => {
+    setAdmin(true);
+    installBrowserShims();
+    renderInTheme(<CreateOAuthApplicationPanel open onOpenChange={() => {}} />);
+    await screen.findAllByRole('tab');
+    fireEvent.click(clientCredentialsBox());
+    act(() => setAdmin(false));
+
+    fireEvent.click(clientCredentialsBox());
+    expect(clientCredentialsBox().getAttribute('data-state')).toBe('unchecked');
+    expect(clientCredentialsBox().hasAttribute('disabled')).toBe(true);
   });
 
   it('an administrator can tick it and the service account list loads', async () => {
