@@ -1052,6 +1052,9 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
   ai_mode_set_env LOCAL_LLM_SLOTS "${LOCAL_LLM_SLOTS:-2}"
   ai_mode_set_env LOCAL_LLM_CTX "${LOCAL_LLM_CTX:-16384}"
   ai_mode_set_env LOCAL_LLM_THREADS "${LOCAL_LLM_THREADS:-$threads}"
+  # The limit accepted above, kept for later runs and for a plain `docker compose up`; without the space Compose allows
+  # before the unit ("12 G"), which would break the .env this script sources.
+  [[ -n "${LOCAL_LLM_MEMORY_LIMIT:-}" ]] && ai_mode_set_env LOCAL_LLM_MEMORY_LIMIT "${LOCAL_LLM_MEMORY_LIMIT// /}"
   if $FLAG_PRINT_ENV_ONLY; then
     info "Download the local model before starting: ${SCRIPT_DIR}/scripts/local-ai-model.sh '' ${LOCAL_LLM_MODEL_FILE}"
   else

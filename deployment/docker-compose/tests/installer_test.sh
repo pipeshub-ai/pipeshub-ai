@@ -2703,37 +2703,48 @@ EOF
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"; chmod +x "$work/scripts/local-ai-model.sh"
   group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
-  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' >"$work/.env"
-  out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=4G bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+  # Each run starts from an install with no limit saved: an accepted limit is saved, and the saved .env is read over
+  # the shell's variables.
+  fresh() { printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' >"$work/.env"; }
+  fresh; out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=4G bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
     && fail "a model memory limit below what the model holds is refused" || pass "a model memory limit below what the model holds is refused"
   check "the refusal names the setting and the need" "$out" "LOCAL_LLM_MEMORY_LIMIT (4G) is below the"
   [[ "$(cat "$work/.env")" != *"PIPESHUB_AI_MODE=cpu"* ]] && pass "a refused limit writes no AI mode" \
     || fail "a refused limit writes no AI mode"
-  out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=100000G bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+  fresh; out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=100000G bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
     && fail "a model memory limit larger than the machine is refused" || pass "a model memory limit larger than the machine is refused"
   check "the refusal says the machine is too small" "$out" "less than the local model's LOCAL_LLM_MEMORY_LIMIT (100000G)"
-  (cd "$work" && LOCAL_LLM_MEMORY_LIMIT=9G bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1) \
+  fresh; (cd "$work" && LOCAL_LLM_MEMORY_LIMIT=9G bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1) \
     && pass "a model memory limit that holds the model is accepted" || fail "a model memory limit that holds the model is accepted"
+  check "the accepted limit is saved" "$(cat "$work/.env")" "LOCAL_LLM_MEMORY_LIMIT=9G"
+  (cd "$work" && bash ./install.sh --yes --print-env-only >/dev/null 2>&1) \
+    && pass "a re-run without the limit in the shell exits 0" || fail "a re-run without the limit in the shell exits 0"
+  check_exact "and keeps the saved limit" "$(grep '^LOCAL_LLM_MEMORY_LIMIT=' "$work/.env" | tail -1)" "LOCAL_LLM_MEMORY_LIMIT=9G"
   # Every unit Compose reads gets the floor: a size written another way must not slip under it.
   for v in 4gb 4096mb 4000000000 5.5g 4194304k 5.9GB; do
-    out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT="$v" bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+    fresh; out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT="$v" bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
       && fail "LOCAL_LLM_MEMORY_LIMIT=$v is below the floor" \
       || check "LOCAL_LLM_MEMORY_LIMIT=$v is below the floor" "$out" "LOCAL_LLM_MEMORY_LIMIT ($v) is below the"
   done
   for v in 6g 6.5G 8192m 12G 12gb 8589934592 12GiB "12 G" 1e10 6.g 0.006t; do
-    (cd "$work" && LOCAL_LLM_MEMORY_LIMIT="$v" bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1) \
+    fresh; (cd "$work" && LOCAL_LLM_MEMORY_LIMIT="$v" bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1) \
       && pass "LOCAL_LLM_MEMORY_LIMIT=$v is accepted" || fail "LOCAL_LLM_MEMORY_LIMIT=$v is accepted"
   done
+  # Saved without the space Compose allows before the unit: the installer sources .env, where "12 G" would run "G".
+  fresh; (cd "$work" && LOCAL_LLM_MEMORY_LIMIT="12 G" bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1)
+  check_exact "a limit written \"12 G\" is saved as 12G" "$(grep '^LOCAL_LLM_MEMORY_LIMIT=' "$work/.env" | tail -1)" "LOCAL_LLM_MEMORY_LIMIT=12G"
+  out="$(cd "$work" && bash ./install.sh --yes --print-env-only 2>&1)" && pass "and the next run reads it" \
+    || fail "and the next run reads it: $(tail -3 <<<"$out")"
   # Only what Compose refuses too: no number, a negative one, another unit, a stray space, past 64 bits (no crash).
   for v in lots -1 "12G " 12gibb 0x10g 99999999999999999999g; do
-    out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT="$v" bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+    fresh; out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT="$v" bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
       && fail "LOCAL_LLM_MEMORY_LIMIT=$v is refused as not a size" \
       || check "LOCAL_LLM_MEMORY_LIMIT=$v is refused as not a size" "$out" "LOCAL_LLM_MEMORY_LIMIT ($v) is not a size Compose reads"
     [[ "$out" != *"syntax error"* ]] && pass "LOCAL_LLM_MEMORY_LIMIT=$v is refused without a shell error" \
       || fail "LOCAL_LLM_MEMORY_LIMIT=$v is refused without a shell error"
   done
   # 0 is no limit to Compose: accepted, with a warning that the model may then be swapped out.
-  out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=0 bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+  fresh; out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=0 bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
     && pass "LOCAL_LLM_MEMORY_LIMIT=0 (no limit) is accepted" || fail "LOCAL_LLM_MEMORY_LIMIT=0 (no limit) is accepted"
   check "with a warning that the model may be swapped out" "$out" "sets no memory limit on the local model"
 )
