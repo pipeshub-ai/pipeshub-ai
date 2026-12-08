@@ -690,6 +690,16 @@ def _plain_enrichment(
     )
 
 
+def header_first_table_enrichment(grid: Sequence[Sequence[Any]]) -> TableEnrichmentResult:
+    """A table's row text with no model, its first row read as the header (as the CSV, Excel and pdfplumber plain
+    paths read it): every data row carries the column names, and the header is not a row of its own. For an org
+    whose AI mode turns table summaries off, where no model can say which row is the header."""
+    rows = normalize_grid(grid)
+    if len(rows) < 2:
+        return simple_table_enrichment(grid)
+    return _plain_enrichment(rows, 1, list(rows[0]), degraded=False)
+
+
 def simple_table_enrichment(grid: Sequence[Sequence[Any]]) -> TableEnrichmentResult:
     """Build a table's row text without any LLM call (skip_table_enrichment=True)."""
     rows = normalize_grid(grid)
