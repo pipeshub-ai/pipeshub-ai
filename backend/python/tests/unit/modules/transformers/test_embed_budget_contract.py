@@ -30,6 +30,8 @@ from app.services.llm_gateway.rate_bucket import (
     Ticket,
 )
 from app.services.spend_guard.retry_policy import RetryBudget
+from tests.support.eventually import until
+from tests.support.settle import settle
 from tests.support.vectorstore_world import make_vectorstore as _make_vectorstore
 
 pytestmark = pytest.mark.usefixtures("bound_org")
@@ -41,10 +43,13 @@ DIMS = 4
 def _budget() -> Any:  # noqa: ANN401
     reset_vector_budget_for_tests(64 * 1024 * 1024)
     reset_windows_for_tests()
-    yield
-    assert vector_budget().held == 0, "a reservation was left held"
-    assert wire_slots().in_use == 0
-    reset_vector_budget_for_tests()
+    try:
+        yield
+        assert vector_budget().held == 0, "a reservation was left held"
+        assert wire_slots().in_use == 0
+    finally:
+        reset_vector_budget_for_tests()
+        reset_windows_for_tests()  # the window of key "k" keeps this module's fake limits and observations otherwise
 
 
 class FakeBucket:
@@ -57,6 +62,7 @@ class FakeBucket:
         self.settled: list[tuple[Cost | None, bool]] = []
         self.throttles: list[float | None] = []
         self.held_at_admit: list[int] = []
+        self.pause_confirmed = True  # whether the store confirmed the fleet pause
 
     async def admit(self, cost: Cost, *, allowance: Any = None) -> Ticket:  # noqa: ANN401
         self.events.append("admit")
@@ -70,9 +76,10 @@ class FakeBucket:
         self.events.append("settle")
         self.settled.append((actual, ok))
 
-    async def throttled(self, ticket: Ticket | None, hint_s: float | None) -> None:
+    async def throttled(self, ticket: Ticket | None, hint_s: float | None) -> bool:
         self.events.append("throttled")
         self.throttles.append(hint_s)
+        return self.pause_confirmed
 
 
 class FakeAdapter:
@@ -197,19 +204,22 @@ async def test_admission_failure_releases_the_reservation_first() -> None:
 async def test_cancellation_while_waiting_for_admission_leaves_nothing_held() -> None:
     events: list[str] = []
     bucket = FakeBucket(events)
-    gate = asyncio.Event()
+    gate, waiting = asyncio.Event(), asyncio.Event()
 
     async def slow_admit(cost: Cost, *, allowance: Any = None) -> Ticket:  # noqa: ANN401
+        waiting.set()  # the attempt is in the key's queue
         await gate.wait()
         raise AssertionError("unreachable")
 
     bucket.admit = slow_admit  # type: ignore[method-assign]
     vs = _store(events, None)
     task = asyncio.create_task(_run(vs, FakeAdapter(bucket), ["abc"], hold=ReservationHold()))
-    await asyncio.sleep(0.05)
-    assert vector_budget().held > 0
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
+    try:
+        await settle(waiting.wait())
+        assert vector_budget().held > 0
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
     assert vector_budget().held == 0
 
 
@@ -365,11 +375,13 @@ async def test_cancellation_while_reserving_leaves_nothing_held() -> None:
     blocker = await vector_budget().reserve(1024)
     vs = _store(events, None)
     task = asyncio.create_task(_run(vs, FakeAdapter(bucket), ["abc"], hold=ReservationHold()))
-    await asyncio.sleep(0.05)
-    assert events == []  # still waiting for bytes, never reached the bucket
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
-    blocker.release()
+    try:
+        assert await until(lambda: vector_budget().waiting == 1)  # it is in the budget's queue
+        assert events == []  # still waiting for bytes, never reached the bucket
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        blocker.release()
     assert vector_budget().held == 0
 
 
@@ -458,3 +470,126 @@ async def test_a_reservation_below_what_the_points_hold_is_refused_not_clamped()
     vs.vector_db_service.upsert_points.assert_not_awaited()
     assert reservation.nbytes == 8
     reservation.release()
+
+
+async def test_the_one_by_one_recovery_of_a_short_answer_is_admitted_and_settled_per_text() -> None:
+    """A provider that answers a batch with too few vectors makes the store send each text alone. Every one of those requests
+    reserves, is admitted by the shared bucket and settles, so the recovery cannot send past what the key allows."""
+    events: list[str] = []
+    bucket = FakeBucket(events)
+    vs = _store(events, None)
+    texts = ["alpha", "beta", "gamma"]
+    gateway = EmbeddingGateway(retry_budget=RetryBudget())
+    with (
+        patch("app.modules.transformers.vectorstore.get_embedding_gateway", return_value=gateway),
+        patch.object(embed_admission, "limiter_for", return_value=FakeAdapter(bucket)),
+    ):
+        batch = vs._capture_batch_embedding()
+        vectors = await vs._recover_dense_count(texts, [[0.1] * DIMS], "rec-1", [], batch=batch)
+    assert len(vectors) == len(texts)
+    assert events == ["admit", "send", "settle"] * len(texts), events
+    assert [ok for _actual, ok in bucket.settled] == [True] * len(texts)
+    assert vector_budget().held == 0
+
+
+async def test_the_discarded_short_answer_is_released_before_the_recovery_accumulates_replacements() -> None:
+    """The short response is discarded, not kept alongside the replacements: while the first single text is sent the caller's
+    list of vectors is already empty, so at most one batch of vector rows exists against the batch's reservation. Mutation: the
+    short answer stays until the recovery returns, and both sets coexist."""
+    events: list[str] = []
+    vs = _store(events, None)
+    texts = ["alpha", "beta", "gamma"]
+    short = [[0.1] * DIMS, [0.2] * DIMS]
+    seen: list[int] = []
+    original = vs._embed_once
+
+    async def spy(*args: Any, **kw: Any) -> Any:  # noqa: ANN401
+        seen.append(len(short))
+        return await original(*args, **kw)
+
+    vs._embed_once = spy  # type: ignore[method-assign]
+    vectors = await vs._recover_dense_count(texts, short, "rec-1", [], batch=vs._capture_batch_embedding())
+    assert len(vectors) == len(texts)
+    assert seen and set(seen) == {0}, seen
+
+
+async def test_a_retry_reserves_for_the_dimension_the_batch_was_captured_with() -> None:
+    """The client is replaced while the batch backs off (another record published a client of another width): the retry still
+    reserves for the vectors its own embedder returns. Mutation: the retry reads the store's current width."""
+    events: list[str] = []
+    bucket = FakeBucket(events)
+    vs = _store(events)
+    calls: list[int] = []
+
+    async def send(texts: list[str], **_kw: Any) -> list[list[float]]:  # noqa: ANN401
+        calls.append(1)
+        if len(calls) == 1:
+            vs.embedding_size = 4096  # a replacement client of another width was published meanwhile
+            raise _error(429, retry_after="1")
+        return [[0.1] * DIMS for _ in texts]
+
+    vs.dense_embeddings.aembed_documents = send
+    gateway = EmbeddingGateway(retry_budget=RetryBudget())
+    with (
+        patch("app.modules.transformers.vectorstore.get_embedding_gateway", return_value=gateway),
+        patch.object(embed_admission, "limiter_for", return_value=FakeAdapter(bucket)),
+        patch("app.modules.transformers.vectorstore.asyncio.sleep", AsyncMock()),
+    ):
+        hold = ReservationHold()
+        await vs._embed_documents_with_retry(["abc"], "rec-1", hold=hold)
+        hold.release()
+    assert len(bucket.held_at_admit) == 2 and bucket.held_at_admit[0] == bucket.held_at_admit[1], bucket.held_at_admit
+
+
+async def test_the_recovery_of_a_short_answer_runs_under_the_batch_reservation_on_a_full_budget() -> None:
+    """The batch's bytes are held while its short answer is recovered one text at a time. Those requests reserve no new bytes, so
+    they cannot wait for the bytes their own batch holds. Mutation: each single text reserves against the held batch, and with a
+    budget the batch fills the recovery never ends."""
+    reset_vector_budget_for_tests(1024)  # one batch fills it: a reservation larger than the share is granted alone
+    events: list[str] = []
+    bucket = FakeBucket(events)
+    vs = _store(events, None)
+    texts = ["alpha", "beta"]
+    parent = await vector_budget().reserve(1024)  # the batch's own reservation, still held
+    gateway = EmbeddingGateway(retry_budget=RetryBudget())
+    with (
+        patch("app.modules.transformers.vectorstore.get_embedding_gateway", return_value=gateway),
+        patch.object(embed_admission, "limiter_for", return_value=FakeAdapter(bucket)),
+    ):
+        batch = vs._capture_batch_embedding()
+        task = asyncio.create_task(vs._recover_dense_count(texts, [[0.1] * DIMS], "rec-1", [], batch=batch))
+        try:
+            assert await until(task.done), "the recovery waited for bytes its own batch holds"
+            assert len(task.result()) == len(texts)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            parent.release()
+    assert events == ["admit", "send", "settle"] * len(texts), events
+    assert vector_budget().held == 0
+
+
+async def _sleeps_after_a_429(pause_confirmed: bool) -> list[float]:
+    events: list[str] = []
+    bucket = FakeBucket(events)
+    bucket.pause_confirmed = pause_confirmed
+    vs = _store(events, _error(429, retry_after="3"), None)
+    gateway = EmbeddingGateway(retry_budget=RetryBudget())
+    sleep = AsyncMock()
+    with (
+        patch("app.modules.transformers.vectorstore.get_embedding_gateway", return_value=gateway),
+        patch.object(embed_admission, "limiter_for", return_value=FakeAdapter(bucket)),
+        patch("app.modules.transformers.vectorstore.asyncio.sleep", sleep),
+    ):
+        hold = ReservationHold()
+        await vs._embed_documents_with_retry(["abc"], "rec-1", hold=hold)
+        hold.release()
+    return [c.args[0] for c in sleep.await_args_list]
+
+
+async def test_the_local_retry_delay_is_skipped_only_when_the_shared_pause_was_written() -> None:
+    """The next admission waits out a written pause, so the local delay would wait twice; when the pause write failed the local
+    delay is all that holds the retry back."""
+    assert await _sleeps_after_a_429(True) == [0.0]
+    kept = await _sleeps_after_a_429(False)
+    assert len(kept) == 1 and kept[0] > 0.0, kept

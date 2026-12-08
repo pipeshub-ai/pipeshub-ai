@@ -125,6 +125,15 @@ describe('PUT /ai-mode: the change stream', function () {
     })
   }
 
+  it('sends the local model to its health check with its mark, which a Private floor needs to let it through', async () => {
+    const p = await preview('cpu')
+    const r = await put('cpu', p.diffHash)
+    expect(r.status, r.text).to.equal(200)
+    const checked = backend.calls.filter((c) => c.path === HEALTH).map((c) => c.body as Record<string, unknown>)
+    expect(checked.length).to.be.greaterThan(0)
+    expect(checked.map((b) => b.locality)).to.deep.equal(checked.map(() => 'local'))
+  })
+
   it('checks the local model, saves the mode and the re-points in one write, and tells the LLM consumers', async () => {
     const p = await preview('cpu', { webSearch: true })
     const r = await put('cpu', p.diffHash, { webSearch: true })

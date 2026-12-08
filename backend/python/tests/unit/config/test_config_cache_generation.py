@@ -161,6 +161,7 @@ async def test_a_quick_read_is_still_served_from_the_cache_within_its_age() -> N
         assert await svc.get_config(KEY, use_cache=True, max_age_seconds=30) == OLD
         clock.now += 29
         assert await svc.get_config(KEY, use_cache=True, max_age_seconds=30) == OLD
+        assert svc.cached_at(KEY) == 1000.0  # a cache hit is as old as the read that fetched it
     assert store.get_key.await_count == 1
 
 

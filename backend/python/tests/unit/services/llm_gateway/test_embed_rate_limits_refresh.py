@@ -20,6 +20,7 @@ from app.config.providers.in_memory_store import InMemoryKeyValueStore
 from app.edition import save_config_record
 from app.services.llm_gateway import embed_rate as er
 from app.services.llm_gateway import rate_bucket as rb
+from app.utils.encryption.encryption_service import EncryptionService
 from tests.support.eventually import until
 from tests.support.fresh_module import fresh_copy
 from tests.support.log_capture import assert_text_free, failure_line
@@ -58,6 +59,7 @@ class FlakyKV(InMemoryKeyValueStore):
 @pytest.fixture
 async def kv(monkeypatch: pytest.MonkeyPatch) -> FlakyKV:
     monkeypatch.setenv("SECRET_KEY", secrets.token_urlsafe(32))
+    monkeypatch.setattr(EncryptionService, "_instance", None)  # a cipher made from this key is dropped with it
     return FlakyKV()
 
 

@@ -8,7 +8,7 @@ no hook. What the default keeps is a service-account agent's own access: its
 actions and MCP servers use the connections stored on the agent, and its
 knowledge is searched as its bound service account, else its creator. The route
 guard can only refuse more callers, never admit one the identified-caller guard
-refuses. An edition only overrides what it changes.
+refuses. An override only replaces what it changes.
 
 Imports here stay lazy: `app.edition_services` imports this module early.
 """

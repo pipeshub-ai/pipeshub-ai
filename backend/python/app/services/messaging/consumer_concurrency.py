@@ -75,11 +75,11 @@ from app.services.resource_governor.memory_domain import (
 from app.services.resource_governor.models import ParseTier, Pool
 from app.services.resource_governor.policy import SERVICE_POOL
 from app.services.resource_governor.probe import memory_domain_id
-from app.services.resource_governor.signals import LeaseWaitMeter, LeaseWaitReading
 from app.services.resource_governor.shape_estimate import (  # noqa: F401 - RecordNeedsMoreMemory is read by the consumers as concurrency.RecordNeedsMoreMemory
     RecordNeedsMoreMemory,
     RecordShape,
 )
+from app.services.resource_governor.signals import LeaseWaitMeter, LeaseWaitReading
 from app.utils.error_class import log_failure
 from app.utils.loop_bridge import run_on_loop
 from app.utils.request_context import reset_admitted_in, set_admitted_in

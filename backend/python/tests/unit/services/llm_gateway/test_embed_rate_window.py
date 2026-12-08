@@ -9,6 +9,10 @@ import pytest
 
 from app.services.llm_gateway.embed_window import EmbedWindow
 from app.services.llm_gateway.limiter import CrossLoopSemaphore
+from tests.support.eventually import until
+from tests.support.fresh_module import fresh_copy
+from tests.support.log_capture import assert_not_logged
+from tests.support.settle import settle
 
 
 class _Clock:
@@ -33,34 +37,33 @@ async def test_set_limit_grow_wakes_waiters_and_shrink_absorbs_releases() -> Non
         woke.append(i)
 
     tasks = [asyncio.create_task(waiter(i)) for i in range(2)]
-    await asyncio.sleep(0)
+    assert await until(lambda: sem.waiting == 2)  # both are in the queue before the limit changes
     assert woke == []
     sem.set_limit(3)  # two more permits: both waiters get one at once
-    await asyncio.sleep(0.01)
+    await settle(asyncio.gather(*tasks))
     assert sorted(woke) == [0, 1] and sem.in_use == 3
     sem.set_limit(1)  # three in use, one allowed: returns are absorbed until in_use fits
     for _ in range(2):
         sem.release()
     assert sem.in_use == 1
     extra = asyncio.create_task(sem.acquire())
-    await asyncio.sleep(0.01)
+    assert await until(lambda: sem.waiting == 1)  # it joined the queue
     assert not extra.done()  # the one permit is still in use
     sem.release()
-    await asyncio.wait_for(extra, 1)
-    await asyncio.gather(*tasks)
+    await settle(extra)
 
 
 async def test_set_limit_never_loses_a_permit_on_cancellation() -> None:
     sem = CrossLoopSemaphore(1)
     await sem.acquire()
     waiting = asyncio.create_task(sem.acquire())
-    await asyncio.sleep(0)
+    assert await until(lambda: sem.waiting == 1)
     sem.set_limit(2)
     waiting.cancel()
     await asyncio.gather(waiting, return_exceptions=True)
     sem.release()
     assert sem.in_use <= 1
-    await asyncio.wait_for(sem.acquire(), 1)
+    await settle(sem.acquire())
 
 
 async def test_window_follows_the_formula_when_not_binding() -> None:
@@ -223,16 +226,12 @@ async def test_a_window_that_only_waits_for_the_bucket_is_not_cut_back_by_the_la
 
 def test_the_default_cap_is_128_slots(monkeypatch: pytest.MonkeyPatch) -> None:
     """A provider that answers in 4 s and is sent ~700-token batches needs ~75 in flight to use 1M tokens a minute."""
-    import importlib
-
     from app.services.llm_gateway import embed_window
 
     monkeypatch.delenv("EMBEDDING_INFLIGHT_PER_PROCESS", raising=False)
-    assert importlib.reload(embed_window).MAX_INFLIGHT == 128
+    assert fresh_copy(embed_window).MAX_INFLIGHT == 128
     monkeypatch.setenv("EMBEDDING_INFLIGHT_PER_PROCESS", "16")
-    assert importlib.reload(embed_window).MAX_INFLIGHT == 16
-    monkeypatch.delenv("EMBEDDING_INFLIGHT_PER_PROCESS")
-    importlib.reload(embed_window)
+    assert fresh_copy(embed_window).MAX_INFLIGHT == 16
 
 
 async def test_a_loaded_window_follows_the_last_seconds_rate_not_only_the_30_second_average() -> None:
@@ -301,8 +300,8 @@ async def test_a_process_that_leaves_its_slots_idle_below_the_limit_says_it_is_b
             w.tick()
         assert w.bound_by == "records"
     lines = [r for r in caplog.records if r.getMessage() == "embed_rate.bound_by_records"]
-    assert len(lines) == 1 and 10 <= lines[0].limit_used_pct <= 40 and lines[0].bound_by == "records"
-    assert "MAX_CONCURRENT" not in str(vars(lines[0])) and "raise" not in lines[0].getMessage()  # it states the constraint, no advice  # once per interval of five minutes, not every second
+    assert len(lines) == 1 and 10 <= lines[0].limit_used_pct <= 40 and lines[0].bound_by == "records"  # once per interval of five minutes, not every second
+    assert_not_logged(caplog.records, "MAX_CONCURRENT", "raise")  # it states the constraint, no advice, in any field or traceback
 
 
 async def test_a_process_using_the_limit_is_not_bound_by_records() -> None:
@@ -344,8 +343,8 @@ def _limited_window(clock: _Clock) -> EmbedWindow:
     from app.services.llm_gateway.rate_bucket import RateLimits
 
     w = EmbedWindow(clock=clock, capacity=lambda: 0, max_inflight=200, limits=lambda: RateLimits(tpm=1_000_000))
-    w._w = 40  # noqa: SLF001
-    w._hold = 4.0  # noqa: SLF001
+    w._w = 40
+    w._hold = 4.0
     return w
 
 
@@ -377,16 +376,115 @@ async def test_a_wait_at_the_bucket_means_the_process_is_not_the_one_holding_it_
     assert w.used_share() < 0.5 and not w.supply_bound
 
 
-async def test_the_exporter_snapshot_names_the_bottleneck_and_the_share() -> None:
+async def test_the_exporter_snapshot_names_the_bottleneck_and_the_share(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.services.llm_gateway import embed_window
 
-    embed_window.reset_windows_for_tests()
+    # Temporary registries: what the test adds is gone afterwards, whether or not it passes, and the real ones come back.
+    monkeypatch.setattr(embed_window, "_WINDOWS", {})
+    monkeypatch.setattr(embed_window, "GAUGES", {})
     assert embed_window.metrics_snapshot() is None  # no limited key, no series
     clock = _Clock()
     w = _limited_window(clock)
-    embed_window._WINDOWS["k"] = w  # noqa: SLF001
+    embed_window._WINDOWS["k"] = w
     w.note_live(1)
     await _run_seconds(w, clock, 40, 3_500)
     snap = embed_window.metrics_snapshot()
     assert snap is not None and snap["bound_by"] == "records" and snap["supply_bound_total"] == 1.0 and snap["used_share"] < 0.5
-    embed_window.reset_windows_for_tests()
+
+
+async def test_a_request_limit_alone_counts_toward_the_share_of_the_limit() -> None:
+    """``RateLimits(rpm=...)`` with no token limit: the share is the admitted requests over what the limit allows. Mutation: the
+    share reads tokens only and is None here, so a process that holds the key far below its limit is never called supply-bound."""
+    from app.services.llm_gateway.rate_bucket import Cost, RateLimits
+
+    clock = _Clock()
+    w = EmbedWindow(clock=clock, capacity=lambda: 0, max_inflight=200, limits=lambda: RateLimits(rpm=600))
+    w._w = 40
+    w._hold = 4.0
+    w.note_live(1)
+    with w.record() as gate:
+        for _ in range(40):
+            stack = contextlib.AsyncExitStack()
+            slot = await stack.enter_async_context(w.slot(gate))
+            slot.admitted()
+            w.note_admitted(0.01, Cost(1, 0))  # one request a second: about 12% of the 8.5 a second that 600 a minute allows
+            clock.now += 1.0
+            await stack.aclose()
+            w.tick()
+    assert w.used_share() is not None and 0.05 <= w.used_share() <= 0.3
+    assert w.supply_bound and w.bound_by == "records"
+
+
+async def test_slot_use_is_measured_over_time_not_at_the_instant_a_batch_ends() -> None:
+    """One slot, batches back to back: it is in use the whole time. Mutation: the share samples the slots when a batch ends (zero
+    at that instant, because the next batch has not taken the slot yet), so it reads an idle window."""
+    clock = _Clock()
+    w = _window(clock, max_inflight=1)
+    with w.record() as gate:
+        for _ in range(25):
+            async with w.slot(gate) as slot:
+                slot.admitted()
+                clock.now += 1.0
+    assert w._util >= 0.9, w._util
+
+
+async def test_the_snapshot_advances_the_window_after_its_work_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing ticks a window once embedding stops; the exporter's read does. Mutation: the snapshot reads the last verdict, which
+    stays supply-bound for hours."""
+    from app.services.llm_gateway import embed_window
+
+    monkeypatch.setattr(embed_window, "_WINDOWS", {})
+    monkeypatch.setattr(embed_window, "GAUGES", {})
+    clock = _Clock()
+    w = _limited_window(clock)
+    embed_window._WINDOWS["k"] = w
+    w.note_live(1)
+    await _run_seconds(w, clock, 40, 3_500)
+    assert embed_window.metrics_snapshot()["bound_by"] == "records"
+    clock.now += 3600.0  # an hour without a batch
+    snap = embed_window.metrics_snapshot()
+    assert snap["bound_by"] != "records" and not w.supply_bound and snap["used_share"] < 0.05
+
+
+async def test_an_idle_hour_after_the_last_batch_is_not_counted_as_busy_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The last batch finishes less than a second before the window is recomputed, so its admission is still pending. An hour
+    later the recompute must count only the time work was seen, not the hour. Mutation: the whole interval counts as busy, and a
+    tiny positive rate with low utilisation raises a new records warning for work that is long gone."""
+    from app.services.llm_gateway import embed_window
+    from app.services.llm_gateway.rate_bucket import Cost
+
+    monkeypatch.setattr(embed_window, "_WINDOWS", {})
+    monkeypatch.setattr(embed_window, "GAUGES", {})
+    clock = _Clock()
+    w = _limited_window(clock)
+    w.note_live(1)
+    # Work too short to reach the supply-bound verdict: its busy streak is below the warm-up.
+    with w.record() as gate:
+        async with w.slot(gate) as slot:
+            slot.admitted()
+            w.note_admitted(0.01, Cost(1, 10))
+            clock.now += 0.2  # the batch ends inside the first interval: the admission stays pending
+    assert w._busy_s == 0.0
+    before = w.supply_bound_total
+    clock.now += 3600.0  # an hour with nothing to do
+    w.tick()
+    assert w._busy_s < 5.0, w._busy_s  # the hour is not busy time
+    assert not w.supply_bound and w.supply_bound_total == before
+
+
+async def test_the_supply_count_survives_a_limit_being_removed_from_a_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The count is a lifetime total of this process. Mutation: it sums the keys that have a limit now, so removing one key's
+    limit lowers a counter."""
+    from app.services.llm_gateway import embed_window
+
+    monkeypatch.setattr(embed_window, "_WINDOWS", {})
+    monkeypatch.setattr(embed_window, "GAUGES", {})
+    clock = _Clock()
+    for name in ("a", "b"):  # each window is built when it starts to work, so its first interval is not forty idle seconds
+        embed_window._WINDOWS[name] = _limited_window(clock)
+        embed_window._WINDOWS[name].note_live(1)
+        await _run_seconds(embed_window._WINDOWS[name], clock, 40, 3_500)
+    two = embed_window._WINDOWS["b"]
+    assert embed_window.metrics_snapshot()["supply_bound_total"] == 2.0
+    two._limits = lambda: None  # the operator removed that key's limit
+    assert embed_window.metrics_snapshot()["supply_bound_total"] == 2.0

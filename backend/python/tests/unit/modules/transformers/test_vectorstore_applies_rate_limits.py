@@ -16,16 +16,27 @@ from app.modules.transformers import embed_admission
 from app.modules.transformers import vectorstore as vsmod
 from app.services.llm_gateway import embed_rate, rate_bucket
 from app.services.llm_gateway.rate_bucket import limits_registry
+from tests.support.eventually import until
+from tests.support.settle import settle
 
 
 @pytest.fixture(autouse=True)
-def _clean_limits() -> Any:  # noqa: ANN401
-    """The registry and the refreshers are process-wide: leave neither behind for the next test."""
-    from app.services.llm_gateway import rate_bucket
-
-    yield
-    embed_rate._REFRESHERS.clear()
-    rate_bucket.limits_registry()._limits.clear()
+async def _clean_limits() -> Any:  # noqa: ANN401
+    """The registry, the refreshers, the periodic re-read task and the home loop are process-wide: put back what the test found."""
+    registry = limits_registry()
+    limits, refreshers = dict(registry._limits), dict(registry._refreshers)
+    home, mine = rate_bucket._home, dict(embed_rate._REFRESHERS)
+    try:
+        yield
+    finally:
+        await embed_rate.stop_periodic_limits_refresh()
+        embed_rate._REFRESHERS.clear()
+        embed_rate._REFRESHERS.update(mine)
+        registry._limits.clear()
+        registry._limits.update(limits)
+        registry._refreshers.clear()
+        registry._refreshers.update(refreshers)
+        rate_bucket.set_home_loop(home)
 
 
 async def _dim() -> int:
@@ -129,11 +140,7 @@ async def test_a_lowered_limit_applies_on_the_change_event_without_a_record(monk
     t = threading.Thread(target=vs._on_config_change, args=(config_node_constants.AI_MODELS.value,))
     t.start()
     t.join()
-    for _ in range(100):
-        await asyncio.sleep(0.01)
-        if limits_registry().get(adapter.key).tpm == 200_000:
-            break
-    assert limits_registry().get(adapter.key).tpm == 200_000, "the change event did not apply the lowered limit"
+    assert await until(lambda: limits_registry().get(adapter.key).tpm == 200_000), "the change event did not apply the lowered limit"
 
 
 async def test_a_limit_makes_a_self_hosted_endpoint_remote_and_removing_it_makes_it_local_again(monkeypatch) -> None:
@@ -182,3 +189,44 @@ async def test_a_limit_makes_a_self_hosted_endpoint_remote_and_removing_it_makes
     vs._embedding_settings_dirty = True
     await vs.get_embedding_model_instance()
     assert len(built) == 3 and embed_admission.limiter_for(vs.dense_embeddings) is None
+
+
+async def test_an_older_settings_read_does_not_put_its_limits_over_a_newer_one(monkeypatch) -> None:
+    """Two reads overlap: the older one finishes loading while the newer one is still building its client, so the newer read has
+    not published yet. The registry keeps the newer limit. Mutation: every read writes its limits, and the older one restores 1M."""
+    vs = vsmod.VectorStore(logging.getLogger("t"), _Config(), SimpleNamespace(), SimpleNamespace(strategy=None,
+                           manifest_store=None, list_managed_collections=None), _Vectors())
+    base = {"model": "text-embedding-3-small", "apiKey": "sk-not-a-key", "endpoint": "http://203.0.113.9/v1"}
+    old = {"provider": "openAI", "isDefault": True, "configuration": {**base, "rateLimit": {"tokensPerMinute": 1_000_000}}}
+    new = {"provider": "openAI", "isDefault": True, "configuration": {**base, "rateLimit": {"tokensPerMinute": 200_000}}}
+    key = embed_rate._key_of_entry(old)
+    loads: list[int] = []
+    older_may_finish, building, may_build = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def load(*_a: Any, **_k: Any) -> dict[str, Any]:  # noqa: ANN401
+        loads.append(1)
+        if len(loads) == 1:
+            await older_may_finish.wait()  # the first read is slow
+            return {"embedding": [old]}
+        return {"embedding": [new]}
+
+    async def build(_configs: Any, _hash: str) -> bool:  # noqa: ANN401
+        building.set()
+        await may_build.wait()
+        return False
+
+    async def placement(*_a: Any, **_k: Any) -> None:  # noqa: ANN401
+        return None
+
+    monkeypatch.setattr(vsmod, "load_ai_models", load)
+    monkeypatch.setattr(vsmod, "require_embeddings_placement", placement, raising=False)
+    monkeypatch.setattr(vs, "_build_embedding_model", build)
+    older = asyncio.create_task(vs._refresh_embedding_settings(0))
+    assert await until(lambda: len(loads) == 1)
+    newer = asyncio.create_task(vs._refresh_embedding_settings(0))
+    assert await until(building.is_set)  # the newer read applied its limits and is building: nothing is published yet
+    assert limits_registry().get(key).tpm == 200_000
+    older_may_finish.set()
+    may_build.set()
+    await settle(asyncio.gather(older, newer))
+    assert limits_registry().get(key).tpm == 200_000

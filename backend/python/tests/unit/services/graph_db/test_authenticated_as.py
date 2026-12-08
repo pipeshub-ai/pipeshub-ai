@@ -230,3 +230,23 @@ class TestAccessContextCountsTheLink:
         query = provider.http_client.execute_aql.await_args.args[0]
         assert "LET linked_grants" in query
         assert "granted.connectorId == kh_link.connectorId" in query
+
+
+class TestArangoAuthenticatorLinkWrite:
+    async def test_the_activity_check_and_the_link_write_are_one_statement(self) -> None:
+        """Two statements leave a gap after the user's write: a delete there (user switched off, link removed) is missed and the link
+        written again. One statement keeps the user written until the link write commits, with or without a caller's transaction."""
+        provider = _arango()
+        provider.execute_query = AsyncMock(return_value=[True])
+        await provider.upsert_authenticated_as("u1", "acct1", "conn-1", "org-1", target_collection="sourceAccounts")
+        # First the stale authenticator copies of the connector go (a directory link is not one), then the check and the write, as one statement.
+        drop, write = (c.args[0] for c in provider.execute_query.await_args_list)
+        assert "REMOVE link" in drop and 'link.via == "authenticator"' in drop
+        assert write.index("UPDATE x WITH {}") < write.index("UPSERT") and "isActive != false" in write
+
+    async def test_a_switched_off_user_gets_no_link_and_loses_its_own(self) -> None:
+        provider = _arango()
+        provider.execute_query = AsyncMock(side_effect=[[], [], ["conn-1"]])      # the stale-copy drop, the write, the removal
+        await provider.upsert_authenticated_as("u1", "acct1", "conn-1", "org-1", target_collection="sourceAccounts")
+        assert provider.execute_query.await_count == 3
+        assert "REMOVE link" in provider.execute_query.await_args_list[2].args[0]

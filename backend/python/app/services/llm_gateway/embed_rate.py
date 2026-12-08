@@ -38,6 +38,7 @@ from app.services.llm_gateway.rate_bucket import (
     RateBucketStoreError,
     RateLimits,
     Ticket,
+    debits_blocked,
     default_engine,
     home_loop,
     limits_registry,
@@ -264,6 +265,8 @@ def _skip(cause: str) -> None:
 def _debit_threadsafe(adapter: EmbeddingRateAdapter, cost: Cost, kind: Literal["index", "query"]) -> None:
     """Charge ``cost`` from any thread or loop. Never waits, never raises; a process with no store or no home loop counts a skip."""
     try:
+        if debits_blocked():  # checked before the bucket is looked up: with no store there is no bucket to ask
+            return
         adapter.bucket.debit_threadsafe(cost, kind=kind)
     except RateBucketStoreError:
         _skip("no_store")
@@ -275,6 +278,8 @@ def _debit_threadsafe(adapter: EmbeddingRateAdapter, cost: Cost, kind: Literal["
 
 async def _debit(adapter: EmbeddingRateAdapter, cost: Cost, kind: Literal["index", "query"]) -> None:
     try:
+        if debits_blocked():
+            return
         bucket = adapter.bucket
         running = asyncio.get_running_loop()
         if home_loop() is running:
@@ -408,6 +413,7 @@ def attach(inner: Embeddings, provider: str, config: Mapping[str, Any], model_na
 # -- applying the configured limits -----------------------------------------------------------------------------------------
 
 _REFRESHERS: dict[BucketKey, Callable[[], Awaitable[None]]] = {}
+_GENERATIONS: dict[tuple[int, BucketKey], int] = {}  # per registry and key: how many times limits were applied (see ``apply_embedding_limits``)
 _REFRESHERS_LOCK = threading.Lock()
 
 
@@ -446,6 +452,8 @@ def apply_embedding_limits(
     if key is None:
         return None
     reads = {"started": 0, "applied": 0}  # a read applies only if no read that began after it has been applied
+    with _REFRESHERS_LOCK:
+        generation = _GENERATIONS[(id(registry), key)] = _GENERATIONS.get((id(registry), key), 0) + 1
 
     async def refresh() -> None:
         reads["started"] += 1
@@ -464,6 +472,8 @@ def apply_embedding_limits(
             METRICS["embed_rate_limits_refresh_failed_total"] += 1
             logger.warning("embed_rate.limits_refresh_skipped", extra={"cause": "configuration_not_an_object"})
             return
+        if _GENERATIONS.get((id(registry), key)) != generation:
+            return  # a later application of this key's limits replaced this one: a read that began before it must not put its limit back
         if mine < reads["applied"]:
             return  # a read that began later has already been applied: this older answer must not put its limit back
         reads["applied"] = mine
