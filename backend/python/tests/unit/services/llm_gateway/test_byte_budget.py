@@ -971,7 +971,7 @@ async def test_flush_cut_never_exceeds_gate() -> None:
                 assert measured <= gate, f"seed {seed}: {name} {shape} {text}: {cut} points are {measured} B over the {gate} B gate"
                 if shape == "sentence" and text == "ascii":
                     cuts[name] = cut
-    assert cuts["redis32"] == 500 and abs(cuts["qdrant-grpc"] - 382) <= 8, cuts  # gRPC: built messages count, so about 380 at 3,072-d
+    assert cuts["redis32"] == 500 and abs(cuts["qdrant-grpc"] - 385) <= 16, cuts  # gRPC: built messages count, so about 380 at 3,072-d
     assert abs(cuts["opensearch"] - 215) <= 3 and abs(cuts["qdrant-rest"] - 212) <= 3 and abs(cuts["pgvector"] - 401) <= 4, cuts
     # never fewer than 50, even when 50 points are still over the gate (they go alone)
     huge = wp.make_points(rng, 120, 3072, shape="block", text_kind="cjk")

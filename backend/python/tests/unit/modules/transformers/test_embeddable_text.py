@@ -25,6 +25,7 @@ from tests.unit.modules.transformers.test_embedding_count_guard import (
 from tests.unit.modules.transformers.test_embedding_count_guard import (
     _store as _count_store,
 )
+from tests.support.write_batch import write_batch
 
 pytestmark = pytest.mark.usefixtures("bound_org")
 
@@ -109,7 +110,7 @@ async def test_a_zero_width_only_chunk_is_not_sent_to_the_provider(blank: str) -
     provider = Provider(refuses=(blank,))
     vs = _count_store(provider)
     with _gateway_of(vs):
-        await vs._embed_and_upsert_documents(_docs("a", blank, "c"), "r1", "records")
+        await write_batch(vs, _docs("a", blank, "c"), "r1", "records")
     assert all(blank not in call for call in provider.calls)
     assert len(_points(vs)) == 2
 
@@ -124,6 +125,6 @@ async def test_a_failed_single_call_does_not_carry_the_chunk_text() -> None:
 
     vs = _count_store(Echo(skip=(1,)))
     with _gateway_of(vs), pytest.raises(EmbeddingError) as raised:
-        await vs._embed_and_upsert_documents(_docs("secret-chunk", "b", "c"), "r1", "records")
+        await write_batch(vs, _docs("secret-chunk", "b", "c"), "r1", "records")
     assert "secret-chunk" not in str(raised.value)
     assert "text 0 of 3" in str(raised.value)
