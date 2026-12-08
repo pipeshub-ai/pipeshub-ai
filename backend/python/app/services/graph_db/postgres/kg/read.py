@@ -296,6 +296,15 @@ class ClassIndex:
     clauses: int                                               # what the cache counts against CLASS_CACHE_MAX
 
 
+@dataclass(frozen=True)
+class OverBound:
+    """A connector with at least ``n`` classes (:data:`CLASSES_AT` counts up to its bound and one more), kept for the epoch it was counted at, so that a request of that
+    epoch asks no count again. A class deleted at the same epoch (``kg.w_classes_delete``) can leave it over a bound its connector now meets: that connector's pages are
+    then decided window by window, as they were before the delete, until the next write moves the epoch."""
+    n: int
+    clauses: int = 0                                           # nothing for the cap to count but its place
+
+
 def index_classes(classes: Iterable[tuple[int, list[list[Any]]]], answers: dict[Any, tuple[str, bool]]) -> ClassIndex:
     """The viewer-independent part of :func:`class_verdicts` over ``classes`` (class id, clauses) and the vouched ``answers`` (sk -> (id, deleted)) of one epoch. What it keeps
     is tuples of numbers and flags, which the collector stops tracking at its next pass, so a large index does not make every later full collection longer."""
@@ -450,9 +459,10 @@ def _index(doc: str, answers: dict[Any, tuple[str, bool]]) -> ClassIndex:
 
 async def connector_classes(tx: Tx, org: str, app_sk: int, bound: int, *, sorts_off_held: bool = False) -> ClassIndex | None:
     """The index of the connector's classes at the epoch this unit reads: kept from an earlier unit of that epoch, or read (:data:`CLASSES_AT` and the literals they name)
-    and built. None when the connector has more than ``bound`` classes. ``sorts_off_held``: the caller's unit already reads with sorts off."""
+    and built. None when the connector has more than ``bound`` classes (that count is kept for the epoch too: :class:`OverBound`). ``sorts_off_held``: the caller's unit already reads with sorts off."""
     epoch = await tx.fetchval(EPOCH, org)
-    if (ix := CLASSES_KEPT.at((org, app_sk), epoch)) is not None:
+    # a count kept for a lower bound than this caller's says nothing of this one: read again
+    if (ix := CLASSES_KEPT.at((org, app_sk), epoch)) is not None and (ix.n > bound or not isinstance(ix, OverBound)):
         CLASS_CACHE.inc("hit")
         return None if ix.n > bound else ix
     CLASS_CACHE.inc("miss")
@@ -463,6 +473,8 @@ async def connector_classes(tx: Tx, org: str, app_sk: int, bound: int, *, sorts_
     try:
         got = await tx.fetchrow(CLASSES_AT, org, app_sk, bound + 1)
         if got["n"] > bound:
+            if got["epoch"] == epoch:                          # a count of this epoch's snapshot: a connector over the bound is not counted again until a write
+                CLASSES_KEPT.keep((org, app_sk), epoch, OverBound(got["n"]))
             return None
         epochs.add(got["epoch"])
         doc = got["doc"]
@@ -556,7 +568,6 @@ async def decide(tx: Tx, org: str, ids: list[str], access: dict[str, Any]) -> De
 
 
 async def _read(tx: Tx, org: str, ids: list[str], access: dict[str, Any]) -> tuple[Decision, list[dict[str, Any]]]:
-    await tx.fetchval(PROFILE)
     d = await decide(tx, org, ids, access)
     return d, (await access_sql.admitted_rows(tx, org, sorted(d.admit)) if d.admit else [])
 
@@ -566,11 +577,11 @@ class _Kept(Exception):
         self.value = value
 
 
-async def in_savepoint(tx: Tx, fn: Callable[[Tx], Awaitable[Any]]) -> Any:  # noqa: ANN401
+async def in_savepoint(tx: Tx, fn: Callable[[Tx], Awaitable[Any]], *, profiled: bool = False) -> Any:  # noqa: ANN401
     """``fn`` inside a longer read-only transaction, in a savepoint that is always rolled back: the settings it makes (:data:`PROFILE`) end with it, and a statement
-    of it that fails (its own timeout) leaves the transaction usable."""
+    of it that fails (its own timeout) leaves the transaction usable. ``profiled``: ``fn`` runs under :data:`PROFILE`, set in the savepoint's own round trip."""
     try:
-        async with tx.savepoint("kg_read"):
+        async with tx.savepoint("kg_read", prelude=PROFILE if profiled else None):
             raise _Kept(await fn(tx))
     except _Kept as k:
         return k.value
@@ -579,7 +590,8 @@ async def in_savepoint(tx: Tx, fn: Callable[[Tx], Awaitable[Any]]) -> Any:  # no
 async def accessible_rows(run: Callable[[Callable[[Tx], Awaitable[Any]]], Awaitable[Any]], org: str, ids: list[str], vrids: list[str], access: dict[str, Any],
                           walk: Callable[[list[str], list[str], dict[str, Any]], Awaitable[list[dict[str, Any]]]], db: KernelDB | None = None,
                           sample_run: Callable[[Callable[[Tx], Awaitable[Any]]], Awaitable[Any]] | None = None) -> list[dict[str, Any]]:
-    """``access.accessible_rows`` with kg answering for the nodes it may. ``run`` opens a read unit (one snapshot, the kg planner profile); ``walk(ids, vrids, access)`` is the walk.
+    """``access.accessible_rows`` with kg answering for the nodes it may. ``run`` opens a read unit (one snapshot) under the kg planner profile (:data:`PROFILE`, as
+    ``in_savepoint(..., profiled=True)`` sets it); ``walk(ids, vrids, access)`` is the walk.
     With ``db``, a share of the answers kg gave is repeated by the walk off this call's path (:mod:`net`), and a difference takes the connector back to the walk; the samples
     read by ``sample_run`` (default ``run``), which must outlive the call."""
     if access.get("probe"):                                            # grants tested from the node: the walk reads them (access.probe_grants)

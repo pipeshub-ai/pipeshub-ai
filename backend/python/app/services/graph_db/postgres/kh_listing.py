@@ -429,13 +429,14 @@ class KhListingMixin(PgBase):
         org = current_org_id()
         filters = filters or {}
         start = None
-        if scoped:      # a flatten below the connector lists the start's connector, as a browse of the start resolves it (``_kh_browse``)
+        deferred = scoped and transaction is None      # the start is read once, in the page's snapshot below, not in a unit of its own before it
+        if scoped and not deferred:      # a flatten below the connector lists the start's connector, as a browse of the start resolves it (``_kh_browse``)
             found = await self._kq(lambda tx: tx.fetch(kgl.BROWSE_START, org, start_id), transaction) if org_id == org else []
             start = found[0] if len(found) == 1 else None
             app_id = (start["app_id"] if start else None) or ""
-        if flatten and (org_id != org or app_id not in set(gated_app_ids)):
+        if flatten and not deferred and (org_id != org or app_id not in set(gated_app_ids)):
             return self._kh_v3_empty_page(start_id, include_scope=include_scope, include_total=include_total, admitted=False)
-        if flatten:      # a browse resolves its App from its start first (``_kh_browse``)
+        if flatten and not deferred:      # a browse resolves its App from its start first (``_kh_browse``)
             self._kh_v3_require_other_grants(app_id, gated_app_ids, granted_ids, grants_by_connector, user_key)      # before any read
         if transaction is None:
             # One snapshot for the page (a browse's too): whether kg serves the connector and the rows its classes admit are read at one commit. A change to the connector as a whole hides it
@@ -469,18 +470,30 @@ class KhListingMixin(PgBase):
         if app_sk is None:
             return await self._kh_not_ready(org, start_id, at_app=not scoped, access=access, transaction=transaction, include_scope=include_scope, include_total=include_total)
         admit = self._kh_admitter(org, access, transaction, served=served)
+        admitted_of = self._kh_admitted_of(sets, gset, admit)
+        # A flatten below a start: the classes decide the start, each level of the walk down and the trail, as they do the page's rows, but never more than the check would.
+        # A connector this snapshot's gate left out is the check's alone (``read.decide`` refuses it), and so is an id kg holds in two collections (its "ambiguous": the walk
+        # answers by id).
+        below = sets if app_id in set(access.get("gated_app_ids") or ()) else None
+        below_of = self._kh_admitted_of(below, gset, admit)
+
+        async def opened_of(rows: list[Any]) -> set[str]:
+            if below is None or not rows:
+                return await below_of(rows) if rows else set()
+            twice = {r["id"] for r in await self._kq(lambda tx: tx.fetch(kgl.HELD_TWICE, org, [r["sk"] for r in rows]), transaction)}
+            return await below_of([r for r in rows if r["id"] not in twice]) | (await admit(sorted(twice)) if twice else set())
         scope: list[int] | None = None
         deep: tuple[list[int], list[int], int] | None = None      # a depth bound too wide to carry as rows: each row's way up is part of the conditions
         crumbs: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None
         named = None
         if scoped:
             # a start of this connector that is live, not hidden by a group above it and that the viewer may open (else the flatten's 404, as the browse's)
-            if start["app_sk"] != app_sk or start["deleted"] or start["alien"] or start["sk"] in set(hidden) or start_id not in await admit([start_id]):
+            if start["app_sk"] != app_sk or start["deleted"] or start["alien"] or start["sk"] in set(hidden) or start_id not in await opened_of([start]):
                 return self._kh_v3_empty_page(start_id, include_scope=include_scope, include_total=include_total, admitted=False)
-            scope = await self._kh_flat_below(org, start["sk"], app_sk, hidden, admit, max_depth, transaction)
+            scope = await self._kh_flat_below(org, start["sk"], app_sk, hidden, opened_of, max_depth, transaction)
             if include_scope:
                 trail = await self._kq(lambda tx: self._kh_browse_trail(tx, org, start), transaction)
-                opened = await admit([r["id"] for sk, r in trail[4].items() if sk != start["sk"] and r["kind"] != 1]) | {start_id}
+                opened = await opened_of([r for sk, r in trail[4].items() if sk != start["sk"] and r["kind"] != 1]) | {start_id}
                 crumbs = self._kh_browse_scope(app_id, app_doc, start["sk"], trail, opened, set(gated_app_ids))
         elif max_depth < 50:
             within = await self._kh_flat_within(org, app_id, app_sk, max_depth, transaction)
@@ -503,7 +516,6 @@ class KhListingMixin(PgBase):
         if scope is not None:
             keys = base.add(scope)
             where += f" AND r.sk = ANY({keys}::bigint[])"
-        admitted_of = self._kh_admitted_of(sets, gset, admit)
         viewer = await self._kh_flat_viewer(sets, where, base, admit, gset, transaction, keys)
         admit_sql, pbase, page_where = None, kgl.Params(list(base.values)), bare if named else where
         # A bound too wide to carry is no condition of the read: each window reads its candidates in the order (at most a window of them, whatever few lie within the
@@ -653,7 +665,7 @@ class KhListingMixin(PgBase):
             page["resume"] = resume
         return page
 
-    async def _kh_flat_below(self, org: str, start_sk: int, app_sk: int, hidden: list[int], admit: Callable[[list[str]], Awaitable[set[str]]], depth: int,
+    async def _kh_flat_below(self, org: str, start_sk: int, app_sk: int, hidden: list[int], admitted_of: Callable[[list[Any]], Awaitable[set[str]]], depth: int,
                              transaction: str | None) -> list[int]:
         """What a flatten below a start lists before its filters: the rows of the connector that browsing down from the start reaches in ``depth`` hops, each one a hierarchy child
         the viewer may open (the walk of Neo4j's and ArangoDB's flatten from a start, by the browse's rule: ``_kh_browse``). Not hidden by a group that hides its children."""
@@ -662,15 +674,15 @@ class KhListingMixin(PgBase):
             if not frontier:
                 break
             rows = await self._kq(lambda tx, f=frontier: tx.fetch(kgl.children_of_sql("", total=True), org, f, SCOPE_MAX + 1, hidden, SCOPE_MAX + 1), transaction)      # at most SCOPE_MAX + 1 rows in all, whatever the frontier
-            fresh = {r["sk"]: r["id"] for r in rows if r["sk"] not in seen and r["app_sk"] == app_sk}
+            fresh = {r["sk"]: r for r in rows if r["sk"] not in seen and r["app_sk"] == app_sk}
             seen |= set(fresh)
             if len(rows) > SCOPE_MAX or len(seen) > SCOPE_MAX:
                 raise KnowledgeHubListingTooLarge
             if level == depth - 1:      # the last level leads nowhere further, and the page and its count admit each row they keep
                 out += list(fresh)
                 break
-            opened = await admit(list(fresh.values())) if fresh else set()
-            frontier = [sk for sk, i in fresh.items() if i in opened]      # whether the viewer may open a row does not depend on the way to it: a row it may not is passed once
+            opened = await admitted_of(list(fresh.values())) if fresh else set()
+            frontier = [sk for sk, r in fresh.items() if r["id"] in opened]      # whether the viewer may open a row does not depend on the way to it: a row it may not is passed once
             out += frontier
         return out
 
