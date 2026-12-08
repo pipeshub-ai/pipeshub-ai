@@ -1017,6 +1017,20 @@ def test_a_table_evidence_failure_is_logged_without_its_text(monkeypatch, caplog
         pdf.close()
 
 
+def test_the_shadow_log_has_one_entry_per_box_evidence_decides(monkeypatch, caplog) -> None:
+    """A lower-scoring box over the same table is set aside before any decision, in both modes (docs/indexing-service.md)."""
+    pdf, page = page_of(simple)
+    try:
+        b = true_box()
+        boxes = [mbox(b), ((b[0] / W, (b[1] + 4) / H, b[2] / W, (b[3] + 4) / H), 0.6)]
+        with caplog.at_level(logging.INFO, logger=ola.logger.name):
+            regions(page, boxes, "shadow", monkeypatch)
+        logged = [r.args[0] for r in caplog.records if r.getMessage().startswith("table evidence (shadow)")]
+        assert len(logged) == 1 and len(logged[0]) == 1
+    finally:
+        pdf.close()
+
+
 def _tiles(c: canvas.Canvas) -> None:
     """Four touching background fills, 150 x 100 pt, no stroke, one word in each: no rule anywhere."""
     for i, (x, y) in enumerate([(100, 500), (250, 500), (100, 400), (250, 400)]):
