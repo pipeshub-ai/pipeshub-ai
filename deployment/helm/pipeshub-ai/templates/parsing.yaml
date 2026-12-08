@@ -18,7 +18,12 @@ entry of the same name replaces the chart's value and is the one that is checked
 {{- $doclingStop := 10 }}
 {{- $cancelCleanup := 10 }}
 {{- $extra := dict }}
-{{- range .Values.parsing.extraEnv }}{{- $_ := set $extra .name (toString .value) }}{{- end }}
+{{- $drainNames := list "PARSING_DRAIN_DELAY_SECONDS" "PARSING_DRAIN_INFLIGHT_SECONDS" "PARSING_DRAIN_ANSWER_SECONDS" }}
+{{- /* A drain entry with a blank value is "not set": it is neither checked nor rendered, so the chart's value stands. */}}
+{{- range .Values.parsing.extraEnv }}
+{{- $v := toString .value }}
+{{- if not (and (has .name $drainNames) (hasKey . "value") (or (eq $v "") (eq $v "<nil>"))) }}{{- $_ := set $extra .name $v }}{{- end }}
+{{- end }}
 {{- $delayRaw := ternary (get $extra "PARSING_DRAIN_DELAY_SECONDS") (toString $drain.delaySeconds) (hasKey $extra "PARSING_DRAIN_DELAY_SECONDS") }}
 {{- /* An empty or null delay is "not set": the chart picks 10 s, or less when the grace period leaves no room for more
 (down to 0, the earlier behaviour), so that an upgrade that did not touch the setting still renders. */}}
@@ -44,6 +49,9 @@ entry of the same name replaces the chart's value and is the one that is checked
 {{- $answer := 0 }}
 {{- if $legacy }}
 {{- $answer = ternary (int $answerRaw) (max 5 (sub $grace 20)) (ne $answerRaw "") }}
+{{- if and (ne $answerRaw "") (gt (add $answer 20) $grace) }}
+{{- fail (printf "the parse drain answer window (%d s) leaves less than 20 s before parsing.terminationGracePeriodSeconds (%d): the pod would be killed before a parse still running could be answered. Lower parsing.drain.answerSeconds (or the PARSING_DRAIN_ANSWER_SECONDS entry of parsing.extraEnv)" $answer $grace) }}
+{{- end }}
 {{- else }}
 {{- $inflight = ternary (int $inflightRaw) (sub (sub (sub $grace $delay) $unwindJoin) $doclingStop) (ne $inflightRaw "") }}
 {{- $answer = ternary (int $answerRaw) (sub $inflight $cancelCleanup) (ne $answerRaw "") }}
@@ -135,7 +143,8 @@ spec:
             - name: PARSING_UVICORN_WORKERS
               value: "1"
             {{- range .Values.parsing.extraEnv }}
-            {{- if ne .name "PARSING_UVICORN_WORKERS" }}
+            {{- $v := toString .value }}
+            {{- if and (ne .name "PARSING_UVICORN_WORKERS") (not (and (has .name $drainNames) (hasKey . "value") (or (eq $v "") (eq $v "<nil>")))) }}
             {{- list . | toYaml | nindent 12 }}
             {{- end }}
             {{- end }}

@@ -32,6 +32,16 @@ class Recorder:
     def notice(self) -> None:
         self.events.append("notice")
 
+    def capture_timers(self, loop: asyncio.AbstractEventLoop, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Hold the gate's delay timers instead of running them, so a test decides when a delay ends (no sleeps)."""
+        self.timers: list[tuple[float, Any, tuple]] = []
+        monkeypatch.setattr(loop, "call_later", lambda delay, callback, *args: self.timers.append((delay, callback, args)))
+
+    def fire_timers(self) -> None:
+        due, self.timers = self.timers, []
+        for _, callback, args in due:
+            callback(*args)
+
     def handler(self, name: str) -> Any:  # noqa: ANN401
         def call(received: int, frame: Any) -> None:  # noqa: ANN401
             self.stops.append((name, self.gate.draining))
@@ -53,21 +63,30 @@ def handlers() -> Iterator[Recorder]:
             signal.signal(sig, handler)
 
 
+async def settle() -> None:
+    """Let the callbacks the signal handler handed to the loop run."""
+    for _ in range(3):
+        await asyncio.sleep(0)
+
+
 def _deliver(sig: signal.Signals) -> None:
     signal.getsignal(sig)(sig, None)  # type: ignore[operator]
 
 
-async def test_sigterm_marks_not_ready_before_the_stop_and_the_stop_comes_after_the_delay(handlers: Recorder) -> None:
+async def test_sigterm_marks_not_ready_before_the_stop_and_the_stop_comes_after_the_delay(
+    handlers: Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
     gate = handlers.gate
-    install_shutdown_gate(gate, on_stop=handlers.notice, delay_seconds=0.2)
+    handlers.capture_timers(asyncio.get_running_loop(), monkeypatch)
+    install_shutdown_gate(gate, delay_seconds=0.2)
 
     assert not gate.draining
     _deliver(signal.SIGTERM)
     assert gate.draining
-    assert handlers.stops == []  # the stop has not been issued yet
-    await asyncio.sleep(0.05)
-    assert handlers.stops == []  # still inside the delay
-    await asyncio.sleep(0.4)
+    await settle()
+    assert handlers.stops == []  # the stop has not been issued: the delay timer is armed, not due
+    assert [delay for delay, _, _ in handlers.timers] == [0.2]
+    handlers.fire_timers()  # the delay ends
     assert handlers.stops == [("TERM", True)]  # issued once, with the gate already draining
 
 
@@ -79,16 +98,18 @@ async def test_no_delay_stops_at_once_as_before(handlers: Recorder) -> None:
     assert handlers.stops == [("TERM", True)]
 
 
-async def test_a_second_signal_during_the_delay_stops_at_once_and_only_once(handlers: Recorder) -> None:
-    gate = handlers.gate
-    install_shutdown_gate(gate, on_stop=handlers.notice, delay_seconds=0.3)
+async def test_a_second_signal_during_the_delay_stops_at_once_and_only_once(
+    handlers: Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handlers.capture_timers(asyncio.get_running_loop(), monkeypatch)
+    install_shutdown_gate(handlers.gate, delay_seconds=0.3)
 
     _deliver(signal.SIGTERM)
-    await asyncio.sleep(0.05)  # the delayed stop is armed
+    await settle()  # the delayed stop is armed
     _deliver(signal.SIGTERM)
     assert handlers.stops == [("TERM", True)]
-    await asyncio.sleep(0.5)
-    assert handlers.stops == [("TERM", True)]  # the timer was dropped, not fired a second time
+    handlers.fire_timers()
+    assert handlers.stops == [("TERM", True)]  # the timer found the stop already issued
 
 
 async def test_installing_twice_wraps_each_handler_once(handlers: Recorder) -> None:
@@ -109,7 +130,7 @@ def test_delay_and_inflight_bound_come_from_the_environment(monkeypatch: pytest.
     monkeypatch.setenv(INFLIGHT_ENV, "100")
     assert drain_delay_seconds() == 10.0
     assert inflight_drain_seconds() == 100.0
-    for bad in ("abc", "-3", ""):
+    for bad in ("abc", "-3", "", "inf", "nan", "1e309"):
         monkeypatch.setenv(DELAY_ENV, bad)
         monkeypatch.setenv(INFLIGHT_ENV, bad)
         assert drain_delay_seconds() == 0.0
@@ -150,15 +171,18 @@ class TestReadinessWhileDraining:
         assert lines["install_shutdown_gate"] < lines["_get_initialized_container"]
 
 
-async def test_the_notice_is_set_when_the_delay_ends_and_before_uvicorn_is_told(handlers: Recorder) -> None:
+async def test_the_notice_is_set_when_the_delay_ends_and_before_uvicorn_is_told(
+    handlers: Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Kills the old order, where the stop notice was set at the signal: every parse during the delay was then answered
     # with the marked 503, which makes the delay useless for parse traffic.
+    handlers.capture_timers(asyncio.get_running_loop(), monkeypatch)
     install_shutdown_gate(handlers.gate, on_stop=handlers.notice, delay_seconds=0.2)
 
     _deliver(signal.SIGTERM)
-    await asyncio.sleep(0.05)
+    await settle()
     assert handlers.events == []
-    await asyncio.sleep(0.4)
+    handlers.fire_timers()
     assert handlers.events == ["notice", "stop:TERM"]
 
 
@@ -166,42 +190,73 @@ async def test_with_no_delay_the_notice_and_the_stop_both_come_at_once(handlers:
     install_shutdown_gate(handlers.gate, on_stop=handlers.notice, delay_seconds=0)
 
     _deliver(signal.SIGTERM)
-    await asyncio.sleep(0.05)  # the notice is handed to the loop
+    await settle()  # the notice is handed to the loop
     assert sorted(handlers.events) == ["notice", "stop:TERM"]
 
 
-async def test_a_second_signal_of_the_other_kind_drops_the_pending_stop(handlers: Recorder) -> None:
+async def test_a_second_signal_of_the_other_kind_drops_the_pending_stop(
+    handlers: Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Kills one timer slot per signal: the delayed SIGINT stop fired after the SIGTERM had begun the shutdown, which
     # uvicorn reads as a second signal and answers by skipping the lifespan shutdown.
+    handlers.capture_timers(asyncio.get_running_loop(), monkeypatch)
     install_shutdown_gate(handlers.gate, on_stop=handlers.notice, delay_seconds=0.3)
 
     _deliver(signal.SIGINT)
-    await asyncio.sleep(0.05)
+    await settle()
     _deliver(signal.SIGTERM)
-    await asyncio.sleep(0.6)
+    handlers.fire_timers()
     assert [e for e in handlers.events if e.startswith("stop:")] == ["stop:TERM"]
 
 
 class TestInflightBoundReachesUvicorn:
-    @pytest.mark.parametrize(("env", "expected"), [("100", 100), ("0.5", 1), ("", None), ("abc", None)])
+    @pytest.mark.parametrize(("env", "expected"), [("100", 100), ("6.5", 6), ("", None), ("abc", None), ("inf", None)])
     def test_run_passes_the_bound(self, monkeypatch: pytest.MonkeyPatch, env: str, expected: int | None) -> None:
         from unittest.mock import patch
 
         from app import parsing_main
 
         monkeypatch.setenv(INFLIGHT_ENV, env)
+        monkeypatch.setenv("PARSING_DRAIN_ANSWER_SECONDS", "1")
         with patch("app.parsing_main.uvicorn.run") as run:
             parsing_main.run(host="127.0.0.1", port=1, workers=1)
         assert run.call_args.kwargs["timeout_graceful_shutdown"] == expected
 
 
-async def test_a_second_ctrl_c_during_the_delay_forces_the_quit(handlers: Recorder) -> None:
+async def test_a_second_ctrl_c_during_the_delay_forces_the_quit(
+    handlers: Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Kills a second SIGINT that only begins the graceful stop: before the gate, two Ctrl-C made uvicorn force-exit.
+    handlers.capture_timers(asyncio.get_running_loop(), monkeypatch)
     install_shutdown_gate(handlers.gate, on_stop=handlers.notice, delay_seconds=0.5)
 
     _deliver(signal.SIGINT)
-    await asyncio.sleep(0.05)
+    await settle()
     _deliver(signal.SIGINT)
     assert handlers.stops == [("INT", True), ("INT", True)]  # begin, then escalate: uvicorn reads that as force
-    await asyncio.sleep(0.8)
+    handlers.fire_timers()
     assert len(handlers.stops) == 2  # the pending stop did not fire again
+
+
+class TestInflightBoundMustLeaveRoomForTheAnswer:
+    @pytest.mark.parametrize(("bound", "answer"), [("30", "60"), ("64", "60"), ("1", "")])
+    def test_a_bound_that_ends_before_the_answer_window_is_refused_at_start(
+        self, monkeypatch: pytest.MonkeyPatch, bound: str, answer: str
+    ) -> None:
+        from app import parsing_main
+
+        monkeypatch.setenv(INFLIGHT_ENV, bound)
+        monkeypatch.setenv("PARSING_DRAIN_ANSWER_SECONDS", answer)
+        with pytest.raises(ValueError, match="PARSING_DRAIN_INFLIGHT_SECONDS"):
+            parsing_main._graceful_shutdown_seconds()
+
+    def test_valid_combinations_and_an_unset_bound_pass(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app import parsing_main
+
+        monkeypatch.setenv("PARSING_DRAIN_ANSWER_SECONDS", "60")
+        monkeypatch.setenv(INFLIGHT_ENV, "100")
+        assert parsing_main._graceful_shutdown_seconds() == 100
+        monkeypatch.setenv(INFLIGHT_ENV, "65")
+        assert parsing_main._graceful_shutdown_seconds() == 65
+        monkeypatch.delenv(INFLIGHT_ENV)
+        assert parsing_main._graceful_shutdown_seconds() is None

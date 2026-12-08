@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import signal
 from typing import TYPE_CHECKING, Any
@@ -42,8 +43,8 @@ def _seconds_from_env(name: str) -> float | None:
     except ValueError:
         logger.warning("%s=%r is not a number; ignored", name, raw)
         return None
-    if not value >= 0:
-        logger.warning("%s=%r is negative; ignored", name, raw)
+    if not (math.isfinite(value) and value >= 0):
+        logger.warning("%s=%r is not a finite non-negative number; ignored", name, raw)
         return None
     return value
 

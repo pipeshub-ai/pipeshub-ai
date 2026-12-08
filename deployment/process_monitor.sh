@@ -363,7 +363,8 @@ spawn_parsing() {
         log "PARSING_DRAIN_DELAY_SECONDS=${drain_delay} is ignored outside PIPESHUB_ROLE=parsing (every service stops together)"
         drain_delay=0
     fi
-    (use_own_pg_login kv; PIPESHUB_SERVICE=parsing PARSING_SERVICE_PORT=${PARSING_PORT} PARSING_DRAIN_DELAY_SECONDS=${drain_delay} exec python -m app.parsing_main) &
+    export PARSING_DRAIN_DELAY_SECONDS="$drain_delay"
+    (use_own_pg_login kv; PIPESHUB_SERVICE=parsing PARSING_SERVICE_PORT=${PARSING_PORT} exec python -m app.parsing_main) &
     PARSING_PID=$!
     log "Parsing service started with PID: $PARSING_PID"
 }

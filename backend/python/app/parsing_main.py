@@ -73,7 +73,9 @@ from app.services.llm_gateway.gateway import get_llm_gateway
 from app.services.llm_gateway.wire import hook_status as wire_hook_status
 from app.services.messaging.config import messaging_env
 from app.services.parsing.drain import (
+    CANCEL_CLEANUP_WAIT_S,
     UNWIND_JOIN_SECONDS,
+    drain_answer_seconds,
     join_unwinding_parses,
     set_drain_notice,
 )
@@ -510,8 +512,23 @@ async def readiness() -> JSONResponse:
 
 
 def _graceful_shutdown_seconds() -> int | None:
+    """The in-flight bound given to uvicorn, in whole seconds; None (unset) waits without a bound.
+
+    uvicorn cancels what is still running when the bound ends, and a parse can only be answered with the marked 503
+    (``until_drain_deadline``) if the answer window and the wait for the cancelled parse to unwind end first. A bound
+    that leaves no room for that is refused at start, so the cut is never silent."""
     seconds = inflight_drain_seconds()
-    return None if seconds is None else max(1, int(seconds))
+    if seconds is None:
+        return None
+    bound = max(1, int(seconds))
+    needed = drain_answer_seconds() + CANCEL_CLEANUP_WAIT_S
+    if needed > bound:
+        raise ValueError(
+            f"PARSING_DRAIN_INFLIGHT_SECONDS={bound} is shorter than PARSING_DRAIN_ANSWER_SECONDS plus "
+            f"{CANCEL_CLEANUP_WAIT_S:g} s ({needed:g} s): a parse still running would be cut before it could be answered. "
+            "Raise the bound or lower the answer window."
+        )
+    return bound
 
 
 def run(host: str | None = None, port: int | None = None, workers: int | None = None, *, reload: bool = False) -> None:

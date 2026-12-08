@@ -7,7 +7,9 @@ kill the pod mid-parse. Renders the chart with helm (skipped when helm is not on
 
 import shutil
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from typing import Any
 
 import yaml
@@ -36,6 +38,23 @@ def render_error(*args: str) -> str:
 
 
 ON = ("--set", "parsing.enabled=true")
+
+
+def notes(*args: str) -> str:
+    """NOTES.txt as an install prints it. `helm template` skips it and `helm install --dry-run` needs a cluster, so a
+    copy of the chart renders it as a manifest field."""
+    with tempfile.TemporaryDirectory() as tmp:
+        chart = Path(tmp) / "chart"
+        shutil.copytree(CHART, chart)
+        text = (chart / "templates" / "NOTES.txt").read_text(encoding="utf-8")
+        (chart / "templates" / "NOTES.txt").unlink()
+        (chart / "templates" / "_zz_notes.tpl").write_text('{{- define "zz.notes" -}}\n' + text + "\n{{- end }}\n", encoding="utf-8")
+        (chart / "templates" / "zz-notes.yaml").write_text('notes: {{ include "zz.notes" . | toJson }}\n', encoding="utf-8")
+        out = subprocess.run(
+            ["helm", "template", "ci", str(chart), *SECRETS, *ON, *args, "--show-only", "templates/zz-notes.yaml"],
+            check=True, capture_output=True, text=True,
+        ).stdout
+    return yaml.safe_load(out)["notes"]
 
 
 def sets(*pairs: str) -> list[str]:
@@ -164,30 +183,54 @@ class ParsingDrain(unittest.TestCase):
                 self.assertEqual(env["PARSING_DRAIN_DELAY_SECONDS"], "0" if grace == 30 else "10")
 
     def test_notes_say_when_the_delay_was_shortened_and_only_then(self) -> None:
-        def notes(*args: str) -> str:
-            return subprocess.run(
-                ["helm", "template", "ci", str(CHART), *SECRETS, *ON, "--show-only", "templates/NOTES.txt", *args],
-                capture_output=True, text=True,
-            ).stdout + subprocess.run(
-                ["helm", "install", "ci", str(CHART), *SECRETS, *ON, "--dry-run=client", *args],
-                capture_output=True, text=True,
-            ).stdout
-
-        short = notes(*sets("parsing.terminationGracePeriodSeconds=30"))
-        self.assertIn("the delay was shortened", short)
+        self.assertIn("the delay was shortened", notes(*sets("parsing.terminationGracePeriodSeconds=30")))
         self.assertNotIn("the delay was shortened", notes())
-        self.assertNotIn("the delay was shortened", notes(*sets("parsing.terminationGracePeriodSeconds=30", "parsing.drain.delaySeconds=0")))
+        self.assertNotIn(
+            "the delay was shortened",
+            notes(*sets("parsing.terminationGracePeriodSeconds=30", "parsing.drain.delaySeconds=0")),
+        )
 
     def test_a_null_drain_block_means_not_set(self) -> None:
         # `parsing.drain: null` deletes the block; the chart and NOTES must not fail on the missing map.
         _, env = parsing_pod(*ON, *sets("parsing.drain=null"))
         self.assertEqual(env["PARSING_DRAIN_DELAY_SECONDS"], "10")
-        out = subprocess.run(
-            ["helm", "install", "ci", str(CHART), *SECRETS, *ON, "--dry-run=client", *sets("parsing.drain=null", "parsing.terminationGracePeriodSeconds=30")],
-            capture_output=True, text=True,
+        self.assertIn(
+            "the delay was shortened", notes(*sets("parsing.drain=null", "parsing.terminationGracePeriodSeconds=30")))
+
+    def test_a_blank_extra_env_drain_entry_is_not_set_and_not_rendered(self) -> None:
+        # A blank PARSING_DRAIN_ANSWER_SECONDS must not reach the pod: the service would read its 60 s default, which falls
+        # after the in-flight bound at this grace period.
+        for name in ("PARSING_DRAIN_ANSWER_SECONDS", "PARSING_DRAIN_INFLIGHT_SECONDS", "PARSING_DRAIN_DELAY_SECONDS"):
+            with self.subTest(name=name):
+                spec, env = parsing_pod(
+                    *ON, *sets("parsing.terminationGracePeriodSeconds=90"),
+                    "--set", f"parsing.extraEnv[0].name={name}", "--set-string", "parsing.extraEnv[0].value=",
+                )
+                container = next(c for c in spec["containers"] if c["name"] == "parsing")
+                self.assertEqual([e["name"] for e in container["env"]].count(name), 1)
+                self.assertTrue(env[name], f"{name} rendered blank")
+                self.assert_sequence_fits(
+                    90, int(env["PARSING_DRAIN_DELAY_SECONDS"]), int(env["PARSING_DRAIN_INFLIGHT_SECONDS"]),
+                    int(env["PARSING_DRAIN_ANSWER_SECONDS"]),
+                )
+
+    def test_an_explicit_answer_window_is_checked_when_the_delay_is_zero_too(self) -> None:
+        for pairs in (
+            ["parsing.drain.delaySeconds=0", "parsing.drain.answerSeconds=500"],
+            ["parsing.drain.delaySeconds=0", "parsing.drain.answerSeconds=101"],
+        ):
+            with self.subTest(pairs=pairs):
+                self.assertIn("answer window", render_error(*ON, *sets(*pairs)))
+        # 100 s at grace 120 is what the earlier chart allowed (grace - 20): still accepted.
+        _, env = parsing_pod(*ON, *sets("parsing.drain.delaySeconds=0", "parsing.drain.answerSeconds=100"))
+        self.assertEqual(env["PARSING_DRAIN_ANSWER_SECONDS"], "100")
+
+    def test_notes_do_not_claim_a_shortening_when_extra_env_sets_the_delay(self) -> None:
+        text = notes(
+            *sets("parsing.terminationGracePeriodSeconds=50"),
+            "--set", "parsing.extraEnv[0].name=PARSING_DRAIN_DELAY_SECONDS", "--set-string", "parsing.extraEnv[0].value=2",
         )
-        self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertIn("the delay was shortened", out.stdout)
+        self.assertNotIn("the delay was shortened", text)
 
     def test_values_you_set_that_do_not_fit_are_refused_not_shortened(self) -> None:
         for pairs in (
