@@ -56,9 +56,32 @@ async def test_the_fixture_records_a_service_built_in_the_test_and_closes_it() -
     # active here: it recorded this service when it was built, and ``close_built`` ends its watch thread.
     store = _ParksTheWatcher()
     service = ConfigurationService(log, store)
-    assert store.entered.wait(10) and service.watch_thread.is_alive()
-    assert service in config_services._built
-    store.release.set()
-    await config_services.close_built()
+    try:
+        assert store.entered.wait(10) and service.watch_thread.is_alive()
+        assert service in config_services._built
+    finally:
+        store.release.set()  # whatever fails above, the parked watcher is let go
+        await config_services.close_built()
     assert not service.watch_thread.is_alive()
     assert service not in config_services._built
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_detached_write_is_reported_instead_of_waited_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Kills: an unbounded wait for the guard's detached writes, which holds the teardown until the test times out and
+    # skips closing the services the test built.
+    monkeypatch.setattr(config_services, "SETTLE_TIMEOUT", 0.05)
+    never = asyncio.Event()
+
+    async def stalled_write() -> None:
+        await never.wait()
+
+    task = asyncio.ensure_future(stalled_write())
+    task.set_name(config_services.DETACHED_WRITE)
+    try:
+        await asyncio.wait_for(config_services.settle_detached_writes(), 5)  # returns: it does not wait for the write
+        assert config_services.DETACHED_WRITE in config_services.still_running([])  # and the check reports it
+        assert not task.done()  # the write was not cancelled
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

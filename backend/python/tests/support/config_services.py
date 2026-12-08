@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
 DETACHED_WRITE = "unconfirmed-write-debt"
+SETTLE_TIMEOUT = 10.0  # seconds; below the unit tests' per-test timeout, so a stalled write is reported, not waited out
 _built: list[ConfigurationService] = []
 
 
@@ -26,7 +27,12 @@ async def settle_detached_writes() -> None:
     """Wait for the guard's detached debt writes that the current loop still has running."""
     pending = [t for t in asyncio.all_tasks() if t.get_name() == DETACHED_WRITE and not t.done()]
     if pending:
-        await asyncio.gather(*pending, return_exceptions=True)
+        # Bounded, and the writes are not cancelled: one that does not finish stays pending, and ``still_running``
+        # reports it, so a stalled write fails the leak check instead of holding the teardown until the test times out.
+        done, _ = await asyncio.wait(pending, timeout=SETTLE_TIMEOUT)
+        for task in done:
+            if not task.cancelled():
+                task.exception()  # retrieved: a failed write is not an unretrieved exception
 
 
 async def close_built() -> None:
@@ -60,7 +66,9 @@ async def nothing_of_the_test_keeps_running(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(ConfigurationService, "__init__", recording_init)
     yield
     built = list(_built)
-    await settle_detached_writes()
-    await close_built()
+    try:
+        await settle_detached_writes()
+    finally:
+        await close_built()  # whatever the wait did, the services this test built are closed
     left = still_running(built)
     assert not left, f"a test left something running behind it: {left}"
