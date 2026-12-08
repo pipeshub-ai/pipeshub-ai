@@ -269,6 +269,7 @@ class TestLiveness:
                     elapsed = time.monotonic() - started
                     assert live.status_code == 200
                     assert live.json() == {"status": "alive"}
+                    # wall-clock-ok: the deep section is held for the whole test; a live route that waited for it would not answer at all, and the fast path is milliseconds
                     assert elapsed < 1.0
                     assert (await deep).status_code == 200
         finally:
@@ -336,8 +337,10 @@ class TestLiveness:
                 for caller in callers:
                     caller.join(30)
                 assert [(code, body) for _, code, body in lives] == [(200, {"status": "alive"})] * 5
+                # wall-clock-ok: five live calls while eight deep requests are held; waiting on the deep path would not return before the test's end, the fast path is milliseconds
                 assert max(seconds for seconds, _, _ in lives) < 1.5, lives
                 assert {code for _, code in deep.values()} == {200}
+                # wall-clock-ok: the deep answer is bounded by its section deadline (2 s); an unbounded wait would hang for the whole hold
                 assert max(seconds for seconds, _ in deep.values()) < 5.0
                 assert calls == ["admission_explain"], "a pending section was submitted again"
         finally:
@@ -398,6 +401,7 @@ class TestLiveness:
                     live = await client.get("/health/live")
                     live_seconds = time.monotonic() - live_started
                     response = await first
+                    # wall-clock-ok: the deep answer is bounded by its section deadline (2 s); an unbounded wait would hang for the whole hold
                     assert time.monotonic() - started < 5.0
                     body = response.json()
                     assert response.status_code == 200
@@ -406,10 +410,12 @@ class TestLiveness:
                     assert body["lanes"] == {"mode": "off"}
                     assert body["admission"] == {"error": "unavailable"}
                     assert live.status_code == 200
+                    # wall-clock-ok: the held deep section would block a live route that waited for it; the fast path is milliseconds
                     assert live_seconds < 1.0
 
                     second_started = time.monotonic()
                     second = await client.get("/health")
+                    # wall-clock-ok: a section whose earlier job is still pending is not submitted again, so this answer is immediate; a second wait on it would last the whole hold
                     assert time.monotonic() - second_started < 5.0
                     assert second.json()["admission"] == {"error": "unavailable"}
                     assert calls == ["admission_explain"], "a pending section was submitted again"
