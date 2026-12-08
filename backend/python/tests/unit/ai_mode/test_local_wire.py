@@ -837,3 +837,81 @@ async def test_a_chat_ollama_model_built_by_the_funnel_sends_through_the_wire() 
         client._transport._inner = original
     assert sent[0]["messages"][1]["content"].startswith("<conversation id=")
     assert sent[0]["options"]["num_predict"] == 500
+
+
+def _blocking_ollama(sent: list[dict[str, Any]]) -> httpx.Client:
+    from app.ai_mode.guard import guard_http_client
+    from app.ai_mode.local_wire import LocalRuntimeSyncTransport
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"message": {"role": "assistant", "content": "ok"}, "done": True})
+
+    client = httpx.Client(transport=LocalRuntimeSyncTransport(httpx.MockTransport(answer), OLLAMA_ENDPOINT, OLLAMA_ENTRY))
+    guard_http_client(client, "llm", "ollama", OLLAMA_ENTRY)
+    return client
+
+
+OLLAMA_BODY = {"model": "gemma3", "messages": [STATIC, {"role": "user", "content": "q"}], "options": {"num_predict": 4000}}
+
+
+async def test_a_blocking_native_ollama_call_in_a_private_mode_is_salted_and_its_output_lowered() -> None:
+    config = ModeConfig("cpu", ai_models={"llm": [OLLAMA_ENTRY]})
+    await runtime.resolve_for_call(config)
+    sent: list[dict[str, Any]] = []
+    client = _blocking_ollama(sent)
+    with bind_call_context(_ctx("u1", "x")):
+        await asyncio.to_thread(client.post, f"{OLLAMA_ENDPOINT}/api/chat", json=OLLAMA_BODY)
+    assert sent[0]["messages"][1]["content"].startswith("<conversation id=")
+    assert sent[0]["options"]["num_predict"] == 500
+
+
+async def test_a_blocking_native_ollama_call_that_cannot_be_planned_in_a_private_mode_is_refused() -> None:
+    """On the event loop's own thread the call cannot be planned, so its output limit is unknown: nothing is sent."""
+    from app.ai_mode.guard import LocalityRefused
+
+    config = ModeConfig("cpu", ai_models={"llm": [OLLAMA_ENTRY]})
+    await runtime.resolve_for_call(config)
+    sent: list[dict[str, Any]] = []
+    client = _blocking_ollama(sent)
+    with bind_call_context(_ctx("u1", "x")), pytest.raises(LocalityRefused, match="native Ollama"):
+        client.post(f"{OLLAMA_ENDPOINT}/api/chat", json=OLLAMA_BODY)
+    assert sent == []
+
+
+async def test_a_blocking_native_ollama_call_in_cloud_mode_sends_the_same_bytes() -> None:
+    config = ModeConfig("cloud", ai_models={"llm": [OLLAMA_ENTRY]})
+    await runtime.resolve_for_call(config)
+    sent: list[dict[str, Any]] = []
+    client = _blocking_ollama(sent)
+    with bind_call_context(_ctx("u1", "x")):
+        await asyncio.to_thread(client.post, f"{OLLAMA_ENDPOINT}/api/chat", json=OLLAMA_BODY)
+    assert sent == [OLLAMA_BODY]
+
+
+async def test_a_chat_ollama_model_called_without_await_is_planned() -> None:
+    from app.services.llm_gateway.wire import find_http_clients
+    from app.utils.aimodels import get_generator_model
+
+    config = ModeConfig("cpu", ai_models={"llm": [OLLAMA_ENTRY]})
+    await runtime.resolve_for_call(config)
+    llm = get_generator_model("ollama", OLLAMA_ENTRY)
+    (client,) = [c for c in find_http_clients(llm) if isinstance(c, httpx.Client)]
+    sent: list[dict[str, Any]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "model": "gemma3", "created_at": "2026-01-01T00:00:00Z", "done": True, "done_reason": "stop",
+            "message": {"role": "assistant", "content": "ok"},
+        })
+
+    original = client._transport._inner
+    client._transport._inner = httpx.MockTransport(answer)
+    try:
+        with bind_call_context(_ctx("u1", "x")):
+            await asyncio.to_thread(llm.invoke, [("system", STATIC["content"]), ("human", "hello")])
+    finally:
+        client._transport._inner = original
+    assert sent[0]["messages"][1]["content"].startswith("<conversation id=")
+    assert sent[0]["options"]["num_predict"] == 500

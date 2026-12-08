@@ -175,9 +175,11 @@ class PinnedRunPolicy:
     ) -> ResolvedModel:
         from app.ai_mode.funnel import require_local_in_private_mode
         from app.ai_mode.guard import refuse_unguarded
+        from app.exceptions.indexing_exceptions import AISettingsUnavailableError
         from app.harness.assembly.context import ModelChoice
         from app.harness.credentials.sources import configured_llm_entries
         from app.utils.aimodels import get_generator_model_async
+        from app.utils.llm import LLMUnavailableError
 
         entry: dict[str, Any] | None = None
         # The cached document first; one fresh read before the model counts as gone.
@@ -196,6 +198,9 @@ class PinnedRunPolicy:
             )
             llm = await get_generator_model_async(str(entry.get("provider")), entry, model, run.model.reasoning_effort)
             await refuse_unguarded(services.config_service(), llm, org_id=run.org_id)
+        except (LLMUnavailableError, AISettingsUnavailableError):
+            # The settings could not be read just now: the attempt is released and retried, the run is not refused.
+            raise
         except Exception as exc:
             raise model_refusal(exc) from exc
         choice = ModelChoice(

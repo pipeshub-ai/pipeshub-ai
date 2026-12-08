@@ -896,6 +896,16 @@ print(host)
 ENV_STORABLE_HINT="it holds a character that cannot be saved in .env as written (only letters, digits and . _ : / ? = % + , @ [ ] - are read the same by this installer and by Compose)"
 env_value_storable() { local re='^[][A-Za-z0-9._:/?=%+,@-]*$'; [[ "$1" =~ $re ]]; }
 
+# The bundled server's key file, as Compose mounts it: LOCAL_LLM_API_KEY_FILE, read from this directory (the project's)
+# when relative.
+local_llm_key_file() {
+  local f="${LOCAL_LLM_API_KEY_FILE:-./local-ai/api-key}"
+  [[ "$f" == /* ]] || f="${SCRIPT_DIR}/${f#./}"
+  printf '%s' "$f"
+}
+# What the bundled server's key file held when its container was last removed to be created again (cksum).
+LOCAL_LLM_KEY_STARTED="${SCRIPT_DIR}/local-ai/.key-started"
+
 # Whether this install runs its own model server (profile local-ai) rather than one on another machine.
 ai_mode_uses_bundled_server() {
   local url="$CLI_MODEL_URL"
@@ -942,8 +952,11 @@ if [[ -n "$CLI_MODEL_URL" || -n "$CLI_MODEL_KEY_FILE" ]]; then
   CLI_MODEL_KEY_FILE="$(cd "$(dirname "$CLI_MODEL_KEY_FILE")" && pwd)/$(basename "$CLI_MODEL_KEY_FILE")"
   _refusal="$(model_url_refusal "$CLI_MODEL_URL")" || die "refusing --model-url ${CLI_MODEL_URL}: ${_refusal}"
   env_value_storable "$CLI_MODEL_URL" || die "refusing --model-url ${CLI_MODEL_URL}: ${ENV_STORABLE_HINT}"
-  env_value_storable "$(head -n 1 "$CLI_MODEL_KEY_FILE" | tr -d '\r\n')" \
-    || die "refusing the key in ${CLI_MODEL_KEY_FILE}: ${ENV_STORABLE_HINT}"
+  # The app sends the file's first line, as the key the server reads from its own copy.
+  _model_key="$(head -n 1 "$CLI_MODEL_KEY_FILE" | tr -d '\r\n')"
+  [[ -n "$_model_key" ]] || die "refusing ${CLI_MODEL_KEY_FILE}: it holds no key on its first line, which is the key the app sends"
+  env_value_storable "$_model_key" || die "refusing the key in ${CLI_MODEL_KEY_FILE}: ${ENV_STORABLE_HINT}"
+  unset _model_key
 fi
 
 # Write the AI mode's settings to .env (--ai-mode). cpu also gets the bundled model server: its key (only the app and
@@ -953,6 +966,14 @@ LOCAL_LLM_SERVER_UID=10001
 # The bundled server's weights and both slots' KV cache, held in memory (it gets no swap). Measured for Gemma 4 E4B
 # Q4_0 with 2 x 8K slots, both near full: 5.6 GiB of anonymous memory.
 LOCAL_LLM_RESIDENT_MB=6144
+# -> the MB the bundled server holds for this model file. The 26B weights alone are 14,439,363,584 bytes (13,771 MiB).
+# shortcut: the 26B floor is its weights plus 2.6 GiB for the KV cache and buffers, not measured; measure it as E4B's was.
+local_llm_resident_mb() {
+  case "$1" in
+    gemma-4-26B_q4_0-it.gguf) echo 16384 ;;
+    *) echo "$LOCAL_LLM_RESIDENT_MB" ;;
+  esac
+}
 
 # Writes KEY=VALUE to .env and to the shell's copy: .env was sourced with `set -a`, and Compose prefers the exported
 # value to --env-file's, so a changed setting written to .env alone would not reach this launch.
@@ -982,13 +1003,18 @@ apply_ai_mode() {
   if [[ "$mode" == cpu && -z "$url" ]]; then
     # The key lives in a 0600 file the server reads as a Compose file secret (a read-only service takes no other kind),
     # and in .env for the app. An existing key is kept: the file's, else the one an earlier install put in .env.
-    # The file is the one Compose mounts: LOCAL_LLM_API_KEY_FILE, read from this directory (the project's) when relative.
-    key_file="${LOCAL_LLM_API_KEY_FILE:-./local-ai/api-key}"
-    [[ "$key_file" == /* ]] || key_file="${SCRIPT_DIR}/${key_file#./}"
+    key_file="$(local_llm_key_file)"
     key=""
     [[ -s "$key_file" ]] && key="$(head -n 1 "$key_file" | tr -d '\r\n')"
     [[ -n "$key" ]] || key="$(_unquote "$(_saved_env_val LOCAL_LLM_API_KEY)")"
     env_value_storable "$key" || die "The local model's key (${key_file}, else LOCAL_LLM_API_KEY in .env): ${ENV_STORABLE_HINT}"
+    # The model directory and key file this launch uses are saved below, so a run without them in the shell uses the
+    # same ones. Compose reads a bare directory name as a named volume: it is saved ./NAME, the directory it means.
+    case "${LOCAL_LLM_MODELS_DIR:-/}" in /*|./*|../*) ;; *) LOCAL_LLM_MODELS_DIR="./${LOCAL_LLM_MODELS_DIR}" ;; esac
+    local v
+    for v in LOCAL_LLM_MODELS_DIR LOCAL_LLM_API_KEY_FILE; do
+      env_value_storable "${!v:-}" || die "${v} (${!v}): ${ENV_STORABLE_HINT}"
+    done
     if [[ "$(id -u)" == 0 ]]; then
       gid="$LOCAL_LLM_SERVER_UID"
     else
@@ -999,7 +1025,8 @@ user, 0600), or set LOCAL_LLM_GID to a group only you are in."
     fi
     # No swap: a limit below what the server holds restarts it in a loop, and a host smaller than the limit takes
     # memory from the other services or kills them. A size this cannot read is refused, so the floor always holds.
-    local limit_mb
+    local limit_mb floor_mb model_file="${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"
+    floor_mb="$(local_llm_resident_mb "$model_file")"
     limit_mb="$(_parse_mem_mb "${LOCAL_LLM_MEMORY_LIMIT:-12G}")" || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT}) \
 is not a size Compose reads (a number, then optionally b, k, m, g, t or p, with or without i and b, such as 12G or \
 12GiB). Fix it in .env or unset it (default 12G)."
@@ -1008,8 +1035,8 @@ is not a size Compose reads (a number, then optionally b, k, m, g, t or p, with 
       warn "LOCAL_LLM_MEMORY_LIMIT=${LOCAL_LLM_MEMORY_LIMIT} sets no memory limit on the local model, so its weights \
 may be swapped out and answers slow to a crawl. Set a size (default 12G) to keep it in memory."
     else
-      (( limit_mb >= LOCAL_LLM_RESIDENT_MB )) || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT}) is below the \
-${LOCAL_LLM_RESIDENT_MB} MB the local model holds in memory (it gets no swap). Raise it in .env or unset it (default 12G)."
+      (( limit_mb >= floor_mb )) || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT:-12G}) is below the \
+${floor_mb} MB ${model_file} holds in memory (it gets no swap). Raise it in .env, or unset it (default 12G) for the default model."
       (( ${TOTAL_RAM_MB:-0} == 0 || TOTAL_RAM_MB >= limit_mb )) || die "This machine has ${TOTAL_RAM_MB} MB of RAM, less \
 than the local model's LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT:-12G}), which it keeps in memory with no swap. \
 Use a larger machine, or run the model on its own machine (deployment/model-server, --model-url)."
@@ -1063,6 +1090,8 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
   ai_mode_set_env LOCAL_LLM_SLOTS "${LOCAL_LLM_SLOTS:-2}"
   ai_mode_set_env LOCAL_LLM_CTX "${LOCAL_LLM_CTX:-16384}"
   ai_mode_set_env LOCAL_LLM_THREADS "${LOCAL_LLM_THREADS:-$threads}"
+  [[ -n "${LOCAL_LLM_MODELS_DIR:-}" ]] && ai_mode_set_env LOCAL_LLM_MODELS_DIR "$LOCAL_LLM_MODELS_DIR"
+  [[ -n "${LOCAL_LLM_API_KEY_FILE:-}" ]] && ai_mode_set_env LOCAL_LLM_API_KEY_FILE "$LOCAL_LLM_API_KEY_FILE"
   # The limit accepted above, kept for later runs and for a plain `docker compose up`; without the space Compose allows
   # before the unit ("12 G"), which would break the .env this script sources.
   [[ -n "${LOCAL_LLM_MEMORY_LIMIT:-}" ]] && ai_mode_set_env LOCAL_LLM_MEMORY_LIMIT "${LOCAL_LLM_MEMORY_LIMIT// /}"
@@ -5547,12 +5576,26 @@ _USE_BUILD=false
 _is_tty=false; [[ -t 1 ]] && _is_tty=true
 _PROGRESS=(--progress "$(resolve_compose_progress "$_is_tty")")
 
-# Compose leaves a running service of a profile that is no longer selected: a launch that leaves the bundled model
-# server removes it, so it does not keep the model in memory. Run once the images are verified, just before the start.
-remove_left_local_model_server() {
-  $LEAVES_BUNDLED_SERVER || return 0
-  docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" --profile local-ai rm -f -s local-llm \
-    >/dev/null 2>&1 || warn "Could not remove the bundled model server (local-llm); remove it with docker compose rm -f -s local-llm."
+# The bundled model server, just before the start of a real launch (once the images are verified). Compose leaves a
+# running service of a profile that is no longer selected: a launch that leaves the bundled server removes it, so it
+# does not keep the model in memory. llama.cpp reads its key once, at start, and Compose recreates a container for a
+# changed configuration, not for a changed secret file: a server not started with this key file's contents is removed,
+# so `up` creates it again.
+prepare_local_model_server() {
+  local key_sum
+  if $LEAVES_BUNDLED_SERVER; then
+    docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" --profile local-ai rm -f -s local-llm \
+      >/dev/null 2>&1 || warn "Could not remove the bundled model server (local-llm); remove it with docker compose rm -f -s local-llm."
+    return 0
+  fi
+  [[ ",${COMPOSE_PROFILES:-}," == *",local-ai,"* ]] || return 0
+  key_sum="$(cksum <"$(local_llm_key_file)" 2>/dev/null)"
+  [[ "$key_sum" != "$(cat "$LOCAL_LLM_KEY_STARTED" 2>/dev/null)" ]] || return 0
+  if docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" rm -f -s local-llm >/dev/null 2>&1; then
+    mkdir -p "$(dirname "$LOCAL_LLM_KEY_STARTED")" && (umask 077 && printf '%s\n' "$key_sum" >"$LOCAL_LLM_KEY_STARTED")
+  else
+    warn "Could not replace the bundled model server (local-llm) for its new key; run docker compose up -d --force-recreate local-llm."
+  fi
 }
 
 compose_up()        { docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d "$@"; }
@@ -5911,7 +5954,7 @@ if $_USE_BUILD; then
   persist_requested_image_source
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch build; fi
-  remove_left_local_model_server
+  prepare_local_model_server
   if ! compose_up_with_mongo_heal "up --build" --build; then
     die "Fix the error above and re-run install.sh."
   fi
@@ -5964,7 +6007,7 @@ else
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch; fi
   info "Starting containers..."
-  remove_left_local_model_server
+  prepare_local_model_server
   if ! compose_up_with_mongo_heal "up"; then
     die "Fix the error above and re-run install.sh."
   fi

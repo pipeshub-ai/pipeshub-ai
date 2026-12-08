@@ -425,19 +425,16 @@ class ConfigurationService:
         """``listener(key)`` on every cross-process change notification (``__CLEAR_ALL__`` included)."""
         self._change_listeners.append(listener)
 
+    def cached_at(self, key: str) -> float | None:
+        """When the cached value of ``key`` was read from the store (monotonic seconds); None when none is cached."""
+        with self._cache_lock:
+            return self._cached_at.get(key) if key in self.cache else None
+
     def change_feed_seen_at(self) -> float | None:
         """When the change subscription last delivered a notification, heartbeats included (monotonic seconds);
         ``None`` when it never has: no subscription, a store that notifies no one (etcd publishes nothing of its own,
         a PostgreSQL store without a LISTEN address), or a subscription that died."""
         return getattr(self, "_change_seen_at", None)
-
-    def cached_age(self, key: str) -> float | None:
-        """Seconds since the read that filled the cached value of ``key`` began; ``None`` when it is not cached."""
-        with getattr(self, "_cache_lock", None) or threading.Lock():
-            if key not in getattr(self, "cache", {}):
-                return None
-            at = getattr(self, "_cached_at", {}).get(key)
-        return None if at is None else max(0.0, time.monotonic() - at)
 
     async def publish_change_heartbeat(self) -> None:
         """Publish a notification no value stands behind, so every subscribed process, this one included, sees its
