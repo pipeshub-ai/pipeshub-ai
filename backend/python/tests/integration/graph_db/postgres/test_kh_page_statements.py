@@ -92,4 +92,4 @@ async def test_a_navigate_three_levels_below_a_group_makes_a_pinned_number_of_ro
     assert seen["kg.read_rows"] == 2, seen                 # the node's own check and the breadcrumbs' names: no check per level
     assert seen["kg.browse_start"] == 1, seen
     assert seen["kg.read_profile"] == 0 and seen["RELEASE"] == 0, seen
-    assert sum(seen.values()) == 88, seen
+    assert sum(seen.values()) == 83, seen
