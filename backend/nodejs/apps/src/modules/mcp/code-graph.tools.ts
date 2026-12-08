@@ -419,7 +419,9 @@ export function registerCodeGraphToolDefinitions(
         include_tests: z
           .boolean()
           .default(false)
-          .describe('Not needed here: a file you name is read even if it is a test file.'),
+          .describe(
+            'Not needed here: a file you name is read even if it is a test file.',
+          ),
       },
       annotations: READ_ONLY,
     },
