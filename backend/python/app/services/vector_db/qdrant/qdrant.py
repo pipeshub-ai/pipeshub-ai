@@ -1720,10 +1720,10 @@ class QdrantService(IVectorDBService):
             for i in range(0, len(prepared), batch_size):
                 # the client reports the deprecation of ``grpc.PointStruct`` once per process; no warnings filter is touched here, as a
                 # filter saved and restored around an await would undo what other tasks install meanwhile
-                await self.client.upsert(  # type: ignore
+                await checked_write("upsert", self.client.upsert(  # type: ignore
                     collection_name=collection_name,
                     points=list(prepared[i : i + batch_size]),
-                )
+                ))
                 sent = True
         except TypeError:
             if sent:
