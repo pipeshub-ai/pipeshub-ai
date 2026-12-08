@@ -3302,16 +3302,14 @@ echo weights >"$out"
 STUB
   chmod +x "$work/bin/sha256sum" "$work/bin/curl"
   export PATH="$work/bin:$PATH"
-  # The server runs as its own user (10001) on a read-only mount: verified weights it cannot read are refused, with how
-  # to fix it, rather than reported ready.
+  # The server runs as its own user (10001) on a read-only mount: verified weights the caller owns are made readable and
+  # the directory enterable (the weights are public); refusal when that cannot be done is model_server_test's.
   models="$work/staged"; mkdir -p "$models"; echo weights >"$models/gemma-4-E4B_q4_0-it.gguf"
-  chmod 600 "$models/gemma-4-E4B_q4_0-it.gguf"
-  out="$(bash "$helper" "$models" 2>&1)" && fail "pre-staged weights the server cannot read are refused" \
-    || check "pre-staged weights the server cannot read are refused" "$out" "chmod a+r $models/gemma-4-E4B_q4_0-it.gguf"
-  chmod 644 "$models/gemma-4-E4B_q4_0-it.gguf"; chmod 700 "$models"
-  out="$(bash "$helper" "$models" 2>&1)" && fail "a models directory the server cannot enter is refused" \
-    || check "a models directory the server cannot enter is refused" "$out" "chmod a+x $models"
-  chmod 755 "$models"
+  chmod 600 "$models/gemma-4-E4B_q4_0-it.gguf"; chmod 700 "$models"
+  out="$(bash "$helper" "$models" 2>&1)" || fail "staged weights the server could not read are made servable: $out"
+  [[ -n "$(find "$models/gemma-4-E4B_q4_0-it.gguf" -perm -004)" && -n "$(find "$models" -maxdepth 0 -perm -001)" ]] \
+    && pass "staged weights the server could not read are made servable" \
+    || fail "staged weights the server could not read are made servable"
   out="$(bash "$helper" "$models" 2>&1)" && pass "readable verified weights are used as they are" \
     || fail "readable verified weights are used as they are: $out"
   [[ ! -s "$work/bin/curl.log" ]] && pass "and nothing is downloaded" || fail "and nothing is downloaded"
