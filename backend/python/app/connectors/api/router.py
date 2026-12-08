@@ -4188,7 +4188,7 @@ async def _connector_schedule_state(
         return {"connectorId": connector_id, "unreadable": True}
     if not doc:
         return {"connectorId": connector_id, "missing": True}
-    org_id = doc.get("orgId")
+    org_id = _app_org(doc, None)
     if not org_id:
         # A legacy app has its org only on its org-app edge; the first org is the last resort.
         try:
