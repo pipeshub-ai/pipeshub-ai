@@ -53,8 +53,10 @@ _CITATION_REF = re.compile(r"ref\d+\b")
 # the end while the answer is still streaming. A link is matched as a whole first, so a label written as code
 # (``[`report.pdf`](sandbox:/mnt/data/report.pdf)``) still makes it a link.
 _TOKEN_RE = re.compile(
-    r"^ {0,3}((`|~)\2{2,})[^\n]*(?:\n.*?(?:^ {0,3}\1\2*[ \t]*\r?$|\Z)|\Z)"  # fenced block (LF or CRLF)
-    r"|\[(?:[^\]\n`]|`[^`\n]+`)*\]\([^)\n]*\)"  # link, its label may hold code
+    # fenced block (LF or CRLF); a backtick fence's info string holds no backtick, or the line is inline code
+    r"^ {0,3}(?:(?P<b>`{3,})[^`\n]*|(?P<t>~{3,})[^\n]*)"
+    r"(?:\n.*?(?:^ {0,3}(?(b)(?P=b)`*|(?P=t)~*)[ \t]*\r?$|\Z)|\Z)"
+    r"|\[(?:[^\]\n`\\]|\\.|`[^`\n]+`)*\]\([^)\n]*\)"  # link, its label may hold code or escaped characters
     r"|\\."  # an escaped character: an escaped backtick opens no code span
     r"|`[^`\n]+`",  # inline code
     re.S | re.M,

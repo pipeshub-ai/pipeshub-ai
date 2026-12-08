@@ -560,6 +560,17 @@ class TestAppendTaskMarkers:
         # An escaped backslash leaves the backtick after it a real code span.
         assert _flatten_unusable_markdown_links("\\\\`d[k](v)`") == "\\\\`d[k](v)`"
 
+    def test_a_backtick_in_a_backtick_fences_info_string_opens_no_fence(self) -> None:
+        # "```py `example`" is inline code, not a fence, so the link on the next line is prose.
+        text = "```py `example`\n[report](out/r.pdf)"
+        assert _flatten_unusable_markdown_links(text) == "```py `example`\nreport"
+        # A tilde fence's info string may hold backticks.
+        text = "~~~py `example`\nd[k](v)\n~~~\n[a](out/a.pdf)"
+        assert _flatten_unusable_markdown_links(text) == "~~~py `example`\nd[k](v)\n~~~\na"
+
+    def test_an_escaped_backtick_in_a_link_label_keeps_the_link_whole(self) -> None:
+        assert _flatten_unusable_markdown_links("[a\\`b](out/x.pdf)") == "a\\`b"
+
     def test_flatten_unusable_markdown_links_direct(self):
         assert (
             _flatten_unusable_markdown_links("[Download](attachment://x.pdf)")
