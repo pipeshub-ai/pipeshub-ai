@@ -267,6 +267,11 @@ export interface ChatExtension {
       pair: MessagePair,
       ctx: { user?: RowCustom; assistant?: RowCustom; standaloneBefore: number },
     ): MessagePair;
+    /**
+     * More of what a question was scoped to, drawn with its applied filters: as chips under the question
+     * (`question`), or as rows of the answer panel's Context tab (`context`). Null when there is none.
+     */
+    filterExtras(pair: MessagePair, place: 'question' | 'context'): ReactNode;
   };
   question: {
     truncate(text: string, limit: number): string;
@@ -353,6 +358,7 @@ export const defaultChatExtension: ChatExtension = {
     isStandalone: () => false,
     standalonePair: () => null,
     decorate: (pair) => pair,
+    filterExtras: () => null,
   },
   question: {
     truncate: (text, limit) => text.slice(0, limit),

@@ -124,3 +124,41 @@ describe('the icon of a chip', () => {
     expect(iconColor('Atlas space')).toBe('var(--accent-11)');
   });
 });
+
+describe('more of what the question was scoped to (filterExtras)', () => {
+  const extraRow = (props: { appliedFilters?: typeof FILTERS; column?: boolean }) => (
+    <Theme>
+      <AnswerPanelScope.Provider value={{ column: props.column ?? false }}>
+        <ChatResponse
+          question="What changed?"
+          answer="Two pages."
+          messageId="row-1"
+          citationMessageRowKey="row-1"
+          isLastMessage
+          appliedFilters={props.appliedFilters}
+          filterExtras={<span>Quarterly review</span>}
+        />
+      </AnswerPanelScope.Provider>
+    </Theme>
+  );
+
+  it('are drawn with the applied-filter chips', () => {
+    render(extraRow({ appliedFilters: FILTERS }));
+    expect(screen.getByText('Engineering handbook')).toBeTruthy();
+    expect(screen.getByText('Quarterly review')).toBeTruthy();
+  });
+
+  it('are drawn on their own when the question picked no other source', () => {
+    render(extraRow({ appliedFilters: { apps: [], kb: [] } }));
+    expect(screen.getByText('Quarterly review')).toBeTruthy();
+  });
+
+  it('follow the applied-filter chips: none under the question beside the right column, none when the extension turns them off', () => {
+    const { unmount } = render(extraRow({ appliedFilters: FILTERS, column: true }));
+    expect(screen.queryByText('Quarterly review')).toBeNull();
+    unmount();
+    response.showAppliedFilters = false;
+    render(extraRow({ appliedFilters: FILTERS }));
+    expect(screen.queryByText('Quarterly review')).toBeNull();
+  });
+});
