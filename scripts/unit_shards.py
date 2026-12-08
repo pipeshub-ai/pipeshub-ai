@@ -323,14 +323,17 @@ def median_durations(runs: list[dict[str, float]]) -> dict[str, float]:
     return {f: round(statistics.median(run[f] for run in runs if f in run), 3) for f in files}
 
 
-def balance_problems(totals: dict[str, float]) -> list[str]:
+def balance_problems(totals: dict[str, float], *, planned: bool = True) -> list[str]:
+    """What is wrong with *totals*. ``planned`` is the committed plan (the default of ``balance``): its largest shard must also
+    stay under MAX_SHARD_MINUTES. A run's own timings are read at an estimated runner speed, a few minutes of noise on a shard
+    planned just under the cap, so for them only the shards' balance against each other is checked."""
     mean = sum(totals.values()) / len(totals)
     limit = mean * MAX_OVER_MEAN
     too_long = [
         f"{shard} has {minutes:.1f} min of tests, over {MAX_SHARD_MINUTES:.1f}, the most a shard may plan to stay under "
         f"{LIMIT_SHARE:.0%} of its {JOB_LIMIT_MINUTES:.0f} min job limit: split it in SHARDS (and in unit-test.yml's matrix)"
         for shard, minutes in totals.items()
-        if minutes > MAX_SHARD_MINUTES
+        if planned and minutes > MAX_SHARD_MINUTES
     ]
     return too_long + [
         f"{shard} has {minutes:.1f} min of tests, over {limit:.1f} "
@@ -409,7 +412,7 @@ def main(argv: list[str] | None = None) -> int:
         totals = {shard: minutes / speeds[shard] for shard, minutes in measured.items()}
         for shard, minutes in sorted(totals.items(), key=lambda item: -item[1]):
             print(f"{shard:18} {minutes:6.1f} min  ({measured[shard]:.1f} measured, runner {speeds[shard]:.2f}x)")
-        problems = unmeasured_problems(durations) + balance_problems(totals)
+        problems = unmeasured_problems(durations) + balance_problems(totals, planned=ns.durations == DURATIONS)
         print("\n".join(problems) or "balanced")
         return 1 if problems else 0
     return 0

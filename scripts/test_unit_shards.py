@@ -78,6 +78,31 @@ class UnitShardsTest(unittest.TestCase):
         wall = max(minutes.values()) * unit_shards.WALL_PER_MEASURED
         self.assertLessEqual(wall, unit_shards.JOB_LIMIT_MINUTES * unit_shards.LIMIT_SHARE)
 
+    def test_a_runs_own_timings_are_checked_for_balance_only_not_against_the_planning_cap(self):
+        """The workflow runs ``balance --durations`` on each run's timings, read at an estimated runner speed: a shard planned just
+        under the cap can read a few minutes over it there (37.8 of 36 on the run that merged the 13-shard split)."""
+        totals = dict.fromkeys(unit_shards.SHARDS, 30.0)
+        totals["connectors-a"] = unit_shards.MAX_SHARD_MINUTES + 1.8
+        self.assertEqual(unit_shards.balance_problems(totals, planned=False), [])
+        self.assertTrue(unit_shards.balance_problems(totals), "the committed plan must still fail it")
+        # and through the command, as the workflow calls it
+        import contextlib
+        import io
+        import json
+        import tempfile
+        from pathlib import Path
+
+        durations = unit_shards.load_durations()
+        owners = unit_shards.owned_paths()
+        victim = next(f for f in unit_shards.test_files() if owners[unit_shards.nearest_owner(f, owners)] == "connectors-a")
+        bumped = dict(durations)
+        bumped[victim] = bumped.get(victim, 0.0) + (unit_shards.MAX_SHARD_MINUTES + 1.8 - unit_shards.shard_minutes(durations)["connectors-a"])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "run.json"
+            path.write_text(json.dumps({"files": bumped}))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(unit_shards.main(["balance", "--durations", str(path), "--reference", str(path)]), 0)
+
     def test_the_balance_check_fails_a_shard_planned_above_the_headroom(self):
         totals = dict.fromkeys(unit_shards.SHARDS, 20.0)
         totals["modules"] = unit_shards.MAX_SHARD_MINUTES + 1
