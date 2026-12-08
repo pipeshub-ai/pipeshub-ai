@@ -9,7 +9,9 @@ import { createServiceAccountsRouter } from '../../../src/modules/user_managemen
 import { createCrawlingManagerRouter } from '../../../src/modules/crawling_manager/routes/cm_routes';
 import { createOrgRouter } from '../../../src/modules/user_management/routes/org.routes';
 import { createMcpServersRouter } from '../../../src/modules/mcp_servers/routes/mcp_servers.routes';
+import { createApiToolsetsRouter } from '../../../src/modules/api_toolsets/routes/api_toolsets.routes';
 import {
+  API_TOOLSETS_ROUTER_SPEC,
   CONNECTORS_ROUTER_SPEC,
   CRAWLING_ROUTER_SPEC,
   IdentityControlSpec,
@@ -102,6 +104,11 @@ describe('credential, connector and org writes are session-only (shared routers)
       'MCP servers',
       () => routeChains(createMcpServersRouter(wide)),
       MCP_SERVERS_ROUTER_SPEC,
+    ],
+    [
+      'API toolsets',
+      () => routeChains(createApiToolsetsRouter(wide)),
+      API_TOOLSETS_ROUTER_SPEC,
     ],
   ];
 

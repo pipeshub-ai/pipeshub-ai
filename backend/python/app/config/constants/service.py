@@ -161,6 +161,19 @@ class OAuthScopes(str, Enum):
     TEAM_READ = "team:read"
     TEAM_WRITE = "team:write"
 
+    # Node-facing scopes. Node checks them first; Python accepts them where Node then calls Python for the same action.
+    TOOLSET_READ = "toolset:read"
+    TOOLSET_WRITE = "toolset:write"
+    TOOLSET_DELETE = "toolset:delete"
+    CRAWL_READ = "crawl:read"
+    CRAWL_WRITE = "crawl:write"
+    CRAWL_DELETE = "crawl:delete"
+    PROJECT_READ = "project:read"
+    PROJECT_WRITE = "project:write"
+    PROJECT_DELETE = "project:delete"
+    USER_READ = "user:read"
+    USER_WRITE = "user:write"
+
 class DefaultEndpoints(Enum):
     """Constants for default endpoints"""
 

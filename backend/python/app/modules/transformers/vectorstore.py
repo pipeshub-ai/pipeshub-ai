@@ -147,7 +147,12 @@ from app.services.vector_db.membership import (
     sync_vector_membership,
     vector_point_payload,
 )
-from app.services.vector_db.models import SparseVector, VectorChunkPayload, VectorPoint
+from app.services.vector_db.models import (
+    SparseVector,
+    VectorChunkPayload,
+    VectorPoint,
+    VectorWriteNotCompleted,
+)
 from app.services.vector_db.precision_guard import (
     UNCONFIRMED_WRITE,
     PrecisionGuard,
@@ -1958,7 +1963,10 @@ class VectorStore(Transformer):
             member_blocks=member_blocks,
         )
         with stage("vector.stray_sweep"):
-            swept = await self._sweep_stray_points(record, record.block_containers)
+            if not is_reconciliation and is_fresh_vrid(virtual_record_id):
+                swept = await self._sweep_stray_points(record, record.block_containers, first_index=True)
+            else:
+                swept = await self._sweep_stray_points(record, record.block_containers)
         await self._heal_lost_points(record, swept, log, titles, member_blocks)
         return indexed
 
@@ -2162,19 +2170,41 @@ class VectorStore(Transformer):
         run_md5 = record.md5_hash if isinstance(record.md5_hash, str) else None
         return bool(current_md5 and run_md5 and current_md5 != run_md5)
 
-    async def _sweep_stray_points(self, record: "Record", revision: BlocksContainer | None) -> "frozenset[str] | None":
+    async def _sweep_stray_points(
+        self, record: "Record", revision: BlocksContainer | None, *, first_index: bool = False,
+    ) -> "frozenset[str] | None":
         """Drop the record's points that *revision* (its whole current container) does not reference.
         Best effort: the record is already searchable, so a failure here is logged and not raised. Returns the kept blocks the listing
-        found a point for when it listed the record whole, else None."""
+        found a point for when it listed the record whole, else None.
+
+        *first_index*: this run minted the virtual record id for the record's first index, so no point existed under it before this run
+        and this run wrote only blocks of *revision*: there is nothing to drop and the listing is skipped. The store is still made
+        searchable, which is the one effect of the sweep a first index relies on. A run that did not mint the id (a redelivery after a
+        cut, a rebuild) never passes it."""
         if not sweep_enabled() or revision is None or not record.org_id or not record.virtual_record_id:
             return None
         vrid = record.virtual_record_id
+        if first_index:
+            try:
+                await self.vector_db_service.make_searchable(self.collection_registry.resolve_write_collection(
+                    self._record_context(record.org_id, record)))
+            except LeaseLost:
+                raise
+            except Exception as e:  # a backstop must not fail an indexed record
+                log_failure(
+                    self.logger, "stray_sweep.refresh_failed", e,
+                    level=logging.WARNING, include_error_text=False, virtual_record_id=vrid,
+                )
+            return None
         try:
             if await self._run_superseded(record):
                 self.logger.info(f"Stray point sweep of {vrid} skipped: the record is on another revision now")
                 return None
         except Exception as e:  # cannot tell: a backstop that cannot tell does not delete
-            self.logger.warning(f"Stray point sweep of {vrid} skipped, the record could not be read: {e}")
+            log_failure(
+                self.logger, "stray_sweep.record_read_failed", e,
+                level=logging.WARNING, include_error_text=False, virtual_record_id=vrid,
+            )
             return None
         keep = {b.id for b in revision.blocks} | {g.id for g in revision.block_groups}
         keep |= {self.record_summary_block_id(vrid), code_residue_block_id(vrid)}
@@ -2199,7 +2229,10 @@ class VectorStore(Transformer):
         except LeaseLost:
             raise
         except Exception as e:  # a backstop must not fail an indexed record
-            self.logger.warning(f"Stray point sweep of {vrid} failed: {e}")
+            log_failure(
+                self.logger, "stray_sweep.failed", e,
+                level=logging.WARNING, include_error_text=False, virtual_record_id=vrid,
+            )
         return None
 
     # ------------------------------------------------------------------
@@ -3401,9 +3434,15 @@ class VectorStore(Transformer):
             for doc, dense, sparse in zip(documents, dense_embeddings, sparse_embeddings)
         ]
         with stage("vector.upsert", detail=f"{len(points)} points"):
-            await self.vector_db_service.upsert_points(
-                collection_name=collection_name, points=points
-            )
+            try:
+                await self.vector_db_service.upsert_points(
+                    collection_name=collection_name, points=points
+                )
+            except VectorWriteNotCompleted:
+                # The store may still apply the write: it is as unconfirmed as a cancelled one.
+                if batch_precision and fence is not None:
+                    await self._note_unconfirmed_batch(guard, collection_name, batch_precision, fence, documents)
+                raise
         if batch_precision and fence is not None:
             await self._confirm_batch(guard, collection_name, batch_precision, fence, documents)
         _note_points(points)
@@ -3815,14 +3854,25 @@ class VectorStore(Transformer):
                 raise
             raise settled from exc
         except asyncio.CancelledError:
-            if extras:
-                try:
-                    await run_despite_cancellation(guard.note_debt(collection_name, org, precision, fence, extras[0]))
-                except BaseException:
-                    self.logger.error(
-                        "Could not record the points of a cancelled batch in '%s' as debt", collection_name, exc_info=True,
-                    )
+            await self._note_unconfirmed_batch(guard, collection_name, precision, fence, documents, cancelled=True)
             raise
+
+    async def _note_unconfirmed_batch(
+        self, guard: PrecisionGuard, collection_name: str, precision: str, fence: Fence, documents: list[Document],
+        *, cancelled: bool = False,
+    ) -> None:
+        """Leave a debt entry for the points of a batch whose write may still land (it was cancelled, or the store
+        stopped waiting for it): the entry is settled later by reading the pin and the epoch again. Never raises."""
+        record_ids = sorted({d.metadata.get("virtualRecordId") for d in documents if d.metadata.get("virtualRecordId")})
+        if not record_ids:
+            return
+        try:
+            note = guard.note_debt(collection_name, _bound_org(), precision, fence, {"virtualRecordId": record_ids})
+            await (run_despite_cancellation(note) if cancelled else note)
+        except (BaseException if cancelled else Exception):
+            self.logger.error(
+                "Could not record the points of an unconfirmed batch in '%s' as debt", collection_name, exc_info=True,
+            )
 
     async def _check_for_leaks(self, collection_name: str, org_id: str | None, virtual_record_id: str) -> None:
         """End of a record: no point of the record may carry the other precision's tag.
