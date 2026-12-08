@@ -115,9 +115,9 @@ async def test_rr3_a_shared_admin_credential_is_read_from_its_slot_and_its_remov
 async def test_rr3_a_legacy_shared_credential_is_read_where_it_is_and_never_moved_by_the_sweep() -> None:
     legacy = {**CUSTOM, "useAdminAuth": True}
     store = _Store({INSTANCE_PATH: legacy, "/services/mcp/credentials/srv-1/admin-1": _secrets("old-admin")})
-    with patch("app.agents.mcp.service.adopt_legacy_shared_credential") as adopt:
-        standing = await _standing(store)
-    adopt.assert_not_called()
+    before = dict(store.values)
+    standing = await _standing(store)
+    assert store.values == before
     assert isinstance(standing, RunnerSecrets) and standing.values() == {"SOME_TOKEN": "old-admin"}
 
 

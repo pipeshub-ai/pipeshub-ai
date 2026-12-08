@@ -252,7 +252,7 @@ async def test_resolving_a_legacy_shared_credential_without_adopting_it_raises_a
     await config.set_config(get_mcp_credentials_path("m1", USER), SIGNED_IN)
     _down(config, get_mcp_credentials_path("m1", USER))
     with pytest.raises(ConnectionError):
-        await mcp_service.resolve_effective_user_auth(SHARED_MCP, USER, config, adopt=False, raise_on_error=True)
+        await mcp_service.resolve_effective_user_auth(SHARED_MCP, USER, config, raise_on_error=True)
 
 
 async def test_mcp_tools_with_an_undecodable_credential_is_500_not_not_authenticated(config: ConfigurationService) -> None:

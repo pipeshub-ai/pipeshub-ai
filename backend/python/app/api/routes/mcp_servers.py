@@ -915,9 +915,10 @@ async def _settle_shared_credential(
     shared_before = mcp_service.uses_shared_credential(existing)
     shared_after = mcp_service.uses_shared_credential(record)
     if shared_before and shared_after:
-        # This edit marks the record as using the shared slot, so a credential still at the
-        # creator's legacy path has to move first or nobody would read it again.
-        await mcp_service.adopt_legacy_shared_credential(existing, config_service)
+        if not existing.get(mcp_service.SHARED_CREDENTIAL_SLOT_MARKER):
+            # A shared credential saved before the slot existed is read at the creator's path, and
+            # only while the record is unmarked; it is never moved, so the record stays unmarked.
+            record.pop(mcp_service.SHARED_CREDENTIAL_SLOT_MARKER, None)
         return False
     if shared_before == shared_after:
         return False
@@ -1121,10 +1122,15 @@ async def _shared_aware_credential_path(
     instance: dict[str, Any], caller_id: str, config_service: ConfigurationService,
 ) -> str:
     """The credential path a disconnect clears. A shared credential still at the creator's
-    legacy path moves into the shared slot first, so deleting the slot really removes it."""
+    legacy path is removed there first; a failure raises, so the disconnect never reports
+    success while that copy can still be found."""
     owner_id = mcp_service.credential_owner_id(instance, caller_id)
-    if owner_id == mcp_service.SHARED_CREDENTIAL_OWNER:
-        await mcp_service.adopt_legacy_shared_credential(instance, config_service)
+    if owner_id == mcp_service.SHARED_CREDENTIAL_OWNER and await await_or_503(
+        mcp_service.legacy_shared_credential(instance, config_service, raise_on_error=True)
+    ) is not None:
+        await await_or_503(legacy_records(config_service).remove(
+            "mcp", current_org_id(), instance["_id"], instance["createdBy"], user_id=caller_id
+        ))
     return get_mcp_credentials_path(instance["_id"], owner_id)
 
 
