@@ -39,6 +39,8 @@ jobs:
       PARSING_MEMORY_LIMIT: 8G
       PIPESHUB_REQUIRE_PARSING_PAGE_OCR_COST: '1'
       PIPESHUB_BASE_URL: http://localhost:3000
+      # The model settings routes take an interactive session: the suite's helpers sign in as the admin user below.
+      PIPESHUB_TEST_ENV: local
       PIPESHUB_TEST_USER_EMAIL: cost@example.com
       PIPESHUB_TEST_USER_PASSWORD: ${{ github.run_id }}-Cost-1aA!
     steps:

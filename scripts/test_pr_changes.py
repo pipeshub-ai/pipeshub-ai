@@ -428,6 +428,25 @@ class TestIntegrationShards(unittest.TestCase):
         self.assertIn("-f integration/docker-compose.integration.parsing.yml", cost)
         self.assertNotIn("-f docker-compose.parsing.yml", cost)
 
+    def test_the_page_ocr_runs_configure_the_fake_model_before_the_provider_check_and_skip_the_browser_tests(self) -> None:
+        """The provider check validates what the fake-model step exports, so it comes after it; and the browser tests,
+        which need a model that answers from documents, do not run for the page OCR dispatches."""
+        text = (ROOT / ".github" / "workflows" / "integration-tests.yml").read_text()
+        job = yaml.safe_load(text)["jobs"]["integration-tests"]
+        names = [s.get("name") for s in job["steps"]]
+        self.assertLess(names.index("Use the fake model provider"), names.index("Check the AI model provider"))
+        self.assertLess(names.index("Select the Compose layout"), names.index("Use the fake model provider"))
+        playwright = job["env"]["RUN_PLAYWRIGHT"]
+        self.assertIn("!startsWith(github.event.inputs.connectors, 'parsing_page_ocr')", playwright)
+
+    def test_the_cost_job_seeds_the_model_as_the_admin_session(self) -> None:
+        """The model settings routes refuse an OAuth app token, so the seed helpers must sign in as the admin user."""
+        wf = yaml.safe_load((ROOT / ".github" / "workflows" / "parsing-page-ocr-cost.yml").read_text())
+        env = wf["jobs"]["cost"]["env"]
+        self.assertEqual(env["PIPESHUB_TEST_ENV"], "local")
+        self.assertIn("PIPESHUB_TEST_USER_EMAIL", env)
+        self.assertIn("PIPESHUB_TEST_USER_PASSWORD", env)
+
     def test_a_connectors_tests_run_its_shard(self) -> None:
         self.assertEqual(shards("integration-tests/connectors/zendesk/test_zendesk_full.py"), {"connectors-2", "connectors-6"})
         self.assertEqual(shards("integration-tests/connectors/sharepoint/test_x.py"), {"connectors-1", "connectors-3"})
