@@ -228,5 +228,15 @@ def main(argv: list[str] | None = None) -> int:
         write_frame(out, {**result, "id": frame_id})
 
 
+def run(argv: list[str] | None = None) -> int:
+    """``main``, with a failure reported as its type only: the interpreter's own report prints the error's text, which
+    can quote the weights path or the table being read, into the service's log."""
+    try:
+        return main(argv)
+    except Exception as exc:
+        os.write(2, f"table structure child failed: {type(exc).__name__}\n".encode())
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run())

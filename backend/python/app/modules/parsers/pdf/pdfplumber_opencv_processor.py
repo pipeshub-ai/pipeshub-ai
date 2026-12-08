@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 import re
 import time
 import uuid
@@ -38,6 +39,7 @@ from app.services.messaging.config import messaging_env
 from app.services.paid_cache.access import remember_cache
 from app.services.resource_governor.kinds import ParseKind
 from app.utils.aimodels import INDEXING_SDK_RETRIES
+from app.utils.error_class import log_failure
 from app.utils.indexing_helpers import generate_simple_row_text, unique_column_keys
 from app.utils.indexing_metrics import track_indexing_enrichment
 from app.utils.llm import get_llm_for_role
@@ -52,7 +54,6 @@ from app.utils.table_enrichment import (
 from app.utils.table_row_memory import with_row_digest
 
 if TYPE_CHECKING:
-    import logging
     from collections.abc import Callable, Sequence
 
     from app.config.configuration_service import ConfigurationService
@@ -309,8 +310,9 @@ class PDFPlumberOpenCVProcessor:
             request_id = None if request_id in ("", "-") else request_id  # unknown is null, not a dash
             coordinator = get_coordinator()
             return coordinator, coordinator.admit(record_id, request_id), request_id
-        except Exception:
-            self.logger.warning("table hybrid shadow: not started", exc_info=True)
+        except Exception as e:
+            # an admission error can name the spool or the document's path
+            log_failure(self.logger, "table_hybrid.not_started", e, level=logging.WARNING, include_error_text=False)
             return None, None, None
 
     def _log_table_hybrid(self, pages_data: list[ParsedPageData]) -> None:

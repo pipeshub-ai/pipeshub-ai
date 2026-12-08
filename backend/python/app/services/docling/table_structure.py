@@ -17,6 +17,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
+from app.core.org_context import spawn_in_request
 from app.services.docling import table_structure_child as wire
 from app.services.docling.table_structure_schema import (
     MODEL_REPO,
@@ -28,6 +29,7 @@ from app.services.docling.table_structure_schema import (
     config_hash,
     model_timeout_s,
 )
+from app.utils.error_class import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -215,7 +217,8 @@ class TableSupervisor:
         try:
             weights = await asyncio.to_thread(self._weights_dir, self.mode)
         except Exception as exc:
-            logger.warning("table model weights unavailable: %s", type(exc).__name__)
+            # a download or file error can name the cache path
+            log_failure(logger, "table_structure.weights_unavailable", exc, level=logging.WARNING, include_error_text=False)
             raise ChildUnavailable("weights") from exc
         argv = [
             sys.executable, "-m", CHILD_MODULE, "--weights-dir", weights, "--mode", self.mode,
@@ -229,7 +232,7 @@ class TableSupervisor:
             )
         except OSError as exc:
             # The host refused a new process (process or memory limit): the model never ran, so no child crashed.
-            logger.warning("table model child could not be spawned: %s", type(exc).__name__)
+            log_failure(logger, "table_structure.spawn_failed", exc, level=logging.WARNING, include_error_text=False)
             raise ChildUnavailable("spawn") from exc
         # The child is published only once its ready frame is checked: a published child that is still starting would
         # answer the next table with its ready frame.
@@ -269,7 +272,7 @@ class TableSupervisor:
     async def _wait_exit(self, proc: asyncio.subprocess.Process) -> None:
         """Wait for *proc* to end, killing it after the grace period. Its output is read and dropped meanwhile: wait()
         returns only once the pipes close, and a pipe whose reader stopped reading (an oversized reply) never does."""
-        drain = asyncio.ensure_future(_discard(proc.stdout))
+        drain = spawn_in_request(_discard(proc.stdout), name="table-structure-drain")
         try:
             try:
                 await asyncio.wait_for(proc.wait(), self._kill_grace_s)
@@ -393,7 +396,7 @@ class TableSupervisor:
             with contextlib.suppress(Exception):
                 assert proc.stdin is not None
                 proc.stdin.close()
-            drain = asyncio.ensure_future(_discard(proc.stdout))
+            drain = spawn_in_request(_discard(proc.stdout), name="table-structure-drain")
             try:
                 await asyncio.wait_for(proc.wait(), 2.0)
                 return
@@ -471,7 +474,10 @@ async def run_tables(
                             try:
                                 raw = await supervisor.run_unlocked(spec.model_dump(exclude={"image"}), images[spec.image])
                             except Exception as exc:  # one table fails; the request, and the other tables, go on
-                                logger.warning("table structure failed for one table: %s", type(exc).__name__)
+                                # a library error can quote the request or a local path
+                                log_failure(
+                                    logger, "table_structure.table_failed", exc, level=logging.WARNING, include_error_text=False,
+                                )
                                 raw = {"status": "error", "err": "service_exception"}
                         try:
                             results.append(TableResult(id=spec.id, **raw))

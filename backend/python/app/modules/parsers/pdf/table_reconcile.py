@@ -864,5 +864,6 @@ def shadow_hybrid(page: Page, page_w: float, page_h: float, regions: Sequence[ol
                 topo_words = [w for w in words if _in_box(w, cand.bbox)]
                 report = table_hybrid.evaluate(topo_words, topo)
             region.table_hybrid = report.log_fields()
-        except Exception:  # shadow never changes the parse
-            logger.warning("Hybrid defect report failed for a table; skipped", exc_info=True)
+        except Exception as e:  # shadow never changes the parse
+            # a parser error can quote the page's text
+            log_failure(logger, "table_hybrid.report_failed", e, level=logging.WARNING, include_error_text=False)

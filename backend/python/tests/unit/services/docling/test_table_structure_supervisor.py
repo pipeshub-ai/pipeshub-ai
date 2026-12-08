@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import sys
 import threading
@@ -13,6 +14,7 @@ import pytest
 
 from app.services.docling import table_structure as ts
 from tests.support.eventually import until
+from tests.support.log_capture import failure_line
 from tests.support.settle import settle
 
 FACTORY = "tests.unit.services.docling.fake_table_model:build"
@@ -438,3 +440,62 @@ async def test_a_malformed_reply_discards_the_child(monkeypatch) -> None:
         assert s.child_pid is None and not alive(pid)
     finally:
         await s.shutdown()
+
+
+SECRET_PATH = "/srv/models/Quarterly-salaries"
+
+
+async def test_a_weights_failure_is_one_text_free_line(caplog) -> None:
+    def broken(_mode: str) -> str:
+        raise RuntimeError(f"cannot open {SECRET_PATH}")
+
+    s = supervisor(weights_dir=broken)
+    with caplog.at_level(logging.WARNING, logger=ts.logger.name):
+        assert await s.run_table(spec(), PNG) == {"status": "error", "err": "weights"}
+    failure_line(caplog.records, "table_structure.weights_unavailable", "internal", logging.WARNING, SECRET_PATH)
+
+
+async def test_a_spawn_failure_is_one_text_free_line(monkeypatch, caplog) -> None:
+    async def refuse(*_a, **_k):  # noqa: ANN202
+        raise BlockingIOError(11, f"cannot fork for {SECRET_PATH}")
+
+    monkeypatch.setattr(ts.asyncio, "create_subprocess_exec", refuse)
+    s = supervisor()
+    with caplog.at_level(logging.WARNING, logger=ts.logger.name):
+        assert await s.run_table(spec(), PNG) == {"status": "error", "err": "spawn"}
+    failure_line(caplog.records, "table_structure.spawn_failed", "internal", logging.WARNING, SECRET_PATH)
+
+
+async def test_a_table_that_raises_in_the_service_is_one_text_free_line(monkeypatch, caplog) -> None:
+    s = supervisor()
+
+    async def ready(_timeout_s: float) -> None:
+        return None
+
+    async def boom(_spec: dict, _png: bytes) -> dict:
+        raise RuntimeError("Item1 secret cell text")
+
+    monkeypatch.setattr(s, "prepare", ready)
+    monkeypatch.setattr(s, "run_unlocked", boom)
+    meta = ts.TableRequestMeta.model_validate({"v": 1, "tables": [
+        {"id": "t0", "image": "c0", "scale_factor": 1.0, "page_w": 100.0, "page_h": 100.0, "table_bbox": [0, 0, 8, 6], "cap": 10,
+         "tokens": []},
+    ]})
+    with caplog.at_level(logging.WARNING, logger=ts.logger.name):
+        results, refused = await ts.run_tables(meta, {"c0": PNG}, s, ts.no_gate, deadline=time.monotonic() + 60.0)
+    assert refused is None and [(r.status, r.err) for r in results] == [("error", "service_exception")]
+    failure_line(caplog.records, "table_structure.table_failed", "internal", logging.WARNING, "secret cell text")
+
+
+def test_a_child_that_fails_reports_its_type_only(tmp_path) -> None:
+    import subprocess
+
+    env = {**os.environ, "PIPESHUB_TABLE_FAKE_LOAD_ERROR": "Item1 secret cell text"}
+    weights = str(tmp_path / "Quarterly-salaries")
+    out = subprocess.run(
+        [sys.executable, "-m", ts.CHILD_MODULE, "--weights-dir", weights, "--factory", FACTORY],
+        stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=60, check=False,
+    )
+    err = out.stderr.decode()
+    assert out.returncode == 1 and "table structure child failed: RuntimeError" in err
+    assert "secret cell text" not in err and "Quarterly-salaries" not in err and "Traceback" not in err

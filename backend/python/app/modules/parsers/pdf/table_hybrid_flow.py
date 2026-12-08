@@ -44,6 +44,7 @@ from app.services.docling.table_structure_schema import (
     model_timeout_s as _shared_model_timeout_s,
 )
 from app.utils.env_config import env_choice, env_positive_int, env_seconds
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -341,11 +342,12 @@ class TableJobCollector:
             with contextlib.suppress(Exception):
                 close()
 
-    def _warn_once(self, what: str) -> None:
+    def _warn_once(self, exc: BaseException) -> None:
         self.errors += 1
         if not self._warned:
             self._warned = True
-            logger.warning("table hybrid shadow: job collection failed (%s); the parse goes on", what)
+            # a render or spool error can quote the page's text or the document's path; the parse goes on
+            log_failure(logger, "table_hybrid.collect_failed", exc, level=logging.WARNING, include_error_text=False)
 
     def _render(self, page_index: int) -> tuple[Any, ...]:
         if self._page_cache is not None and self._page_cache[0] == page_index:
@@ -379,7 +381,7 @@ class TableJobCollector:
         try:
             self._collect_page(page_index, page_w, page_h, decisions, legacy, evidence, all_words, page)
         except Exception as exc:
-            self._warn_once(type(exc).__name__)
+            self._warn_once(exc)
 
     def _collect_page(
         self, page_index: int, page_w: float, page_h: float, decisions: list[Any], legacy: list[Any],
@@ -403,12 +405,12 @@ class TableJobCollector:
                 rec["synthetic"] = [[round(w["x0"], 1), round(w["top"], 1), round(w["x1"], 1), round(w["bottom"], 1)] for w in synthetic if _in_box(w, box)]
                 rec["rules"] = strokes_touching(strokes, box)
             except Exception as exc:
-                self._warn_once(type(exc).__name__)
+                self._warn_once(exc)
                 rec.update(reason="collect_error", png=None)
             try:
                 self._append(rec)
             except Exception as exc:
-                self._warn_once(type(exc).__name__)
+                self._warn_once(exc)
 
     def _one_box(
         self, rec: dict[str, Any], page_index: int, page_w: float, page_h: float, box: tuple[float, ...], legacy: list[Any],

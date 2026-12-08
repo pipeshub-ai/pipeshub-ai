@@ -100,8 +100,11 @@ def _table_collector(spool_dir: str | None, pdf_path: str):  # noqa: ANN202
         )
 
         return TableJobCollector(spool_dir, pdf_path) if shadow_active() else None
-    except Exception:
-        logging.getLogger(__name__).warning("table hybrid shadow: no job collector", exc_info=True)
+    except Exception as e:
+        from app.utils.error_class import log_failure
+
+        # an error opening the spool can name the document's path
+        log_failure(logging.getLogger(__name__), "table_hybrid.no_collector", e, level=logging.WARNING, include_error_text=False)
         return None
 
 
