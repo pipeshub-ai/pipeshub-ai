@@ -292,6 +292,42 @@ async def test_sdk_retries_share_the_call_time_limit(monkeypatch: pytest.MonkeyP
     assert sends == 1
 
 
+async def test_a_timed_out_call_is_sent_once_by_the_sdk_and_the_agent_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A call with no time limit of its own (``gpu_large``) whose read timed out: the server may still be decoding it,
+    so neither the SDK's retries nor the agent's retry hook (as the factory registers it) sends it again."""
+    import openai
+
+    from app.agent_loop_lib.core.exceptions import TransportError
+    from app.agent_loop_lib.transport.base import RetryConfig
+    from app.agents.agent_loop.hooks.retry_with_status import retry_with_status
+
+    sends = 0
+
+    async def no_answer(request: httpx.Request) -> httpx.Response:
+        nonlocal sends
+        sends += 1
+        raise httpx.ReadTimeout("no answer in time", request=request)
+
+    async def no_time_limit(*_: object, **__: object) -> EndpointBudget:
+        return EndpointBudget(None, None, None, 2000, None)
+
+    monkeypatch.setattr(local_wire, "budget_for", no_time_limit)
+    _, client = await _world("gpu_large", FakeLlama(total_slots=1))
+    client._transport._inner = httpx.MockTransport(no_answer)
+    sdk = _sdk_client(client, monkeypatch)
+
+    async def model_call() -> object:
+        try:
+            return await sdk.chat.completions.create(model="gemma", messages=[STATIC, {"role": "user", "content": "q"}])
+        except openai.APITimeoutError as exc:
+            raise TransportError("timed out", retryable=True) from exc
+
+    retry = retry_with_status(None, RetryConfig(max_retries=3, initial_delay=0.0, max_delay=0.0))
+    with bind_call_context(_ctx("u1", "x")), pytest.raises(TransportError):
+        await retry(model_call)
+    assert sends == 1
+
+
 async def test_a_retry_within_the_time_limit_is_still_sent(monkeypatch: pytest.MonkeyPatch) -> None:
     server = FakeLlama(total_slots=1)
     _, client = await _world("cpu", server)

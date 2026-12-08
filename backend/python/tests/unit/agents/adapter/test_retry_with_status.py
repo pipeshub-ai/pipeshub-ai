@@ -274,37 +274,40 @@ class TestRetriesAreLogged:
         assert await later is None
 
 
-def _timed_out() -> TransportError:
+def _timed_out(cause: type[Exception] | None = None) -> TransportError:
+    """A timeout as the transports wrap it: ``cause`` the local wire's own timeout, else the HTTP client's."""
     import httpx
 
     try:
         try:
-            raise httpx.ReadTimeout("the model call ran past its time limit")
-        except httpx.ReadTimeout as cause:
-            raise TransportError("timed out", retryable=True) from cause
+            raise (cause or httpx.ReadTimeout)("the model call ran past its time limit")
+        except httpx.ReadTimeout as inner:
+            raise TransportError("timed out", retryable=True) from inner
     except TransportError as exc:
         return exc
 
 
 class TestNoResendAfterATimeout:
     """A local model that timed out is still decoding: resending the call doubles the load on a server with a few
-    slots. Where resends of a timed-out call are off (Private modes), the timeout ends the call; other retryable
-    failures are still retried."""
+    slots. A Private mode's local wire marks that timeout, and the hook as the factory registers it ends the call;
+    other retryable failures, and every unmarked timeout, are still retried."""
 
-    async def test_a_timed_out_call_is_not_sent_again(self) -> None:
-        middleware = retry_with_status(None, _fast_config(), resend_timeouts=False)
+    async def test_a_timed_out_local_call_is_not_sent_again(self) -> None:
+        from app.ai_mode.local_wire import CallTimedOut
+
+        middleware = retry_with_status(None, _fast_config())
         calls = {"count": 0}
 
         async def _next() -> str:
             calls["count"] += 1
-            raise _timed_out()
+            raise _timed_out(CallTimedOut)
 
         with pytest.raises(TransportError):
             await middleware(_next)
         assert calls["count"] == 1
 
-    async def test_an_unavailable_server_is_still_retried(self) -> None:
-        middleware = retry_with_status(None, _fast_config(), resend_timeouts=False)
+    async def test_an_unavailable_local_server_is_still_retried(self) -> None:
+        middleware = retry_with_status(None, _fast_config())
         calls = {"count": 0}
 
         async def _next() -> str:
@@ -316,7 +319,7 @@ class TestNoResendAfterATimeout:
         assert await middleware(_next) == "ok"
         assert calls["count"] == 2
 
-    async def test_by_default_a_timed_out_call_is_retried_as_before(self) -> None:
+    async def test_any_other_timed_out_call_is_retried_as_before(self) -> None:
         middleware = retry_with_status(None, _fast_config(max_retries=1))
         calls = {"count": 0}
 

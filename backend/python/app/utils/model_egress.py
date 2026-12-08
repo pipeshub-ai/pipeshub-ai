@@ -206,7 +206,7 @@ def env_proxy_applies(endpoint: str | None) -> bool:
     return False
 
 
-def backend_wraps(backend: object, kind: type) -> bool:
+def backend_wraps(backend: object, kind: type | tuple[type, ...]) -> bool:
     """Whether ``kind`` is anywhere in a chain of network-backend wrappers. SDKs share one cached client across models,
     and two guards wrap its backend in turn: checking only the outermost layer let each re-wrap the other on every
     model build, until a new connection overflowed the stack."""
