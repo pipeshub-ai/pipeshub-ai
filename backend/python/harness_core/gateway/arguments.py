@@ -306,7 +306,7 @@ _DATA_KEYWORDS: Final = frozenset({"examples", "default", "const", "enum"})
 
 # Keywords whose value maps a name the author chose to a subschema: ``pattern`` there is a field, not a keyword.
 _NAME_MAPS: Final = frozenset(
-    {"properties", "$defs", "definitions", "dependentSchemas"}
+    {"properties", "$defs", "definitions", "dependentSchemas", "dependencies"}
 )
 
 

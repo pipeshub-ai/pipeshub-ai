@@ -137,3 +137,22 @@ def test_a_property_named_like_a_names_map_keeps_its_own_keywords() -> None:
     assert check.check("tool", schema, {"properties": {"pattern": "a$"}}) == ()
     assert check.check("tool", schema, {"name": {"properties": "AB"}}) == ()
     assert check.check("tool", schema, {"name": {"properties": "AB\n"}}) != ()
+
+
+def test_a_schema_form_dependency_is_read_as_a_subschema() -> None:
+    """Draft-07 ``dependencies`` maps a property name to a subschema or to a list of names; the name is not a keyword."""
+    schema = {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "dependencies": {
+            "const": {
+                "properties": {"path": {"type": "string", "pattern": "^[A-Z]+$"}}
+            },
+            "other": ["path"],
+        },
+    }
+    check = ArgumentCheck()
+    assert check.check("tool", schema, {"const": True, "path": "AB"}) == ()
+    assert check.check("tool", schema, {"const": True, "path": "AB\n"}) != ()
+    assert check.check("tool", schema, {"other": 1}) != ()
+    assert check.check("tool", schema, {"other": 1, "path": "x"}) == ()
