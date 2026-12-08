@@ -71,6 +71,22 @@ class Params:
         return f"${len(self.values)}"
 
 
+SET_MIN = 32        # an array parameter longer than this is tested as a set by :func:`as_sets`
+_ARRAY_TEST = re.compile(r"(=\s*ANY|<>\s*ALL)\(\$(\d+)(::[a-z_ ]+\[\])\)")
+
+
+def as_sets(sql: str, values: list[Any] | tuple[Any, ...]) -> str:
+    """``sql`` with each ``= ANY($k::T[])`` and ``<> ALL($k::T[])`` whose array has more than :data:`SET_MIN` elements written as ``IN (SELECT unnest($k::T[]))`` and
+    ``NOT IN (...)``: the same three-valued test. As a constant array the planner estimated every element in every place it is tested (``listing_arrows`` and ``browse_count``
+    planned in 21-50 and 6-24 ms with 24k classes); as a subquery it does not (under 1 ms), and the executor tests each row against a hash of the set built once per statement
+    (a hashed SubPlan), as it does a constant array. Read through a one-row subquery instead, the array lost that hash and a wide node's count took 1.6 s for 20k children."""
+    big = {i + 1 for i, v in enumerate(values) if isinstance(v, (list, tuple)) and len(v) > SET_MIN}
+
+    def test(m: re.Match[str]) -> str:
+        return f"{'' if m[1].startswith('=') else 'NOT '}IN (SELECT unnest(${m[2]}{m[3]}))" if int(m[2]) in big else m[0]
+    return _ARRAY_TEST.sub(test, sql) if big else sql
+
+
 def name_prefix(alias: str = "r") -> str:
     """The indexed prefix of a row's name key, spelt as the indexes of kg_0009 spell it (the planner matches the expression)."""
     return f"substring({alias}.name_sort FROM 1 FOR {NAME_PREFIX})"
@@ -256,6 +272,7 @@ def page_sql(field_: str, sort_dir: str, direction: str, where: str, branches: l
     # Only the rows the classes open (and within ``mark``) are returned, with the window's last row (its boundary) and, on every row, how many rows the window read
     # (``window_rows``): the caller decodes each row on the event loop, and most of a window is rows the viewer may not see.
     keep = "w.ok AND w.hit" if mark is not None else "w.ok"
+    # Not written through as_sets: read as parameters the window's class arrays measured slower (8 to 65 ms a window, through a one-row subquery); the set form is not measured here.
     return (f"/* pipeshub:kg.listing_page_admitted */ SELECT w.* FROM (SELECT w.*, ({admit}) AS ok, count(*) OVER () AS window_rows, row_number() OVER (ORDER BY {ow}) AS window_at "
             f"FROM ({inner}) w) w WHERE {keep} OR w.window_at = w.window_rows ORDER BY {ow}")
 
