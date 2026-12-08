@@ -244,6 +244,12 @@ class WireCosts:
     per_key: int  # bytes per payload and metadata key (stores that name each field)
     text_escaped: bool  # text goes out JSON-escaped (quotes, backslashes, control characters) rather than as raw UTF-8
     per_flush: int  # fixed bytes of the largest single request or statement of a flush, charged once per flush (0 where per_point covers it)
+    # What a flush holds in memory while the store has built its messages up front (a store whose ``prepare_points`` builds something),
+    # beyond the points themselves: ``built_per_point + built_per_dim * dims + built_payload_factor * (payload + text bytes)`` per point.
+    # 0 for a store that builds nothing before the send.
+    built_per_point: int = 0
+    built_per_dim: float = 0.0
+    built_payload_factor: float = 0.0
 
 
 @dataclass

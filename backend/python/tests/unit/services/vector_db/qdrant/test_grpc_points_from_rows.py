@@ -86,3 +86,37 @@ def test_the_field_numbers_come_from_the_message_descriptors() -> None:
 
     assert utils._DENSE_DATA_FIELD == grpc.DenseVector.DESCRIPTOR.fields_by_name["data"].number
     assert utils._POINT_VECTORS_FIELD == grpc.PointStruct.DESCRIPTOR.fields_by_name["vectors"].number
+
+
+@pytest.mark.parametrize("dim", [128, 384, 768, 1536, 3072])
+def test_the_built_bytes_bound_what_a_built_flush_holds_in_memory(dim: int) -> None:
+    """The gate is charged ``built_bytes`` for a flush built up front; it must not be below the resident size of the built messages."""
+    import gc
+
+    import psutil
+
+    from app.modules.transformers import vector_budget as vb
+    from app.services.vector_db.qdrant.qdrant import QdrantService
+    from app.services.vector_db.qdrant.config import QdrantConfig
+    from qdrant_client import AsyncQdrantClient
+
+    svc = QdrantService(QdrantConfig(host="localhost", port=9, grpc_port=9))
+    svc.client = AsyncQdrantClient(host="localhost", port=9, grpc_port=9, prefer_grpc=True, check_compatibility=False)
+    rng = np.random.default_rng(31337)
+    points = [
+        VectorPoint(
+            id=f"00000000-0000-4000-8000-{i:012d}", dense_vector=rng.standard_normal(dim).astype(np.float32),
+            payload={"page_content": "sentence text " * 20, "metadata": {"orgId": "org-1", "virtualRecordId": "vr-1", "blockId": f"b{i}", "recordName": "doc.pdf", "isBlock": True}},
+        )
+        for i in range(500)
+    ]
+    charged = vb.built_bytes(svc, points)
+    QdrantUtils.vector_points_to_grpc(points[:10])
+    gc.collect()
+    proc = psutil.Process()
+    before = proc.memory_info().rss
+    held = [QdrantUtils.vector_points_to_grpc(points) for _ in range(12)]
+    gc.collect()
+    per_flush = (proc.memory_info().rss - before) / len(held)
+    assert charged >= per_flush, f"{dim}-d: charged {charged} B for a flush that holds {per_flush:.0f} B"
+    del held

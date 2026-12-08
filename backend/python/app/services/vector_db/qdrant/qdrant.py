@@ -1263,7 +1263,13 @@ class QdrantService(IVectorDBService):
         if self._grpc_wire():
             # packed float32; sparse varint index <= 5 B + float 4 B; a Struct string costs <= 1.2x its JSON; a number up to 8 B
             # more than its JSON, covered by per_point for up to 16 numeric scalars (the builders put no numeric array in a payload)
-            return WireCosts(per_point=192, dense_per_dim=4, sparse_per_nnz=9, payload_factor=1.25, per_key=0, text_escaped=False, per_flush=0)
+            # Built protos (``prepare_points``) hold more than their wire bytes: measured with a resident-size probe on a 500-point flush,
+            # 3.3 / 6.6 / 8.6 / 14.3 / 25.3 KB per point at 128 / 384 / 768 / 1,536 / 3,072 dims for a ~500 B payload; the bound
+            # 2 KiB + 8 B per dim + 3 x (payload + text) is above all five.
+            return WireCosts(
+                per_point=192, dense_per_dim=4, sparse_per_nnz=9, payload_factor=1.25, per_key=0, text_escaped=False, per_flush=0,
+                built_per_point=2048, built_per_dim=8.0, built_payload_factor=3.0,
+            )
         # a float's repr is <= 24 characters + ","; sparse index <= 10 digits + value <= 24 + two separators
         return WireCosts(per_point=96, dense_per_dim=25, sparse_per_nnz=36, payload_factor=1.0, per_key=0, text_escaped=True, per_flush=0)
 

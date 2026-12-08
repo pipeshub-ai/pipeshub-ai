@@ -229,6 +229,25 @@ def wire_take(store: IVectorDBService, dims: int, points: Sequence[VectorPoint],
     return costs.per_flush + sum(wire_bytes(costs, p, z) for p, z in zip(points, sized, strict=True))
 
 
+def built_bytes(store: IVectorDBService, points: Sequence[VectorPoint], sizes: Sequence[PointSize] | None = None) -> int:
+    """What a flush holds beyond its points while the store has built its messages up front, an upper bound (0 for a store that builds
+    nothing). The writer takes it from the wire gate with the flush's wire take and gives it back with it, so the gate bounds the real
+    memory of built flushes; a reservation cannot be grown (it only shrinks), and a flush never waits on the byte budget."""
+    if not points:
+        return 0
+    costs = store.wire_costs()
+    if not (costs.built_per_point or costs.built_per_dim or costs.built_payload_factor):
+        return 0
+    sized = sizes if sizes is not None else _sizes(costs, points)
+    return sum(
+        math.ceil(
+            costs.built_per_point + costs.built_per_dim * (0 if p.dense_vector is None else len(p.dense_vector))
+            + costs.built_payload_factor * (z.payload_bytes + z.text_bytes)
+        )
+        for p, z in zip(points, sized, strict=True)
+    )
+
+
 def _sizes(costs: WireCosts, points: Sequence[VectorPoint]) -> list[PointSize]:
     sizer = PayloadSizer(costs)
     return [sizer.measure(p) for p in points]
@@ -350,5 +369,5 @@ def reset_vector_budget_for_tests(capacity: int | None = None) -> None:
 __all__ = [
     "BUFFER_BYTES_ENV", "PayloadSizer", "PointSize", "batch_bytes", "cut_flush", "flush_points", "ids_extra_bytes",
     "membership_id_count", "point_charge", "sparse_extra_bytes", "text_charge", "text_reserve", "undersized", "vector_budget", "vector_budget_capacity",
-    "wire_bytes", "wire_slots", "wire_take",
+    "built_bytes", "wire_bytes", "wire_slots", "wire_take",
 ]

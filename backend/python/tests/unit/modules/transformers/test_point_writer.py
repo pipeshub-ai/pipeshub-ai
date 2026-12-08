@@ -525,8 +525,8 @@ async def test_how_many_built_flushes_one_record_holds(gates):
 
 
 async def test_flushes_waiting_for_their_slot_hold_no_wire_bytes_another_record_needs(gates):
-    # Record A writes slowly, one flush at a time, with more flushes formed than slots. Record B's first flush must not wait behind
-    # wire bytes held by A's flushes that are only waiting for A's slot.
+    # Record A writes slowly with three flushes formed and two slots, and the gate holds exactly three flushes. A's third flush only
+    # waits for a slot: if it holds wire bytes meanwhile, record B's first flush waits behind bytes nobody is sending.
     budget, _ = gates
     one_flush = vb.wire_take(_BuildingStore(), DIMS, points(100), None)
     wire = WireSlots(3 * one_flush)
@@ -535,7 +535,7 @@ async def test_flushes_waiting_for_their_slot_hold_no_wire_bytes_another_record_
     waited: list[float] = []
 
     async def rec_a():
-        async with PointWriter(slow, "c", dims=DIMS, budget=budget, wire=wire, batch_points=100, inflight=1, linger_s=30.0) as wr:
+        async with PointWriter(slow, "c", dims=DIMS, budget=budget, wire=wire, batch_points=100, inflight=2, linger_s=30.0) as wr:
             for i in range(3):
                 await wr.push(points(100, i * 100), [None] * 100, None, KEY)
             a_pushed.set()
@@ -553,3 +553,39 @@ async def test_flushes_waiting_for_their_slot_hold_no_wire_bytes_another_record_
     await asyncio.gather(rec_a(), rec_b())
     assert waited[0] < 0.25, f"record B waited {waited[0]:.2f}s: less than one of A's writes (0.5 s) must pass"
     assert wire.in_use == 0
+
+
+async def test_a_built_flush_holds_the_wire_gate_for_its_built_messages_too(gates):
+    # A store that builds its messages up front holds more than their wire bytes while the flush is in flight; the gate carries both,
+    # and gives back exactly what it took.
+    costs = WireCosts(per_point=100, dense_per_dim=4, sparse_per_nnz=9, payload_factor=1.0, per_key=0, text_escaped=False, per_flush=0,
+                      built_per_point=1000, built_per_dim=8.0, built_payload_factor=3.0)
+    budget, wire = gates
+    seen: list[int] = []
+
+    class Builds(_BuildingStore):
+        def wire_costs(self):
+            return costs
+
+        async def upsert_points(self, **kw):
+            seen.append(wire.in_use)
+            await super().upsert_points(**kw)
+
+    store = Builds(write_s=0.0)
+    pts = points(20)
+    sizer = vb.PayloadSizer(costs)
+    sizes = [sizer.measure(p) for p in pts]
+    async with writer(store, gates) as w:
+        await push(w, budget, pts)
+        await w.drain()
+    wire_only = vb.wire_take(store, DIMS, pts, sizes)
+    built = vb.built_bytes(store, pts, sizes)
+    assert built >= 20 * (1000 + 8 * DIMS)
+    assert seen == [wire_only + built], f"the gate held {seen}, wire bytes alone are {wire_only}"
+    assert wire.in_use == 0
+
+
+async def test_a_store_that_builds_nothing_charges_no_built_bytes(gates):
+    store = FakeStore()
+    pts = points(5)
+    assert vb.built_bytes(store, pts) == 0 and vb.built_bytes(store, []) == 0

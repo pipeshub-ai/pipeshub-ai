@@ -644,7 +644,7 @@ async def _client_bytes(name: str, points: list[VectorPoint]) -> int:
 
 def test_wire_costs_per_store() -> None:
     assert {n: s.wire_costs() for n, s in _stores().items()} == {
-        "qdrant-grpc": WireCosts(192, 4, 9, 1.25, 0, False, 0),
+        "qdrant-grpc": WireCosts(192, 4, 9, 1.25, 0, False, 0, built_per_point=2048, built_per_dim=8.0, built_payload_factor=3.0),
         "qdrant-rest": WireCosts(96, 25, 36, 1.0, 0, True, 0),
         "opensearch": WireCosts(208, 25, 0, 1.0, 0, True, 0),
         "redis32": WireCosts(320, 4, 0, 1.0, 24, False, 0),

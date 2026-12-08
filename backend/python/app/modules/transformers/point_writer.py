@@ -28,6 +28,7 @@ from app.exceptions.non_retryable import NonRetryableError
 from app.modules.transformers.vector_budget import (
     PayloadSizer,
     PointSize,
+    built_bytes,
     cut_flush,
     point_charge,
     vector_budget,
@@ -285,6 +286,8 @@ class PointWriter:
         self._in_flight += count
         self._flush_count += 1
         take = wire_take(self._store, self._dims, points, sizes)
+        if self._builds:
+            take += built_bytes(self._store, points, sizes)  # the built messages are memory too: held with the wire bytes, given back with them
         return _Flush(self._flush_count, key, points, docs, reservations, take)
 
     def _schedule(self, *, everything: bool) -> None:
