@@ -1366,13 +1366,17 @@ def _git(*args: str) -> str:
 
 def _decode(path: str, data: bytes) -> str | None:
     """A file's text, or ``None`` when it is not text. A Python source is read in the encoding it declares (PEP 263),
-    as the interpreter reads it: a latin-1 module that imports an edition package must not pass as unreadable."""
-    try:
-        if path.endswith(PYTHON_SOURCES):
+    as the interpreter reads it: a latin-1 module that imports an edition package must not pass as unreadable. A source
+    whose declaration is unknown or does not fit its bytes is still text, so its ASCII (a licence marker) is checked."""
+    if path.endswith(PYTHON_SOURCES):
+        try:
             encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
             return data.decode(encoding)
+        except (SyntaxError, UnicodeDecodeError, LookupError):
+            return data.decode("utf-8", "replace")
+    try:
         return data.decode("utf-8")
-    except (SyntaxError, UnicodeDecodeError, LookupError):
+    except UnicodeDecodeError:
         return None
 
 

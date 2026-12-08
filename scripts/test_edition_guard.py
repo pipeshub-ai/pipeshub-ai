@@ -951,6 +951,27 @@ class AgainstGit(unittest.TestCase):
             self.assertEqual(edition_guard.main(["--worktree"]), 1)
         self.assertIn("error: backend/python/app/y.py:3: imports an edition package; use an extension point instead", out.getvalue())
 
+    def test_a_python_file_whose_encoding_cannot_be_read_is_still_checked(self) -> None:
+        """An unknown coding cookie, or bytes the declared encoding refuses, does not make a file binary: read as UTF-8
+        before declared encodings were honoured, both showed their marker, and skipping them would let it through."""
+        sources = {
+            "backend/python/app/a.py": (b"# coding: unknown\n# " + MARKER.encode() + b"\n", 2),
+            "backend/python/app/b.py": (b"# coding: ascii\n# caf\xe9\n# " + MARKER.encode() + b"\n", 3),
+        }
+        for path, (source, _) in sources.items():
+            (self.repo / path).write_bytes(source)
+        for argv in (["--worktree"], ["--base", "main"]):
+            with self.subTest(argv=argv):
+                if argv[0] == "--base":
+                    self.git("checkout", "-q", "-b", "change")
+                    self.git("add", "-A")
+                    self.git("commit", "-q", "-m", "modules in an encoding that cannot be read")
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(edition_guard.main(argv), 1)
+                for path, (_, number) in sources.items():
+                    self.assertIn(f"error: {path}:{number}: a proprietary licence marker", out.getvalue())
+
     def test_a_clean_tree_passes_and_main_says_so(self) -> None:
         self.assertEqual(edition_guard.main(["--worktree"]), 0)
 
