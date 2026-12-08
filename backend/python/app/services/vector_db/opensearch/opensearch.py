@@ -1282,7 +1282,7 @@ class OpenSearchService(IVectorDBService):
         return window
 
     async def _needs_refresh_before_delete(self, collection_name: str, filter: FilterExpression) -> bool:  # noqa: A002
-        """Whether a point the index has not refreshed yet could match the filter."""
+        """Whether a point the index has not refreshed yet could match the filter (asked before a delete-by-query and an update-by-query)."""
         window = await self._visible_after_seconds(collection_name)
         if window is None:
             return True  # no automatic refresh to rely on: every delete refreshes
@@ -1400,6 +1400,13 @@ class OpenSearchService(IVectorDBService):
             else:
                 script_parts.append(f"ctx._source['{key}'] = params.{param_name}")
 
+        # The query runs on the last refreshed view (the index refreshes every 30 s on purpose), so a point written since then is
+        # invisible to it and would keep the payload it was written with (the membership resync right after a write is the case).
+        # Same rule and same bookkeeping as delete_points: refresh first, only when a pending write could match the filter.
+        if await self._needs_refresh_before_delete(collection_name, points):
+            refreshed_at = time.monotonic()
+            await self.client.indices.refresh(index=collection_name)  # type: ignore
+            self._forget_refreshed(collection_name, refreshed_at)
         await self.client.update_by_query(  # type: ignore
             index=collection_name,
             # A version conflict means the document was rewritten underneath us —

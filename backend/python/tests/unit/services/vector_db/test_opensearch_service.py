@@ -1121,6 +1121,36 @@ class TestScroll:
 
 class TestOverwritePayload:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("pending", "write_vrid", "refreshes"),
+        [
+            ({}, "vr-1", False),             # nothing written since the last refresh
+            ({"vr-2": 0.0}, "vr-1", False),  # another record's points: the update cannot miss them
+            ({"vr-1": 0.0}, "vr-1", True),   # the same record, just written
+            ({"*": 0.0}, "vr-1", True),      # a pending point that names no record
+        ],
+    )
+    async def test_the_index_is_refreshed_before_an_update_only_when_a_pending_write_could_match(
+        self, connected_service, pending, write_vrid, refreshes,
+    ) -> None:
+        """update_by_query runs on the last refreshed view: a point written since then keeps the payload it was written with unless the
+        index is refreshed first (the membership resync after a write)."""
+        import time
+
+        client = connected_service.client
+        order: list[str] = []
+        client.indices.refresh = AsyncMock(side_effect=lambda **k: order.append("refresh"))
+        client.update_by_query = AsyncMock(side_effect=lambda **k: order.append("update"))
+        connected_service._unrefreshed = {"my-idx": dict.fromkeys(pending, time.monotonic())} if pending else {}
+        flt = TestDeletePoints._vr_filter(write_vrid)
+
+        await connected_service.overwrite_payload("my-idx", {"connectorIds": ["c2"]}, flt)
+
+        assert order == (["refresh", "update"] if refreshes else ["update"])
+        if refreshes:
+            assert "my-idx" not in connected_service._unrefreshed
+
+    @pytest.mark.asyncio
     async def test_overwrite_payload_success(self, connected_service):
         filter_expr = FilterExpression(
             must=[GenericFieldCondition(key="metadata.orgId", value="org1")]
@@ -1301,6 +1331,7 @@ def _make_os_service():
     client.indices = MagicMock()
     client.indices.exists = AsyncMock(return_value=False)
     client.indices.create = AsyncMock()
+    client.indices.refresh = AsyncMock()
     client.search = AsyncMock(return_value={"hits": {"hits": []}})
     client.delete_by_query = AsyncMock()
     client.update_by_query = AsyncMock()
