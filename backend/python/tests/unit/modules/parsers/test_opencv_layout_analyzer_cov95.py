@@ -1335,25 +1335,26 @@ class TestTablesSurviveTextBlocks:
         assert tables[0].table_grid[1] == ["North", "12.4", "13.1"]
         assert 60 < tables[0].bbox[1] < 100 and tables[0].bbox[3] < 150
 
-    def test_the_aligned_fallback_does_not_read_a_suppressed_box_inside_its_candidate(self) -> None:
+    def test_the_aligned_fallback_does_not_read_or_enclose_a_suppressed_box_inside_its_candidate(self) -> None:
         def draw(c: "Canvas") -> None:
             for i, (name, a, b) in enumerate((("Region", "2021", "2022"), ("North", "12.4", "13.1"),
-                                              ("South", "9.8", "10.2"), ("East", "15.0", "14.7"))):
+                                              ("South", "9.8", "10.2"), ("East", "15.0", "14.7"),
+                                              ("West", "7.1", "7.3"), ("Total", "44.3", "45.3"))):
                 y = 700 - 16 * i
                 c.drawString(72, y, name)
                 c.drawString(250, y, a)
                 c.drawString(400, y, b)
-            c.drawString(300, 676, "Watermark")  # between two rows, inside the table's extent
+            c.drawString(300, 660, "Watermark")  # between two rows, inside the extent of the free words
 
         page = _make_pdf_page(draw)
         words = page.extract_words(extra_attrs=["fontname", "size"])
         mark = next(w for w in words if w["text"] == "Watermark")
         suppressed = _region(LayoutRegionType.TEXT, (mark["x0"] - 1, mark["top"] - 1, mark["x1"] + 1, mark["bottom"] + 1))
         tables = _detect_aligned_tables(page, 612, 792, words, existing=[suppressed])
-        assert len(tables) == 1
-        assert tables[0].bbox[0] < suppressed.bbox[0] and tables[0].bbox[2] > suppressed.bbox[2]  # free words on both sides
-        assert not any("Watermark" in (c or "") for row in tables[0].table_grid for c in row)
-        assert tables[0].table_grid[1] == ["North", "12.4", "13.1"]
+        # the text pass reads the box's words only outside every table
+        assert not any(_word_center_in_bbox(mark, t.bbox) for t in tables)
+        assert not any("Watermark" in (c or "") for t in tables for row in t.table_grid for c in row)
+        assert [t.table_grid[1] for t in tables] == [["North", "12.4", "13.1"], ["West", "7.1", "7.3"]]
 
     def test_large_text_brushing_a_table_does_not_merge(self) -> None:
         table = _region(LayoutRegionType.TABLE, (50, 200, 550, 300))

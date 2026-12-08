@@ -471,6 +471,40 @@ def test_words_of_a_not_table_box_are_kept_from_the_aligned_table_fallback(monke
         pdf.close()
 
 
+def _notes_inside_an_unruled_table(c) -> None:
+    """Ten aligned rows, two short bullet notes in small type, ten more rows: the notes are too few
+    words for the lossy-table check to see them if an aligned table encloses them."""
+    y = 300.0
+    c.setFont("Helvetica", 8)
+    for row in [("Region", "2021", "2022")] + [(f"Area{i}", f"{i}.4", f"{i}.1") for i in range(9)]:
+        for x, cell in zip((72, 250, 400), row):
+            c.drawString(x, top(y), cell)
+        y += 12
+    c.setFont("Helvetica", 6)
+    for i in range(2):
+        c.drawString(260, top(y), f"- Note {i}")
+        y += 7
+    c.setFont("Helvetica", 8)
+    y += 2
+    for row in [(f"Zone{i}", f"{i}.0", f"{i}.5") for i in range(10)]:
+        for x, cell in zip((72, 250, 400), row):
+            c.drawString(x, top(y), cell)
+        y += 12
+
+
+def test_the_words_of_a_not_table_box_inside_an_aligned_table_stay_text(monkeypatch) -> None:
+    pdf, page = page_of(_notes_inside_an_unruled_table)
+    try:
+        notes = [w for w in page.extract_words() if w["text"] == "Note"]
+        box = (255.0, min(w["top"] for w in notes) - 2, 370.0, max(w["bottom"] for w in notes) + 2)
+        rs = regions(page, [mbox(box)], "evidence", monkeypatch)
+        assert [r.text for r in rs if r.type != LayoutRegionType.TABLE and "Note 0" in (r.text or "")]
+        assert not any(ola._word_center_in_bbox(w, t.bbox) for w in notes for t in tables(rs))
+        assert [t.table_grid[1] for t in tables(rs)] == [["Area0", "0.4", "0.1"], ["Zone1", "1.0", "1.5"]]
+    finally:
+        pdf.close()
+
+
 def _callout_below(c) -> None:
     grid_table(c, 60, 300, XS, ROWS[:4])
     c.line(60, top(380), 420, top(380))

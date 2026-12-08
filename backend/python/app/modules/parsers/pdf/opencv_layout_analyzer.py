@@ -2890,36 +2890,77 @@ def _detect_aligned_tables(
     ]
     image_bboxes = [r.bbox for r in existing if r.type == LayoutRegionType.IMAGE]
     taken = [r.bbox for r in existing]
+    text_boxes = [r.bbox for r in existing if r.type == LayoutRegionType.TEXT]
+    # Words of a TEXT region are read by the text pass, which skips every word inside a table's bbox; a candidate
+    # enclosing them would drop them from the page, and the lossy-table check misses a few words among many cells.
+    held = [w for w in all_words if any(_word_center_in_bbox(w, b) for b in text_boxes)]
 
     def free_char(obj: dict[str, Any]) -> bool:
         # a candidate's bbox can enclose a region whose words were left out: its characters stay out of the grid too
         return obj.get("object_type") != "char" or not any(_word_center_in_bbox(obj, b) for b in taken)
 
     out: list[LayoutRegion] = []
-    for words in _aligned_candidates(free, gutter_x):
-        bbox = (
-            min(float(w["x0"]) for w in words), min(float(w["top"]) for w in words),
-            max(float(w["x1"]) for w in words), max(float(w["bottom"]) for w in words),
-        )
-        try:
-            sub = page.within_bbox(_clamp_bbox(bbox, page_w, page_h))
-            if any(b[0] < bbox[2] and b[2] > bbox[0] and b[1] < bbox[3] and b[3] > bbox[1] for b in taken):
-                sub = sub.filter(free_char)
-            grid, spans = _extract_table_and_spans(sub, _ALIGNED_SETTINGS)
-        except Exception:
-            continue
-        clean, spans = _trim_with_spans(grid, spans)
-        if not clean or len(clean) < _ALIGNED_MIN_LINES or len(clean[0]) < 2:
-            continue
-        if _grid_char_coverage(clean, words) < _GRID_MIN_WORD_COVERAGE:
-            continue
-        if not _is_plausible_table(bbox, clean, page_w, page_h, image_bboxes):
-            continue
-        out.append(LayoutRegion(
-            type=LayoutRegionType.TABLE, bbox=bbox,
-            text=_grid_to_text(clean), table_grid=clean, table_row_spans=spans,
-        ))
+    for candidate in _aligned_candidates(free, gutter_x):
+        for words in _split_around_held_words(candidate, held):
+            region = _aligned_region(page, page_w, page_h, words, taken, image_bboxes, free_char)
+            if region is not None:
+                out.append(region)
     return out
+
+
+def _words_bbox(words: list[dict[str, Any]]) -> tuple[float, float, float, float]:
+    return (
+        min(float(w["x0"]) for w in words), min(float(w["top"]) for w in words),
+        max(float(w["x1"]) for w in words), max(float(w["bottom"]) for w in words),
+    )
+
+
+def _split_around_held_words(
+    words: list[dict[str, Any]], held: list[dict[str, Any]],
+) -> list[list[dict[str, Any]]]:
+    """*words* cut into the runs above, between and below the centres of the *held* words inside their bbox, so no
+    run's bbox holds one; a word across a cut is in no run. *words* whole when its bbox holds none."""
+    bbox = _words_bbox(words)
+    cuts = sorted({(float(w["top"]) + float(w["bottom"])) / 2 for w in held if _word_center_in_bbox(w, bbox)})
+    if not cuts:
+        return [words]
+    runs: list[list[dict[str, Any]]] = [[] for _ in range(len(cuts) + 1)]
+    for w in words:
+        t, b = float(w["top"]), float(w["bottom"])
+        if not any(t <= c <= b for c in cuts):
+            runs[sum(1 for c in cuts if c < t)].append(w)
+    return [r for r in runs if r]
+
+
+def _aligned_region(
+    page: "Page",
+    page_w: float,
+    page_h: float,
+    words: list[dict[str, Any]],
+    taken: list[tuple[float, float, float, float]],
+    image_bboxes: list[tuple[float, float, float, float]],
+    free_char: Callable[[dict[str, Any]], bool],
+) -> LayoutRegion | None:
+    """The unruled table *words* read as, or None when its grid is not one."""
+    bbox = _words_bbox(words)
+    try:
+        sub = page.within_bbox(_clamp_bbox(bbox, page_w, page_h))
+        if any(b[0] < bbox[2] and b[2] > bbox[0] and b[1] < bbox[3] and b[3] > bbox[1] for b in taken):
+            sub = sub.filter(free_char)
+        grid, spans = _extract_table_and_spans(sub, _ALIGNED_SETTINGS)
+    except Exception:
+        return None
+    clean, spans = _trim_with_spans(grid, spans)
+    if not clean or len(clean) < _ALIGNED_MIN_LINES or len(clean[0]) < 2:
+        return None
+    if _grid_char_coverage(clean, words) < _GRID_MIN_WORD_COVERAGE:
+        return None
+    if not _is_plausible_table(bbox, clean, page_w, page_h, image_bboxes):
+        return None
+    return LayoutRegion(
+        type=LayoutRegionType.TABLE, bbox=bbox,
+        text=_grid_to_text(clean), table_grid=clean, table_row_spans=spans,
+    )
 
 
 def _boxes_overlap(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> bool:
