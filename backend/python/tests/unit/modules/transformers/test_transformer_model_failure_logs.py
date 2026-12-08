@@ -47,6 +47,7 @@ def _store_for_retry(caplog: pytest.LogCaptureFixture, monkeypatch: pytest.Monke
         _is_local_cpu_embedding=lambda: False,
     )
     store._embed_once = lambda *args, **kwargs: VectorStore._embed_once(store, *args, **kwargs)
+    store._capture_batch_embedding = lambda: VectorStore._capture_batch_embedding(store)
     return store
 
 

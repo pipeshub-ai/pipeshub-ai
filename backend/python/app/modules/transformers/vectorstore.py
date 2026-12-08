@@ -118,7 +118,10 @@ from app.services.embeddings.multimodal.config import MultimodalProviderConfig
 from app.services.embeddings.multimodal.interface import ImageEmbeddingResult
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.llm_gateway import wire
-from app.services.llm_gateway.embedding_gateway import EmbeddingGateway, get_embedding_gateway
+from app.services.llm_gateway.embedding_gateway import (
+    EmbeddingGateway,
+    get_embedding_gateway,
+)
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
 from app.services.messaging.config import messaging_env
 from app.services.messaging.consumer_concurrency import RecordLeaseHeld
@@ -166,13 +169,12 @@ from app.utils.aimodels import (
     embedding_config_hash,
     is_local_cpu_embedding_provider,
 )
-from app.utils.embedding_gate import GateFailFast
+from app.utils.embedding_gate import BulkGate, GateFailFast
 from app.utils.embedding_retry import (
     is_retriable_embedding_error,
     retry_delay_seconds,
     signal_backpressure_if_rate_limited,
 )
-from app.utils.embedding_gate import BulkGate
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
 from app.utils.error_class import innermost_type, log_failure, mark_error
 from app.utils.image_utils import normalize_image_to_base64
@@ -1325,6 +1327,22 @@ class VirtualRecordBusy(IndexingError, RecordLeaseHeld):
 
     def __init__(self, message: str) -> None:
         IndexingError.__init__(self, message)
+
+
+@dataclass(frozen=True)
+class _BatchEmbedding:
+    """What one batch of dense embeddings is sent with: the model, the per-attempt timeout, the service the failures
+    are charged to, and the gateway (``None`` for the unpaid local server). Captured once, so a batch and the recovery
+    of its short answer use the same model, bounds and accounting even if the store is reconfigured meanwhile."""
+
+    embedder: Embeddings
+    attempt_timeout: float
+    service_name: str
+    gateway: EmbeddingGateway | None
+
+    @property
+    def gate(self) -> BulkGate | None:
+        return self.embedder.bulk_gate() if isinstance(self.embedder, EmbeddingServerEmbeddings) else None
 
 
 class _PointLog:
@@ -3177,6 +3195,17 @@ class VectorStore(Transformer):
             return [None] * len(texts)
         return await embedder.embed_documents(texts, executor=_SPARSE_CPU)
 
+    def _capture_batch_embedding(self) -> _BatchEmbedding:
+        """The batch's settings as they are now. Synchronous, so a caller that captures right before awaiting the
+        batch gets the same values the batch captures on entry."""
+        local = self._is_local_cpu_embedding()
+        return _BatchEmbedding(
+            embedder=self.dense_embeddings,
+            attempt_timeout=_LOCAL_EMBEDDING_BATCH_TIMEOUT_S if local else _REMOTE_EMBEDDING_BATCH_TIMEOUT_S,
+            service_name=self.embedding_provider or EmbeddingProvider.DEFAULT.value,
+            gateway=None if local else get_embedding_gateway(),
+        )
+
     async def _embed_once(
         self,
         texts: list[str],
@@ -3263,35 +3292,29 @@ class VectorStore(Transformer):
 
     async def _recover_dense_count(
         self, texts: list[str], vectors: list[list[float]], record_id: str, witnessed: list[tuple[str, bool]],
-        *, embedder: Embeddings,
+        *, batch: _BatchEmbedding,
     ) -> list[list[float]]:
         """Return one vector per text. A provider may answer a batch with fewer vectors than texts (some servers skip
         empty inputs), and pairing them as they come would shift every vector after the gap onto the wrong chunk. The
         batch is then embedded one text at a time, each in a single request with no retry loop, so a batch costs at most
         ``1 + len(texts)`` requests per delivery attempt. A text the provider cannot embed alone is named by its position
-        (never its content), and the error is transient like any other embedding failure. ``embedder`` is the one the
-        batch used: every single request goes to it."""
+        (never its content), and the error is transient like any other embedding failure. ``batch`` is what the batch
+        was sent with: every single request uses its model, timeout, service name and gateway."""
         if len(vectors) == len(texts):
             return vectors
         self.logger.warning(
             f"Embedding provider returned {len(vectors)} vectors for {len(texts)} texts (record {record_id}); "
             "embedding the batch one text at a time"
         )
-        attempt_timeout = (
-            _LOCAL_EMBEDDING_BATCH_TIMEOUT_S
-            if self._is_local_cpu_embedding()
-            else _REMOTE_EMBEDDING_BATCH_TIMEOUT_S
-        )
-        gate = embedder.bulk_gate() if isinstance(embedder, EmbeddingServerEmbeddings) else None
-        gateway = None if self._is_local_cpu_embedding() else get_embedding_gateway()
+        gate, gateway = batch.gate, batch.gateway
         batch_tuple = witnessed[-1] if witnessed else None
         recovered: list[list[float]] = []
         for index, text in enumerate(texts):
             single_witness: list[tuple[str, bool]] = []
             try:
                 got = await self._embed_once(
-                    [text], attempt_timeout=attempt_timeout, gate=gate, gateway=gateway,
-                    witness_out=single_witness, embedder=embedder,
+                    [text], attempt_timeout=batch.attempt_timeout, gate=gate, gateway=gateway,
+                    witness_out=single_witness, embedder=batch.embedder, service_name=batch.service_name,
                 )
             except asyncio.CancelledError:
                 raise
@@ -3332,22 +3355,17 @@ class VectorStore(Transformer):
         coordinator, since retrying a saturated provider harder is what made it
         rate-limit us in the first place.
         """
-        attempt_timeout = (
-            _LOCAL_EMBEDDING_BATCH_TIMEOUT_S
-            if self._is_local_cpu_embedding()
-            else _REMOTE_EMBEDDING_BATCH_TIMEOUT_S
+        # Read once: a config change can replace the fields while a batch waits in the gate. A remote provider is paid
+        # per request: whether a failed one is sent again is the gateway's decision (None for the local server, which
+        # is not paid and keeps its own retry).
+        batch = self._capture_batch_embedding()
+        embedder, attempt_timeout, service_name, gateway = (
+            batch.embedder, batch.attempt_timeout, batch.service_name, batch.gateway,
         )
-        service_name = self.embedding_provider or EmbeddingProvider.DEFAULT.value
+        gate = batch.gate
         total_chars = sum(len(text) for text in texts)
         last_error: BaseException | None = None
         progress = current_progress()
-        # isinstance, not getattr: a duck-typed lookup answers for any Mock embedder.
-        # Read once: a config change can replace the field while a batch waits in the gate.
-        embedder = self.dense_embeddings
-        gate = embedder.bulk_gate() if isinstance(embedder, EmbeddingServerEmbeddings) else None
-        # A remote provider is paid per request: whether a failed one is sent again is the gateway's decision.
-        # The local embedding server is not paid and keeps its own retry.
-        gateway = None if self._is_local_cpu_embedding() else get_embedding_gateway()
         slept_s = 0.0
 
         for attempt in range(1, _EMBEDDING_BATCH_MAX_ATTEMPTS + 1):
@@ -3456,12 +3474,12 @@ class VectorStore(Transformer):
             detail=f"batch of {len(texts)} texts / {sum(len(t) for t in texts)} chars",
         ):
             witnessed: list[tuple[str, bool]] = []
-            # One embedder for the batch and for its recovery: a configuration change meanwhile must not mix models.
+            # One set of settings for the batch and for its recovery: a configuration change meanwhile must not mix models.
             # The batch reads the same field before its first suspension, so this is the object it uses.
-            batch_embedder = self.dense_embeddings
+            batch_settings = self._capture_batch_embedding()
             dense_embeddings = await self._embed_documents_with_retry(texts, record_id, witnessed)
             dense_embeddings = await self._recover_dense_count(
-                texts, dense_embeddings, record_id, witnessed, embedder=batch_embedder,
+                texts, dense_embeddings, record_id, witnessed, batch=batch_settings,
             )
 
         # The precision of this batch is compared with the index's, right before anything is written.

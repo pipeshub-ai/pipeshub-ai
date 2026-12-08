@@ -193,9 +193,11 @@ def test_no_raw_paid_calls() -> None:
 def test_the_allowed_embedding_paths_still_use_the_gateway() -> None:
     vectorstore = (APP / "modules" / "transformers" / "vectorstore.py").read_text()
     loop = ast.get_source_segment(vectorstore, _function(vectorstore, "_embed_documents_with_retry")) or ""
-    assert "get_embedding_gateway()" in loop and ".decide(" in loop, "the batch loop must ask the gateway before it retries"
+    capture = ast.get_source_segment(vectorstore, _function(vectorstore, "_capture_batch_embedding")) or ""
+    assert "_capture_batch_embedding()" in loop and ".decide(" in loop, "the batch loop must ask the gateway before it retries"
+    assert "get_embedding_gateway()" in capture, "a batch's gateway is the embedding gateway"
     recovery = ast.get_source_segment(vectorstore, _function(vectorstore, "_recover_dense_count")) or ""
-    assert "get_embedding_gateway()" in recovery and ".hand_back_throttle(" in recovery, "recovery must go through the gateway"
+    assert "batch.gateway" in recovery and ".hand_back_throttle(" in recovery, "recovery must go through the gateway"
     probe = ast.get_source_segment(vectorstore, _function(vectorstore, "_build_embedding_model")) or ""
     assert "probe_dimension" in probe, "the dimension probe must go through the gateway"
     for provider in ("cohere", "bedrock", "gemini", "voyage"):

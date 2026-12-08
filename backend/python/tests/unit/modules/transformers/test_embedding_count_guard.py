@@ -179,7 +179,7 @@ async def test_the_witness_of_a_recovered_batch_is_one_agreed_entry_or_an_error(
         witnessed: list[tuple[str, bool]] = []
         with _gateway_of(vs):
             vectors = await vs._embed_documents_with_retry(texts, "r1", witnessed)
-            recovered = await vs._recover_dense_count(texts, vectors, "r1", witnessed, embedder=vs.dense_embeddings)
+            recovered = await vs._recover_dense_count(texts, vectors, "r1", witnessed, batch=vs._capture_batch_embedding())
         assert recovered == [_vector(t) for t in texts]
         assert witnessed == [("fp32", False)]
 
@@ -190,7 +190,7 @@ async def test_the_witness_of_a_recovered_batch_is_one_agreed_entry_or_an_error(
         with _gateway_of(vs):
             vectors = await vs._embed_documents_with_retry(texts, "r1", witnessed)
             with pytest.raises(EmbeddingError, match="precision changed during recovery"):
-                await vs._recover_dense_count(texts, vectors, "r1", witnessed, embedder=vs.dense_embeddings)
+                await vs._recover_dense_count(texts, vectors, "r1", witnessed, batch=vs._capture_batch_embedding())
 
 
 async def test_an_unembeddable_chunk_is_retried_within_attempts() -> None:
@@ -239,7 +239,7 @@ async def test_recovery_calls_keep_every_batch_control() -> None:
         ), patch.object(vectorstore_module.wire, "open_scope", wraps=vectorstore_module.wire.open_scope) as scope:
             witnessed: list[tuple[str, bool]] = []
             vectors = await vs._embed_documents_with_retry(texts, "r1", witnessed)
-            await vs._recover_dense_count(texts, vectors, "r1", witnessed, embedder=vs.dense_embeddings)
+            await vs._recover_dense_count(texts, vectors, "r1", witnessed, batch=vs._capture_batch_embedding())
     assert len(spy_calls) == 1 + 3  # the batch, then one call per text, all through the shared function
     assert server.slots == 4  # every call took a bulk gate slot
     assert all(kw["attempt_timeout"] == vectorstore_module._REMOTE_EMBEDDING_BATCH_TIMEOUT_S for kw in server.slot_args)
@@ -264,7 +264,7 @@ async def test_recovery_calls_keep_every_batch_control() -> None:
         vectors = await vs._embed_documents_with_retry(texts, "r1")
         assert real_sleep is vectorstore_module.asyncio.sleep
         with pytest.raises(EmbeddingError):
-            await vs._recover_dense_count(texts, vectors, "r1", [], embedder=vs.dense_embeddings)
+            await vs._recover_dense_count(texts, vectors, "r1", [], batch=vs._capture_batch_embedding())
 
     # a failed single call goes once through the gateway's decision, and a rate limit is handed back as the batch path does
     class Limited(Provider):
@@ -281,7 +281,7 @@ async def test_recovery_calls_keep_every_batch_control() -> None:
     ) as limited, patch.object(vectorstore_module.wire, "charge_failed_sends") as charged:
         vectors = await vs._embed_documents_with_retry(texts, "r1")
         with pytest.raises(EmbeddingRateLimited):
-            await vs._recover_dense_count(texts, vectors, "r1", [], embedder=vs.dense_embeddings)
+            await vs._recover_dense_count(texts, vectors, "r1", [], batch=vs._capture_batch_embedding())
     assert decide.call_count == 0  # nothing is retried, so no retry-budget token is spent
     assert limited.call_count == 1
     assert charged.called  # the failed send is charged
@@ -298,7 +298,7 @@ async def test_recovery_calls_keep_every_batch_control() -> None:
     with _gateway_of(vs):
         vectors = await vs._embed_documents_with_retry(texts, "r1")
         with pytest.raises(EmbeddingError):
-            await vs._recover_dense_count(texts, vectors, "r1", [], embedder=vs.dense_embeddings)
+            await vs._recover_dense_count(texts, vectors, "r1", [], batch=vs._capture_batch_embedding())
 
 
 async def test_a_short_retry_after_in_recovery_is_still_handed_back() -> None:
@@ -377,3 +377,33 @@ def test_hand_back_throttle_reads_the_failure_and_spends_nothing() -> None:
     assert gateway.hand_back_throttle(_rate_limit("0")) is None
     assert gateway.hand_back_throttle(ValueError("boom")) is None
     assert gateway._retry_budget.tokens == tokens
+
+
+async def test_recovery_keeps_the_batch_settings_when_the_store_is_reconfigured() -> None:
+    # Kills: recovery recomputing the timeout, gateway and service name from the store's current fields, so a switch
+    # to the local provider mid-batch drops the gateway (no hand-back of a 429) and reports the new service name.
+    ref: list[Any] = []
+
+    class Switching(Provider):
+        async def aembed_documents(self, texts: list[str], **kw: Any) -> list[list[float]]:  # noqa: ANN401
+            if len(texts) > 1:
+                ref[0]._is_local_cpu_embedding = lambda: True
+                ref[0].embedding_provider = "sentenceTransformers"
+                return await super().aembed_documents(texts, **kw)
+            raise _rate_limit("300")
+
+    vs = _store(Switching(skip=(1,)))
+    ref.append(vs)
+    seen: list[dict[str, Any]] = []
+    real = vs._embed_once
+
+    async def spy(texts: list[str], **kwargs: Any) -> Any:  # noqa: ANN401
+        seen.append(kwargs)
+        return await real(texts, **kwargs)
+
+    with _gateway_of(vs), patch.object(vs, "_embed_once", spy), pytest.raises(EmbeddingRateLimited):
+        await vs._embed_and_upsert_documents(_docs("a", "bb", "ccc"), "r1", "records")
+    recovery_call = seen[-1]
+    assert recovery_call["gateway"] is vs._gateway
+    assert recovery_call["service_name"] == "openAI"
+    assert recovery_call["attempt_timeout"] == vectorstore_module._REMOTE_EMBEDDING_BATCH_TIMEOUT_S
