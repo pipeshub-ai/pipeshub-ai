@@ -4,6 +4,7 @@ resolves to a public address and a client no hook can see all send nothing."""
 from __future__ import annotations
 
 import asyncio
+import json
 import secrets
 import socket
 from typing import Any
@@ -369,3 +370,71 @@ async def test_models_for_one_server_keep_their_own_locality_whichever_is_built_
             with pytest.raises(LocalityRefused):
                 await client.get(f"{endpoint}/models")
     assert len(sink.requests) == 1
+
+
+# An undecided mode (the AI settings cannot be read) may still reach a local model, only directly and only at a
+# private address; a cloud model is refused (``test_a_cloud_request_is_refused_when_the_mode_cannot_be_read``, and
+# ``test_a_blocking_client_on_the_event_loop_refuses_a_cloud_request_once_its_mode_is_stale`` for a blocking client).
+
+
+class DialledSync(httpcore.NetworkBackend):
+    def __init__(self) -> None:
+        self.hosts: list[str] = []
+
+    def connect_tcp(self, host: str, port: int, **_: Any) -> Any:  # noqa: ANN401
+        self.hosts.append(host)
+        raise httpcore.ConnectError("test backend")
+
+    def connect_unix_socket(self, path: str, **_: Any) -> Any:  # noqa: ANN401
+        raise AssertionError
+
+    def sleep(self, seconds: float) -> None:
+        return None
+
+
+def test_an_undecided_mode_never_dials_a_local_name_at_a_public_address_from_a_blocking_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = _unreadable_mode()  # held: the runtime keeps only a weak reference
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(guard.socket, "getaddrinfo", lambda host, port, **_: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", port))])
+    client = httpx.Client()
+    guard_http_client(client, "llm", "openAICompatible", LOCAL)
+    dialled = DialledSync()
+    guard._pool(client)._network_backend._inner = dialled
+    with pytest.raises(httpx.ConnectError, match="outside this network"):
+        client.post("http://llm.internal:8080/v1/chat/completions", json={})
+    assert dialled.hosts == []
+    assert runtime.process_config_service() is config
+
+
+async def test_an_undecided_mode_never_dials_a_local_name_at_a_public_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = _unreadable_mode()  # held: the runtime keeps only a weak reference
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    _resolves_to(monkeypatch, "8.8.8.8")
+    client = httpx.AsyncClient()
+    guard_http_client(client, "llm", "openAICompatible", LOCAL)
+    dialled = Dialled()
+    guard._pool(client)._network_backend._inner = dialled
+    with pytest.raises(httpx.ConnectError, match="outside this network"):
+        await client.post("http://llm.internal:8080/v1/chat/completions", json={})
+    assert dialled.hosts == []
+    assert config.reads > 0
+
+
+def test_an_undecided_mode_salts_a_blocking_call_to_a_local_model() -> None:
+    """The async twin: ``test_local_wire.py::test_a_call_is_salted_when_the_mode_cannot_be_read``."""
+    from app.ai_mode.local_wire import LocalRuntimeSyncTransport
+
+    config = _unreadable_mode()  # held: the runtime keeps only a weak reference
+    sink = Sink()
+    client = httpx.Client(transport=LocalRuntimeSyncTransport(httpx.MockTransport(sink)))
+    guard_http_client(client, "llm", "openAICompatible", LOCAL)
+    client.post("http://llm.internal:8080/v1/chat/completions", json={"model": "gemma", "messages": [
+        {"role": "user", "content": "q"}]})
+    (sent,) = sink.requests
+    assert json.loads(sent.content)["messages"][0]["content"].startswith("<conversation id=")
+    assert runtime.process_config_service() is config
