@@ -75,6 +75,7 @@ async def _store(name: str) -> QdrantService:
 
 
 async def _settle(svc: QdrantService, name: str, limit_s: float = 300.0) -> None:
+    # Polled every 0.1 s: the time-to-indexed margin (5% of about 24 s) is about 1 s, so a 1 s poll would decide the assertion.
     import urllib.request
 
     cfg = _config()
@@ -84,7 +85,7 @@ async def _settle(svc: QdrantService, name: str, limit_s: float = 300.0) -> None
             info = json.loads(r.read())["result"]
         if info["status"] == "green" and info.get("optimizer_status") == "ok":
             return
-        await asyncio.sleep(1.0)
+        await asyncio.sleep(0.1)
 
 
 async def _write(arm: str, records: int, name: str) -> dict:

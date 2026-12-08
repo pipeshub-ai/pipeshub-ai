@@ -29,6 +29,9 @@ on:
       - 'backend/python/tests/perf/indexing_throughput/vector_write_gates.json'
       - 'backend/python/tests/unit/perf_tools/test_w1_ab_rule.py'
       - 'backend/python/tests/unit/perf_tools/test_perf_vector_write_workflow.py'
+      - 'backend/python/tests/perf/indexing_throughput/test_vector_write_client_cpu.py'
+      - 'backend/python/app/modules/transformers/point_writer.py'
+      - 'backend/python/app/services/vector_db/qdrant/utils.py'
   workflow_dispatch:
     inputs:
       gate:
@@ -73,7 +76,7 @@ jobs:
       - name: Rules and workflow self-tests
         working-directory: backend/python
         run: |
-          args=(tests/unit/perf_tools/test_w1_ab_rule.py tests/unit/perf_tools/test_perf_vector_write_workflow.py -p no:cacheprovider)
+          args=(tests/unit/perf_tools/test_w1_ab_rule.py tests/unit/perf_tools/test_perf_vector_write_workflow.py tests/perf/indexing_throughput/test_vector_write_client_cpu.py -p no:cacheprovider)
           # fails when a file does not import or holds no selected case
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/selftest-collected" "${args[@]}"
           python -m pytest "${args[@]}" -rs --junitxml="$RUNNER_TEMP/selftest-junit.xml"

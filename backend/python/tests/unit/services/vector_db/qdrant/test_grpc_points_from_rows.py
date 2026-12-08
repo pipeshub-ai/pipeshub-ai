@@ -1,0 +1,88 @@
+"""A float32 row becomes the same gRPC point bytes as the list of floats it holds, without the list.
+
+The reference builder below is the one the adapter used before: ``DenseVector(data=row.tolist())``. Each shape must serialise to the
+same deterministic bytes through both, and a store that reads the points sees no difference.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from qdrant_client import grpc
+from qdrant_client.conversions.conversion import RestToGrpc
+
+from app.services.vector_db.models import SparseVector, VectorPoint
+from app.services.vector_db.qdrant.utils import QdrantUtils
+
+PAYLOAD = {"page_content": "block é 中", "metadata": {"orgId": "o", "blockId": "b1", "n": 3, "ok": True}}
+
+
+def _reference(point: VectorPoint) -> grpc.PointStruct:
+    named: dict[str, grpc.Vector] = {}
+    if point.dense_vector is not None:
+        dense = point.dense_vector.tolist() if isinstance(point.dense_vector, np.ndarray) else point.dense_vector
+        named["dense"] = grpc.Vector(dense=grpc.DenseVector(data=dense))
+    if point.sparse_vector is not None:
+        named["sparse"] = grpc.Vector(sparse=grpc.SparseVector(indices=point.sparse_vector.indices, values=point.sparse_vector.values))
+    return grpc.PointStruct(
+        id=RestToGrpc.convert_extended_point_id(point.id),
+        vectors=grpc.Vectors(vectors=grpc.NamedVectors(vectors=named)),
+        payload=RestToGrpc.convert_payload(point.payload),
+    )
+
+
+def _row(values: list[float]) -> np.ndarray:
+    return np.asarray(values, dtype=np.float32)
+
+
+_BIG = np.arange(8, dtype=">f4") * 0.37  # big endian
+_STRIDED = np.arange(32, dtype=np.float32)[::4] * 1.1
+SHAPES = {
+    "row": _row([0.1, -2.5, 3.75, 1e-30, 1e30, 0.0, 7.0, 8.0]),
+    "row and sparse": _row([0.5] * 8),
+    "sparse only": None,
+    "nan inf and negative zero": _row([float("nan"), float("inf"), float("-inf"), -0.0, 0.0, 1.0, 2.0, 3.0]),
+    "strided view": _STRIDED,
+    "big endian": _BIG,
+    "empty row": np.zeros(0, dtype=np.float32),
+    "empty payload": _row([1.0, 2.0, 3.0, 4.0]),
+    "wide row": np.random.default_rng(3).standard_normal(1536).astype(np.float32),
+    "a list stays a list": [0.25, 0.5, 0.75],
+}
+
+
+def _point(name: str) -> VectorPoint:
+    dense = SHAPES[name]
+    sparse = SparseVector(indices=[3, 17, 9000], values=[0.5, 1.5, 2.5]) if name in ("row and sparse", "sparse only") else None
+    payload = {} if name == "empty payload" else dict(PAYLOAD)
+    return VectorPoint(id="00000001-0000-4000-8000-000000000001", dense_vector=dense, sparse_vector=sparse, payload=payload)
+
+
+@pytest.mark.parametrize("name", list(SHAPES))
+def test_a_point_serialises_to_the_same_bytes_as_the_reference_builder(name: str) -> None:
+    point = _point(name)
+    built = QdrantUtils.vector_points_to_grpc([point])
+    assert len(built) == 1
+    assert built[0].SerializeToString(deterministic=True) == _reference(point).SerializeToString(deterministic=True)
+
+
+@pytest.mark.parametrize("name", [n for n in SHAPES if SHAPES[n] is not None and not isinstance(SHAPES[n], list)])
+def test_the_dense_values_read_back_are_the_rows_values(name: str) -> None:
+    point = _point(name)
+    built = QdrantUtils.vector_points_to_grpc([point])[0]
+    got = list(built.vectors.vectors.vectors["dense"].dense.data)
+    want = point.dense_vector.astype("<f4").tolist()
+    assert np.array_equal(np.asarray(got, dtype=np.float32), np.asarray(want, dtype=np.float32), equal_nan=True)
+
+
+def test_a_batch_keeps_the_order_of_its_points() -> None:
+    points = [VectorPoint(id=f"00000001-0000-4000-8000-{i:012x}", dense_vector=_row([float(i)] * 4), payload={"i": i}) for i in range(6)]
+    built = QdrantUtils.vector_points_to_grpc(points)
+    assert [b.payload["i"].integer_value for b in built] == list(range(6))
+
+
+def test_the_field_numbers_come_from_the_message_descriptors() -> None:
+    # A client upgrade that renumbers a field changes these, and the byte-equality tests above then fail instead of the store.
+    from app.services.vector_db.qdrant import utils
+
+    assert utils._DENSE_DATA_FIELD == grpc.DenseVector.DESCRIPTOR.fields_by_name["data"].number
+    assert utils._POINT_VECTORS_FIELD == grpc.PointStruct.DESCRIPTOR.fields_by_name["vectors"].number

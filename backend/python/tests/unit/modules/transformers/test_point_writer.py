@@ -495,32 +495,61 @@ async def test_a_flip_between_push_and_flush_hands_only_that_flushs_documents_to
     assert seen == [docs_a, docs_b]
 
 
-async def test_the_build_of_the_next_flush_overlaps_the_write_of_the_one_in_flight(gates):
-    # One flush in flight per record: the store's up-front build of flush 2 must not wait behind flush 1's write, or a store whose
-    # build costs as much as a half of its write runs at the sum of the two instead of the larger.
-    from app.services.vector_db.interface.vector_db import IVectorDBService  # noqa: F401
+class _BuildingStore(FakeStore):
+    """A store whose class overrides ``prepare_points`` (as Qdrant over gRPC): it counts flushes that are built and not yet written."""
 
-    events: list[tuple[str, int, float]] = []
+    def __init__(self, write_s: float = 0.05) -> None:
+        super().__init__()
+        self.write_s = write_s
+        self.alive = 0
+        self.max_alive = 0
 
-    class Builds(FakeStore):
-        async def prepare_points(self, pts):
-            n = len([e for e in events if e[0] == "prep_start"]) + 1
-            events.append(("prep_start", n, asyncio.get_running_loop().time()))
-            await asyncio.sleep(0.05)
-            events.append(("prep_end", n, asyncio.get_running_loop().time()))
-            return pts
+    async def prepare_points(self, pts):
+        self.alive += 1
+        self.max_alive = max(self.max_alive, self.alive)
+        return pts
 
-        async def upsert_points(self, **kw):
-            n = len([e for e in events if e[0] == "up_start"]) + 1
-            events.append(("up_start", n, asyncio.get_running_loop().time()))
-            await asyncio.sleep(0.2)
-            events.append(("up_end", n, asyncio.get_running_loop().time()))
+    async def upsert_points(self, **kw):
+        await asyncio.sleep(self.write_s)
+        self.alive -= 1
 
-    store = Builds()
-    async with writer(store, gates, batch_points=10, inflight=1) as w:
-        for i in range(2):
-            await push(w, gates[0], points(10, i * 10))
+
+async def test_how_many_built_flushes_one_record_holds(gates):
+    # The build runs inside the record's slot, so a record never holds more built flushes than its in-flight cap.
+    store = _BuildingStore(write_s=0.05)
+    async with writer(store, gates, batch_points=50, inflight=2) as w:
+        for i in range(20):
+            await push(w, gates[0], points(50, i * 50))
         await w.drain()
-    when = {(k, n): t for k, n, t in events}
-    assert when[("prep_start", 2)] < when[("up_end", 1)], "flush 2 was built while flush 1 was being written"
-    assert when[("up_start", 2)] >= when[("up_end", 1)], "still one write at a time per record"
+    assert store.max_alive <= 2, store.max_alive
+
+
+async def test_flushes_waiting_for_their_slot_hold_no_wire_bytes_another_record_needs(gates):
+    # Record A writes slowly, one flush at a time, with more flushes formed than slots. Record B's first flush must not wait behind
+    # wire bytes held by A's flushes that are only waiting for A's slot.
+    budget, _ = gates
+    one_flush = vb.wire_take(_BuildingStore(), DIMS, points(100), None)
+    wire = WireSlots(3 * one_flush)
+    slow, fast = _BuildingStore(write_s=0.5), _BuildingStore(write_s=0.0)
+    a_pushed = asyncio.Event()
+    waited: list[float] = []
+
+    async def rec_a():
+        async with PointWriter(slow, "c", dims=DIMS, budget=budget, wire=wire, batch_points=100, inflight=1, linger_s=30.0) as wr:
+            for i in range(3):
+                await wr.push(points(100, i * 100), [None] * 100, None, KEY)
+            a_pushed.set()
+            await wr.drain()
+
+    async def rec_b():
+        await a_pushed.wait()
+        await asyncio.sleep(0.05)
+        t0 = asyncio.get_running_loop().time()
+        async with PointWriter(fast, "c", dims=DIMS, budget=budget, wire=wire, batch_points=100, inflight=1, linger_s=30.0) as wr:
+            await wr.push(points(100, 0), [None] * 100, None, KEY)
+            await wr.drain()
+        waited.append(asyncio.get_running_loop().time() - t0)
+
+    await asyncio.gather(rec_a(), rec_b())
+    assert waited[0] < 0.25, f"record B waited {waited[0]:.2f}s: less than one of A's writes (0.5 s) must pass"
+    assert wire.in_use == 0

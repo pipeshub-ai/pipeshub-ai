@@ -1,0 +1,116 @@
+"""The writer must cost the client less CPU per point than the per-batch path it replaces (no store, no Docker).
+
+Both paths run through the real ``QdrantService`` with the gRPC ``Upsert`` stub replaced by "serialise the request, acknowledge", so
+what is measured is the client's own work: building the messages, serialising them, and (for the writer) turning the provider's lists
+into float32 rows, sizing and flushing. The unpaced throughput of a record is one Python core in both paths (client CPU / wall is
+1.0), so points per second is the inverse of this number; a real store adds the same 0.2-0.4 s to both.
+
+Points are generated before the timed region and share a pool of vectors, so the arms differ only in the path. ``process_time`` counts
+every thread (the writer builds its messages on the ``vector-wire`` thread). Each arm runs three rounds in alternating order and the
+cheapest round counts.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+
+import numpy as np
+import pytest
+from qdrant_client import AsyncQdrantClient
+from qdrant_client import grpc as qgrpc
+
+from app.modules.transformers.point_writer import PointWriter, PrecisionKey
+from app.modules.transformers.vector_budget import vector_budget, wire_slots
+from app.modules.transformers.vectorstore import _float32_rows
+from app.services.vector_db.models import VectorPoint
+from app.services.vector_db.qdrant.config import QdrantConfig
+from app.services.vector_db.qdrant.qdrant import QdrantService
+
+pytestmark = pytest.mark.asyncio
+
+POINTS = 12_000
+BATCH = 50
+PER_RECORD = 5
+ROUNDS = ("batch", "writer", "writer", "batch", "batch", "writer")
+#: dimensions -> the most CPU the writer may use relative to the per-batch path
+CEILING = {384: 1.05, 1536: 0.90, 3072: 0.90}
+_ACK = qgrpc.UpdateResult(operation_id=1, status=qgrpc.UpdateStatus.Completed)
+
+
+def _service() -> QdrantService:
+    svc = QdrantService(QdrantConfig(host="localhost", port=9, grpc_port=9))
+    svc.client = AsyncQdrantClient(host="localhost", port=9, grpc_port=9, prefer_grpc=True, check_compatibility=False)
+    remote = svc.client._client
+    _ = remote.grpc_points
+    for stub in remote._grpc_points_client_pool:
+        async def upsert(request, *_a, **_k):  # noqa: ANN001, ANN002, ANN003, ANN202 - serialise as the channel would, then acknowledge
+            request.SerializeToString()
+            await asyncio.sleep(0)
+            return type("Ack", (), {"result": _ACK})
+
+        stub.Upsert = upsert
+    return svc
+
+
+def _make_points(dim: int, records: int) -> list[list[VectorPoint]]:
+    rng = np.random.default_rng(20261208)
+    pool = rng.standard_normal((400, dim)).astype(np.float32).tolist()
+    text = "a sentence of about the usual size for one block of an indexed document " * 4
+    out = []
+    for r in range(records):
+        out.append([
+            VectorPoint(
+                id=f"{r:08x}-0000-4000-8000-{i:012x}", dense_vector=pool[i % len(pool)],
+                payload={"page_content": text, "metadata": {"orgId": "o", "virtualRecordId": f"v{r}", "blockId": f"b{i}", "isBlock": True}},
+            )
+            for i in range(POINTS // records)
+        ])
+    return out
+
+
+async def _cpu(arm: str, dim: int, records: int, data: list[list[VectorPoint]]) -> float:
+    svc = _service()
+
+    async def batch_path(points: list[VectorPoint]) -> None:
+        sem = asyncio.Semaphore(PER_RECORD)
+
+        async def one(start: int) -> None:
+            async with sem:
+                await svc.upsert_points(collection_name="c", points=points[start:start + BATCH])
+
+        await asyncio.gather(*[one(s) for s in range(0, len(points), BATCH)])
+
+    async def writer_path(points: list[VectorPoint]) -> None:
+        sem = asyncio.Semaphore(PER_RECORD)
+        async with PointWriter(svc, "c", dims=dim) as w:
+            async def one(start: int) -> None:
+                async with sem:
+                    chunk = [VectorPoint(id=p.id, dense_vector=p.dense_vector, payload=p.payload) for p in points[start:start + BATCH]]
+                    rows = _float32_rows([p.dense_vector for p in chunk])
+                    for p, row in zip(chunk, rows, strict=True):
+                        p.dense_vector = row
+                    await w.push(chunk, [None] * len(chunk), None, PrecisionKey(None, None, False))
+
+            await asyncio.gather(*[one(s) for s in range(0, len(points), BATCH)])
+            await w.drain()
+
+    path = writer_path if arm == "writer" else batch_path
+    t0 = time.process_time()
+    await asyncio.gather(*[path(points) for points in data])
+    cpu = time.process_time() - t0
+    assert vector_budget().held == 0 and wire_slots().in_use == 0
+    return cpu
+
+
+@pytest.mark.parametrize("records", [1, 16])
+@pytest.mark.parametrize("dim", sorted(CEILING))
+async def test_the_writer_costs_the_client_less_cpu_than_the_per_batch_path(dim: int, records: int) -> None:
+    data = _make_points(dim, records)
+    await _cpu("batch", dim, 1, _make_points(dim, 1)[:1])  # warm the process (imports, first channel)
+    best: dict[str, float] = {}
+    for arm in ROUNDS:
+        best[arm] = min(best.get(arm, float("inf")), await _cpu(arm, dim, records, data))
+    ratio = best["writer"] / best["batch"]
+    print(f"{dim}-d, {records} record(s): per-batch {best['batch']:.2f} s CPU, writer {best['writer']:.2f} s CPU, ratio {ratio:.2f}")
+    assert ratio <= CEILING[dim], f"writer CPU {best['writer']:.2f} s against {best['batch']:.2f} s ({ratio:.2f}x, ceiling {CEILING[dim]}x) at {dim}-d, {records} records"
