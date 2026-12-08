@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import statistics as st
+import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -755,7 +756,7 @@ def late_memory_violations(adapter, world, seeds, *, ledger=True) -> list[str]:
 def test_late_memory_against_equal_base(world, replay) -> None:
     # The heavy-tailed worlds run on a fixed set of seeds, so this test cannot flake: a statistical gate over fresh
     # seeds belongs to the nightly run (tests/perf/indexing_throughput/test_record_concurrency_tail.py).
-    chosen = replay(TAIL_FIXED_SEEDS if world[3] > 0.6 else CI_SEEDS) + list(RECORDED_SEEDS.get(world, ()))
+    chosen = replay([*(TAIL_FIXED_SEEDS if world[3] > 0.6 else CI_SEEDS), *RECORDED_SEEDS.get(world, ())])
     assert late_memory_violations(w.PoolAdapter, world, chosen) == [], f"seeds {chosen}"
 
 
@@ -902,7 +903,7 @@ def test_every_gate_that_runs_a_fixed_seed_list_takes_it_through_replay() -> Non
     import ast
 
     tree = ast.parse(Path(__file__).read_text())
-    fixed = {"TAIL_FIXED_SEEDS", "PROVIDER_FLOOR_SEEDS", "INCIDENT_SEEDS", "CI_SEEDS"}
+    fixed = {"TAIL_FIXED_SEEDS", "PROVIDER_FLOOR_SEEDS", "INCIDENT_SEEDS", "CI_SEEDS", "RECORDED_SEEDS"}
     bare: list[str] = []
     for fn in (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name.startswith("test_") and n.name != "test_a_replayed_seed_list_reaches_every_gate"):
         inside = {
@@ -926,6 +927,25 @@ def test_a_replayed_seed_list_reaches_every_gate(monkeypatch) -> None:
     monkeypatch.setenv("RECORD_CONCURRENCY_SEEDS", "5,6,7")
     for fixed in (INCIDENT_SEEDS, PROVIDER_FLOOR_SEEDS, TAIL_FIXED_SEEDS, CI_SEEDS):
         assert replayable(fixed) == [5, 6, 7]
+
+
+@pytest.mark.parametrize("env", [None, "5,6,7"], ids=["fixed seeds", "replayed seeds"])
+def test_the_late_memory_gate_reports_exactly_the_seeds_it_runs(env, replay, request, monkeypatch) -> None:
+    if env is None:
+        monkeypatch.delenv("RECORD_CONCURRENCY_SEEDS", raising=False)
+    else:
+        monkeypatch.setenv("RECORD_CONCURRENCY_SEEDS", env)
+    ran: list[list[int]] = []
+    monkeypatch.setattr(
+        sys.modules[__name__], "late_memory_violations", lambda _a, _world, seeds: ran.append(list(seeds)) or []
+    )
+    world_with_a_recorded_seed = (4.0, 1.5, 4.0, SKEW)
+
+    test_late_memory_against_equal_base(world_with_a_recorded_seed, replay)
+
+    reported = [seeds for name, seeds in request.node.user_properties if name == "seeds"]
+    assert reported == ran
+    assert (855496 in ran[0]) is (env is None)
 
 
 
