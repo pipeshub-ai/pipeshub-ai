@@ -6,6 +6,7 @@ applies the park flag rule on Neo4j (``with_parked_flag``) and the waiting marke
 from __future__ import annotations
 
 import logging
+from contextlib import AbstractContextManager
 from unittest.mock import AsyncMock
 
 import pytest
@@ -21,7 +22,7 @@ _logger = logging.getLogger("settle-owed-copy")
 PARKED = "parkedWhileOff"
 
 
-def _org():
+def _org() -> AbstractContextManager[object]:
     return bind(OrgContext("org-1", None, "job", "job:test", "t"))
 
 
