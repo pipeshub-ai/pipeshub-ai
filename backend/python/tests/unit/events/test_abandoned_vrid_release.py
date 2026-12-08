@@ -60,6 +60,12 @@ async def _settle() -> None:
         await asyncio.sleep(0)
 
 
+def _world_warnings(caplog: pytest.LogCaptureFixture, world: World) -> list[str]:
+    """Warnings from the code under test only. caplog also holds other loggers' records, such as the guard's one-time
+    process-local warning, which only the first test in a worker sees."""
+    return [r.getMessage() for r in caplog.records if r.name == world.logger.name and r.levelno >= logging.WARNING]
+
+
 def _row(world: World, vrid: str = VRID, org: str = ORG) -> None:
     world.graph.rows[vrid] = {"id": vrid, "orgId": org, "documentId": "doc-1"}
 
@@ -141,7 +147,7 @@ async def test_with_no_org_known_anywhere_nothing_is_purged_or_written(caplog: p
 
     assert outcome == "skipped"
     assert world.events == [] and world.graph.rows == {}
-    assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+    assert len(_world_warnings(caplog, world)) == 1
 
 
 
@@ -200,10 +206,7 @@ async def test_a_purge_that_fails_once_leaves_a_handle_for_the_sweep(caplog: pyt
     assert outcome == "content_pending"
     # Two warnings, both from code that predates the release owner: the cleanup's, with the cause, and the aggregate one
     # that says the sweep will retry. The release owner adds none of its own (it logs at INFO that it stopped).
-    warnings = [
-        r.getMessage() for r in caplog.records
-        if r.levelno >= logging.WARNING and "process-local" not in r.getMessage()
-    ]
+    warnings = _world_warnings(caplog, world)
     assert len(warnings) == 2, warnings
     assert warnings[0].startswith("Could not remove the stored content") and "still in storage" in warnings[1], warnings
     assert not [w for w in warnings if w.startswith("Released the points")]
@@ -237,7 +240,7 @@ async def test_an_org_that_differs_from_the_rows_keeps_the_row(caplog: pytest.Lo
 
     assert outcome == "org_mismatch"
     assert world.events == [] and world.blobs.purges == [] and VRID in world.graph.rows
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = _world_warnings(caplog, world)
     assert len(warnings) == 1 and "org-a" in warnings[0] and "org-b" in warnings[0]
     # the sweep purges under the row's own org
     assert await world.cleanup.release_virtual_records([VRID]) == []
