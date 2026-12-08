@@ -435,6 +435,41 @@ async def test_a_new_message_with_incomplete_records_is_read_again_through_its_t
     assert build.built == ["m9"] and point.data["k"]["retryThreads"] == []
 
 
+class CheckpointFailsOnce(FakeSyncPoint):
+    """Refuses the first write that moves the history id on, as a store going down or the process stopping right
+    after the run stored its records would."""
+
+    def __init__(self, data: dict[str, dict]) -> None:
+        super().__init__()
+        self.data = data
+        self.failed = False
+
+    async def update_sync_point(self, key: str, value: dict) -> None:
+        if not self.failed and value.get("historyId") != self.data.get(key, {}).get("historyId"):
+            self.failed = True
+            raise RuntimeError("checkpoint store down")
+        await super().update_sync_point(key, value)
+
+
+@pytest.mark.asyncio
+async def test_a_retry_is_kept_when_the_checkpoint_after_the_records_is_lost() -> None:
+    # The partial mail is stored before the run's last checkpoint. Were the retry saved only with it, a lost
+    # checkpoint would lose the retry too, and replaying the history finds the stored mail unchanged and never
+    # builds it again.
+    gmail, store, point = mailbox_of(2), FakeStore(), FakeSyncPoint()
+    await make(gmail, store, point).run()
+    gmail.add("m9", "t9", ["INBOX"], 5000)
+    build = Unanswered("m9")
+    failing = CheckpointFailsOnce(point.data)
+    with pytest.raises(RuntimeError):
+        await with_build(make(gmail, store, failing), build).run()
+    assert "m9" in store.records
+    build.missing.clear()
+    build.built.clear()
+    await with_build(make(gmail, store, failing), build).run()
+    assert build.built == ["m9"] and failing.data["k"]["retryThreads"] == []
+
+
 class WatchedLock(asyncio.Lock):
     """A write lock that says when a second writer has to wait for it."""
 

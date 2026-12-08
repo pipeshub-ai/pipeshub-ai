@@ -1300,6 +1300,34 @@ class TestUnreadableDriveLink:
         assert service.files.return_value.get.call_args.kwargs["supportsAllDrives"] is True
         service.files.return_value.get.return_value.execute.assert_called_once_with(num_retries=GOOGLE_HTTP_NUM_RETRIES)
 
+    @patch("app.connectors.sources.google.gmail.team.connector.GoogleClient")
+    async def test_a_record_under_an_older_id_is_kept_until_google_describes_the_file(
+        self, mock_gc: MagicMock, connector: MagicMock,
+    ) -> None:
+        # The record of a file stored under the bare Drive id moves to the scoped id on a read that describes the
+        # file. A failed read stored nothing under the scoped id, so a full sync then unlinked the older record.
+        older = MagicMock(id="rec-old", version=2, record_name="Q3 plan.pdf")
+        stored = {"drive-123": older}
+        connector._get_existing_record = AsyncMock(side_effect=lambda external_id: stored.get(external_id))
+        processor = connector.data_entities_processor
+        processor.note_kept_records = MagicMock()
+        processor.on_record_deleted = AsyncMock()
+        link = {**_DRIVE_LINK, "stableAttachmentId": "gdrive:42:drive-123"}
+        self._drive_answering(mock_gc, error=_drive_http_error(503, "backendError"))
+        read_again: list[str] = []
+        assert await connector._process_gmail_attachment(
+            "user@ex.com", "msg-1", dict(link), [], "user@ex.com:OTHERS", read_again) is None
+        processor.on_record_deleted.assert_not_awaited()
+        processor.note_kept_records.assert_called_once_with(connector.connector_id, ["rec-old"])
+        assert read_again == []
+        self._drive_answering(mock_gc, metadata={"id": "drive-123", "name": "Q3 plan.pdf",
+                                                 "mimeType": "application/pdf", "size": "41107"})
+        moved = await connector._process_gmail_attachment(
+            "user@ex.com", "msg-1", dict(link), [], "user@ex.com:OTHERS", [])
+        processor.on_record_deleted.assert_awaited_once_with(record_id="rec-old")
+        assert moved is not None and moved.record.external_record_id == "gdrive:42:drive-123"
+        assert (moved.record.record_name, moved.record.size_in_bytes) == ("Q3 plan.pdf", 41107)
+
     @pytest.mark.parametrize("reason", ["insufficientFilePermissions", "insufficientPermissions"])
     @patch("app.connectors.sources.google.gmail.team.connector.GoogleClient")
     async def test_a_skipped_file_still_drops_its_record_under_an_older_id(

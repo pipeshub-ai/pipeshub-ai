@@ -82,7 +82,7 @@ from app.connectors.sources.google.common.connector_google_exceptions import (
 )
 from app.connectors.sources.google.common.directory_listing import partial_directory_reason
 from app.connectors.sources.google.common.gmail_call_policy import GmailCallPolicy
-from app.connectors.sources.google.common.gmail_drive_links import keep_placeholder, lookup_passed_failure
+from app.connectors.sources.google.common.gmail_drive_links import keep_placeholder
 from app.connectors.sources.google.common.gmail_endpoint import gmail_api_base_url
 from app.connectors.sources.google.common.gmail_errors import classify
 from app.connectors.sources.google.common.gmail_mailbox_sync import (
@@ -463,16 +463,24 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         if message:
             raise ConnectorInitError(message) from error
 
-    async def _delete_stale_drive_attachment(
+    async def _stale_drive_attachments(
         self, drive_file_id: str, mailbox_email: str, scoped_id: str
-    ) -> None:
-        """Drop records stored under the bare Drive id or the mailbox email prefix."""
+    ) -> list[Record]:
+        """Records of this file stored under the bare Drive id or the mailbox email prefix."""
+        out: list[Record] = []
         for stale_id in (drive_file_id, f"{mailbox_email}:{drive_file_id}"):
             if not stale_id or stale_id == scoped_id:
                 continue
             stale = await self._get_existing_record(stale_id)
-            if stale is None:
-                continue
+            if stale is not None:
+                out.append(stale)
+        return out
+
+    async def _delete_stale_drive_attachment(
+        self, drive_file_id: str, mailbox_email: str, scoped_id: str
+    ) -> None:
+        """Drop records stored under the bare Drive id or the mailbox email prefix."""
+        for stale in await self._stale_drive_attachments(drive_file_id, mailbox_email, scoped_id):
             await self.data_entities_processor.on_record_deleted(record_id=stale.id)
 
     async def _get_existing_record(self, external_record_id: str) -> Optional[Record]:
@@ -956,24 +964,30 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                     else:
                         drive_lookup_error = e
 
-            # Before a skip too: a record under an older id keeps the content and access it had
-            # when the file could still be opened. Not while Google does not answer: the next read moves it.
-            if is_drive_file and drive_file_id and stable_attachment_id != drive_file_id and not (
-                drive_lookup_error is not None and lookup_passed_failure(drive_lookup_error)
-            ):
-                await self._delete_stale_drive_attachment(drive_file_id, user_email, stable_attachment_id)
+            older: list[Record] = []
+            if is_drive_file and drive_file_id and stable_attachment_id != drive_file_id:
+                if drive_lookup_error is None:
+                    # Before a skip too: a record under an older id keeps the content and access it had
+                    # when the file could still be opened.
+                    await self._delete_stale_drive_attachment(drive_file_id, user_email, stable_attachment_id)
+                else:
+                    # A failed read keeps it: it moves to the scoped id on a read that describes the file.
+                    older = await self._stale_drive_attachments(drive_file_id, user_email, stable_attachment_id)
             if drive_file_unopenable:
                 return None
 
             # Check for existing record
             existing_record = await self._get_existing_record(stable_attachment_id)
-            if drive_lookup_error is not None and not keep_placeholder(
-                self.logger, drive_file_id, message_id, drive_lookup_error, existing_record, read_again
-            ):
-                if existing_record is not None:
-                    # Not written, so a full sync in progress would unlink it afterwards.
-                    self.data_entities_processor.note_kept_records(self.connector_id, [existing_record.id])
-                return None
+            if drive_lookup_error is not None:
+                stored = [r for r in (existing_record, *older) if r is not None]
+                if not keep_placeholder(
+                    self.logger, drive_file_id, message_id, drive_lookup_error, stored[0] if stored else None,
+                    read_again,
+                ):
+                    if stored:
+                        # Not written, so a full sync in progress would unlink them afterwards.
+                        self.data_entities_processor.note_kept_records(self.connector_id, [r.id for r in stored])
+                    return None
             is_new = existing_record is None
             is_updated = False
             metadata_changed = False

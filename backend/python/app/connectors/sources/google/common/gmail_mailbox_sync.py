@@ -159,6 +159,7 @@ class GmailMailboxSync:
         self._batch: list[tuple[Record, list[Permission]]] = []
         self._siblings: list[tuple[str, str]] = []
         self._read_again: set[str] = set()
+        self._state: dict[str, Any] | None = None  # the sync point of the run in progress
         self.stats = {"threads": 0, "messages": 0, "deleted": 0, "moved": 0}
 
     # ---- sync point --------------------------------------------------------------------------------------
@@ -183,7 +184,7 @@ class GmailMailboxSync:
     # ---- entry point -------------------------------------------------------------------------------------
 
     async def run(self) -> None:
-        state = await self._load()
+        state = self._state = await self._load()
         # fullSyncReconcile stays set until a complete listing from the start has removed what it did not
         # see. A resumed or partly failed read must not hand the mailbox to incremental sync, which never does
         # that removal.
@@ -292,6 +293,11 @@ class GmailMailboxSync:
         try:
             return await self.build_records(message, thread_id)
         except RecordsIncomplete as partial:
+            if thread_id not in self._read_again and self._state is not None:
+                # Saved before any of the message's records can be stored: once the mail is stored, replaying its
+                # history finds it unchanged and does not build it again, so a retry lost here would never come.
+                self._state["retryThreads"] = sorted(set(self._state.get("retryThreads") or []) | {thread_id})
+                await self._save(self._state)
             self._read_again.add(thread_id)
             return partial.records
 
