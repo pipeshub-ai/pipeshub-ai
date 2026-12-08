@@ -139,3 +139,37 @@ class TestCheckedEveryTime:
         with pytest.raises(EmbedderMismatchError):
             await registry.resolve_for_query(QueryContext(org_id="o", embedding_model=LARGE))
 
+
+
+async def test_the_search_checks_the_model_that_embedded_its_query_not_the_one_cached_since() -> None:
+    from unittest.mock import MagicMock
+
+    from app.modules.retrieval.retrieval_service import RetrievalService, _QueryPlan
+
+    service = RetrievalService.__new__(RetrievalService)
+    embedder, replacement = MagicMock(model_name=LARGE), MagicMock(model_name=M3)
+
+    async def embed(_text: str) -> list[float]:
+        service._cached_dense_embeddings = replacement  # a settings refresh lands while the query is embedded
+        return [0.1]
+
+    embedder.aembed_query = AsyncMock(side_effect=embed)
+    service._cached_dense_embeddings = embedder
+    service.get_embedding_model_instance = AsyncMock(return_value=embedder)
+    service._cached_embedding_is_local = False
+    service._query_embeddings = None
+    service._ensure_sparse_embedder = AsyncMock(return_value=None)
+    service._capabilities = MagicMock(supports_sparse_vectors=False, supports_server_side_text_search=False)
+    service._accessible_connector_names = AsyncMock(return_value=None)
+    asked: list[str | None] = []
+
+    async def resolve(ctx: QueryContext) -> list[str]:
+        asked.append(ctx.embedding_model)
+        raise EmbedderMismatchError("records")  # stops the search here: only the model asked about matters
+
+    service.collection_registry = MagicMock(resolve_for_query=AsyncMock(side_effect=resolve))
+    plan = _QueryPlan()
+    for _ in range(2):  # the first attempt, then a re-query that reuses the plan's vectors
+        with pytest.raises(EmbedderMismatchError):
+            await service._execute_parallel_searches(["q"], None, 5, "o", "u", plan=plan)
+    assert asked == [LARGE, LARGE]
