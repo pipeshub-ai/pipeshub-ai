@@ -135,7 +135,7 @@ from app.services.vector_db.sparse_embeddings import SparseEmbedder
 from app.services.vector_db.strategy import ContextAxis, QueryContext
 from app.sources.client.http.exception.exception import VectorDBEmptyError
 from app.utils.aimodels import (
-    embedding_config_hash,
+    embedding_client_key,
     is_local_cpu_embedding_provider,
     rate_limit_of,
 )
@@ -794,7 +794,7 @@ class RetrievalService:
                 config_node_constants.AI_MODELS.value, use_cache=use_cache
             )
             embedding_configs = (ai_models or {}).get("embedding")
-            config_hash = embedding_config_hash(embedding_configs)
+            config_hash = embedding_client_key(embedding_configs)
 
             selected_config = (
                 next((c for c in embedding_configs if c.get("isDefault", False)), embedding_configs[0])
