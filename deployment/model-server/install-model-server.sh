@@ -120,10 +120,12 @@ fi
 
 # Only the key and .env are kept from other accounts: the model is downloaded readable by the server's user (10001).
 (umask 077 && mkdir -p "${here}/secrets")
+new_key=false
 if [[ ! -s "$KEY_FILE" ]]; then
   key="$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
   (umask 077 && printf '%s\n' "$key" > "$KEY_FILE")
   unset key
+  new_key=true
 fi
 if [[ "$(id -u)" == 0 ]]; then
   chown "10001:${server_gid}" "$KEY_FILE"
@@ -156,7 +158,15 @@ url="http://${host}:${port}/v1"
 if ! $print_only; then
   case "$models_dir" in /*) abs_models="$models_dir" ;; *) abs_models="${here}/${models_dir#./}" ;; esac
   (umask 022 && "$DOWNLOAD" "$abs_models" "$model") || die "the model could not be downloaded or checked; see above"
-  (cd "$here" && docker compose up -d) || die "docker compose up failed"
+  # Both profiles' servers publish the same address and port, and Compose leaves a service of a profile that is not
+  # selected running: the other mode's server is removed (stopped alone, restart: always brings it back with Docker).
+  other=gpu; [[ "$profile" == gpu ]] && other=cpu
+  (cd "$here" && docker compose --profile "$other" rm -f -s "llama-${other}") || die "could not remove the ${other} server"
+  # Compose recreates a container when its configuration changes, not its secret file's contents, and llama.cpp reads
+  # the key once at start: a new key needs a new container.
+  recreate=()
+  $new_key && recreate=(--force-recreate)
+  (cd "$here" && docker compose up -d ${recreate[@]+"${recreate[@]}"}) || die "docker compose up failed"
   echo "model-server: waiting for the server to load the model"
   for _ in $(seq 1 120); do
     if curl -fsS --max-time 5 "http://${host}:${port}/health" >/dev/null 2>&1; then ok=1; break; fi

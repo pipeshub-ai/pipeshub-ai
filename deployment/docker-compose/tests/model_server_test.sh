@@ -216,6 +216,19 @@ PATH="$TMP_ROOT/own-group:$PATH"
   check ".env stays 0600" "$(stat -c %a "$dir/.env" 2>/dev/null || stat -f %Lp "$dir/.env")" "600"
   want=640; [[ "$(id -u)" == 0 ]] && want=600
   check "the key stays private" "$(stat -c %a "$dir/secrets/api-key" 2>/dev/null || stat -f %Lp "$dir/secrets/api-key")" "$want"
+  # Compose does not recreate a container for a changed secret file, and llama.cpp reads the key once: a new key
+  # takes a new container. The other mode's server holds the same port: it is removed first.
+  log="$(cat "$dir/docker.log")"
+  check "a new key recreates the server" "$log" "compose up -d --force-recreate"
+  check "the gpu server is removed before the cpu one starts" "$(head -1 <<<"$log")" "compose --profile gpu rm -f -s llama-gpu"
+  run cpu; log="$(cat "$dir/docker.log")"
+  check "a re-run starts the server" "$log" "compose up -d"
+  refute "a re-run that keeps the key does not recreate the server" "$log" "--force-recreate"
+  run gpu_small; log="$(cat "$dir/docker.log")"
+  check "switching to gpu removes the cpu server first" "$(head -1 <<<"$log")" "compose --profile cpu rm -f -s llama-cpu"
+  check "then starts the gpu one" "$(sed -n 2p <<<"$log")" "compose up -d"
+  rm "$dir/secrets/api-key"; run gpu_small
+  check "rotating the key (README) recreates the server" "$(cat "$dir/docker.log")" "compose up -d --force-recreate"
 )
 
 # The two installers share the private-address rule and the key-group rule word for word.
