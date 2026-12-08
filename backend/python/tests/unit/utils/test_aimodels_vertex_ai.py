@@ -91,7 +91,9 @@ class TestGetEmbeddingModelVertexAI:
         assert kwargs["location"] == "europe-west4"
         assert kwargs["credentials"] is not None
         assert "output_dimensionality" not in kwargs
-        assert result is mock_emb_cls.return_value
+        from app.services.llm_gateway.embed_rate import unwrap_embeddings
+
+        assert unwrap_embeddings(result) is mock_emb_cls.return_value  # remote clients sit under the rate-limit wrapper
 
     @patch("google.oauth2.service_account.Credentials.from_service_account_info")
     @patch("langchain_google_genai.GoogleGenerativeAIEmbeddings")

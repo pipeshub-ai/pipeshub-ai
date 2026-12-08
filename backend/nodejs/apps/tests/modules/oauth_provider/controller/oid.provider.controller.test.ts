@@ -82,6 +82,7 @@ describe('OIDCProviderController', () => {
         'client_secret_post',
       ])
       expect(config.introspection_endpoint_auth_methods_supported).to.deep.equal([
+        'none',
         'client_secret_basic',
         'client_secret_post',
       ])
