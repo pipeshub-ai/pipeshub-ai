@@ -1793,7 +1793,14 @@ def _extract_layout_regions(
     for region in ordered:
         if region.type == LayoutRegionType.TABLE and region.table_grid:
             _merge_table_currency_columns(region)
-    return _inject_hyperlinks_into_regions(ordered, page, all_words)
+    out = _inject_hyperlinks_into_regions(ordered, page, all_words)
+    from app.modules.parsers.pdf import table_reconcile
+
+    if table_reconcile.table_extraction_mode() == "shadow":
+        # On the final regions: a merge or split after the table pass makes a new region, and the report describes the
+        # grid the parser publishes, once per surviving table.
+        table_reconcile.shadow_hybrid(page, page_w, page_h, out, all_words)
+    return out
 
 
 # "Figure 3", "Fig. 2a", "图 6-3-1", "Chart 4": how a figure caption opens.
@@ -3223,8 +3230,6 @@ def _apply_table_evidence(
     from app.utils.error_class import log_failure
 
     mode = table_reconcile.table_extraction_mode()
-    if mode == "shadow":
-        table_reconcile.shadow_hybrid(page, page_w, page_h, legacy, all_words)
     if mode == "legacy" or not boxes:
         return legacy, []
     pixel = [

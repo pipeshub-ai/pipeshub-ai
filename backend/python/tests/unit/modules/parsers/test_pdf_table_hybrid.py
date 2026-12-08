@@ -340,6 +340,36 @@ def test_shadow_carries_report_and_emitted_tables_equal_legacy(monkeypatch) -> N
         pdf.close()
 
 
+def test_shadow_reports_the_final_table_regions_once_each(monkeypatch) -> None:
+    """A step after the table pass that makes a new table region (an overlap merge, a side-by-side split) keeps the
+    report: it is taken from the regions the page returns, once per page."""
+    import dataclasses
+
+    from app.modules.parsers.pdf import opencv_layout_analyzer as ola
+    from app.modules.parsers.pdf import table_reconcile as tr
+
+    R = _shadow_fixture()
+    real_split, real_report = ola._split_side_by_side_tables, tr.shadow_hybrid
+    calls: list[int] = []
+
+    def rebuilt(regions, *a, **k):  # noqa: ANN202
+        return [dataclasses.replace(r, table_hybrid=None) for r in real_split(regions, *a, **k)]
+
+    def counted(*a, **k) -> None:  # noqa: ANN002, ANN003
+        calls.append(1)
+        real_report(*a, **k)
+
+    monkeypatch.setattr(ola, "_split_side_by_side_tables", rebuilt)
+    monkeypatch.setattr(tr, "shadow_hybrid", counted)
+    pdf, page = R.page_of(R.simple)
+    try:
+        shadow = R.regions(page, [R.mbox(R.true_box(extra_top=14))], "shadow", monkeypatch)
+        tabs = [r for r in shadow if r.type == R.LayoutRegionType.TABLE]
+        assert tabs and all(r.table_hybrid is not None for r in tabs) and calls == [1]
+    finally:
+        pdf.close()
+
+
 def test_shadow_marks_a_grid_it_cannot_reread_as_q_unknown(monkeypatch) -> None:
     R = _shadow_fixture()
     from app.modules.parsers.pdf import table_reconcile as tr
