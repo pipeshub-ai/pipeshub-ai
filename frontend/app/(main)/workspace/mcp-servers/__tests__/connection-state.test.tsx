@@ -67,6 +67,12 @@ describe('mcpConnectionState', () => {
     expect(mcpConnectionState(entry({ authMode: 'api_token', isAuthenticated: false }))).toBe('needs_connect');
   });
 
+  it('a sign-in its provider signed out needs reconnecting, not a first connect', () => {
+    const signedOut = entry({ isAuthenticated: false, deauthReason: 'refresh_token_invalid', toolsErrorCode: 'auth_expired' });
+    expect(mcpConnectionState(signedOut)).toBe('needs_reconnect');
+    expect(mcpFixAction(mcpConnectionState(signedOut))).toBe('reconnect');
+  });
+
   it('a sign-in each person makes for themselves is theirs to make, even when marked shared', () => {
     expect(mcpConnectionState(entry({ useAdminAuth: true, isAuthenticated: false }))).toBe('needs_connect');
   });

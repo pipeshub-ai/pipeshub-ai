@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useRef, useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import { IconButton, Flex, Text, Box, Popover, Tooltip } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
@@ -319,6 +319,7 @@ export function EntityRowActionMenu({ actions }: EntityRowActionMenuProps) {
   // closes (even if the pointer never left), and a tooltip opened by that focus
   // would catch the next Escape meant for the panel the picked item opened.
   const hoverArmed = useRef(false);
+  const triggerId = useId();
 
   const visibleActions = actions.filter(Boolean) as RowAction[];
   if (visibleActions.length === 0) return null;
@@ -338,6 +339,7 @@ export function EntityRowActionMenu({ actions }: EntityRowActionMenuProps) {
       variant="ghost"
       size={isMobile ? '3' : '1'}
       color="gray"
+      id={triggerId}
       aria-label={t('common.moreOptions')}
       onPointerMove={() => { hoverArmed.current = true; }}
       onPointerLeave={() => { hoverArmed.current = false; }}
@@ -355,7 +357,10 @@ export function EntityRowActionMenu({ actions }: EntityRowActionMenuProps) {
     <>
       {view === 'actions' ? (
         /* ── Action list ── */
+        // aria-labelledby lets a dialog opened from an item return focus to the ⋯ button.
         <Box
+          role="menu"
+          aria-labelledby={triggerId}
           style={{
             ...(isMobile ? sheetCard : floatingCard),
             borderRadius: 'var(--radius-1)',
