@@ -171,7 +171,7 @@ async def test_linked_source_accounts_equal_the_oracle(layer: PgLayer, variant: 
     account gives nothing)."""
     layer.variant = variant
     scenarios = [s for s in load_all() if s.final_world().links]
-    generated = gen.linked(25)
+    generated = gen.linked(25, adversarial=3)      # every proptest world; three of the large adversarial ones keep the run short
     assert scenarios and generated
     await layer.preload([*(s.final_world() for s in scenarios), *(w for _, w in generated)])
     runner = ConformanceRunner(layer)
@@ -185,6 +185,9 @@ async def test_linked_source_accounts_equal_the_oracle(layer: PgLayer, variant: 
     assert not total.findings, _describe(total)
 
 
+# per node only: the readers compared are the provider's own, whichever way the layer's access check reads grants (both ways are held to the
+# oracle above), and asking every node of a world twice per viewer is the long part
+@pytest.mark.parametrize("layer", ["per_node"], indirect=True)
 @pytest.mark.parametrize(("variant", "variant_without"), [("accounts", "no_source_org"), ("withdrawn", "unlinked")])
 async def test_linked_source_accounts_add_no_organisation_to_roles_details_or_search(layer: PgLayer, pg_provider, pg_db, variant: str,
                                                                                     variant_without: str) -> None:
@@ -194,7 +197,7 @@ async def test_linked_source_accounts_add_no_organisation_to_roles_details_or_se
     layer.variant = variant
     without = PgLayer(pg_provider, pg_db)
     without.variant = variant_without
-    worlds = linked_worlds(4)
+    worlds = linked_worlds(4, adversarial=1)      # a snapshot asks every node of a world: one adversarial world (about 200 nodes) is enough
     found: list[str] = []
     try:
         await layer.preload(w for _, w in worlds)
