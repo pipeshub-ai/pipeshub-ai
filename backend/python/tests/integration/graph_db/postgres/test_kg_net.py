@@ -564,6 +564,26 @@ async def test_a_demotion_the_worker_cannot_hear_is_still_found_in_the_change_lo
     assert await _mode(p, org) == "legacy" and await _marks(org) == 0           # demoted from the request row, which is gone
 
 
+async def test_a_difference_seen_where_writes_are_refused_still_reaches_the_worker_and_nothing_else_is_written(pg_db) -> None:
+    from app.core.db import WritesRefused
+    from app.core.db.uow import reads_only
+    p, org = prov(pg_db), new_org()
+    await _enforce(p, pg_db, org)
+    net._ASKED.clear()
+    with reads_only():                                                          # as in the Knowledge Hub read service (refuse_writes), with a role that could write kg
+        await net.demote(pg_db, org, ["drv"], source="sample", why="seeded")
+        with pytest.raises(WritesRefused):                                      # every other write stays refused, kg's own included
+            await bf.demote(pg_db, org, "drv")
+    assert await _mode(p, org) == "enforce" and await _marks(org) == 1         # not demoted here; the request row is durable
+    assert (org, "drv") in net.DISTRUSTED                                      # and this process already answers from the walk
+
+    async def orgs() -> list[str]:
+        return [org]
+    await KgWorker(pg_db, orgs, dsn=None, poll_s=0.2).run_once()
+    assert await _mode(p, org) == "legacy" and await _marks(org) == 0
+    await net.shutdown()
+
+
 async def test_the_request_is_sent_once_a_hold_window_and_again_until_the_mode_changes(pg_db, query_db, monkeypatch) -> None:
     p, org = prov(pg_db), new_org()
     await _enforce(p, pg_db, org)

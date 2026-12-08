@@ -493,7 +493,7 @@ describe('license notice: what every signed-in user may read', () => {
     });
   });
 
-  describe('GET /api/v1/license/grace (public, for the procurement site)', () => {
+  describe('GET /api/v1/license/grace (public, no sign-in)', () => {
     let clock: sinon.SinonFakeTimers;
     /** Mounted as app.ts mounts it, behind the body sanitizer and the query guard, with no AuthMiddleware bound. */
     const graceOf = async (): Promise<{ status: number; body: unknown }> => {
@@ -557,7 +557,7 @@ describe('license notice: what every signed-in user may read', () => {
     });
   });
 
-  describe('GET /api/v1/license/grace (public, for the procurement site)', () => {
+  describe('GET /api/v1/license/grace (public, no sign-in)', () => {
     let clock: sinon.SinonFakeTimers;
     /** Mounted as app.ts mounts it, behind the body sanitizer and the query guard, with no AuthMiddleware bound. */
     const graceOf = async (): Promise<{ status: number; body: unknown }> => {

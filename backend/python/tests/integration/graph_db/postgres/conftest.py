@@ -29,12 +29,15 @@ def _provider_contract_tests_skip_schema_validation(monkeypatch: pytest.MonkeyPa
 
 @pytest.fixture(autouse=True)
 def _fresh_literal_cache(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """The literals kg vouched for are kept per process (``kg.read.LITERALS_KEPT``): each test starts with none, and what it kept (from a patched statement too)
-    goes with it, as does the size gauge's value."""
+    """The literals kg vouched for and the connectors' class indexes are kept per process (``kg.read.LITERALS_KEPT``, ``CLASSES_KEPT``): each test starts with none, and
+    what it kept (from a patched statement too) goes with it, as do the size gauges' values."""
     monkeypatch.setattr(kg_read, "LITERALS_KEPT", kg_read._Literals())
-    kg_read.LITERAL_CACHE_SIZE.set(value=0)          # the gauge follows the cache: none kept
+    monkeypatch.setattr(kg_read, "CLASSES_KEPT", kg_read._classes_kept())
+    kg_read.LITERAL_CACHE_SIZE.set(value=0)          # the gauges follow the caches: none kept
+    kg_read.CLASS_CACHE_SIZE.set(value=0)
     yield
     kg_read.LITERAL_CACHE_SIZE.set(value=0)
+    kg_read.CLASS_CACHE_SIZE.set(value=0)
 
 
 @pytest.fixture(autouse=True)

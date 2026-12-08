@@ -35,6 +35,7 @@ from qdrant_client.http.models import (
 )
 
 from app.services.vector_db.qdrant.qdrant import QdrantService, _pending_storage_patches
+from tests.support.qdrant_writes import completed_client
 from app.services.vector_db.qdrant.config import QdrantConfig
 from app.services.vector_db.models import (
     CollectionConfig,
@@ -74,7 +75,7 @@ def service(qdrant_config):
 
 @pytest.fixture
 def connected_service(service):
-    service.client = AsyncMock()
+    service.client = completed_client()
     return service
 
 
@@ -919,7 +920,6 @@ class TestDeletePointsEmptyFilterGuard:
     @pytest.mark.asyncio
     async def test_non_empty_filter_does_not_raise(self, connected_service):
         """delete_points with a non-empty filter must proceed normally."""
-        connected_service.client.delete = AsyncMock()
         filter_expr = FilterExpression(
             must=[GenericFieldCondition(key="metadata.orgId", value="o1"), GenericFieldCondition(key="metadata.virtualRecordId", value="vr-1")]
         )

@@ -167,6 +167,36 @@ describe('OAuthAuthMiddleware', () => {
       )
     })
 
+    it('refuses a token bound to the /mcp audience, and runs nothing after it', async () => {
+      mockOAuthTokenService.verifyAccessToken.resolves({
+        client_id: 'cid',
+        userId: 'user-1',
+        orgId: 'org-1',
+        scope: 'openid profile email',
+        aud: 'https://example.test/mcp',
+      })
+      const req = { headers: { authorization: 'Bearer mcp-token' } } as any
+
+      await middleware.authenticate(req, mockRes, mockNext)
+
+      expect(mockNext.called).to.be.false
+      expect(req.oauth).to.be.undefined
+      expect(mockRes.status.calledWith(401)).to.be.true
+      expect(mockRes.json.firstCall.args[0]).to.deep.equal({
+        error: 'invalid_token',
+        error_description: 'This token is only valid at /mcp',
+      })
+      expect(mockRes.setHeader.calledWith(
+        'WWW-Authenticate',
+        sinon.match('error="invalid_token"'),
+      )).to.be.true
+      expect(mockLogger.debug.calledOnceWithExactly(
+        'oauth.request.refused',
+        { code: 'invalid_token' },
+      )).to.be.true
+      expect(mockLogger.error.called).to.be.false
+    })
+
     it('should return 401 for expired token', async () => {
       mockOAuthTokenService.verifyAccessToken.rejects(new ExpiredTokenError('expired'))
       const req = { headers: { authorization: 'Bearer expired-token' } } as any

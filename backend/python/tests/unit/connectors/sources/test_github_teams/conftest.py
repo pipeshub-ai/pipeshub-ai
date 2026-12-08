@@ -143,7 +143,7 @@ def make_mock_connector() -> MagicMock:
     c.record_remover.remove_records = AsyncMock()
     c.record_remover.remove_group = AsyncMock(return_value=0)
     c.issue_reconciler.source_total = AsyncMock(return_value=0)
-    c.issue_reconciler.reconcile = AsyncMock(return_value=0)
+    c.issue_reconciler.reconcile = AsyncMock(return_value=(0, 0))
 
     return c
 

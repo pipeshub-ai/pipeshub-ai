@@ -18,6 +18,8 @@ Sync model (see the design page for the full rationale):
   until a full sync, which reports itself incomplete whenever it skipped anything
 * a member whose wiki account is disabled gets no grant on a private space; an
   org-wide grant on an open space cannot exclude them
+* a run that could not read part of the wiki (a phase, a space, a listing) still writes everything it
+  could read and reports the problems once, then ends as failed, never as succeeded
 * a token the wiki rejects fails the run with an auth notification
 * a wiki that refuses the GraphQL queries (Drupal Wiki 8.44 refuses them for tokens)
   keeps each private space synced under the access stored on an earlier run; a
@@ -51,6 +53,7 @@ from app.connectors.core.base.connector.connector_service import (
     ActionItem,
     BaseConnector,
     ConnectorInitError,
+    IncompleteSyncError,
 )
 from app.connectors.core.base.connector.failure_notices import notify_init_failed
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -99,6 +102,7 @@ from app.connectors.sources.drupal_wiki.vocabulary import (
     DrupalWikiAuthError,
     DrupalWikiSyncError,
     _as_int,
+    _listing_over,
 )
 from app.ee.permission_sync.drupal_wiki import DrupalWikiPermissionsMixin
 from app.models.entities import (
@@ -211,6 +215,15 @@ def _epoch_millis(seconds: int | str | None) -> int | None:
 # ============================================================================
 # Connector
 # ============================================================================
+
+class DrupalWikiIncompleteSync(DrupalWikiSyncError, IncompleteSyncError):
+    """Every phase ran and the problems were reported, but part of the wiki was not read: the run ends as failed.
+
+    It carries no notification of its own, because ``run_sync`` has sent the one that lists the problems. As an
+    ``IncompleteSyncError`` it tells the runner the run reached its end: a full sync that had a problem owes no full
+    sync, so one space that stays refused does not make every later run a full one.
+    """
+
 
 @dataclass(frozen=True)
 class SpaceProblem:
@@ -667,6 +680,14 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             self.logger.info(
                 "✅ Drupal Wiki sync finished with %d problem(s)", len(problems)
             )
+            if self._failures:
+                # Everything that could be read was written and the checkpoints of what could not stay put, but a
+                # run that left part of the wiki unread must not be recorded as a success.
+                raise DrupalWikiIncompleteSync(
+                    f"Drupal Wiki sync read only part of the wiki ({_plural(len(self._failures), 'problem')})"
+                )
+        except DrupalWikiIncompleteSync:
+            raise
         except DrupalWikiAuthError as e:
             await self.notify(
                 type=NotificationType.CONNECTOR_AUTH_ERROR,
@@ -797,8 +818,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
 
             if app_users:
                 await self.data_entities_processor.on_new_app_users(app_users)
-            # An absent ``last`` stops rather than loops.
-            if payload.get("last", True) or not content:
+            if _listing_over(payload, "the list of people"):
                 break
             page += 1
 
@@ -925,7 +945,12 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             # Only once the grants read from the member list are written.
             for space_id in confirmed:
                 await self._confirm_space_access(space_id)
-            if payload.get("last", True) or not content:
+            try:
+                if _listing_over(payload, "the list of spaces"):
+                    break
+            except DrupalWikiSyncError as e:
+                # The spaces read so far still get their pages; the failure keeps coverage incomplete and fails the run.
+                self._fail(str(e))
                 break
             page += 1
 
@@ -1100,33 +1125,39 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         newest_seen: int | None = None
 
         parents = await self._fetch_space_tree(space_id, space_name)
-        async for page in self._fetch_pages(space_id, modified_after):
-            try:
-                records = await self._build_page_records(page, parents)
-            except (DrupalWikiSyncError, DrupalWikiAuthError):
-                raise
-            except Exception as e:
-                # The rest of the space still syncs, but its checkpoint stays put so
-                # the next run retries this page. Nothing else would: there is no
-                # second pass to backfill it.
-                self.logger.error(
-                    "Drupal Wiki: could not read page %s in space %s: %s",
-                    page.get("id"), space_id, describe_exception(e), exc_info=True,
-                )
-                self._failures.append(
-                    f"Could not read the Drupal Wiki page "
-                    f"'{page.get('title') or page.get('id')}' ({describe_exception(e)}). "
-                    f"It will be tried again on the next sync."
-                )
-                continue
-            batch.extend(records)
-            synced += 1
-            last_modified = _as_int(page.get("lastModified"))
-            if last_modified is not None and (newest_seen is None or last_modified > newest_seen):
-                newest_seen = last_modified
-            if len(batch) >= RECORD_BATCH_SIZE:
+        try:
+            async for page in self._fetch_pages(space_id, modified_after):
+                try:
+                    records = await self._build_page_records(page, parents)
+                except (DrupalWikiSyncError, DrupalWikiAuthError):
+                    raise
+                except Exception as e:
+                    # The rest of the space still syncs, but its checkpoint stays put so
+                    # the next run retries this page. Nothing else would: there is no
+                    # second pass to backfill it.
+                    self.logger.error(
+                        "Drupal Wiki: could not read page %s in space %s: %s",
+                        page.get("id"), space_id, describe_exception(e), exc_info=True,
+                    )
+                    self._failures.append(
+                        f"Could not read the Drupal Wiki page "
+                        f"'{page.get('title') or page.get('id')}' ({describe_exception(e)}). "
+                        f"It will be tried again on the next sync."
+                    )
+                    continue
+                batch.extend(records)
+                synced += 1
+                last_modified = _as_int(page.get("lastModified"))
+                if last_modified is not None and (newest_seen is None or last_modified > newest_seen):
+                    newest_seen = last_modified
+                if len(batch) >= RECORD_BATCH_SIZE:
+                    await self.data_entities_processor.on_new_records(batch)
+                    batch = []
+        except DrupalWikiSyncError:
+            # Pages already read are still written; re-raising keeps this space's checkpoint where it was.
+            if batch:
                 await self.data_entities_processor.on_new_records(batch)
-                batch = []
+            raise
 
         if batch:
             await self.data_entities_processor.on_new_records(batch)
@@ -1183,8 +1214,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 if _as_int(page.get("homeSpace")) != space_id:
                     continue
                 yield page
-            # An absent ``last`` stops rather than loops.
-            if payload.get("last", True) or not content:
+            if _listing_over(payload, f"the pages of space {space_id}"):
                 return
             index += 1
 

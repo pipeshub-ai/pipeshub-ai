@@ -64,7 +64,6 @@ minutes, so checkpoints (GitHub's `updated_at`) move forward between syncs.
 | Type / test | What | Where | Open PR |
 |---|---|---|---|
 | `LEAK:public-without-account` (ACL-015) | a PipesHub user with no GitHub account reads a public repository's records: they are granted to the whole organisation | `github_teams/projects.py` visibility permissions | #6209 |
-| `LINKS_LOST_WHEN` (FAIL-005) | a lasting failure of the dependency reads still reports success and drops the stored blocking links between issues; the next incremental run does not restore them | `_related_from_dependencies` in `github_teams/issues.py` | to come |
 
 ## Files
 
