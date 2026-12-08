@@ -6159,6 +6159,12 @@
         "offForEveryone": "管理员已为所有人关闭。",
         "everyoneLabel": "向所有人提供演示",
         "everyoneDescription": "关闭后，演示数据会从所有人的回答、搜索和记录中隐藏，示例账号也无法登录。不会删除任何数据。"
+      },
+      "chatPanel": {
+        "description": "在每个聊天旁打开显示每个回答的来源、引用和产出的面板。你仍可在任何聊天中打开或关闭它。",
+        "failed": "无法保存此设置，请重试。",
+        "label": "默认显示上下文面板",
+        "title": "聊天"
       }
     },
     "services": {

@@ -5867,6 +5867,12 @@
         "offForEveryone": "Un administrador los ha desactivado para todos.",
         "everyoneLabel": "Ofrecer la demostración a todo el mundo",
         "everyoneDescription": "Al desactivarla, la demostración desaparece de las respuestas, las búsquedas y los registros de todo el mundo, y las cuentas de ejemplo dejan de poder iniciar sesión. No se elimina nada."
+      },
+      "chatPanel": {
+        "description": "Abre junto a cada chat el panel con las fuentes, citas y resultados de cada respuesta. Puedes seguir abriéndolo o cerrándolo en cualquier chat.",
+        "failed": "No se pudo guardar este ajuste. Inténtalo de nuevo.",
+        "label": "Mostrar el panel Contexto de forma predeterminada",
+        "title": "Chat"
       }
     },
     "services": {

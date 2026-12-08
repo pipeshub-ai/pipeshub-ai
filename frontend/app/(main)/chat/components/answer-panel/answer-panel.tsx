@@ -298,7 +298,7 @@ export function previewWithAnswer(callbacks: CitationCallbacks, pair: MessagePai
 
 /**
  * The column beside a one-person or agent chat, from 1024px while it is open. It describes the answer being read
- * (the list's scroll spy) or the one picked, and starts shut on every chat.
+ * (the list's scroll spy) or the one picked, and starts each chat as `usePanelStart` says.
  */
 export function AnswerSidePanel({ slotId }: { slotId: string | null }) {
   const open = usePanelOpen();

@@ -6371,6 +6371,12 @@
         "title": "Ukázková data",
         "useDefault": "Použít výchozí nastavení",
         "yourChoice": "Vaše vlastní volba."
+      },
+      "chatPanel": {
+        "description": "Panel se zdroji, citacemi a výstupy každé odpovědi se otevře vedle každého chatu. V každém chatu ho můžete dál otevřít nebo zavřít.",
+        "failed": "Nastavení se nepodařilo uložit. Zkuste to znovu.",
+        "label": "Ve výchozím stavu zobrazit panel Kontext",
+        "title": "Chat"
       }
     },
     "services": {

@@ -5792,6 +5792,12 @@
         "methodsLabel": "Enabled sign-in methods",
         "loading": "Loading…",
         "none": "No sign-in methods enabled"
+      },
+      "chatPanel": {
+        "description": "Open the panel with each answer's sources, citations and outputs beside every chat. You can still open or close it in any chat.",
+        "failed": "Couldn't save this setting. Try again.",
+        "label": "Show the Context panel by default",
+        "title": "Chat"
       }
     },
     "services": {
