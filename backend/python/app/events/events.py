@@ -202,6 +202,17 @@ FILE_READING_ROUTES = frozenset({Route.PDF, Route.DOCX, Route.PPTX, Route.XLSX})
 _JSON_PROBE_BYTES = 4096
 
 
+def _reads_capped_text(dispatch: Any, code_ext: str | None) -> bool:  # noqa: ANN401 - the file dispatch, or None
+    """Whether the parse reads a .log/.cfg held to ``TEXT_LOG_MAX_BYTES`` (its own capped-text reader, or ``bound_text``
+    before a text reader) rather than the whole file."""
+    if dispatch is None:
+        return False
+    file_type = getattr(dispatch, "file_type", None)
+    if file_type is not None and file_type.prep is file_types.Prep.CAPPED_TEXT:
+        return True
+    return dispatch.route in _TEXT_ROUTES and file_types.is_bounded_text(code_ext)
+
+
 def _first_non_space_byte(path: str, chunk: int = 64 * 1024) -> bytes:
     """The first byte of the file that is not JSON whitespace, or ``b""`` when there is none. Reads in chunks: the
     leading space can be any length."""
@@ -1636,14 +1647,19 @@ class EventProcessor:
         )
 
     async def _spool_shape_fields(
-        self, dispatch: Any, spool: SpoolHandle | None, *, scans_for_secrets: bool  # noqa: ANN401 - the file dispatch, or None
+        self, dispatch: Any, spool: SpoolHandle | None, *, scans_for_secrets: bool, code_ext: str | None,  # noqa: ANN401 - the file dispatch, or None
     ) -> dict[str, Any]:
         """What START_PARSING tells the memory reservation of a spooled record: its reader, that the body is a
         file, and for a text reader the whole-file density (counted in a worker thread, before the parse reads
         the file). Nothing for a record that was not spooled, so its reservation is the flat one; nothing for a
         record the parsing service or the secret scan reads, whose memory this process does not hold as measured;
-        nothing either while no governor is running here, since nothing would read the density."""
-        if spool is None or dispatch is None or scans_for_secrets or self._use_service_pipeline() or not shape_scan_wanted():
+        nothing for a .log/.cfg the parse reads capped to its head and tail, whose whole-file size and density
+        describe text the parser never reads; nothing either while no governor is running here, since nothing
+        would read the density."""
+        if (
+            spool is None or dispatch is None or scans_for_secrets or self._use_service_pipeline()
+            or _reads_capped_text(dispatch, code_ext) or not shape_scan_wanted()
+        ):
             return {}
         reader = dispatch.route.value
         fields: dict[str, Any] = {"reader": reader, "spooled": True}
@@ -2848,7 +2864,9 @@ class EventProcessor:
             scans_for_secrets = self._scans_for_secrets(
                 record_type, reads_as_code_file=reads_as_code_file
             )
-            shape_fields = await self._spool_shape_fields(dispatch, spool, scans_for_secrets=scans_for_secrets)
+            shape_fields = await self._spool_shape_fields(
+                dispatch, spool, scans_for_secrets=scans_for_secrets, code_ext=code_ext
+            )
             if spool is not None and not self._reads_from_file(dispatch, spool, scans_for_secrets=scans_for_secrets):
                 # A parser that cannot read a file takes bytes: this is the one place a spool file is read whole.
                 file_content = await asyncio.to_thread(spool.read_bytes)
