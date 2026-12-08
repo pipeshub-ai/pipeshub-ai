@@ -3081,7 +3081,7 @@ def _region_bbox(
 
 
 def _unpadded_region_bbox(
-    own: Optional[tuple[float, float, float, float]], box: tuple[float, float, float, float],
+    own: tuple[float, float, float, float] | None, box: tuple[float, float, float, float],
 ) -> tuple[float, float, float, float]:
     """``_region_bbox`` before its padding: the grid's own bbox reaching up to the box's top, or the box."""
     if own is None:
@@ -4174,7 +4174,7 @@ def _reextract_table(
 
 
 def _lattice_misses_columns(
-    table: Optional["Table"], target: tuple[float, float, float, float], region: Optional["Page"],
+    table: "Table | None", target: tuple[float, float, float, float], region: "Page | None",
 ) -> bool:
     """The ruled table rules only some of the box's columns: words beside it in the box sit on its rows' text lines
     and align as a column (``table_reconcile.is_sub_area``, the evidence path's test). Words below or above it, a

@@ -1590,7 +1590,6 @@ def test_a_lattice_that_rules_part_of_the_columns_does_not_drop_the_others() -> 
 def test_a_footer_below_a_lattice_stays_text_and_the_ruled_grid_is_kept() -> None:
     pdf, page, _ = make_page(lambda c: (_rows_ruled_on_two_of_three_columns(c, footer=True), [])[1])
     try:
-        words = page.extract_words()
         box = (58.0, 98.0, 300.0 + 2.0, 220.0)
         grid, own, _spans = ola._reextract_table(page, box, PAGE_W, PAGE_H)
         assert own is not None and own[3] <= 202.0
