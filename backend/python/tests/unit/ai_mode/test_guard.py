@@ -255,6 +255,19 @@ async def test_requests_to_the_bundled_server_carry_its_key_and_others_never_do(
     assert "authorization" not in sink.requests[1].headers
 
 
+async def test_the_bundled_server_key_follows_its_base_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PIPESHUB_LOCAL_LLM_URL", "http://local-llm:8080/prefix/v1")
+    monkeypatch.setenv("PIPESHUB_LOCAL_LLM_API_KEY", "bundled-key")
+    sink = Sink()
+    entry = dict(LOCAL, configuration={"endpoint": "http://local-llm:8080/prefix/v1", "model": "m"})
+    client = httpx.AsyncClient(transport=httpx.MockTransport(sink))
+    guard_http_client(client, "llm", "openAICompatible", entry)
+    await client.post("http://local-llm:8080/prefix/v1/chat/completions", json={})
+    await client.post("http://local-llm:8080/prefixed/v1/chat/completions", json={})
+    await client.post("http://local-llm:8080/v1/chat/completions", json={})
+    assert [r.headers.get("authorization") for r in sink.requests] == ["Bearer bundled-key", None, None]
+
+
 def _unreadable_mode() -> ModeConfig:
     runtime.reset_for_tests()
     config = ModeConfig("cpu")

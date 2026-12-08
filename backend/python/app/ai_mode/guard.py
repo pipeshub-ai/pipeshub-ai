@@ -142,20 +142,20 @@ def _private_now_sync() -> bool | None:
 
 
 def bundled_server_key(url: str) -> str | None:
-    """The key of the local model server the deployment bundles (``PIPESHUB_LOCAL_LLM_URL``), for a request to it.
-    Only the Python services hold it, so a model entry for that server needs no key of its own."""
+    """The key of the local model server the deployment bundles (``PIPESHUB_LOCAL_LLM_URL``), for its URL or a request
+    under its base path. Only the Python services hold it, so a model entry for that server needs no key of its own."""
     from app.ai_mode.caps import endpoint_key
 
     bundled = os.getenv(BUNDLED_URL_ENV, "").strip()
     key = os.getenv(BUNDLED_KEY_ENV, "").strip()
     if not bundled or not key:
         return None
-    return key if endpoint_key(url) == endpoint_key(bundled) else None
+    target, base = endpoint_key(url), endpoint_key(bundled)
+    return key if target == base or target.startswith(f"{base}/") else None
 
 
 def _authorize_bundled(request: httpx.Request) -> None:
-    root = str(request.url.copy_with(path="/", query=None, fragment=None))
-    key = bundled_server_key(root)
+    key = bundled_server_key(str(request.url.copy_with(query=None, fragment=None)))
     if key is not None:
         request.headers["authorization"] = f"Bearer {key}"
 
