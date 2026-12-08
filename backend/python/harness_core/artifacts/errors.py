@@ -24,6 +24,12 @@ class ArtifactTooLarge(ArtifactPublishRefused):
     reason_code = "artifact_too_large"
 
 
+class ArtifactNotStorable(ArtifactPublishRefused):
+    """The blob store refused this content (a file type it does not take, a malformed upload): skip the file."""
+
+    reason_code = "artifact_not_storable"
+
+
 class ArtifactNotWritable(ArtifactPublishRefused):
     """Missing, of another tenant, or not writable by the run's actor (indistinguishable on purpose)."""
 
@@ -31,6 +37,7 @@ class ArtifactNotWritable(ArtifactPublishRefused):
 
 
 __all__ = [
+    "ArtifactNotStorable",
     "ArtifactNotWritable",
     "ArtifactPublishRefused",
     "ArtifactTooLarge",

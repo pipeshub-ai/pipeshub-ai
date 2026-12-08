@@ -627,8 +627,9 @@ FILE_TYPES: tuple[FileType, ...] = (
     _repo_text("pdl", code_language="pdl"),
     _repo_text("grdp", code_language="grdp"),
     # Text the OS mime table guesses a type for that no reader takes.
-    *(_plain(k) for k in ("toml", "patch", "diff", "grd", "bat", "rst", "info", "nc", "webmanifest",
-                          "fbs", "dot", "tpl")),
+    *(_plain(k) for k in ("toml", "grd", "bat", "rst", "info", "nc", "webmanifest", "fbs", "dot", "tpl")),
+    # Stored as uploads too: a coding engine writes its fix as a .patch/.diff under out/, and a refused upload lost it.
+    *(FileType(key=k, extensions=(k,), plain_text=True, upload=True, alias_mime="text/plain") for k in ("patch", "diff")),
     # PipesHub's own types: connectors write these mimes, no file carries them.
     _internal("gmail", "text/gmail_content", "application/vnd.google-apps.gmail", format="html",
               mime_indexable=True, mime_tier="light", route=Route.GMAIL),

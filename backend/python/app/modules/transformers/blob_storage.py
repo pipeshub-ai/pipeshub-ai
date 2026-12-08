@@ -4307,7 +4307,11 @@ class BlobStorage(Transformer):
                             "❌ Versioned artifact upload failed. Status: %d, Response: %s",
                             response.status, error_text,
                         )
-                        raise Exception(f"Local upload failed with status {response.status}")
+                        # Typed, so a refusal of this file (a type the store does not take) is told apart from an
+                        # outage: the harness skips the file instead of failing the run on it.
+                        raise _storage_status_error(
+                            response.status, f"Local upload failed with status {response.status}", error_text,
+                        )
                     response_data = await response.json()
                     document_id = response_data.get("_id")
                     if not document_id:
@@ -4512,7 +4516,9 @@ class BlobStorage(Transformer):
                     )
                     if response.status == HttpStatusCode.BAD_REQUEST.value and "cannot be versioned" in error_text.lower():
                         raise Exception("This document cannot be versioned")
-                    raise Exception(f"Failed to upload artifact version (status: {response.status})")
+                    raise _storage_status_error(
+                        response.status, f"Failed to upload artifact version (status: {response.status})", error_text,
+                    )
                 try:
                     response_data = await response.json()
                 except aiohttp.ContentTypeError:

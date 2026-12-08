@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, cast
 
 from app.config.constants.arangodb import Connectors
+from app.exceptions.storage_exceptions import StorageRequestRejectedError
 from app.models.entities import LifecycleStatus
 from app.sandbox.artifact_upload import infer_artifact_type
 from app.services.artifact_registry.access import (
@@ -20,6 +21,7 @@ from app.services.artifact_registry.access import (
 from app.services.artifact_registry.models import ArtifactProvenance, ArtifactVersionPin
 from app.services.artifact_registry.versioning import VersionConflictError
 from harness_core.artifacts.errors import (
+    ArtifactNotStorable,
     ArtifactNotWritable,
     ArtifactTooLarge,
     ArtifactVersionConflict,
@@ -112,6 +114,8 @@ class RegistryArtifactStore:
             raise ArtifactVersionConflict(artifact_id, expected=None, current=None) from exc
         except (ArtifactNotFoundError, AccessDeniedError) as exc:
             raise ArtifactNotWritable(f"artifact named in scope {binding.scope} is not writable") from exc
+        except StorageRequestRejectedError as exc:
+            raise ArtifactNotStorable(f"the blob store refused {name!r} (HTTP {exc.status})") from exc
         return _stored(metadata), _outcome(version)
 
     async def add_version(
@@ -134,6 +138,8 @@ class RegistryArtifactStore:
         except VersionConflictError as exc:
             current = await self._writable(binding, artifact_id)
             raise ArtifactVersionConflict(artifact_id, expected=expected_version, current=current.version) from exc
+        except StorageRequestRejectedError as exc:
+            raise ArtifactNotStorable(f"the blob store refused a version of {artifact_id} (HTTP {exc.status})") from exc
         outcome = _outcome(version)
         if outcome == "versioned":
             metadata = await self._registry.set_lifecycle(

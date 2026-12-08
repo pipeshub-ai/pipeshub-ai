@@ -120,3 +120,41 @@ async def test_engine_artifacts_are_ordinary_registry_artifacts() -> None:
     assert stored.kind == "PRESENTATION" and stored.storage_ref == record["externalRecordId"]
     listed = await world.registry.list_for_conversation(actor=Actor(org_id=TENANT, user_id=USER), conversation_id="conv-1")
     assert [m.artifact_id for m in listed] == [stored.artifact_id]
+
+
+async def test_a_file_the_blob_store_refuses_is_skipped_and_the_rest_published(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Codex run wrote ``fix.patch`` under out/; the upload answered 400 (a type storage does not take). That file
+    is refused with a reason, the run's other output is still published, and nothing is raised that would end the
+    run (before, the bare error failed the kernel and the reclaimed run looped to crash_loop)."""
+    from app.exceptions.storage_exceptions import StorageRequestRejectedError
+    from harness_core.artifacts.memory import InMemoryPublicationLog
+    from harness_core.artifacts.publisher import WorkspaceArtifactPublisher
+    from harness_core.artifacts.types import Derivation, OutputFile
+    from harness_core.workspace.memory import InMemoryBinaryObjectStore
+    from harness_core.workspace.types import ObjectScope, build_manifest
+
+    world = served(registry_world(), monkeypatch)
+    save = world.blob.save_versioned_artifact_to_storage
+
+    async def refuse_patches(*, file_name: str, **kw: object) -> dict[str, object]:
+        if file_name.endswith(".patch"):
+            raise StorageRequestRejectedError("Local upload failed with status 400", 400, detail="unsupported file extension")
+        return await save(file_name=file_name, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(world.blob, "save_versioned_artifact_to_storage", refuse_patches)
+    objects = InMemoryBinaryObjectStore()
+    publisher = WorkspaceArtifactPublisher(
+        world.store, InMemoryPublicationLog(), objects, object_scope=lambda b: ObjectScope(b.tenant, b.scope),
+    )
+    scope = ObjectScope(TENANT, "conv-1")
+    outputs = [
+        OutputFile("fix.patch", await objects.put(scope, b"--- a/x\n+++ b/x\n"), "text/x-diff", None),
+        OutputFile("notes.md", await objects.put(scope, b"why"), "text/markdown", None),
+    ]
+    report = await publisher.publish_changes(
+        binding(), build_manifest("ws:conv-1", revision=1, parent_revision=0, files={}, created_at_ms=0), outputs,
+        draft=False, derivation=Derivation(task_id="task-1", command="codex", source_records=frozenset()),
+    )
+    (refusal,) = report.refused
+    assert refusal.reason_code == "artifact_not_storable"
+    assert [p.path for p in report.published] == ["notes.md"]
