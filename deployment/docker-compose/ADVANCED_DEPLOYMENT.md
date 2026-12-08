@@ -985,7 +985,8 @@ and prints the command below. To fetch the embedder, the reranker and Docling's 
 model volume by hand, where huggingface.co is reachable:
 
 ```bash
-docker compose -p <project> run --rm --no-deps pipeshub-ai sh -c 'cd /app/python && python -m app.ai_mode.prefetch'
+docker compose -p <project> run --rm --no-deps --entrypoint /usr/local/bin/docker-entrypoint.sh pipeshub-ai \
+  sh -c 'cd /app/python && python -m app.ai_mode.prefetch'
 ```
 
 Both also fetch or check the embedding model the install will use when it is not the pinned one: the saved embedding model when the bundled server runs it. With none saved (a first install, before the stack has started, counts as none saved) the app uses `BAAI/bge-m3` in a Private mode, which is already in the pinned set, so nothing extra is fetched. `python -m app.ai_mode.prefetch --check` lists what is missing. On an air-gapped host, run the fetch on a

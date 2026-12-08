@@ -1145,8 +1145,10 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
 # Args: --build for a source install, so the fetch runs this checkout's code, not an older local image.
 prefetch_private_models() {
   local mode fetch="cd /app/python && python -m app.ai_mode.prefetch"
-  local run=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" run --rm --no-deps "$@"
-    -e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c)
+  # The service's own entrypoint starts the app whatever the command: the image's runs the command given, after it
+  # hands the model volume to the app user and drops to that user.
+  local run=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" run --rm --no-deps
+    --entrypoint /usr/local/bin/docker-entrypoint.sh "$@" -e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c)
   mode="$(ai_mode_floor)"
   [[ -n "$mode" && "$mode" != cloud ]] || return 0
   if "${run[@]}" "$fetch --check" >/dev/null 2>&1; then
@@ -1160,7 +1162,7 @@ prefetch_private_models() {
   fi
   die "Could not fetch the AI mode's models (this needs a route to huggingface.co); the stack was not started.
   Where huggingface.co is reachable, re-run install.sh, or run:
-    docker compose -p ${PROJECT_NAME} run --rm --no-deps pipeshub-ai sh -c '${fetch}'
+    docker compose -p ${PROJECT_NAME} run --rm --no-deps --entrypoint /usr/local/bin/docker-entrypoint.sh pipeshub-ai sh -c '${fetch}'
   Air-gapped: run '${fetch}' on a connected machine with HF_HOME set to an empty folder, copy that folder into
   the volume ${PROJECT_NAME}_pipeshub_hf_cache, then re-run install.sh (it checks the volume and downloads nothing)."
 }

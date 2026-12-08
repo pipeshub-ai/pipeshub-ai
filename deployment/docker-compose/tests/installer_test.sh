@@ -3508,6 +3508,17 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
     check_exact "$floor, empty volume: check, then one fetch" "$(grep -c -- '--check' "$CALLS") $(grep -vc -- '--check' "$CALLS")" "1 1"
   done
   fetch_line="$(grep -v -- '--check' "$CALLS")"
+  check_line="$(grep -- '--check' "$CALLS")"
+  # The service's entrypoint ignores the command and starts the app's process monitor; the image's runs the command,
+  # as the app user, once it has handed the model volume to that user.
+  for line in "$fetch_line" "$check_line"; do
+    check "the prefetch runs through the image's entrypoint, not the service's" "$line" \
+      "run --rm --no-deps --entrypoint /usr/local/bin/docker-entrypoint.sh -e HF_HUB_OFFLINE="
+  done
+  check "the service's own entrypoint starts the app, whatever the command" \
+    "$(cat "$COMPOSE_DIR/docker-compose.yml")" "then exec /usr/local/bin/docker-entrypoint.sh /app/process_monitor.sh;"
+  check "that is the image's entrypoint" "$(cat "$REPO_ROOT/Dockerfile")" 'ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]'
+  check "which runs the command it is given" "$(cat "$REPO_ROOT/deployment/docker-entrypoint.sh")" '--no-new-privs -- "$@"'
   check "the fetch runs the app image with the project's files, without dependencies" "$fetch_line" "compose -f x.yml -p pf --env-file $ENV_FILE run --rm --no-deps"
   check "the fetch runs the prefetch module" "$fetch_line" "cd /app/python && python -m app.ai_mode.prefetch"
   check "the fetch is not held offline by a saved HF_HUB_OFFLINE" "$fetch_line" "-e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai"
@@ -3517,6 +3528,7 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   out="$(FLOOR=cpu; CHECK_RC=1; FETCH_RC=1; run)"
   check "a failed fetch stops the install" "$out" "DIE "
   check "the stop names the command" "$out" "python -m app.ai_mode.prefetch"
+  check "with the image's entrypoint" "$out" "--entrypoint /usr/local/bin/docker-entrypoint.sh pipeshub-ai sh -c"
   check "the stop names the air-gapped route (HF_HOME copied into the volume)" "$out" "pf_pipeshub_hf_cache"
   # Order: after the images are pulled or built, before every start of the stack; never in --print-env-only.
   n=0
@@ -3528,7 +3540,7 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   check_exact "both starts (pulled image, local build) fetch first" "$n" "2"
   check "a source install fetches with its own build" "$(grep -n -E '^  prefetch_private_models --build$' "$INNER_INSTALLER" | wc -l | tr -d ' ')" "1"
   out="$(FLOOR=cpu; CHECK_RC=1; : >"$CALLS"; ( prefetch_private_models --build ) 2>&1)"
-  check "--build reaches compose run" "$(cat "$CALLS")" "run --rm --no-deps --build -e HF_HUB_OFFLINE="
+  check "--build reaches compose run" "$(cat "$CALLS")" "docker-entrypoint.sh --build -e HF_HUB_OFFLINE="
   env_only="$(grep -n '^if \$FLAG_PRINT_ENV_ONLY; then' "$INNER_INSTALLER" | tail -1 | cut -d: -f1)"
   first="$(grep -n -E '^  prefetch_private_models( --build)?$' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
   [[ -n "$env_only" && -n "$first" && "$env_only" -lt "$first" ]] && pass "--print-env-only stops before any fetch" \
