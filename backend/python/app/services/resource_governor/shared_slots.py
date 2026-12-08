@@ -473,15 +473,29 @@ def ensure_private_directory(directory: Path) -> None:
     os.close(_open_private_directory(directory))
 
 
+# An open that creates the file cannot lose its folder, but where two processes create the same file at once some systems (macOS)
+# answer one of them "no such file". Another try finds the file the other process made.
+_CREATE_ATTEMPTS = 5
+
+
+def _create_open(name: "str | Path", dir_fd: int | None) -> int:
+    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
+    for attempt in range(_CREATE_ATTEMPTS):
+        try:
+            return os.open(name, flags, 0o600, dir_fd=dir_fd)
+        except FileNotFoundError:
+            if attempt == _CREATE_ATTEMPTS - 1:
+                raise
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 def open_private_file(path: Path, *, dir_fd: int | None = None) -> int:
     """Open (creating) a file we write to, refusing links and files that are not
     ours alone. With *dir_fd*, *path*'s last part is opened relative to that
     directory. Raises ``OSError`` or ``PermissionError``."""
     name: str | Path = path.name if dir_fd is not None else path
     try:
-        fd = os.open(
-            name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dir_fd,
-        )
+        fd = _create_open(name, dir_fd)
     except OSError as exc:
         if exc.errno != errno.ELOOP:
             raise
