@@ -60,6 +60,39 @@ class TestToolErrorTracker:
             await run_post_tool(tracker.post_tool_use, ToolOutput(success=False, error="bad args"), tool_path=path)
         assert_denied(await run_pre_tool(tracker.pre_tool_use, tool_path=path))
 
+    async def test_a_service_that_stays_down_pauses_the_tool_and_a_probe_picks_it_back_up(self) -> None:
+        """A SWE-bench run made 73 run_code calls while the sandbox was down: two more outage turns than the
+        failure threshold pause the tool, the pause still ends, and a success after it clears the streak."""
+        tracker = ToolErrorTracker(threshold=3, cooldown_turns=2)
+        path = "/toolsets/coding_sandbox/run_code"
+        down = ToolOutput(success=False, error="sandbox broker unavailable", error_code="unavailable")
+        for turn_index in range(4):
+            await run_post_tool(tracker.post_tool_use, down, tool_path=path, scope=self._turn(turn_index))
+        assert_allowed(await run_pre_tool(tracker.pre_tool_use, tool_path=path, scope=self._turn(4)))
+        await run_post_tool(tracker.post_tool_use, down, tool_path=path, scope=self._turn(4))
+
+        paused = await run_pre_tool(tracker.pre_tool_use, tool_path=path, scope=self._turn(5))
+        assert_denied(paused)
+        assert "unavailable 5+ times" in paused.decision_reason
+        assert "2 turns" in paused.decision_reason
+        assert_allowed(await run_pre_tool(tracker.pre_tool_use, tool_path=path, scope=self._turn(7)))
+        await run_post_tool(tracker.post_tool_use, down, tool_path=path, scope=self._turn(7))
+        assert_denied(await run_pre_tool(tracker.pre_tool_use, tool_path=path, scope=self._turn(8)))
+        await run_post_tool(
+            tracker.post_tool_use, ToolOutput(success=True, data="ok"), tool_path=path, scope=self._turn(10),
+        )
+        await run_post_tool(tracker.post_tool_use, down, tool_path=path, scope=self._turn(11))
+        assert_allowed(await run_pre_tool(tracker.pre_tool_use, tool_path=path, scope=self._turn(12)))
+
+    async def test_without_turns_an_outage_never_blocks_the_tool(self) -> None:
+        """An outage block only pauses; with no turn to count the pause by it would last the request."""
+        tracker = ToolErrorTracker(threshold=3)
+        path = "/toolsets/coding_sandbox/run_code"
+        down = ToolOutput(success=False, error="sandbox broker unavailable", error_code="unavailable")
+        for _ in range(10):
+            await run_post_tool(tracker.post_tool_use, down, tool_path=path)
+        assert_allowed(await run_pre_tool(tracker.pre_tool_use, tool_path=path))
+
     async def test_success_resets_the_streak(self) -> None:
         tracker = ToolErrorTracker(threshold=3)
         path = "/connectors/jira/search"

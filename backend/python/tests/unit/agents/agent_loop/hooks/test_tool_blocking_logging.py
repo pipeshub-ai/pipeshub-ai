@@ -66,6 +66,16 @@ def test_a_model_made_tool_path_is_capped(caplog: pytest.LogCaptureFixture) -> N
     assert tracker.is_blocked(path)          # the cap is the log's only: blocking still keys on the full path
 
 
+def test_an_outage_streak_logs_once_at_its_own_threshold(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    tracker = ToolErrorTracker()
+    for turn in range(5):
+        tracker.record(_PATH, is_error=True, turn_index=turn, outage=True)
+
+    (record,) = _blocked(caplog)
+    assert log_record_fields(record) == {"tool_path": _PATH, "consecutive_failures": 5}
+
+
 async def test_a_call_refused_after_the_streak_names_why() -> None:
     from app.agent_loop_lib.hooks.middleware.context import ToolCallContext
 

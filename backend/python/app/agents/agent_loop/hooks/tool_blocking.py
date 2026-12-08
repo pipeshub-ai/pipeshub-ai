@@ -41,6 +41,10 @@ _DEFAULT_COOLDOWN_TURNS = 2
 # flailing model, it would take the tool away for the rest of the run once the service is back (FIX-P1 S2: a
 # sandbox broker restart disabled run_code and the task's next effect was lost).
 _SERVICE_DOWN = frozenset({"unavailable"})
+# Outage failures keep their own, longer streak, and it only ever pauses the tool (never for the whole request): a
+# service that stays down still stops the model retrying every turn (a SWE-bench run made 73 failing run_code calls
+# while the sandbox was down), and a probe after each pause picks the tool back up once the service returns.
+_OUTAGE_THRESHOLD_EXTRA = 2
 
 
 class ToolErrorTracker:
@@ -54,7 +58,9 @@ class ToolErrorTracker:
     def __init__(self, threshold: int = _DEFAULT_ERROR_THRESHOLD, cooldown_turns: int = _DEFAULT_COOLDOWN_TURNS) -> None:
         self._threshold = threshold
         self._cooldown_turns = cooldown_turns
+        self._outage_threshold = threshold + _OUTAGE_THRESHOLD_EXTRA
         self._consecutive_errors: dict[str, int] = {}
+        self._consecutive_outages: dict[str, int] = {}
         # Last turn_index that already contributed a failure to a tool's
         # streak — makes `record()` turn-aware instead of call-aware.
         self._last_failed_turn: dict[str, int] = {}
@@ -66,16 +72,17 @@ class ToolErrorTracker:
         """``None``: not blocked. ``0``: blocked for the rest of the request (no turn to count a pause by).
         Otherwise the turns of the pause still to come, this one included: it starts after the turn of the
         failure that reached the threshold, and a failure on the first turn after it pauses the tool again
-        (the streak is still over the threshold)."""
-        if self._consecutive_errors.get(tool_path, 0) < self._threshold:
-            return None
+        (the streak is still over the threshold). An outage streak only pauses, so it needs a turn to count by."""
         last = self._last_failed_turn.get(tool_path)
-        if turn_index is None or last is None:
-            return 0
+        if self._consecutive_errors.get(tool_path, 0) >= self._threshold:
+            if turn_index is None or last is None:
+                return 0
+        elif turn_index is None or last is None or self._consecutive_outages.get(tool_path, 0) < self._outage_threshold:
+            return None
         left = last + self._cooldown_turns - turn_index + 1
         return left if left > 0 else None
 
-    def record(self, tool_path: str, *, is_error: bool, turn_index: int | None = None) -> None:
+    def record(self, tool_path: str, *, is_error: bool, turn_index: int | None = None, outage: bool = False) -> None:
         """A success resets the streak — only *consecutive* failures count,
         matching the legacy blocked-tools semantics.
 
@@ -87,6 +94,9 @@ class ToolErrorTracker:
         this guard, a single turn issuing `threshold` parallel calls to a
         flaky tool would block it after ONE turn instead of `threshold`
         separate turns.
+
+        `outage` counts the failure in the separate outage streak: it
+        neither adds to nor breaks the streak of real failures.
         """
         if is_error:
             if turn_index is not None and self._last_failed_turn.get(tool_path) == turn_index:
@@ -94,23 +104,30 @@ class ToolErrorTracker:
             # A live run never records a denied call; a run rebuilt from its journal reads one as a failure.
             if self.is_blocked(tool_path, turn_index):
                 return
-            self._consecutive_errors[tool_path] = self._consecutive_errors.get(tool_path, 0) + 1
+            streaks, threshold = (
+                (self._consecutive_outages, self._outage_threshold) if outage else (self._consecutive_errors, self._threshold)
+            )
+            streaks[tool_path] = streaks.get(tool_path, 0) + 1
             if turn_index is not None:
                 self._last_failed_turn[tool_path] = turn_index
-            if self._consecutive_errors[tool_path] == self._threshold:
+            if streaks[tool_path] == threshold:
                 log_event(
                     logger, "tool.blocked", level=logging.WARNING,
-                    tool_path=tool_path[:MAX_LOGGED_TOOL_NAME], consecutive_failures=self._threshold,   # an unknown tool's path holds the model's name
+                    tool_path=tool_path[:MAX_LOGGED_TOOL_NAME], consecutive_failures=threshold,   # an unknown tool's path holds the model's name
                 )
         else:
             self._consecutive_errors.pop(tool_path, None)
+            self._consecutive_outages.pop(tool_path, None)
             self._last_failed_turn.pop(tool_path, None)
 
     async def pre_tool_use(self, ctx: ToolCallContext, next_fn: Next) -> None:
         turn_index = ctx.scope.turn.turn_index if ctx.scope is not None else None
         left = self._turns_left(ctx.tool_path, turn_index)
         if left is not None:
-            failed = f"Tool at {ctx.tool_path!r} has failed {self._threshold}+ times in a row"
+            if self._consecutive_errors.get(ctx.tool_path, 0) >= self._threshold:
+                failed = f"Tool at {ctx.tool_path!r} has failed {self._threshold}+ times in a row"
+            else:
+                failed = f"The service behind tool {ctx.tool_path!r} was unavailable {self._outage_threshold}+ times in a row"
             if left == 0:
                 ctx.deny(
                     f"{failed} and is disabled for the rest of this request. Use a different tool or approach.",
@@ -129,10 +146,11 @@ class ToolErrorTracker:
     async def post_tool_use(self, ctx: ToolResultContext, next_fn: Next) -> None:
         await next_fn()
         response = ctx.tool_response
-        if not response.success and response.error_code in _SERVICE_DOWN:
-            return
         turn_index = ctx.scope.turn.turn_index if ctx.scope is not None else None
-        self.record(ctx.tool_path, is_error=not response.success, turn_index=turn_index)
+        self.record(
+            ctx.tool_path, is_error=not response.success, turn_index=turn_index,
+            outage=not response.success and response.error_code in _SERVICE_DOWN,
+        )
 
 
 __all__ = ["ToolErrorTracker"]
