@@ -214,9 +214,10 @@ async def test_a_botocore_client_is_refused_while_the_org_is_private() -> None:
         guard._boto_refusal()
 
 
-async def test_the_embedding_server_client_is_guarded() -> None:
+async def test_the_embedding_server_client_is_guarded(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.utils.embedding_server_client import EmbeddingServerEmbeddings
 
+    monkeypatch.setenv("EMBEDDING_SERVER_URL", "http://localhost:8002")
     embeddings = EmbeddingServerEmbeddings()
     for client in (embeddings._http, embeddings._http_async):
         assert vars(client)[guard.GUARD_MARKER] is True  # the built-in server at a private address is local
