@@ -3129,7 +3129,11 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
     && pass "a re-run with a saved model file exits 0" || fail "a re-run with a saved model file exits 0"
   check_exact "a re-run keeps the saved model file" "$(grep '^LOCAL_LLM_MODEL_FILE=' "$work/.env" | tail -1)" \
     "LOCAL_LLM_MODEL_FILE=gemma-4-26B_q4_0-it.gguf"
-  check "the download it names is that file's" "$out" "local-ai-model.sh '' gemma-4-26B_q4_0-it.gguf"
+  check "the download it names is that file's" "$out" "local-ai-model.sh ./local-ai/models gemma-4-26B_q4_0-it.gguf"
+  # and the model directory .env names, which the helper does not read itself
+  printf 'LOCAL_LLM_MODELS_DIR=/srv/weights\n' >>"$work/.env"
+  out="$(cd "$work" && bash ./install.sh --yes --print-env-only </dev/null 2>&1)"
+  check "the printed download uses the model directory .env names" "$out" "local-ai-model.sh /srv/weights gemma-4-26B_q4_0-it.gguf"
 )
 
 # Past --print-env-only, with stand-ins for Docker (it records what `up` is started with, then refuses to start),
@@ -3227,6 +3231,54 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
     && fail "a model directory .env cannot hold is refused" \
     || check "a model directory .env cannot hold is refused" "$out" "LOCAL_LLM_MODELS_DIR ($work/my models): it holds a character"
   [[ "$(grep -E "$ai_keys" "$work/.env")" == "" ]] && pass "and writes no AI mode setting" || fail "and writes no AI mode setting"
+)
+
+# scripts/local-ai-model.sh, with stand-ins for curl (it records the file it writes to) and sha256sum (it answers the
+# pinned checksum for weights it is shown, so no 5 GB file is needed).
+(
+  work="$TMP_ROOT/model-helper"; mkdir -p "$work/bin" "$work/scripts"
+  cp "$COMPOSE_DIR/scripts/local-ai-model.sh" "$work/scripts/"
+  helper="$work/scripts/local-ai-model.sh"
+  pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$helper" | head -1)"
+  printf '#!/bin/sh\ncase "$1" in *partial*|*.gguf) [ "$(head -c 7 "$1")" = weights ] && echo "%s  $1" || echo "0  $1" ;; esac\n' \
+    "$pinned" >"$work/bin/sha256sum"
+  cat >"$work/bin/curl" <<'STUB'
+#!/bin/sh
+out=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done
+echo "$out" >>"$(dirname "$0")/curl.log"
+[ -n "${CURL_FAIL:-}" ] && { echo partial >"$out"; exit 22; }
+echo weights >"$out"
+STUB
+  chmod +x "$work/bin/sha256sum" "$work/bin/curl"
+  export PATH="$work/bin:$PATH"
+  # The server runs as its own user (10001) on a read-only mount: verified weights it cannot read are refused, with how
+  # to fix it, rather than reported ready.
+  models="$work/staged"; mkdir -p "$models"; echo weights >"$models/gemma-4-E4B_q4_0-it.gguf"
+  chmod 600 "$models/gemma-4-E4B_q4_0-it.gguf"
+  out="$(bash "$helper" "$models" 2>&1)" && fail "pre-staged weights the server cannot read are refused" \
+    || check "pre-staged weights the server cannot read are refused" "$out" "chmod a+r $models/gemma-4-E4B_q4_0-it.gguf"
+  chmod 644 "$models/gemma-4-E4B_q4_0-it.gguf"; chmod 700 "$models"
+  out="$(bash "$helper" "$models" 2>&1)" && fail "a models directory the server cannot enter is refused" \
+    || check "a models directory the server cannot enter is refused" "$out" "chmod a+x $models"
+  chmod 755 "$models"
+  out="$(bash "$helper" "$models" 2>&1)" && pass "readable verified weights are used as they are" \
+    || fail "readable verified weights are used as they are: $out"
+  [[ ! -s "$work/bin/curl.log" ]] && pass "and nothing is downloaded" || fail "and nothing is downloaded"
+  # A download goes to a file of this run's own and is renamed into place once verified: two runs never write the same
+  # file, and nothing half-written is left at the model's name or beside it.
+  for run in 1 2; do (umask 022 && bash "$helper" "$work/dl$run" >/dev/null 2>&1) || fail "download run $run exits 0"; done
+  tmp1="$(sed -n 1p "$work/bin/curl.log")"; tmp2="$(sed -n 2p "$work/bin/curl.log")"
+  [[ -n "$tmp1" && "${tmp1##*/}" != "${tmp2##*/}" ]] && pass "each run downloads to a file of its own" \
+    || fail "each run downloads to a file of its own (got ${tmp1##*/} and ${tmp2##*/})"
+  check_exact "the verified download is in place, readable by the server" \
+    "$(stat -c %a "$work/dl1/gemma-4-E4B_q4_0-it.gguf" 2>/dev/null || stat -f %Lp "$work/dl1/gemma-4-E4B_q4_0-it.gguf")" "644"
+  check_exact "and nothing is left beside it" "$(ls "$work/dl1")" "gemma-4-E4B_q4_0-it.gguf"
+  out="$(CURL_FAIL=1 bash "$helper" "$work/dl3" 2>&1)" && fail "a failed download fails" || pass "a failed download fails"
+  check_exact "and leaves nothing behind" "$(ls -A "$work/dl3" 2>/dev/null)" ""
+  # An unpinned model cannot be staged by hand either: the message names the files it can use.
+  out="$(bash "$helper" "$work/x" some-other.gguf 2>&1)"
+  check "an unpinned model is refused, naming the pinned ones" "$out" \
+    "use one of the pinned model files: gemma-4-E4B_q4_0-it.gguf, gemma-4-26B_q4_0-it.gguf"
 )
 
 # The bundled server's entrypoint starts it only with a key file that loads a key. The pinned llama.cpp reads every

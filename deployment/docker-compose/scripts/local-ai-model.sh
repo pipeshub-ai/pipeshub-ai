@@ -8,7 +8,8 @@
 # The models are Gemma 4, Google's quantization-aware 4-bit builds (Q4_0), from Hugging Face. Their repositories ask
 # each account to accept the Gemma terms first: accept them on the model page, then set HF_TOKEN to a read token.
 # A file already in DIR with the right checksum is kept. A wrong one is never served: the script fails.
-# Air-gapped hosts: copy the file into DIR by other means; the script then only checks it.
+# Air-gapped hosts: copy the file into DIR by other means (readable by everyone, as the server runs as its own user);
+# the script then only checks it.
 # deployment/model-server/install-model-server.sh uses this script too.
 set -euo pipefail
 
@@ -22,7 +23,8 @@ case "$MODEL_FILE" in
     MODEL_REPO="google/gemma-4-26B-A4B-it-qat-q4_0-gguf"
     MODEL_SHA256="3eca3b8f6d7baf218a7dd6bba5fb59a56ee25fe2d567b6f5f589b4f697eca51d"
     MODEL_SIZE="14.4 GB" ;;
-  *) echo "local-ai: no pinned checksum for '${MODEL_FILE}'; copy it into the models directory yourself" >&2; exit 2 ;;
+  *) echo "local-ai: no pinned checksum for '${MODEL_FILE}'; use one of the pinned model files: gemma-4-E4B_q4_0-it.gguf, gemma-4-26B_q4_0-it.gguf" >&2
+     exit 2 ;;
 esac
 MODEL_URL="https://huggingface.co/${MODEL_REPO}/resolve/main/${MODEL_FILE}"
 
@@ -60,27 +62,32 @@ if [[ -f "$target" ]]; then
 fi
 
 command -v curl >/dev/null 2>&1 || { echo "local-ai: curl is needed to download the model" >&2; exit 1; }
-partial="${target}.partial"
+# A file of this run's own, renamed into place once verified: two runs on the same directory never write the same
+# file, and nothing half-written ever has the model's name. Removed on any exit; an interruption starts over.
+partial="$(mktemp "${target}.partial.XXXXXX")"
+header_file=""
+trap 'rm -f "$partial" ${header_file:+"$header_file"}' EXIT
+trap 'exit 130' INT TERM
 auth=()
 if [[ -n "${HF_TOKEN:-}" ]]; then
   # From a private file, so the token never appears in the process list.
   header_file="$(mktemp)"
-  trap 'rm -f "$header_file"' EXIT
   chmod 600 "$header_file"
   printf 'Authorization: Bearer %s\n' "$HF_TOKEN" > "$header_file"
   auth=(--header "@${header_file}")
 fi
 echo "local-ai: downloading ${MODEL_FILE} (about ${MODEL_SIZE}) from ${MODEL_REPO}"
-if ! curl -fL --retry 3 --continue-at - ${auth[@]+"${auth[@]}"} -o "$partial" "$MODEL_URL"; then
+if ! curl -fL --retry 3 ${auth[@]+"${auth[@]}"} -o "$partial" "$MODEL_URL"; then
   echo "local-ai: the download failed. If the answer was 401 or 403, accept the Gemma terms on" >&2
   echo "  https://huggingface.co/${MODEL_REPO} and set HF_TOKEN to a read token." >&2
   exit 1
 fi
 if [[ "$(sha256_of "$partial")" != "$MODEL_SHA256" ]]; then
-  rm -f "$partial"
   echo "local-ai: the downloaded file does not match the pinned checksum; it was removed" >&2
   exit 1
 fi
-mv "$partial" "$target"
+# mktemp makes it 0600; the server reads it as another user.
+chmod 644 "$partial"
+mv -f "$partial" "$target"
 servable
 echo "local-ai: ${MODEL_FILE} downloaded and verified"

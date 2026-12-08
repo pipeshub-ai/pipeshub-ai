@@ -1102,11 +1102,13 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
   # The limit accepted above, kept for later runs and for a plain `docker compose up`; without the space Compose allows
   # before the unit ("12 G"), which would break the .env this script sources.
   [[ -n "${LOCAL_LLM_MEMORY_LIMIT:-}" ]] && ai_mode_set_env LOCAL_LLM_MEMORY_LIMIT "${LOCAL_LLM_MEMORY_LIMIT// /}"
+  # The helper does not read .env: it is given the directory Compose mounts, in the printed command and the download.
+  local models_dir="${LOCAL_LLM_MODELS_DIR:-./local-ai/models}"
   if $FLAG_PRINT_ENV_ONLY; then
-    info "Download the local model before starting: ${SCRIPT_DIR}/scripts/local-ai-model.sh '' ${LOCAL_LLM_MODEL_FILE}"
+    info "Download the local model before starting: ${SCRIPT_DIR}/scripts/local-ai-model.sh $(printf '%q' "$models_dir") ${LOCAL_LLM_MODEL_FILE}"
   else
     # The server runs as its own user (10001): the weights must be readable by it, whatever this shell's umask.
-    (umask 022 && "${SCRIPT_DIR}/scripts/local-ai-model.sh" "$(_unquote "$(_saved_env_val LOCAL_LLM_MODELS_DIR)")" \
+    (umask 022 && "${SCRIPT_DIR}/scripts/local-ai-model.sh" "$models_dir" \
       "$LOCAL_LLM_MODEL_FILE") || die "The local model could not be downloaded or checked; see above. Run the install again when it can be."
   fi
   success "AI mode: cpu, with a local chat model at http://local-llm:8080/v1 (add it in Workspace -> AI Models, declared local)"
