@@ -216,6 +216,11 @@ def test_a_partial_repository_names_its_failed_files_with_their_stored_reasons(w
     assert args == ("records",) and kwargs["raise_on_error"] is True and kwargs["limit"] == local_repos.FAILED_FILES_SHOWN
     assert kwargs["filters"] == {"orgId": "org1", "connectorId": "c1", "indexingStatus": "FAILED"}
     assert kwargs["conditions"] == [Cond("isDeleted", NOT_TRUE)]  # a soft-deleted failure is not in indexing.failed either
+    # The list and a push's answer are polled: they keep the count and leave the read to this GET.
+    world.graph.get_documents_paginated.reset_mock()
+    listed = world.c.get("/api/v1/local-repos").json()
+    assert world.graph.get_documents_paginated.await_count == 0
+    assert all("failedFiles" not in r for r in listed.get("repos", listed.get("items", [])))
 
 
 def test_failed_files_that_cannot_be_read_are_a_503_never_an_empty_list(world) -> None:

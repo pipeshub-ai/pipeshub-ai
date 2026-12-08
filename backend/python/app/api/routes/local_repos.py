@@ -234,7 +234,7 @@ async def _kick(request: Request, repo: store.Repo, connector_id: str) -> None:
     await asyncio.to_thread(repo.save_meta, kickedAt=get_epoch_timestamp_in_ms())
 
 
-async def _status(request: Request, repo: store.Repo, *, with_limits: bool = False) -> dict[str, Any]:
+async def _status(request: Request, repo: store.Repo, *, with_limits: bool = False, failed_files: bool = False) -> dict[str, Any]:
     org_id, user_id = _caller(request)
     meta = await asyncio.to_thread(repo.meta)
     manifest = await asyncio.to_thread(repo.manifest)
@@ -275,7 +275,8 @@ async def _status(request: Request, repo: store.Repo, *, with_limits: bool = Fal
         # Files the sync left out on purpose (a generator's header, say) never get a record: they are not "pushed and not yet visible".
         left_out = meta.get("excludedFiles") or {}
         awaiting = sum(1 for path in manifest if scan.safe_name(path) not in left_out)
-        out.update(await _indexing(request, org_id, user_id, meta["connectorId"], int(meta.get("codeChangedAt", 0)), awaiting))
+        out.update(await _indexing(request, org_id, user_id, meta["connectorId"], int(meta.get("codeChangedAt", 0)), awaiting,
+                                   failed_files=failed_files))
         excluded: dict[str, int] = dict(meta.get("clientExcluded") or {})
         for why in (meta.get("excludedFiles") or {}).values():
             excluded[why] = excluded.get(why, 0) + 1
@@ -284,7 +285,8 @@ async def _status(request: Request, repo: store.Repo, *, with_limits: bool = Fal
     return out
 
 
-async def _indexing(request: Request, org_id: str, user_id: str, connector_id: str, code_changed_at: int = 0, files_pushed: int = 0) -> dict[str, Any]:
+async def _indexing(request: Request, org_id: str, user_id: str, connector_id: str, code_changed_at: int = 0, files_pushed: int = 0,
+                    *, failed_files: bool = False) -> dict[str, Any]:
     graph = request.app.state.graph_provider
     stats = (await graph.get_connector_stats(org_id, connector_id)).get("data") or {}
     by = (stats.get("stats") or {}).get("indexingStatus") or {}
@@ -314,8 +316,10 @@ async def _indexing(request: Request, org_id: str, user_id: str, connector_id: s
         # Searchable, but never "ready" while a record is FAILED: it is missing from the index.
         state = "partial"
         out["note"] = f"{counts['failed']} file(s) failed to index and cannot be searched; the rest is ready."
-    if counts["failed"]:
-        # raise_on_error and read_or_503: an unreadable graph is a 503, never "no failed files". ``reason`` is the stored, user-facing one.
+    if failed_files and counts["failed"]:
+        # Only on the one repo's GET: the read is not served by an index on every store, so the list and the PUT answers,
+        # which clients poll, do not pay for it. raise_on_error and read_or_503: an unreadable graph is a 503, never "no
+        # failed files". ``reason`` is the record's stored reason, which some stages fill with the error's own text.
         rows = await read_or_503(graph.get_documents_paginated(
             CollectionNames.RECORDS.value, limit=FAILED_FILES_SHOWN, sort_field="externalRecordId", raise_on_error=True,
             filters={"orgId": org_id, "connectorId": connector_id, "indexingStatus": ProgressStatus.FAILED.value},
@@ -433,7 +437,7 @@ async def status(request: Request, repo_key: str) -> dict[str, Any]:
     repo = _existing(request, repo_key)
     if await _outside_limit(repo, await _connectors_in_limit(request)):
         raise HTTPException(status_code=404, detail="Repository not found")
-    return await _status(request, repo)
+    return await _status(request, repo, failed_files=True)
 
 
 @router.get("", dependencies=[READ])

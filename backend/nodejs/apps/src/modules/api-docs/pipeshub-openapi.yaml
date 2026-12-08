@@ -31733,7 +31733,7 @@ components:
         failedFiles:
           type: array
           maxItems: 50
-          description: Present when `indexing.failed` is not zero. The files that failed to index (at most 50, ordered by path; `indexing.failed` counts them all), each with the reason stored for it.
+          description: Only in `GET /local-repos/{repoKey}` (not in the list or a push's answer), and only when `indexing.failed` is not zero. The files that failed to index (at most 50, ordered by path; `indexing.failed` counts them all), each with the reason stored for it.
           items:
             type: object
             properties:
@@ -31743,7 +31743,7 @@ components:
               reason:
                 type: string
                 nullable: true
-                description: Why it failed, in words meant for the user; null when none was stored.
+                description: The reason stored for the record; null when none was stored. Some processing stages store the error's own text.
         error:
           type: string
           description: Why the state is `failed` or `stuck`.
