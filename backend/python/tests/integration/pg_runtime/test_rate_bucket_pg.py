@@ -185,10 +185,15 @@ async def test_rows_expire_and_members_are_listed(make_state, key) -> None:
 
 async def test_stalled_holder_reads_as_busy_never_as_a_store_error(make_state, key) -> None:
     """one session keeps taking the key's lock for 0.95 s while 12 callers hammer ADMIT for 6 s: every call is OK or BUSY
-    (a lock wait that ends just under the lock timeout, plus its statements, is not an outage)."""
+    (a lock wait that ends just under the lock timeout, plus its statements, is not an outage). The engine's call budget is the
+    call timeout plus the lock timeout, so a lock wait never takes the statements' time (pinned without a database in
+    ``test_rate_bucket_pg_clock.py``); the engines here get a wide budget so a starved runner's slow statement is not read as
+    the store error this test is about."""
     end = time.monotonic() + 6.0
     outcomes: list[str] = []
-    engines = [rb.PgEngine(await make_state()) for _ in range(12)]
+    # The call budget is not what this test judges (the lock wait is): it is wide so a starved runner cannot turn a slow
+    # statement into a TimeoutError that reads as a store error.
+    engines = [rb.PgEngine(await make_state(), timeout_s=10.0) for _ in range(12)]
     holder = await make_state()
 
     async def stall() -> None:
