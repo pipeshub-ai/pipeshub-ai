@@ -287,6 +287,7 @@ class ClassIndex:
     covers the classes too: a class is content-addressed (``kg.w_classes_set`` refuses other content under a taken id, and ids come from a sequence), and a row is stamped
     with a class only by a write to kg.records, after or with the class itself. So a snapshot of an epoch holds every class a row of that epoch names."""
     n: int                                                     # classes of the connector
+    ids: frozenset[int]                                        # their ids: a row stamped with any other class is not judged by this index
     unvouched: frozenset[int]                                  # classes naming a literal kg cannot vouch for
     always: tuple[tuple[int, bool], ...]                       # (class, has @self) of the clauses with no literal but @self
     anchors: dict[Any, tuple[tuple[int, tuple, bool], ...]]
@@ -302,9 +303,10 @@ def index_classes(classes: Iterable[tuple[int, list[list[Any]]]], answers: dict[
     unvouched: set[int] = set()
     always: list[tuple[int, bool]] = []
     anchors: dict[Any, list[tuple[int, tuple, bool]]] = {}
-    n = clauses = 0
+    ids: set[int] = set()
+    clauses = 0
     for c, cl in classes:
-        n += 1
+        ids.add(c)
         clauses += len(cl)
         sets = [set(clause) for clause in cl]
         if any(not s <= seen for s in sets):
@@ -320,8 +322,20 @@ def index_classes(classes: Iterable[tuple[int, list[list[Any]]]], answers: dict[
     by_id: dict[str, list[Any]] = {}
     for sk, (i, _) in answers.items():
         by_id.setdefault(i, []).append(sk)
-    return ClassIndex(n=n, unvouched=frozenset(unvouched), always=tuple(always), anchors={k: tuple(v) for k, v in anchors.items()},
+    return ClassIndex(n=len(ids), ids=frozenset(ids), unvouched=frozenset(unvouched), always=tuple(always), anchors={k: tuple(v) for k, v in anchors.items()},
                       by_id={k: tuple(v) for k, v in by_id.items()}, live=frozenset(sk for sk, (_, gone) in answers.items() if not gone), clauses=clauses)
+
+
+def merge_index(a: ClassIndex, b: ClassIndex) -> ClassIndex:
+    """One index of the classes of ``a`` and of ``b`` (other classes, indexed against literal answers of the same epoch)."""
+    anchors = dict(a.anchors)
+    for lit, filed in b.anchors.items():
+        anchors[lit] = anchors.get(lit, ()) + filed
+    by_id = dict(a.by_id)
+    for i, sks in b.by_id.items():
+        by_id[i] = tuple(dict.fromkeys(by_id.get(i, ()) + sks))
+    return ClassIndex(n=a.n + b.n, ids=a.ids | b.ids, unvouched=a.unvouched | b.unvouched, always=a.always + b.always, anchors=anchors, by_id=by_id, live=a.live | b.live,
+                      clauses=a.clauses + b.clauses)
 
 
 def judge(ix: ClassIndex, granted: Collection[Any], *, by_sk: bool = False) -> tuple[set[int], set[int]]:

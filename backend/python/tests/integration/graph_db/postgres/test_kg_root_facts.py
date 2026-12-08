@@ -1,9 +1,10 @@
 """The root browse's facts are kept per kg epoch (``grant_marks.root_facts``, ``kg.read.ROOT_FACTS_KEPT``): the rows behind the grants a root judges, its judges' rows and the
-App's hidden rows, nothing of a viewer. For many viewers, by id and by kg key, a root lists the same rows whatever the process keeps (nothing, part, all); after every kind of
+App's hidden rows, nothing of a viewer. Its judges' classes are judged from the connector's kept class index (``kg.read.CLASSES_KEPT``) when it holds them. For many viewers, by id and by kg key, a root lists the same rows whatever the process keeps (nothing, part, all); after every kind of
 write it lists what a process that keeps nothing lists; a grant or a membership changes the answer without moving the epoch; a unit of an older epoch neither keeps nor uses
 facts; the cap and the checks that turn kg's judging off hold."""
 from __future__ import annotations
 
+import dataclasses
 import os
 import random
 from collections import Counter
@@ -92,17 +93,20 @@ async def _roots(p, org: str, users: list[str] = VIEWERS, **kw: Any) -> dict[tup
 
 
 async def _uncached(p, org: str, monkeypatch, users: list[str] = VIEWERS, **kw: Any) -> dict[tuple[str, bool], tuple]:  # noqa: ANN401
-    """What a process that keeps no root facts lists (each read in full)."""
+    """What a process that keeps no root facts and no class index lists (each read in full, the judges' classes by id)."""
     with monkeypatch.context() as m:
         m.setattr(kg_read, "ROOT_FACTS_MAX", 0)
         m.setattr(kg_read, "ROOT_FACTS_KEPT", kg_read._root_facts_kept())
         m.setattr(kg_read, "ROOT_SEEN", {})
+        m.setattr(kg_read, "CLASS_CACHE_MAX", 0)
+        m.setattr(kg_read, "CLASSES_KEPT", kg_read._classes_kept())
         return await _roots(p, org, users, **kw)
 
 
 @pytest.fixture
 def counted(monkeypatch) -> Counter:
-    """The root facts counter by result, and every validation's differences under ``differ``, with PG_KG_ROOT_FACTS_VALIDATE=1: every kept fact used is read again."""
+    """The root facts counter by result, and every validation's differences under ``differ``, with PG_KG_ROOT_FACTS_VALIDATE=1: every kept fact used is read again, and every
+    class verdict of the kept index is judged again from the classes read by id. ``indexed``: the roots whose judges a kept class index judged."""
     seen: Counter = Counter()
 
     class _Count:
@@ -116,6 +120,12 @@ def counted(monkeypatch) -> Counter:
         seen["validated"] += 1
         return await real(*a)
     monkeypatch.setattr(grant_marks, "_validate", validate)
+    decide = grant_marks.decide_sks
+
+    async def decide_sks(*a: Any, **kw: Any) -> Any:  # noqa: ANN401
+        seen["indexed"] += kw.get("classes") is not None
+        return await decide(*a, **kw)
+    monkeypatch.setattr(grant_marks, "decide_sks", decide_sks)
     return seen
 
 
@@ -144,6 +154,7 @@ async def test_every_viewers_root_is_the_same_cold_partly_and_fully_warm(pg_db, 
     assert await _roots(p, org) == want                                                  # fully warm
     assert counted["hit"] - hits == len(want), counted
     assert counted["validated"] > len(want) and counted["differ"] == 0, counted
+    assert counted["indexed"] > len(want), counted                                       # the kept class index judged the warm roots' classes
     assert counted["full"] == 0
 
 
@@ -157,6 +168,20 @@ async def test_a_kept_fact_that_differs_from_the_rows_is_counted_by_the_check(pg
     sk, fact = next((sk, f) for sk, f in facts.judges.items() if f is not None and f.verdict == grant_marks.CLASS)
     kg_read.ROOT_FACTS_KEPT.by_key[key] = (epoch, grant_marks.RootFacts(facts.chains, {**facts.judges, sk: fact._replace(verdict=grant_marks.DENY)}, facts.hidden))
     await _roots(p, org, VIEWERS[:2])
+    assert counted["differ"] >= 1, counted
+
+
+async def test_a_kept_class_index_that_judges_otherwise_is_counted_by_the_check(pg_db, monkeypatch, counted) -> None:
+    """The class check: a kept index of the judges' classes that meets no clause (planted here) denies the judges the classes read by id admit, and each one is counted."""
+    p, org = pg_db_provider(pg_db), new_org()
+    await _world(p, pg_db, org)
+    await _roots(p, org)
+    await _roots(p, org)
+    assert counted["differ"] == 0 and counted["indexed"], counted
+    (key, (epoch, facts)), = kg_read.ROOT_FACTS_KEPT.by_key.items()
+    assert facts.classes is not None and facts.classes.ids
+    kg_read.ROOT_FACTS_KEPT.by_key[key] = (epoch, dataclasses.replace(facts, classes=dataclasses.replace(facts.classes, always=(), anchors={})))
+    await _roots(p, org)
     assert counted["differ"] >= 1, counted
 
 
@@ -329,11 +354,16 @@ async def test_a_warm_root_reads_none_of_the_rows_behind_its_judging(pg_db, monk
     await _world(p, pg_db, org)
     for _ in range(2):
         await _roots(p, org, ["u01"])
+
+    async def by_id(*a: Any) -> Any:  # noqa: ANN401
+        raise AssertionError("a judge's class read by id")
+    monkeypatch.setattr(grant_marks, "_by_classes", by_id)      # the judges' classes come from the kept index
     for by_key in (False, True):
         with statements(monkeypatch) as seen:
             await _root(p, org, "u01", by_key=by_key)
         assert not {s for s in ("kg.root_judges", "kg.root_judge_shared_ids", "kg.root_judge_apps", "kg.chain_by_sk", "kg.root_chain") if seen[s]}, dict(seen)
-        assert seen["kg.keys_of"] == (0 if by_key else 1), dict(seen)       # grants given as ids are mapped per request; kg's own grants never are
+        # grants given as ids: the marked grants left to list are mapped per request; kg's own grants never are
+        assert seen["kg.keys_of"] == (0 if by_key else 1), dict(seen)
 
 
 @pytest.mark.parametrize("why", ["callers_transaction", "probe", "system"])
@@ -343,6 +373,7 @@ async def test_a_root_kg_does_not_judge_never_touches_the_kept_facts(pg_db, monk
     await _world(p, pg_db, org)
     want = await _root(p, org, "u01", by_key=False)
     touched: list[bool] = []
+    kept = kg_read.ROOT_FACTS_KEPT      # this test's own keeper (the autouse fixture's): it must stay in place for the whole browse
 
     async def no_facts(*a: Any, **k: Any) -> Any:  # noqa: ANN401
         touched.append(True)
@@ -380,14 +411,12 @@ async def test_a_root_kg_does_not_judge_never_touches_the_kept_facts(pg_db, monk
 
             class _System:
                 kind = "system"
-            monkeypatch.setattr(kh_browse, "current_or_system", lambda: _System())
-            try:
+            with monkeypatch.context() as m:      # only this patch ends with the call: the fixtures' patches stay for the rest of the browse
+                m.setattr(kh_browse, "current_or_system", lambda: _System())
                 return await real(self, org_, org_id, app_id, top, groups, access, transaction, **kw)
-            finally:
-                monkeypatch.undo()
         monkeypatch.setattr(kh_browse.KhBrowseMixin, "_kh_root_tops", spy)
         await _root(p, org, "u01", by_key=False)
-    assert not touched and not kg_read.ROOT_FACTS_KEPT.by_key
+    assert kg_read.ROOT_FACTS_KEPT is kept and not touched and not kept.by_key
 
 
 def pg_db_provider(db) -> Any:  # noqa: ANN401
