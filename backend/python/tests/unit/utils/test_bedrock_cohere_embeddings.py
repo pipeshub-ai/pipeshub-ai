@@ -4,9 +4,13 @@ The fake client stands in for the Bedrock runtime: no network, no credentials.
 """
 
 import asyncio
+import contextlib
 import io
 import json
 import threading
+import time
+from collections.abc import AsyncIterator
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import pytest
@@ -15,23 +19,20 @@ from langchain_core.embeddings import Embeddings
 
 from app.utils.aimodels import EmbeddingProvider, get_embedding_model
 
-OVERLAP = 4  # sends that must be in flight together for any of them to finish
+LATENCY_SECONDS = 0.05
 MODEL_CONFIG = {"isDefault": True, "configuration": {"apiKey": "k", "region": "us-east-1", "model": "any"}}
 
 
 class FakeBedrockRuntime:
     """``invoke_model`` that records each body, tracks concurrent calls and answers like Cohere.
 
-    With ``overlap`` set, a send answers only once that many sends are in flight together (a barrier, not a sleep), so a
-    test that passes has proved the sends overlap. The vector of a text is ``[n, 0, 1]`` where ``n`` is the number in
-    ``"doc-<n>"``."""
+    The vector of a text is ``[n, 0, 1]`` where ``n`` is the number in ``"doc-<n>"``."""
 
-    def __init__(self, overlap: int | None = None) -> None:
+    def __init__(self) -> None:
         self.bodies: list[dict] = []
         self._active = 0
         self.peak = 0
         self._lock = threading.Lock()
-        self._barrier = threading.Barrier(overlap) if overlap else None
 
     def invoke_model(self, body, modelId, accept, contentType) -> dict:
         payload = json.loads(body)
@@ -39,8 +40,7 @@ class FakeBedrockRuntime:
             self.bodies.append(payload)
             self._active += 1
             self.peak = max(self.peak, self._active)
-        if self._barrier is not None:
-            self._barrier.wait(timeout=10)  # BrokenBarrierError if the sends do not overlap
+        time.sleep(LATENCY_SECONDS)
         with self._lock:
             self._active -= 1
         vectors = [[float(t.split("-")[1].split()[0]), 0.0, 1.0] for t in payload["texts"]]
@@ -60,23 +60,58 @@ def _vector_index(vector: list[float]) -> int:
     return int(vector[0])
 
 
+class OverlapRuntime(FakeBedrockRuntime):
+    """Every send waits at a barrier for ``parties`` sends: the calls pass only when that many are in flight at once.
+
+    Sent one at a time they never pass, and the barrier's timeout breaks it rather than the test hanging."""
+
+    def __init__(self, parties: int) -> None:
+        super().__init__()
+        self._barrier = threading.Barrier(parties, timeout=10)
+
+    def invoke_model(self, body, modelId, accept, contentType) -> dict:
+        payload = json.loads(body)
+        with self._lock:
+            self.bodies.append(payload)
+            self._active += 1
+            self.peak = max(self.peak, self._active)
+        try:
+            self._barrier.wait()
+        finally:
+            with self._lock:
+                self._active -= 1
+        vectors = [[float(t.split("-")[1].split()[0]), 0.0, 1.0] for t in payload["texts"]]
+        return {"body": io.BytesIO(json.dumps({"embeddings": vectors}).encode())}
+
+
+@contextlib.asynccontextmanager
+async def _default_executor(workers: int) -> AsyncIterator[None]:
+    pool = ThreadPoolExecutor(max_workers=workers)
+    asyncio.get_running_loop().set_default_executor(pool)
+    try:
+        yield
+    finally:
+        pool.shutdown(wait=True)
+
+
 async def test_documents_go_as_search_document_with_todays_concurrency() -> None:
-    texts = _documents(2 * OVERLAP)
+    workers = 4
+    texts = _documents(workers * 3)
 
-    # The library's own path overlaps its sends this way; the barrier proves it, and proves the same of ours.
-    today = FakeBedrockRuntime(overlap=OVERLAP)
-    await BedrockEmbeddings(model_id="cohere.embed-english-v3", client=today).aembed_documents(texts)
+    async with _default_executor(workers):
+        # The library's own path passes the same barrier: the fix sends as many at once as it does.
+        today = OverlapRuntime(workers)
+        await BedrockEmbeddings(model_id="cohere.embed-english-v3", client=today).aembed_documents(texts)
 
-    client = FakeBedrockRuntime(overlap=OVERLAP)
-    model = _model("cohere.embed-english-v3", client)
-    vectors = await model.aembed_documents(texts)
+        client = OverlapRuntime(workers)
+        vectors = await _model("cohere.embed-english-v3", client).aembed_documents(texts)
 
-    assert len(client.bodies) == 2 * OVERLAP
+    assert today.peak == workers
+    assert client.peak == workers
+    assert len(client.bodies) == len(texts)
     assert {body["input_type"] for body in client.bodies} == {"search_document"}
     assert all(len(body["texts"]) == 1 for body in client.bodies)
-    assert client.peak >= OVERLAP
-    assert client.peak >= today.peak * 0.75
-    assert [_vector_index(v) for v in vectors] == list(range(2 * OVERLAP))
+    assert [_vector_index(v) for v in vectors] == list(range(len(texts)))
 
 
 async def test_a_query_is_still_a_search_query() -> None:
@@ -147,48 +182,72 @@ async def test_normalised_vectors_stay_normalised(normalize: bool) -> None:
 
 
 class _Throttled(Exception):
-    pass
+    """A Cohere 429 as the gateway reads one: a status and a Retry-After header."""
+
+    status_code = 429
+
+    class response:
+        headers = {"retry-after": "12"}
 
 
 async def test_every_send_finishes_before_the_first_error_is_raised() -> None:
     finished: list[str] = []
-    failed = threading.Event()
-    release = threading.Event()
 
     class FailingFirstRuntime(FakeBedrockRuntime):
         def invoke_model(self, body, modelId, accept, contentType) -> dict:
             text = json.loads(body)["texts"][0]
             if text.startswith("doc-1 "):
-                failed.set()
                 raise _Throttled("429")
-            assert release.wait(10)  # held until the test has given the loop time to raise the failure, if it would
             try:
                 return super().invoke_model(body, modelId, accept, contentType)
             finally:
                 finished.append(text)
-
-    from concurrent.futures import ThreadPoolExecutor
-
-    async def release_after_the_failure_could_have_surfaced() -> None:
-        loop = asyncio.get_running_loop()
-        with ThreadPoolExecutor(max_workers=1) as watcher_pool:
-            await loop.run_in_executor(watcher_pool, failed.wait, 10)
-        for _ in range(200):  # loop turns, not time: the failure has every chance to reach the caller first
-            await asyncio.sleep(0)
-        release.set()
 
     client = FailingFirstRuntime()
     model = _model("cohere.embed-english-v3", client)
     small_pool = ThreadPoolExecutor(max_workers=2)
     loop = asyncio.get_running_loop()
     loop.set_default_executor(small_pool)
-    watcher = asyncio.ensure_future(release_after_the_failure_could_have_surfaced())
     try:
         with pytest.raises(_Throttled):
             await model.aembed_documents(_documents(20))
         # The error surfaced only after the other 19 sends were done.
         assert len(finished) == 19
     finally:
-        release.set()
-        await watcher
         small_pool.shutdown(wait=True)
+
+
+async def test_a_throttled_send_is_kept_when_the_batch_times_out() -> None:
+    """One send answers 429 while another is still out when the caller's timeout cancels the batch: the cancellation the
+    timeout is raised from carries the 429, which then pauses the consumer."""
+    from app.services.messaging.backpressure import BackpressureCoordinator
+    from app.utils.embedding_retry import signal_backpressure_if_rate_limited
+
+    release = threading.Event()
+
+    class ThrottleThenHangRuntime(FakeBedrockRuntime):
+        def invoke_model(self, body, modelId, accept, contentType) -> dict:
+            if json.loads(body)["texts"][0].startswith("doc-0 "):
+                raise _Throttled("429")
+            release.wait(timeout=10)
+            return super().invoke_model(body, modelId, accept, contentType)
+
+    model = _model("cohere.embed-english-v3", ThrottleThenHangRuntime())
+    async with _default_executor(2):
+        try:
+            before = asyncio.all_tasks()
+            batch = asyncio.ensure_future(model.aembed_documents(_documents(2)))
+            await asyncio.sleep(0)
+            sends = asyncio.all_tasks() - before - {batch}
+            assert len(sends) == 2
+            await asyncio.wait(sends, return_when=asyncio.FIRST_EXCEPTION)
+            batch.cancel()
+            with pytest.raises(asyncio.CancelledError) as raised:
+                await batch
+        finally:
+            release.set()
+
+    assert isinstance(raised.value.__cause__, _Throttled)
+    coordinator = BackpressureCoordinator()
+    signal_backpressure_if_rate_limited(raised.value, service_name="bedrock", coordinator=coordinator)
+    assert 11 <= coordinator.pause_remaining() <= 12

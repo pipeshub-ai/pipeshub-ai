@@ -3243,6 +3243,12 @@ class VectorStore(Transformer):
                 # The gate has already reported its own fail-fast, once for all waiters.
                 if not isinstance(e, GateFailFast):
                     get_default_downstream_feedback().report_timeout(service_name)
+                # A send of the batch may have been throttled before the timeout: that 429 still pauses the consumer.
+                signal_backpressure_if_rate_limited(
+                    e,
+                    service_name=service_name,
+                    coordinator=get_default_backpressure_coordinator(),
+                )
             except Exception as e:
                 signal_backpressure_if_rate_limited(
                     e,

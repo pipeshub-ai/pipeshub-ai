@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 
 import httpx
@@ -63,4 +64,23 @@ def test_an_outage_or_a_request_fault_does_not_pause_reads() -> None:
     coordinator = BackpressureCoordinator()
     signal_backpressure_if_rate_limited(_Down("down"), service_name="cohere", coordinator=coordinator)
     signal_backpressure_if_rate_limited(ValueError("bad"), service_name="cohere", coordinator=coordinator)
+    assert coordinator.pause_remaining() == 0.0
+
+
+def test_a_throttle_under_a_timeout_signals_and_an_exhausted_quota_does_not() -> None:
+    """A batch timeout raised while one of its sends was already answered with a 429 carries that 429 as its cause."""
+    cause = asyncio.CancelledError()
+    cause.__cause__ = _openai_429("20")
+    timeout = TimeoutError()
+    timeout.__cause__ = cause
+    coordinator = BackpressureCoordinator()
+    signal_backpressure_if_rate_limited(timeout, service_name="cohere", coordinator=coordinator)
+    assert 19 <= coordinator.pause_remaining() <= 20
+
+    quota = _openai_429("20")
+    quota.code = "insufficient_quota"
+    timeout = TimeoutError()
+    timeout.__cause__ = quota
+    coordinator = BackpressureCoordinator()
+    signal_backpressure_if_rate_limited(timeout, service_name="openAI", coordinator=coordinator)
     assert coordinator.pause_remaining() == 0.0
