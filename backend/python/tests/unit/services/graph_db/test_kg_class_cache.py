@@ -61,6 +61,23 @@ async def test_the_index_judges_every_viewer_as_the_evaluation_of_every_clause(m
     assert _judged(CLASSES, ANSWERS, granted, by_sk) == await _verdicts(monkeypatch, CLASSES, ANSWERS, granted, by_sk)
 
 
+@pytest.mark.parametrize("viewer", sorted(VIEWERS))
+@pytest.mark.parametrize("by_sk", [False, True], ids=["by_id", "by_sk"])
+def test_two_merged_indexes_judge_every_viewer_as_one_index_of_both(viewer, by_sk) -> None:
+    """``merge_index`` (a root's kept index grown by the classes a later browse reads): split the classes in two, each indexed against the answers of its own literals, and the
+    merged index gives the sets one index of every class gives, and holds every class id once."""
+    granted = VIEWERS[viewer]
+    if by_sk:
+        granted = {sk for sk, a in ANSWERS.items() if a is not None and a[0] in granted}
+    whole = _ix(CLASSES, ANSWERS)
+    ids = sorted(CLASSES)
+    halves = [{c: CLASSES[c] for c in ids[::2]}, {c: CLASSES[c] for c in ids[1::2]}]
+    parts = [_ix(h, {sk: a for sk, a in ANSWERS.items() if any(sk in clause for cl in h.values() for clause in cl)}) for h in halves]
+    merged = kg_read.merge_index(*parts)
+    assert merged.ids == whole.ids and merged.n == whole.n == len(CLASSES) and merged.unvouched == whole.unvouched and merged.clauses == whole.clauses
+    assert kg_read.judge(merged, granted, by_sk=by_sk) == kg_read.judge(whole, granted, by_sk=by_sk)
+
+
 async def test_a_revoked_grant_is_judged_from_the_same_index(monkeypatch) -> None:
     """The index holds nothing of a viewer: the same index judges the grants before and after one is revoked, each as the full evaluation does."""
     ix = _ix(CLASSES, ANSWERS)
