@@ -508,8 +508,8 @@ class KhBrowseMixin(PgBase):
             if len(left) <= UNDECIDED_MAX:
                 c = kgl.Params(list(p.values))
                 c.values[2] = COUNT_CAP + 1
-                sql = kgl.browse_count_sql(where, c.add(sorted(sets["plain"])), c.add(sorted(sets["own"])), c.add(sorted(gset.own)), c.add(sorted(sets["unvouched"])),
-                                           c.add(sets["app_sk"]), links, by_sk=gset.by_sk)
+                sql = kgl.as_sets(kgl.browse_count_sql(where, c.add(sorted(sets["plain"])), c.add(sorted(sets["own"])), c.add(sorted(gset.own)), c.add(sorted(sets["unvouched"])),
+                                                       c.add(sets["app_sk"]), links, by_sk=gset.by_sk), c.values)
                 listed, n = await self._kh_listed(left, *walk)
                 counts, capped = capped_counts(pre[1] if pre is not None else await self._kq_page(sql, tuple(c.values), transaction))
                 for k, v in self._kh_counts(listed).items():
@@ -579,7 +579,7 @@ class KhBrowseMixin(PgBase):
         of the record groups ``groups`` (and of no known group), by its rule (``kh_chain_tops.place_chain_tops``) and the same access check of the same parents and own groups
         (``judges``). The walk reads each grant's row, links and keys in Python, twice; here a grant whose node_parent mark is set has its judges on the grant (that parent and
         its group), and the others' come from one statement over their rows (``grant_marks.ROOT_CHAIN``). So a root whose viewer holds 20,000 files shared alone reads their grants,
-        the keys of their nodes and the few parents and groups they share, and asks the check about those. The record groups of ``top`` were asked already
+        the keys of their nodes (only when the grants are ids: kg-key grants are matched by their keys) and the few parents and groups they share, and asks the check about those. The record groups of ``top`` were asked already
         (``_kh_open_groups``, in the same snapshot): ``opened`` are the ones the check opened, and they are not asked again."""
         group_of = {sk: g for g, gs in (top.by_group or {}).items() if g is None or g in groups for sk in gs}
         fast = sorted(sk for sk, g in group_of.items() if g is not None and sk in top.parents)
@@ -606,8 +606,12 @@ class KhBrowseMixin(PgBase):
                 except Exception as e:      # as the check's own kg read: a slow or failed read leaves every judge to the check
                     error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False, level=logging.WARNING, op="_kh_root_tops", step="root_judges")
             known = judged.rows if judged else {}
-            async with seeks(tx):      # the keys of the fast grants, and of the judges kg did not read
-                k = await tx.fetchrow(kgl.KEYS_OF, org, sorted({s for s in refs if s not in known} | set(fast)))
+            # the keys of the judges kg did not read, and of the fast grants when the grants are ids (``top.has`` matches kg-key grants by their sk alone)
+            need = sorted({s for s in refs if s not in known} | (set() if top.granted.by_sk else set(fast)))
+            k = {"sks": [], "colls": [], "ids": []}
+            if need:
+                async with seeks(tx):
+                    k = await tx.fetchrow(kgl.KEYS_OF, org, need)
             keys = {**{s: r["id"] for s, r in known.items()}, **dict(zip(k["sks"], k["ids"], strict=True))}
             colls = {**{s: r["coll"] for s, r in known.items()}, **dict(zip(k["sks"], k["colls"], strict=True))}
             held = [s for s in refs if colls.get(s) == 2]

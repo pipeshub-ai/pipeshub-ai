@@ -123,6 +123,9 @@ fields:
   parsing_status:
     required: false
     type: string
+  strand_republish:
+    required: false
+    type: boolean
   processing_started_at:
     required: false
     type: integer

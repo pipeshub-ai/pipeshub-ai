@@ -747,9 +747,10 @@ def _with_title_lookup_gap(results: dict[str, Any]) -> dict[str, Any]:
     existing = results.get("searchIncomplete")
     note = f"{existing} {_TITLE_LOOKUP_GAP_NOTE}" if isinstance(existing, str) and existing else _TITLE_LOOKUP_GAP_NOTE
     return {**results, "searchIncomplete": note}
+  
 
-
-@router.post("/search", dependencies=[Depends(require_scopes(OAuthScopes.SEMANTIC_WRITE))])
+# Node's POST /search accepts semantic:read or semantic:write.
+@router.post("/search", dependencies=[Depends(require_scopes(OAuthScopes.SEMANTIC_WRITE, OAuthScopes.SEMANTIC_READ))])
 @inject
 async def search(
     request: Request,
