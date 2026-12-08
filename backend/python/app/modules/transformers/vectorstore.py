@@ -107,6 +107,7 @@ from app.modules.parsers.link_text import anchor_text_only
 from app.modules.parsers.table_titles import table_titles
 from app.modules.parsers.text_splitting import detect_language, split_into_sentences
 from app.modules.pipeline.leases import LeaseLost, RecordBusy
+from app.modules.transformers import embed_admission
 from app.modules.transformers.code_units import (
     RESIDUE_UNIT_KIND,
     _pieces,
@@ -115,10 +116,14 @@ from app.modules.transformers.code_units import (
     group_members,
     residue_pieces,
 )
-from app.modules.transformers import embed_admission
 from app.modules.transformers.point_writer import PointWriter, PrecisionKey
 from app.modules.transformers.transformer import TransformContext, Transformer
-from app.modules.transformers.vector_budget import ids_extra_bytes, membership_id_count, point_charge, sparse_extra_bytes
+from app.modules.transformers.vector_budget import (
+    ids_extra_bytes,
+    membership_id_count,
+    point_charge,
+    sparse_extra_bytes,
+)
 from app.services.embeddings.multimodal.config import MultimodalProviderConfig
 from app.services.embeddings.multimodal.interface import ImageEmbeddingResult
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -130,7 +135,6 @@ from app.services.llm_gateway.embedding_gateway import (
 )
 from app.services.llm_gateway.limiter import Reservation, ReservationHold
 from app.services.llm_gateway.rate_bucket import RepackNeeded
-from app.services.spend_guard.retry_policy import RetryKind
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
 from app.services.messaging.config import messaging_env
 from app.services.messaging.consumer_concurrency import RecordLeaseHeld
@@ -138,6 +142,7 @@ from app.services.messaging.error_classifier import format_exception_chain
 from app.services.messaging.precision_flip import FenceMoved, PrecisionFlip
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.resource_governor.feedback import get_default_downstream_feedback
+from app.services.spend_guard.retry_policy import RetryKind
 from app.services.vector_db.collection_epoch import POINT_EPOCH, Fence
 from app.services.vector_db.collection_locator import VirtualRecordCollectionLocator
 from app.services.vector_db.collection_pin import IMAGE_TAG, CollectionPinStore
@@ -166,11 +171,6 @@ from app.services.vector_db.models import (
     VectorChunkPayload,
     VectorPoint,
 )
-from app.telemetry.modules.vector_write_metrics import (
-    VECTOR_WRITE_RESENT_POINTS,
-    VECTOR_WRITE_VERIFY_DEGRADED,
-    VECTOR_WRITE_VERIFY_MISSING,
-)
 from app.services.vector_db.precision_guard import (
     UNCONFIRMED_WRITE,
     PrecisionGuard,
@@ -179,6 +179,11 @@ from app.services.vector_db.precision_guard import (
 from app.services.vector_db.search_retry import store_unavailable
 from app.services.vector_db.sparse_embeddings import SparseEmbedder
 from app.services.vector_db.strategy import RecordContext
+from app.telemetry.modules.vector_write_metrics import (
+    VECTOR_WRITE_RESENT_POINTS,
+    VECTOR_WRITE_VERIFY_DEGRADED,
+    VECTOR_WRITE_VERIFY_MISSING,
+)
 from app.utils.aimodels import (
     AMBIENT_MULTIMODAL_PROVIDERS,
     INDEXING_SDK_RETRIES,
@@ -1486,7 +1491,12 @@ async def hold_virtual_record(owner: str, org_id: str | None, virtual_record_id:
     """Hold the lease on the virtual record for the body (unless this task already holds it), with the handle
     published so every delete under it confirms the lease. Without a lease manager the process-local lock of ``guard_virtual_record``
     stands in. A wait past the limit, or a lost lease, is a ``VirtualRecordBusy``."""
-    from app.modules.indexing.vrid_guard import guard_virtual_record, guarded_scope, is_guarded, lease_key
+    from app.modules.indexing.vrid_guard import (
+        guard_virtual_record,
+        guarded_scope,
+        is_guarded,
+        lease_key,
+    )
 
     leases = VectorStore.vrid_leases
     if _HELD_LEASE.get() is not None or is_guarded(org_id, virtual_record_id) or not org_id or not virtual_record_id:
@@ -3341,7 +3351,7 @@ class VectorStore(Transformer):
 
     @staticmethod
     async def _close_admitted_attempt(
-        admitted: "embed_admission.Attempt", ok: bool, hold: ReservationHold | None,
+        admitted: "embed_admission.Attempt", *, ok: bool, hold: ReservationHold | None,
     ) -> None:
         """Settle the ticket, then give the reservation to ``hold`` (success) or back to the budget (anything else)."""
         try:
@@ -3951,7 +3961,7 @@ class VectorStore(Transformer):
 
     async def _write_and_verify(
         self,
-        documents: List[Document],
+        documents: list[Document],
         record_id: str,
         collection_name: str,
         fence: Fence | None = None,

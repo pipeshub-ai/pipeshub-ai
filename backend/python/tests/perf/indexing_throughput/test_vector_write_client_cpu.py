@@ -6,13 +6,19 @@ into float32 rows, sizing and flushing. The unpaced throughput of a record is on
 1.0), so points per second is the inverse of this number; a real store adds the same 0.2-0.4 s to both.
 
 Points are generated before the timed region and share a pool of vectors, so the arms differ only in the path. ``process_time`` counts
-every thread (the writer builds its messages on the ``vector-wire`` thread). Each arm runs three rounds in alternating order and the
-cheapest round counts.
+every thread (the writer builds its messages on the ``vector-wire`` thread).
+
+Each timed region starts and ends with a full garbage collection, so an arm pays for exactly the garbage it made: without that, the
+objects the per-batch path leaves behind are collected during the next arm and charged to it (a writer run right after a per-batch run
+measured 0.07 s more at 384-d than one right after another writer run). The arms run as pairs in alternating order, and the gate is
+the paired rule of ``w1_ab.decide``: per pair, the margin is ``ceiling * per-batch CPU - writer CPU``, and the cell passes only when
+the mean margin minus two standard errors is above zero.
 """
 
 from __future__ import annotations
 
 import asyncio
+import gc
 import time
 
 import numpy as np
@@ -26,13 +32,13 @@ from app.modules.transformers.vectorstore import _float32_rows
 from app.services.vector_db.models import VectorPoint
 from app.services.vector_db.qdrant.config import QdrantConfig
 from app.services.vector_db.qdrant.qdrant import QdrantService
+from tests.perf.indexing_throughput.w1_ab import PAIRS, decide
 
 pytestmark = pytest.mark.asyncio
 
 POINTS = {384: 36_000, 1536: 12_000, 3072: 12_000}  # the 384-d cell is cheap per point, so it gets three times the points: a total of about 0.6 s CPU
 BATCH = 50
 PER_RECORD = 5
-ROUNDS = ("batch", "writer", "writer", "batch", "batch", "writer")
 #: dimensions -> the most CPU the writer may use relative to the per-batch path
 # At 384 dimensions the payload, not the vector, dominates, so the two paths cost about the same (measured 0.92-1.02 over six runs); the
 # double conversion this gate exists for costs 1.36-1.55 there, so 1.10 still catches it with room for runner noise.
@@ -46,7 +52,7 @@ def _service() -> QdrantService:
     remote = svc.client._client
     _ = remote.grpc_points
     for stub in remote._grpc_points_client_pool:
-        async def upsert(request, *_a, **_k):  # noqa: ANN001, ANN002, ANN003, ANN202 - serialise as the channel would, then acknowledge
+        async def upsert(request: qgrpc.UpsertPoints, *_a: object, **_k: object) -> object:  # serialise as the channel would, then acknowledge
             request.SerializeToString()
             await asyncio.sleep(0)
             return type("Ack", (), {"result": _ACK})
@@ -59,16 +65,16 @@ def _make_points(dim: int, records: int) -> list[list[VectorPoint]]:
     rng = np.random.default_rng(20261208)
     pool = rng.standard_normal((400, dim)).astype(np.float32).tolist()
     text = "a sentence of about the usual size for one block of an indexed document " * 4
-    out = []
-    for r in range(records):
-        out.append([
+    return [
+        [
             VectorPoint(
                 id=f"{r:08x}-0000-4000-8000-{i:012x}", dense_vector=pool[i % len(pool)],
                 payload={"page_content": text, "metadata": {"orgId": "o", "virtualRecordId": f"v{r}", "blockId": f"b{i}", "isBlock": True}},
             )
             for i in range(POINTS[dim] // records)
-        ])
-    return out
+        ]
+        for r in range(records)
+    ]
 
 
 async def _cpu(arm: str, dim: int, records: int, data: list[list[VectorPoint]]) -> float:
@@ -98,8 +104,10 @@ async def _cpu(arm: str, dim: int, records: int, data: list[list[VectorPoint]]) 
             await w.drain()
 
     path = writer_path if arm == "writer" else batch_path
+    gc.collect()
     t0 = time.process_time()
     await asyncio.gather(*[path(points) for points in data])
+    gc.collect()
     cpu = time.process_time() - t0
     assert vector_budget().held == 0 and wire_slots().in_use == 0
     return cpu
@@ -110,9 +118,17 @@ async def _cpu(arm: str, dim: int, records: int, data: list[list[VectorPoint]]) 
 async def test_the_writer_costs_the_client_less_cpu_than_the_per_batch_path(dim: int, records: int) -> None:
     data = _make_points(dim, records)
     await _cpu("batch", dim, 1, _make_points(dim, 1)[:1])  # warm the process (imports, first channel)
-    best: dict[str, float] = {}
-    for arm in ROUNDS:
-        best[arm] = min(best.get(arm, float("inf")), await _cpu(arm, dim, records, data))
-    ratio = best["writer"] / best["batch"]
-    print(f"{dim}-d, {records} record(s): per-batch {best['batch']:.2f} s CPU, writer {best['writer']:.2f} s CPU, ratio {ratio:.2f}")
-    assert ratio <= CEILING[dim], f"writer CPU {best['writer']:.2f} s against {best['batch']:.2f} s ({ratio:.2f}x, ceiling {CEILING[dim]}x) at {dim}-d, {records} records"
+    margins: list[float] = []
+    ratios: list[float] = []
+    for pair in range(PAIRS):
+        order = ("batch", "writer") if pair % 2 == 0 else ("writer", "batch")
+        cpu = {arm: await _cpu(arm, dim, records, data) for arm in order}
+        margins.append(CEILING[dim] * cpu["batch"] - cpu["writer"])
+        ratios.append(cpu["writer"] / cpu["batch"])
+    verdict = decide(margins, materiality=0.0)
+    summary = (
+        f"{dim}-d, {records} record(s): writer/per-batch CPU ratios {', '.join(f'{r:.2f}' for r in ratios)}; "
+        f"margin to the {CEILING[dim]}x ceiling {verdict.mean:.3f} s, SE {verdict.se:.3f} s"
+    )
+    print(summary)
+    assert verdict.outcome == "pass", f"{verdict.reason}: {summary}"

@@ -13,7 +13,6 @@ import pytest
 from app.modules.transformers import embed_admission
 from app.modules.transformers.vector_budget import (
     batch_bytes,
-    point_charge,
     reset_vector_budget_for_tests,
     text_reserve,
     vector_budget,

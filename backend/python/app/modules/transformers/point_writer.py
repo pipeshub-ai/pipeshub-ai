@@ -19,12 +19,12 @@ import asyncio
 import contextvars
 import logging
 import time
-from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from app.core.org_context import spawn_in_request
 from app.exceptions.indexing_exceptions import VectorStoreError
 from app.exceptions.non_retryable import NonRetryableError
 from app.modules.transformers.vector_budget import (
@@ -38,12 +38,17 @@ from app.modules.transformers.vector_budget import (
     wire_take,
 )
 from app.services.messaging.precision_flip import PrecisionFlip
-from app.services.vector_db.models import VectorWriteNotCompleted
-from app.utils.error_class import failure_reason
 from app.services.vector_db.interface.vector_db import IVectorDBService
-from app.telemetry.modules.vector_write_metrics import VECTOR_WRITE_FLUSHES, VECTOR_WRITE_POINTS
+from app.services.vector_db.models import VectorWriteNotCompleted
+from app.telemetry.modules.vector_write_metrics import (
+    VECTOR_WRITE_FLUSHES,
+    VECTOR_WRITE_POINTS,
+)
+from app.utils.error_class import failure_reason
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Coroutine, Sequence
+
     from langchain_core.documents import Document
 
     from app.services.llm_gateway.limiter import ByteBudget, Reservation, WireSlots
@@ -329,9 +334,9 @@ class PointWriter:
                 return
             await asyncio.gather(*running, return_exceptions=True)
 
-    def _spawn(self, coro: Awaitable[None]) -> None:
+    def _spawn(self, coro: Coroutine[Any, Any, None]) -> None:
         assert self._loop is not None and self._ctx is not None, "the writer is not open"
-        task = self._loop.create_task(coro, context=self._ctx.copy())  # type: ignore[arg-type]
+        task = spawn_in_request(coro, context=self._ctx)  # the record's context, whoever triggers the flush
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
@@ -340,7 +345,7 @@ class PointWriter:
     def _arm_linger(self) -> None:
         if self._linger is None and self._buffered and self._linger_s > 0 and not self._closed:
             assert self._loop is not None and self._ctx is not None
-            self._linger = self._loop.create_task(self._linger_then_flush(), context=self._ctx.copy())
+            self._linger = spawn_in_request(self._linger_then_flush(), context=self._ctx)
 
     async def _linger_then_flush(self) -> None:
         try:
@@ -402,7 +407,7 @@ class PointWriter:
             logger.warning(
                 "vector_write.flush_failed",
                 extra={
-                    "flush_index": flush.index, "points": len(flush.points), "reason": failure_reason(exc),
+                    "flush_index": flush.index, "points": len(flush.points), "failure": failure_reason(exc),
                     "seconds": round(time.monotonic() - started, 3) if started is not None else None,
                 },
             )

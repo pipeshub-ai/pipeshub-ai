@@ -15,6 +15,7 @@ from app.modules.transformers.vectorstore import deterministic_point_id
 from app.services.messaging.precision_flip import PrecisionFlip, precision_flip_in
 from app.services.vector_db.collection_epoch import RESET_TOKEN_PREFIX, Fence
 from app.services.vector_db.collection_pin import FP32, INT8
+from tests.support.write_batch import write_batch
 from tests.unit.modules.transformers.test_fence_writers import (  # noqa: F401  (the fixture is used by name)
     ENTITIES,
     RECORDS,
@@ -29,7 +30,6 @@ from tests.unit.modules.transformers.test_vectorstore_precision_records import (
     _store,
 )
 from tests.unit.services.vector_db.test_collection_pin import _FakeDb
-from tests.support.write_batch import write_batch
 
 log = logging.getLogger("epoch-ids")
 

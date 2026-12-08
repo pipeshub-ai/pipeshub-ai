@@ -12,8 +12,8 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
-import openai
 import numpy as np
+import openai
 import pytest
 from langchain_core.documents import Document
 

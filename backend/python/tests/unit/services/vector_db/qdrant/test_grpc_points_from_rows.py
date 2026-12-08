@@ -111,11 +111,11 @@ def test_the_built_bytes_bound_what_a_built_flush_holds_in_memory(dim: int) -> N
     import gc
 
     import psutil
+    from qdrant_client import AsyncQdrantClient
 
     from app.modules.transformers import vector_budget as vb
-    from app.services.vector_db.qdrant.qdrant import QdrantService
     from app.services.vector_db.qdrant.config import QdrantConfig
-    from qdrant_client import AsyncQdrantClient
+    from app.services.vector_db.qdrant.qdrant import QdrantService
 
     svc = QdrantService(QdrantConfig(host="localhost", port=9, grpc_port=9))
     svc.client = AsyncQdrantClient(host="localhost", port=9, grpc_port=9, prefer_grpc=True, check_compatibility=False)

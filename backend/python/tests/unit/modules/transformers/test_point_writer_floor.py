@@ -26,10 +26,10 @@ class Store:
     def wire_costs(self) -> WireCosts:
         return GRPC
 
-    async def prepare_points(self, points):
+    async def prepare_points(self, points: list[VectorPoint]) -> list[VectorPoint]:
         return points
 
-    async def upsert_points(self, *, collection_name, points):
+    async def upsert_points(self, *, collection_name, points) -> None:
         self.in_store += 1
         self.max_in_store = max(self.max_in_store, self.in_store)
         self.sizes.append(len(points))
@@ -64,7 +64,7 @@ async def test_no_flush_is_granted_alone_for_being_larger_than_the_gate_at_the_f
     takes: list[int] = []
     real = wire.take
 
-    def spy(n):
+    def spy(n: int) -> object:
         takes.append(n)
         return real(n)
 
