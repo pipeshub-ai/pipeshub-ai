@@ -42,17 +42,21 @@ export function notifyAnswerFinishedInBackground(slotId: string, wasStopped: boo
   if (!slot?.convId || turnOfBranchSlot(slotId)) return;
 
   const inView = isSlotInView(slotId, activeSlotId);
-  const title = titleOf(slot.convId);
+  // A thread an edition shows inside another chat has no page of its own: that chat is its news, and opens at the answer.
+  const hostId = chatExtension.slot.hostOf(slot);
+  const chat = hostId ? slots[hostId] : slot;
+  if (!chat?.convId) return;
+  const title = titleOf(chat.convId);
   const href = buildChatHref({
-    agentId: slot.threadAgentId,
-    projectId: slot.projectId,
-    conversationId: slot.convId,
+    agentId: chat.threadAgentId,
+    projectId: chat.projectId,
+    conversationId: chat.convId,
     messageId: answerId,
   });
   // An extension may also tell a person who left the tab, not only the chat (a desktop notice).
   // Its failure must not cost the person the unread mark or the toast below.
   try {
-    const told: unknown = chatExtension.stream.onAnswerReady?.({ conversationId: slot.convId, answerId, href, inView, ...(title ? { title } : {}) });
+    const told: unknown = chatExtension.stream.onAnswerReady?.({ conversationId: chat.convId, answerId, href, inView, ...(title ? { title } : {}) });
     // An async hook fails by rejecting, not throwing: it gets the same warning, never an unhandled rejection.
     if (told instanceof Promise) told.catch((error: unknown) => console.warn('onAnswerReady failed', error));
   } catch (error) {
@@ -60,7 +64,7 @@ export function notifyAnswerFinishedInBackground(slotId: string, wasStopped: boo
   }
   if (inView) return;
 
-  markConversationUnread(slot.convId);
+  markConversationUnread(chat.convId);
 
   toast.info(i18n.t('chat.answerReady.title'), {
     ...(title ? { description: title } : {}),

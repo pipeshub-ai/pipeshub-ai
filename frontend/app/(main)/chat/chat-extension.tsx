@@ -164,6 +164,8 @@ export interface ChatExtension {
     isRetired(slot: ChatSlot): boolean;
     /** Shown beside the active slot: never evicted, and streamed at the active slot's rate. */
     isOnScreen(slot: ChatSlot, activeSlotId: string | null): boolean;
+    /** The slot of the chat this one is shown inside, if any: its finished answers open, and mark, that chat. */
+    hostOf(slot: ChatSlot): string | undefined;
   };
   send: {
     /** `true` when the send was taken over (held for later); nothing is streamed now. */
@@ -303,6 +305,7 @@ export const defaultChatExtension: ChatExtension = {
     ownerFields: () => NO_FIELDS,
     isRetired: () => false,
     isOnScreen: () => false,
+    hostOf: () => undefined,
   },
   send: {
     hold: () => false,
