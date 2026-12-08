@@ -377,3 +377,26 @@ async def test_a_warm_up_after_a_write_is_not_stopped_by_indexes_of_the_epoch_be
     with statements(monkeypatch) as seen:
         assert await _first_page(p, org, "u1") == await _live(p, org, "u1", monkeypatch)
     assert seen["kg.listing_classes"] == 0, dict(seen)
+
+
+async def test_a_warm_up_never_evicts_an_index_of_this_epoch_and_a_page_still_does(pg_db, monkeypatch) -> None:
+    """Two connectors' indexes of this epoch fill most of the cache, and app1's does not fit beside them. The warm-up builds app1's and keeps it only if it fits: evicting
+    one a page uses would only make that page build it again. A page's own build still keeps its index, least recently used out."""
+    p, org = prov(pg_db), new_org()
+    await _seed_viewers(p, pg_db, org)
+    monkeypatch.setattr(kg_read, "CLASSES_KEPT", kg_read._classes_kept())
+    with ctx(org):
+        assert await p.kh_warm_classes() == 1
+    size, epoch = kg_read.CLASSES_KEPT.used, await _epoch(pg_db, org)
+    monkeypatch.setattr(kg_read, "CLASSES_KEPT", kg_read._classes_kept())
+    others = [(org, -1), (org, -2)]      # keys no connector has: indexes of other connectors, of this epoch
+    for key in others:
+        assert kg_read.CLASSES_KEPT.keep(key, epoch, kg_read.OverBound(n=10**6, clauses=100))
+    monkeypatch.setattr(kg_read, "CLASS_CACHE_MAX", 200 + size - 1)
+    with ctx(org):
+        await p.kh_warm_classes()
+    assert all(kg_read.CLASSES_KEPT.at(key, epoch) is not None for key in others), kg_read.CLASSES_KEPT.by_key.keys()
+    with statements(monkeypatch) as seen:
+        assert await _first_page(p, org, "u1") == await _live(p, org, "u1", monkeypatch)
+    assert seen["kg.listing_classes"] == 1, dict(seen)
+    assert kg_read.CLASSES_KEPT.at(others[0], epoch) is None and len(kg_read.CLASSES_KEPT.by_key) == 2      # the page's build evicted the least recently used

@@ -425,7 +425,7 @@ class KhListingMixin(PgBase):
     async def kh_warm_classes(self) -> int:
         """The class index of each connector of the bound org that kg serves (``kg_read.connector_classes``, kept per kg epoch), built at the epoch kg holds now, so that
         a page finds it kept: else the first page of each process and epoch built it (for a connector of 49,000 classes, 43,000 literals read and 0.5 s of parsing, seconds
-        at 16 pages at once). The index holds nothing of a viewer. How many connectors have one kept for this epoch (a connector over CLASS_MAX keeps its count only)."""
+        at 16 pages at once). The index holds nothing of a viewer, and is kept only in the room the cache has left. How many connectors it built one for at this epoch (a connector over CLASS_MAX has its count only)."""
         if not kg_read.enabled():
             return 0
         org = current_org_id()
@@ -437,11 +437,12 @@ class KhListingMixin(PgBase):
             kg_read.CLASSES_KEPT.at((org, app["sk"]), epoch)
         n = 0
         for app in apps:
-            if kg_read.CLASSES_KEPT.used >= kg_read.CLASS_CACHE_MAX:      # full of indexes of this epoch: a warm-up would only evict what pages use
+            if kg_read.CLASSES_KEPT.used >= kg_read.CLASS_CACHE_MAX:      # full of indexes of this epoch
                 break
 
             async def build(tx: Tx, sk: int = app["sk"], app_id: str = app["id"]) -> bool:
-                return await kg_read.serves(tx, org, app_id) and await kg_read.connector_classes(tx, org, sk, CLASS_MAX) is not None
+                # never evicting: an index a page uses, put out for one nobody may ask for, would only be built again on that page's path
+                return await kg_read.serves(tx, org, app_id) and await kg_read.connector_classes(tx, org, sk, CLASS_MAX, evict=False) is not None
             n += await self._q(build, None)
         return n
 

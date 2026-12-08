@@ -1203,6 +1203,7 @@
   "tests/integration/graph_db/postgres/test_kg_capture.py::test_the_log_is_the_writers_own_organisations_and_a_service_cannot_log_for_another": 0.03,
   "tests/integration/graph_db/postgres/test_kg_class_cache.py::test_a_connector_turned_off_and_on_moves_no_epoch_and_lists_as_before": 0.63,
   "tests/integration/graph_db/postgres/test_kg_class_cache.py::test_a_warm_up_after_a_write_is_not_stopped_by_indexes_of_the_epoch_before": 0.56,
+  "tests/integration/graph_db/postgres/test_kg_class_cache.py::test_a_warm_up_never_evicts_an_index_of_this_epoch_and_a_page_still_does": 0.53,
   "tests/integration/graph_db/postgres/test_kg_class_cache.py::test_classes_read_after_a_write_the_unit_s_epoch_did_not_see_are_used_but_never_kept": 0.34,
   "tests/integration/graph_db/postgres/test_kg_class_cache.py::test_every_write_that_can_change_the_classes_reads_them_again_and_the_answer_is_a_fresh_one[class_change]": 0.41,
   "tests/integration/graph_db/postgres/test_kg_class_cache.py::test_every_write_that_can_change_the_classes_reads_them_again_and_the_answer_is_a_fresh_one[connector_deleted]": 0.6,

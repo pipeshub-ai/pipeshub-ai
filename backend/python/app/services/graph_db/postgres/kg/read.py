@@ -395,18 +395,20 @@ class EpochKept:
         self.by_key.move_to_end(key)
         return got[1]
 
-    def keep(self, key: Hashable, epoch: int, value: Any) -> bool:  # noqa: ANN401
+    def keep(self, key: Hashable, epoch: int, value: Any, *, evict: bool = True) -> bool:  # noqa: ANN401
         """Keep ``value`` (read at ``epoch``), evicting the least recently used. False when it is larger than the cap, or the cap is 0 (not kept). ``size`` must be positive,
-        or entries the cap cannot evict would pile up."""
+        or entries the cap cannot evict would pile up. ``evict=False``: kept only in the room left, never in place of another key's value."""
         with self._lock:
-            return self._keep(key, epoch, value)
+            return self._keep(key, epoch, value, evict=evict)
 
-    def _keep(self, key: Hashable, epoch: int, value: Any) -> bool:  # noqa: ANN401
+    def _keep(self, key: Hashable, epoch: int, value: Any, *, evict: bool = True) -> bool:  # noqa: ANN401
         got = self.by_key.get(key)
         if got is not None and got[0] > epoch:
             return True
         size, cap = self._size(value), self._cap()
         if cap <= 0 or size > cap:
+            return False
+        if not evict and self.used - (self._size(got[1]) if got is not None else 0) + size > cap:
             return False
         if got is not None:
             self._drop(key)
@@ -465,10 +467,10 @@ def _index(doc: str, answers: dict[Any, tuple[str, bool]]) -> ClassIndex:
 _BUILDING: dict[tuple[int, str, int, int, int], tuple[asyncio.Event, list[ClassIndex | None]]] = {}
 
 
-async def connector_classes(tx: Tx, org: str, app_sk: int, bound: int, *, sorts_off_held: bool = False) -> ClassIndex | None:
+async def connector_classes(tx: Tx, org: str, app_sk: int, bound: int, *, sorts_off_held: bool = False, evict: bool = True) -> ClassIndex | None:
     """The index of the connector's classes at the epoch this unit reads: kept from an earlier unit of that epoch, built by one this unit waited for, or read
     (:data:`CLASSES_AT` and the literals they name) and built. None when the connector has more than ``bound`` classes (that count is kept for the epoch too: :class:`OverBound`).
-    ``sorts_off_held``: the caller's unit already reads with sorts off."""
+    ``sorts_off_held``: the caller's unit already reads with sorts off. ``evict=False`` (a warm-up): the index is kept only in the room the cache has left."""
     epoch = await tx.fetchval(EPOCH, org)
     # a count kept for a lower bound than this caller's says nothing of this one: read again
     if (ix := CLASSES_KEPT.at((org, app_sk), epoch)) is not None and (ix.n > bound or not isinstance(ix, OverBound)):
@@ -485,14 +487,14 @@ async def connector_classes(tx: Tx, org: str, app_sk: int, bound: int, *, sorts_
     mine: tuple[asyncio.Event, list[ClassIndex | None]] = (asyncio.Event(), [])
     _BUILDING.setdefault(key, mine)
     try:
-        return await _build(tx, org, app_sk, bound, epoch, mine[1], sorts_off_held=sorts_off_held)
+        return await _build(tx, org, app_sk, bound, epoch, mine[1], sorts_off_held=sorts_off_held, evict=evict)
     finally:
         mine[0].set()                                          # built, or not (a failed read, a statement of another epoch): a waiter builds it itself
         if _BUILDING.get(key) is mine:
             del _BUILDING[key]
 
 
-async def _build(tx: Tx, org: str, app_sk: int, bound: int, epoch: int, out: list[ClassIndex | None], *, sorts_off_held: bool) -> ClassIndex | None:
+async def _build(tx: Tx, org: str, app_sk: int, bound: int, epoch: int, out: list[ClassIndex | None], *, sorts_off_held: bool, evict: bool) -> ClassIndex | None:
     """:func:`connector_classes` read and built in this unit, kept when every statement saw ``epoch``, and then also put in ``out`` for the units waiting for it."""
     CLASS_CACHE.inc("miss")
     # The connector's classes are read in the order of their index with sorts off (as the literals after them are), so the plan is that index whatever the statistics say:
@@ -503,7 +505,7 @@ async def _build(tx: Tx, org: str, app_sk: int, bound: int, epoch: int, out: lis
         got = await tx.fetchrow(CLASSES_AT, org, app_sk, bound + 1)
         if got["n"] > bound:
             if got["epoch"] == epoch:                          # a count of this epoch's snapshot: a connector over the bound is not counted again until a write
-                CLASSES_KEPT.keep((org, app_sk), epoch, OverBound(got["n"]))
+                CLASSES_KEPT.keep((org, app_sk), epoch, OverBound(got["n"]), evict=evict)
                 out.append(None)
             return None
         epochs.add(got["epoch"])
@@ -521,7 +523,7 @@ async def _build(tx: Tx, org: str, app_sk: int, bound: int, epoch: int, out: lis
     if epochs != {epoch}:
         CLASS_CACHE.inc("stale")                               # a statement saw a write the epoch read did not (read committed): used for this unit only
         return ix
-    if not CLASSES_KEPT.keep((org, app_sk), epoch, ix):
+    if not CLASSES_KEPT.keep((org, app_sk), epoch, ix, evict=evict):
         CLASS_CACHE.inc("full")
     out.append(ix)                                             # handed over from the build itself, not only from the cache, which keeps nothing more once it is full
     return ix
