@@ -1526,9 +1526,9 @@ class _FakePage:
         return self._tables
 
 
-def test_a_candidate_is_matched_by_its_exact_overlap_with_the_box_before_the_cell_count_breaks_ties() -> None:
+def test_a_candidate_must_reach_the_cutoff_by_its_exact_overlap() -> None:
     target = (0.0, 0.0, 100.0, 100.0)
-    # IoU 0.501 and 0.496 both round to 0.50; the second has more cells
+    # IoU 0.501 and 0.496 both round to 0.50, and the second has more cells, but it is below the cutoff
     good = _FakeTable((0.0, 0.0, 100.0, 50.1), cells=4)
     bad = _FakeTable((0.0, 0.0, 100.0, 49.6), cells=40)
     assert round(ola._iou(good.bbox, target), 2) == round(ola._iou(bad.bbox, target), 2)
@@ -1537,6 +1537,21 @@ def test_a_candidate_is_matched_by_its_exact_overlap_with_the_box_before_the_cel
     assert grid is not None and grid[0][0] is good
     with patch.object(ola, "_table_grid_by_words", side_effect=lambda t, **kw: [[t]]):
         assert ola._extract_table_by_words(_FakePage([bad]), None, target) is None
+
+
+def test_candidates_past_the_cutoff_rank_by_overlap_to_two_places_then_by_cell_count() -> None:
+    target = (0.0, 0.0, 100.0, 100.0)
+    # both pass the cutoff and round to 0.50: the one with more cells wins over the slightly higher IoU
+    closer = _FakeTable((0.0, 0.0, 100.0, 50.4), cells=4)
+    fuller = _FakeTable((0.0, 0.0, 100.0, 50.1), cells=40)
+    assert ola._iou(closer.bbox, target) > ola._iou(fuller.bbox, target) >= ola._TARGET_MIN_IOU
+    assert round(ola._iou(closer.bbox, target), 2) == round(ola._iou(fuller.bbox, target), 2)
+    # a clearly better overlap still wins over more cells
+    best = _FakeTable((0.0, 0.0, 100.0, 60.0), cells=4)
+    for tables, want in (([closer, fuller], fuller), ([fuller, closer], fuller), ([fuller, best], best)):
+        with patch.object(ola, "_table_grid_by_words", side_effect=lambda t, **kw: [[t]]):
+            grid = ola._extract_table_by_words(_FakePage(tables), None, target)
+        assert grid is not None and grid[0][0] is want
 
 
 
