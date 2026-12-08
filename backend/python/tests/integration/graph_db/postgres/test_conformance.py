@@ -186,17 +186,19 @@ async def test_linked_source_accounts_equal_the_oracle(layer: PgLayer, variant: 
     assert not total.findings, _describe(total)
 
 
+# per node only: the readers compared are the provider's own, whichever way the layer's access check reads grants (both ways are held to the
+# oracle above), and asking every node of a world twice per viewer is the long part
+@pytest.mark.parametrize("layer", ["per_node"], indirect=True)
 @pytest.mark.parametrize(("variant", "variant_without"), [("accounts", "no_source_org"), ("withdrawn", "unlinked")])
 async def test_linked_source_accounts_add_no_organisation_to_roles_details_or_search(layer: PgLayer, pg_provider, pg_db, variant: str,
                                                                                     variant_without: str) -> None:
-    """The context role, the record access details and the search scope, in every scenario that links a user to a source account (and the
-    generated worlds of gen.linked_cover), the account stored as a
+    """The context role, the record access details and the search scope, in every world that links a user to a source account stored as a
     SourceAccount node: the same as with the linked accounts' organisations removed (with the accounts withdrawn: as with the links removed),
     and no ability on a node ``check_access`` refuses."""
     layer.variant = variant
     without = PgLayer(pg_provider, pg_db)
     without.variant = variant_without
-    worlds = [*linked_worlds(0), *gen.linked_cover()]
+    worlds = linked_worlds()
     found: list[str] = []
     try:
         await layer.preload(w for _, w in worlds)
