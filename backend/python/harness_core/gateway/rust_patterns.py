@@ -8,16 +8,31 @@ own engine: ``str_schema(pattern=...)`` searches the text, as ``jsonschema`` doe
 
 The schema is not rewritten. ``jsonschema`` keeps resolving ``$ref`` and ``$dynamicRef`` as it always did, and a
 message shows the author's pattern untouched.
+
+What is not pydantic's reading, on purpose:
+
+* A pattern the Rust engine cannot compile (a lookaround, a backreference, ``\\Z``) is matched with Python's ``re``,
+  as this gateway did before, and logged with the tool's name. Python's ``$`` then still matches before a final
+  newline for that pattern, which zod refuses; no first-party schema uses such a pattern.
+* A pattern neither engine compiles is not enforced (logged); every other keyword still is.
+* Compiled Rust patterns can be large (``\\w{209}`` is about 11 MiB), so they are held with the tool's validator and
+  freed with it, and a tool may hold only a bounded estimated weight of them (``_WEIGHT_BUDGET``): the rest use
+  Python's ``re``, which stores a counted repeat compactly.
+* Draft 2019-09 keeps jsonschema's own ``unevaluatedProperties`` walk (it follows ``$recursiveRef``), whose
+  ``patternProperties`` keys are matched by Python's ``re``.
 """
 
 from __future__ import annotations
 
 import logging
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import cache, lru_cache
 from typing import TYPE_CHECKING, Any, cast
 
 import attrs
+from jsonschema import _keywords
 from jsonschema._utils import extras_msg, is_valid
 from jsonschema.exceptions import ValidationError
 from jsonschema.validators import extend, validator_for
@@ -25,47 +40,141 @@ from pydantic_core import SchemaError, SchemaValidator, core_schema
 from pydantic_core import ValidationError as _PydanticValidationError
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Iterable, Iterator, Mapping
 
 
 _log = logging.getLogger(__name__)
 
 
-_PATTERN_CACHE = 1024
+# Instances, not schema: a field called ``pattern`` in an example or a default is data.
+SCHEMA_DATA_KEYWORDS = frozenset({"examples", "default", "const", "enum"})
+# Keywords whose value maps a name the author chose to a subschema: ``pattern`` there is a field.
+SCHEMA_NAME_MAPS = frozenset(
+    {"properties", "$defs", "definitions", "dependentSchemas", "dependencies"}
+)
+
+_AD_HOC_CACHE = 16
+_MAX_PATTERN_LENGTH = 2048
+_MAX_PATTERNS_PER_TOOL = 64
+# An estimate, not a measurement: a Unicode class repeated n times compiles to about n x 50 KiB in the Rust engine,
+# up to its own 10 MiB limit. 400 units is about 40 MiB of compiled patterns for one tool.
+_WEIGHT_BUDGET = 400
+_UNICODE_CLASS = re.compile(r"\\[wWpP]|\[\[:|\(\?i")
+_REPEAT = re.compile(r"\{(\d+)(?:,(\d*))?\}")
+
+Program = SchemaValidator | re.Pattern[str] | None
 
 
-@lru_cache(maxsize=_PATTERN_CACHE)
-def _compiled(pattern: str) -> SchemaValidator | None:
+def _rust(pattern: str) -> SchemaValidator | None:
     try:
         return SchemaValidator(core_schema.str_schema(pattern=pattern))
     except SchemaError:
         return None
 
 
-@lru_cache(maxsize=_PATTERN_CACHE)
-def _fallback(pattern: str) -> re.Pattern[str] | None:
+def _python(pattern: str, tool: str | None) -> re.Pattern[str] | None:
     """The pattern in Python's ``re``, for what the Rust engine cannot compile (a lookaround, a backreference)."""
+    fields = {"tool_name": tool or "", "pattern_length": len(pattern)}
     try:
         program = re.compile(pattern)
     except re.error:
-        _log.warning(
-            "gateway.pattern_uncompilable", extra={"pattern_length": len(pattern)}
-        )
+        _log.warning("gateway.pattern_uncompilable", extra=fields)
         return None
-    _log.warning("gateway.pattern_unsupported", extra={"pattern_length": len(pattern)})
+    _log.warning("gateway.pattern_unsupported", extra=fields)
     return program
+
+
+def _weight(pattern: str) -> int:
+    """The estimated cost of compiling ``pattern`` in the Rust engine, in the units of ``_WEIGHT_BUDGET``."""
+    if not _UNICODE_CLASS.search(pattern):
+        return 0
+    weight = 1
+    for low, high in _REPEAT.findall(pattern):
+        weight *= max(int(high) if high else int(low), 1)
+        weight = min(weight, 10**6)
+    return weight
+
+
+class PatternTable:
+    """The compiled patterns of one tool's schema, held with its validator and freed with it."""
+
+    def __init__(self, patterns: Iterable[str], tool: str) -> None:
+        self.programs: dict[str, Program] = {}
+        spent = 0
+        for pattern in dict.fromkeys(patterns):
+            weight = _weight(pattern)
+            heavy = (
+                len(self.programs) >= _MAX_PATTERNS_PER_TOOL
+                or len(pattern) > _MAX_PATTERN_LENGTH
+                or spent + weight > _WEIGHT_BUDGET
+            )
+            program = None if heavy else _rust(pattern)
+            if program is None:
+                self.programs[pattern] = _python(pattern, tool)
+            else:
+                spent += weight
+                self.programs[pattern] = program
+
+
+@lru_cache(maxsize=_AD_HOC_CACHE)
+def _ad_hoc(pattern: str) -> Program:
+    return _rust(pattern) or _python(pattern, None)
+
+
+_active: ContextVar[PatternTable | None] = ContextVar(
+    "rust_patterns_active", default=None
+)
+
+
+@contextmanager
+def using(table: PatternTable) -> Iterator[None]:
+    """Match the patterns of one tool's schema from ``table`` for the duration of a check."""
+    token = _active.set(table)
+    try:
+        yield
+    finally:
+        _active.reset(token)
+
+
+def schema_patterns(node: object, *, names: bool = False) -> Iterator[str]:
+    """Every ``pattern`` and ``patternProperties`` key in a schema, leaving out values that are data, not schema."""
+    if isinstance(node, list):
+        for item in cast("list[object]", node):
+            yield from schema_patterns(item)
+    elif isinstance(node, dict):
+        for key, value in cast("dict[str, object]", node).items():
+            if names:
+                yield from schema_patterns(value)
+            elif key in SCHEMA_DATA_KEYWORDS:
+                continue
+            elif key == "pattern" and isinstance(value, str):
+                yield value
+            elif key == "patternProperties" and isinstance(value, dict):
+                for name, sub in cast("dict[str, object]", value).items():
+                    yield name
+                    yield from schema_patterns(sub)
+            else:
+                yield from schema_patterns(
+                    value, names=key in SCHEMA_NAME_MAPS and isinstance(value, dict)
+                )
 
 
 def matches(pattern: str, text: str) -> bool:
     """Whether ``pattern`` matches somewhere in ``text``, as pydantic's ``str_schema(pattern=...)`` reads it.
 
-    A pattern the Rust engine cannot compile is matched with Python's ``re``, as this gateway always did, and logged.
-    Only a pattern that neither engine compiles is not enforced (logged too): it cannot be judged at all.
+    The pattern is looked up in the table of the tool being checked; one that is not there (a direct call) is
+    compiled into a small shared cache.
     """
-    program = _compiled(pattern)
+    table = _active.get()
+    program = (
+        table.programs[pattern]
+        if table and pattern in table.programs
+        else _ad_hoc(pattern)
+    )
     if program is None:
-        fallback = _fallback(pattern)
-        return True if fallback is None else fallback.search(text) is not None
+        return True
+    if isinstance(program, re.Pattern):
+        return program.search(text) is not None
     try:
         program.validate_python(text)
     except _PydanticValidationError:
@@ -237,7 +346,13 @@ def with_rust_patterns(cls: type[Any]) -> type[Any]:
         "additionalProperties": _additional_properties,
         "unevaluatedProperties": _unevaluated_properties,
     }
-    # Only the keywords the draft has: `unevaluatedProperties` must not start to apply in draft-07.
+    # Only the keywords the draft has, and `unevaluatedProperties` only where it is the 2020-12 one: draft 2019-09's
+    # walk follows `$recursiveRef`, which the copy below does not, so that draft keeps jsonschema's own.
+    if (
+        cls.VALIDATORS.get("unevaluatedProperties")
+        is not _keywords.unevaluatedProperties
+    ):
+        del keywords["unevaluatedProperties"]
     extended = extend(cls, {k: f for k, f in keywords.items() if k in cls.VALIDATORS})
     # Not a subclass: jsonschema replaces `evolve` on any subclass of one of its validators, and warns.
     extended.evolve = _evolve  # type: ignore[method-assign]
@@ -245,4 +360,12 @@ def with_rust_patterns(cls: type[Any]) -> type[Any]:
     return extended
 
 
-__all__ = ["matches", "with_rust_patterns"]
+__all__ = [
+    "SCHEMA_DATA_KEYWORDS",
+    "SCHEMA_NAME_MAPS",
+    "PatternTable",
+    "matches",
+    "schema_patterns",
+    "using",
+    "with_rust_patterns",
+]

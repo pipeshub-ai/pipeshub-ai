@@ -279,10 +279,74 @@ def test_unevaluated_properties_agrees_with_stock_jsonschema_where_the_engines_a
     assert (ArgumentCheck().check("tool", document, instance) == ()) is stock
 
 
-def test_the_compiled_pattern_cache_is_bounded() -> None:
+def test_compiled_patterns_are_held_with_the_tools_validator_and_freed_with_it() -> (
+    None
+):
+    import gc
+    import weakref
+
     from harness_core.gateway import rust_patterns
 
-    assert rust_patterns._compiled.cache_info().maxsize is not None  # pyright: ignore[reportPrivateUsage]
+    check = ArgumentCheck()
+    check.check("tool", _schema("^a$"), {"path": "a"})
+    table = check._compiled["tool"][2]  # pyright: ignore[reportPrivateUsage]
+    assert table is not None and "^a$" in table.programs
+    ref = weakref.ref(table)
+    del table
+    check.check(
+        "tool", _schema("^b$"), {"path": "b"}
+    )  # the schema changed: the old table goes
+    gc.collect()
+    assert ref() is None
+    assert rust_patterns._ad_hoc.cache_info().maxsize == 16  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_tool_cannot_make_the_gateway_hold_an_unbounded_weight_of_compiled_patterns() -> (
+    None
+):
+    """``\\w{209}`` compiles to about 11 MiB in the Rust engine: a schema of many such patterns must not be held."""
+    from harness_core.gateway import rust_patterns
+
+    heavy = [rf"\w{{{n}}}x" for n in range(100, 140)]
+    schema = {
+        "type": "object",
+        "properties": {
+            f"p{i}": {"type": "string", "pattern": p} for i, p in enumerate(heavy)
+        },
+    }
+    check = ArgumentCheck()
+    check.check("tool", schema, {})
+    table = check._compiled["tool"][2]  # pyright: ignore[reportPrivateUsage]
+    assert table is not None
+    in_rust = [
+        p
+        for p, program in table.programs.items()
+        if not isinstance(program, re.Pattern)
+    ]
+    weight = sum(rust_patterns._weight(p) for p in in_rust)  # pyright: ignore[reportPrivateUsage]
+    assert weight <= rust_patterns._WEIGHT_BUDGET  # pyright: ignore[reportPrivateUsage]
+    assert len(in_rust) < len(heavy)
+    # Those held in Python's re are still enforced.
+    assert check.check("tool", schema, {"p39": "!"}) != ()
+    assert check.check("tool", schema, {"p39": "a" * 139 + "x"}) == ()
+
+
+def test_a_pattern_per_tool_count_and_length_are_bounded() -> None:
+    from harness_core.gateway import rust_patterns
+
+    many = {f"p{i}": {"type": "string", "pattern": f"^k{i}$"} for i in range(200)}
+    table = rust_patterns.PatternTable([f["pattern"] for f in many.values()], "tool")
+    in_rust = [
+        p
+        for p, program in table.programs.items()
+        if not isinstance(program, re.Pattern)
+    ]
+    assert len(in_rust) == 64
+    long_pattern = "^" + "a" * 3000 + "$"
+    assert isinstance(
+        rust_patterns.PatternTable([long_pattern], "tool").programs[long_pattern],
+        re.Pattern,
+    )
 
 
 def test_pattern_properties_names_are_matched_with_the_same_engine() -> None:
@@ -342,30 +406,144 @@ def test_a_dynamic_ref_to_a_pattern_properties_key_resolves() -> None:
     assert ArgumentCheck().check("tool", schema, {"r": "s"}) != ()
 
 
-def test_one_call_that_reaches_an_unresolvable_ref_does_not_switch_the_check_off() -> (
+_BROKEN = {
+    "type": "object",
+    "required": ["cmd"],
+    "properties": {
+        "cmd": {"type": "string", "pattern": "^(ls|cat)$"},
+        "n": {"type": "integer", "maximum": 10},
+        "debug": {"$ref": "#/$defs/missing"},
+    },
+    "additionalProperties": False,
+}
+
+
+def test_a_schema_with_a_broken_ref_is_judged_once_for_every_call_not_per_call() -> (
     None
 ):
+    """A call must not be able to switch the check off by sending the key that reaches the broken ``$ref``."""
+    check = ArgumentCheck()
+    bad = {"cmd": "rm -rf /", "n": 999, "evil": 1}
+    first = check.check("tool", _BROKEN, bad)
+    with_debug = check.check("tool", _BROKEN, {**bad, "debug": 0})
+    only_debug = check.check("tool", _BROKEN, {"debug": 0})
+    # One verdict for the schema, whatever the call: it is unreadable, as an unreadable schema always was.
+    assert first == with_debug == only_debug
+    assert check.readable("tool", _BROKEN) is False
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {
+            "type": "object",
+            "anyOf": [
+                {"properties": {"x": {"$ref": "#/$defs/missing"}}},
+                {"required": ["y"]},
+            ],
+        },
+        {
+            "type": "object",
+            "if": {"required": ["a"]},
+            "then": {"properties": {"b": {"$ref": "#/$defs/missing"}}},
+            "unevaluatedProperties": False,
+        },
+        {"type": "object", "properties": {"r": {"$dynamicRef": "#nowhere"}}},
+        {
+            "type": "object",
+            "properties": {"r": {"$ref": "https://example.invalid/schema.json"}},
+        },
+        {
+            "type": "object",
+            "$defs": {
+                "d": {
+                    "$id": "https://example.test/d.json",
+                    "properties": {"q": {"$ref": "#/nope"}},
+                }
+            },
+            "properties": {"r": {"$ref": "#/$defs/d"}},
+        },
+    ],
+)
+def test_every_kind_of_broken_ref_makes_the_schema_unreadable_up_front(
+    schema: dict[str, Any],
+) -> None:
+    check = ArgumentCheck()
+    assert check.readable("tool", schema) is False
+    for call in ({}, {"x": 1}, {"a": 1, "b": 2}, {"y": 1}, {"r": 1}, {"zzz": 1}):
+        assert check.check("tool", schema, call) == ()
+
+
+def test_a_ref_that_resolves_in_its_own_scope_keeps_the_schema_readable() -> None:
     schema = {
         "type": "object",
-        "properties": {
-            "x": {"type": "string", "pattern": "^a$"},
-            "rare": {"$ref": "#/$defs/missing"},
+        "$defs": {
+            "d": {
+                "$id": "https://example.test/d.json",
+                "$defs": {"leaf": {"type": "integer"}},
+                "properties": {"q": {"$ref": "#/$defs/leaf"}},
+            }
         },
+        "properties": {"r": {"$ref": "#/$defs/d"}},
     }
     check = ArgumentCheck()
-    assert check.check("tool", schema, {"x": "b"}) != ()
-    assert check.check("tool", schema, {"rare": 1}) == ()
-    assert check.check("tool", schema, {"x": "b"}) != ()
-    assert check.check("tool", schema, {"x": "a"}) == ()
+    assert check.readable("tool", schema) is True
+    assert check.check("tool", schema, {"r": {"q": "x"}}) != ()
+    assert check.check("tool", schema, {"r": {"q": 1}}) == ()
 
 
-def test_a_ref_that_points_nowhere_is_logged(caplog: pytest.LogCaptureFixture) -> None:
-    schema = {"type": "object", "properties": {"r": {"$ref": "#/$defs/missing"}}}
+def test_a_schema_with_a_broken_ref_is_logged_once_with_the_tool_name(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     with caplog.at_level(logging.WARNING):
-        assert ArgumentCheck().check("tool", schema, {"r": 1}) == ()
-    assert any(
-        r.getMessage() == "gateway.arguments_unresolvable_ref" for r in caplog.records
-    )
+        check = ArgumentCheck()
+        for _ in range(3):
+            check.check("my_tool", _BROKEN, {"cmd": "x"})
+    lines = [r for r in caplog.records if r.getMessage() == "gateway.schema_unreadable"]
+    assert len(lines) == 1 and lines[0].tool_name == "my_tool"  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def test_a_remote_ref_is_never_fetched() -> None:
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    requests: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            requests.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"type": "integer"}')
+
+        def log_message(self, *args: object) -> None:
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/secret"
+        schema = {"type": "object", "properties": {"r": {"$ref": url}}}
+        check = ArgumentCheck()
+        assert check.check("tool", schema, {"r": "x"}) == ()
+        assert check.readable("tool", schema) is False
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+    assert requests == []
+
+
+def test_a_pattern_that_falls_back_to_pythons_re_is_logged_with_the_tool_name(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        ArgumentCheck().check("my_tool", _schema("^a(?=b)"), {"path": "ab"})
+    (line,) = [
+        r for r in caplog.records if r.getMessage() == "gateway.pattern_unsupported"
+    ]
+    assert line.tool_name == "my_tool"  # pyright: ignore[reportAttributeAccessIssue]
 
 
 @pytest.mark.parametrize("pattern", ["^a$", "^a\\\\Z", "^[a-z]+$", "(^a$|b)"])
@@ -466,13 +644,9 @@ _VALUE = st.lists(
 def test_fuzz_the_gateway_agrees_with_pydantic_on_every_pattern(
     pattern: str, values: list[str]
 ) -> None:
-    try:
-        re.compile(pattern)
-    except re.error:
-        return  # check_schema refuses it: the schema is unreadable
     pydantic = _pydantic(pattern)
     if pydantic is None:
-        return  # Rust has no such construct; covered above
+        return  # Rust has no such construct (Python's re is the fallback, covered above)
     schema = _schema(pattern)
     names = {
         "type": "object",

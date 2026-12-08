@@ -23,9 +23,17 @@ from typing import TYPE_CHECKING, Any, Final, cast
 from jsonschema import Draft202012Validator, FormatChecker, SchemaError
 from jsonschema import exceptions as _exceptions
 from jsonschema.validators import validator_for
+from referencing import Registry, Resource
 from referencing.exceptions import Unresolvable
+from referencing.jsonschema import DRAFT202012
 
-from harness_core.gateway.rust_patterns import with_rust_patterns
+from harness_core.gateway.rust_patterns import (
+    SCHEMA_DATA_KEYWORDS,
+    PatternTable,
+    schema_patterns,
+    using,
+    with_rust_patterns,
+)
 from harness_core.tools.base import fuzzy_match_enum
 
 if TYPE_CHECKING:
@@ -241,27 +249,70 @@ def _lenient(schema: Mapping[str, object], value: object) -> object:
     return value
 
 
+_REFERENCES = ("$ref", "$dynamicRef")
+
+
+def _refs_resolve(node: object, resolver: object) -> bool:
+    """Whether every ``$ref`` and ``$dynamicRef`` in the schema resolves, in its own scope (a ``$id`` rebases it)."""
+    here = cast("Any", resolver)
+    if isinstance(node, list):
+        return all(_refs_resolve(item, here) for item in cast("list[object]", node))
+    if not isinstance(node, dict):
+        return True
+    members = cast("dict[str, object]", node)
+    if "$id" in members:
+        here = here.in_subresource(Resource.from_contents(members, default_specification=DRAFT202012))
+    for keyword in _REFERENCES:
+        target = members.get(keyword)
+        if isinstance(target, str):
+            try:
+                here.lookup(target)
+            except Unresolvable:
+                return False
+    return all(
+        _refs_resolve(value, here)
+        for key, value in members.items()
+        if key not in SCHEMA_DATA_KEYWORDS
+    )
+
+
 class ArgumentCheck:
     """Validators compiled once per tool schema; ``check`` answers ``()`` for valid arguments."""
 
     def __init__(self) -> None:
-        self._compiled: dict[str, tuple[Mapping[str, JsonValue], Validator | None]] = {}
+        self._compiled: dict[str, tuple[Mapping[str, JsonValue], Validator | None, PatternTable | None]] = {}
 
     def _validator(self, name: str, schema: Mapping[str, JsonValue]) -> Validator | None:
+        return self._entry(name, schema)[0]
+
+    def _entry(
+        self, name: str, schema: Mapping[str, JsonValue]
+    ) -> tuple[Validator | None, PatternTable | None]:
         cached = self._compiled.get(name)
         if cached is not None and cached[0] == schema:
-            return cached[1]
+            return cached[1], cached[2]
         document = dict(schema)
         # `pattern` and `patternProperties` are matched with the engine pydantic uses (rust_patterns).
         cls = with_rust_patterns(validator_for(document, default=Draft202012Validator))
+        validator: Validator | None = None
+        table: PatternTable | None = None
         try:
             # Not the `regex` format: a pattern Rust reads and Python's `re` does not (`^a$*`) is still a pattern.
             cls.check_schema(document, format_checker=_SCHEMA_FORMATS)
-            validator: Validator | None = cls(document, format_checker=FormatChecker())
+            # An empty registry: a remote `$ref` is never fetched (it would be an outbound request made on a
+            # sender's say-so, on the event loop), it is just a `$ref` that does not resolve.
+            candidate = cls(document, format_checker=FormatChecker(), registry=Registry())
+            # Readable is decided here, for the schema, never per call: a call that can reach a broken `$ref` must not
+            # be able to turn the tool's argument check off by choosing to.
+            if _refs_resolve(document, cast("Any", candidate)._resolver):
+                validator = candidate
+                table = PatternTable(schema_patterns(document), name)
+            else:
+                _log.warning("gateway.schema_unreadable", extra={"tool_name": name, "reason": "unresolvable_ref"})
         except SchemaError:
-            validator = None
-        self._compiled[name] = (schema, validator)
-        return validator
+            pass
+        self._compiled[name] = (schema, validator, table)
+        return validator, table
 
     def readable(self, name: str, schema: Mapping[str, JsonValue]) -> bool:
         return self._validator(name, schema) is not None
@@ -269,18 +320,13 @@ class ArgumentCheck:
     def check(
         self, name: str, schema: Mapping[str, JsonValue], arguments: Mapping[str, JsonValue]
     ) -> tuple[FieldError, ...]:
-        validator = self._validator(name, schema)
-        if validator is None:
+        validator, table = self._entry(name, schema)
+        if validator is None or table is None:
             return ()
         found: list[FieldError] = []
-        try:
+        with using(table):
             for error in validator.iter_errors(cast("dict[str, Any]", _lenient(schema, dict(arguments)))):
                 found.extend(e for e in _field_errors(error) if e not in found)
-        except Unresolvable:
-            # A `$ref` that points nowhere: this call is not judged, and the next one is judged afresh. Nothing is
-            # cached, so one call that reaches the broken branch cannot switch the check off for the tool.
-            _log.warning("gateway.arguments_unresolvable_ref", extra={"tool_name": name})
-            return ()
         return tuple(sorted(found, key=lambda e: e.field)[:MAX_FIELD_ERRORS])
 
 

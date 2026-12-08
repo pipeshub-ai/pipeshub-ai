@@ -1,0 +1,212 @@
+"""The gateway keeps a copy of jsonschema's 2020-12 evaluated-keys walk (``rust_patterns._evaluated_keys``) so that
+``unevaluatedProperties`` matches ``patternProperties`` keys with the same engine as everything else. This file
+holds that copy to jsonschema: it fails loudly when jsonschema changes what was copied, and compares the gateway's
+verdicts with stock jsonschema's on random schemas, in 2020-12 and in 2019-09 (which keeps the stock keyword).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import inspect
+from typing import TYPE_CHECKING, Any, cast
+
+import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+from jsonschema import (
+    Draft7Validator,
+    Draft201909Validator,
+    Draft202012Validator,
+    _keywords,
+    _legacy_keywords,
+    _utils,
+)
+
+from harness_core.gateway.arguments import ArgumentCheck
+from harness_core.gateway.rust_patterns import with_rust_patterns
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+# jsonschema 4.26.0. A change in any of these means the copy in rust_patterns._evaluated_keys (and the choice of
+# which drafts it replaces) must be looked at again: re-sync it, then update the hash.
+_PINNED = {
+    "_utils.find_evaluated_property_keys_by_schema": (
+        _utils.find_evaluated_property_keys_by_schema,
+        "fe1e0b232f7b2709ad35d46445f23dee785e6998c1570e168a5ab93dcf0b3350",
+    ),
+    "_legacy_keywords.find_evaluated_property_keys_by_schema": (
+        _legacy_keywords.find_evaluated_property_keys_by_schema,
+        "16f0e54ce87ffb770d23874772c4450370cc93b48cdd203d90fe71caf94b570e",
+    ),
+    "_utils.extras_msg": (
+        _utils.extras_msg,
+        "91eee8621bc185cb9769debf358e58e26b63d7c061b958a4f168df6cc17648b7",
+    ),
+    "_utils.is_valid": (
+        _utils.is_valid,
+        "1a68a5aa2a7286398f8e15499b2182553c37c2f9bac7b7058fa415c9c9cd6197",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_PINNED))
+def test_the_jsonschema_helpers_the_gateway_copied_have_not_changed(name: str) -> None:
+    function, expected = _PINNED[name]
+    actual = hashlib.sha256(inspect.getsource(function).encode()).hexdigest()
+    assert actual == expected, (
+        f"jsonschema changed {name}: re-sync rust_patterns._evaluated_keys, then update the hash"
+    )
+
+
+def test_the_keywords_the_gateway_replaces_are_the_ones_it_was_written_against() -> (
+    None
+):
+    assert (
+        Draft202012Validator.VALIDATORS["unevaluatedProperties"]
+        is _keywords.unevaluatedProperties
+    )
+    assert (
+        Draft201909Validator.VALIDATORS["unevaluatedProperties"]
+        is _legacy_keywords.unevaluatedProperties_draft2019
+    )
+    assert "unevaluatedProperties" not in Draft7Validator.VALIDATORS
+    for draft in (Draft7Validator, Draft201909Validator, Draft202012Validator):
+        assert draft.VALIDATORS["pattern"] is _keywords.pattern
+        assert draft.VALIDATORS["patternProperties"] is _keywords.patternProperties
+        assert (
+            draft.VALIDATORS["additionalProperties"] is _keywords.additionalProperties
+        )
+
+
+def test_draft_2019_09_keeps_jsonschemas_own_unevaluated_properties_walk() -> None:
+    assert (
+        with_rust_patterns(Draft201909Validator).VALIDATORS["unevaluatedProperties"]
+        is _legacy_keywords.unevaluatedProperties_draft2019
+    )
+    assert with_rust_patterns(Draft202012Validator).VALIDATORS[
+        "unevaluatedProperties"
+    ] is not (_keywords.unevaluatedProperties)
+    assert "unevaluatedProperties" not in with_rust_patterns(Draft7Validator).VALIDATORS
+
+
+def _verdict(document: dict[str, Any], instance: dict[str, Any]) -> bool:
+    return ArgumentCheck().check("tool", document, instance) == ()
+
+
+def test_draft_2019_09_follows_recursive_ref_as_stock_does() -> None:
+    document = {
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "type": "object",
+        "properties": {
+            "a": {},
+            "n": {"$recursiveRef": "#", "unevaluatedProperties": False},
+        },
+    }
+    instance = {"n": {"a": 1}}
+    stock = Draft201909Validator(document).is_valid(instance)
+    assert stock is True
+    assert _verdict(document, instance) is stock
+
+
+def test_draft_2019_09_additional_properties_in_an_all_of_agrees_with_stock() -> None:
+    document = {
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "type": "object",
+        "allOf": [{"additionalProperties": {"type": "integer"}}],
+        "unevaluatedProperties": False,
+    }
+    for instance in ({"q": 1}, {"q": "s"}, {}):
+        assert _verdict(document, instance) is Draft201909Validator(document).is_valid(
+            instance
+        )
+
+
+_KEYS = ["a", "b", "k1", "k2", "z"]
+_PATTERNS = [
+    "^k",
+    "1",
+    "^[ab]",
+    "z",
+]  # patterns on which Python's re and the Rust engine agree
+_LEAF = st.sampled_from([{}, {"type": "integer"}, {"type": "string"}, True, False])
+
+
+def _node(child: st.SearchStrategy[Any]) -> st.SearchStrategy[Any]:
+    return st.fixed_dictionaries(
+        {},
+        optional={
+            "properties": st.dictionaries(st.sampled_from(_KEYS), child, max_size=2),
+            "patternProperties": st.dictionaries(
+                st.sampled_from(_PATTERNS), child, max_size=2
+            ),
+            "additionalProperties": child,
+            "unevaluatedProperties": st.one_of(child, st.just(False)),
+            "allOf": st.lists(child, max_size=2),
+            "anyOf": st.lists(child, min_size=1, max_size=2),
+            "oneOf": st.lists(child, min_size=1, max_size=2),
+            "if": child,
+            "then": child,
+            "else": child,
+            "not": child,
+            "dependentSchemas": st.dictionaries(
+                st.sampled_from(_KEYS), child, max_size=1
+            ),
+            "$ref": st.just("#/$defs/d"),
+            "required": st.lists(st.sampled_from(_KEYS), max_size=2, unique=True),
+        },
+    )
+
+
+_SCHEMA = st.recursive(_LEAF, _node, max_leaves=8)
+_INSTANCE = st.dictionaries(
+    st.sampled_from(_KEYS),
+    st.one_of(
+        st.integers(0, 2),
+        st.just("s"),
+        st.dictionaries(st.sampled_from(_KEYS), st.integers(0, 1), max_size=2),
+    ),
+    max_size=4,
+)
+
+
+def _outcome(call: Callable[[], object]) -> object:
+    try:
+        return call()
+    except RecursionError:
+        return "recursion"
+    except Exception as error:
+        return type(error).__name__
+
+
+@pytest.mark.parametrize(
+    "draft", [Draft202012Validator, Draft201909Validator], ids=["2020-12", "2019-09"]
+)
+def test_random_schemas_get_the_same_verdict_as_stock_jsonschema(
+    draft: type[Draft202012Validator] | type[Draft201909Validator],
+) -> None:
+    @settings(
+        max_examples=120,
+        derandomize=True,
+        deadline=None,
+        database=None,
+        suppress_health_check=[
+            HealthCheck.too_slow,
+            HealthCheck.filter_too_much,
+            HealthCheck.data_too_large,
+        ],
+    )
+    @given(_SCHEMA, st.recursive(_LEAF, _node, max_leaves=4), _INSTANCE)
+    def run(schema: object, definition: object, instance: dict[str, Any]) -> None:
+        if isinstance(schema, bool):
+            return
+        document = {
+            "$schema": draft.META_SCHEMA["$schema"],
+            **cast("dict[str, Any]", schema),
+            "$defs": {"d": definition},
+        }
+        stock = _outcome(lambda: draft(document).is_valid(instance))
+        ours = _outcome(lambda: with_rust_patterns(draft)(document).is_valid(instance))
+        assert ours == stock, (document, instance)
+
+    run()
