@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -170,16 +170,6 @@ async def test_a_create_that_times_out_stops_the_rest() -> None:
     assert store.vector_db_service.create_index.await_count == 1
 
 
-async def test_a_read_that_fails_for_another_reason_still_creates_everything() -> None:
-    from unittest.mock import MagicMock
-
-    store = _store(frozenset())
-    store.vector_db_service.transient_search_error = MagicMock(return_value=None)
-    store.vector_db_service.existing_payload_indexes = AsyncMock(side_effect=ValueError("not a store outage"))
-    await store._ensure_payload_indexes("entities")
-    assert store.vector_db_service.create_index.await_count == FIELDS
-
-
 async def test_an_outage_during_the_ensure_reaches_the_caller_so_initialization_is_not_recorded_as_done() -> None:
     from unittest.mock import MagicMock
 
@@ -209,7 +199,8 @@ async def test_an_init_retry_places_the_indexes_a_new_collection_still_lacks() -
 
     store.vector_db_service.create_index.side_effect = fail_second
     store.vector_db_service.transient_search_error = lambda e: None
-    await store._ensure_payload_indexes("entities", placement={"on_disk": True})
+    store._pending_placement["entities"] = (store._drops, {"on_disk": True})  # as _create_collection records it
+    await store._ensure_payload_indexes("entities")
     assert "entities" in store._pending_placement
     store.vector_db_service.create_index.reset_mock()
 
@@ -247,3 +238,35 @@ async def test_a_configured_tier_wins_over_the_disk_default_on_create(monkeypatc
     await store._create_collection("entities")
     schemas = [c.kwargs["field_schema"] for c in store.vector_db_service.create_index.await_args_list]
     assert schemas and all(s.get("memory") == "pinned" and "on_disk" not in s for s in schemas)
+
+
+async def test_a_bare_ensure_that_started_first_still_places_a_new_collections_indexes() -> None:
+    # A writer's ensure can start on the collection before its creator gets to its own; the creates that run after
+    # the creator recorded the placement carry it.
+    store = _store(frozenset(), delay=0.01)
+    bare = asyncio.ensure_future(store._ensure_payload_indexes("entities"))
+    await asyncio.sleep(0)  # the bare run is reading the schema
+    store._pending_placement["entities"] = (store._drops, {"on_disk": True})
+    await store._ensure_payload_indexes("entities")  # the creator joins the running task
+    await bare
+    schemas = [c.kwargs["field_schema"] for c in store.vector_db_service.create_index.await_args_list]
+    assert len(schemas) == FIELDS and all(s.get("on_disk") is True for s in schemas)
+    assert "entities" not in store._pending_placement
+
+
+async def test_a_failed_read_on_an_existing_collection_sends_nothing() -> None:
+    store = _store(frozenset())
+    store.vector_db_service.existing_payload_indexes.side_effect = ValueError("HTTP 500")
+    store.vector_db_service.transient_search_error = MagicMock(return_value=None)
+    await store._ensure_payload_indexes("entities")
+    store.vector_db_service.create_index.assert_not_awaited()
+
+
+async def test_a_failed_read_on_a_new_collection_creates_every_index_with_its_placement() -> None:
+    store = _store(frozenset())
+    store.vector_db_service.existing_payload_indexes.side_effect = ValueError("HTTP 500")
+    store.vector_db_service.transient_search_error = MagicMock(return_value=None)
+    store._pending_placement["entities"] = (store._drops, {"on_disk": True})
+    await store._ensure_payload_indexes("entities")
+    schemas = [c.kwargs["field_schema"] for c in store.vector_db_service.create_index.await_args_list]
+    assert len(schemas) == FIELDS and all(s.get("on_disk") is True for s in schemas)

@@ -456,6 +456,7 @@ class TestInitHousekeeping:
         service.create_collection = AsyncMock()
         service.create_index = AsyncMock()
         service.scroll = AsyncMock(return_value=ScrollResult(points=[]))
+        service.existing_payload_indexes = AsyncMock(return_value=frozenset())
         store = _make_store(service)
         store._embedding_size = 2
 

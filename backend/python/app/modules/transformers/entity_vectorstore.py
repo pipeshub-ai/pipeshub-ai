@@ -390,7 +390,8 @@ class EntityVectorStore:
         self._index_ensures: dict[tuple[str, int, asyncio.AbstractEventLoop], asyncio.Task[None]] = {}
         self._drops = 0
         # A new collection's index placement ({"memory": tier} or {"on_disk": True}), kept with the drop count it was
-        # made under until every index exists: an init retry on the now-existing collection still places the rest.
+        # made under until every index exists. Recorded before the collection exists, so every create for it, from
+        # whichever ensure (the creator's, a bare one that started first, an init retry), carries it.
         self._pending_placement: dict[str, tuple[int, dict[str, Any]]] = {}
         # ``embedding_config_hash`` of the config the model was built from.
         self._config_hash: str | None = None
@@ -975,42 +976,43 @@ class EntityVectorStore:
             new_collection_config(self._embedding_size, enable_sparse=self._capabilities.supports_sparse_vectors),
             wal_capacity_mb=_WAL_CAPACITY_MB,
         )
+        # The configured tier wins; without one, keyword indexes are memory-mapped, as the records collections' are.
+        tier = config.tiers.payload_indexes
+        self._pending_placement[name] = (self._drops, {"memory": tier.value} if tier is not None else {"on_disk": True})
         try:
             await self.vector_db_service.create_collection(collection_name=name, config=config)
         except Exception:
             # Another replica created it first: fine at this dimension.
             info = await self.vector_db_service.get_collection_info(name)
             if not (info.exists and info.dense_dimension == self._embedding_size):
+                self._pending_placement.pop(name, None)
                 raise
         else:
             self.logger.info("Created entity vector collection '%s'", name)
         # A pin left by a crash between the drop and the pin's removal; one claimed after the creation stays.
         await guard.replace_stale_for_writer(name, getattr(self._dense_embeddings, "model", None), absent_at)
-        # The configured tier wins; without one, keyword indexes are memory-mapped, as the records collections' are.
-        tier = config.tiers.payload_indexes
-        await self._ensure_payload_indexes(name, placement={"memory": tier.value} if tier is not None else {"on_disk": True})
+        await self._ensure_payload_indexes(name)
 
-    async def _ensure_payload_indexes(self, name: str, *, placement: dict[str, Any] | None = None) -> None:
+    def _placement(self, name: str, drops: int) -> dict[str, Any] | None:
+        pending = self._pending_placement.get(name)
+        return pending[1] if pending is not None and pending[0] == drops else None
+
+    async def _ensure_payload_indexes(self, name: str) -> None:
         """Create the payload indexes the collection lacks; one run per collection at a time.
 
         Only the missing ones: creating an index that is there is an update on Qdrant that takes the collection's
         segment locks, and this ran for all of them on every start. A provider that cannot read its schema gets every
         create, which is idempotent on every provider. Callers that arrive during a run wait for it; a drop made by
-        this store starts a new key, so nobody joins the run of a collection that is gone. ``placement`` goes on a new
-        collection's indexes, and on later ensures until all of them exist; an existing collection's indexes keep
-        theirs, since re-sending one with other params moves or rebuilds it."""
-        pending = self._pending_placement.get(name)
-        if placement is None and pending is not None and pending[0] == self._drops:
-            placement = pending[1]
-        if placement is not None:
-            self._pending_placement[name] = (self._drops, placement)
+        this store starts a new key, so nobody joins the run of a collection that is gone. A new collection's indexes
+        get its pending placement; an existing collection's keep theirs, since re-sending one with other params
+        moves or rebuilds it."""
         key = (name, self._drops, asyncio.get_running_loop())  # a task is awaited only on its own loop
         ensures = self._index_ensures
         running = ensures.get(key)
         if running is None:
             # Collection-level work shared by every caller: no one request's context (org, unit of work) goes with it.
             running = spawn_detached(
-                self._create_missing_payload_indexes(name, placement=placement), name="entity-index-ensure"
+                self._create_missing_payload_indexes(name), name="entity-index-ensure"
             )
             ensures[key] = running
 
@@ -1023,7 +1025,7 @@ class EntityVectorStore:
             running.add_done_callback(forget)
         await asyncio.shield(running)
 
-    async def _create_missing_payload_indexes(self, name: str, *, placement: dict[str, Any] | None = None) -> None:
+    async def _create_missing_payload_indexes(self, name: str) -> None:
         """connectorIds and recordGroupIds are top-level payload siblings of metadata (not nested in it), see
         ``upsert_entities_batch``."""
         wanted = [
@@ -1049,10 +1051,17 @@ class EntityVectorStore:
                 # Out of reach: every create after it would wait out the same timeout. Raised so the caller does not record the setup as done.
                 self.logger.warning("The entity indexes of %s could not be read, the store is unavailable: %s", name, e)
                 raise
+            if self._placement(name, drops) is None:
+                # An existing collection: re-sending an index that is there without its placement moves it (Qdrant
+                # applies an on_disk-only change), so nothing is sent; the next initialization tries again.
+                self.logger.warning("Could not read the entity indexes of %s, leaving them for the next start: %s", name, e)
+                return
             self.logger.warning("Could not read the entity indexes of %s, creating them all: %s", name, e)
         for field, schema in wanted:
             if field in present:
                 continue
+            # Read per create: a creator that records the placement after this run started still places the rest.
+            placement = self._placement(name, drops)
             try:
                 await self.vector_db_service.create_index(
                     collection_name=name,
