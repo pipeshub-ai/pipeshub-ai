@@ -31,6 +31,7 @@ from pydantic import ValidationError
 from pydantic_core import SchemaValidator, core_schema
 
 from harness_core.contracts import validate_contract
+from harness_core.gateway.arguments import pattern_program
 
 from .support import (
     CONTRACTS_ROOT,
@@ -47,18 +48,26 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 # The union of every engine's whitespace: Python str.isspace, Rust White_Space, ECMAScript WhiteSpace + LineTerminator.
-# Spelled with \x / \u escapes, which all three engines read the same inside a character class.
-WHITESPACE_CLASS = r"\t-\r\x1c-\x20\x85\xa0  -     　﻿"
+# Spelled with \x / \u escapes, which all three engines read the same inside a character class. Every constant here
+# is an escape, never the invisible character itself, so a reviewer can read it.
+#
+# Pytest imports this module, so Hypothesis adds these characters' string literals to the pool its draws mix in
+# (``providers._get_local_constants`` reads every loaded project module). That is deliberate: the generative test
+# in test_c4_generative.py now meets U+FEFF, U+0085 and U+001C-U+001F on every run, not only when another module
+# happens to carry one (G-148).
+WHITESPACE_CLASS = (
+    r"\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
 # The code points the engines split on (and one in each neighbouring group).
-SPLITTERS = ("﻿", "\x85", "\x1c", "\x1d", "\x1e", "\x1f")
-WHITESPACE_PROBES = (*SPLITTERS, " ", "\t", "\n", "\xa0", " ", "　")
+SPLITTERS = ("\ufeff", "\x85", "\x1c", "\x1d", "\x1e", "\x1f")
+WHITESPACE_PROBES = (*SPLITTERS, " ", "\t", "\n", "\xa0", "\u2028", "\u3000")
 
 _PROBE_CODE_POINTS = [
     *range(0x00, 0x21),
     *range(0x7F, 0xA1),
     0x1680, 0x180E, *range(0x2000, 0x2010), *range(0x2028, 0x2030), 0x205F, 0x2060, 0x3000, 0xFEFF, 0xFFFE, 0xFFFF,
     0xE000, 0x10000, 0x1F600,
-    *map(ord, "aZ09_-./@:?#\\éİKſ"),
+    *map(ord, "aZ09_-./@:?#\\\xe9\u0130\u212a\u017f"),
 ]  # fmt: skip
 PROBES = tuple(dict.fromkeys(chr(c) for c in _PROBE_CODE_POINTS))
 # A pattern that still reads a class the engines disagree on gets every BMP code point, not only PROBES.
@@ -78,28 +87,38 @@ def _engine_defined(pattern: str) -> bool:
 _BMP = tuple(chr(c) for c in range(0x10000) if not 0xD800 <= c < 0xE000)
 
 
+_DATA_KEYWORDS = frozenset({"examples", "default", "const", "enum"})
+
+
+def _pattern_keywords(node: object, where: str = "#") -> Iterator[tuple[str, str]]:
+    """Every ``pattern`` and ``patternProperties`` key in a schema, leaving out values that are data, not schema.
+
+    ``examples``, ``default``, ``const`` and ``enum`` hold instances, and an instance may have a field called
+    ``pattern`` (``pending-approvals`` does). Under ``properties`` those words name a field, so they stay.
+    """
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in _DATA_KEYWORDS and not where.endswith("/properties"):
+                continue
+            if key == "pattern" and isinstance(value, str):
+                yield value, where
+            elif key == "patternProperties" and isinstance(value, dict):
+                for pattern in value:
+                    yield pattern, f"{where}/patternProperties"
+            yield from _pattern_keywords(value, f"{where}/{key}")
+    elif isinstance(node, list):
+        for i, value in enumerate(node):
+            yield from _pattern_keywords(value, f"{where}/{i}")
+
+
 def _patterns() -> dict[str, str]:
     """Every distinct pattern in every contract schema, with one place it is written."""
     found: dict[str, str] = {}
-
-    def walk(node: object, where: str) -> Iterator[tuple[str, str]]:
-        if isinstance(node, dict):
-            for key, value in node.items():
-                if key == "pattern" and isinstance(value, str):
-                    yield value, where
-                elif key == "patternProperties" and isinstance(value, dict):
-                    for pattern in value:
-                        yield pattern, f"{where}/patternProperties"
-                yield from walk(value, f"{where}/{key}")
-        elif isinstance(node, list):
-            for i, value in enumerate(node):
-                yield from walk(value, f"{where}/{i}")
-
     docs = {p: load_schema(p) for p in all_schema_files()}
     for path in sorted(CONTRACTS_ROOT.rglob("*.schema.json")):
         docs.setdefault(path, json.loads(path.read_text(encoding="utf-8")))
     for path, doc in docs.items():
-        for pattern, where in walk(doc, "#"):
+        for pattern, where in _pattern_keywords(doc):
             found.setdefault(
                 pattern, f"{path.relative_to(CONTRACTS_ROOT).as_posix()}{where[1:]}"
             )
@@ -110,7 +129,7 @@ def _bases(pattern: str) -> list[str]:
     """The simplest few strings the pattern accepts (deterministic: ``find`` shrinks, it does not draw)."""
     anchored = pattern.startswith("^") and pattern.endswith("$")
     strategy = st.from_regex(
-        re.compile(pattern[:-1] + r"\Z" if pattern.endswith("$") else pattern),
+        pattern_program(pattern),
         fullmatch=anchored,
     )
     out = []
@@ -132,11 +151,23 @@ def _bases(pattern: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def _positions(length: int, most: int = 40) -> list[int]:
+    """Every position of a short string; for a long one the ends and evenly spaced points, never a cut-off."""
+    if length + 1 <= most:
+        return list(range(length + 1))
+    edge = most // 4
+    spaced = range(0, length + 1, max(1, (length + 1) // edge))
+    return sorted({*range(edge), *range(length + 1 - edge, length + 1), *spaced})
+
+
 def _variants(base: str, probes: tuple[str, ...]) -> list[str]:
-    """``base`` with each probe inserted at, and substituted for the character at, every position."""
-    base = base[:24]
-    out = {*probes}
-    for i in range(len(base) + 1):
+    """``base`` itself, and with each probe inserted at, and substituted for the character at, sampled positions.
+
+    The whole seed is kept: a pattern that needs 67 characters (``pending-approvals``) must still have a string
+    its engines accept, or the test would pass without ever checking an accepted value.
+    """
+    out = {base, *probes}
+    for i in _positions(len(base)):
         for probe in probes:
             out.add(base[:i] + probe + base[i:])
             if i < len(base):
@@ -186,11 +217,10 @@ def test_c4_every_pattern_reads_the_same_in_python_pydantic_and_zod() -> None:
     js = _node_verdicts(jobs)
 
     disagreements = []
+    accepted: set[str] = set()
     for (pattern, strings), js_verdicts in zip(jobs, js, strict=True):
-        # Python's `$` also matches before a trailing newline, the other two do not: compare the strict reading.
-        python_re = re.compile(
-            pattern[:-1] + r"\Z" if pattern.endswith("$") else pattern
-        )
+        # What the Tool Gateway's jsonschema runs: `pattern_program` reads a closing `$` as the end of the text.
+        python_re = pattern_program(pattern)
         rust = SchemaValidator(core_schema.str_schema(pattern=pattern))
         for text, in_js in zip(strings, js_verdicts, strict=True):
             in_python = python_re.search(text) is not None
@@ -199,6 +229,8 @@ def test_c4_every_pattern_reads_the_same_in_python_pydantic_and_zod() -> None:
                 in_pydantic = True
             except ValidationError:
                 in_pydantic = False
+            if in_python and in_pydantic and in_js:
+                accepted.add(pattern)
             if not in_python == in_pydantic == in_js:
                 disagreements.append(
                     (
@@ -215,6 +247,9 @@ def test_c4_every_pattern_reads_the_same_in_python_pydantic_and_zod() -> None:
         for d in disagreements
         if (d[1], d[2][:1]) not in seen and not seen.add((d[1], d[2][:1]))
     ]
+    assert [patterns[p] for p in patterns if p not in accepted] == [], (
+        "no probe string was accepted by all three engines: the test never saw a valid value for these"
+    )
     assert unique[:10] == [], (
         f"{len(disagreements)} strings get different verdicts in Python re, pydantic and zod"
     )
@@ -228,14 +263,64 @@ def test_c4_no_pattern_leans_on_an_engine_defined_class() -> None:
     )
 
 
-# (schema, example index, path to the string, template with {} for the probe, what the template means)
-_FIELDS: list[tuple[str, int, tuple[str | int, ...], str, str]] = [
+_WHITESPACE_MARKERS = (r"\x1c", r"\x85", r"\ufeff", r"\u2028", r"\u3000", r"\xa0")
+
+
+def test_c4_every_whitespace_class_in_a_schema_is_the_whole_class() -> None:
+    """A class that drops one of the thirty code points would leave an engine accepting it again."""
+    users, partial = [], []
+    for pattern, where in _patterns().items():
+        for found in _BRACKET_CLASS.finditer(pattern):
+            body = found.group(0)[1:-1]
+            if not any(marker in body for marker in _WHITESPACE_MARKERS):
+                continue
+            users.append(where)
+            if not (body.startswith("^") and body.endswith(WHITESPACE_CLASS)):
+                partial.append((where, found.group(0)))
+    assert len(users) >= 8, "the walk found almost no whitespace classes: it is broken"
+    assert partial == []
+
+
+_QUANTIFIED_CLASS = re.compile(r"(\[(?:\\.|[^\]\\])*\])\{\d+(?:,\d*)?\}")
+
+
+def test_c4_no_counted_repeat_sits_on_a_class_that_reaches_beyond_the_bmp() -> None:
+    """zod's RegExp has no ``u`` flag, so ``{n,m}`` counts UTF-16 units there and code points in Python and pydantic.
+
+    A negated class (or one holding a non-ASCII character) takes an astral character as one unit in two engines and
+    two in the third. Bound the length with ``maxLength`` instead, which every engine counts in code points.
+    """
+    bad = {
+        where: found.group(0)
+        for pattern, where in _patterns().items()
+        for found in _QUANTIFIED_CLASS.finditer(pattern)
+        if found.group(1).startswith("[^") or not found.group(1).isascii()
+    }
+    assert bad == {}
+
+
+def test_c4_pattern_walk_leaves_out_data_and_keeps_fields_named_pattern() -> None:
+    schema = {
+        "examples": [{"pattern": "a["}],
+        "default": {"pattern": "b["},
+        "properties": {
+            "pattern": {"type": "string", "pattern": "^c$"},
+            "enum": {"type": "string", "pattern": "^d$"},
+        },
+    }
+    assert [p for p, _ in _pattern_keywords(schema)] == ["^c$", "^d$"]
+
+
+# (schema, example index, path to the string, template with {} for the probe, label, how the string is wrapped)
+Wrap = Any
+_FIELDS: list[tuple[str, int, tuple[str | int, ...], str, str, Wrap]] = [
     (
         "harness/ext/pipeshub/run-spec.schema.json",
         3,
         ("workspace", "workspaceId"),
         "ws:a{}b:fork:c",
         "fork id",
+        None,
     ),
     (
         "harness/ext/pipeshub/run-spec.schema.json",
@@ -243,6 +328,7 @@ _FIELDS: list[tuple[str, int, tuple[str | int, ...], str, str]] = [
         ("workspace", "forkOf", "workspaceId"),
         "ws:a{}b",
         "parent id",
+        None,
     ),
     (
         "harness/ext/pipeshub/run-spec.schema.json",
@@ -250,6 +336,23 @@ _FIELDS: list[tuple[str, int, tuple[str | int, ...], str, str]] = [
         ("environment",),
         "/cache/a{}b",
         "cache path",
+        lambda t: {"environmentId": "env-1", "level": "agent", "cachePaths": [t]},
+    ),
+    (
+        "harness/ext/pipeshub/run-spec.schema.json",
+        3,
+        ("repository",),
+        "https://h/a{}b",
+        "repository url",
+        lambda t: {"url": t},
+    ),
+    (
+        "harness/core/policy/release.schema.json",
+        0,
+        ("engineIsolation", "installGuide"),
+        "https://h/a{}b",
+        "install guide",
+        None,
     ),
     (
         "harness/ext/pipeshub/api/schedule-create-arguments.schema.json",
@@ -257,6 +360,15 @@ _FIELDS: list[tuple[str, int, tuple[str | int, ...], str, str]] = [
         ("name",),
         "{}",
         "blank name",
+        None,
+    ),
+    (
+        "harness/ext/pipeshub/api/schedule-create-arguments.schema.json",
+        0,
+        ("ask",),
+        "{}",
+        "blank ask",
+        None,
     ),
     (
         "harness/ext/pipeshub/api/schedule-find-arguments.schema.json",
@@ -264,28 +376,47 @@ _FIELDS: list[tuple[str, int, tuple[str | int, ...], str, str]] = [
         ("query",),
         "{}",
         "blank query",
+        None,
+    ),
+    (
+        "harness/ext/pipeshub/api/schedule-update-arguments.schema.json",
+        0,
+        ("ask",),
+        "{}",
+        "blank update ask",
+        None,
+    ),
+    (
+        "harness/ext/pipeshub/api/schedule-update-arguments.schema.json",
+        0,
+        ("name",),
+        "{}",
+        "blank update name",
+        None,
     ),
 ]
 
 
-def _instance(
-    rel: str, index: int, path: tuple[str | int, ...], template: str, probe: str
-) -> object:
+def _place(rel: str, index: int, path: tuple[str | int, ...], value: object) -> object:
     schema = next(s for s in instance_schemas() if s.rel == rel)
     instance = copy.deepcopy(schema.examples[index])
     target: Any = instance
     for part in path[:-1]:
         target = target[part]
-    text = template.format(probe)
-    if path == ("environment",):
-        target["environment"] = {
-            "environmentId": "env-1",
-            "level": "agent",
-            "cachePaths": [text],
-        }
-    else:
-        target[path[-1]] = text
+    target[path[-1]] = value
     return instance
+
+
+def _instance(
+    rel: str,
+    index: int,
+    path: tuple[str | int, ...],
+    template: str,
+    probe: str,
+    wrap: Wrap,
+) -> object:
+    text = template.format(probe)
+    return _place(rel, index, path, text if wrap is None else wrap(text))
 
 
 def _verdicts(rel: str, instances: list[object]) -> list[tuple[bool, bool, bool]]:
@@ -307,23 +438,29 @@ def _verdicts(rel: str, instances: list[object]) -> list[tuple[bool, bool, bool]
 
 @pytest.mark.timeout(180)
 @pytest.mark.parametrize(
-    ("rel", "index", "path", "template", "label"), _FIELDS, ids=[f[4] for f in _FIELDS]
+    ("rel", "index", "path", "template", "label", "wrap"),
+    _FIELDS,
+    ids=[f[4] for f in _FIELDS],
 )
 def test_c4_whitespace_in_a_pattern_is_refused_by_every_validator(
-    rel: str, index: int, path: tuple[str | int, ...], template: str, label: str
+    rel: str,
+    index: int,
+    path: tuple[str | int, ...],
+    template: str,
+    label: str,
+    wrap: Wrap,
 ) -> None:
     _require_node()
-    control = [_instance(rel, index, path, template, "x")]
+    control = [_instance(rel, index, path, template, "x", wrap)]
     assert _verdicts(rel, control) == [(True, True, True)], (
         f"{label}: the clean value must pass everywhere"
     )
 
-    blank = (
-        template == "{}"
-    )  # `\S` alone: refuse a value that is only whitespace, accept one with a real character
+    # `\S` alone: refuse a value that is only whitespace, accept one with a real character.
+    blank = template == "{}"
     probes = WHITESPACE_PROBES
     values = [p * 3 if blank else p for p in probes]
-    instances = [_instance(rel, index, path, template, v) for v in values]
+    instances = [_instance(rel, index, path, template, v, wrap) for v in values]
     verdicts = _verdicts(rel, instances)
     assert {
         label: [
@@ -333,5 +470,24 @@ def test_c4_whitespace_in_a_pattern_is_refused_by_every_validator(
         ]
     } == {label: []}
     if blank:
-        mixed = [_instance(rel, index, path, template, f"a{p}") for p in probes]
+        mixed = [_instance(rel, index, path, template, f"a{p}", wrap) for p in probes]
         assert set(_verdicts(rel, mixed)) == {(True, True, True)}
+
+
+@pytest.mark.timeout(180)
+def test_c4_install_guide_length_is_counted_in_code_points_by_every_engine() -> None:
+    """251 emoji used to be one unit each in Python and pydantic and two in zod, against ``{1,500}``."""
+    _require_node()
+    rel = "harness/core/policy/release.schema.json"
+    path = ("engineIsolation", "installGuide")
+    emoji = "\U0001f600"
+    prefix = "https://"  # 8 code points; the guide may hold 508, so 500 after it
+    counts = (1, 250, 251, 500, 501)
+    instances = [_place(rel, 0, path, prefix + emoji * n) for n in counts]
+    assert dict(zip(counts, _verdicts(rel, instances), strict=True)) == {
+        1: (True, True, True),
+        250: (True, True, True),
+        251: (True, True, True),
+        500: (True, True, True),
+        501: (False, False, False),
+    }

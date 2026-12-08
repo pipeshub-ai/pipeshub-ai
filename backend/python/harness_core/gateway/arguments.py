@@ -17,11 +17,12 @@ import json
 import math
 import re
 from dataclasses import dataclass
+from functools import cache
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from jsonschema import Draft202012Validator, FormatChecker, SchemaError
 from jsonschema import exceptions as _exceptions
-from jsonschema.validators import validator_for
+from jsonschema.validators import extend, validator_for
 
 from harness_core.tools.base import fuzzy_match_enum
 
@@ -117,7 +118,9 @@ def _items(value: object) -> list[object]:
 def _choices(values: Iterable[object]) -> str:
     listed = [_shown(v) for v in values]
     more = len(listed) - _SHOWN_CHOICES
-    return ", ".join(listed[:_SHOWN_CHOICES]) + (f" (and {more} more)" if more > 0 else "")
+    return ", ".join(listed[:_SHOWN_CHOICES]) + (
+        f" (and {more} more)" if more > 0 else ""
+    )
 
 
 def _property_hint(schema: Mapping[str, object], name: str) -> str:
@@ -141,14 +144,20 @@ def _field_errors(error: ValidationError) -> list[FieldError]:
     given = _object(error.instance)
     if error.validator == "required" and isinstance(error.instance, dict):
         return [
-            FieldError(_join(at, str(name)), "is required", f"add `{name}`{_property_hint(schema, str(name))}")
+            FieldError(
+                _join(at, str(name)),
+                "is required",
+                f"add `{name}`{_property_hint(schema, str(name))}",
+            )
             for name in _items(error.validator_value)
             if str(name) not in given
         ]
     return [_field_error(error, at, schema)]
 
 
-def _field_error(error: ValidationError, at: str, schema: Mapping[str, object]) -> FieldError:
+def _field_error(
+    error: ValidationError, at: str, schema: Mapping[str, object]
+) -> FieldError:
     keyword = str(error.validator)
     expected: object = error.validator_value
     value = cast("object", error.instance)
@@ -156,42 +165,78 @@ def _field_error(error: ValidationError, at: str, schema: Mapping[str, object]) 
     match keyword:
         case "type":
             wanted = " or ".join(map(str, _items(expected))) or str(expected)
-            return FieldError(at, f"must be {wanted}, not {_json_type(value)}", f"send {wanted}")
+            return FieldError(
+                at, f"must be {wanted}, not {_json_type(value)}", f"send {wanted}"
+            )
         case "enum":
-            return FieldError(at, f"{_shown(value)} is not an allowed value", f"use one of: {_choices(_items(expected))}")
+            return FieldError(
+                at,
+                f"{_shown(value)} is not an allowed value",
+                f"use one of: {_choices(_items(expected))}",
+            )
         case "const":
-            return FieldError(at, f"must be {_shown(expected)}", f"send {_shown(expected)}")
+            return FieldError(
+                at, f"must be {_shown(expected)}", f"send {_shown(expected)}"
+            )
         case "additionalProperties" | "unevaluatedProperties":
             allowed = sorted(_object(schema.get("properties")))
             extra = sorted(set(_object(value)) - set(allowed))
             name = extra[0] if extra else ""
-            fix = f"remove `{name}`" + (f"; allowed: {', '.join(allowed)}" if allowed else "")
+            fix = f"remove `{name}`" + (
+                f"; allowed: {', '.join(allowed)}" if allowed else ""
+            )
             return FieldError(_join(at, name), "is not an argument of this tool", fix)
         case "pattern":
             return FieldError(
-                at, f"{_shown(value)} does not match the pattern {expected}", f"send a value matching {expected}"
+                at,
+                f"{_shown(value)} does not match the pattern {expected}",
+                f"send a value matching {expected}",
             )
         case "format":
-            return FieldError(at, f"{_shown(value)} is not a valid {expected}", f"send a valid {expected}")
+            return FieldError(
+                at,
+                f"{_shown(value)} is not a valid {expected}",
+                f"send a valid {expected}",
+            )
         case "minLength" | "maxLength":
             return FieldError(
-                at, f"must be {word} {expected} characters long", f"send a string {word} {expected} characters long"
+                at,
+                f"must be {word} {expected} characters long",
+                f"send a string {word} {expected} characters long",
             )
         case "minItems" | "maxItems":
-            return FieldError(at, f"must have {word} {expected} items", f"send {word} {expected} items")
+            return FieldError(
+                at,
+                f"must have {word} {expected} items",
+                f"send {word} {expected} items",
+            )
         case "minProperties" | "maxProperties":
-            return FieldError(at, f"must have {word} {expected} fields", f"send {word} {expected} fields")
+            return FieldError(
+                at,
+                f"must have {word} {expected} fields",
+                f"send {word} {expected} fields",
+            )
         case "minimum" | "exclusiveMinimum" | "maximum" | "exclusiveMaximum":
-            return FieldError(at, f"{_shown(value)} is out of range", f"send a number {word} {expected}")
+            return FieldError(
+                at,
+                f"{_shown(value)} is out of range",
+                f"send a number {word} {expected}",
+            )
         case "multipleOf":
-            return FieldError(at, f"{_shown(value)} is not a multiple of {expected}", f"send a multiple of {expected}")
+            return FieldError(
+                at,
+                f"{_shown(value)} is not a multiple of {expected}",
+                f"send a multiple of {expected}",
+            )
         case "uniqueItems":
             return FieldError(at, "has repeated items", "send each item once")
         case "dependentRequired" | "dependencies":
             return FieldError(at, error.message, "add the arguments it names")
         case _:
             return FieldError(
-                at, error.message, "read the tool's schema (`ph tools describe <tool>`) and send what it asks for"
+                at,
+                error.message,
+                "read the tool's schema (`ph tools describe <tool>`) and send what it asks for",
             )
 
 
@@ -236,18 +281,51 @@ def _lenient(schema: Mapping[str, object], value: object) -> object:
     return value
 
 
+@cache
+def pattern_program(pattern: str) -> re.Pattern[str]:
+    """``pattern`` read as pydantic (Rust regex) and zod (JS RegExp) read it: a closing ``$`` is the end of the text.
+
+    Python's own ``$`` also matches before a trailing newline, so a value ending in a newline passed a pattern like
+    ``^/[^ ]+$`` here and was then refused by the models that parse the same document (G-148). ``\\Z`` is
+    Python's end of text. A ``$`` after an odd run of backslashes is a literal dollar sign and stays as written.
+    """
+    body = pattern[:-1]
+    escaped = (len(body) - len(body.rstrip("\\"))) % 2 == 1
+    if pattern.endswith("$") and not escaped:
+        return re.compile(body + r"\Z")
+    return re.compile(pattern)
+
+
+def _pattern_keyword(
+    validator: Validator, pattern: object, instance: object, schema: object
+) -> Iterable[ValidationError]:
+    if (
+        validator.is_type(instance, "string")
+        and pattern_program(str(pattern)).search(str(instance)) is None
+    ):
+        yield _exceptions.ValidationError(f"{instance!r} does not match {pattern!r}")
+
+
+def _with_portable_pattern(cls: type[Any]) -> type[Any]:
+    return cast("type[Any]", extend(cls, {"pattern": _pattern_keyword}))
+
+
 class ArgumentCheck:
     """Validators compiled once per tool schema; ``check`` answers ``()`` for valid arguments."""
 
     def __init__(self) -> None:
         self._compiled: dict[str, tuple[Mapping[str, JsonValue], Validator | None]] = {}
 
-    def _validator(self, name: str, schema: Mapping[str, JsonValue]) -> Validator | None:
+    def _validator(
+        self, name: str, schema: Mapping[str, JsonValue]
+    ) -> Validator | None:
         cached = self._compiled.get(name)
         if cached is not None and cached[0] == schema:
             return cached[1]
         document = dict(schema)
-        cls = validator_for(document, default=Draft202012Validator)
+        cls = _with_portable_pattern(
+            validator_for(document, default=Draft202012Validator)
+        )
         try:
             cls.check_schema(document)
             validator: Validator | None = cls(document, format_checker=FormatChecker())
@@ -260,13 +338,18 @@ class ArgumentCheck:
         return self._validator(name, schema) is not None
 
     def check(
-        self, name: str, schema: Mapping[str, JsonValue], arguments: Mapping[str, JsonValue]
+        self,
+        name: str,
+        schema: Mapping[str, JsonValue],
+        arguments: Mapping[str, JsonValue],
     ) -> tuple[FieldError, ...]:
         validator = self._validator(name, schema)
         if validator is None:
             return ()
         found: list[FieldError] = []
-        for error in validator.iter_errors(cast("dict[str, Any]", _lenient(schema, dict(arguments)))):
+        for error in validator.iter_errors(
+            cast("dict[str, Any]", _lenient(schema, dict(arguments)))
+        ):
             found.extend(e for e in _field_errors(error) if e not in found)
         return tuple(sorted(found, key=lambda e: e.field)[:MAX_FIELD_ERRORS])
 
@@ -280,4 +363,10 @@ def invalid_arguments_text(tool: str, errors: Iterable[FieldError]) -> str:
     return "\n".join(lines)
 
 
-__all__ = ["MAX_FIELD_ERRORS", "ArgumentCheck", "FieldError", "invalid_arguments_text"]
+__all__ = [
+    "MAX_FIELD_ERRORS",
+    "ArgumentCheck",
+    "FieldError",
+    "invalid_arguments_text",
+    "pattern_program",
+]
