@@ -83,8 +83,26 @@ HEADS, REVISION_HEADS = epoch_lint.expected_heads([p for p in version_locations(
 BUILT_HEADS, BUILT_REVISION_HEADS = epoch_lint.expected_heads(version_locations())
 # the tables added by the build's extra migration modules (backend/db/extra/<module>/allowlist.yaml; none in a core build) are reviewed
 # in their allowlist.yaml; a check of this tree's tables leaves them out
-EXTRA_MODULE_TABLES = sorted({x[len("rel "):].split(" kind=")[0] for x in surface.expected_lines([f for f in surface.expected_files() if f.suffix == ".yaml"])
-                              if x.startswith("rel ") and " kind=r " in x})
+# a relation as regclass spells it: schema.table, each part bare or double-quoted ("" inside a quoted part), so " kind=" may sit in a name
+_REL_TABLE = re.compile(r'rel ((?:"(?:[^"]|"")*"|[^". ]+)\.(?:"(?:[^"]|"")*"|[^". ]+)) kind=r ')
+
+
+def _rel_table(line):
+    m = _REL_TABLE.match(line)
+    return m.group(1) if m else None
+
+
+EXTRA_MODULE_TABLES = sorted({t for x in surface.expected_lines([f for f in surface.expected_files() if f.suffix == ".yaml"])
+                              if (t := _rel_table(x))})
+
+
+def test_extra_module_table_names_are_read_as_regclass_spells_them():
+    assert _rel_table('rel identity.extra_audit kind=r owner=x rls=true') == 'identity.extra_audit'
+    assert _rel_table('rel identity."Extra Audit" kind=r owner=x') == 'identity."Extra Audit"'
+    assert _rel_table('rel identity."Extra kind=Audit" kind=r owner=x') == 'identity."Extra kind=Audit"'
+    assert _rel_table('rel "my schema"."say ""hi""" kind=r owner=x') == '"my schema"."say ""hi"""'
+    assert _rel_table('rel identity.extra_view kind=v owner=x') is None
+    assert _rel_table('relacl identity.extra_audit x SELECT') is None
 
 
 def test_fresh_install(db):
