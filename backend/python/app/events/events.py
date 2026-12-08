@@ -8,7 +8,6 @@ import os
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
-from uuid import uuid4
 
 from bs4 import BeautifulSoup
 
@@ -113,6 +112,7 @@ from app.modules.parsers.push_origin import record_is_push_origin
 from app.modules.parsers.text.source_text import (
     is_document_name,
     is_repository_connector,
+    packs_source_lines,
     reads_as_source_text,
 )
 from app.modules.parsers.text_decoding import decode_text
@@ -159,6 +159,11 @@ from app.services.parsing.text_fallback import (
     INDEXING_NOTE_KEY,
     is_clearable_parse_note,
 )
+from app.services.parsing.wait_reason import (
+    bind_wait_reason_sink,
+    release_wait_reason_sink,
+    settle_wait_reason,
+)
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
 from app.services.resource_governor import reader_tier
@@ -181,6 +186,7 @@ from app.utils.table_row_memory import (
     offer_previous_rows,
 )
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.time_ordered_id import new_time_ordered_id
 from app.utils.user_errors import (
     INDEXING_NOTE_FIELD,
     MAX_INDEXED_PDF_PAGES,
@@ -557,9 +563,6 @@ class EventProcessor:
         known = parser_identity.known_identity(record)
         return (known is not None and parser_identity.key_of(known) == key), None
 
-    def _source_text_key(self) -> str:
-        return f"{parser_identity.SOURCE_TEXT_ROUTE}@{parser_identity.PARSER_ROUTE_REV.get(parser_identity.SOURCE_TEXT_ROUTE, 1)}"
-
     async def _reads_as_source_text_now(self, record: Mapping[str, Any], record_id: str) -> bool:
         """Whether the record, as the graph holds it, is a repository file read as its own lines (a graph read only for those)."""
         if not is_repository_connector(record.get("connectorName")):
@@ -616,7 +619,7 @@ class EventProcessor:
                     twin, await self._files_document(_record_key(twin)), service=self._use_service_pipeline(),
                 )
                 return not parser_identity.is_source_text_key(twin_key)
-            return parser_identity.twin_may_share(self._source_text_key(), twin, None)
+            return parser_identity.twin_may_share(parser_identity.source_text_key(doc.get("recordName")), twin, None)
         if parser_identity.run_path_decided():
             # This record's own file path decides its parser and the graph holds no path: the graph keys cannot say whether
             # the copy is the same parser's, whatever they are.
@@ -1238,15 +1241,22 @@ class EventProcessor:
         provider = ParserProvider(os.getenv("PARSER_BACKEND") or ParserProvider.DEFAULT.value)
         # What the paid calls of this revision use is listed in its manifest, for retention by reference.
         paid_run = start_run(content_revision(bytes(file_content)), "index")
-        parse_result = await self.parsing_client.parse(
-            file_content=file_content,
-            record_name=record_name,
-            mime_type=mime_type,
-            extension=extension,
-            org_id=org_id,
-            provider=provider,
-            file_path=file_path,
-        )
+        try:
+            parse_result = await self.parsing_client.parse(
+                file_content=file_content,
+                record_name=record_name,
+                mime_type=mime_type,
+                extension=extension,
+                org_id=org_id,
+                provider=provider,
+                file_path=file_path,
+            )
+        except BaseException:
+            # Only wait for a pending wait-reason write: the failure path writes the record's reason next, and a late
+            # write must not land after it.
+            await settle_wait_reason(clear=False)
+            raise
+        await settle_wait_reason()
         # The parsing service has the file; the blocks are what is left to index. The bytes are kept only until the page limit has
         # decided, when it still has to (a parser that reports no page count is counted by pdfium on them).
         held_for_count = file_content if late_page_limit is not None else None
@@ -2204,12 +2214,15 @@ class EventProcessor:
         # this delivery read the content, which is what lets the stranded sweep re-send an upload, and a copy whose twin
         # is trashed or deleted before it completes is released by nothing else.
         current = await self.graph_provider.get_document(_record_key(doc), CollectionNames.RECORDS.value) or doc
+        parked_at = get_epoch_timestamp_in_ms()
         self._require_persisted(
             await self.update_record_fields(
                 doc,
                 {
                     "indexingStatus": ProgressStatus.QUEUED.value,
-                    **run_reference(current, WriteKind.ATTEMPT_START, get_epoch_timestamp_in_ms()),
+                    # The clock the stranded sweep ages a waiting record from: a row parked without it is read by the recovery pass for ever.
+                    "queuedAtTimestamp": parked_at,
+                    **run_reference(current, WriteKind.ATTEMPT_START, parked_at),
                 },
             ),
             "Failed to persist QUEUED status for duplicate record",
@@ -2671,6 +2684,8 @@ class EventProcessor:
                 await abandon_run(scope, self.config_service, self.logger)
             raise
         finally:
+            # First, before any await that can raise: nothing later in this task may write to this record's reason.
+            release_wait_reason_sink()
             await inner.aclose()
             record_key = (event_data.get("payload") or {}).get("recordId")
             if isinstance(record_key, str):
@@ -2874,7 +2889,6 @@ class EventProcessor:
                     doc,
                 )
 
-
             # The blob and the vectors are shared through the duplicate's
             # virtualRecordId, but block nodes are keyed by record, so a deduped
             # code file would otherwise be searchable and yet missing from the
@@ -3071,6 +3085,13 @@ class EventProcessor:
                     doc, ProgressStatus.IN_PROGRESS, content_rev=content_rev, parsing_starts=True
                 )
 
+            # While the parse waits for a parsing slot, the record says so (never on a store-only run). Bound after the
+            # attempt's start write, whose processingStartedAt fences the writes to this attempt.
+            if not store_only:
+                bind_wait_reason_sink(
+                    record_id, self.graph_provider, attempt_started_at=doc.get("processingStartedAt"),
+                )
+
             if self.stage_ingress is not None and bool(event_data.get("forceReindex")):
                 self.stage_ingress.mark_forced(record_id)
                 forced_record_id = record_id
@@ -3123,7 +3144,7 @@ class EventProcessor:
                 if virtual_record_id and len(
                     await self.graph_provider.get_records_by_virtual_record_id(virtual_record_id)
                 ) > 1:
-                    virtual_record_id = str(uuid4())
+                    virtual_record_id = new_time_ordered_id()
             elif checkpoint is not None:
                 # The same event again: keep the vrid its points are under instead of minting one.
                 virtual_record_id = embed_marker[EMBED_VRID]
@@ -3160,7 +3181,7 @@ class EventProcessor:
                         )
                         if len(records_with_vrid) > 1:
                             # N:1 case: multiple records share this vrid, isolate with new vrid
-                            virtual_record_id = str(uuid4())
+                            virtual_record_id = new_time_ordered_id()
                             abandoned_virtual_record_id = prev_virtual_record_id
                             self.logger.info(
                                 f"Multiple records ({len(records_with_vrid)}) share vrid {prev_virtual_record_id}, "
@@ -3176,11 +3197,11 @@ class EventProcessor:
                         self.logger.debug("No existing virtual_record_id for reconciliation type, treating as new")
                 else:
                     abandoned_virtual_record_id = virtual_record_id
-                    virtual_record_id = str(uuid4())
+                    virtual_record_id = new_time_ordered_id()
 
             vrid_minted_here = virtual_record_id is None
             if virtual_record_id is None:
-                virtual_record_id = str(uuid4())
+                virtual_record_id = new_time_ordered_id()
             # A first index under an id minted just now: the record has never named a vrid, no interrupted run left a marker,
             # and nothing was resumed, swapped, rebuilt or shared. No point can exist under it.
             first_index_vrid = is_first_index_vrid(
@@ -3213,7 +3234,7 @@ class EventProcessor:
                             replace = not await blob_storage.get_reconciliation_metadata(swap_old_vrid, org_id)
                     if replace:
                         prev_virtual_record_id = swap_old_vrid
-                        virtual_record_id = str(uuid4())
+                        virtual_record_id = new_time_ordered_id()
                 if virtual_record_id != swap_old_vrid:
                     swap_new = True
                     # The old copy is released after the commit, not before the parse.
@@ -3406,6 +3427,7 @@ class EventProcessor:
                     virtual_record_id=virtual_record_id,
                     event_type=event_type,
                     prev_virtual_record_id=prev_virtual_record_id,
+                    source_lines=packs_source_lines(record_name),
                 ):
                     if event.event == IndexingEvent.PARSING_COMPLETE:
                         file_content = content_bytes = None

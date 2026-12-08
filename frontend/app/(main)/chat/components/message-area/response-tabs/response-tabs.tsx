@@ -66,7 +66,8 @@ export function ResponseTabs({
       <Tabs.List
         aria-label={t('chat.responseTabs')}
         className="response-tabs-scroll"
-        style={{ width: spread ? '100%' : 'fit-content', justifyContent: spread ? 'space-between' : undefined }}
+        // Never wider than the answer: on a narrow screen the row scrolls instead of being cut off.
+        style={{ width: spread ? '100%' : 'fit-content', maxWidth: '100%', justifyContent: spread ? 'space-between' : undefined }}
       >
         <Tabs.Trigger value="answer" {...trigger('answer')}>
           {t('chat.answer')}

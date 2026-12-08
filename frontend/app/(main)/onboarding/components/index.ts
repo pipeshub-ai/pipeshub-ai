@@ -7,3 +7,4 @@ export { StepAiModel } from './step-ai-model';
 export { StepEmbeddingModel } from './step-embedding-model';
 export { StepStorage } from './step-storage';
 
+export { StepAiMode } from './step-ai-mode';
