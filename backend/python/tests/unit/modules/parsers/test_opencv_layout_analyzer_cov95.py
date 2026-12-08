@@ -12,6 +12,7 @@ import pytest
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from pdfplumber.page import Page as PdfPage
     from reportlab.pdfgen.canvas import Canvas
 
 import app.modules.parsers.pdf.opencv_layout_analyzer as ola
@@ -187,6 +188,37 @@ def _make_pdf_page(draw_fn):
     c.save()
     with pdfplumber.open(BytesIO(buf.getvalue())) as pdf:
         return pdf.pages[0]
+
+
+_LOREM = ("Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et "
+          "dolore magna aliqua ut enim ad minim veniam quis nostrud exercitation ullamco laboris nisi").split()
+
+
+def _prose(c: "Canvas", x: float, y0: float, n: int) -> None:
+    for i in range(n):
+        c.drawString(x, y0 - 12 * i, " ".join(_LOREM[(i * 3) % 20:(i * 3) % 20 + 7]))
+
+
+def _aligned_table_across_the_gutter(c: "Canvas") -> None:
+    """Two prose columns above and below an unruled table whose columns (x 60, 220, 420) straddle the gutter."""
+    c.setFont("Helvetica", 9)
+    _prose(c, 60, 740, 12)
+    _prose(c, 320, 740, 12)
+    rows = (("Region", "Units", "Revenue"), ("North", "120", "13.1"), ("South", "98", "10.2"),
+            ("East", "150", "14.7"), ("West", "77", "8.9"))
+    for i, (a, b, d) in enumerate(rows):
+        y = 570 - 14 * i
+        c.drawString(60, y, a)
+        c.drawString(220, y, b)
+        c.drawString(420, y, d)
+    _prose(c, 60, 470, 15)
+    _prose(c, 320, 470, 15)
+
+
+def _flow_words(page: "PdfPage") -> list[dict[str, Any]]:
+    """The words as the analyzer extracts them."""
+    return page.extract_words(extra_attrs=["fontname", "size"], keep_blank_chars=False, use_text_flow=True,
+                              x_tolerance_ratio=0.15)
 
 
 # ---------------------------------------------------------------------------
@@ -1244,6 +1276,46 @@ class TestTablesSurviveTextBlocks:
         regions = _classify_text_blocks([(50, 90, 550, 400)], [table], words)
         assert regions
         assert all(_overlap_ratio(table.bbox, r.bbox) < 0.05 for r in regions)
+
+    def test_an_aligned_table_across_the_page_gutter_is_kept_whole(self) -> None:
+        page = _make_pdf_page(_aligned_table_across_the_gutter)
+        words = _flow_words(page)
+        gutter = _detect_page_columns(words, 612, 792).gutter_x
+        assert gutter is not None and 220 < gutter < 420  # the prose sets a gutter between the table's columns
+        tables = _detect_aligned_tables(page, 612, 792, words, existing=[], gutter_x=gutter)
+        assert len(tables) == 1
+        assert tables[0].table_grid[0] == ["Region", "Units", "Revenue"]
+        assert tables[0].table_grid[1] == ["North", "120", "13.1"]
+
+    def test_an_aligned_table_across_the_gutter_survives_the_page_without_a_layout_model(self) -> None:
+        page = _make_pdf_page(_aligned_table_across_the_gutter)
+        with patch.object(ola, "_detect_model_boxes", return_value=None):
+            regions = extract_layout_regions(page)
+        tables = [r for r in regions if r.type == LayoutRegionType.TABLE]
+        assert len(tables) == 1 and tables[0].table_grid[-1] == ["West", "77", "8.9"]
+        assert not any(r.type == LayoutRegionType.TEXT and "Units" in (r.text or "") for r in regions)
+
+    def test_a_key_list_beside_a_prose_column_is_not_a_table_across_the_gutter(self) -> None:
+        def draw(c: "Canvas") -> None:
+            c.setFont("Helvetica", 9)
+            _prose(c, 60, 740, 12)
+            _prose(c, 320, 740, 12)
+            for i, (k, v, n) in enumerate((("Code", "Unit", "Rate"), ("A1", "kg", "4"), ("A2", "m", "7"),
+                                           ("A3", "s", "2"), ("A4", "l", "9"))):
+                y = 570 - 14 * i
+                c.drawString(60, y, k)
+                c.drawString(140, y, v)
+                c.drawString(220, y, n)
+                c.drawString(320, y, " ".join(_LOREM[i * 3:i * 3 + 8]))
+            _prose(c, 60, 470, 15)
+            _prose(c, 320, 470, 15)
+
+        page = _make_pdf_page(draw)
+        words = _flow_words(page)
+        gutter = _detect_page_columns(words, 612, 792).gutter_x
+        assert gutter is not None
+        tables = _detect_aligned_tables(page, 612, 792, words, existing=[], gutter_x=gutter)
+        assert tables and all(t.bbox[2] < gutter for t in tables)  # the list alone; the prose beside it stays prose
 
     def test_unruled_aligned_table_is_found_and_prose_is_not(self) -> None:
         def draw(c: "Canvas") -> None:

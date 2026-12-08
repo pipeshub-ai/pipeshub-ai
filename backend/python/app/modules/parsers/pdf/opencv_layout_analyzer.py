@@ -2769,6 +2769,18 @@ _ALIGNED_MAX_LINE_GAP = 2.5
 _ALIGNED_SETTINGS = {"vertical_strategy": "text", "horizontal_strategy": "text"}
 
 
+def _line_segments(ln: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """The words of one line, split at every gap wider than ``_ALIGNED_GAP_CHAR_HEIGHTS`` character heights."""
+    ln = sorted(ln, key=lambda w: float(w["x0"]))
+    h = sorted(float(w["bottom"]) - float(w["top"]) for w in ln)[len(ln) // 2]
+    segs = [[ln[0]]]
+    for a, b in zip(ln, ln[1:]):
+        if float(b["x0"]) - float(a["x1"]) > _ALIGNED_GAP_CHAR_HEIGHTS * h:
+            segs.append([])
+        segs[-1].append(b)
+    return segs
+
+
 def _aligned_blocks(words: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
     """Yield word lists of line runs that read as an unruled table."""
     bands: list[list[dict[str, Any]]] = []
@@ -2778,20 +2790,10 @@ def _aligned_blocks(words: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]
         else:
             bands.append([w])
 
-    def _segments(ln: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
-        ln = sorted(ln, key=lambda w: float(w["x0"]))
-        h = sorted(float(w["bottom"]) - float(w["top"]) for w in ln)[len(ln) // 2]
-        segs = [[ln[0]]]
-        for a, b in zip(ln, ln[1:]):
-            if float(b["x0"]) - float(a["x1"]) > _ALIGNED_GAP_CHAR_HEIGHTS * h:
-                segs.append([])
-            segs[-1].append(b)
-        return segs
-
     def _is_table(lines: list[list[dict[str, Any]]]) -> bool:
         if len(lines) < _ALIGNED_MIN_LINES:
             return False
-        segs = [_segments(ln) for ln in lines]
+        segs = [_line_segments(ln) for ln in lines]
         if sum(len(s) > 1 for s in segs) < _ALIGNED_MIN_SPLIT_SHARE * len(lines):
             return False
         def _edges(x_of: Callable[[dict[str, Any]], float]) -> int:
@@ -2820,9 +2822,9 @@ def _aligned_blocks(words: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]
     def _flush() -> Iterator[list[dict[str, Any]]]:
         # Prose lines above or below the table join its block; trim them.
         lines = list(block)
-        while lines and len(_segments(lines[0])) < 2:
+        while lines and len(_line_segments(lines[0])) < 2:
             lines.pop(0)
-        while lines and len(_segments(lines[-1])) < 2:
+        while lines and len(_line_segments(lines[-1])) < 2:
             lines.pop()
         if _is_table(lines):
             yield [w for ln in lines for w in ln]
@@ -2839,6 +2841,40 @@ def _aligned_blocks(words: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]
         yield from _flush()
 
 
+def _aligned_candidates(words: list[dict[str, Any]], gutter_x: float | None) -> list[list[dict[str, Any]]]:
+    """Word lists that read as unruled tables. On a two-column page each column is searched alone, so two body columns
+    never read as one table; a block that crosses the gutter is kept whole only when it reads as a table on both sides,
+    because split at the gutter a three-column table leaves two sides too narrow to be tables."""
+    if gutter_x is None:
+        return list(_aligned_blocks(words))
+    left = [w for w in words if (float(w["x0"]) + float(w["x1"])) / 2 < gutter_x]
+    right = [w for w in words if (float(w["x0"]) + float(w["x1"])) / 2 >= gutter_x]
+    spanning = [b for b in _aligned_blocks(words) if _table_on_both_sides(b, gutter_x)]
+    taken = {id(w) for b in spanning for w in b}
+    local = [b for side in (left, right) for b in _aligned_blocks(side) if not any(id(w) in taken for w in b)]
+    return spanning + local
+
+
+def _table_on_both_sides(block: list[dict[str, Any]], gutter_x: float) -> bool:
+    """Most of the block's lines hold words on both sides of the gutter, and on each side the line pieces are table
+    cells (at most ``_ALIGNED_MAX_SEG_WORDS`` words each), not lines of prose."""
+    lines: list[list[dict[str, Any]]] = []
+    for w in sorted(block, key=lambda w: (float(w["top"]), float(w["x0"]))):
+        if lines and abs(float(lines[-1][0]["top"]) - float(w["top"])) < 3.0:
+            lines[-1].append(w)
+        else:
+            lines.append([w])
+    for on_side in (lambda c: c < gutter_x, lambda c: c >= gutter_x):
+        pieces = [[w for w in ln if on_side((float(w["x0"]) + float(w["x1"])) / 2)] for ln in lines]
+        pieces = [p for p in pieces if p]
+        if len(pieces) < max(_ALIGNED_MIN_LINES, _ALIGNED_MIN_SPLIT_SHARE * len(lines)):
+            return False
+        sizes = sorted(len(s) for p in pieces for s in _line_segments(p))
+        if sizes[len(sizes) // 2] > _ALIGNED_MAX_SEG_WORDS:
+            return False
+    return True
+
+
 def _detect_aligned_tables(
     page: "Page",
     page_w: float,
@@ -2852,38 +2888,29 @@ def _detect_aligned_tables(
         if str(w.get("fontname", "")) != "_synthetic_bullet"
         and not any(_word_center_in_bbox(w, r.bbox) for r in existing)
     ]
-    if gutter_x is not None:
-        # Two body columns would otherwise read as a two-column table.
-        sides = [
-            [w for w in free if (float(w["x0"]) + float(w["x1"])) / 2 < gutter_x],
-            [w for w in free if (float(w["x0"]) + float(w["x1"])) / 2 >= gutter_x],
-        ]
-    else:
-        sides = [free]
     image_bboxes = [r.bbox for r in existing if r.type == LayoutRegionType.IMAGE]
     out: list[LayoutRegion] = []
-    for side in sides:
-        for words in _aligned_blocks(side):
-            bbox = (
-                min(float(w["x0"]) for w in words), min(float(w["top"]) for w in words),
-                max(float(w["x1"]) for w in words), max(float(w["bottom"]) for w in words),
-            )
-            try:
-                sub = page.within_bbox(_clamp_bbox(bbox, page_w, page_h))
-                grid, spans = _extract_table_and_spans(sub, _ALIGNED_SETTINGS)
-            except Exception:
-                continue
-            clean, spans = _trim_with_spans(grid, spans)
-            if not clean or len(clean) < _ALIGNED_MIN_LINES or len(clean[0]) < 2:
-                continue
-            if _grid_char_coverage(clean, words) < _GRID_MIN_WORD_COVERAGE:
-                continue
-            if not _is_plausible_table(bbox, clean, page_w, page_h, image_bboxes):
-                continue
-            out.append(LayoutRegion(
-                type=LayoutRegionType.TABLE, bbox=bbox,
-                text=_grid_to_text(clean), table_grid=clean, table_row_spans=spans,
-            ))
+    for words in _aligned_candidates(free, gutter_x):
+        bbox = (
+            min(float(w["x0"]) for w in words), min(float(w["top"]) for w in words),
+            max(float(w["x1"]) for w in words), max(float(w["bottom"]) for w in words),
+        )
+        try:
+            sub = page.within_bbox(_clamp_bbox(bbox, page_w, page_h))
+            grid, spans = _extract_table_and_spans(sub, _ALIGNED_SETTINGS)
+        except Exception:
+            continue
+        clean, spans = _trim_with_spans(grid, spans)
+        if not clean or len(clean) < _ALIGNED_MIN_LINES or len(clean[0]) < 2:
+            continue
+        if _grid_char_coverage(clean, words) < _GRID_MIN_WORD_COVERAGE:
+            continue
+        if not _is_plausible_table(bbox, clean, page_w, page_h, image_bboxes):
+            continue
+        out.append(LayoutRegion(
+            type=LayoutRegionType.TABLE, bbox=bbox,
+            text=_grid_to_text(clean), table_grid=clean, table_row_spans=spans,
+        ))
     return out
 
 
