@@ -122,12 +122,19 @@ export function GroupDetailSidebar({
     []
   );
 
-  const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
-  // A confirmation belongs to the group it was opened for: closing the panel (Back, Escape) or showing another group
-  // drops it. A failed delete changes neither, so the confirmation stays open for a retry.
+  // A confirmation belongs to the group it was opened for: it shows only while the panel is open on that group, so a
+  // closed panel (Back, Escape) or another group never renders it, not even for the commit before the reset below.
+  // A failed delete changes neither, so the confirmation stays open for a retry.
   const detailGroupId = detailGroup?._id;
+  const [deleteConfirmGroupId, setDeleteConfirmGroupId] = useState<string | null>(null);
+  const isDeleteConfirmOpen = isDetailPanelOpen && !!detailGroupId && deleteConfirmGroupId === detailGroupId;
+  const setIsDeleteConfirmOpen = useCallback(
+    (open: boolean) => setDeleteConfirmGroupId(open ? detailGroupId ?? null : null),
+    [detailGroupId]
+  );
+  // Drop it for good, so returning to the same group later does not bring it back.
   useEffect(() => {
-    setIsDeleteConfirmOpen(false);
+    setDeleteConfirmGroupId(null);
   }, [isDetailPanelOpen, detailGroupId]);
   const nestedModalHost = useWorkspaceDrawerNestedModalHost(isDetailPanelOpen);
 
