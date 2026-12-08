@@ -7003,6 +7003,7 @@
       },
       "startsOn": "Tento klíč začíná platit {{date}}.",
       "keyLacksPermissionSync": "Tento klíč nezahrnuje synchronizaci oprávnění. Celofiremní konektory, které přebírají přístupová práva ze svého zdroje, jsou omezené na osobu, která je vytvořila. Nic nebylo smazáno: nainstalujte klíč se synchronizací oprávnění a přístup ke každému konektoru se obnoví, jakmile úplná synchronizace přečte celý jeho zdroj.",
+      "needMoreTime": "Potřebujete více času? Napište na <mail>{{email}}</mail>.",
       "procurement": {
         "trialTitle": "Bezplatná 14denní zkušební verze",
         "trialDescription": "Vyzkoušejte všechny funkce včetně synchronizace oprávnění až pro 100 uživatelů. Karta není potřeba. Na e-mail vám pošleme kód k ověření adresy.",
@@ -7138,6 +7139,7 @@
     "identityLoadError": "Servisní účty se nepodařilo načíst.",
     "identityRetry": "Zkusit znovu",
     "identityNone": "Zatím žádné servisní účty. Vytvořte jeden v Pracovní prostor → Servisní účty.",
+    "identityAdminOnly": "Identitu, pod kterou tento agent vyhledává, může změnit pouze správce. Požádejte o to některého z nich.",
     "nameRequired": "Pro pokračování zadejte název.",
     "saveAsServiceAgentFirst": "Nejprve uložte agenta jako servisního agenta a poté nastavte přihlašovací údaje sad nástrojů.",
     "hidePalette": "Skrýt paletu",

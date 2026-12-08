@@ -1398,6 +1398,7 @@ class _BatchEmbedding:
     attempt_timeout: float
     service_name: str
     gateway: EmbeddingGateway | None
+    dimension: int  # of the vectors this embedder returns: what a reservation for the batch is sized with
 
     @property
     def gate(self) -> BulkGate | None:
@@ -1751,6 +1752,8 @@ def _membership_walk_wanted(app: dict | None) -> bool:
 class VectorStore(Transformer):
     # The embedding model's input window, once known; None until then and under policy A.
     model_window: _Window | None = None
+    # The newest settings read whose limits were applied to the registry (see ``_refresh_embedding_settings``).
+    _limits_applied_seq: int = 0
 
     def __init__(
         self,
@@ -1783,6 +1786,7 @@ class VectorStore(Transformer):
         self._embedding_read_seq = 0
         self._embedding_change_events = 0
         self._embedding_published_seq = 0
+        self._limits_applied_seq = 0
         self._embedding_checked_at = float("-inf")
         self._embedding_entry: dict[str, Any] | None = None
         # Whether the client in use was classified local (a self-hosted server): a rate limit set or cleared on an unchanged model flips it.
@@ -2963,8 +2967,11 @@ class VectorStore(Transformer):
         embedding_configs: list[dict[str, Any]] = ai_models.get("embedding") or []
         config_hash = embedding_client_key(embedding_configs)
         entry = next((c for c in embedding_configs if c.get("isDefault")), embedding_configs[0]) if embedding_configs else None
-        # On every successful read: the key's limits (and its refresher) are set here, whatever the client does next.
-        embed_admission.apply_limits(entry, self.config_service)
+        # On every successful read: the key's limits (and its refresher) are set here, whatever the client does next. A read that
+        # started earlier than one that has already applied its limits must not put its older ones back (reads finish in any order).
+        if seq > self._limits_applied_seq:
+            self._limits_applied_seq = seq
+            embed_admission.apply_limits(entry, self.config_service)
         is_local = embed_admission.is_local_entry(entry)
 
         # The config is read again only on the change event (or the safety net above), so an admin-UI change takes effect from
@@ -3405,6 +3412,7 @@ class VectorStore(Transformer):
             attempt_timeout=_LOCAL_EMBEDDING_BATCH_TIMEOUT_S if local else _REMOTE_EMBEDDING_BATCH_TIMEOUT_S,
             service_name=self.embedding_provider or EmbeddingProvider.DEFAULT.value,
             gateway=None if local else get_embedding_gateway(),
+            dimension=self.embedding_size or 0,
         )
 
     async def _embed_once(
@@ -3527,7 +3535,7 @@ class VectorStore(Transformer):
             try:
                 if limiter is not None:
                     admitted = await embed_admission.begin_attempt(
-                        limiter, [text], dims=self.embedding_size or 0, extra_bytes=0, slept_s=0.0, progress=current_progress(),
+                        limiter, [text], dims=batch.dimension, extra_bytes=0, slept_s=0.0, progress=current_progress(), bytes_held=True,
                     )
                 got = await self._embed_once(
                     [text], attempt_timeout=batch.attempt_timeout, gate=gate, gateway=gateway,
@@ -3597,7 +3605,7 @@ class VectorStore(Transformer):
             if limiter is not None:
                 # Outside the attempt's try and its timeout: its exceptions are the limiter's own hand-backs, not the provider's.
                 admitted = await embed_admission.begin_attempt(
-                    limiter, texts, dims=self.embedding_size or 0, extra_bytes=extra_bytes, slept_s=slept_s, progress=progress,
+                    limiter, texts, dims=batch.dimension, extra_bytes=extra_bytes, slept_s=slept_s, progress=progress,
                 )
             attempt_ok = False
             try:

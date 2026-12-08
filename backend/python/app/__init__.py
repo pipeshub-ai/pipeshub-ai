@@ -4,11 +4,14 @@ from app.utils.process_hardening import (
     disable_vendor_telemetry,
     use_bundled_tiktoken_encodings,
 )
+
+from app.utils.process_hardening import use_bundled_litellm_price_map  # isort: skip
 from app.utils.store_umbrella import apply_store_umbrella
 
 # Every service imports this package before any dependency that can load onnxruntime.
 disable_vendor_telemetry()
 use_bundled_tiktoken_encodings()
+use_bundled_litellm_price_map()
 
 # PIPESHUB_STORE=postgres fills in the per-store settings before anything reads them.
 apply_store_umbrella()

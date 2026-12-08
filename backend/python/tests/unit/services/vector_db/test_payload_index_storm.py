@@ -294,3 +294,75 @@ async def test_a_caller_that_joins_after_the_first_create_gives_its_tier_to_the_
     tiers = [c.kwargs["field_schema"].get("memory") for c in store.vdb.create_index.await_args_list]
     assert tiers[0] is None and set(tiers[1:]) == {"cold"}
     assert sorted(store.created) == sorted(ALL), "every index is created exactly once"
+
+
+async def test_a_new_collections_keyword_indexes_are_created_on_disk() -> None:
+    store = _Store()
+    registry, _ = _registry(store)
+    await registry._ensure_payload_indexes("records", new_collection=True)
+    schemas = [c.kwargs["field_schema"] for c in store.vdb.create_index.await_args_list]
+    assert schemas and all(s.get("on_disk") is True for s in schemas if s.get("type") == "keyword")
+    assert all("on_disk" not in s for s in schemas if s.get("type") != "keyword")
+
+
+async def test_indexes_ensured_on_an_existing_collection_keep_the_default_placement() -> None:
+    # A presence read that fails makes the ensure create every index: re-sent with on_disk, an index already in memory
+    # would move to disk, so only a new collection's creates carry it.
+    store = _Store()
+    registry, _ = _registry(store)
+    await registry._ensure_payload_indexes("records")
+    schemas = [c.kwargs["field_schema"] for c in store.vdb.create_index.await_args_list]
+    assert schemas and all("on_disk" not in s and "memory" not in s for s in schemas)
+
+
+async def test_a_chosen_tier_wins_over_the_new_collection_default() -> None:
+    from app.services.vector_db.models import MemoryTier
+
+    store = _Store()
+    registry, _ = _registry(store)
+    await registry._ensure_payload_indexes("records", memory=MemoryTier.PINNED, new_collection=True)
+    schemas = [c.kwargs["field_schema"] for c in store.vdb.create_index.await_args_list]
+    assert schemas and all(s.get("memory") == "pinned" and "on_disk" not in s for s in schemas)
+
+
+async def test_a_retry_after_a_failed_create_keeps_the_new_collections_placement() -> None:
+    # The first ensure of a new collection fails part-way; the backoff's retry runs without new_collection and must
+    # still place the indexes left on disk, without sending again the ones already made.
+    store = _Store()
+    registry, _ = _registry(store)
+    real_create = store.vdb.create_index.side_effect
+    calls = [0]
+
+    async def fail_third(**kwargs: object) -> None:
+        calls[0] += 1
+        if calls[0] == 3:
+            raise RuntimeError("refused")
+        await real_create(**kwargs)
+
+    store.vdb.create_index.side_effect = fail_third
+    await registry._ensure_payload_indexes("records", new_collection=True)
+    first = [c.kwargs["field_name"] for c in store.vdb.create_index.await_args_list]
+    store.vdb.create_index.reset_mock()
+
+    await registry._retry_payload_indexes("records")
+
+    retried = store.vdb.create_index.await_args_list
+    assert [c.kwargs["field_name"] for c in retried] == [first[2]], "only the failed index is sent again"
+    schema = retried[0].kwargs["field_schema"]
+    assert schema.get("on_disk") is True or schema.get("type") != "keyword"
+    assert "records" not in registry._pending_placement, "kept only until every index exists"
+
+
+async def test_a_dropped_collection_does_not_pass_its_placement_to_the_next_one() -> None:
+    store = _Store()
+    store.down = True
+    registry, _ = _registry(store)
+    await registry._ensure_payload_indexes("records", new_collection=True)
+    registry._indexed.forget("records")  # dropped and created again by someone else: an existing collection now
+    store.down = False
+    store.vdb.create_index.reset_mock()
+
+    await registry._ensure_payload_indexes("records")
+
+    schemas = [c.kwargs["field_schema"] for c in store.vdb.create_index.await_args_list]
+    assert schemas and all("on_disk" not in s for s in schemas)
