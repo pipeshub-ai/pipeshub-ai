@@ -513,13 +513,17 @@ class KhListingMixin(PgBase):
             scope, deep = (within, None) if isinstance(within, list) else (None, within)
         elif snapshot:      # its reads (the graph's names, the change log, the rows) must be of one commit: a caller's transaction reads each at a new one, and walks
             scope = await self._kh_name_hits(org, app_id, app_sk, filters, transaction)
-            if searched and served:
-                # every row the page can read is one of the scope's, so their classes decide it as every class of the connector would; a search the index could
-                # not narrow (no scope) reads every class, as before
+            if searched and served and scope is not None:
+                # every row the page can read is one of the scope's, so their classes decide it as every class of the connector would
                 async def judge(tx: Tx) -> dict[str, Any] | None:
-                    only = None if scope is None else list(await tx.fetchval(SCOPE_CLASSES, org, scope, app_sk))
-                    return await class_sets(tx, org, app_sk, held, only, app_id=app_id, why=why)
+                    return await class_sets(tx, org, app_sk, held, list(await tx.fetchval(SCOPE_CLASSES, org, scope, app_sk)), app_id=app_id, why=why)
                 sets = await self._kq(judge, transaction)
+                admitted_of = self._kh_admitted_of(sets, gset, admit)
+            elif searched and served and sort_field != "name":
+                # a search the index could not narrow is a mark its windows count either way, so each window is decided by the classes it holds
+                why.append("windows")
+            elif searched and served:      # in name order the search stays a condition, whose total is counted by class: every class of the connector, as before
+                sets = await self._kq(lambda tx: class_sets(tx, org, app_sk, held, app_id=app_id, why=why), transaction)
                 admitted_of = self._kh_admitted_of(sets, gset, admit)
             # A search the index could not narrow walks the order with the search as a mark, as a depth bound too wide to carry: as a condition, one statement read the
             # connector until it found a window of matches (a rare one, the whole connector), past the scan budget.
@@ -570,7 +574,7 @@ class KhListingMixin(PgBase):
         async def checked(ids: list[str]) -> set[str]:
             await profile.drop()      # the access check reads with the unit's settings, not the window's
             return await admit(ids)
-        by_class = self._kh_window_classes(org, app_id, app_sk, gset, profile, checked, transaction) if viewer is None and served and snapshot and why == ["class_max"] else None
+        by_class = self._kh_window_classes(org, app_id, app_sk, gset, profile, checked, transaction) if viewer is None and served and snapshot and why in (["class_max"], ["windows"]) else None
         value_col, order_col = kgl.SORTS[sort_field]
 
         def edge(r: Any) -> dict[str, Any]:  # noqa: ANN401

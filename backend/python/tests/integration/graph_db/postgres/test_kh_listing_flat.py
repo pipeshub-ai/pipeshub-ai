@@ -1208,7 +1208,7 @@ async def _seed_groups(p, db, org: str, n: int) -> None:
 async def test_a_name_search_decides_its_matches_by_their_classes_not_every_class_of_the_connector(pg_db, monkeypatch) -> None:
     """40 record groups, a class each (its group a literal), the viewer granted every other group. A search matching one record judged every class of the connector,
     reading all 40 literals (at 10M records, 43,000 literals: seconds a page at 16 at once, on every first page of a kg epoch). It reads its matches' classes and
-    their literals only, and lists and counts what the walk of the sort order lists."""
+    their literals only; a search the name index could not narrow, each window's. Both list and count what the live walk lists."""
     p, org = prov(pg_db), new_org()
     await _seed_groups(p, pg_db, org, 40)
     granted = [f"g{i:03d}" for i in range(0, 40, 2)]
@@ -1224,20 +1224,28 @@ async def test_a_name_search_decides_its_matches_by_their_classes_not_every_clas
         every = await con.fetchval("SELECT count(DISTINCT x) FROM kg.scope_classes c, LATERAL regexp_matches(c.clauses::text, '[\\[ ](\\d+)', 'g') m(x) WHERE c.org_id = $1", org)
     finally:
         await con.close()
+    async def walked(self, *a, **kw) -> None:
+        return None
+
+    async def page_of(q: str) -> dict:
+        with ctx(org):
+            return await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=granted), limit=50, include_total=True, filters={"search_query": q},
+                                                                sort_field="updatedAt", sort_dir="DESC")      # the service's order: an unnarrowed search is a mark
     for q, rows in (("item 004", ["r004"]), ("item 005", []), ("item 01", ["r010", "r012", "r014", "r016", "r018"])):
-        asked.clear()
-        with statements(monkeypatch) as seen, ctx(org):
-            page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=granted), limit=50, include_total=True, filters={"search_query": q})
-        assert [r["id"] for r in page["rows"]] == rows and page["total"] == len(rows), (q, page["rows"], page["total"])
-        assert seen["kg.listing_classes"] == 0 and seen["kg.listing_scope_classes"] == 1, (q, seen)
-        assert len(set(asked)) <= 10 < every, (q, sorted(set(asked)), every)
-        with monkeypatch.context() as m:      # the walk of the sort order (no scope) judges every class: the same rows and total
-            async def walked(self, *a, **kw) -> None:
-                return None
+        for narrowed in (True, False):      # by the name index's rows, and a search the index could not narrow (its windows, the search a mark)
+            asked.clear()
+            with monkeypatch.context() as m, statements(m) as seen:
+                if not narrowed:
+                    m.setattr(kh_listing.KhListingMixin, "_kh_name_hits", walked)
+                page = await page_of(q)
+            assert sorted(r["id"] for r in page["rows"]) == rows and page["total"] == len(rows), (q, narrowed, page["rows"], page["total"])
+            assert seen["kg.listing_classes"] == 0 and seen["kg.listing_scope_classes"] == narrowed, (q, narrowed, seen)
+            assert len(set(asked)) <= 10 < every, (q, narrowed, sorted(set(asked)), every)
+        with monkeypatch.context() as m:      # the live walk decides every row: the same rows and total
+            m.setenv("PG_KG_READ", "0")
             m.setattr(kh_listing.KhListingMixin, "_kh_name_hits", walked)
-            with ctx(org):
-                old = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=granted), limit=50, include_total=True, filters={"search_query": q})
-        assert [r["id"] for r in old["rows"]] == rows and old["total"] == page["total"], (q, old["rows"])
+            old = await page_of(q)
+        assert sorted(r["id"] for r in old["rows"]) == rows and old["total"] == len(rows), (q, old["rows"])
 
 
 @pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
