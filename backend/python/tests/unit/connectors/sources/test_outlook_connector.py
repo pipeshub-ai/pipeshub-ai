@@ -472,6 +472,8 @@ class TestRunSync:
         connector.external_users_client = MagicMock()
         connector._reinitialize_client_if_needed = AsyncMock()
 
+        connector._list_shared_mailboxes = AsyncMock(return_value=None)
+        connector._known_shared_mailbox_ids = AsyncMock(return_value=set())
         mock_users = [MagicMock(email="user@example.com", source_user_id="su1")]
         connector._sync_users = AsyncMock(return_value=mock_users)
         connector._sync_user_groups = AsyncMock(return_value=[])
@@ -6160,6 +6162,8 @@ class TestRunSyncGroupsIsolation:
         connector.external_outlook_client = MagicMock()
         connector.external_users_client = MagicMock()
         connector._reinitialize_client_if_needed = AsyncMock()
+        connector._list_shared_mailboxes = AsyncMock(return_value=None)
+        connector._known_shared_mailbox_ids = AsyncMock(return_value=set())
         connector._sync_users = AsyncMock(return_value=[MagicMock(email="u@test.com")])
         connector._sync_user_groups = AsyncMock(side_effect=Exception("Group.Read.All missing"))
         connector._sync_group_conversations = AsyncMock()
