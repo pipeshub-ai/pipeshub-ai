@@ -2286,9 +2286,9 @@ class VectorStore(Transformer):
         if not isinstance(doc, dict):
             return False
         current_vrid, current_md5 = doc.get("virtualRecordId"), doc.get("md5Checksum")
-        if current_vrid and current_vrid != record.virtual_record_id:
-            if not (own_pending and keep_old_copy.pending_of(doc) == record.virtual_record_id):
-                return True
+        own_copy_pending = own_pending and keep_old_copy.pending_of(doc) == record.virtual_record_id
+        if current_vrid and current_vrid != record.virtual_record_id and not own_copy_pending:
+            return True
         run_md5 = record.md5_hash if isinstance(record.md5_hash, str) else None
         return bool(current_md5 and run_md5 and current_md5 != run_md5)
 
