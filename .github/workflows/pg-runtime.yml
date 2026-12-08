@@ -1,7 +1,9 @@
 name: pg-runtime
 
 # The PostgreSQL runtime (unit of work, key-value store, work queue, job scheduler, shared state) against real PostgreSQL 17 and 18
-# and PgBouncer. The Python job runs tests/integration/db (throwaway clusters it starts itself), tests/integration/pg_runtime
+# and PgBouncer (both versions in every job nightly and on a manual run; on a pull request every job on 18, and on 17 only the
+# python shards that hold the plan tests, see the python job's matrix). The Python job runs tests/integration/db (throwaway clusters
+# it starts itself), tests/integration/pg_runtime
 # (a migrated database on the packaged server, Redis Streams for the cross-broker contract cases) and tests/integration/graph_db/postgres
 # (the PostgreSQL graph provider on a migrated database). The Node job runs test:pg-services
 # against the same kind of database; test:pg (the Node unit of work) runs in node-pg-runtime.yml. A skip is a failure here: the
@@ -145,6 +147,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # On a pull request PostgreSQL 17 runs only the shards that hold the plan tests (EXPLAIN-based index-seek and no-scan gates):
+        # 2 (tests/integration/pg_runtime), 4 and 5 (tests/integration/graph_db/postgres). The failures seen on 17 alone were in those
+        # gates, whose plans differ between versions; the nightly and manual runs keep both versions in every shard. Moving a plan test
+        # to another shard means dropping that shard from this list.
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pg":"17","shard":1},{"pg":"17","shard":3},{"pg":"17","shard":6},{"pg":"17","shard":7},{"pg":"17","shard":8},{"pg":"17","shard":9},{"pg":"17","shard":10},{"pg":"17","shard":11}]' || '[]') }}
         pg: ['17', '18']
         # The graph suite took ~46 min in one job (over 60 on PostgreSQL 18), so it is split by measured time. graph_tests
         # are the pytest paths; graph_k splits one file by -k into sets that together hold each of its tests once. Shard 5 runs
@@ -413,7 +420,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ['17', '18']
+        # PostgreSQL 18 only on a pull request (no plan tests here); both versions nightly and on a manual run
+        pg: ${{ fromJSON(github.event_name == 'pull_request' && '["18"]' || '["17","18"]') }}
     env:
       PG_BIN: /usr/lib/postgresql/${{ matrix.pg }}/bin
       CI: 'true'
@@ -483,7 +491,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ['17', '18']
+        # PostgreSQL 18 only on a pull request (no plan tests here); both versions nightly and on a manual run
+        pg: ${{ fromJSON(github.event_name == 'pull_request' && '["18"]' || '["17","18"]') }}
     env:
       CI: 'true'
     steps:
