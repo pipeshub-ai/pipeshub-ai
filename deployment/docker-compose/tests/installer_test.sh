@@ -3073,6 +3073,11 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=k\n" >"$work/.env"
   (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --ai-mode cloud --yes --print-env-only </dev/null >/dev/null 2>&1)
   [[ ! -s "$work/rm.log" ]] && pass "--print-env-only removes no server" || fail "--print-env-only removes no server"
+  # A launch that never ran the bundled server (here a cloud install) has none to remove.
+  printf "${base_env}PIPESHUB_AI_MODE=\nPIPESHUB_LOCAL_LLM_URL=\n" | sed 's/,local-ai//' >"$work/.env"
+  (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null >/dev/null 2>&1)
+  [[ ! -s "$work/rm.log" ]] && pass "a cloud install that never ran the bundled server removes nothing" \
+    || fail "a cloud install that never ran the bundled server removes nothing"
 )
 
 # Not as root, the key file is readable by the server's group (the installer's). Only a group no one else is in may

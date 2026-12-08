@@ -4365,7 +4365,15 @@ fi
 # this, reusing an .env written by an older installer (or hand-edited) can start
 # the app while leaving its graph DB / broker container down, so the health
 # check can never pass. Derive the correct set, fix it in memory, and persist it.
+# Whether this run leaves the bundled model server: it ran (local-ai in the profiles .env started) and the mode now
+# applied uses no bundled server (cloud, another Private mode, or a server on another machine).
+_ran_bundled_server=false
+[[ ",${COMPOSE_PROFILES:-}," == *",local-ai,"* ]] && _ran_bundled_server=true
 apply_ai_mode
+LEAVES_BUNDLED_SERVER=false
+if $_ran_bundled_server && ! { [[ "$(ai_mode_floor)" == cpu ]] && ai_mode_uses_bundled_server; }; then
+  LEAVES_BUNDLED_SERVER=true
+fi
 _EXPECTED_PROFILES="$(derive_compose_profiles)"
 if [[ "${COMPOSE_PROFILES:-}" != "$_EXPECTED_PROFILES" ]]; then
   warn "COMPOSE_PROFILES in .env ('${COMPOSE_PROFILES:-}') does not match the configured services"
@@ -5523,6 +5531,14 @@ _USE_BUILD=false
 _is_tty=false; [[ -t 1 ]] && _is_tty=true
 _PROGRESS=(--progress "$(resolve_compose_progress "$_is_tty")")
 
+# Compose leaves a running service of a profile that is no longer selected: a launch that leaves the bundled model
+# server removes it, so it does not keep the model in memory. Run once the images are verified, just before the start.
+remove_left_local_model_server() {
+  $LEAVES_BUNDLED_SERVER || return 0
+  docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" --profile local-ai rm -f -s local-llm \
+    >/dev/null 2>&1 || warn "Could not remove the bundled model server (local-llm); remove it with docker compose rm -f -s local-llm."
+}
+
 compose_up()        { docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d "$@"; }
 compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" logs --tail 30 2>&1 || true; }
 
@@ -5538,12 +5554,6 @@ compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --
 # message is emitted here so the prebuilt and build paths cannot drift apart.
 compose_up_with_mongo_heal() {
   local label="$1"; shift
-  # Compose leaves a running service of a profile that is no longer selected: an install moved off the bundled model
-  # server (to cloud, or a server on another machine) removes it, so it does not keep the model in memory.
-  if [[ ",${COMPOSE_PROFILES:-}," != *",local-ai,"* ]]; then
-    docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" --profile local-ai rm -f -s local-llm \
-      >/dev/null 2>&1 || warn "Could not remove the bundled model server (local-llm); remove it with docker compose rm -f -s local-llm."
-  fi
   if compose_up "$@"; then return 0; fi
 
   local mongo_tuned=false
@@ -5885,6 +5895,7 @@ if $_USE_BUILD; then
   persist_requested_image_source
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch build; fi
+  remove_left_local_model_server
   if ! compose_up_with_mongo_heal "up --build" --build; then
     die "Fix the error above and re-run install.sh."
   fi
@@ -5937,6 +5948,7 @@ else
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch; fi
   info "Starting containers..."
+  remove_left_local_model_server
   if ! compose_up_with_mongo_heal "up"; then
     die "Fix the error above and re-run install.sh."
   fi
