@@ -338,8 +338,8 @@ from app.services.graph_db.interface.graph_db_provider import (
     _distinct_connector_types,
     _unsupported_container_filters,
     promoted_duplicate_extraction_status,
-    requested_scope_ids,
     refuse_key_field,
+    requested_scope_ids,
 )
 from app.services.graph_db.neo4j import kh_scope
 from app.services.graph_db.neo4j.explorer import Neo4jExplorerMixin

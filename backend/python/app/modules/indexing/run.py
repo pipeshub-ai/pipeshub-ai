@@ -20,6 +20,7 @@ from app.modules.indexing.vrid_guard import (
     guard_virtual_record,
     guard_virtual_records,
 )
+from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.messaging.config import messaging_env
 from app.services.vector_db.collection_locator import VirtualRecordCollectionLocator
 from app.services.vector_db.collection_registry import CollectionRegistry
@@ -29,7 +30,6 @@ from app.services.vector_db.const.const import (
     RECORD_GROUP_IDS_FIELD,
     VIRTUAL_RECORD_ID_FIELD,
 )
-from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.vector_db.filters import OrgRequired, org_for_filter
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.membership import (

@@ -31,7 +31,10 @@ from app.services.graph_db.common.utils import (
     jira_issue_browse_url_regex,
     record_status_field,
 )
-from app.services.graph_db.interface.graph_db_provider import REF_LINKS_PER_DOC, refuse_key_field
+from app.services.graph_db.interface.graph_db_provider import (
+    REF_LINKS_PER_DOC,
+    refuse_key_field,
+)
 from app.services.graph_db.postgres import connector_stats
 from app.services.graph_db.postgres.base import (
     _LINK_COLLS,
