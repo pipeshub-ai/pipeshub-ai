@@ -168,6 +168,50 @@ async def test_a_flatten_below_a_node_and_a_depth_bound_list_what_browsing_down_
     assert await ids() == ["f1", "f2", "g1", "r1", "r3", "r5", "r9"]
 
 
+@pytest.mark.parametrize("app_level", [False, True], ids=["record-level", "app-level"])
+async def test_a_flatten_below_a_node_of_a_connector_the_snapshots_gate_left_out_lists_nothing(pg_db, monkeypatch, app_level: bool) -> None:
+    """The caller says the viewer is gated into app1, and the page's own snapshot reads a gate without it (taken away in between): the start and its walk down are the
+    access check's, which refuses the connector, even where a class opens a row to anyone (an App that opens everything)."""
+    p, org = prov(pg_db), new_org()
+    await _tree(p, pg_db, org)
+    if app_level:
+        with ctx(org):
+            await p.batch_upsert_nodes([{"_key": "app1", "name": "Drive", "type": "DRIVE", "orgId": org, "permissionModel": "APP_LEVEL"}], "apps")
+        await flip(pg_db, org)
+    real = type(p)._check_gate
+
+    async def revoked(self, tx, org_, user_key) -> dict:
+        gate = await real(self, tx, org_, user_key)
+        return {**gate, "gated_app_ids": [a for a in gate["gated_app_ids"] if a != "app1"]}
+    monkeypatch.setattr(type(p), "_check_gate", revoked)
+    with ctx(org):
+        page = await p.get_knowledge_hub_connector_page_v3(**{**asks(org), "granted_ids": None}, user_key="u1", limit=50, start_id="g1", start_type="recordGroup",
+                                                           max_depth=3)      # the page reads the grants itself, in its snapshot
+    assert page["rows"] == [], [r["id"] for r in page["rows"]]
+
+
+async def test_a_flatten_below_a_node_asks_the_check_about_an_id_kg_holds_in_two_collections(pg_db, monkeypatch) -> None:
+    """r2 (a folder below f1 the viewer may not read) shares its id with a group of app1 the viewer may read. The walk answers an id by id, so the flatten below f1 reaches r2's
+    child r6 through it, as the access check alone decides that id: the classes judge only the record r2."""
+    p, org = prov(pg_db), new_org()
+    await _tree(p, pg_db, org)
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "r2", "groupName": "R2", "connectorId": "app1", "orgId": org, "accessRule": "OPEN", "permissionModel": "RECORD_LEVEL"}], "recordGroups")
+        await p.batch_upsert_nodes([{"_key": "r6", "recordName": "r6", "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR"}], "records")
+        await p.batch_create_edges([edge("r2", "records", "r6", "records", relationshipType="PARENT_CHILD")], "nodeRelations")
+        await p.batch_create_edges([edge("r2", "recordGroups", "app1", "apps")], "belongsTo")
+        await p.batch_create_edges([edge("u1", "users", "r2", "recordGroups", type="USER", role="READER"), edge("u1", "users", "r6", "records", type="USER", role="READER")],
+                                   "permission")
+    await flip(pg_db, org)
+    every = ["g1", "f1", "f2", "r1", "r2", "r3", "r5", "r6", "r9"]
+
+    async def ids() -> list[str]:
+        with ctx(org):
+            page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=every), user_key="u1", limit=50, start_id="f1", start_type="record", max_depth=2)
+        return sorted(r["id"] for r in page["rows"])
+    assert await ids() == ["f2", "r3", "r6"]          # r6 through the id r2, which the group opens (r2 itself is a row the page's own classes decide)
+
+
 async def test_a_depth_bound_counts_a_child_met_twice_once_against_its_bound(pg_db, monkeypatch) -> None:
     """app1 > g1 > a, b; c is a child of a and of b: the third level reads c twice. Five rows fit a bound of five (the read cut at the room left is read again whole); with a
     bound of four the rows are too many to carry, and each row's own hops list the same page instead of refusing it."""
