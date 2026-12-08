@@ -3,7 +3,7 @@
 // ee folder. Free for development, testing and evaluation. Production use needs
 // a PipesHub licence key.
 
-import { seatsInForce, type LicenseStore } from './license.service';
+import { licenseNow, seatsInForce, type LicenseStore } from './license.service';
 import { isUnlimitedSeats, type LicenseSeats } from './license.types';
 
 /** When the install first went over its seats: `{ overSince: string | null }`. */
@@ -77,8 +77,9 @@ const storedOverSince = (stored: unknown): Date | null => {
 export async function checkSeats(
   store: LicenseStore,
   countPeople: () => Promise<number>,
-  now: Date = new Date(),
+  clock: Date = new Date(),
 ): Promise<SeatLimit | null> {
+  const now = await licenseNow(store, clock);
   const seats = await seatsInForce(store, now);
   const stored = await store.read(SEAT_LIMIT_KEY);
   const limited = seats !== null && !isUnlimitedSeats(seats);

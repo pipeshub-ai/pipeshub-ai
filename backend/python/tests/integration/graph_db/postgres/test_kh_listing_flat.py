@@ -168,6 +168,50 @@ async def test_a_flatten_below_a_node_and_a_depth_bound_list_what_browsing_down_
     assert await ids() == ["f1", "f2", "g1", "r1", "r3", "r5", "r9"]
 
 
+@pytest.mark.parametrize("app_level", [False, True], ids=["record-level", "app-level"])
+async def test_a_flatten_below_a_node_of_a_connector_the_snapshots_gate_left_out_lists_nothing(pg_db, monkeypatch, app_level: bool) -> None:
+    """The caller says the viewer is gated into app1, and the page's own snapshot reads a gate without it (taken away in between): the start and its walk down are the
+    access check's, which refuses the connector, even where a class opens a row to anyone (an App that opens everything)."""
+    p, org = prov(pg_db), new_org()
+    await _tree(p, pg_db, org)
+    if app_level:
+        with ctx(org):
+            await p.batch_upsert_nodes([{"_key": "app1", "name": "Drive", "type": "DRIVE", "orgId": org, "permissionModel": "APP_LEVEL"}], "apps")
+        await flip(pg_db, org)
+    real = type(p)._check_gate
+
+    async def revoked(self, tx, org_, user_key) -> dict:
+        gate = await real(self, tx, org_, user_key)
+        return {**gate, "gated_app_ids": [a for a in gate["gated_app_ids"] if a != "app1"]}
+    monkeypatch.setattr(type(p), "_check_gate", revoked)
+    with ctx(org):
+        page = await p.get_knowledge_hub_connector_page_v3(**{**asks(org), "granted_ids": None}, user_key="u1", limit=50, start_id="g1", start_type="recordGroup",
+                                                           max_depth=3)      # the page reads the grants itself, in its snapshot
+    assert page["rows"] == [], [r["id"] for r in page["rows"]]
+
+
+async def test_a_flatten_below_a_node_asks_the_check_about_an_id_kg_holds_in_two_collections(pg_db, monkeypatch) -> None:
+    """r2 (a folder below f1 the viewer may not read) shares its id with a group of app1 the viewer may read. The walk answers an id by id, so the flatten below f1 reaches r2's
+    child r6 through it, as the access check alone decides that id: the classes judge only the record r2."""
+    p, org = prov(pg_db), new_org()
+    await _tree(p, pg_db, org)
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "r2", "groupName": "R2", "connectorId": "app1", "orgId": org, "accessRule": "OPEN", "permissionModel": "RECORD_LEVEL"}], "recordGroups")
+        await p.batch_upsert_nodes([{"_key": "r6", "recordName": "r6", "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR"}], "records")
+        await p.batch_create_edges([edge("r2", "records", "r6", "records", relationshipType="PARENT_CHILD")], "nodeRelations")
+        await p.batch_create_edges([edge("r2", "recordGroups", "app1", "apps")], "belongsTo")
+        await p.batch_create_edges([edge("u1", "users", "r2", "recordGroups", type="USER", role="READER"), edge("u1", "users", "r6", "records", type="USER", role="READER")],
+                                   "permission")
+    await flip(pg_db, org)
+    every = ["g1", "f1", "f2", "r1", "r2", "r3", "r5", "r6", "r9"]
+
+    async def ids() -> list[str]:
+        with ctx(org):
+            page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=every), user_key="u1", limit=50, start_id="f1", start_type="record", max_depth=2)
+        return sorted(r["id"] for r in page["rows"])
+    assert await ids() == ["f2", "r3", "r6"]          # r6 through the id r2, which the group opens (r2 itself is a row the page's own classes decide)
+
+
 async def test_a_depth_bound_counts_a_child_met_twice_once_against_its_bound(pg_db, monkeypatch) -> None:
     """app1 > g1 > a, b; c is a child of a and of b: the third level reads c twice. Five rows fit a bound of five (the read cut at the room left is read again whole); with a
     bound of four the rows are too many to carry, and each row's own hops list the same page instead of refusing it."""
@@ -585,14 +629,16 @@ async def test_every_listing_statement_reads_the_connector_by_an_index_and_never
         cond = f"w.r13 IS FALSE AND w.class_id = ANY({adm.add([1])}::bigint[]) AND w.id = ANY({adm.add(['x'])}::text[])"
         statements += [(f"admitted {s} {d}", kgl.page_sql("name", s, d, "", None, cond), adm.values) for s in ("ASC", "DESC") for d in ("next", "prev")]
         sc = kgl.Params([org, app_sk, 51])      # a scoped page (a depth bound, a start below the connector): the classes admit in the read
-        inside = f" AND r.sk = ANY({sc.add([app_sk + 1, app_sk + 2])}::bigint[]) AND " + kgl.class_admit("r", sc, {"plain": [1], "own": [2], "unvouched": [], "granted": ["x"], "walked": set()}, raw=True)
-        statements += [(f"scoped admitted {s} {d}", kgl.page_sql("name", s, d, inside, None, "true"), sc.values) for s in ("ASC", "DESC") for d in ("next", "prev")]
+        keys = sc.add([app_sk + 1, app_sk + 2])
+        inside = f" AND r.sk = ANY({keys}::bigint[]) AND " + kgl.class_admit("r", sc, {"plain": [1], "own": [2], "unvouched": [], "granted": ["x"], "walked": set()}, raw=True)
+        # as the listing reads a scope (kh_listing): its rows by their keys (kgl.keyed_scope), the keys and the classes as conditions on top
+        statements += [(f"scoped admitted {s} {d}", kgl.page_sql("name", s, d, inside, None, "true", kgl.keyed_scope(keys)), sc.values) for s in ("ASC", "DESC") for d in ("next", "prev")]
         arrows = kgl.Params([org, [app_sk], []])
         statements += [("arrows", kgl.arrows_sql(kgl.class_admit("c", arrows, {"plain": [1], "own": [2], "unvouched": [], "granted": ["x"], "walked": set()})), arrows.values)]
         statements += [("scan", kgl.scan_sql("", "$4"), [org, app_sk, 501, 0]), ("hiders", kgl.HAS_HIDER, [org, app_sk]), ("hidden", kgl.HIDDEN, [org, app_sk]),
                        ("children", kgl.children_of_sql(""), [org, [app_sk], 20, []]), ("links", kh_listing.LINKS, [org, [app_sk]]), ("state", kgl.STATE, [org, "app1"]),
                        ("unplaced", kgl.UNPLACED, [org, [app_sk], "app1", 20]), ("hierarchy children", kgl.HIER_CHILDREN, [org, [app_sk], 20])]
-        statements += [("classes", kgl.CLASSES, [org, app_sk, kh_listing.CLASS_MAX + 1])]
+        statements += [("classes", kg_read.CLASSES_AT, [org, app_sk, kh_listing.CLASS_MAX + 1])]
         statements += [("count", kgl.count_sql("", "$4", "$5", "$6", "$7"), [org, app_sk, 10_001, [1, 2], [3], ["x"], []]),
                        ("count by key", kgl.count_sql("", "$4", "$5", "$6", "$7", by_sk=True), [org, app_sk, 10_001, [1, 2], [3], [app_sk + 1], []])]
         for name, sql, args in statements:
@@ -611,8 +657,8 @@ async def test_every_listing_statement_reads_the_connector_by_an_index_and_never
                 # a class list as an index or bitmap condition is the plan that probed every class per row (a BitmapOr over the list): each class is its own range
                 listed = [n.get("Index Cond", "") + n.get("Recheck Cond", "") for n in _nodes(plan) if "class_id = ANY" in n.get("Index Cond", "") + n.get("Recheck Cond", "")]
                 assert not listed, f"{name} ({'after' if analyzed else 'before'} ANALYZE): {listed}"
-            if name.startswith("scoped"):      # a class test inside the read must not turn it into a read of the class across the organisation
-                loose = plan_gate.unkeyed(plan, "records", r"org_id = .*\bsk = |org_id = .*app_sk = ")
+            if name.startswith("scoped"):      # each of the scope's rows by its key: never a range of the connector or the organisation with the keys as a filter
+                loose = plan_gate.unkeyed(plan, "records", r"org_id = .*\bsk = ", "records_pkey")
                 assert not loose, f"{name} ({'after' if analyzed else 'before'} ANALYZE): {loose}"
     finally:
         await con.close()

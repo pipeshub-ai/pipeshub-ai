@@ -498,6 +498,44 @@ async def test_the_roots_chain_tops_read_about_one_seek_per_judge_whatever_their
     assert all(v <= 4.5 for v in per.values()), per
 
 
+async def test_a_root_browse_from_kg_key_grants_reads_the_grants_keys_once_and_lists_what_one_from_ids_lists(pg_provider, pg_db, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A root of 200 chain-tops, each file held alone in its own folder. When the page reads the viewer's grants from kg itself (no grants given: kg keys, matched by key),
+    each browse hands every grant's key to two statements only, the read of the children and the arrows' match against the grants; kg.keys_of maps none of them to ids. With the grants given as ids, the keys are mapped to
+    ids for the match. Both list the same rows with the same arrows and counts."""
+    import app.core.db.uow as uow
+    p, org = pg_provider, new_org()
+    await _folders_world(p, pg_db, org, 200)
+
+    async def grant_keys(tx) -> set[int]:
+        return {r["sk"] for r in await tx.fetch("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 3 AND id LIKE 'k%'", org)}
+    with ctx(org):
+        grants = await pg_db.run(grant_keys)
+    handed: list[tuple[str, int]] = []
+    real = uow.Tx._run
+
+    async def spy(self, op, sql, *args, internal=False) -> object:
+        n = max((len(grants & set(a)) for a in args if isinstance(a, list | tuple)), default=0)
+        if n:
+            handed.append((sql.split("pipeshub:", 1)[-1].split()[0], n))
+        return await real(self, op, sql, *args, internal=internal)
+    shown = {}
+    for given in (False, True):
+        with ctx(org):
+            acc = await p.get_knowledge_hub_access_v3("u1", org)
+            kw = {"grantee_ids": acc["grantee_ids"], "gated_app_ids": acc["gated_app_ids"], "grants_by_connector": acc["by_connector"] if given else None, "user_key": "u1"}
+            monkeypatch.setattr(uow.Tx, "_run", spy)
+            shown[given] = _shown(await p.get_knowledge_hub_connector_page_v3("app1", org, limit=50, flatten=False, start_id="app1", start_type="app", **kw))
+            monkeypatch.setattr(uow.Tx, "_run", real)
+        every = [s for s, n in handed if n == len(grants)]
+        if not given:
+            assert every == ["kg.browse_children_held", "kg.listing_arrows"], handed
+            assert not any(s == "kg.keys_of" for s, _ in handed), handed
+        else:
+            assert "kg.keys_of" in every, handed
+        handed.clear()
+    assert len(shown[False][0]) == 50 and shown[False] == shown[True]
+
+
 @pytest.mark.parametrize("why", ["hidden", "two collections"])
 async def test_a_judge_kg_cannot_decide_is_asked_of_the_check_and_the_root_is_the_walks(pg_provider, pg_db, monkeypatch: pytest.MonkeyPatch, why: str) -> None:
     """Among the root's judges one kg cannot decide: a folder a restamp has hidden (``fence_job``), or one whose id is a record group's too (kg.read.decide leaves an id
@@ -518,7 +556,7 @@ async def test_a_judge_kg_cannot_decide_is_asked_of_the_check_and_the_root_is_th
     judges = {f"f{i}" for i in range(40)}
     assert any("f7" in a for a in asked) and not any(a & (judges - {"f7"}) for a in asked), asked
 
-    async def walk_all(tx, org_, sks, access) -> grant_marks.Judged:
+    async def walk_all(tx, org_, facts, sks, access) -> grant_marks.Judged:
         return grant_marks.Judged()      # no row read: every judge is the check's, as before
     monkeypatch.setattr(grant_marks, "decide_sks", walk_all)
     assert await _roots(p, org, "u1") == by_class

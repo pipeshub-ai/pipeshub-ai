@@ -169,6 +169,15 @@ jobs:
             fi
           done
 
+      # The licence public keys the image trusts (PEM blocks; several while a key is rotated), from the repository
+      # variable. A build argument holds one line, so the PEM lines are joined with spaces. When this is empty the
+      # build fails once the licence is enforced (LICENSE_ENFORCED), and until then builds as before with a warning.
+      - name: Licence public keys
+        id: licence
+        env:
+          KEYS: ${{ vars.PIPESHUB_LICENSE_PUBLIC_KEYS }}
+        run: echo "keys=$(printf '%s' "$KEYS" | tr '\r\n' '  ')" >> "$GITHUB_OUTPUT"
+
       - name: Build and push candidate
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -183,6 +192,8 @@ jobs:
             RUNTIME_BASE_IMAGE=${{ steps.bases.outputs.runtime }}
             APP_VERSION=${{ needs.resolve.outputs.version }}
             GIT_COMMIT=${{ github.sha }}
+            PIPESHUB_LICENSE_PUBLIC_KEYS=${{ steps.licence.outputs.keys }}
+            PIPESHUB_LICENSE_KEYS_REQUIRED=true
           tags: |
             ${{ env.IMAGE }}:${{ needs.resolve.outputs.candidate }}${{ matrix.variant == 'slim' && '-slim' || '' }}
           cache-from: type=gha,scope=${{ matrix.variant }}

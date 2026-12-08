@@ -88,10 +88,14 @@ from app.services.notification.types import (
     NotificationType,
 )
 from app.utils.oauth_config import (
+    CREDENTIAL_REENTRY_MESSAGE,
+    address_moved,
     apply_tenant_to_microsoft_oauth_url as _apply_tenant_to_microsoft_oauth_url,
     check_salesforce_login_url_setting,
     extract_oauth_error_message,
     get_oauth_config,
+    is_destination_field,
+    schema_field_defaults,
     validate_oauth_destinations,
 )
 from app.utils import error_class
@@ -310,15 +314,34 @@ def _secret_auth_fields(request: Request, instance: dict[str, Any]) -> frozenset
         meta = _get_toolset_metadata(_get_registry(request), instance.get("toolsetType", ""))
     except Exception:  # noqa: BLE001 - an unknown toolset still gets its OAuth secret masked
         return OAUTH_CLIENT_SECRET_FIELDS
-    auth_meta = (meta.get("config") or {}).get("auth") or {}
-    schema = (auth_meta.get("schemas") or {}).get((instance.get("authType") or "").upper()) or auth_meta.get("schema") or {}
     declared = {
         field["name"]
-        for field in schema.get("fields", [])
-        if isinstance(field, dict) and field.get("name")
-        and (field.get("isSecret") or field.get("is_secret") or field.get("fieldType") == "PASSWORD")
+        for field in _schema_fields(meta, instance.get("authType"))
+        if _declares_secret(field)
     }
     return frozenset(declared) | OAUTH_CLIENT_SECRET_FIELDS
+
+
+def _schema_fields(meta: dict[str, Any], auth_type: str | None) -> list[dict[str, Any]]:
+    """The fields a toolset's metadata declares for an auth type."""
+    auth_meta = (meta.get("config") or {}).get("auth") or {}
+    schema = (auth_meta.get("schemas") or {}).get((auth_type or "").upper()) or auth_meta.get("schema") or {}
+    return [field for field in schema.get("fields", []) if isinstance(field, dict) and field.get("name")]
+
+
+def _declares_secret(field: dict[str, Any]) -> bool:
+    return bool(field.get("isSecret") or field.get("is_secret") or field.get("fieldType") == "PASSWORD")
+
+
+def _mask_agent_auth(auth: dict[str, Any], meta: dict[str, Any] | None, auth_type: str | None) -> dict[str, Any]:
+    """Only fields the schema declares as not secret stay readable; a field it does not declare is masked."""
+    readable = {
+        field["name"] for field in _schema_fields(meta or {}, auth_type) if not _declares_secret(field)
+    } - OAUTH_CLIENT_SECRET_FIELDS
+    return {
+        key: REDACTED_PLACEHOLDER if value and (key not in readable or _holds_object(value)) else value
+        for key, value in auth.items()
+    }
 
 
 def _instance_for_response(
@@ -342,15 +365,33 @@ def _instance_for_response(
     return safe
 
 
-def _keep_stored_secrets(incoming: dict[str, Any], stored: dict[str, Any] | None) -> dict[str, Any]:
-    """A client echoing back a masked value must not overwrite the stored secret."""
+def _keep_stored_secrets(
+    incoming: dict[str, Any],
+    stored: dict[str, Any] | None,
+    url_fields: frozenset[str] | set[str] = frozenset(),
+    defaults: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """A client echoing back a masked value must not overwrite the stored secret.
+
+    A stored secret is not carried to a changed address: when ``url_fields`` names an
+    address that differs from the stored one, every masked secret must be typed again.
+    """
     stored = stored or {}
     merged: dict[str, Any] = {}
+    restored = False
     for key, value in incoming.items():
         if not is_redacted_placeholder(value):
             merged[key] = value
         elif key in stored:
             merged[key] = stored[key]
+            restored = restored or key not in url_fields
+    # An address left out of the save counts as blank, so dropping it cannot carry the secret to a fallback.
+    if restored and any(
+        not is_redacted_placeholder(incoming.get(key))
+        and address_moved(incoming.get(key), stored.get(key), (defaults or {}).get(key))
+        for key in url_fields
+    ):
+        raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=CREDENTIAL_REENTRY_MESSAGE)
     return merged
 
 
@@ -523,6 +564,19 @@ def _declared_schema_fields(request: Request, toolset_type: str, auth_type: str)
     auth_meta = _get_toolset_metadata(_get_registry(request), toolset_type).get("config", {}).get("auth", {})
     schema = (auth_meta.get("schemas") or {}).get((auth_type or "").upper()) or auth_meta.get("schema") or {}
     return [field for field in schema.get("fields", []) if isinstance(field, dict) and field.get("name")]
+
+
+def _declared_destination_fields(request: Request, toolset_type: str, auth_type: str) -> set[str]:
+    """Names of the declared fields that choose which server the credentials are sent to."""
+    return {
+        field["name"]
+        for field in _declared_schema_fields(request, toolset_type, auth_type)
+        if is_destination_field(field["name"], field.get("fieldType"))
+    }
+
+
+def _declared_field_defaults(request: Request, toolset_type: str, auth_type: str) -> dict[str, Any]:
+    return schema_field_defaults(_declared_schema_fields(request, toolset_type, auth_type))
 
 
 def _declared_auth_fields(request: Request, instance: dict[str, Any]) -> set[str]:
@@ -1101,7 +1155,7 @@ def _decode_state_with_instance(encoded_state: str) -> dict[str, Any]:
 # Registry Endpoints
 # ============================================================================
 
-@router.get("/registry", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.get("/registry", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.TOOLSET_READ))])
 async def get_toolset_registry_endpoint(
     request: Request,
     page: int = Query(1, ge=1, description="Page number"),
@@ -1158,7 +1212,7 @@ async def get_toolset_registry_endpoint(
     }
 
 
-@router.get("/registry/{toolset_type}/schema", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.get("/registry/{toolset_type}/schema", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.TOOLSET_READ))])
 async def get_toolset_schema(toolset_type: str, request: Request) -> dict[str, Any]:
     """Get schema/config for a specific toolset"""
     registry = _get_registry(request)
@@ -1187,7 +1241,7 @@ async def get_toolset_schema(toolset_type: str, request: Request) -> dict[str, A
     }
 
 
-@router.get("/tools", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.get("/tools", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.TOOLSET_READ))])
 async def get_all_tools(
     request: Request,
     app_name: str | None = Query(None, description="Filter by app/toolset name"),
@@ -1233,7 +1287,7 @@ async def get_all_tools(
     return sorted(tools_data, key=lambda x: (x["app_name"], x["tool_name"]))
 
 
-@router.get("/registry/{toolset_name}/tools", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.get("/registry/{toolset_name}/tools", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.TOOLSET_READ))])
 async def get_toolset_tools(toolset_name: str, request: Request) -> dict[str, Any]:
     """Get all tools for a specific toolset"""
     registry = _get_registry(request)
@@ -1373,7 +1427,7 @@ async def _create_personal_instance(
     }
 
 
-@router.post("/instances", dependencies=[Depends(require_interactive_session_except(_TOOLSET_INSTANCE_CREATE_ALLOWED)), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
+@router.post("/instances", dependencies=[Depends(require_interactive_session_except(_TOOLSET_INSTANCE_CREATE_ALLOWED)), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE, OAuthScopes.TOOLSET_WRITE))])
 @inject
 async def create_toolset_instance(
     request: Request,
@@ -1547,7 +1601,7 @@ async def create_toolset_instance(
     }
 
 
-@router.get("/instances", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.get("/instances", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.TOOLSET_READ))])
 @inject
 async def get_toolset_instances(
     request: Request,
@@ -1613,7 +1667,7 @@ async def get_toolset_instances(
     }
 
 
-@router.get("/instances/{instance_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.get("/instances/{instance_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.TOOLSET_READ))])
 @inject
 async def get_toolset_instance(
     instance_id: str,
@@ -1790,7 +1844,7 @@ async def _update_personal_instance(
     }
 
 
-@router.put("/instances/{instance_id}", dependencies=[Depends(require_interactive_session_except(_TOOLSET_INSTANCE_UPDATE_ALLOWED)), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
+@router.put("/instances/{instance_id}", dependencies=[Depends(require_interactive_session_except(_TOOLSET_INSTANCE_UPDATE_ALLOWED)), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE, OAuthScopes.TOOLSET_WRITE))])
 @inject
 async def update_toolset_instance(
     instance_id: str,
@@ -1960,7 +2014,7 @@ async def update_toolset_instance(
     }
 
 
-@router.delete("/instances/{instance_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_DELETE))])
+@router.delete("/instances/{instance_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_DELETE, OAuthScopes.TOOLSET_DELETE))])
 @inject
 async def delete_toolset_instance(
     instance_id: str,
@@ -2097,7 +2151,7 @@ async def _can_edit_tool_rules(instance: dict[str, Any], user_context: dict[str,
     return toolset_store.is_personal(instance) or await _check_user_is_admin(user_context["user_id"], request, config_service)
 
 
-@router.get("/instances/{instance_id}/tool-rules", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.get("/instances/{instance_id}/tool-rules", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.TOOLSET_READ))])
 @inject
 async def get_toolset_tool_rules(
     instance_id: str,
@@ -2113,7 +2167,7 @@ async def get_toolset_tool_rules(
     return {"tools": rules.tools, "canEdit": can_edit}
 
 
-@router.put("/instances/{instance_id}/tool-rules", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
+@router.put("/instances/{instance_id}/tool-rules", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE, OAuthScopes.TOOLSET_WRITE))])
 @inject
 async def update_toolset_tool_rules(
     instance_id: str,
@@ -2144,9 +2198,9 @@ async def update_toolset_tool_rules(
 # My Toolsets - Merged View (Instances + User Auth Status)
 # ============================================================================
 
-@router.get("/my-toolsets", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.get("/my-toolsets", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.TOOLSET_READ, OAuthScopes.CONVERSATION_CHAT, OAuthScopes.AGENT_EXECUTE))])
 # Legacy path served by the same handler, so FastAPI resolves its Query defaults (a direct call got Query objects).
-@router.get("/configured", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.get("/configured", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.TOOLSET_READ))])
 @inject
 async def get_my_toolsets(
     request: Request,
@@ -2206,6 +2260,7 @@ async def get_my_toolsets(
         fetch_auth_for_instance=_fetch_user_auth,
         auth_status=auth_status,
         expose_non_oauth_auth=True,
+        mask_non_oauth_auth=True,
         toolset_type_filter=toolset_type,
     )
 
@@ -2312,7 +2367,7 @@ async def get_authenticated_toolsets(
 # User Authentication Against Instances
 # ============================================================================
 
-@router.post("/instances/{instance_id}/authenticate", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
+@router.post("/instances/{instance_id}/authenticate", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE, OAuthScopes.TOOLSET_WRITE))])
 @inject
 async def authenticate_toolset_instance(
     instance_id: str,
@@ -2346,6 +2401,8 @@ async def authenticate_toolset_instance(
     if not auth:
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail="Credentials are required.")
     _refuse_undeclared_auth_fields(request, instance, auth)
+    if any(is_redacted_placeholder(v) for v in auth.values()):
+        raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail="A masked value cannot be saved. Enter the value again.")
 
     # Validate required fields based on auth type
     if auth_type == "API_TOKEN":
@@ -2380,7 +2437,7 @@ async def authenticate_toolset_instance(
 
     return {"status": "success", "message": "Toolset authenticated successfully.", "isAuthenticated": True}
 
-@router.put("/instances/{instance_id}/credentials", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
+@router.put("/instances/{instance_id}/credentials", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE, OAuthScopes.TOOLSET_WRITE))])
 @inject
 async def update_toolset_credentials(
     instance_id: str,
@@ -2412,7 +2469,16 @@ async def update_toolset_credentials(
         if not existing_auth or not isinstance(existing_auth, dict):
             raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="No existing credentials found for this instance. Please authenticate first.")
 
-        existing_auth["auth"] = auth
+        kept = auth
+        # GET /my-toolsets lists the user's secrets masked, and the edit form sends the mask back.
+        if any(is_redacted_placeholder(v) for v in auth.values()):
+            kept = _keep_stored_secrets(
+                auth,
+                existing_auth.get("auth"),
+                _declared_destination_fields(request, instance.get("toolsetType", ""), instance.get("authType", "")),
+                _declared_field_defaults(request, instance.get("toolsetType", ""), instance.get("authType", "")),
+            )
+        existing_auth["auth"] = kept
         existing_auth["updatedAt"] = get_epoch_timestamp_in_ms()
         existing_auth["updatedBy"] = user_id
 
@@ -2437,7 +2503,7 @@ async def _remove_credentials(
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=failure) from e
 
 
-@router.delete("/instances/{instance_id}/credentials", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
+@router.delete("/instances/{instance_id}/credentials", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE, OAuthScopes.TOOLSET_DELETE))])
 @inject
 async def remove_toolset_credentials(
     instance_id: str,
@@ -2466,7 +2532,7 @@ async def remove_toolset_credentials(
     return {"status": "success", "message": "Credentials removed successfully."}
 
 
-@router.post("/instances/{instance_id}/reauthenticate", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
+@router.post("/instances/{instance_id}/reauthenticate", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE, OAuthScopes.TOOLSET_WRITE))])
 @inject
 async def reauthenticate_toolset_instance(
     instance_id: str,
@@ -2515,7 +2581,7 @@ def _own_oauth_app(instance: dict[str, Any]) -> dict[str, Any]:
     return {"config": dict(own)}
 
 
-@router.get("/instances/{instance_id}/oauth/authorize", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
+@router.get("/instances/{instance_id}/oauth/authorize", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE, OAuthScopes.TOOLSET_READ))])
 @inject
 async def get_instance_oauth_authorization_url(
     instance_id: str,
@@ -2695,7 +2761,7 @@ async def _validate_toolset_oauth_setup(
     }
 
 
-@router.get("/oauth/callback", response_model=None, dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.get("/oauth/callback", response_model=None, dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.TOOLSET_WRITE))])
 @inject
 async def handle_toolset_oauth_callback(
     request: Request,
@@ -2930,7 +2996,7 @@ async def handle_toolset_oauth_callback(
 # OAuth Configs for Toolset Types (Admin Management)
 # ============================================================================
 
-@router.get("/oauth-configs/{toolset_type}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.get("/oauth-configs/{toolset_type}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.TOOLSET_READ))])
 @inject
 async def list_toolset_oauth_configs(
     toolset_type: str,
@@ -2985,7 +3051,7 @@ async def list_toolset_oauth_configs(
     return {"status": "success", "oauthConfigs": org_configs, "total": len(org_configs)}
 
 
-@router.put("/oauth-configs/{toolset_type}/{oauth_config_id}", dependencies=[Depends(require_interactive_session), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
+@router.put("/oauth-configs/{toolset_type}/{oauth_config_id}", dependencies=[Depends(require_interactive_session), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE, OAuthScopes.TOOLSET_WRITE))])
 @inject
 async def update_toolset_oauth_config(
     toolset_type: str,
@@ -3056,7 +3122,7 @@ async def update_toolset_oauth_config(
     return {"status": "success", "oauthConfigId": new_oauth_id, "message": msg, "deauthenticatedUserCount": total_deauthed}
 
 
-@router.delete("/oauth-configs/{toolset_type}/{oauth_config_id}", dependencies=[Depends(require_interactive_session), Depends(require_scopes(OAuthScopes.CONNECTOR_DELETE))])
+@router.delete("/oauth-configs/{toolset_type}/{oauth_config_id}", dependencies=[Depends(require_interactive_session), Depends(require_scopes(OAuthScopes.CONNECTOR_DELETE, OAuthScopes.TOOLSET_DELETE))])
 @inject
 async def delete_toolset_oauth_config(
     toolset_type: str,
@@ -3116,7 +3182,7 @@ async def delete_toolset_oauth_config(
 # Instance Status Endpoint
 # ============================================================================
 
-@router.get("/instances/{instance_id}/status", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.get("/instances/{instance_id}/status", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.TOOLSET_READ))])
 @inject
 async def get_instance_status(
     instance_id: str,
@@ -3176,7 +3242,7 @@ def _github_failed(exc: repository_picker.GitHubListingFailed) -> HTTPException:
 
 
 @router.get(
-    "/instances/{instance_id}/github/repositories", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))]
+    "/instances/{instance_id}/github/repositories", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.TOOLSET_READ))]
 )
 @inject
 async def list_github_repositories(
@@ -3198,7 +3264,7 @@ async def list_github_repositories(
 
 
 @router.get(
-    "/instances/{instance_id}/github/branches", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))]
+    "/instances/{instance_id}/github/branches", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.TOOLSET_READ))]
 )
 @inject
 async def list_github_branches(
@@ -3271,6 +3337,7 @@ async def _build_toolsets_list_response(
     include_has_credentials: bool = False,
     include_auth_key_for_registry: bool = False,
     expose_non_oauth_auth: bool = False,
+    mask_non_oauth_auth: bool = False,
     toolset_type_filter: str | None = None,
     personal_owner_id: str | None = None,
 ) -> dict[str, Any]:
@@ -3384,6 +3451,9 @@ async def _build_toolsets_list_response(
                 if auth_type_upper != "OAUTH" and auth_record is not None
                 else None
             )
+            # The editor form sends the placeholder back to keep a masked value.
+            if mask_non_oauth_auth and isinstance(toolset_entry["auth"], dict):
+                toolset_entry["auth"] = _mask_agent_auth(toolset_entry["auth"], meta, auth_type)
 
         toolsets.append(toolset_entry)
 
