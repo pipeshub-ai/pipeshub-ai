@@ -2767,12 +2767,13 @@ describe('the reader check: who may see an answer', () => {
       expect(JSON.stringify(sent)).to.not.include("Bob's file")
     })
 
-    it('a shared copy the sender may no longer see (removed) goes the same way', async () => {
+    it('a shared copy the sender may no longer see (removed) reaches their model in no form; its sharer\'s, withheld', async () => {
       const copy = answer("Bob's file says the launch moved.", { messageType: 'shared_answer', authorUserId: BOB, removedAt: T2 }, { direct: { records: [BOBS_FILE] } }, BOB)
       const w = bobsWorld([copy])
 
-      const [sent] = formatPreviousConversations((await includableRows(reader(DANA), session, [copy], { deps: w.deps })) as never)
+      expect(formatPreviousConversations((await includableRows(reader(DANA), session, [copy], { deps: w.deps })) as never)).to.deep.equal([])
 
+      const [sent] = formatPreviousConversations((await includableRows(reader(BOB), session, [copy], { deps: w.deps })) as never)
       expect(sent).to.include({ role: 'shared_answer', content: '', _withheld: true })
       expect(sent).to.not.have.any.keys('_ref', '_ver', '_pub')
     })

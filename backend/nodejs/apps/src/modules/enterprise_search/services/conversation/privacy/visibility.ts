@@ -4604,7 +4604,15 @@ async function judgeRows(
         id,
         copy !== undefined && judge.copyShows(copy)
           ? { verdict: 'consented', validUntil: forever }
-          : { verdict: 'hidden', reason: 'parent', validUntil: forever },
+          : {
+              verdict: 'hidden',
+              reason: 'parent',
+              validUntil: forever,
+              // A copy that shows the reader nothing is not theirs at all: not even a locked row. Its sharer keeps it.
+              ...(rowAuthorOf(row, rowsOwnerId) !== reader.userId && {
+                absent: true as const,
+              }),
+            },
       );
       return;
     }

@@ -4,6 +4,7 @@ import {
   consentCovers,
   fullOK,
   includableRows,
+  isAbsent,
   readerView,
   resetVisibility,
   shareCovers,
@@ -407,11 +408,23 @@ describe('whom a share covers', () => {
       expect(JSON.stringify(rows[0])).to.not.match(/"on"|removedFrom|again/)
     })
 
-    it('a hidden copy stays a copy: who shared it and when, with no word of it, no question, and nothing it names', async () => {
+    it('a hidden copy is not there for anyone but its sharer: no locked row, nothing it names', async () => {
       const { carols, copy, original, w } = told()
       copy.sharedQuestion = 'What does R say?'
       stop(carols)
-      const { rows } = await readerView({ userId: PRIYA, orgId: ORG, member: true }, room, [copy], { deps: w.deps, member: true, perRecordView })
+      for (const who of [PRIYA, BOB]) {
+        const { rows, verdicts } = await readerView({ userId: who, orgId: ORG, member: true }, room, [copy], { deps: w.deps, member: true, perRecordView })
+        expect(isAbsent(rows[0] as object), who).to.equal(true)
+        expect(verdicts.get(String(copy._id))?.absent, who).to.equal(true)
+        expect(JSON.stringify(rows[0]), who).to.not.match(new RegExp(`CANARY|What does R|${String(original._id)}|${String(carols._id)}|${DANA}`))
+      }
+    })
+
+    it('its sharer still sees a hidden copy as a copy: who shared it and when, with no word of it, no question, and nothing it names', async () => {
+      const { carols, copy, original, w } = told()
+      copy.sharedQuestion = 'What does R say?'
+      stop(carols)
+      const { rows } = await readerView({ userId: DANA, orgId: ORG, member: true }, room, [copy], { deps: w.deps, member: true, perRecordView })
       const shown = rows[0] as Record<string, unknown>
       expect(shown).to.deep.include({ messageType: 'shared_answer', sharedQuestion: '', authorUserId: DANA, content: 'This answer used content you can no longer access.' })
       expect(shown.answerHidden).to.deep.include({ redacted: true })

@@ -1,6 +1,8 @@
 import { expect } from 'chai'
 import {
   includableRows,
+  isAbsent,
+  readerView,
   resetVisibility,
   visibleRows,
 } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
@@ -417,5 +419,54 @@ describe('a shared copy that later answers were given', () => {
       for (const who of [DANA, CAROL, BOB]) expect(await verdictOf(way, w, who, agentThread, again), `${way} ${who}`).to.equal('visible')
       expect(await verdictOf(way, privately.w, DANA, privateThread, own), way).to.equal('visible')
     }
+  })
+})
+
+describe('a shared copy stopped for a reader is not there for them at all', () => {
+  afterEach(() => {
+    resetVisibility()
+  })
+
+  const perRecordView = async <M extends object>(rows: M[]): Promise<M[]> => rows
+  const read = async (w: Told['w'], who: string, rows: Row[]) => {
+    resetVisibility()
+    return readerView({ userId: who, orgId: ORG, member: true }, room, rows, { deps: w.deps, member: true, perRecordView })
+  }
+  const stopFor = (copy: Row, ...people: string[]): void => {
+    ;(copy.sharedFrom as Record<string, unknown>).notTo = people
+  }
+
+  it('Dana stops sharing with Priya: Priya gets no row of the copy, not even a locked one; Bob and Dana still read it', async () => {
+    const { copy, w } = toldPrivately()
+    stopFor(copy, PRIYA)
+    const priya = await read(w, PRIYA, [copy])
+    expect(isAbsent(priya.rows[0] as object)).to.equal(true)
+    expect(priya.verdicts.get(String(copy._id))).to.include({ verdict: 'hidden', absent: true })
+    expect(JSON.stringify(priya.rows[0])).to.not.match(new RegExp(`CANARY|${DANA}|sharedFrom`))
+    for (const who of [BOB, DANA]) {
+      const { rows } = await read(w, who, [copy])
+      expect(isAbsent(rows[0] as object), who).to.equal(false)
+      expect(rows[0], who).to.include({ content: 'Dana, privately: CANARY.' })
+    }
+  })
+
+  it('a copy brought back with a "from now on" member left out (Undo) is not there for them; let in again, it shows', async () => {
+    const { copy, w } = toldPrivately()
+    stopFor(copy, CAROL)
+    expect(isAbsent((await read(w, CAROL, [copy])).rows[0] as object)).to.equal(true)
+    stopFor(copy)
+    const { rows } = await read(w, CAROL, [copy])
+    expect(isAbsent(rows[0] as object)).to.equal(false)
+    expect(rows[0]).to.include({ content: 'Dana, privately: CANARY.' })
+  })
+
+  it("the copy reaches Priya's model in no form, and still reaches Bob's", async () => {
+    const { copy, w } = toldPrivately()
+    stopFor(copy, PRIYA)
+    resetVisibility()
+    expect(await includableRows({ userId: PRIYA, orgId: ORG, member: true }, room, [copy], { deps: w.deps })).to.deep.equal([])
+    resetVisibility()
+    const [bobs] = (await includableRows({ userId: BOB, orgId: ORG, member: true }, room, [copy], { deps: w.deps })) as Array<Record<string, unknown>>
+    expect(bobs).to.include({ content: 'Dana, privately: CANARY.' })
   })
 })

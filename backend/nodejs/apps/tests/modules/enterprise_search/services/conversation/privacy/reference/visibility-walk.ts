@@ -3445,7 +3445,18 @@ export async function includableRows<R extends object>(
     ownerId,
     judged.switchAt,
   );
-  return rows.map((m) => {
+  // A copy that shows the sender nothing, and is not theirs, is not theirs at all: it goes in no form.
+  const absentCopy = (m: R): boolean => {
+    const row = m as unknown as ReaderRow;
+    const verdict = verdicts.get(idOf(row._id) ?? '')?.verdict;
+    return (
+      row.messageType === SHARED_ANSWER &&
+      verdict !== 'consented' &&
+      verdict !== 'visible' &&
+      rowAuthorOf(row, ownerId) !== reader.userId
+    );
+  };
+  return rows.filter((m) => !absentCopy(m)).map((m) => {
     const row = m as unknown as ReaderRow & Plain;
     const id = idOf(row._id);
     const verdict = id === undefined ? idlessVerdict(row) : verdicts.get(id);
