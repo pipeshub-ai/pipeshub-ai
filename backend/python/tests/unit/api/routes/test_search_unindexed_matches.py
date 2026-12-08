@@ -332,10 +332,12 @@ async def test_hung_access_context_in_unindexed_matches_times_out_within_budget(
     req.state.user = {"userId": "u1", "orgId": "o1"}
     req.app.container.config_service = MagicMock(return_value=MagicMock())
     logger = logging.getLogger("test.unindexed_matches.timeout")
+    started = asyncio.Event()
     blocked = asyncio.Event()
     cancelled = asyncio.Event()
 
     async def hung_access(*_args: object, **_kwargs: object) -> object:
+        started.set()
         try:
             await blocked.wait()
         except asyncio.CancelledError:
@@ -343,17 +345,42 @@ async def test_hung_access_context_in_unindexed_matches_times_out_within_budget(
             raise
         raise AssertionError("hung_access should not complete without cancellation")
 
+    real_wait_for = asyncio.wait_for
+    injected_timeout = False
+
+    async def _expire_load_access_after_start(
+        coro: object, timeout: float | None = None,
+    ) -> object:
+        nonlocal injected_timeout
+        if not injected_timeout and timeout is not None and timeout <= 5.0:
+            injected_timeout = True
+            task = asyncio.ensure_future(coro)  # type: ignore[arg-type]
+            try:
+                await real_wait_for(started.wait(), timeout=timeout)
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise TimeoutError
+            except BaseException:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                raise
+        return await real_wait_for(coro, timeout=timeout)  # type: ignore[arg-type]
+
     with (
         caplog.at_level(logging.WARNING, logger=logger.name),
         for_org("o1", job="t"),
-        patch.object(search_route, "_UNINDEXED_ACCESS_TIMEOUT_SECONDS", 0.05),
+        patch.object(search_route, "_UNINDEXED_ACCESS_TIMEOUT_SECONDS", 5.0),
         patch("app.api.routes.search.load_entity_vector_store", AsyncMock(return_value=object())),
         patch("app.api.routes.search.resolve_request_scopes", AsyncMock(return_value=(None, [], []))),
         patch("app.api.routes.search.demo_exclusions_for_run", AsyncMock(return_value=frozenset())),
         patch("app.api.routes.search.get_entity_access_context", side_effect=hung_access),
+        patch("app.api.routes.search.asyncio.wait_for", side_effect=_expire_load_access_after_start),
     ):
         out = await settle(search_route._unindexed_matches(req, MagicMock(), {}, "pricing", logger))
 
+    assert started.is_set()
+    assert injected_timeout is True
     assert out is None
     assert cancelled.is_set()
     failure_line(caplog.records, "title_lookup.failed", "timeout", logging.WARNING)

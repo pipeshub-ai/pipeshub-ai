@@ -101,7 +101,7 @@ class TestMergeChunkResponses:
         b = _answer([_hit("p2", 0.4, "r2")], accessNotices=["n1", "n2"])
         assert merge_chunk_responses([a, b], 10)["accessNotices"] == ["n1", "n2"]
         d1 = {"code": "connector_syncing", "connectorId": "c1"}
-        d2 = {"code": "permissions_updating", "connectorId": "c2"}
+        d2 = {"code": "connector_syncing", "connectorId": "c2"}
         c = _answer([_hit("p1", 0.5, "r1")], accessNotices=[d1])
         d = _answer([_hit("p2", 0.4, "r2")], accessNotices=[dict(d1), d2])
         assert merge_chunk_responses([c, d], 10)["accessNotices"] == [d1, d2]
@@ -140,7 +140,7 @@ class TestJoinFlags:
         assert out["accessNotices"] == ["n2", "n1"]
         assert out["searchResults"] == final["searchResults"]
         d1 = {"code": "connector_syncing", "connectorId": "c1"}
-        d2 = {"code": "permissions_updating", "connectorId": "c2"}
+        d2 = {"code": "connector_syncing", "connectorId": "c2"}
         dict_out = join_flags(_answer([_hit("p1", 0.5, "r1")], accessNotices=[d2]), _answer([], accessNotices=[d1, dict(d2)]))
         assert dict_out["accessNotices"] == [d2, d1]
 

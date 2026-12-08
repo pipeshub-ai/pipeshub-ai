@@ -400,8 +400,10 @@ async def test_shared_walk_ignores_first_search_private_timeout_and_bounds_each_
             "user-1", "org-1", time_range=PERIODS[1], raise_on_error=True, timeout=5.0,
         ))
 
+        await settle(asyncio.wait({short_search}))
+        assert short_search.done()
         with pytest.raises(TimeoutError):
-            await settle(short_search)
+            short_search.result()
 
         assert not long_search.done()
         assert all("timeout" not in kw for kw in walk_kwargs)

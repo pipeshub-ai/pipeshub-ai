@@ -98,28 +98,37 @@ async def test_access_reads_honor_positive_zero_and_cross_org_bounds_on_postgres
         await w.p.get_accessible_virtual_record_ids(uid, w.org, raise_on_error=True, timeout=0)
     assert (await w.p.get_accessible_containers(uid, w.org, timeout=0)).fallback_reason == "query_failed"
 
-    # Server-side statement_timeout enforcement on PostgreSQL.
-    with pytest.raises(DbTimeout):
+    # Server-side statement_timeout enforcement on PostgreSQL (SQLSTATE 57014, never PoolTimeout).
+    with pytest.raises(DbTimeout) as uow_timeout:
         async with pg_db.uow(timeout_ms=50) as tx:
             await tx.fetchval("SELECT pg_sleep(1)")
+    assert getattr(uow_timeout.value.__cause__, "sqlstate", None) == "57014"
 
-    # Provider-level positive timeout enforcement: inject a controlled stall inside the provider's
-    # own unit of work so PostgreSQL's statement_timeout stops get_entity_access_context.
+    # Provider-level positive timeout enforcement: let the initial identity lookup complete, then
+    # inject a controlled stall in the later graph-access unit so PostgreSQL's statement_timeout
+    # (SQLSTATE 57014) stops get_entity_access_context's access query.
     real_run = w.p._db.run
+    run_calls = 0
 
-    async def stalled_run(fn: object, *args: object, **kwargs: object) -> object:
-        async def stalled_fn(tx: object) -> object:
-            await tx.fetchval("SELECT pg_sleep(1)")  # type: ignore[attr-defined]
-            return await fn(tx)  # type: ignore[operator]
+    async def stalled_graph_unit_run(fn: object, *args: object, **kwargs: object) -> object:
+        nonlocal run_calls
+        run_calls += 1
+        if run_calls == 2:
+            async def stalled_fn(tx: object) -> object:
+                await tx.fetchval("SELECT pg_sleep(2)")  # type: ignore[attr-defined]
+                return await fn(tx)  # type: ignore[operator]
 
-        return await real_run(stalled_fn, *args, **kwargs)
+            return await real_run(stalled_fn, *args, **kwargs)
+        return await real_run(fn, *args, **kwargs)
 
-    monkeypatch.setattr(w.p._db, "run", stalled_run)
+    monkeypatch.setattr(w.p._db, "run", stalled_graph_unit_run)
     try:
-        with pytest.raises(DbTimeout):
-            await w.p.get_entity_access_context(uid, w.org, timeout=0.05)
+        with pytest.raises(DbTimeout) as ctx_timeout:
+            await w.p.get_entity_access_context(uid, w.org, timeout=0.5)
     finally:
         monkeypatch.setattr(w.p._db, "run", real_run)
+    assert run_calls == 2
+    assert getattr(ctx_timeout.value.__cause__, "sqlstate", None) == "57014"
 
     # Missing / different org never leaks records or groups even with a valid timeout.
     other_org = _org()

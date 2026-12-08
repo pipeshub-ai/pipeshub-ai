@@ -290,11 +290,14 @@ class PermissionsMixin(PgBase):
         vrids = list(dict.fromkeys(v for v in virtual_record_ids if v))
         if (not ids and not vrids) or org_id != org:
             return []
-        timeout_ms = _timeout_ms(timeout)
+        deadline = deadline_after_timeout(timeout)
         # an explicit transaction sees its own writes before kg has been given them (a read-only snapshot has none: kg answers in it); the system role has no read on kg
         snapshot = getattr(self._txns.get(transaction), "snapshot", False) if transaction else False
-        if access is None and transaction and not snapshot:
-            access = await self.get_knowledge_hub_access_v3(user_key, org_id, transaction=transaction, timeout=timeout)
+        read_grants_first = access is None and bool(transaction) and not snapshot
+        if read_grants_first:
+            access = await self.get_knowledge_hub_access_v3(
+                user_key, org_id, transaction=transaction, timeout=timeout,
+            )
         use_kg = (transaction is None or snapshot) and kg_read.enabled() and current_or_system().kind != "system"
 
         def unit(fn: Callable[[Tx], Awaitable[Any]]) -> Awaitable[Any]:
@@ -312,6 +315,7 @@ class PermissionsMixin(PgBase):
             return await kg_read.accessible_rows(lambda fn: kg_read.in_savepoint(tx, fn), org, ids, vrids, acc, walk, self._db, sample_run=unit)
         # through _q, the provider's one way to the database, as every other read: a store that cannot answer fails the check (check_access raises).
         # The check's deadline (``timeout``) bounds that unit; a caller's transaction keeps its own limit.
+        timeout_ms = _timeout_ms(remaining_timeout(deadline) if read_grants_first else timeout)
         return await self._q(check, transaction, isolation="repeatable_read", timeout_ms=timeout_ms)
 
     async def get_selection_nodes(self, org_id: str, *, group_ids: list[str], record_ids: list[str],

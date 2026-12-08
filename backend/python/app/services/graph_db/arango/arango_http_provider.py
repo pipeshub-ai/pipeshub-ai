@@ -9648,6 +9648,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         *,
         raise_on_error: bool = False,
         org_id: str | None = None,
+        timeout: float | None = None,
     ) -> dict | None:
         """
         Get user by user ID; with ``org_id``, only the user's own node in that organisation (``aql_user_in_org``):
@@ -9666,10 +9667,16 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     {org_filter}
                     RETURN user
             """
-            result = await self.http_client.execute_aql(
-                query,
-                bind_vars={"user_id": user_id, **({"org_id": org_id} if scoped else {})}
-            )
+            bind_vars = {"user_id": user_id, **({"org_id": org_id} if scoped else {})}
+            if timeout is None:
+                result = await self.http_client.execute_aql(query, bind_vars=bind_vars)
+            else:
+                deadline = deadline_after_timeout(timeout)
+                rem = remaining_timeout(deadline)
+                result = await run_with_read_timeout(
+                    self.http_client.execute_aql(query, bind_vars=bind_vars, **_kh_check_limits(rem)),
+                    rem,
+                )
             return result[0] if result else None
         except Exception as e:
             if raise_on_error:  # raised before logging: the caller that handles it logs it once
@@ -22004,8 +22011,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         if not org_id or (not ids and not vrids):
             # AQL compares null equal to null: never match nodes against no org.
             return []
+        deadline = deadline_after_timeout(timeout)
         if access is None:
-            access = await self.get_knowledge_hub_access_v3(user_key, org_id, transaction=transaction, timeout=timeout)
+            access = await self.get_knowledge_hub_access_v3(
+                user_key, org_id, transaction=transaction, timeout=remaining_timeout(deadline),
+            )
         bind = {
             "org_id": org_id,
             "gated_app_ids": access["gated_app_ids"],
@@ -22014,10 +22024,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         rows = await self._kh_v3_check_stage(
             "targets",
             {**bind, "kh_ids": ids, "kh_vrids": vrids, "grantee_ids": access["grantee_ids"]},
-            transaction, timeout=timeout,
+            transaction, timeout=remaining_timeout(deadline),
         )
         admitted = await self._kh_v3_admitted_by_walks(
-            [r["id"] for r in rows if r["walk"]], bind, transaction, timeout=timeout,
+            [r["id"] for r in rows if r["walk"]], bind, transaction, timeout=remaining_timeout(deadline),
         )
         return [
             {
@@ -22040,19 +22050,26 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         ones before it left undecided: from the App, the declared scope, then
         below a seed."""
         # Requests on one stream transaction must not run concurrently, so a check inside one takes the staged path.
+        deadline = deadline_after_timeout(timeout)
         if transaction is None and 0 < len(ids) <= self._KH_CHECK_CONCURRENT_MAX:
-            return await self._kh_v3_admitted_by_walks_at_once(ids, bind, transaction, timeout=timeout)
+            return await self._kh_v3_admitted_by_walks_at_once(
+                ids, bind, transaction, timeout=remaining_timeout(deadline),
+            )
         admitted: set[str] = set()
         pending = ids
         for arm in ("from_app", "declared"):
             if not pending:
                 return admitted
-            passed = set(await self._kh_v3_check_stage(arm, {**bind, "kh_ids": pending}, transaction, timeout=timeout))
+            passed = set(await self._kh_v3_check_stage(
+                arm, {**bind, "kh_ids": pending}, transaction, timeout=remaining_timeout(deadline),
+            ))
             admitted |= passed
             pending = [i for i in pending if i not in passed]
         if not pending:
             return admitted
-        pairs = await self._kh_v3_check_stage("seeds", {**bind, "kh_ids": pending}, transaction, timeout=timeout)
+        pairs = await self._kh_v3_check_stage(
+            "seeds", {**bind, "kh_ids": pending}, transaction, timeout=remaining_timeout(deadline),
+        )
         seeds = sorted({pair["seed"] for pair in pairs})
         if not seeds:
             return admitted
@@ -22062,12 +22079,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         # seed dropped here for its org would open everything below it.
         seed_bind = {k: v for k, v in bind.items() if k != "org_id"}
         taken = set(await self._kh_v3_check_stage(
-            "seed_from_app", {**seed_bind, "kh_ids": seeds}, transaction, timeout=timeout,
+            "seed_from_app", {**seed_bind, "kh_ids": seeds}, transaction, timeout=remaining_timeout(deadline),
         ))
         rest = [seed for seed in seeds if seed not in taken]
         if rest:
             taken |= set(await self._kh_v3_check_stage(
-                "seed_declared", {**seed_bind, "kh_ids": rest}, transaction, timeout=timeout,
+                "seed_declared", {**seed_bind, "kh_ids": rest}, transaction, timeout=remaining_timeout(deadline),
             ))
         return admitted | {pair["node"] for pair in pairs if pair["seed"] not in taken}
 
@@ -22079,8 +22096,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         self, ids: list[str], bind: dict[str, Any], transaction: str | None, *, timeout: float | None = None,
     ) -> set[str]:
         """``_kh_v3_admitted_by_walks`` in two rounds instead of up to five: the same arms and the same answer."""
+        deadline = deadline_after_timeout(timeout)
+        first_rem = remaining_timeout(deadline)
         passed_app, passed_declared, pairs = await asyncio.gather(*(
-            self._kh_v3_check_stage(arm, {**bind, "kh_ids": ids}, transaction, timeout=timeout)
+            self._kh_v3_check_stage(arm, {**bind, "kh_ids": ids}, transaction, timeout=first_rem)
             for arm in ("from_app", "declared", "seeds")))
         admitted = set(passed_app) | set(passed_declared)
         pairs = [pair for pair in pairs if pair["node"] not in admitted]
@@ -22088,8 +22107,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         if not seeds:
             return admitted
         seed_bind = {k: v for k, v in bind.items() if k != "org_id"}
+        second_rem = remaining_timeout(deadline)
         taken_app, taken_declared = await asyncio.gather(*(
-            self._kh_v3_check_stage(arm, {**seed_bind, "kh_ids": seeds}, transaction, timeout=timeout)
+            self._kh_v3_check_stage(arm, {**seed_bind, "kh_ids": seeds}, transaction, timeout=second_rem)
             for arm in ("seed_from_app", "seed_declared")))
         taken = set(taken_app) | set(taken_declared)
         return admitted | {pair["node"] for pair in pairs if pair["seed"] not in taken}

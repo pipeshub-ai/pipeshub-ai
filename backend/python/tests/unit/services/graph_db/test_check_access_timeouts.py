@@ -85,7 +85,81 @@ class TestNeo4j:
 
         await provider._kh_v3_accessible_rows("user-key", ORG, ["n1"], [], access=None, transaction=None, timeout=2.0)
 
-        assert [call.kwargs.get("timeout") for call in provider.client.execute_query.await_args_list] == [2.0, 2.0]
+        timeouts = [call.kwargs.get("timeout") for call in provider.client.execute_query.await_args_list]
+        assert len(timeouts) == 2
+        assert all(isinstance(t, float) and 0 < t <= 2.0 for t in timeouts)
+        assert timeouts[1] <= timeouts[0]
+
+    async def test_check_access_shares_one_deadline_and_stops_cold_plan_wait(self) -> None:
+        from app.exceptions.graph_db_exceptions import (
+            PermissionVerificationUnavailableError,
+        )
+        from app.services.graph_db.common import transaction_timeout as tx_timeout_mod
+
+        provider = Neo4jProvider.__new__(Neo4jProvider)
+        provider.logger = MagicMock()
+        provider.client = MagicMock()
+        now = [100.0]
+        seen_timeouts: list[float | None] = []
+
+        async def _staged_query(*_a: object, timeout: float | None = None, **_kw: object) -> list[dict[str, object]]:
+            seen_timeouts.append(timeout)
+            if len(seen_timeouts) == 1:
+                now[0] += 1.25
+                return [{"grantees": ["user-key"], "gatedApps": ["app"], "grantSets": []}]
+            return [{"items": []}]
+
+        provider.client.execute_query = AsyncMock(side_effect=_staged_query)
+        with patch.object(tx_timeout_mod, "_monotonic", side_effect=lambda: now[0]):
+            await provider._kh_v3_accessible_rows(
+                "user-key", ORG, ["n1"], [], access=None, transaction=None, timeout=2.0,
+            )
+        assert seen_timeouts == [pytest.approx(2.0), pytest.approx(0.75)]
+
+        # Cold-plan wait is also bounded by check_access timeout (not left to wait on request_deadline).
+        cold_provider = Neo4jProvider.__new__(Neo4jProvider)
+        cold_provider.logger = MagicMock()
+        cold_provider.client = MagicMock()
+        cold_provider._KH_SERVER_CHECK_S = 0.0
+        plan_started = asyncio.Event()
+        release_plan = asyncio.Event()
+
+        async def _hung_cold_plan(*_a: object, **_kw: object) -> list[dict[str, object]]:
+            plan_started.set()
+            await release_plan.wait()
+            return [{"items": []}]
+
+        cold_provider.client.execute_query = AsyncMock(side_effect=_hung_cold_plan)
+        real_wait_for = asyncio.wait_for
+        expired_plan = False
+
+        async def _expire_plan_after_start(coro: object, timeout: float | None = None) -> object:
+            nonlocal expired_plan
+            if not expired_plan and timeout is not None and timeout <= 2.0:
+                expired_plan = True
+                task = asyncio.ensure_future(coro)  # type: ignore[arg-type]
+                await real_wait_for(plan_started.wait(), timeout=timeout)
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise TimeoutError
+            return await real_wait_for(coro, timeout=timeout)  # type: ignore[arg-type]
+
+        try:
+            with patch("app.services.graph_db.neo4j.neo4j_provider.asyncio.wait_for", side_effect=_expire_plan_after_start):
+                with pytest.raises(PermissionVerificationUnavailableError) as exc_info:
+                    await settle(cold_provider.check_access(
+                        "user-key", ORG, node_ids=["n1"],
+                        access={"grantee_ids": ["user-key"], "gated_app_ids": ["app"], "by_connector": {"app": []}},
+                        timeout=2.0,
+                    ))
+            assert plan_started.is_set()
+            assert expired_plan is True
+            assert isinstance(exc_info.value.__cause__, TimeoutError)
+        finally:
+            release_plan.set()
+            planning, _ = cold_provider._kh_plans()
+            if planning:
+                await settle(asyncio.gather(*list(planning.values()), return_exceptions=True))
 
 
 def _arango() -> tuple[ArangoHTTPProvider, list[dict[str, Any]]]:
@@ -120,7 +194,12 @@ class TestArango:
         await provider._kh_v3_accessible_rows("u", ORG, ["a", "b"], [], access=None, transaction=None, timeout=2.0)
 
         assert {call["stage"] for call in calls} >= {"grants", "targets", "from_app", "declared", "seeds"}
-        assert all((call.get("max_runtime"), call.get("client_timeout")) == (2.0, 3.0) for call in calls), calls
+        assert all(
+            isinstance(call.get("max_runtime"), float)
+            and 0 < call["max_runtime"] <= 2.0
+            and call.get("client_timeout") == pytest.approx(call["max_runtime"] + 1.0)
+            for call in calls
+        ), calls
 
     async def test_with_no_limit_the_statements_keep_their_own(self) -> None:
         provider, calls = _arango()
@@ -1140,6 +1219,7 @@ async def test_memo_timeout_isolated_shares_compatible_required_reads_and_retrie
 
     # 1. Compatible required timed reads with slight timeout differences share one in-flight call.
     started = asyncio.Event()
+    second_joined = asyncio.Event()
     release = asyncio.Event()
     calls = 0
 
@@ -1151,23 +1231,36 @@ async def test_memo_timeout_isolated_shares_compatible_required_reads_and_retrie
         await release.wait()
         return "shared-ok"
 
+    real_wait_for = asyncio.wait_for
+    waiters_entered = 0
+
+    async def _track_second_waiter(coro: object, timeout: float | None = None) -> object:
+        nonlocal waiters_entered
+        if timeout is not None and timeout <= 10.0:
+            waiters_entered += 1
+            if waiters_entered == 2:
+                second_joined.set()
+        return await real_wait_for(coro, timeout=timeout)  # type: ignore[arg-type]
+
     with for_org("org1", job="t"):
         turn_tasks = begin_turn()
         try:
-            t1 = asyncio.create_task(memo_timeout_isolated("k1", 4.99, shared_read))
-            await settle(started.wait())
-            t2 = asyncio.create_task(memo_timeout_isolated("k1", 4.98, shared_read))
-            await asyncio.sleep(0)
-            release.set()
-            assert await settle(t1) == "shared-ok"
-            assert await settle(t2) == "shared-ok"
-            assert calls == 1
+            with patch("app.utils.turn_memo.asyncio.wait_for", side_effect=_track_second_waiter):
+                t1 = asyncio.create_task(memo_timeout_isolated("k1", 4.99, shared_read))
+                await settle(started.wait())
+                t2 = asyncio.create_task(memo_timeout_isolated("k1", 4.98, shared_read))
+                await settle(second_joined.wait())
+                release.set()
+                assert await settle(t1) == "shared-ok"
+                assert await settle(t2) == "shared-ok"
+                assert calls == 1
         finally:
             await end_turn(turn_tasks)
 
     # 2. Longer-budget required waiter retries with its own remaining budget when an earlier-cutoff shared read times out,
     #    while optional reads stay on a separate in-flight slot.
     first_started = asyncio.Event()
+    long_joined = asyncio.Event()
     fail_first = asyncio.Event()
     opt_started = asyncio.Event()
     release_opt = asyncio.Event()
@@ -1186,6 +1279,16 @@ async def test_memo_timeout_isolated_shares_compatible_required_reads_and_retrie
         await release_opt.wait()
         return "opt-ok"
 
+    req_waiters = 0
+
+    async def _track_long_waiter(coro: object, timeout: float | None = None) -> object:
+        nonlocal req_waiters
+        if timeout is not None and timeout <= 10.0:
+            req_waiters += 1
+            if req_waiters == 2:
+                long_joined.set()
+        return await real_wait_for(coro, timeout=timeout)  # type: ignore[arg-type]
+
     with for_org("org1", job="t"):
         turn_tasks = begin_turn()
         try:
@@ -1193,15 +1296,16 @@ async def test_memo_timeout_isolated_shares_compatible_required_reads_and_retrie
                 opt_task = asyncio.create_task(memo_timeout_isolated("k2", 10.0, slow_optional))
             await settle(opt_started.wait())
 
-            short_req = asyncio.create_task(memo_timeout_isolated("k2", 2.0, flaky_required))
-            await settle(first_started.wait())
-            long_req = asyncio.create_task(memo_timeout_isolated("k2", 10.0, flaky_required))
-            await asyncio.sleep(0)
-            fail_first.set()
+            with patch("app.utils.turn_memo.asyncio.wait_for", side_effect=_track_long_waiter):
+                short_req = asyncio.create_task(memo_timeout_isolated("k2", 2.0, flaky_required))
+                await settle(first_started.wait())
+                long_req = asyncio.create_task(memo_timeout_isolated("k2", 10.0, flaky_required))
+                await settle(long_joined.wait())
+                fail_first.set()
 
-            with pytest.raises(TimeoutError, match="earlier cutoff expired"):
-                await settle(short_req)
-            assert await settle(long_req) == "retried-ok"
+                with pytest.raises(TimeoutError, match="earlier cutoff expired"):
+                    await settle(short_req)
+                assert await settle(long_req) == "retried-ok"
             assert len(seen_required_timeouts) == 2
             assert seen_required_timeouts[0] is not None and seen_required_timeouts[0] <= 2.0
             assert seen_required_timeouts[1] is not None and 2.0 < seen_required_timeouts[1] <= 10.0
@@ -1239,8 +1343,6 @@ async def test_memo_timeout_isolated_shares_compatible_required_reads_and_retrie
             raise TimeoutError
         return await real_wait_for(coro, timeout=timeout)  # type: ignore[arg-type]
 
-    from unittest.mock import patch
-
     with for_org("org1", job="t"):
         turn_tasks = begin_turn()
         try:
@@ -1256,3 +1358,111 @@ async def test_memo_timeout_isolated_shares_compatible_required_reads_and_retrie
             assert long_calls == 1
         finally:
             await end_turn(turn_tasks)
+
+
+@pytest.mark.asyncio
+async def test_neo4j_get_user_by_user_id_forwards_timeout_and_isolates_timed_memo() -> None:
+    from app.core.org_context import for_org
+    from app.utils.turn_memo import begin_turn, end_turn
+
+    provider = _make_neo4j_access_provider()
+    timed_started = asyncio.Event()
+    release_timed = asyncio.Event()
+    seen_timeouts: list[float | None] = []
+
+    async def _query(*_a: object, **kw: object) -> list[dict[str, object]]:
+        t = kw.get("timeout")
+        seen_timeouts.append(t if isinstance(t, float) else None)
+        if isinstance(t, float):
+            timed_started.set()
+            await release_timed.wait()
+            raise TimeoutError("short user lookup timed out")
+        return [{"u": {"id": "uk1", "userId": "u1", "orgId": "org1"}}]
+
+    provider.client.execute_query = AsyncMock(side_effect=_query)
+    provider._neo4j_to_arango_node = lambda node, *_a, **_kw: dict(node)  # type: ignore[method-assign]
+
+    with for_org("org1", job="t"):
+        turn_tasks = begin_turn()
+        try:
+            short_call = asyncio.create_task(
+                provider.get_user_by_user_id("u1", raise_on_error=True, org_id="org1", timeout=3.0),
+            )
+            await settle(timed_started.wait())
+            # Untimed caller is not constrained by the in-flight timed read.
+            untimed = await settle(provider.get_user_by_user_id("u1", raise_on_error=True, org_id="org1"))
+            assert untimed is not None and untimed["id"] == "uk1"
+
+            release_timed.set()
+            await settle(asyncio.wait({short_call}))
+            assert short_call.done()
+            with pytest.raises(TimeoutError, match="short user lookup timed out"):
+                short_call.result()
+            assert None in seen_timeouts
+            assert any(t is not None and 0 < t <= 3.0 for t in seen_timeouts)
+        finally:
+            await end_turn(turn_tasks)
+
+
+@pytest.mark.asyncio
+async def test_check_access_legacy_adapter_enforces_client_timeout_and_filter_forwards_user_timeout() -> None:
+    from app.exceptions.graph_db_exceptions import (
+        PermissionVerificationUnavailableError,
+    )
+
+    provider = Neo4jProvider.__new__(Neo4jProvider)
+    provider.logger = MagicMock()
+    started = asyncio.Event()
+    blocked = asyncio.Event()
+
+    async def legacy_rows(
+        user_key: str, org_id: str, node_ids: list, vrids: list, *, access: Any, transaction: Any,  # noqa: ANN401
+    ) -> list:
+        started.set()
+        await blocked.wait()
+        return []
+
+    provider._kh_v3_accessible_rows = legacy_rows  # type: ignore[method-assign]
+    real_wait_for = asyncio.wait_for
+
+    async def _expire_legacy_after_start(coro: object, timeout: float | None = None) -> object:
+        if timeout is not None and timeout <= 2.0:
+            task = asyncio.ensure_future(coro)  # type: ignore[arg-type]
+            await real_wait_for(started.wait(), timeout=timeout)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            raise TimeoutError
+        return await real_wait_for(coro, timeout=timeout)  # type: ignore[arg-type]
+
+    try:
+        with patch("app.services.graph_db.interface.graph_db_provider.asyncio.wait_for", side_effect=_expire_legacy_after_start):
+            with pytest.raises(PermissionVerificationUnavailableError) as exc_info:
+                await settle(provider.check_access("user-key", ORG, node_ids=["n1"], timeout=2.0))
+        assert started.is_set()
+        assert isinstance(exc_info.value.__cause__, TimeoutError)
+    finally:
+        blocked.set()
+
+    # filter_accessible_virtual_record_ids forwards remaining timeout to get_user_by_user_id when supported.
+    seen_user_timeouts: list[float | None] = []
+
+    async def timed_user(
+        user_id: str, *, raise_on_error: bool = False, org_id: str | None = None, timeout: float | None = None,
+    ) -> dict[str, str]:
+        seen_user_timeouts.append(timeout)
+        return {"id": "uk1"}
+
+    provider.get_user_by_user_id = timed_user  # type: ignore[method-assign]
+    provider.check_access = AsyncMock(return_value=MagicMock(records_by_vrid={"vr1": "r1"}))  # type: ignore[method-assign]
+    out = await provider.filter_accessible_virtual_record_ids(["vr1"], "u1", ORG, timeout=3.0)
+    assert out == {"vr1": "r1"}
+    assert len(seen_user_timeouts) == 1 and seen_user_timeouts[0] is not None and 0 < seen_user_timeouts[0] <= 3.0
+
+
+def test_kg_read_profile_caps_statement_timeout_without_raising_shorter_unit_limit() -> None:
+    from app.services.graph_db.postgres.kg import read as kg_read
+
+    assert "pg_settings" in kg_read.PROFILE
+    assert "LEAST(" in kg_read.PROFILE
+    assert "2000" in kg_read.PROFILE
+    assert "set_config('statement_timeout', '2s', true)" not in kg_read.PROFILE

@@ -219,6 +219,7 @@ class _AccessBudget:
     cap_deadline: float | None = None
     timed_out: bool = False
     completed_answer: dict[str, Any] | None = None
+    post_vector_deadline: float | None = None
 
     @classmethod
     def from_request(cls, *, cap_seconds: float | None = None) -> "_AccessBudget":
@@ -262,8 +263,13 @@ class _AccessBudget:
     def post_vector_timeout(self) -> float | None:
         if self.deadline is None or self.total is None:
             return None
-        floor = min(_POST_VECTOR_CHECK_MIN_SECONDS, self.total * 0.25)
-        left = max(self.deadline - time.monotonic(), floor)
+        now = time.monotonic()
+        if self.post_vector_deadline is None:
+            floor = min(_POST_VECTOR_CHECK_MIN_SECONDS, self.total * 0.25)
+            # One shared post-vector allowance for the search: whatever remains of the
+            # primary access deadline, or one bounded floor once that deadline is spent.
+            self.post_vector_deadline = max(self.deadline, now + floor)
+        left = max(0.0, self.post_vector_deadline - now)
         return self._bound_by_deadlines(left, with_reserve=True)
 
     def fallback_timeout(self) -> tuple[float | None, bool]:

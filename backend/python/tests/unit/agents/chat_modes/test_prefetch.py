@@ -381,6 +381,58 @@ class TestSearchFailureNotice:
         assert result.failure_notice is None
         assert result.incomplete_notice == notice
 
+    async def test_narrowing_incomplete_sets_explicit_notice_and_preserves_retry_signal(self) -> None:
+        from app.agents.chat_modes.prefetch import (
+            _NARROWING_INCOMPLETE_NOTICE,
+            search_failure_constraint,
+            search_incomplete_constraint,
+        )
+
+        # 1. No-ranked-results return sets explicit failure_notice (not result["message"]).
+        retrieval_service = AsyncMock()
+        retrieval_service.search_with_filters.return_value = {
+            "status": "empty_response",
+            "status_code": 200,
+            "message": "Merged raw message that should not be reused",
+            "searchResults": [],
+            "virtual_to_record_map": {},
+            "narrowingIncomplete": True,
+        }
+        with _pipeline([]):
+            empty_res = await prefetch_retrieval(**_make_kwargs(retrieval_service=retrieval_service))
+        assert empty_res.is_empty is True
+        assert empty_res.failure_notice == _NARROWING_INCOMPLETE_NOTICE
+        assert "Search again" in search_failure_constraint(empty_res.failure_notice, can_search=True)
+
+        # 2. Success path with rendered hits carries explicit incomplete_notice with retry signal.
+        retrieval_service.search_with_filters.return_value = {
+            "status": "success",
+            "status_code": 200,
+            "message": "Query processed successfully.",
+            "searchResults": [{"metadata": {"recordId": "r1"}}],
+            "virtual_to_record_map": {},
+            "narrowingIncomplete": True,
+        }
+
+        def _build(final_results, vr_map, **kwargs) -> tuple[list, Any]:
+            return [[{"type": "text", "text": "Relevant excerpt from r1"}]], kwargs["ref_mapper"]
+
+        with _pipeline([{"virtual_record_id": "vr1", "recordId": "r1"}], build=_build):
+            partial_res = await prefetch_retrieval(**_make_kwargs(retrieval_service=retrieval_service))
+        assert partial_res.is_empty is False
+        assert partial_res.failure_notice is None
+        assert partial_res.incomplete_notice == _NARROWING_INCOMPLETE_NOTICE
+        assert "search again" in search_incomplete_constraint(partial_res.incomplete_notice, can_search=True)
+
+        # 3. Success path whose rendered context is empty sets failure_notice explicitly.
+        def _empty_render(final_results, vr_map, **kwargs) -> tuple[list, Any]:
+            return [], kwargs["ref_mapper"]
+
+        with _pipeline([{"virtual_record_id": "vr1", "recordId": "r1"}], build=_empty_render):
+            blank_res = await prefetch_retrieval(**_make_kwargs(retrieval_service=retrieval_service))
+        assert blank_res.is_empty is True
+        assert blank_res.failure_notice == _NARROWING_INCOMPLETE_NOTICE
+
 
 class TestSearchFailureConstraints:
     def test_the_failure_constraint_says_the_search_failed_and_what_to_do(self) -> None:

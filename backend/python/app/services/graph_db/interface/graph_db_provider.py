@@ -4061,6 +4061,7 @@ class IGraphDBProvider(ABC):
         *,
         raise_on_error: bool = False,
         org_id: str | None = None,
+        timeout: float | None = None,
     ) -> dict | None:
         """
         Get a user by their internal user ID.
@@ -4071,6 +4072,8 @@ class IGraphDBProvider(ABC):
                 lookup returns None, the same as a user that does not exist.
             org_id: when given, only a user of this organisation matches;
                 an empty string matches no user.
+            timeout: optional seconds limit for the read. None keeps the
+                backend's own limits.
 
         Returns:
             Optional[Dict]: User data if found, None otherwise
@@ -8661,11 +8664,11 @@ class IGraphDBProvider(ABC):
             access: ``get_knowledge_hub_access_v3`` for this user, when the caller
                 already holds it; computed otherwise.
             transaction: Optional transaction ID.
-            timeout: Seconds each statement of the check (the user's grants
-                and the rows) may run, on the server and in the client's wait
-                for it; ``ACCESS_CHECK_READ_TIMEOUT_SECONDS`` behind a read.
-                None keeps the backend's own limits. Inside an explicit
-                transaction the transaction's own limit applies.
+            timeout: Total seconds budget for the check (the user's grants and
+                the rows), on the server and in the client's wait for it;
+                ``ACCESS_CHECK_READ_TIMEOUT_SECONDS`` behind a read. None keeps
+                the backend's own limits. Inside an explicit transaction the
+                transaction's own limit applies.
 
         Raises:
             PermissionVerificationUnavailableError: the graph could not answer.
@@ -8683,19 +8686,23 @@ class IGraphDBProvider(ABC):
         if not (asked_nodes or asked_vrids) or (not user_key and access is None):
             return AccessCheck()
         try:
-            timeout_kw = (
-                {"timeout": timeout}
-                if timeout is not None and accepts_timeout(self._kh_v3_accessible_rows)
-                else {}
-            )
-            rows = await self._kh_v3_accessible_rows(
+            deadline = deadline_after_timeout(timeout)
+            supports_timeout = accepts_timeout(self._kh_v3_accessible_rows)
+            timeout_kw = {"timeout": timeout} if timeout is not None and supports_timeout else {}
+            rows_coro = self._kh_v3_accessible_rows(
                 user_key, org_id, list(asked_nodes), list(asked_vrids),
                 access=access, transaction=transaction,
                 # Passed only when set and supported, so a backend written before the limit still answers the rest.
                 **timeout_kw,
             )
+            if timeout is not None and not supports_timeout:
+                rows = await asyncio.wait_for(rows_coro, timeout=timeout)
+            else:
+                rows = await rows_coro
             # Inside the same guard: an edition's ancestor read that fails is a check that could not answer.
-            rows = await with_ancestors(self, org_id, rows, scopes)
+            anc_rem = remaining_timeout(deadline)
+            anc_coro = with_ancestors(self, org_id, rows, scopes)
+            rows = await asyncio.wait_for(anc_coro, timeout=anc_rem) if anc_rem is not None else await anc_coro
         except NotImplementedError:
             raise
         except Exception as exc:
@@ -9614,9 +9621,15 @@ class IGraphDBProvider(ABC):
             return {}
         try:
             deadline = deadline_after_timeout(timeout)
+            user_rem = remaining_timeout(deadline)
+            user_timeout_kw: dict[str, Any] = (
+                {"timeout": user_rem}
+                if user_rem is not None and accepts_timeout(self.get_user_by_user_id)
+                else {}
+            )
             user = await run_with_read_timeout(
-                self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id),
-                remaining_timeout(deadline),
+                self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id, **user_timeout_kw),
+                user_rem,
             )
             user_key = (user or {}).get("id") or (user or {}).get("_key")
             if not user_key:

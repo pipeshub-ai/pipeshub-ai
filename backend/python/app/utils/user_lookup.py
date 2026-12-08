@@ -87,11 +87,17 @@ async def get_caller_user(
         read.update(org_id=org_id)
     supports_timeout = accepts_timeout(graph_provider.get_user_by_user_id)
 
-    def _read_kwargs() -> dict[str, Any]:
+    async def _read_user() -> dict[str, Any] | None:
+        if deadline is None:
+            return await graph_provider.get_user_by_user_id(user_id, **read)
         rem = remaining_timeout(deadline)
-        return {**read, "timeout": rem} if rem is not None and supports_timeout else read
+        kw = {**read, "timeout": rem} if supports_timeout else read
+        found = await asyncio.wait_for(graph_provider.get_user_by_user_id(user_id, **kw), timeout=rem)
+        # Enforce expiry even if the provider returned just as or after the deadline passed.
+        remaining_timeout(deadline)
+        return found
 
-    user = await graph_provider.get_user_by_user_id(user_id, **_read_kwargs())
+    user = await _read_user()
     if user or not user_id:
         return user
     ctx = org_context.peek()
@@ -109,7 +115,7 @@ async def get_caller_user(
         await asyncio.wait_for(ensure_coro, timeout=rem)
     else:
         await ensure(ctx.org_id, user_id)
-    return await graph_provider.get_user_by_user_id(user_id, **_read_kwargs())
+    return await _read_user()
 
 
 def connectors_user_node_ensurer(config_service: ConfigurationService) -> Callable[[str, str], Awaitable[bool]]:

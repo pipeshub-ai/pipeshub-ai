@@ -118,8 +118,15 @@ def service(
 
 
 @contextlib.contextmanager
-def _trigger_access_timeout_after(started: asyncio.Event) -> Iterator[None]:
-    """Trigger ``await_bounded``'s timeout only after the target mock signals ``started``."""
+def _trigger_access_timeout_after(
+    started: asyncio.Event,
+    *,
+    max_timeout: float | None = None,
+) -> Iterator[None]:
+    """Trigger ``await_bounded``'s timeout only after the target mock signals ``started``
+    and the wait's timeout fits both the configured allowance and any active route deadline."""
+    from app.utils.request_deadline import seconds_left
+
     real_wait = asyncio.wait
 
     async def _gated_wait(
@@ -134,6 +141,11 @@ def _trigger_access_timeout_after(started: asyncio.Event) -> Iterator[None]:
         try:
             done, _ = await real_wait({*fs, waiter}, return_when=asyncio.FIRST_COMPLETED)
             if waiter in done and not any(t in done for t in fs):
+                assert timeout > 0
+                if max_timeout is not None:
+                    assert timeout <= max_timeout
+                if (req_left := seconds_left()) is not None:
+                    assert timeout <= req_left
                 return set(), set(fs)
             return {t for t in fs if t in done}, {t for t in fs if t not in done}
         finally:
@@ -382,21 +394,36 @@ async def test_container_backfill_gap_passes_timeout_to_vrid_and_fails_fast_on_t
     assert len(seen_timeouts) == 1
     assert seen_timeouts[0] is not None and 0 < seen_timeouts[0] <= 15.0
 
-    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "0.05")
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "5.0")
+    started = asyncio.Event()
     never = asyncio.Event()
+    cancelled = asyncio.Event()
 
     async def hung_vrid(*_args: object, **_kwargs: object) -> dict[str, str]:
-        await never.wait()
+        started.set()
+        try:
+            await never.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
         return {"vr1": "rec1"}
 
     service.graph_provider.get_accessible_virtual_record_ids = AsyncMock(side_effect=hung_vrid)
     mock_vector_db_service.query_nearest_points.reset_mock()
 
-    timed_out = await settle(_search(service))
-
-    assert timed_out["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
-    assert timed_out["status_code"] == 503
-    assert mock_vector_db_service.query_nearest_points.await_count == 0
+    try:
+        with _trigger_access_timeout_after(started, max_timeout=5.0):
+            timed_out = await settle(_search(service))
+        assert started.is_set()
+        await settle(cancelled.wait())
+        assert timed_out["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
+        assert timed_out["status_code"] == 503
+        assert mock_vector_db_service.query_nearest_points.await_count == 0
+    finally:
+        never.set()
+        if mod._BACKGROUND_ACCESS_TASKS:
+            await settle(asyncio.gather(*list(mod._BACKGROUND_ACCESS_TASKS), return_exceptions=True))
+    assert mod._BACKGROUND_ACCESS_TASKS == set()
 
 
 async def test_hung_post_vector_check_access_returns_503_with_access_span(
@@ -494,27 +521,41 @@ async def test_search_lexical_does_not_charge_sparse_embedding_to_access_budget(
 async def test_resolve_selection_cold_caller_timeout_returns_503_permission_unavailable(
     service: RetrievalService, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "0.05")
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "5.0")
+    started = asyncio.Event()
     never = asyncio.Event()
+    cancelled = asyncio.Event()
 
     async def hung_user(*_args: object, **_kwargs: object) -> object:
-        await never.wait()
+        started.set()
+        try:
+            await never.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
         return None
 
     service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=hung_user)
 
-    with collect_spans() as spans:
-        result = await settle(service.search_with_filters(
-            queries=["how do I roll back"],
-            user_id="u1",
-            org_id="o1",
-            filter_groups={"recordGroups": ["rg1"]},
-        ))
-
-    assert result["status_code"] == 503
-    assert result["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
-    assert result["message"] == PERMISSION_CHECK_UNAVAILABLE_MESSAGE
-    assert "access" in spans
+    try:
+        with collect_spans() as spans, _trigger_access_timeout_after(started, max_timeout=5.0):
+            result = await settle(service.search_with_filters(
+                queries=["how do I roll back"],
+                user_id="u1",
+                org_id="o1",
+                filter_groups={"recordGroups": ["rg1"]},
+            ))
+        assert started.is_set()
+        await settle(cancelled.wait())
+        assert result["status_code"] == 503
+        assert result["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
+        assert result["message"] == PERMISSION_CHECK_UNAVAILABLE_MESSAGE
+        assert "access" in spans
+    finally:
+        never.set()
+        if mod._BACKGROUND_ACCESS_TASKS:
+            await settle(asyncio.gather(*list(mod._BACKGROUND_ACCESS_TASKS), return_exceptions=True))
+    assert mod._BACKGROUND_ACCESS_TASKS == set()
 
 
 async def test_record_id_retry_uses_post_vector_allowance_after_pre_budget_spent(
@@ -605,14 +646,17 @@ async def test_optional_notice_hung_cleanup_detaches_outside_response_path(
     from app.services.permissions import access_status
     from app.utils import request_deadline as deadline_mod
 
-    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "2.0")
-    monkeypatch.setattr(mod, "_NOTICE_LOOKUP_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "5.0")
+    monkeypatch.setattr(mod, "_NOTICE_LOOKUP_TIMEOUT_SECONDS", 2.0)
 
     allow_cleanup = asyncio.Event()
+    gate_started = asyncio.Event()
     gate_cancelled = asyncio.Event()
+    apps_started = asyncio.Event()
     apps_cancelled = asyncio.Event()
 
     async def hung_cleanup_gate(*_args: object, **_kwargs: object) -> dict[str, object]:
+        gate_started.set()
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
@@ -629,29 +673,31 @@ async def test_optional_notice_hung_cleanup_detaches_outside_response_path(
     mock_vector_db_service.query_nearest_points = AsyncMock(return_value=[[_point("vr1")]])
 
     try:
-        with deadline_mod.deadline_after(15.0):
+        with deadline_mod.deadline_after(15.0), _trigger_access_timeout_after(gate_started, max_timeout=2.0):
             result = await settle(service.search_with_filters(
                 queries=["how do I roll back"],
                 user_id="u1",
                 org_id="o1",
                 time_range={"source_created_after_ms": 1, "source_created_before_ms": 2},
             ))
+        assert gate_started.is_set()
         assert result["status"] == Status.SUCCESS.value
         assert len(result["searchResults"]) == 1
         assert "accessNotices" not in result
         assert len(mod._BACKGROUND_NOTICE_TASKS) >= 1
-        await asyncio.sleep(0)
-        assert gate_cancelled.is_set()
+        await settle(gate_cancelled.wait())
+        assert not allow_cleanup.is_set()
     finally:
         allow_cleanup.set()
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        if mod._BACKGROUND_NOTICE_TASKS:
+            await settle(asyncio.gather(*list(mod._BACKGROUND_NOTICE_TASKS), return_exceptions=True))
     assert mod._BACKGROUND_NOTICE_TASKS == set()
 
     # Verify _notice_apps also stops at its wait budget without awaiting cancellation cleanup.
     allow_cleanup.clear()
 
     async def hung_cleanup_apps(*_args: object, **_kwargs: object) -> list[dict[str, object]]:
+        apps_started.set()
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
@@ -665,6 +711,7 @@ async def test_optional_notice_hung_cleanup_detaches_outside_response_path(
         with (
             deadline_mod.deadline_after(15.0),
             patch.object(access_status, "read_apps", AsyncMock(side_effect=hung_cleanup_apps)),
+            _trigger_access_timeout_after(apps_started, max_timeout=2.0),
         ):
             apps_result = await settle(service.search_with_filters(
                 queries=["how do I roll back"],
@@ -672,15 +719,16 @@ async def test_optional_notice_hung_cleanup_detaches_outside_response_path(
                 org_id="o1",
                 time_range={"source_created_after_ms": 1, "source_created_before_ms": 2},
             ))
+        assert apps_started.is_set()
         assert apps_result["status"] == Status.SUCCESS.value
         assert "accessNotices" not in apps_result
         assert len(mod._BACKGROUND_NOTICE_TASKS) == 1
-        await asyncio.sleep(0)
-        assert apps_cancelled.is_set()
+        await settle(apps_cancelled.wait())
+        assert not allow_cleanup.is_set()
     finally:
         allow_cleanup.set()
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        if mod._BACKGROUND_NOTICE_TASKS:
+            await settle(asyncio.gather(*list(mod._BACKGROUND_NOTICE_TASKS), return_exceptions=True))
     assert mod._BACKGROUND_NOTICE_TASKS == set()
 
 
@@ -711,7 +759,7 @@ async def test_hung_post_vector_check_access_cleanup_returns_503_before_route_de
     service.graph_provider.check_access = AsyncMock(side_effect=hung_cleanup_check)
 
     try:
-        with deadline_mod.deadline_after(15.0), _trigger_access_timeout_after(started):
+        with deadline_mod.deadline_after(15.0), _trigger_access_timeout_after(started, max_timeout=5.0):
             async with asyncio.timeout(15.0):
                 result = await settle(_search(service))
         assert result["status_code"] == 503
@@ -749,7 +797,7 @@ async def test_hung_pre_vector_access_cleanup_returns_503_before_route_deadline(
     service.graph_provider.get_accessible_containers = AsyncMock(side_effect=hung_cleanup_containers)
 
     try:
-        with deadline_mod.deadline_after(15.0), _trigger_access_timeout_after(started):
+        with deadline_mod.deadline_after(15.0), _trigger_access_timeout_after(started, max_timeout=5.0):
             async with asyncio.timeout(15.0):
                 result = await settle(_search(service))
         assert result["status_code"] == 503
@@ -772,14 +820,16 @@ async def test_end_turn_does_not_block_on_hung_optional_notice_lookup(
     from app.utils import request_deadline as deadline_mod
     from app.utils import turn_memo
 
-    monkeypatch.setattr(mod, "_NOTICE_LOOKUP_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(mod, "_NOTICE_LOOKUP_TIMEOUT_SECONDS", 2.0)
 
     provider = Neo4jProvider(logger=logging.getLogger("test.neo4j"), config_service=MagicMock())
     provider.client = AsyncMock()
+    started = asyncio.Event()
     allow_cleanup = asyncio.Event()
     cleanup_started = asyncio.Event()
 
     async def hung_notice_query(*_args: object, **_kwargs: object) -> list[dict[str, object]]:
+        started.set()
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
@@ -794,16 +844,18 @@ async def test_end_turn_does_not_block_on_hung_optional_notice_lookup(
     with for_org("o1", job="t"):
         lookups = turn_memo.begin_turn()
         try:
-            with deadline_mod.deadline_after(15.0):
+            with deadline_mod.deadline_after(15.0), _trigger_access_timeout_after(started, max_timeout=2.0):
                 apps = await settle(service._notice_app_ids(None, {"_key": "uk1"}, "o1", None))
+            assert started.is_set()
             assert apps == frozenset()
             await settle(turn_memo.end_turn(lookups))
-            await asyncio.sleep(0)
-            assert cleanup_started.is_set()
+            await settle(cleanup_started.wait())
+            assert not allow_cleanup.is_set()
         finally:
             allow_cleanup.set()
-            await asyncio.sleep(0)
-            await asyncio.sleep(0)
+            pending = [*list(mod._BACKGROUND_NOTICE_TASKS), *list(turn_memo._DETACHED_TURN_TASKS)]
+            if pending:
+                await settle(asyncio.gather(*pending, return_exceptions=True))
         assert mod._BACKGROUND_NOTICE_TASKS == set()
         assert turn_memo._DETACHED_TURN_TASKS == set()
 
@@ -1877,3 +1929,54 @@ async def test_get_user_cached_forwards_remaining_timeout_through_read_ensure_re
     assert user == {"_key": "uk1", "email": "u1@example.com"}
     assert [step for step, _ in events] == ["read", "ensure", "read"]
     assert [t for _, t in events] == [pytest.approx(5.0), pytest.approx(4.0), pytest.approx(2.5)]
+
+
+async def test_post_vector_timeout_draws_from_one_shared_allowance_across_serial_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.utils import request_deadline as deadline_mod
+
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "4.0")
+    now = [100.0]
+    fake_time = SimpleNamespace(monotonic=lambda: now[0], time=mod.time.time)
+    monkeypatch.setattr(mod, "time", fake_time)
+    monkeypatch.setattr(deadline_mod, "time", fake_time)
+
+    with deadline_mod.deadline_after(20.0), mod._access_budget_scope(fresh=True) as budget:
+        assert budget is not None
+        # Spend the entire 4.0s primary access budget before post-vector checks begin.
+        now[0] += 4.0
+        first = budget.post_vector_timeout()
+        assert first == pytest.approx(1.0)  # min(2.0, 4.0 * 0.25)
+        now[0] += 0.6
+        second = budget.post_vector_timeout()
+        assert second == pytest.approx(0.4)
+        now[0] += 0.4
+        # Once the single shared floor is exhausted, subsequent serial calls get 0.0, not a fresh floor.
+        assert budget.post_vector_timeout() == 0.0
+
+
+async def test_get_caller_user_checks_expiry_before_early_return_and_keeps_untimed_direct(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.graph_db.common import transaction_timeout as tx_timeout_mod
+    from app.utils.user_lookup import get_caller_user
+
+    now = [100.0]
+    monkeypatch.setattr(tx_timeout_mod, "_monotonic", lambda: now[0])
+
+    async def slow_but_returning_user(
+        user_id: str, *, raise_on_error: bool = False, org_id: str | None = None,
+    ) -> dict[str, str]:
+        now[0] += 3.0  # Exceeds the 2.0s deadline before returning.
+        return {"_key": "uk1", "userId": user_id}
+
+    graph = MagicMock()
+    graph.get_user_by_user_id = slow_but_returning_user
+
+    # Untimed call stays direct and returns immediately.
+    assert await get_caller_user(graph, "u1", raise_on_error=True, org_id="o1") == {"_key": "uk1", "userId": "u1"}
+
+    # Timed call enforces expiry even when the provider returns a user on the first read.
+    with pytest.raises(TimeoutError):
+        await get_caller_user(graph, "u1", raise_on_error=True, org_id="o1", timeout=2.0)

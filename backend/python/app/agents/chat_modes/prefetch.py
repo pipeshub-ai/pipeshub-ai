@@ -69,6 +69,10 @@ _SEARCH_FAILED_STATUSES = frozenset({
 })
 # The raised exception's text describes our infrastructure, not the search.
 _SEARCH_RAISED_NOTICE = "The search could not run."
+# Explicit notice when a chunked narrowing search hit its deadline before finishing every chunk.
+_NARROWING_INCOMPLETE_NOTICE = (
+    "The search timed out before finishing every part of the scope, so results may be incomplete."
+)
 
 
 @dataclass
@@ -201,6 +205,7 @@ async def prefetch_retrieval(
             error_message=message,
             filter_notice=message,
         )
+    narrowing_notice = _NARROWING_INCOMPLETE_NOTICE if result.get("narrowingIncomplete") else None
     if status_code in _RETRIEVAL_ERROR_STATUS_CODES:
         message = result.get("message", "Search failed")
         return PrefetchResult(
@@ -213,11 +218,11 @@ async def prefetch_retrieval(
             error_message=message,
             failure_notice=(
                 message if result.get("status") in _SEARCH_FAILED_STATUSES
-                else result.get("searchIncomplete") or None
+                else result.get("searchIncomplete") or narrowing_notice
             ),
         )
 
-    incomplete_notice = result.get("searchIncomplete") or None
+    incomplete_notice = result.get("searchIncomplete") or narrowing_notice
     search_results = result.get("searchResults", [])
     virtual_to_record_map = result.get("virtual_to_record_map", {})
 
