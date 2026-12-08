@@ -571,6 +571,21 @@ class TestAppendTaskMarkers:
     def test_an_escaped_backtick_in_a_link_label_keeps_the_link_whole(self) -> None:
         assert _flatten_unusable_markdown_links("[a\\`b](out/x.pdf)") == "a\\`b"
 
+    def test_an_indented_line_is_neither_a_fence_opener_nor_a_closer(self) -> None:
+        # Four spaces in, a backtick line is an indented code line, not a fence (CommonMark 4.5).
+        assert _flatten_unusable_markdown_links("    ```py\n\n[report](out/r.pdf)") == "    ```py\n\nreport"
+        text = "```py\n    ```\nd[k](v)\n```\n[a](out/a.pdf)"
+        assert _flatten_unusable_markdown_links(text) == "```py\n    ```\nd[k](v)\n```\na"
+
+    def test_a_quoted_line_does_not_close_a_top_level_fence(self) -> None:
+        text = "```py\n> ```\nd[k](v)\n```\n[a](out/a.pdf)"
+        assert _flatten_unusable_markdown_links(text) == "```py\n> ```\nd[k](v)\n```\na"
+
+    def test_a_destination_holding_brackets_keeps_the_link(self) -> None:
+        assert _flatten_unusable_markdown_links("[x](https://example.com/a](b))") == "[x](https://example.com/a](b))"
+        # A label written as code may hold "](" too: the label and destination come from the tokenizer.
+        assert _flatten_unusable_markdown_links("[`a](b`](out/x.pdf)") == "`a](b`"
+
     def test_code_in_an_outer_links_label_is_kept_as_written(self) -> None:
         text = "[a\\] `d[k](v)`](https://example.com)"
         assert _flatten_unusable_markdown_links(text) == text

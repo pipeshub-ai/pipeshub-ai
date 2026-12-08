@@ -49,30 +49,72 @@ _URL_SCHEME_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.\-]*):")
 _ALLOWED_LINK_SCHEMES = frozenset({"http", "https", "mailto"})
 _CITATION_REF = re.compile(r"ref\d+\b")
 # Code is not markdown: `handlers[name](event)` or a regex `\[(.+)\](?::\d+)` only looks like a link, and a reader
-# renders no link there. A fence runs to its closing line (the same marker, at least as long, then only spaces), or to
-# the end while the answer is still streaming. A link is matched as a whole first, so a label written as code
-# (``[`report.pdf`](sandbox:/mnt/data/report.pdf)``) still makes it a link.
-_TOKEN_RE = re.compile(
-    # fenced block (LF or CRLF), also inside a list item or a quote; a backtick fence's info string holds no backtick,
-    # or the line is inline code
-    r"^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?(?:(?P<b>`{3,})[^`\n]*|(?P<t>~{3,})[^\n]*)"
-    r"(?:\n.*?(?:^[ \t>]*(?(b)(?P=b)`*|(?P=t)~*)[ \t]*\r?$|\Z)|\Z)"
-    r"|\[(?:[^\]\n`\\]|\\.|`[^`\n]+`)*\]\([^)\n]*\)"  # link, its label may hold code or escaped characters
-    r"|\\."  # an escaped character: an escaped backtick opens no code span
-    r"|`[^`\n]+`",  # inline code
-    re.S | re.M,
+# renders no link there. Fences are found line by line (CommonMark 4.5): an opener may sit in a quote or a list item, at
+# most three spaces into it, and a backtick opener's info string holds no backtick (that line is inline code). It
+# closes at the same marker, at least as long, in the same quote depth and at most three spaces past the column its
+# container's content starts at, or runs to the end while the answer is still streaming.
+_FENCE_OPEN = re.compile(
+    r"^(?P<q>(?:[ \t]{0,3}>[ \t]?)*)(?P<l>[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)?(?P<i> {0,3})(?P<f>`{3,}|~{3,})(?P<info>.*)$"
 )
+_FENCE_CLOSE = re.compile(r"^(?P<q>(?:[ \t]{0,3}>[ \t]?)*)(?P<i> *)(?P<f>`{3,}|~{3,})[ \t]*\r?$")
+# Outside fences: a link matched as a whole first, so a label written as code (``[`report.pdf`](sandbox:/mnt/data/r.pdf)``)
+# still makes it a link, and its label and destination are taken from here; an escaped character, since an escaped
+# backtick opens no code span; inline code.
+_INLINE_RE = re.compile(
+    r"\[(?P<label>(?:[^\]\n`\\]|\\.|`[^`\n]+`)*)\]\((?P<dest>[^)\n]*)\)"
+    r"|\\."
+    r"|`[^`\n]+`"
+)
+
+
+def _fenced_blocks(text: str) -> list[tuple[int, int]]:
+    lines = text.splitlines(keepends=True)
+    starts = [0]
+    for line in lines:
+        starts.append(starts[-1] + len(line))
+    blocks: list[tuple[int, int]] = []
+    i = 0
+    while i < len(lines):
+        opener = _FENCE_OPEN.match(lines[i].rstrip("\r\n"))
+        if not opener or (opener["f"][0] == "`" and "`" in opener["info"]):
+            i += 1
+            continue
+        depth, column, marker = opener["q"].count(">"), len(opener["q"]) + len(opener["l"] or ""), opener["f"]
+        end = next(
+            (
+                k for k in range(i + 1, len(lines))
+                if (c := _FENCE_CLOSE.match(lines[k].rstrip("\n")))
+                and c["f"][0] == marker[0] and len(c["f"]) >= len(marker)
+                and c["q"].count(">") == depth and len(c["q"]) + len(c["i"]) <= column + 3
+            ),
+            None,
+        )
+        if end is None:
+            blocks.append((starts[i], len(text)))
+            break
+        blocks.append((starts[i], starts[end + 1]))
+        i = end + 1
+    return blocks
 
 
 def _flatten_unusable_markdown_links(answer: str) -> str:
     if not answer or "](" not in answer:
         return answer
     out, pos = [], 0
-    for token in _TOKEN_RE.finditer(answer):
-        text = token.group(0)
-        out += [_flatten_links_in_prose(answer[pos : token.start()]), _flatten_whole_link(text) if text[0] == "[" else text]
+    for start, end in _fenced_blocks(answer):
+        out += [_flatten_outside_fences(answer[pos:start]), answer[start:end]]
+        pos = end
+    return "".join(out) + _flatten_outside_fences(answer[pos:])
+
+
+def _flatten_outside_fences(text: str) -> str:
+    out, pos = [], 0
+    for token in _INLINE_RE.finditer(text):
+        whole, dest = token.group(0), token.group("dest")
+        out += [_flatten_links_in_prose(text[pos : token.start()]),
+                whole if dest is None or _link_is_usable(dest.strip()) else token.group("label")]
         pos = token.end()
-    return "".join(out) + _flatten_links_in_prose(answer[pos:])
+    return "".join(out) + _flatten_links_in_prose(text[pos:])
 
 
 def _link_is_usable(url: str) -> bool:
@@ -82,13 +124,6 @@ def _link_is_usable(url: str) -> bool:
         # relative target (a sandbox path such as `out/report.pdf`) resolves against the chat page and is dead.
         return bool(url.startswith("#") or (url.startswith("/") and not url.startswith("//")) or _CITATION_REF.match(url))
     return scheme_match.group(1).lower() in _ALLOWED_LINK_SCHEMES
-
-
-def _flatten_whole_link(link: str) -> str:
-    """A link token from ``_TOKEN_RE``: its label may hold code and escapes, which ``_MARKDOWN_LINK_RE`` cannot parse,
-    so the outer label and destination are split here and the label is kept as written."""
-    label, _, rest = link[1:].rpartition("](")
-    return link if _link_is_usable(rest[:-1].strip()) else label
 
 
 def _flatten_links_in_prose(answer: str) -> str:
