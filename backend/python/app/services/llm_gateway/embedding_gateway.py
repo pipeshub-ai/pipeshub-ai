@@ -189,6 +189,10 @@ class EmbeddingGateway:
     def _dimension_key(embeddings: Embeddings) -> str | None:
         """What a model's vector size depends on: its class, model, endpoint, credential and requested dimensions. None
         (never cached) for a model that does not name itself, so two different models cannot share a size."""
+        # The rate-limit wrapper names neither the class nor the credentials: look at the client beneath it.
+        from app.services.llm_gateway.embed_rate import unwrap_embeddings
+
+        embeddings = unwrap_embeddings(embeddings)  # type: ignore[assignment]
         key = provider_key(embeddings)
         if ":?" in key:
             return None

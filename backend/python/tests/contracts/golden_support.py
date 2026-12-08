@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi import Request
+from starlette.datastructures import QueryParams
 
 from app.agent_loop_lib.core.streaming import StreamCompleteEvent, ToolCallDeltaEvent
 from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
@@ -368,7 +369,7 @@ class Scenario:
 def _mock_request(body: dict[str, Any]) -> MagicMock:
     request = MagicMock(spec=Request)
     request.state.user = {"orgId": ORG_ID, "userId": USER_ID, "email": "user@corp.example"}
-    request.query_params = {"sendUserInfo": True}
+    request.query_params = QueryParams("sendUserInfo=true")
     request.headers = {"client-name": CLIENT_NAME}
     request.json = AsyncMock(return_value=body)
     request.app.container.logger.return_value = logging.getLogger("golden.chat")
