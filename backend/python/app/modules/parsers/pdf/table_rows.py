@@ -30,8 +30,14 @@ ANNOT = re.compile(r"^\s*(\(|See\b|Note\b|NOTE\b|—)")
 CODE = re.compile(r"^[A-Z0-9_≥≤<>+-][A-Z0-9_.:\[\]≥≤<>=+-]*$")
 
 
+FOOTNOTE_MARKS = "*†‡§¶‖⁰¹²³⁴⁵⁶⁷⁸⁹"
+
+
 def _without_footnote(t: str) -> str:
-    """``t`` without a lower-case footnote letter glued to a digit ("2a"): it does not make a token plain text."""
+    """``t`` without the footnote marks glued to its end (superscript digits, ``*``, ``†``, ``‡`` and the like) and
+    without a lower-case footnote letter glued to a digit ("2a"): neither makes a token plain text."""
+    bare = t.rstrip(FOOTNOTE_MARKS)
+    t = bare or t
     return t[:-1] if len(t) > 1 and t[-1].islower() and t[-2].isdigit() else t
 
 
