@@ -219,6 +219,44 @@ async def test_warm_up_sends_only_the_shared_prefix_and_a_random_nonce() -> None
     assert all(h.get("authorization") == "Bearer server-key" for h in server.headers)
 
 
+@pytest.mark.parametrize("mode", ["cloud", "cpu"])
+async def test_a_responses_api_request_is_refused_in_a_private_mode_only(mode: str) -> None:
+    """A Responses body has no ``messages`` to salt and no ``max_tokens`` to lower: a Private mode does not send it
+    without them. Cloud sends it untouched."""
+    from app.ai_mode.guard import LocalityRefused
+
+    server = FakeLlama()
+    _, client = await _world(mode, server)
+    sent: list[bytes] = []
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request.content)
+        return httpx.Response(200, json={"output": []})
+
+    client._transport._inner = httpx.MockTransport(answer)
+    body = {"model": "gemma", "input": [{"role": "user", "content": "q"}], "max_output_tokens": 4000}
+    with bind_call_context(_ctx("u1", "x")):
+        if mode == "cloud":
+            await client.post(f"{ENDPOINT}/responses", json=body)
+            assert sent == [httpx.Request("POST", f"{ENDPOINT}/responses", json=body).content]
+            return
+        with pytest.raises(LocalityRefused, match="Responses API"):
+            await client.post(f"{ENDPOINT}/responses", json=body)
+    assert sent == []
+
+
+def test_the_blocking_wire_refuses_a_responses_request_once_the_org_was_seen_private() -> None:
+    from app.ai_mode.guard import LocalityRefused
+    from app.ai_mode.local_wire import LocalRuntimeSyncTransport
+
+    sent: list[httpx.Request] = []
+    client = httpx.Client(transport=LocalRuntimeSyncTransport(httpx.MockTransport(lambda r: sent.append(r) or httpx.Response(200))))
+    runtime.note_mode("org-1", private=True)
+    with bind_call_context(_ctx("u1", "x")), pytest.raises(LocalityRefused):
+        client.post(f"{ENDPOINT}/responses", json={"model": "gemma", "input": "q"})
+    assert sent == []
+
+
 async def test_a_private_call_without_the_secret_is_refused_before_it_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("SECRET_KEY", raising=False)
     cache_params.reset_for_tests()

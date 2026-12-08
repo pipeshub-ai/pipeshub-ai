@@ -42,6 +42,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 CHAT_PATH_SUFFIX: Final = "/chat/completions"
+RESPONSES_PATH_SUFFIX: Final = "/responses"
+RESPONSES_REFUSED: Final = (
+    "Nothing was sent: in a Private AI mode a local model is called through Chat Completions only, and this model is "
+    "set up to use the Responses API."
+)
 # A lease outlives its call by this much before it is taken back; without a call timeout, this long in total.
 LEASE_GRACE_S: Final = 30.0
 LEASE_TTL_WITHOUT_TIMEOUT_S: Final = 900.0
@@ -154,6 +159,18 @@ def _is_chat_call(request: httpx.Request) -> bool:
     return request.method == "POST" and request.url.path.rstrip("/").endswith(CHAT_PATH_SUFFIX)
 
 
+def _is_responses_call(request: httpx.Request) -> bool:
+    """A Responses API request: its body has no ``messages`` to salt and no ``max_tokens`` to lower, so a Private
+    mode refuses it rather than send it without them."""
+    return request.method == "POST" and request.url.path.rstrip("/").endswith(RESPONSES_PATH_SUFFIX)
+
+
+def _refuse_responses() -> None:
+    from app.ai_mode.guard import LocalityRefused
+
+    raise LocalityRefused(RESPONSES_REFUSED)
+
+
 def _rebuilt(request: httpx.Request, body: dict[str, Any]) -> httpx.Request:
     content = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     headers = httpx.Headers(request.headers)
@@ -260,11 +277,14 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         await self._inner.aclose()
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        if not _is_chat_call(request):
+        chat = _is_chat_call(request)
+        if not chat and not _is_responses_call(request):
             return await self._inner.handle_async_request(request)
         plan = await plan_call(self._endpoint, self._entry)
         if plan is None:
             return await self._inner.handle_async_request(request)
+        if not chat:
+            _refuse_responses()
         return await self._send_planned(request, plan)
 
     async def _send_planned(self, request: httpx.Request, plan: CallPlan) -> httpx.Response:
@@ -422,11 +442,14 @@ class LocalRuntimeSyncTransport(httpx.BaseTransport):
         self._inner.close()
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        if not _is_chat_call(request):
+        chat = _is_chat_call(request)
+        if not chat and not _is_responses_call(request):
             return self._inner.handle_request(request)
         org = runtime.call_org_id()
         if runtime.last_known_private(org) is not True:
             return self._inner.handle_request(request)
+        if not chat:
+            _refuse_responses()
         body = json.loads(request.read())
         if not isinstance(body, dict):
             raise httpx.LocalProtocolError("a chat request body must be a JSON object")
