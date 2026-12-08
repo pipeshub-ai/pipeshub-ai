@@ -194,16 +194,21 @@ export async function licenseNow(
     origin = null;
   }
   // While running, licence time moves on only by what this process measured, plus the tolerance: a clock read far
-  // ahead for one check would otherwise be saved as the mark and end every key once the clock is put right. Never
-  // below the stored mark, which another replica may have saved. A process starts from the clock, having nothing
-  // else to go on; a suspended VM's running clock stops, so licence time then lags by the time it was suspended.
+  // ahead for one check would otherwise be saved as the mark and end every key once the clock is put right. A process
+  // starts from the clock, having nothing else to go on; a suspended VM's running clock stops, so licence time then
+  // lags by the time it was suspended.
   const measuredNow = runningClock(clock);
   origin ??= { at: uncapped.getTime(), running: measuredNow };
-  const cap =
+  let cap =
     origin.at + (measuredNow - origin.running) + CLOCK_ROLLBACK_TOLERANCE_MS;
-  const time = new Date(
-    Math.min(uncapped.getTime(), Math.max(cap, mark?.at?.getTime() ?? cap)),
-  );
+  // Never below the stored mark, which another replica may have saved: the cap moves up to it and measures on from
+  // there, with no tolerance added on top.
+  const floor = mark?.at?.getTime();
+  if (floor !== undefined && floor > cap) {
+    origin = { at: floor - CLOCK_ROLLBACK_TOLERANCE_MS, running: measuredNow };
+    cap = floor;
+  }
+  const time = new Date(Math.min(uncapped.getTime(), cap));
   if (last === null || mark === null) return time;
   // While a mark is stored, never earlier than any time this process already gave out, even once another replica
   // has saved a newer mark: a clock read ahead and then set back within reach of the mark would otherwise move

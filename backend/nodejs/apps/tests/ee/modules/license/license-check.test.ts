@@ -815,6 +815,16 @@ describe('license check: features, install and the permission sync answer', () =
       expect(
         (await licenseNow(store, at(T, 2 * DAY_MS))).toISOString(),
       ).to.equal(theirs);
+      // This process saves a mark from there and measures on from it, with no tolerance added on top.
+      await publishAt(at(T, 2 * DAY_MS));
+      running += 60 * 1000;
+      expect(
+        (await licenseNow(store, at(T, 2 * DAY_MS + 60 * 1000))).toISOString(),
+      ).to.equal(at(T, 2 * DAY_MS + 60 * 1000).toISOString());
+      running += 60 * 1000;
+      expect(
+        (await licenseNow(store, at(T, 2 * DAY_MS + 3 * HOUR_MS))).toISOString(),
+      ).to.equal(at(T, 2 * DAY_MS + 2 * 60 * 1000).toISOString());
     });
 
     it('lags by the time a suspended VM stood still, as its running clock stops', async () => {
