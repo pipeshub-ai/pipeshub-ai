@@ -73,7 +73,34 @@ const card = storedCardForm({
   ],
 })
 
-const rows = (): Row[] => [
+// A page whose card and block name no record: nothing on it needs a record check.
+let recordFree = false
+
+const plainChoices = {
+  id: 'blk-2',
+  label: 'Next steps',
+  options: [
+    { id: 'p1', label: 'Draft the summary' },
+    { id: 'p2', label: 'List the owners' },
+  ],
+}
+
+const recordFreeRows = (): Row[] => [
+  { _id: '000000000000000000000001', sessionId: CHAT, orgId: ORG, messageType: 'user_query', authorUserId: DANA, content: 'Find the plan', createdAt: T1 },
+  labelled({
+    _id: '000000000000000000000002',
+    sessionId: CHAT,
+    orgId: ORG,
+    messageType: 'bot_response',
+    requestedBy: DANA,
+    content: 'Two plans match.',
+    parts: [{ type: 'text', content: 'Two plans match.' }],
+    answerChoices: plainChoices,
+    createdAt: T1,
+  }),
+]
+
+const rows = (): Row[] => recordFree ? recordFreeRows() : [
   { _id: '000000000000000000000001', sessionId: CHAT, orgId: ORG, messageType: 'user_query', authorUserId: DANA, content: 'Find the plan', createdAt: T1 },
   // The card, on its own row as a turn stores it.
   {
@@ -146,6 +173,7 @@ const cardOptionIds = (row: Row): string[] =>
 describe('a label-decided answer: its card and answer choices are each reader\'s own', () => {
   beforeEach(() => {
     opens = {}
+    recordFree = false
     accessCheckBreaker.reset()
     sinon.stub(AuthTokenService.prototype, 'generateScopedToken').callsFake((payload: any) => `tok:${payload.userId}`)
     sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {
@@ -184,5 +212,14 @@ describe('a label-decided answer: its card and answer choices are each reader\'s
     expect(carols.answer.content).to.equal('Two plans match.')
     expect(carols.answer).to.not.have.property('answerChoices')
     expect(cardOptionIds(carols.card)).to.not.include('o1')
+  })
+
+  it('another member gets no block of answer choices whose options name no record, and the asker keeps it', async () => {
+    recordFree = true
+    const carols = await viewOf(CAROL)
+    expect(carols.answer.content).to.equal('Two plans match.')
+    expect(carols.answer).to.not.have.property('answerChoices')
+    const danas = await viewOf(DANA)
+    expect(danas.answer.answerChoices).to.deep.equal(plainChoices)
   })
 })

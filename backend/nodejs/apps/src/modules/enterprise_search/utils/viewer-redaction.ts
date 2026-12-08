@@ -821,9 +821,15 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     ...messages.flatMap(cardOptionRecordIds),
     ...messages.flatMap(answerChoiceRecordIds),
   ];
+  // Another person's block of answer choices is dropped whether or not its options name a record.
+  const othersChoices = messages.some(
+    (m) =>
+      isOthers(m) && 'answerChoices' in (m as { answerChoices?: unknown }),
+  );
   if (
     checked.length === 0 &&
     cardRecordIds.length === 0 &&
+    !othersChoices &&
     !opts.leadUnknown &&
     !opts.trailUnknown
   )
