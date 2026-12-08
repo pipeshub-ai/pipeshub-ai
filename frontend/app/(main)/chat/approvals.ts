@@ -95,8 +95,19 @@ export function approvalStreamCallbacks(
   slotId: string,
 ): Pick<StreamMessageCallbacks, 'onApprovalRequested' | 'onApprovalResolved' | 'onApprovalCounted' | 'onInteractionWaiting'> {
   return {
-    onInteractionWaiting: (interactionWaiting) => {
-      if (useChatStore.getState().slots[slotId]) useChatStore.getState().updateSlot(slotId, { interactionWaiting });
+    onInteractionWaiting: ({ childRunId, ...wait }) => {
+      const slot = useChatStore.getState().slots[slotId];
+      if (!slot) return;
+      // Children's waits come on the parent's stream under its run id: one source's frame must not replace another's.
+      const interactionWaits = { ...slot.interactionWaits, [childRunId ?? 'self']: wait };
+      const waits = Object.values(interactionWaits);
+      useChatStore.getState().updateSlot(slotId, {
+        interactionWaits,
+        interactionWaiting: {
+          count: waits.reduce((sum, w) => sum + w.count, 0),
+          paused: waits.some((w) => w.paused),
+        },
+      });
     },
     onApprovalRequested: (data) =>
       updateApprovals(slotId, (list, runId) => withApprovalRequested(list, { ...data, runId })),

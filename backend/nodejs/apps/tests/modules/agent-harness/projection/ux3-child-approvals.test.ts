@@ -62,6 +62,9 @@ class Sink implements FrameSink {
   get pending(): number {
     return 0;
   }
+  get lastId(): string {
+    return parseSse(this.body).at(-1)?.id as string;
+  }
   custom(name: string): Array<Record<string, unknown>> {
     return parseSse(this.body)
       .map((f) => f.frame as AguiFrame)
@@ -103,9 +106,9 @@ class World {
     updatedAt: 2,
   } as unknown as HarnessRun;
 
-  open(audience: Audience = 'owner'): Sink {
+  open(audience: Audience = 'owner', lastEventId?: string): Sink {
     const sink = new Sink();
-    this.service.open({ run: this.run, audience }, sink);
+    this.service.open({ run: this.run, audience, ...(lastEventId !== undefined ? { lastEventId } : {}) }, sink);
     return sink;
   }
 
@@ -189,5 +192,148 @@ describe('agent-harness stream: a sub-agent’s approvals in the main thread (UX
     world.commit(childEvent(16, 'interaction.requested', 'worker', { interactionId: 'ix.approve.t1.1', kind: 'approval' }));
     await settle();
     expect(sink.custom('approval_requested')).to.have.length(1);
+  });
+
+  describe('a child that suspends on its approval after the hold (the parent waits on it)', () => {
+    const suspended = (seq: number) => childEvent(seq, 'run.suspended', 'node', { reason: 'approval' });
+    const completed = parentEvent(4, 'child.completed', { childRunId: CHILD, outcome: 'completed', resultRef: { ref: 'r', hash: `sha256:${'b'.repeat(64)}`, size: 1 }, labels: { integrity: 'trusted' } });
+
+    it('says interaction_waiting paused on the parent’s stream, once, after the card it relayed while the child ran', async () => {
+      const world = new World();
+      const sink = world.open();
+      await settle();
+      world.commit(asked(14));
+      await settle();
+      world.commit(suspended(15));
+      await settle();
+      expect(sink.custom('approval_requested').map((v) => v['interactionId'])).to.deep.equal([APPROVE]);
+      expect(sink.custom('interaction_waiting')).to.deep.equal([{ count: 1, paused: true, childRunId: CHILD }]);
+      world.commit(childEvent(16, 'x.pipeshub.engine.progress', 'worker', {}));
+      await settle();
+      expect(sink.custom('interaction_waiting')).to.have.length(1);
+    });
+
+    it('a subscription opened while the child is suspended gets the card and the wait', async () => {
+      const world = new World();
+      world.events.push(asked(14), suspended(15));
+      const sink = world.open();
+      await settle();
+      expect(sink.custom('approval_requested').map((v) => v['interactionId'])).to.deep.equal([APPROVE]);
+      expect(sink.custom('interaction_waiting')).to.deep.equal([{ count: 1, paused: true, childRunId: CHILD }]);
+    });
+
+    it('the wait clears when the child is claimed again after the decision', async () => {
+      const world = new World();
+      world.events.push(asked(14), suspended(15));
+      const sink = world.open();
+      await settle();
+      world.commit(childEvent(16, 'interaction.resolved', 'node', { interactionId: APPROVE, decision: 'approved', by: 'p', channel: 'web' }));
+      world.commit(childEvent(17, 'run.claimed', 'node', { attempt: 2, fence: 2, leaseMs: 1000 }));
+      await settle();
+      expect(sink.custom('interaction_waiting')).to.deep.equal([
+        { count: 1, paused: true, childRunId: CHILD },
+        { count: 0, paused: false, childRunId: CHILD },
+      ]);
+    });
+
+    it('a child that ends while suspended clears the wait with its expired card', async () => {
+      const world = new World();
+      world.events.push(asked(14), suspended(15));
+      const sink = world.open();
+      await settle();
+      world.commit(completed);
+      await settle();
+      expect(sink.custom('approval_resolved')).to.deep.equal([{ interactionId: APPROVE, decision: 'expired', childRunId: CHILD }]);
+      expect(sink.custom('interaction_waiting').at(-1)).to.deep.equal({ count: 0, paused: false, childRunId: CHILD });
+    });
+
+    it('a child that completes without waiting on a person says no wait', async () => {
+      const world = new World();
+      const sink = world.open();
+      await settle();
+      world.commit(asked(14));
+      world.commit(childEvent(15, 'interaction.resolved', 'node', { interactionId: APPROVE, decision: 'approved', by: 'p', channel: 'web' }));
+      world.commit(completed);
+      await settle();
+      expect(sink.custom('approval_requested')).to.have.length(1);
+      expect(sink.custom('interaction_waiting')).to.deep.equal([]);
+    });
+
+    it('two suspended children each say their own wait; one claimed again clears only its own', async () => {
+      const CHILD2 = 'run-child-2';
+      const world = new World();
+      world.events.push(
+        parentEvent(4, 'child.spawned', { childRunId: CHILD2, invocationId: 't1.1', taskId: 'review', grantDigest: `sha256:${'c'.repeat(64)}` }),
+        ...childBase.map((e) => ({ ...e, streamId: CHILD2, runId: CHILD2 })),
+        asked(14),
+        suspended(15),
+      );
+      const second = (e: JournalEvent): JournalEvent => ({ ...e, streamId: CHILD2, runId: CHILD2 });
+      world.events.push(second(asked(14)), second(suspended(15)));
+      const sink = world.open();
+      await settle();
+      expect(sink.custom('interaction_waiting')).to.have.deep.members([
+        { count: 1, paused: true, childRunId: CHILD },
+        { count: 1, paused: true, childRunId: CHILD2 },
+      ]);
+      world.commit(second(childEvent(16, 'interaction.resolved', 'node', { interactionId: APPROVE, decision: 'approved', by: 'p', channel: 'web' })));
+      world.commit(second(childEvent(17, 'run.claimed', 'node', { attempt: 2, fence: 2, leaseMs: 1000 })));
+      await settle();
+      expect(sink.custom('interaction_waiting').slice(2)).to.deep.equal([{ count: 0, paused: false, childRunId: CHILD2 }]);
+    });
+
+    it('the parent’s own wait carries no childRunId, the child’s does', async () => {
+      const world = new World();
+      // The parent runs a real turn (its approval needs the call it asks for), then spawns the child.
+      world.events.splice(0, 3,
+        ...childBase.map((e) => ({ ...e, streamId: SESSION, runId: PARENT })),
+        parentEvent(14, 'child.spawned', { childRunId: CHILD, invocationId: 't1.0', taskId: 'research', grantDigest: `sha256:${'a'.repeat(64)}` }),
+        parentEvent(15, 'interaction.requested', { interactionId: APPROVE, kind: 'approval' }),
+      );
+      world.events.push(asked(14), suspended(15));
+      const sink = world.open();
+      await settle();
+      expect(sink.custom('interaction_waiting')).to.have.deep.members([
+        { count: 1, paused: false },
+        { count: 1, paused: true, childRunId: CHILD },
+      ]);
+    });
+
+    it('a resumed stream clears, once, the wait an earlier stream said for a child that resumed meanwhile', async () => {
+      const world = new World();
+      world.events.push(asked(14), suspended(15));
+      const first = world.open();
+      await settle();
+      expect(first.custom('interaction_waiting')).to.deep.equal([{ count: 1, paused: true, childRunId: CHILD }]);
+      world.events.push(
+        childEvent(16, 'interaction.resolved', 'node', { interactionId: APPROVE, decision: 'approved', by: 'p', channel: 'web' }),
+        childEvent(17, 'run.claimed', 'node', { attempt: 2, fence: 2, leaseMs: 1000 }),
+      );
+      const again = world.open('owner', first.lastId);
+      await settle();
+      expect(again.custom('approval_resolved')).to.deep.equal([{ interactionId: APPROVE, decision: 'approved', childRunId: CHILD }]);
+      expect(again.custom('interaction_waiting')).to.deep.equal([{ count: 0, paused: false, childRunId: CHILD }]);
+      world.commit(childEvent(18, 'x.pipeshub.engine.progress', 'worker', {}));
+      await settle();
+      expect(again.custom('interaction_waiting')).to.have.length(1);
+    });
+
+    it('a resumed stream that held none of the child’s cards says no wait', async () => {
+      const world = new World();
+      const first = world.open();
+      await settle();
+      world.events.push(asked(14), childEvent(15, 'interaction.resolved', 'node', { interactionId: APPROVE, decision: 'approved', by: 'p', channel: 'web' }));
+      const again = world.open('owner', first.lastId);
+      await settle();
+      expect(again.custom('interaction_waiting')).to.deep.equal([]);
+    });
+
+    it('a shared viewer gets no wait of the child', async () => {
+      const world = new World();
+      world.events.push(asked(14), suspended(15));
+      const sink = world.open('shared');
+      await settle();
+      expect(sink.custom('interaction_waiting')).to.deep.equal([]);
+    });
   });
 });

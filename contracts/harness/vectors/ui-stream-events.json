@@ -343,7 +343,7 @@
         }
       },
       "interaction_waiting": {
-        "description": "How many approvals wait, and whether the run paused on them.",
+        "description": "How many approvals wait, and whether the run paused on them. A sub-agent's wait, said on its parent's stream (its approvals relayed there), carries `childRunId`: each child's wait stands apart from the run's own and the other children's, and `{count: 0, paused: false}` with it clears that child's alone.",
         "example": {
           "type": "CUSTOM",
           "name": "interaction_waiting",

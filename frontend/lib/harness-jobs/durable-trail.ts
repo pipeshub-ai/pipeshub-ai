@@ -179,7 +179,8 @@ export class TrailReducer {
   private engineFrames: SSEEngineProgressEvent[] = [];
   private engineEntryIds = new Set<string>();
   private snapshotStatus: string | null = null;
-  private waiting = 0;
+  /** Open approvals per source: the run's own (`self`) and each sub-agent's relayed wait (`childRunId`). */
+  private waiting = new Map<string, number>();
   private outcome: JobStatus | null = null;
 
   constructor(private readonly t: Words) {}
@@ -376,7 +377,7 @@ export class TrailReducer {
         return;
       }
       case 'interaction_waiting':
-        this.waiting = typeof value.count === 'number' ? value.count : 0;
+        this.waiting.set(str(value.childRunId) ?? 'self', typeof value.count === 'number' ? value.count : 0);
         return;
       case 'engine_progress': {
         const frame = value as unknown as SSEEngineProgressEvent;
@@ -433,7 +434,7 @@ export class TrailReducer {
   }
 
   view(): RunTrail {
-    const openAsk = this.waiting > 0 || [...this.asks.values()].some((e) => e.state === 'waiting');
+    const openAsk = [...this.waiting.values()].some((n) => n > 0) || [...this.asks.values()].some((e) => e.state === 'waiting');
     // Until the root's own last frame, the run is going: a snapshot's "completed" can precede the final answer.
     const status = this.outcome ?? jobStatusOf(this.snapshotStatus === 'queued' ? 'queued' : 'running', { openAsk });
     return { status, ...shape(this.segments) };
