@@ -170,9 +170,11 @@ from app.utils.aimodels import (
     AMBIENT_MULTIMODAL_PROVIDERS,
     INDEXING_SDK_RETRIES,
     EmbeddingProvider,
+    RateLimits,
     _ambient_cloud_credentials_allowed,
-    embedding_config_hash,
+    embedding_client_key,
     is_local_cpu_embedding_provider,
+    rate_limit_of,
 )
 from app.utils.embedding_gate import BulkGate, GateFailFast
 from app.utils.embedding_retry import (
@@ -1675,6 +1677,8 @@ def _membership_walk_wanted(app: dict | None) -> bool:
 class VectorStore(Transformer):
     # The embedding model's input window, once known; None until then and under policy A.
     model_window: _Window | None = None
+    # The configured limits of the active client (None: no limit). A class default: a store made without ``__init__`` reads it too.
+    embedding_rate_limit: RateLimits | None = None
 
     def __init__(
         self,
@@ -2842,7 +2846,7 @@ class VectorStore(Transformer):
         if seq < self._embedding_published_seq and self.dense_embeddings is not None:
             return self.is_multimodal_embedding
         embedding_configs: list[dict[str, Any]] = ai_models.get("embedding") or []
-        config_hash = embedding_config_hash(embedding_configs)
+        config_hash = embedding_client_key(embedding_configs)
         entry = next((c for c in embedding_configs if c.get("isDefault")), embedding_configs[0]) if embedding_configs else None
 
         # The config is read again only on the change event (or the safety net above), so an admin-UI change takes effect from
@@ -2907,7 +2911,7 @@ class VectorStore(Transformer):
 
         try:
             if isinstance(dense_embeddings, EmbeddingServerEmbeddings) or is_local_cpu_embedding_provider(
-                provider, (configuration or {}).get("endpoint")
+                provider, (configuration or {}).get("endpoint"), rate_limit_of(configuration or {})
             ):
                 # The local embedding server is not paid and keeps its own client retry: it does not pass the gateway.
                 embedding_size = len(await dense_embeddings.aembed_query("test"))
@@ -2943,6 +2947,7 @@ class VectorStore(Transformer):
         self.embedding_endpoint = (
             configuration.get("endpoint") if configuration else None
         )
+        self.embedding_rate_limit = rate_limit_of(configuration) if configuration else None
         self.model_name = model_name
         self.region_name = (
             configuration.get("region") if configuration else None
@@ -3209,7 +3214,7 @@ class VectorStore(Transformer):
 
     def _is_local_cpu_embedding(self) -> bool:
         return is_local_cpu_embedding_provider(
-            self.embedding_provider, self.embedding_endpoint
+            self.embedding_provider, self.embedding_endpoint, self.embedding_rate_limit
         )
 
     def _batches_by_tokens(self) -> bool:

@@ -212,6 +212,9 @@ def _reader(limit: int | None, raw: int | None) -> Callable[[], tuple[int | None
     return lambda: (limit, raw)
 
 
+CHILD_LOCK_BUDGET_SECONDS = 60.0
+
+
 def _budget(args: dict) -> LaneBudget:
     from pathlib import Path as P
 
@@ -225,6 +228,10 @@ def _budget(args: dict) -> LaneBudget:
         options["view_ttl"] = args["view_ttl"]
     if "warmup_seconds" in args:
         options["warmup_seconds"] = args["warmup_seconds"]
+    # The ledger lock is tried for 20 ms by default, and a call that misses it is dropped (an incident is not written, an admission
+    # is refused): right for a service that must not stall, wrong for a child of a test, whose siblings and starting interpreters
+    # on a loaded host can hold the lock past that. A child waits for it unless the test says otherwise.
+    options["lock_budget"] = args.get("lock_budget", CHILD_LOCK_BUDGET_SECONDS)
     return LaneBudget.open(plan, P(args["dir"]), **options)
 
 

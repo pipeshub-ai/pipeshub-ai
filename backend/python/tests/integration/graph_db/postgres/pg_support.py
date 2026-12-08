@@ -1,10 +1,14 @@
 """Helpers for the graph tests: a provider bound to one org."""
 from __future__ import annotations
 
+import os
 import re
 import secrets
+import subprocess
+import sys
 from collections import Counter
 from contextlib import contextmanager
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import asyncpg
@@ -110,3 +114,17 @@ class OrgBound:
 
 class StandInProvider(PostgresGraphProvider):
     pass
+
+
+KG_TABLES = ("kg.records", "kg.links", "kg.node_keys")
+
+
+def run_kg_analyze() -> None:
+    """The maintenance worker's analyze job (``python -m db.maintain analyze``) as it runs in a deployment: the migrate login as the owner role, the jobs login for the
+    requests. With no interval between two ANALYZEs, so every run of the test is served (the worker waits 10 minutes)."""
+    need = ("PG_TEST_MIGRATE_URL", "PG_TEST_JOBS_URL")
+    assert all(os.environ.get(k) for k in need), f"set {need} (scripts/prepare_pg_test_db.sh prints them)"
+    env = {**os.environ, "PG_MIGRATE_URL": os.environ["PG_TEST_MIGRATE_URL"], "PG_JOBS_URL": os.environ["PG_TEST_JOBS_URL"], "PG_KG_ANALYZE_EVERY_S": "0"}
+    ran = subprocess.run([os.environ.get("PG_TEST_MAINTAIN_PYTHON") or sys.executable, "-m", "db.maintain", "analyze"], cwd=Path(__file__).parents[5],
+                         env=env, capture_output=True, text=True, timeout=300, check=False)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
