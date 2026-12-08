@@ -53,10 +53,16 @@ async def test_requests_seen_while_stopping_are_answered_marked(
     started = asyncio.Event()
     calls: list[int] = []
 
+    cut: list[bool] = []
+
     async def slow(*_a: Any, **_k: Any) -> Any:  # noqa: ANN401
         calls.append(1)
         started.set()
-        await asyncio.sleep(30)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cut.append(True)
+            raise
         return _ok_result()
 
     async def fast(*_a: Any, **_k: Any) -> Any:  # noqa: ANN401
@@ -64,14 +70,14 @@ async def test_requests_seen_while_stopping_are_answered_marked(
         return _ok_result()
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app(slow)), base_url="http://p.test") as client:
-        # In flight when the stop begins: answered at the deadline (1 s after it), long before the parse would end.
+        # In flight when the stop begins: answered at the deadline (1 s after it) while the parse is still running; when
+        # it is answered is pinned on the loop's own clock in test_drain_deadline.py.
         inflight = asyncio.ensure_future(client.post("/api/v1/parse", **POST))
         await asyncio.wait_for(started.wait(), 5)
-        begun = asyncio.get_running_loop().time()
         _fresh_notice.set()
         answer = await asyncio.wait_for(inflight, 10)
         _assert_marked(answer)
-        assert 0.8 <= asyncio.get_running_loop().time() - begun < 5
+        assert cut == [True]
         # Arrives after the stop began: answered at once, and no parse work is started.
         before = len(calls)
         again = await asyncio.wait_for(client.post("/api/v1/parse", **POST), 2)
@@ -90,14 +96,19 @@ async def test_a_parse_that_ends_before_the_deadline_gets_its_answer(
 ) -> None:
     monkeypatch.setenv("PARSING_DRAIN_ANSWER_SECONDS", "5")
     started = asyncio.Event()
+    release = asyncio.Event()
 
     async def parse(*_a: Any, **_k: Any) -> Any:  # noqa: ANN401
         started.set()
-        await asyncio.sleep(0.4)
+        await release.wait()
         return _ok_result()
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app(parse)), base_url="http://p.test") as client:
         inflight = asyncio.ensure_future(client.post("/api/v1/parse", **POST))
         await asyncio.wait_for(started.wait(), 5)
+        # The parse ends only once the stop has begun, inside the answer interval.
         _fresh_notice.set()
+        await asyncio.sleep(0)
+        assert not inflight.done()
+        release.set()
         assert (await asyncio.wait_for(inflight, 10)).status_code == 200

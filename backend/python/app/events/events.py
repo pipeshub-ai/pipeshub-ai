@@ -7,9 +7,8 @@ import logging
 import os
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import httpx
 from bs4 import BeautifulSoup
 
 from app.config import file_types
@@ -125,7 +124,12 @@ from app.modules.pipeline.ingress import StageIngress
 from app.modules.transformers.pipeline import IndexingPipeline
 from app.modules.transformers.sink_orchestrator import SinkOrchestrator
 from app.modules.transformers.transformer import ENRICHMENT_DEFERRED, ENRICHMENT_FOLLOWS
-from app.services.base_client import ServiceUnavailableError, drained_error, is_drained
+from app.services.base_client import (
+    ServiceUnavailableError,
+    drained_error,
+    found_no_listener,
+    is_drained,
+)
 from app.services.cache.invalidation_hooks import notify_record_indexed
 from app.services.docling.client import (
     MAX_PAGES_ENV,
@@ -142,7 +146,6 @@ from app.services.graph_db.common.record_visibility import (
     indexed_copy_fields,
     is_live_record,
 )
-from app.services.distributed.interface import IRetryTracker
 from app.services.graph_db.conditions import EQ, IS_NULL, Cond
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.config import (
@@ -158,7 +161,11 @@ from app.services.paid_cache.run import current_run as current_paid_run
 from app.services.paid_cache.run import refresh_requested
 from app.services.parsing.client import ParsingClient
 from app.services.parsing.handback import ParseDrained
-from app.services.parsing.interface import ParseResult, ParserProvider, UnsupportedFormatError
+from app.services.parsing.interface import (
+    ParseResult,
+    ParserProvider,
+    UnsupportedFormatError,
+)
 from app.services.parsing.text_fallback import (
     INDEXING_NOTE_KEY,
     is_clearable_parse_note,
@@ -198,6 +205,9 @@ from app.utils.user_errors import (
     RETRY_SCHEDULED,
     binary_text_file,
 )
+
+if TYPE_CHECKING:
+    from app.services.distributed.interface import IRetryTracker
 
 # The readers that take a file's bytes as text, which the .log/.cfg size cap applies to.
 _TEXT_ROUTES = frozenset({Route.TXT, Route.MD, Route.MDX, Route.CODE})
@@ -365,7 +375,7 @@ class EventProcessor:
         self.collection_strategy = collection_strategy or SingleCollectionStrategy()
         # Counts the hand-backs of parses the parsing service cut by stopping (an ``IRetryTracker``). Assigned by the
         # indexing service once its retry tracker exists; until then, and whenever it is None, such a cut is counted.
-        self.drain_requeue_tracker: IRetryTracker | None = None
+        self.drain_requeue_tracker: "IRetryTracker | None" = None
 
     async def _drained_handback(
         self, exc: BaseException, *, org_id: str, record_id: str, revision: str
@@ -380,18 +390,15 @@ class EventProcessor:
         key = f"parse-drain:{org_id}:{record_id}:{revision}"
         try:
             count, _ = await tracker.increment_and_check(key, max(limit, 1))
-        except Exception as counter_exc:  # noqa: BLE001
+        except Exception as counter_exc:
             self.logger.warning("Could not count a drained parse of %s (%s); it is counted as an attempt", record_id, type(counter_exc).__name__)
             return None
         if count > limit:
             self.logger.info("Parse of %s was cut by the parsing service stopping %d times; counted as an attempt", record_id, count)
             return None
-        # The call's last failure: a refused or timed-out connection means no pod was listening; read off the drained
-        # error itself, which carries a cause only when marked answers were followed by nothing but such failures.
-        no_pod = isinstance(drained.__cause__, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
         return ParseDrained(
             "The parsing service stopped while it was parsing this file; the file is parsed again without an attempt",
-            no_pod_listening=no_pod,
+            no_pod_listening=found_no_listener(drained),
         )
 
     async def _parse_or_hand_back(
@@ -405,6 +412,7 @@ class EventProcessor:
         file_content: bytes,
         provider: ParserProvider,
         file_path: str | None,
+        content_rev: str | None,
     ) -> ParseResult:
         """Parse through the parsing service. A parse the service cut by stopping, which the client could not send again,
         is handed back without an attempt while the revision's limit allows (``_drained_handback``); any other error, and
@@ -421,8 +429,10 @@ class EventProcessor:
             )
         except Exception as exc:
             if is_drained(exc) and not isinstance(exc, RequeueWithoutAttempt):
+                # Counted per source revision: the bytes sent can be a capped copy, the same for revisions that differ
+                # only in what the cap left out.
                 handback = await self._drained_handback(
-                    exc, org_id=org_id, record_id=record_id, revision=content_revision(bytes(file_content))
+                    exc, org_id=org_id, record_id=record_id, revision=content_rev or content_revision(bytes(file_content))
                 )
                 if handback is not None:
                     raise handback from exc
@@ -1319,6 +1329,7 @@ class EventProcessor:
                 file_content=file_content,
                 provider=provider,
                 file_path=file_path,
+                content_rev=content_rev,
             )
         except BaseException:
             # Only wait for a pending wait-reason write: the failure path writes the record's reason next, and a late

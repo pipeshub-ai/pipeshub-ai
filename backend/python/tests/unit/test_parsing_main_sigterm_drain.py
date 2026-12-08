@@ -13,8 +13,11 @@ import sys
 import textwrap
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
+
+import pytest
 
 PARSING_MAIN = Path(__file__).resolve().parents[2] / "app" / "parsing_main.py"
 
@@ -149,8 +152,6 @@ MARKED_SERVICE = textwrap.dedent(
 def test_a_parse_still_running_at_the_drain_deadline_is_answered_marked(tmp_path: Path) -> None:
     """Real uvicorn 0.54: the notice wraps its SIGTERM handler, a request in the handler gets the marked 503 at the
     deadline, a connection opened after the signal never gets an unmarked 5xx, and uvicorn still owns the exit."""
-    import urllib.error
-
     port = _free_port()
     started, handlers = tmp_path / "started", tmp_path / "handlers"
     (tmp_path / "marked_service.py").write_text(MARKED_SERVICE)
@@ -189,13 +190,17 @@ def test_a_parse_still_running_at_the_drain_deadline_is_answered_marked(tmp_path
         proc.send_signal(signal.SIGTERM)
         thread.join(timeout=30)
         assert result.get("status") == 503 and result.get("mark") == "1", result
-        # A new connection after the signal: refused (the listener is closed) or marked, never an unmarked 5xx.
+        # A new connection after the signal: refused (the listener is closed), closed unanswered, or marked; never an
+        # answer of any other kind, and never left hanging.
         try:
             urllib.request.urlopen(f"http://127.0.0.1:{port}/slow", timeout=3).read()
         except urllib.error.HTTPError as exc:
             assert exc.code == 503 and exc.headers.get("X-Parsing-Draining") == "1"
-        except OSError:
-            pass
+        except (urllib.error.URLError, ConnectionError) as exc:
+            reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+            assert isinstance(reason, (ConnectionRefusedError, ConnectionResetError)), repr(exc)
+        else:
+            pytest.fail("a request sent after the stop signal was answered as if the service were not stopping")
         assert proc.wait(timeout=30) in (0, -signal.SIGTERM)
     finally:
         if proc.poll() is None:

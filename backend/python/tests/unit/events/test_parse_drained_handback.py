@@ -50,7 +50,7 @@ async def test_a_drained_parse_is_handed_back_without_an_attempt() -> None:
 async def test_a_drained_handback_carries_its_contract() -> None:
     from app.services.base_client import is_drained
     from app.services.parsing.handback import ParseDrained
-    from app.utils.user_errors import WAITING_FOR_PARSING_CAPACITY
+    from app.utils.user_errors import WAITING_FOR_PARSING_CAPACITY, retry_reason
 
     exc = await one_delivery([marked(), marked()], tracker=_tracker())
     assert isinstance(exc, ParseDrained) and isinstance(exc, RequeueWithoutAttempt) and isinstance(exc, IndexingError)
@@ -58,6 +58,8 @@ async def test_a_drained_handback_carries_its_contract() -> None:
     assert exc.give_up_label
     assert RequeueWithoutAttempt().queued_reason is None
     assert exc.queued_reason == WAITING_FOR_PARSING_CAPACITY
+    # What the record handler's QUEUED write stores for it.
+    assert retry_reason(exc) == WAITING_FOR_PARSING_CAPACITY
     assert is_drained(exc)
     # The Redis Streams and Kafka consumers hand a RequeueWithoutAttempt back before they count a failure: they
     # catch that base class (ParseDrained is one), not an exception type of their own.
@@ -144,3 +146,16 @@ async def test_drained_requeues_are_capped_per_record_revision(monkeypatch: pyte
     failing = FailSafeRetryTracker(inner, LOGGER, ttl_seconds=3600)
     out = await drive([[marked(), marked()]], tracker=failing, max_deliveries=4)
     assert [n["refund"] for n in out["nacks"]] == [True, True, True, False]
+
+
+@pytest.mark.asyncio
+async def test_the_cap_is_per_source_revision_when_the_bytes_sent_are_the_same(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A long .log or .cfg is sent capped (head and tail): two source revisions that differ only in the lines the cap
+    left out send the same bytes, and each keeps its own count."""
+    monkeypatch.setenv("PARSE_DRAIN_REQUEUE_LIMIT", "3")
+    tracker = _tracker()
+    capped = b"first lines ... last lines"
+    out = await drive([[marked(), marked()]], tracker=tracker, file_content=capped, content_rev="rev-one")
+    assert out["failed"]
+    out = await drive([[marked(), marked()]], tracker=tracker, file_content=capped, content_rev="rev-two", max_deliveries=3)
+    assert [n["refund"] for n in out["nacks"]] == [True, True, True], out

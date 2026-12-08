@@ -53,6 +53,7 @@ async def drive(
     max_deliveries: int = 60,
     file_content: bytes = b"%PDF-1.7 small",
     parse_error: BaseException | None = None,
+    content_rev: str | None = None,
 ) -> dict[str, Any]:
     from app.services.messaging.worker_loop import WorkerLoop
     from tests.unit.events.test_orchestrator_flow import (
@@ -78,7 +79,7 @@ async def drive(
             async for _ in processor._orchestrate_via_services(
                 record_id="r1", org_id="org-1", virtual_record_id="v-1", record_name="d.pdf",
                 mime_type="application/pdf", extension="pdf", event_type="newRecord", prev_virtual_record_id=None,
-                file_content=file_content,
+                file_content=file_content, content_rev=content_rev,
             ):
                 pass
         done["indexed"] = True

@@ -3323,7 +3323,7 @@ async def _bind_drain_requeue_tracker(
             if inspect.isawaitable(event_processor):
                 event_processor = await event_processor
         event_processor.drain_requeue_tracker = retry_manager
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("Parses cut by the parsing service stopping will be counted as attempts: %s", type(exc).__name__)
 
 

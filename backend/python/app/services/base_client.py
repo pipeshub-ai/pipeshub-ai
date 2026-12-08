@@ -47,6 +47,8 @@ HTTP_SERVICE_UNAVAILABLE = 503
 DRAIN_RESEND_WAIT_CAP = 5.0
 DRAIN_RESEND_DEFAULT_WAIT = 1.0
 AUTH_REFUSED_STATUS_CODES = {401, 403}
+# A connection that was never made: the request reached no service.
+NEVER_CONNECTED = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 # A connection dropped mid-answer: the service's outage, though the request may have done its work.
 DROPPED_MID_ANSWER = (httpx.ReadError, httpx.RemoteProtocolError)
 
@@ -151,6 +153,12 @@ def drained_error(exc: BaseException | None) -> ServiceUnavailableError | None:
         pending.append(current.__cause__)
         pending.append(current.__context__)
     return None
+
+
+def found_no_listener(drained: ServiceUnavailableError) -> bool:
+    """True when the call that raised *drained* ended on a connection that was never made (no pod was listening). Only
+    the error itself is read: it carries a cause only when marked answers were followed by nothing but such failures."""
+    return isinstance(drained.__cause__, NEVER_CONNECTED)
 
 
 def is_drained(exc: BaseException | None) -> bool:
@@ -753,7 +761,7 @@ class BaseServiceClient:
                     transient_attempts += 1
                     only_429 = False
                     # A connection that was never made carried no request; any later failure may have.
-                    never_connected = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+                    never_connected = isinstance(exc, NEVER_CONNECTED)
                     delivered = delivered or not never_connected
                     if marked_seen and not never_connected:
                         delivered_since_mark = True

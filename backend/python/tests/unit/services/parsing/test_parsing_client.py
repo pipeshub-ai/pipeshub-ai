@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -17,6 +18,9 @@ from app.services.base_client import (
 )
 from app.services.parsing.client import ParsingClient, ParsingClientError
 from app.services.parsing.interface import ParseErrorCode, ParseResult, ParserProvider
+
+if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
 
 
 def _bc_dict() -> dict:
@@ -601,7 +605,7 @@ def _client(**kwargs) -> ParsingClient:
     return ParsingClient(service_url="http://fake-parsing:8092", config_service=_SecretsConfigService(), **kwargs)
 
 
-def _no_sleep():
+def _no_sleep() -> AbstractContextManager[AsyncMock]:
     return patch("app.services.base_client.asyncio.sleep", new=AsyncMock())
 
 
@@ -632,13 +636,13 @@ async def test_a_parse_cut_by_the_service_stopping_is_sent_again() -> None:
 class _Budget:
     """A record budget of 10 s, so a 5 s wait cannot be followed by an 8 s read."""
 
-    def __enter__(self):
+    def __enter__(self) -> _Budget:
         self._patch = patch("app.services.parsing.client.messaging_env")
         env = self._patch.start()
         env.record_processing_timeout_for.return_value = 10.0
         return self
 
-    def __exit__(self, *exc):
+    def __exit__(self, *exc: object) -> None:
         self._patch.stop()
 
 

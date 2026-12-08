@@ -7,6 +7,7 @@ import json
 import logging
 import threading
 import time
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -612,7 +613,7 @@ def _marked(retry_after: str | None = "1") -> httpx.Response:
     return response(503, headers)
 
 
-async def _send(client: _ConcreteClient, script: Script, *, mark: str | None = MARK, **kwargs):
+async def _send(client: _ConcreteClient, script: Script, *, mark: str | None = MARK, **kwargs: Any) -> httpx.Response:  # noqa: ANN401
     if mark is not None:
         kwargs["resend_when_marked"] = mark
     with install(client, script):

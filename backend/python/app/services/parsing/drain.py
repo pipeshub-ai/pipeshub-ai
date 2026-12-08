@@ -20,15 +20,21 @@ from typing import TYPE_CHECKING, Any
 from fastapi import status
 from fastapi.responses import JSONResponse
 
+from app.core.org_context import spawn_in_request
 from app.services.parsing.interface import DRAIN_MARK_HEADER, ParseErrorCode
+from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine
-from app.utils.logging_fields import log_event
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_DRAIN_ANSWER_SECONDS = 60.0
+# How long the marked answer waits for a parse cut at the deadline to unwind. The answer interval is set 20 s under the
+# kill, so this keeps the answer well inside it.
+CANCEL_CLEANUP_WAIT_S = 5.0
+# Parses cut at the deadline that are still unwinding after their answer went out: held so they are not collected.
+_unwinding: set[asyncio.Task[Any]] = set()
 _WRAPPED = "_parsing_drain_wrapped"
 
 
@@ -140,28 +146,42 @@ async def until_drain_deadline(parse: Coroutine[Any, Any, JSONResponse]) -> JSON
     A request that arrives once the stop has begun is answered at once, before any parse work. One already running when
     it begins is let run until ``PARSING_DRAIN_ANSWER_SECONDS`` after it, then cancelled (its paid-output manifest is
     abandoned as for any failed parse) and answered, so the caller hears of the cut instead of seeing the connection die.
+    The answer waits at most ``CANCEL_CLEANUP_WAIT_S`` for that cancellation to unwind; the rest of the clean-up carries on
+    after the answer.
     """
     notice = get_drain_notice()
     if notice.is_set:
         parse.close()
         log_event(logger, "parse.drain_answered", level=logging.INFO, outcome="refused_while_stopping")
         return draining_response()
-    loop = asyncio.get_running_loop()
-    deadline = asyncio.timeout(None)
-
-    async def move_deadline() -> None:
-        await notice.wait()
-        deadline.reschedule(loop.time() + (notice.seconds_until_answer() or 0.0))
-
-    watcher = asyncio.create_task(move_deadline())
+    work = spawn_in_request(parse, name="parse")
+    stopping = spawn_in_request(notice.wait(), name="parse-drain-notice")
     try:
-        async with deadline:
-            return await parse
-    except TimeoutError:
-        # Only the deadline set here: a timeout raised inside the parse is the parse's own.
-        if not deadline.expired():
-            raise
+        await asyncio.wait({work, stopping}, return_when=asyncio.FIRST_COMPLETED)
+        if not work.done():
+            await asyncio.wait({work}, timeout=notice.seconds_until_answer())
+        if work.done():
+            return work.result()
+        work.cancel()
+        # The clean-up of a cancelled parse writes to the paid-output store, whose steps are each bounded far beyond the
+        # margin left before the kill: the answer must not wait for all of it.
+        await asyncio.wait({work}, timeout=CANCEL_CLEANUP_WAIT_S)
+        if not work.done():
+            _unwinding.add(work)
+            work.add_done_callback(_forget_unwound)
         log_event(logger, "parse.drain_answered", level=logging.WARNING, outcome="drained", answer_seconds=drain_answer_seconds())
         return draining_response()
+    except asyncio.CancelledError:
+        # The request itself was cancelled: the parse goes with it, and its clean-up runs before this returns, as it
+        # did when the parse ran in the request's own task.
+        work.cancel()
+        await asyncio.wait({work})
+        raise
     finally:
-        watcher.cancel()
+        stopping.cancel()
+
+
+def _forget_unwound(task: asyncio.Task[Any]) -> None:
+    _unwinding.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        logger.warning("A parse cut at the drain deadline failed while it unwound: %s", type(task.exception()).__name__)

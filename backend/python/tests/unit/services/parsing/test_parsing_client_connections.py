@@ -7,7 +7,6 @@ from __future__ import annotations
 import asyncio
 import socket
 import threading
-import time
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -26,6 +25,19 @@ def _free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
+
+
+class _SignalledServer(uvicorn.Server):
+    """A uvicorn server that sets ``ready`` once it listens."""
+
+    def __init__(self, config: uvicorn.Config) -> None:
+        super().__init__(config)
+        self.ready = threading.Event()
+
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().startup(sockets=sockets)
+        if self.started:
+            self.ready.set()
 
 
 class _Server:
@@ -48,15 +60,12 @@ class _Server:
         self.app.add_api_route("/api/v1/parse", handle, methods=["POST"])
         self.app.add_api_route("/other", handle, methods=["GET"])
         self.port = _free_port()
-        self.server = uvicorn.Server(uvicorn.Config(self.app, host="127.0.0.1", port=self.port, log_level="warning"))
+        self.server = _SignalledServer(uvicorn.Config(self.app, host="127.0.0.1", port=self.port, log_level="warning"))
         self.thread = threading.Thread(target=self.server.run, daemon=True)
 
     def __enter__(self) -> _Server:
         self.thread.start()
-        deadline = time.monotonic() + 15
-        while not self.server.started:
-            assert time.monotonic() < deadline, "the local server did not start"
-            time.sleep(0.02)
+        assert self.server.ready.wait(timeout=15), "the local server did not start"
         return self
 
     def __exit__(self, *exc: object) -> None:

@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.services.messaging.config import MessageBrokerType
+from tests.support.log_capture import assert_text_free
 
 
 class _Stop(Exception):
@@ -77,4 +78,5 @@ async def test_a_failed_binding_is_logged_without_the_error_text(caplog: pytest.
     container = SimpleNamespace(_event_processor=None, event_processor=MagicMock(side_effect=RuntimeError("secret-detail")))
     with caplog.at_level(logging.WARNING):
         await _bind_drain_requeue_tracker(container, object(), logging.getLogger("t"))
-    assert "RuntimeError" in caplog.text and "secret-detail" not in caplog.text
+    assert "RuntimeError" in caplog.text
+    assert_text_free(caplog.records, "secret-detail")
