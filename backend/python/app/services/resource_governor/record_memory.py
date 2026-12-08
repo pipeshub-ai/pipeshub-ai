@@ -41,7 +41,7 @@ INDEX_POOLS = (Pool.INDEX_HEAVY, Pool.INDEX_LIGHT)
 
 @dataclass(frozen=True, slots=True)
 class MemorySample:
-    """What one policy sample saw: the cgroup's reading, the records each index gate held, and how many workers share the cgroup."""
+    """What one policy sample saw: the cgroup's reading, the permits every gate held (``{}`` before any gate exists), and how many workers share the cgroup."""
 
     snapshot: ResourceSnapshot
     in_use: Mapping[Pool, int]
@@ -93,8 +93,10 @@ class DeclaredMemoryReader:
         resident = _resident_gb(snap)
         if resident is None:
             return
-        if not any(sample.in_use.get(p, 0) for p in INDEX_POOLS):
-            self._idle_gb = resident  # nothing admitted: this is what the process uses on its own
+        if self._idle_gb is None and not any(sample.in_use.values()):
+            # The idle reading is fixed once, at the first sample taken with nothing in use anywhere (index and parse pools alike): the
+            # governor takes one when it is built, before any gate exists. A later reading would count memory left behind as idle.
+            self._idle_gb = resident
         if self._idle_gb is not None and snap.mem_baseline_bytes is not None:
             self._idle_gb = max(self._idle_gb, snap.mem_baseline_bytes / _GIB)
         k = self._ratio(0.0)

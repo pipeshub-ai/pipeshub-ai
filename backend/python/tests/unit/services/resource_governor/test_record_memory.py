@@ -153,6 +153,50 @@ def test_the_heavy_pool_is_sized_by_its_own_declared_record() -> None:
     assert reader.read(HEAVY, {}).declared_gb == INDEX_HEAVY_WORKING_SET_GB
 
 
+def test_an_idle_reading_needs_every_pool_empty_parse_workers_included() -> None:
+    reader = DeclaredMemoryReader()
+    # a 3 GiB parse is running (the index gates are empty): that memory is not the process's own
+    reader.observe(MemorySample(snap(4.0), {LIGHT: 0, HEAVY: 0, Pool.HEAVY_PARSE: 1}))
+    assert reader.read(LIGHT, {}) is None
+    reader.observe(MemorySample(snap(1.0), {LIGHT: 0, HEAVY: 0, Pool.HEAVY_PARSE: 0, Pool.LIGHT_PARSE: 0}))
+    reader.observe(MemorySample(snap(1.0 + 20 * INDEX_LIGHT_WORKING_SET_GB * 4, ), {LIGHT: 20}))
+    assert reader.read(LIGHT, {}).k_obs == pytest.approx(4.0, rel=0.01)
+
+
+def test_the_idle_reading_is_fixed_by_the_first_empty_sample() -> None:
+    reader = DeclaredMemoryReader()
+    reader.observe(sample(1.0))
+    reader.observe(sample(3.0))  # empty again, but 2 GiB higher: memory left behind, not idle
+    reader.observe(sample(1.0 + 20 * INDEX_LIGHT_WORKING_SET_GB * 4, light=20))
+    assert reader.read(LIGHT, {}).k_obs == pytest.approx(4.0, rel=0.01)
+
+
+def test_the_learned_ratio_still_charges_records_whose_memory_reads_low_for_a_moment() -> None:
+    reader = DeclaredMemoryReader()
+    reader.observe(sample(1.0))
+    reader.observe(sample(1.0 + 20 * INDEX_LIGHT_WORKING_SET_GB * 4, light=20))  # records use four times what they declare
+    reader.observe(sample(1.0 + 20 * INDEX_LIGHT_WORKING_SET_GB, light=20))  # a sample where the same records read as honest
+    figures = reader.read(LIGHT, {})
+    k = PRIOR_RATIO + (4.0 - PRIOR_RATIO) * 0.98
+    assert figures.k_hat == pytest.approx(k)
+    soft = MEM_SOFT * LIMIT_GB
+    # the static arm charges every admitted record at its declared size times the learned ratio
+    expected = (soft - 1.0 - k * 20 * INDEX_LIGHT_WORKING_SET_GB) / (k * INDEX_LIGHT_WORKING_SET_GB)
+    assert figures.room == pytest.approx(expected, abs=1)
+
+
+def test_the_workers_sharing_the_cgroup_each_get_their_share() -> None:
+    reader = DeclaredMemoryReader()
+    reader.observe(MemorySample(snap(1.0), {LIGHT: 0, HEAVY: 0}, worker_count=2))
+    reader.observe(MemorySample(snap(1.0 + 2 * 20 * INDEX_LIGHT_WORKING_SET_GB), {LIGHT: 20, HEAVY: 0}, worker_count=2))
+    figures = reader.read(LIGHT, {})
+    soft = MEM_SOFT * LIMIT_GB
+    headroom = soft - (1.0 + 2 * 20 * INDEX_LIGHT_WORKING_SET_GB)
+    assert figures.k_obs == pytest.approx(PRIOR_RATIO)
+    assert figures.dynamic_headroom_gb == pytest.approx(headroom / 2)
+    assert figures.room == pytest.approx(headroom / 2 / INDEX_LIGHT_WORKING_SET_GB, abs=1)
+
+
 # -- through the tick -------------------------------------------------------------------------------------------------------
 
 
@@ -194,4 +238,19 @@ async def test_the_default_reader_lets_the_tick_own_and_raise_a_pool_on_main(rig
     await rig.tick()
     await rig.tick()  # the first tick waits for the warm-start records to land
     assert LIGHT in rig.governor._record.owned
+    assert rig.limit(LIGHT) > start
+
+
+@pytest.mark.asyncio
+async def test_in_the_production_order_the_first_sample_sees_records_already_admitted_and_the_tick_still_owns_the_pool(rig_factory) -> None:  # noqa: F811
+    """The governor samples memory when it is built; consumers admit; the first policy sample comes one interval later."""
+    rig = rig_factory()  # no _warm(): nothing is sampled with the gates empty after construction
+    start = rig.limit(LIGHT)
+    await rig.backlog(LIGHT)  # records are admitted before the first policy sample
+    assert rig.gates[LIGHT].in_use > 0
+    await rig.sample()
+    await rig.tick()
+    await rig.tick()  # the first tick of a pool only takes a baseline
+    await rig.tick()
+    assert LIGHT in rig.governor._record.owned, rig.governor.stats()["records"]["pools"][LIGHT.value]
     assert rig.limit(LIGHT) > start

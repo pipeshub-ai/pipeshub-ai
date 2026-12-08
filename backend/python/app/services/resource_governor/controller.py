@@ -273,6 +273,10 @@ class ResourceGovernor:
                 for pool in RECORD_POOLS
             })
 
+        if self._record is not None:
+            # The one ordering point for the idle reading: what the process uses before any gate exists, so before a consumer can admit.
+            self._record.observe_policy_sample(MemorySample(initial_snapshot, {}, self._worker_count))
+
         self._gates_lock = threading.Lock()
         self._gates: dict[Pool, AdmissionGate] = {}
         # HEAVY_PARSE's admission rate scales with the heavy-parse ceiling.
@@ -684,7 +688,7 @@ class ResourceGovernor:
         if self._record is None:
             return
         with self._gates_lock:
-            in_use = {pool: gate.in_use for pool, gate in self._gates.items() if pool in RECORD_POOLS}
+            in_use = {pool: gate.in_use for pool, gate in self._gates.items()}
         self._record.observe_policy_sample(MemorySample(snapshot, in_use, self._worker_count))
         ws = self._policy_working_set()
         self._policy_read = PolicyRead(
