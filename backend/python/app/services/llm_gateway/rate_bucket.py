@@ -889,8 +889,9 @@ class RateBucket:
         return await self.admitter.admit(cost, allowance=allowance)
 
     async def settle(self, ticket: Ticket, actual: Cost | None, *, ok: bool) -> None:
-        """Square the ticket with what was sent. ``actual`` None means nothing was sent: the whole charge is refunded. On
-        failure the delta is never negative (a concurrent send may still be in flight)."""
+        """Square the ticket with what was sent. ``actual`` None means nothing was sent: the charge is refunded, at no more
+        than this process's own limit (``rate_bucket_ops._settle_unit``). On failure the delta is never negative (a
+        concurrent send may still be in flight)."""
         if ticket.epoch < 0:
             return
         c = ticket.charged
