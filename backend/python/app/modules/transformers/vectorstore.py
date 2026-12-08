@@ -1803,6 +1803,7 @@ class VectorStore(Transformer):
         self.aws_secret_access_key = None
         self.allow_ambient_credentials = False
         self.base_url: str | None = None
+        self.locality: str | None = None
 
         self._capabilities = self.vector_db_service.get_capabilities()
 
@@ -2970,6 +2971,7 @@ class VectorStore(Transformer):
         is_multimodal = False
         provider = None
         configuration = None
+        locality = None
 
         if not embedding_configs:
             self.logger.info(
@@ -2992,6 +2994,7 @@ class VectorStore(Transformer):
             )
             provider = config["provider"]
             configuration = config["configuration"]
+            locality = config.get("locality")
             dense_embeddings = await build_embeddings(self.config_service, config, sdk_retries=INDEXING_SDK_RETRIES)
             is_multimodal = config.get("isMultimodal")
 
@@ -3040,6 +3043,7 @@ class VectorStore(Transformer):
         # Ollama / OpenAI-compatible / LM Studio multimodal providers need the
         # configured endpoint to reach the right server.
         self.base_url = configuration.get("endpoint") if configuration else None
+        self.locality = locality
         if provider == EmbeddingProvider.AWS_BEDROCK.value and configuration:
             self.aws_access_key_id = configuration.get("awsAccessKeyId")
             self.aws_secret_access_key = configuration.get("awsAccessSecretKey")
@@ -3197,6 +3201,7 @@ class VectorStore(Transformer):
             aws_secret_access_key=self.aws_secret_access_key,
             allow_ambient_credentials=self.allow_ambient_credentials,
             base_url=getattr(self, "base_url", None),
+            locality=getattr(self, "locality", None),
             embedding_size=self.embedding_size,
             dense_embeddings=self.dense_embeddings,
             normalize_fn=self._normalize_image_to_base64,

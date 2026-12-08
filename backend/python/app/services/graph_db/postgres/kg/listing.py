@@ -18,10 +18,11 @@ SORTS: dict[str, tuple[str, str]] = {"name": ("name_key", "name_sort"), "updated
 LIVE = "r.kind IN (2, 3) AND NOT r.deleted AND NOT r.placeholder AND NOT r.alien"        # as the partial indexes spell it
 
 
-def held_elsewhere(a: str) -> str:
+def held_elsewhere(a: str, org: str | None = None) -> str:
     """Row ``a``'s id is held by kg in another of apps, groups and records: a seek of ``records_id`` per other collection, the seek ``read.BY_ID`` reads every
-    collection by (any row of the id: deleted, placeholder or alien too). ``read.decide`` sends such an id to the walk ("ambiguous"), and a literal so held is not vouched for."""
-    return (f"EXISTS (SELECT 1 FROM unnest('{{1,2,3}}'::smallint[]) AS o(coll) CROSS JOIN LATERAL (SELECT k.id FROM kg.records k WHERE k.org_id = {a}.org_id AND k.coll = o.coll "
+    collection by (any row of the id: deleted, placeholder or alien too). ``read.decide`` sends such an id to the walk ("ambiguous"), and a literal so held is not vouched for.
+    ``org``: the org as SQL, for a row without its ``org_id`` column (``{a}.org_id`` by default)."""
+    return (f"EXISTS (SELECT 1 FROM unnest('{{1,2,3}}'::smallint[]) AS o(coll) CROSS JOIN LATERAL (SELECT k.id FROM kg.records k WHERE k.org_id = {org or f'{a}.org_id'} AND k.coll = o.coll "
             f"AND k.id >= {a}.id ORDER BY k.id LIMIT 1) t WHERE o.coll <> {a}.coll AND t.id = {a}.id)")
 # The ids among the rows ``$2`` (sks) that kg holds in another collection too (:func:`held_elsewhere`): the access check answers those by id.
 HELD_TWICE = f"/* pipeshub:kg.held_twice */ SELECT r.id FROM kg.records r WHERE r.org_id = $1 AND r.sk = ANY($2::bigint[]) AND {held_elsewhere('r')}"
@@ -251,23 +252,35 @@ def page_cols(field_: str) -> str:
     return ", ".join(c for c in COLS.split(", ") if c[2:] in keep or c[2:] not in _OTHER_SORT_KEYS)
 
 
-def page_sql(field_: str, sort_dir: str, direction: str, where: str, branches: list[str] | None, admit: str | None = None, scopes: list[tuple[str, str]] | None = None,
+def page_sql(field_: str, sort_dir: str, direction: str, where: str, branches: list[str] | None, admit: str | None = None, scopes: list[tuple[str, ...]] | None = None,
              *, mark: str | None = None, held_twice: bool = False) -> str:
     """The window of the sort order past the boundary, ``$3`` rows; ``where`` is the connector's conditions and the filters (``$1`` the org, ``$2`` the connector). ``admit``, when given, is a condition
     on the rows of the window (alias ``w``: what the viewer's classes open), answered as the column ``ok``: only the rows it opens (within ``mark``, if given) and the window's
     last row are returned, in the window's order, each with ``window_rows``, the rows the window read (:func:`window_size`). ``scopes`` replaces the connector's live
     rows with other row sets (each the rows and a condition on ``r``, read in its own range: :func:`browse_scopes`): a browse's children. ``mark``, when given, is a condition on
-    ``r`` answered as the column ``hit`` of every row read, not a condition of the read (``kgl.within_sql``)."""
+    ``r`` answered as the column ``hit`` of every row read, not a condition of the read (``kgl.within_sql``). A scope with a third element answers that as its ``hit`` itself
+    (:func:`depth_scopes`); the other scopes' rows are then marked once the window is merged, so the mark may read only the window's columns (as ``within_sql`` does).
+    ``held_twice`` answers ``ambiguous``, :func:`held_elsewhere` of each row of the window."""
     o = order(field_, sort_dir, direction)
     base = [(ROWS, f"r.app_sk = $2 AND {LIVE}")] if scopes is None else scopes
     cols = page_cols(field_)
-    cols = cols if mark is None else f"{cols}, ({mark}) AS hit"
-    if held_twice:      # ``ambiguous``: :func:`held_elsewhere` of each row
-        cols += f", {held_elsewhere('r')} AS ambiguous"
-    reads = [f"(SELECT {cols} FROM {rows} WHERE r.org_id = $1 AND {sc}{where}{f' AND ({b})' if b else ''} ORDER BY {o} LIMIT $3)" for rows, sc in base for b in (branches or [None])]
-    if len(reads) == 1 and admit is None:
+    # The mark and the seeks of held_twice are asked of the merged window's rows, not in each read: a read is planned with every subquery it carries (a depth bound's
+    # mark, planned in each of its 12 reads, took 30 ms a window), and runs it on every row it hands to the merge (up to its ranges times the window's rows).
+    late = mark is not None and any(len(sc) > 2 for sc in base)
+
+    def hit(own: list[str]) -> str:
+        return "" if mark is None else f", {own[0] if own else 'NULL::boolean' if late else f'({mark})'} AS hit"
+    reads = [f"(SELECT {cols}{hit(own)} FROM {rows} WHERE r.org_id = $1 AND {sc}{where}{f' AND ({b})' if b else ''} ORDER BY {o} LIMIT $3)"
+             for rows, sc, *own in base for b in (branches or [None])]
+    if len(reads) == 1 and admit is None and not (late or held_twice):
         return "/* pipeshub:kg.listing_page */ " + reads[0][1:-1]
     inner = reads[0] if len(reads) == 1 else f"SELECT * FROM ({' UNION ALL '.join(reads)}) r ORDER BY {o} LIMIT $3"
+    if late or held_twice:
+        names = ", ".join(f"r.{c.rsplit(' AS ', 1)[-1].removeprefix('r.')}" for c in cols.split(", "))
+        marks = f", coalesce(r.hit, {mark}) AS hit" if late else ", r.hit" if mark is not None else ""
+        if held_twice:      # ``ambiguous``: :func:`held_elsewhere` of each row
+            marks += f", {held_elsewhere('r', '$1')} AS ambiguous"
+        inner = f"SELECT {names}{marks} FROM ({inner}) r ORDER BY {o}"
     if admit is None:
         return f"/* pipeshub:kg.listing_page */ {inner}"
     ow = order(field_, sort_dir, direction, "w")
@@ -434,11 +447,12 @@ DEPTH_READY = "/* pipeshub:kg.listing_depth_ready */ SELECT coalesce((SELECT dep
 DEPTH_SORTS = frozenset({("updatedAt", "DESC")})
 
 
-def depth_scopes(depth: int) -> list[tuple[str, str]]:
+def depth_scopes(depth: int) -> list[tuple[str, ...]]:
     """The live rows of the connector ``$2`` within ``depth`` hops by their stored depth, as :func:`page_sql`'s ``scopes``: one range of records_depth_updated per depth, and the
     rows the walk from the connector does not reach (0: a record the hierarchy does not place, which each row's way up decides) as one more. Every range is an equality on
-    the index, so no statistics can turn one into a read of the connector's order (as a range of NULLs did, with statistics from before the depths were written)."""
-    return [(ROWS, f"r.app_sk = $2 AND {LIVE} AND r.hdepth = {int(k)}") for k in (*range(1, depth + 1), 0)]
+    the index, so no statistics can turn one into a read of the connector's order (as a range of NULLs did, with statistics from before the depths were written).
+    A row of a depth range lies within the bound by its depth, so that range answers the mark (``hit``) as true: only the range of depth 0 asks each row's way up."""
+    return [(ROWS, f"r.app_sk = $2 AND {LIVE} AND r.hdepth = {int(k)}", "true") for k in range(1, depth + 1)] + [(ROWS, f"r.app_sk = $2 AND {LIVE} AND r.hdepth = 0")]
 
 
 def keyed_scope(keys: str) -> list[tuple[str, str]]:

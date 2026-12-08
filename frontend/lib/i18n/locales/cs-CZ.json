@@ -412,7 +412,7 @@
       },
       "aiMode": {
         "title": "Režim AI",
-        "description": "Vyberte režim AI"
+        "description": "Zvolte, kde poběží volání AI"
       }
     },
     "systemConfig": "Konfigurace systému",
@@ -494,8 +494,8 @@
       "completedDescription": "Vše je připraveno. Pokud se chcete dozvědět více, podívejte se do <docs>dokumentace</docs>."
     },
     "stepAiMode": {
-      "title": "Vyberte režim AI",
-      "intro": "Výchozí jsou cloudové modely, pokud toto nasazení neurčuje soukromý režim. Volba soukromého režimu ho uloží, přesune vaše přiřazení modelů na modely označené jako místní a ověří jejich stav. Režim zatím volání modelů neomezuje. Později to můžete změnit v Nastavení → Modely AI."
+      "title": "Kde mají běžet volání AI?",
+      "intro": "Cloudové modely se používají i nadále, pokud toto nasazení neurčuje soukromý režim a vy na něj nepřepnete. Později to můžete změnit v Nastavení → Modely AI."
     }
   },
   "nav": {
@@ -3542,7 +3542,7 @@
         "advanced": "Pokročilé",
         "use": "Použít tento režim",
         "propagation": "Pro nové požadavky platí do 30 sekund.",
-        "privateGuarantee": "Volba uloží režim, přesune přiřazení modelů na modely označené jako místní a ověří jejich stav. Režim zatím volání modelů neomezuje.",
+        "privateGuarantee": "Každé volání AI zůstává u modelů, které označíte jako místní.",
         "modes": {
           "cloud": {
             "name": "Cloudové modely",
@@ -3582,7 +3582,8 @@
           "EMBEDDING_NOT_LOCAL": "Nejprve změňte model embeddingů v nastavení embeddingů; tím se znovu indexuje.",
           "CAPS_TOO_LOW": "Místní servery modelů jsou pro tento režim příliš malé.",
           "SETTINGS_LOCKED": "Nastavení modelů AI tohoto pracovního prostoru se spravuje jinde a zde je jen pro čtení.",
-          "PRIVATE_ENDPOINTS_BLOCKED": "Zásada pro koncové body modelů blokuje soukromé síťové adresy."
+          "PRIVATE_ENDPOINTS_BLOCKED": "Zásada pro koncové body modelů blokuje soukromé síťové adresy.",
+          "BELOW_DEPLOYMENT_FLOOR": "Toto nasazení je nastaveno na soukromý režim, proto tento režim nelze zvolit."
         },
         "liveness": {
           "live": "Okamžitě",
@@ -3663,9 +3664,10 @@
           "loading": "Zjišťuje se, co se změní…",
           "roles": "Role přesunuté na místní modely",
           "defaults": "Výchozí hodnoty přesunuté na místní modely",
-          "blocked": "Modely neoznačené jako místní (režim zatím jejich použití nebrání)",
+          "blocked": "Modely, které se v tomto režimu nepoužijí",
           "policy": "Nastavení, která se mění s režimem",
-          "unresolved": "Role bez místního modelu (zůstávají beze změny)",
+          "unresolved": "Role bez místního modelu (místo něj se použije výchozí model)",
+          "unresolvedDefaults": "Modely bez místní náhrady (volání, která je potřebují, jsou v tomto režimu odmítnuta)",
           "noChanges": "Nic dalšího se nemění.",
           "change": "{{name}}: {{from}} → {{to}}",
           "confirm": "Použít",
@@ -3720,7 +3722,7 @@
       },
       "locality": {
         "label": "Běží v této síti (místní)",
-        "hint": "Soukromé režimy AI přesouvají přiřazení modelů na modely označené jako místní. Koncový bod musí mít adresu loopback, soukromou nebo interní.",
+        "hint": "Soukromé režimy AI používají pouze modely označené jako místní. Koncový bod musí mít adresu loopback, soukromou nebo interní.",
         "notPrivate": "Tento koncový bod má veřejnou adresu, proto model nelze označit jako místní. Použijte název hostitele loopback, soukromý nebo interní.",
         "chip": "Místní",
         "removed": "Koncový bod tohoto modelu nemá místní adresu, proto už není označen jako místní."

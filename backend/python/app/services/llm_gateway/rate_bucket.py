@@ -439,6 +439,40 @@ def home_loop() -> asyncio.AbstractEventLoop:
     return _home
 
 
+_debit_gate: Callable[[], str | None] | None = None
+
+
+def set_debit_gate(gate: Callable[[], str | None] | None) -> None:
+    """A process that cannot yet reach the shared bucket (the query service before it holds the install secret and the
+    store) installs a gate: it returns None when debits may go out, else the reason they are skipped. Skipped debits are counted."""
+    global _debit_gate  # noqa: PLW0603 - one gate per process
+    _debit_gate = gate
+
+
+def _gate_reason() -> str | None:
+    gate = _debit_gate
+    if gate is None:
+        return None
+    try:
+        return gate()
+    except Exception:
+        return "gate_error"
+
+
+def debits_open() -> bool:
+    """Whether the process's gate lets rate-bucket writes go out. Counts nothing (a pause report is not a debit)."""
+    return _gate_reason() is None
+
+
+def debits_blocked() -> bool:
+    """True (and one skip counted) when the gate says a debit cannot go out yet."""
+    reason = _gate_reason()
+    if reason is None:
+        return False
+    METRICS[f"embed_rate_debit_skipped_total{{reason={reason}}}"] += 1
+    return True
+
+
 def member_id() -> str:
     host = os.getenv("HOSTNAME") or socket.gethostname()
     return host if os.getenv("WEB_CONCURRENCY", "1") in ("", "1") else f"{host}:p{os.getpid()}"

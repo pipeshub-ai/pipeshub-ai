@@ -226,18 +226,31 @@ async def require_placement(
     model_name: str | None = None,
     *,
     what: str = "AI model",
+    model_type: str = "llm",
 ) -> None:
-    """The placement check every model client passes before it is built (MG-15).
+    """The placement check every model client passes before it is built (MG-15), and the AI mode's locality check
+    beside it (``model_type``: the bucket the entry is configured in).
 
-    Raises ``ModelNotAllowedError`` when the org's rule does not allow the model, and ``LLMUnavailableError``
-    when the rule cannot be read (nothing is sent until it can be).
+    Raises ``ModelNotAllowedError`` when the org's rule does not allow the model or a Private mode refuses it, and
+    ``LLMUnavailableError`` when the rule cannot be read (nothing is sent until it can be).
     """
+    from app.ai_mode.funnel import require_local_in_private_mode
+
     try:
         verdict = await model_placement(config_service).verdict(provider, config, model_name)
     except AccessPolicyUnavailable as unreadable:
         raise LLMUnavailableError(PLACEMENT_UNREADABLE) from unreadable
     if verdict.refusal is not None:
         raise ModelNotAllowedError(placement_refusal_message(verdict.refusal, what), answer_code=verdict.code)
+    await require_local_in_private_mode(config_service, model_type, provider, config, what=what)
+
+
+async def _guarded(config_service: ConfigurationService, model: Any) -> Any:  # noqa: ANN401 - a built model client
+    """``model``, unless a Private mode is on and no hook can see its requests."""
+    from app.ai_mode.guard import refuse_unguarded
+
+    await refuse_unguarded(config_service, model)
+    return model
 
 
 async def build_chat_model(
@@ -252,16 +265,20 @@ async def build_chat_model(
     it is the model a run is built on (the harness wraps it in the run's guard, ``ResolvedModel``) or the indexing
     pipeline's (VLM OCR), which no tool reaches. ``sdk_retries`` as for ``get_generator_model``."""
     await require_placement(config_service, provider, config, model_name)
-    return await get_generator_model_async(provider, config, model_name, reasoning_effort, sdk_retries)
+    return await _guarded(
+        config_service, await get_generator_model_async(provider, config, model_name, reasoning_effort, sdk_retries)
+    )
 
 
 async def require_embeddings_placement(config_service: ConfigurationService, config: dict[str, Any] | None) -> None:
     """``require_placement`` for the dense embedding entry ``config`` (``None``: the built-in embedding server). A
     holder of a built client asks it again before each use, so a pin saved since binds that client too."""
     if config is None:
-        await require_placement(config_service, "default", {"configuration": {}}, what="embedding model")
+        await require_placement(
+            config_service, "default", {"configuration": {}}, what="embedding model", model_type="embedding"
+        )
     else:
-        await require_placement(config_service, config["provider"], config, what="embedding model")
+        await require_placement(config_service, config["provider"], config, what="embedding model", model_type="embedding")
 
 
 async def build_embeddings(
@@ -272,7 +289,10 @@ async def build_embeddings(
     await require_embeddings_placement(config_service, config)
     if config is None:
         return await asyncio.to_thread(get_default_embedding_model)
-    return await asyncio.to_thread(get_embedding_model, config["provider"], config, None, sdk_retries=sdk_retries)
+    return await _guarded(
+        config_service,
+        await asyncio.to_thread(get_embedding_model, config["provider"], config, None, sdk_retries=sdk_retries),
+    )
 
 
 async def build_multimodal_embeddings(config_service: ConfigurationService, provider_config: Any) -> Any:  # noqa: ANN401 - MultimodalProviderConfig and its provider
@@ -287,9 +307,10 @@ async def build_multimodal_embeddings(config_service: ConfigurationService, prov
     await require_placement(
         config_service,
         str(provider_config.provider or "default"),
-        {"configuration": configuration},
+        {"configuration": configuration, "locality": provider_config.locality},
         provider_config.model_name,
         what="embedding model",
+        model_type="embedding",
     )
     return MultimodalEmbeddingFactory.create(provider_config)
 
@@ -301,7 +322,7 @@ async def build_image_generation_model(config_service: ConfigurationService, pro
         get_image_generation_model,  # provider SDKs load only when asked for
     )
 
-    await require_placement(config_service, provider, config)
+    await require_placement(config_service, provider, config, model_type="imageGeneration")
     return scoped_image_model(get_image_generation_model(provider, config), config)
 
 
@@ -336,7 +357,7 @@ async def _instantiate_llm_from_configs(
             get_generator_model, config["provider"], config, None, reasoning_effort, sdk_retries,
         )
         if llm:
-            return scoped_helper_model(llm, config), config
+            return scoped_helper_model(await _guarded(config_service, llm), config), config
 
     if refused is not None:
         raise refused
@@ -366,12 +387,12 @@ async def _try_resolve_role_llm(
     if not matched:
         return None
 
-    await require_placement(config_service, matched["provider"], matched)
+    await require_placement(config_service, matched["provider"], matched, model_type=model_type or "llm")
     llm = await asyncio.to_thread(
         get_generator_model, matched["provider"], matched, None, reasoning_effort, sdk_retries,
     )
     if llm:
-        return scoped_helper_model(llm, matched), matched
+        return scoped_helper_model(await _guarded(config_service, llm), matched), matched
     return None
 
 
@@ -528,7 +549,7 @@ async def get_decision_model_instance(
     config = await get_decision_config(config_service)
     if not config:
         return None
-    await require_placement(config_service, config["provider"], config)
+    await require_placement(config_service, config["provider"], config, model_type="decision")
     return get_decision_model(config["provider"], config), config
 
 
@@ -538,7 +559,7 @@ async def get_tts_model_instance(
     config = await get_tts_config(config_service)
     if not config:
         return None
-    await require_placement(config_service, config["provider"], config)
+    await require_placement(config_service, config["provider"], config, model_type="tts")
     return get_tts_model(config["provider"], config), config
 
 
@@ -548,5 +569,5 @@ async def get_stt_model_instance(
     config = await get_stt_config(config_service)
     if not config:
         return None
-    await require_placement(config_service, config["provider"], config)
+    await require_placement(config_service, config["provider"], config, model_type="stt")
     return get_stt_model(config["provider"], config), config
