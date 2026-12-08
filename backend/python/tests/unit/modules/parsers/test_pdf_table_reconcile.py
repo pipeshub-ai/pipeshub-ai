@@ -99,6 +99,12 @@ def true_box(extra_top: float = 0.0, extra_bottom: float = 0.0) -> tuple[float, 
     return (60, 300 - extra_top, 420, 300 + 20 * len(ROWS) + extra_bottom)
 
 
+@pytest.fixture(autouse=True)
+def _fresh_warning_history(monkeypatch) -> None:
+    """Each test starts with no unknown mode warned yet, and the module's history is restored after it."""
+    monkeypatch.setattr(tr, "_warned", set())
+
+
 # --- the switch -----------------------------------------------------------------------------
 
 
@@ -108,12 +114,21 @@ def test_mode_defaults_to_legacy(value, monkeypatch, caplog) -> None:
         monkeypatch.delenv(tr.ENV_MODE, raising=False)
     else:
         monkeypatch.setenv(tr.ENV_MODE, value)
-    tr._warned.clear()
     with caplog.at_level(logging.WARNING):
         assert tr.table_extraction_mode() == "legacy"
         assert tr.table_extraction_mode() == "legacy"
     warned = [r for r in caplog.records if tr.ENV_MODE in r.getMessage()]
     assert len(warned) == (1 if value == "bogus" else 0)
+
+
+@pytest.mark.parametrize("run", [1, 2])
+def test_an_unknown_mode_warns_once_in_every_test(run, monkeypatch, caplog) -> None:
+    """The second run would miss its warning if the first one's value stayed in the module's history."""
+    monkeypatch.setenv(tr.ENV_MODE, "bogus")
+    with caplog.at_level(logging.WARNING):
+        tr.table_extraction_mode()
+        tr.table_extraction_mode()
+    assert len([r for r in caplog.records if tr.ENV_MODE in r.getMessage()]) == 1
 
 
 @pytest.mark.parametrize("value", ["shadow", "evidence", "Evidence"])
