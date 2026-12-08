@@ -87,9 +87,19 @@ export class OIDCProviderController {
 
     // Add claims based on scopes
     if (scopes.includes('profile')) {
-      userInfo.name = `${user.firstName || ''} ${user.lastName || ''}`.trim();
-      userInfo.given_name = user.firstName;
-      userInfo.family_name = user.lastName;
+      // Sign-up stores only fullName; it is not split into given/family names
+      // because a split guess is wrong for many names.
+      const givenName = user.firstName ?? '';
+      const familyName = user.lastName ?? '';
+      const joinedName = `${givenName} ${familyName}`.trim();
+      userInfo.name =
+        joinedName !== '' ? joinedName : (user.fullName ?? '').trim();
+      if (givenName !== '') {
+        userInfo.given_name = givenName;
+      }
+      if (familyName !== '') {
+        userInfo.family_name = familyName;
+      }
       const userDoc = user as unknown as { updatedAt?: Date };
       if (userDoc.updatedAt) {
         userInfo.updated_at = Math.floor(userDoc.updatedAt.getTime() / 1000);
@@ -187,6 +197,17 @@ export class OIDCProviderController {
             ],
           }
         : {}),
+      // A public client revokes or introspects with its client_id alone.
+      revocation_endpoint_auth_methods_supported: [
+        'none',
+        'client_secret_basic',
+        'client_secret_post',
+      ],
+      introspection_endpoint_auth_methods_supported: [
+        'none',
+        'client_secret_basic',
+        'client_secret_post',
+      ],
       subject_types_supported: ['public'],
       id_token_signing_alg_values_supported: [
         this.oauthTokenService.getAlgorithm(),

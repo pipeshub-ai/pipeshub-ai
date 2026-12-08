@@ -92,7 +92,7 @@ from app.agents.agent_loop.skills.manager_factory import (
     get_builtin_seeder,
     sync_builtin_skills,
 )
-from app.api.middlewares.auth import require_scopes
+from app.api.middlewares.auth import confirmed_role, require_scopes
 from app.api.middlewares.caller_role import fetch_caller_role
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import OAuthScopes
@@ -735,7 +735,7 @@ async def _team_roles(graph_provider: IGraphDBProvider, user_key: str, org_id: s
 
 
 async def _is_admin(request: Request) -> bool:
-    return (await fetch_caller_role(request, request.app.container.config_service())).is_admin
+    return confirmed_role(await fetch_caller_role(request, request.app.container.config_service())).is_admin
 
 
 AskAdmin = Callable[[], Awaitable[bool]]
@@ -1379,7 +1379,8 @@ def _proposes_to(candidate: SkillCandidate, ctx: dict[str, Any]) -> bool:
     return candidate.proposed_by is not None and candidate.proposed_by in {ctx["userKey"], ctx["userId"]}
 
 
-@router.get("/candidates/pending", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_READ))])
+# Node also reads this for the inbox (conversation:read) and before approving or rejecting a candidate (skill:write).
+@router.get("/candidates/pending", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_READ, OAuthScopes.SKILL_WRITE, OAuthScopes.CONVERSATION_READ))])
 async def get_pending_candidates(request: Request) -> JSONResponse:
     """The proposals the caller may decide: those learned from their own runs, or, for an org admin, every one.
     Each names the agent that learned it (``source_agent_key``, null for the assistant) and its run."""

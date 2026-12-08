@@ -99,3 +99,7 @@ class FailedTransaction(DbError):
 
 class UowUsageError(DbError):
     """Misuse of the API: a unit started inside another unit, or a statement that changes the unit's identity."""
+
+
+class WritesRefused(UowUsageError):
+    """A write unit of work in a process that serves reads only (``refuse_writes``)."""

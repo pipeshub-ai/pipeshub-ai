@@ -56,32 +56,52 @@ DURATIONS = Path(__file__).resolve().parent / "unit_shard_durations.json"
 # How far the longest shard may sit above the average before the guard fails.
 MAX_OVER_MEAN = 1.35
 
+# A unit-test job is cancelled after JOB_LIMIT_MINUTES. The shards of five green runs (2026-12-08) took about half their
+# measured test minutes as wall clock (WALL_PER_MEASURED: connectors-c 55 measured, 27 wall; modules 43, 22), and a slow
+# runner added a third. A shard planned above MAX_SHARD_MINUTES, 60 % of the limit in wall clock, would reach the limit on
+# a slow runner: add a shard rather than raise it.
+JOB_LIMIT_MINUTES = 30.0
+LIMIT_SHARE = 0.6
+WALL_PER_MEASURED = 0.5
+MAX_SHARD_MINUTES = JOB_LIMIT_MINUTES * LIMIT_SHARE / WALL_PER_MEASURED
+
 SHARDS: dict[str, tuple[str, ...]] = {
-    # The connector test files directly under sources/, microsoft, whose full-sync behaviour suites grew it past
-    # the bound, and box, whose behaviour suites held connectors-b over it.
+    # The connector test files directly under sources/, and the API routes.
     "connectors-a": (
         "tests/unit/connectors/sources/test_*.py",
-        "tests/unit/connectors/sources/microsoft",
-        "tests/unit/connectors/sources/box",
+        "tests/unit/api",
     ),
-    # web, localKB and the smaller connector directories, services/messaging (the record consumer's replay and sweep
-    # suites, which held services and then connectors-a over the bound), and the graph modules' suites.
+    # The Microsoft connectors' suites, and the connector core.
+    "connectors-ms": (
+        "tests/unit/connectors/sources/microsoft",
+        "tests/unit/connectors/core",
+    ),
+    # web, localKB and the smaller connector directories, and the graph modules' suites.
     "connectors-b": (
         "tests/unit/connectors/sources",
-        "tests/unit/services/messaging",
         "tests/unit/modules/named_entities",
         "tests/unit/modules/code_graph",
         "tests/unit/modules/graph_view",
         "tests/unit/modules/retrieval",
     ),
-    # google, connectors outside sources/, and the API routes.
+    # google, and the connector tests outside sources/.
     "connectors-c": (
         "tests/unit/connectors",
         "tests/unit/connectors/sources/google",
-        "tests/unit/api",
     ),
-    # agents, modules/transformers and modules/pipeline, and the paid-result cache.
+    # The record consumer's replay and sweep suites, and the deployment checks.
+    "messaging": (
+        "tests/unit/services/messaging",
+        "tests/unit/deployment",
+    ),
+    # The SharePoint folder-filter behaviour suites (the suite proper is ~14 min, the largest file of the four), and the schema suites.
+    "sharepoint": (
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_*.py",
+        "tests/unit/schema",
+    ),
+    # agents, modules/transformers and modules/pipeline, the paid-result cache, and box.
     "agents": (
+        "tests/unit/connectors/sources/box",
         "tests/unit/agents",
         "tests/unit/agent_loop_lib",
         "tests/unit/modules/transformers",
@@ -95,6 +115,11 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/sandbox",
         "tests/unit/containers",
         "tests/unit/config",
+    ),
+    # The shared rate bucket's suites (about 200 CPU-seconds under coverage), the indexing module and the utilities.
+    "gateway": (
+        "tests/unit/services/llm_gateway/test_rate_bucket*.py",
+        "tests/unit/modules/indexing",
         "tests/unit/utils",
     ),
     # Keeps tests/unit/modules/parsers: unit-test.yml installs LibreOffice for this shard. The resource governor's and
@@ -104,12 +129,10 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/services/resource_governor",
         "tests/unit/telemetry",
     ),
-    # The agent harness: its service tests and its engines; and the SharePoint folder-filter behaviour suites, which held
-    # connectors-a over the bound.
+    # The agent harness: its service tests and its engines.
     "harness": (
         "tests/unit/harness",
         "tests/unit/harness_engines",
-        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_*.py",
     ),
     # The harness kernel, its generated contracts and the control plane.
     "harness-contracts": (
@@ -117,8 +140,7 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/contracts_harness",
         "tests/unit/control_plane",
     ),
-    # Top-level test files, sources, models and the rest, and the parser engine's suite, which makes room for
-    # services/messaging in connectors-b.
+    # Top-level test files, sources, models and the rest, and the parser engine's suite.
     "core": (UNIT_ROOT, "tests/unit/modules/parse_engine"),
 }
 
@@ -304,7 +326,13 @@ def median_durations(runs: list[dict[str, float]]) -> dict[str, float]:
 def balance_problems(totals: dict[str, float]) -> list[str]:
     mean = sum(totals.values()) / len(totals)
     limit = mean * MAX_OVER_MEAN
-    return [
+    too_long = [
+        f"{shard} has {minutes:.1f} min of tests, over {MAX_SHARD_MINUTES:.1f}, the most a shard may plan to stay under "
+        f"{LIMIT_SHARE:.0%} of its {JOB_LIMIT_MINUTES:.0f} min job limit: split it in SHARDS (and in unit-test.yml's matrix)"
+        for shard, minutes in totals.items()
+        if minutes > MAX_SHARD_MINUTES
+    ]
+    return too_long + [
         f"{shard} has {minutes:.1f} min of tests, over {limit:.1f} "
         f"({MAX_OVER_MEAN} x the {mean:.1f} min average): move paths out of it in SHARDS"
         for shard, minutes in totals.items()

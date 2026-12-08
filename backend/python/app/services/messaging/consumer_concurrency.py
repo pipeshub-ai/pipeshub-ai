@@ -624,12 +624,12 @@ def start_lease_guard(
     return handle, asyncio.ensure_future(handle.lost.wait())
 
 
-def lease_guard_error(handle: "LeaseHandle | None") -> RuntimeError:
+def lease_guard_error(handle: "LeaseHandle | None") -> "LeaseLost":
     """The failure to raise when a lease guard fires."""
     reason = getattr(handle, "reason", None) or (
         "Distributed concurrency lease guard stopped"
     )
-    return RuntimeError(reason)
+    return LeaseLost(reason)
 
 
 async def clear_retry_tracking(host: ConcurrencyHost, message_id: str) -> None:
@@ -1692,6 +1692,9 @@ class RequeueWithoutAttempt(Exception):
     # Whether the reason holds for the whole stage (a paused dependency), so a consumer that
     # can stop claiming does; False when only this message has to wait.
     pauses_consumer = True
+    # What a record handed back for this says it waits for, stored as its reason while it is queued
+    # (None: the generic retry text).
+    queued_reason: str | None = None
 
     def __init__(self, message: str = "", *, delay_s: float | None = None, log_level: int = logging.WARNING) -> None:
         super().__init__(message)
@@ -1782,6 +1785,19 @@ class MemoryAdmissionTimeout(ParseAdmissionTimeout):
     """
 
     counts_toward_backstop = False
+
+
+class LeaseLost(RequeueWithoutAttempt, RuntimeError):
+    """This worker could not renew the record's concurrency lease, so it stopped the record.
+
+    The record did nothing wrong: the renewal missed its window because this process was
+    stalled or Redis was slow. Counting it as an attempt dead-lettered healthy files when one
+    stall cut several of them at once. It still counts toward the delivery backstop, so a record
+    that loses its lease on every delivery is given up on.
+    """
+
+    give_up_label = "lost its concurrency lease"
+    pauses_consumer = False
 
 
 class RecordLeaseHeld(RequeueWithoutAttempt):

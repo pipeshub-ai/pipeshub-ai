@@ -34,6 +34,8 @@ EDITED = {
         # Read-only admission explain: a rule tag on the returned state, no change to any limit.
         "_with_rule", "_feedback_services", "assign:_GROWTH_HOLDS", "assign:_SHRINK_CAUSE",
         "_feedback_for", "assign:SERVICE_POOL",  # a Docling-only report brakes INDEX_HEAVY only; no memory gate reads feedback
+        "_downstream_shrink_target",  # timeouts take at least one off (TestDownstreamBrake); no memory gate reads feedback
+        "_scaled_shrink",  # new; the index shrink step the downstream and yield brakes share, yield's result unchanged
         "resolve_ceilings",  # two keyword arguments (cells, profile); profile="legacy" (the default) runs the old body, so the capacity-profile test pins the equality
     },
     "memory_budget.py": {
@@ -48,7 +50,10 @@ EDITED = {
         "parse_ceiling", "parse_lease_pool",  # one heavy lease for both tiers, only with USE_PARSING_SERVICE and PARSING_SERVICE_CONCURRENCY set; otherwise unchanged
         "RequeueWithoutAttempt.pauses_consumer",  # read only by the PostgreSQL consumer's stage admission, not by a memory gate
         "RequeueWithoutAttempt.__init__",  # adds the level the consumer logs the hand-back at; reserves nothing
+        "RequeueWithoutAttempt.queued_reason",  # the reason a handed-back record shows while queued; reserves nothing
         "class ProgressRequeue", "ProgressRequeue.__init__", "ProgressRequeue.counts_toward_backstop",  # new exception, raised after the handler has unwound and its memory is released
+        "class LeaseLost", "LeaseLost.give_up_label", "LeaseLost.pauses_consumer", "LeaseLost:Expr",  # new exception, raised after the handler is cancelled; reserves nothing
+        "lease_guard_error",  # returns a LeaseLost (still a RuntimeError) instead of a bare RuntimeError
         "ProgressRequeue:Expr", "requeue_after_productive_cut",  # new; runs in the consumers' timeout handler and reserves nothing
         "if:TYPE_CHECKING",  # one more type-only import
         # Read-only admission explain: counters and a tag, no change to any admission decision.

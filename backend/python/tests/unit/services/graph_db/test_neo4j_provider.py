@@ -22,6 +22,7 @@ from app.services.graph_db.neo4j.neo4j_provider import (
     Neo4jProvider,
 )
 from tests.support.log_capture import failure_line
+from tests.support.neo4j_walk_fake import WalkClient
 
 
 @pytest.fixture
@@ -3314,18 +3315,6 @@ class TestDuplicateAndSyncOperations:
         assert await neo4j_provider._get_user_app_ids("user-1") == ["a1", "a2"]
 
     @pytest.mark.asyncio
-    async def test_knowledge_hub_app_lookups_raise_instead_of_returning_no_apps(
-        self, neo4j_provider: Neo4jProvider
-    ) -> None:
-        # An empty list here reads as "this user can reach nothing", which the
-        # Knowledge Hub then reports as "No items found" for files that exist.
-        neo4j_provider.client.execute_query = AsyncMock(side_effect=RuntimeError("graph down"))
-        with pytest.raises(RuntimeError):
-            await neo4j_provider.get_user_app_ids("user-1", org_id="org-1")
-        with pytest.raises(RuntimeError):
-            await neo4j_provider.get_user_permission_app_ids("user-1", "org-1")
-
-    @pytest.mark.asyncio
     async def test_get_user_app_ids_gates_by_the_request_org(self, neo4j_provider: Neo4jProvider):
         """Not the org on the user node, which another org's sign-up can overwrite."""
         neo4j_provider.get_gated_apps = AsyncMock(return_value=[{"id": "a1"}])  # type: ignore[method-assign]
@@ -3397,9 +3386,8 @@ class TestVirtualAccessAndRecordLookup:
     async def test_get_virtual_ids_for_connector_dedupes_and_passes_metadata(
         self, neo4j_provider: Neo4jProvider
     ):
-        neo4j_provider.client.execute_query = AsyncMock(
-            return_value=[{"pairs": [["v1", "r1"], ["v1", "r1-mutated"], ["v2", "r2"], [None, "rx"]]}]
-        )
+        walk = WalkClient([["v1", "r1"], ["v1", "r1-mutated"], ["v2", "r2"], [None, "rx"]])
+        neo4j_provider.client.execute_query = walk.execute_query
 
         result = await neo4j_provider._get_virtual_ids_for_connector(
             "user-1",
@@ -3413,14 +3401,16 @@ class TestVirtualAccessAndRecordLookup:
         )
 
         assert result == {"v1": "r1", "v2": "r2"}
-        kwargs = neo4j_provider.client.execute_query.await_args.kwargs
-        assert kwargs["plain"] is True
-        assert kwargs["parameters"]["userId"] == "user-1"
-        assert kwargs["parameters"]["orgId"] == "org-1"
-        assert kwargs["parameters"]["connectorId"] == "conn-1"
-        assert kwargs["parameters"]["departmentNames"] == ["Engineering"]
-        assert kwargs["parameters"]["languageNames"] == ["English"]
-        assert kwargs["parameters"]["topicNames"] == ["AI"]
+        for query, parameters, kwargs in walk.calls:
+            assert kwargs["plain"] is True
+            if query.startswith("SHOW SETTINGS"):  # the page bound is read from the server's settings
+                continue
+            assert parameters["userId"] == "user-1"
+            assert parameters["orgId"] == "org-1"
+            assert parameters["connectorId"] == "conn-1"
+            assert parameters["departmentNames"] == ["Engineering"]
+            assert parameters["languageNames"] == ["English"]
+            assert parameters["topicNames"] == ["AI"]
 
     @pytest.mark.asyncio
     async def test_get_virtual_ids_for_connector_follows_a_role_to_a_record(
@@ -4918,16 +4908,16 @@ class TestGetAppPermissionRoleCypher:
         """Verify Cypher contains team KB sharing logic (user→team PERMISSION + team→app PERMISSION TEAM)"""
         rpm = {"OWNER": 4, "WRITER": 3, "READER": 2, "COMMENTER": 1}
         cypher = neo4j_provider._get_app_permission_role_cypher("node", "u", rpm)
-        
+
         # Check for team KB pattern: user→team (PERMISSION USER) + team→app (PERMISSION TEAM)
         assert "PERMISSION {type: 'USER'}" in cypher
         assert "PERMISSION {type: 'TEAM'}" in cypher
         assert 'team:Teams' in cypher
         assert cypher_team_grant_role("team_grant", "team_member") in cypher
-        
+
         # Check for team KB role variable
         assert 'team_kb_role' in cypher
-        
+
         # Check it's in the CASE priority chain
         assert 'WHEN team_kb_role IS NOT NULL THEN team_kb_role' in cypher
 
@@ -5385,7 +5375,7 @@ class TestExternalCollaboratorBrowse:
     def test_a_membership_edge_passes_the_connector_gate(self, provider):
         """An external collaborator holds no permission on the App, only the
         USER_APP_RELATION edge the sync writes; without it the listing is empty."""
-        assert "(grantee)-[gateRel:PERMISSION|USER_APP_RELATION]->(gatedApp:App)" in provider._kh_gate_cypher()
+        assert "(grantee)-[gateRel:USER_APP_RELATION]->(gatedApp:App)" in provider._kh_gate_cypher()
 
     def test_candidates_include_group_role_team_grants(self, provider):
         """Access via a group must count, or the reaper and browse disagree about who

@@ -26,6 +26,11 @@ import {
   isKnownJanitorTask,
 } from '../../../libs/janitor/data-retention';
 
+const LOCAL_MODEL =
+  '"local" when calls to this model stay on this machine or a private network; its endpoint must say so';
+const LOCAL_MODEL_UPDATE =
+  '"local" marks the model local (its endpoint must be local); null removes the mark; left out keeps it while the endpoint stays local';
+
 export const baseStorageSchema = z.object({
   storageType: z.enum([
     storageTypes.LOCAL,
@@ -349,6 +354,7 @@ export const platformSettingsSchema = z.object({
       .object({
         featureFlags: z.record(z.string(), z.boolean()).optional(),
         fileUploadMaxSizeBytes: z.number().int().positive().optional(),
+        responseLanguage: z.string().trim().max(64).optional(),
       })
       .strict()
       .optional()
@@ -372,6 +378,14 @@ export const platformSettingsSchema = z.object({
       .optional()
       .describe(
         'Durable agent harness rollout; modelFamilies null allows every model family',
+      ),
+    responseLanguage: z
+      .string()
+      .trim()
+      .max(64)
+      .optional()
+      .describe(
+        'Language agents answer in, e.g. "Hindi"; empty clears it, left out keeps the stored value',
       ),
   }),
 });
@@ -670,6 +684,7 @@ export const modelConfigurationSchema = z.object({
   isMultimodal: z.boolean().default(false).describe("Whether the model supports multimodal input"),
   isReasoning: z.boolean().default(false).describe("Whether the model supports reasoning"),
   isDefault: z.boolean().default(false).describe("Whether this should be the default model"),
+  locality: z.enum(['local']).optional().describe(LOCAL_MODEL),
   contextLength: z.number().optional().nullable().describe("Context length for the model")
 });
 
@@ -684,6 +699,11 @@ export const updateProviderRequestSchema = z.object({
     isMultimodal: z.boolean().default(false).describe("Whether the model supports multimodal input"),
     isReasoning: z.boolean().default(false).describe("Whether the model supports reasoning"),
     isDefault: z.boolean().default(false).describe("Whether this should be the default model"),
+    locality: z
+      .enum(['local'])
+      .nullable()
+      .optional()
+      .describe(LOCAL_MODEL_UPDATE),
     contextLength: z.number().optional().nullable().describe("Context length for the model")
   }),
 });
@@ -730,6 +750,7 @@ export const batchAddModelsRequestSchema = z.object({
     models: z.array(batchModelSchema).min(1).max(25),
     defaultModel: z.string().optional(),
     connectionId: z.string().check(guidCheck()).optional(),
+      locality: z.enum(['local']).optional().describe(LOCAL_MODEL),
   }).superRefine((body, ctx) => {
     const seen = new Set<string>();
     for (const model of body.models) {
@@ -767,6 +788,7 @@ export const addProviderRequestSchema = z.object({
     isMultimodal: z.boolean().default(false).describe("Whether the model supports multimodal input"),
     isReasoning: z.boolean().default(false).describe("Whether the model supports reasoning"),
     isDefault: z.boolean().default(false).describe("Whether this should be the default model"),
+    locality: z.enum(['local']).optional().describe(LOCAL_MODEL),
     contextLength: z.number().optional().nullable().describe("Context length for the model")
   }),
 });
@@ -939,10 +961,24 @@ export const updateDefaultWebSearchProviderSchema = z.object({
 
 export const webSearchSettingsSchema = z
   .object({
-    includeImages: z.boolean(),
+    includeImages: z.boolean().optional(),
     maxImages: z.number().check(integerCheck()).min(1).max(500).optional(),
+    enabled: z.boolean().optional(),
   })
   .superRefine((settings, ctx) => {
+    // An enable-only update leaves the image settings as stored.
+    if (
+      settings.includeImages === undefined &&
+      settings.enabled === undefined
+    ) {
+      // Same issue and message as before `enabled` existed, so a client sees no change.
+      ctx.addIssue({
+        code: 'invalid_type',
+        expected: 'boolean',
+        path: ['includeImages'],
+        message: 'Include images is required.',
+      });
+    }
     if (settings.includeImages && settings.maxImages === undefined) {
       ctx.addIssue({
         code: 'custom',

@@ -60,12 +60,16 @@ CALLS = {   # name -> (arguments of one call, the table, a count query for one o
     "kg.w_projection_delete": ((5,), "kg.projection_state"),
     "kg.w_classes_delete": (([7],), "kg.scope_classes"),
     "kg.w_class_literals_delete": (([5], [7]), "kg.class_literals"),
+    "kg.w_depth_set": (([11], [3], ["rec"], [3], [2]), "kg.records"),
+    "kg.w_depth_pending": ((5, -7), "kg.projection_state"),
+    "kg.w_depth_ready": ((5, -7, 7), "kg.projection_state"),
 }
 CASTS = {   # the arguments psycopg cannot type from a list of Nones, or that are not what it sends
     "kg.w_counts_add": ["%s::bigint[]", "%s::smallint[]", "%s::bigint[]", "%s::smallint[]", "%s::boolean[]", "%s::text[]", "%s::text[]", "%s::bigint[]"],
     "kg.w_listing_set": ["%s::bigint[]", "%s::smallint[]", "%s::text[]", "%s::smallint[]", "%s::boolean[]", "%s::boolean[]", "%s::boolean[]", "%s::bytea[]"],
     "kg.w_trash_set": ["%s::bigint[]", "%s::smallint[]", "%s::text[]", "%s::smallint[]", "%s::bigint[]", "%s::text[]"],
     "kg.w_pc_top_set": ["%s::bigint[]", "%s::smallint[]", "%s::text[]", "%s::smallint[]", "%s::boolean[]"],
+    "kg.w_depth_set": ["%s::bigint[]", "%s::smallint[]", "%s::text[]", "%s::smallint[]", "%s::smallint[]"],
     "kg.w_grant_marks_set": ["%s::bigint[]", "%s::bigint[]", "%s::text[]", "%s::boolean[]", "%s::bigint[]"],
     "kg.w_grant_parent_set": ["%s::bigint[]", "%s::bigint[]", "%s::text[]", "%s::bigint[]"],
     "kg.w_kb_listing_set": ["%s::bigint[]", "%s::smallint[]", "%s::text[]", "%s::smallint[]", "%s::text[]", "%s::text[]", "%s::bigint[]", "%s::bigint[]", "%s::bigint[]",
@@ -134,9 +138,12 @@ def test_every_kg_table_requires_the_per_org_policy_and_is_plain_with_org_first_
         assert keys and [k for k in keys if k[1] != "org_id"] == [], keys
 
 
-# kg.w_grant_marks_set and kg.w_grant_parent_set update rows only (they make none): their org isolation is
-# test_grant_marks_are_written_to_the_row_of_the_session_org_and_the_other_columns_stay
-@pytest.mark.parametrize("name", [n for n in CALLS if not n.endswith(("_delete", "_ack", "_done", "_touch", "_release")) and n not in ("kg.w_grant_marks_set", "kg.w_grant_parent_set")])
+# kg.w_grant_marks_set, kg.w_grant_parent_set, kg.w_depth_pending and kg.w_depth_ready update rows only (they make none): their org isolation is
+# test_grant_marks_are_written_to_the_row_of_the_session_org_and_the_other_columns_stay and test_depth_tokens_are_written_to_the_row_of_the_session_org_only
+UPDATE_ONLY = ("kg.w_grant_marks_set", "kg.w_grant_parent_set", "kg.w_depth_pending", "kg.w_depth_ready")
+
+
+@pytest.mark.parametrize("name", [n for n in CALLS if not n.endswith(("_delete", "_ack", "_done", "_touch", "_release")) and n not in UPDATE_ONLY])
 def test_a_set_writes_the_session_org_and_leaves_the_other_orgs_row_as_it_was(pdb, name):
     args, table = CALLS[name]
     with conn(pdb) as c:
@@ -284,6 +291,10 @@ BAD = {
                         ([5], [1], [7], [4], [False], [None], [None], [2]), ([5], [2], [None], [None], [None], ["x" * 65], [None], [2]), ([5], [2], [None], [None], [None], [None], ["bogus"], [2]),
                         ([5], [1], [7], [3], [False], [None], [None], [None]), (None, [1], [7], [3], [False], [None], [None], [2])],
     "kg.w_counts_delete": [([None],), (None,), ([1] * 5001,)],
+    "kg.w_depth_set": [([11, 12], [3], ["s"], [3], [1]), ([11], [4], ["s"], [3], [1]), ([11], [3], [""], [3], [1]), ([11], [3], ["s"], [3], [-1]),
+                       ([None], [3], ["s"], [3], [1]), ([11], [3], ["s"], [3], [1, 2]), (None, [3], ["s"], [3], [1]), ([11], [3], ["s"], [3], [None])],
+    "kg.w_depth_pending": [(0, -7), (5, 7), (5, 0), (None, -7), (5, None)],
+    "kg.w_depth_ready": [(0, -7, 7), (5, 7, 7), (5, -7, -7), (5, -7, 0), (None, -7, 7), (5, None, 7), (5, -7, None)],
     "kg.w_analyze_request": [(-1,), (None,)],
     "kg.w_projection_set": [(-1, 1, "shadow", None, None, None), (5, 1, "bogus", None, None, None), (5, -1, "shadow", None, None, None), (5, 1, "shadow", "x" * 129, None, None), (None, 1, "shadow", None, None, None)],
 }
@@ -739,7 +750,31 @@ def test_the_stamps_and_r13_are_written_in_one_upsert_to_the_row_of_the_session_
 
 
 def counters(c, org: str) -> list[tuple]:
-    return [tuple(r) for r in c.execute("SELECT facet, record_type, origin, n, folded FROM kg.counts WHERE org_id = %s ORDER BY id", (org,))]
+    return [tuple(r) for r in c.execute("SELECT facet, record_type, origin, n, folded FROM kg.counts WHERE org_id = %s AND app_sk <> 0 ORDER BY id", (org,))]
+
+
+def write_marks(c, org: str) -> list[tuple]:
+    return [tuple(r) for r in c.execute("SELECT facet, n, folded FROM kg.counts WHERE org_id = %s AND app_sk = 0 ORDER BY id", (org,))]
+
+
+def test_every_statement_that_writes_the_records_or_the_links_adds_one_write_mark_in_its_org(pdb):
+    """kg_0034: each statement of a vetted writer that changes rows of kg.records or kg.links adds one mark (facet 0 under app_sk 0, n 1) in the writer's org and
+    transaction, under the per-org policy; a statement that touches no row adds none, and the counts of every connector are what they were."""
+    with conn(pdb) as c:
+        clean(c)
+        c.execute("DELETE FROM kg.counts")
+        call(c, "kg.w_records_upsert", ORG_A, rec_args((11, rec_values(deleted=False)), (12, rec_values(id="rec-2", deleted=False))))
+        assert write_marks(c, ORG_A) == [(0, 1, False)] and write_marks(c, ORG_B) == []                     # one statement, two rows: one mark
+        call(c, "kg.w_links_set", ORG_A, ([11], [1], [12]))
+        call(c, "kg.w_links_delete", ORG_A, ([11], [1], [12]))
+        call(c, "kg.w_links_delete", ORG_A, ([11], [1], [12]))                                  # nothing left to delete: no mark
+        call(c, "kg.w_records_delete", ORG_B, ([11],))                                          # another org's key: nothing of A's is touched
+        assert write_marks(c, ORG_A) == [(0, 1, False)] * 3 and write_marks(c, ORG_B) == []
+        assert counters(c, ORG_A) == [] and counters(c, ORG_B) == []                            # live, not decided yet: no count, marks or not
+        call(c, "kg.w_records_delete", ORG_A, ([11, 12],))
+        assert write_marks(c, ORG_A) == [(0, 1, False)] * 4
+        clean(c)
+        c.execute("DELETE FROM kg.counts")
 
 
 def test_a_write_of_the_records_adds_its_counter_deltas_in_the_writers_org_and_the_fold_writers_replace_them(pdb):
@@ -758,9 +793,146 @@ def test_a_write_of_the_records_adds_its_counter_deltas_in_the_writers_org_and_t
         assert counters(c, ORG_A) == [(1, None, None, 1, False)]
         call(c, "kg.w_records_delete", ORG_A, ([11],))
         assert counters(c, ORG_A) == [(1, None, None, 1, False), (1, None, None, -1, False)]
-        ids = [r[0] for r in c.execute("SELECT id FROM kg.counts WHERE org_id = %s", (ORG_A,))]
+        ids = [r[0] for r in c.execute("SELECT id FROM kg.counts WHERE org_id = %s AND app_sk <> 0", (ORG_A,))]
         assert call(c, "kg.w_counts_delete", ORG_B, (ids,)) == [(0,)]                                # another org's ids are not theirs to delete
         assert call(c, "kg.w_counts_delete", ORG_A, (ids,)) == [(2,)]
         assert call(c, "kg.w_counts_add", ORG_A, ([5], [0], [None], [None], [None], [None], [None], [0])) == [(1,)]
         assert counters(c, ORG_A) == [(0, None, None, 0, True)]
+        clean(c)
+
+
+def test_depth_tokens_are_written_to_the_row_of_the_session_org_only(pdb):
+    """kg.w_depth_pending and kg.w_depth_ready update the connector's projection_state row of the session's org and make none; ready takes only where its pending token stands."""
+    with conn(pdb) as c:
+        clean(c)
+        assert call(c, "kg.w_depth_pending", ORG_A, (5, -7)) == [(0,)]                       # no projection state: nothing made
+        for org in (ORG_A, ORG_B):
+            call(c, "kg.w_projection_set", org, CALLS["kg.w_projection_set"][0])
+        assert call(c, "kg.w_depth_pending", ORG_A, (5, -7)) == [(1,)]
+        assert call(c, "kg.w_depth_ready", ORG_B, (5, -7, 7)) == [(0,)]                      # the other org's row holds no token
+        assert call(c, "kg.w_depth_ready", ORG_A, (5, -8, 8)) == [(0,)]                      # another run's token
+        assert call(c, "kg.w_depth_ready", ORG_A, (5, -7, 7)) == [(1,)]
+        got = dict(c.execute("SELECT org_id, depth_ready FROM kg.projection_state").fetchall())
+        assert got == {ORG_A: 7, ORG_B: None}, got
+        clean(c)
+
+
+def _rec(sk: int, app: int, parent: int | None, rid: str) -> tuple:
+    return ([sk], [3], [rid], [3], [app], [None], [parent], *R[7:])
+
+
+def _ready(c, org: str, *apps: int) -> None:
+    for a in apps:
+        call(c, "kg.w_depth_pending", org, (a, -7))
+        call(c, "kg.w_depth_ready", org, (a, -7, 7))
+
+
+def _depths(c) -> dict:
+    return {(r[0], r[1]): r[2] for r in c.execute("SELECT org_id, app_sk, depth_ready FROM kg.projection_state")}
+
+
+def test_a_hierarchy_change_clears_the_depths_of_both_ends_in_the_writers_transaction(pdb):
+    """kg.depth_stale(): a row added, moved or deleted, and a hierarchy link added or removed, clear depth_ready for the connectors at both ends of each edge (the row's own,
+    its parent's, its children's) in the session's org; a write of anything else (a depth, a group link) and the other org's connectors keep it."""
+    with conn(pdb) as c:
+        clean(c)
+        for org in (ORG_A, ORG_B):
+            for app in (5, 6, 8):
+                call(c, "kg.w_projection_set", org, (app, 1, "shadow", None, None, None))
+        a, b = ORG_A, ORG_B
+        call(c, "kg.w_records_upsert", a, _rec(60, 6, None, "p6"))                 # nothing ready yet: nothing to clear
+        _ready(c, a, 5, 6, 8)
+        _ready(c, b, 5, 6, 8)
+        call(c, "kg.w_records_upsert", a, _rec(50, 5, 60, "c5"))                   # a new row of 5 under a row of 6: none derived, and 6 now reaches a row of another
+        assert _depths(c) == {(a, 5): None, (a, 6): None, (a, 8): 7, (b, 5): 7, (b, 6): 7, (b, 8): 7}, _depths(c)
+        _ready(c, a, 5, 6)
+        call(c, "kg.w_depth_set", a, ([50], [3], ["c5"], [3], [2]))                # a depth is no hierarchy change
+        call(c, "kg.w_links_set", a, ([60], [2], [50]))                            # a group link either
+        assert _depths(c)[(a, 5)] == 7 and _depths(c)[(a, 6)] == 7
+        call(c, "kg.w_records_upsert", a, _rec(80, 8, None, "p8"))
+        _ready(c, a, 5, 6, 8)
+        call(c, "kg.w_records_upsert", a, _rec(50, 5, 80, "c5"))                   # moved from under 6 to under 8
+        assert [_depths(c)[(a, x)] for x in (5, 6, 8)] == [None, None, None], _depths(c)
+        _ready(c, a, 5, 6, 8)
+        call(c, "kg.w_links_set", a, ([60], [1], [50]))                            # a hierarchy link from 6's row to 5's
+        assert [_depths(c)[(a, x)] for x in (5, 6, 8)] == [None, None, 7], _depths(c)
+        _ready(c, a, 5, 6)
+        call(c, "kg.w_links_delete", a, ([60], [1], [50]))
+        assert [_depths(c)[(a, x)] for x in (5, 6, 8)] == [None, None, 7], _depths(c)
+        _ready(c, a, 5, 6)
+        call(c, "kg.w_records_delete", a, ([80],))                                 # 8's row goes: its child of 5 dangles (8 loses no depth: no other row went through it)
+        assert [_depths(c)[(a, x)] for x in (5, 6, 8)] == [None, 7, 7], _depths(c)
+        assert all(_depths(c)[(b, x)] == 7 for x in (5, 6, 8))
+        clean(c)
+
+
+def _hd(c, org: str, sk: int):
+    return c.execute("SELECT hdepth FROM kg.records WHERE org_id = %s AND sk = %s", (org, sk)).fetchone()[0]
+
+
+def test_a_sync_keeps_a_ready_connector_ready_with_the_depths_the_walk_would_give(pdb):
+    """kg.depth_stale(): a row added under a row of a ready connector gets one more than its parent's depth, under the connector itself 1, with no parent or under a
+    parent not there yet 0, and ready stays; a metadata update and a leaf's delete keep it. A parent that arrives after its child (the child at 0, the parent reached)
+    and a parent of no stored depth clear it."""
+    a = ORG_A
+    with conn(pdb) as c:
+        clean(c)
+        call(c, "kg.w_projection_set", a, (5, 1, "shadow", None, None, None))
+        call(c, "kg.w_records_upsert", a, _rec(50, 5, 5, "f1"))                    # a folder under the connector
+        call(c, "kg.w_depth_set", a, ([50], [3], ["f1"], [3], [1]))
+        _ready(c, a, 5)
+        call(c, "kg.w_records_upsert", a, _rec(51, 5, 50, "r1"))
+        call(c, "kg.w_records_upsert", a, _rec(52, 5, 5, "r2"))
+        call(c, "kg.w_records_upsert", a, _rec(53, 5, None, "r3"))
+        call(c, "kg.w_records_upsert", a, _rec(54, 5, 99, "r4"))                   # its parent comes later
+        assert [_hd(c, a, s) for s in (51, 52, 53, 54)] == [2, 1, 0, 0] and _depths(c)[(a, 5)] == 7
+        call(c, "kg.w_records_upsert", a, _rec(51, 5, 50, "r1-renamed"))          # same parent: no depth changes
+        call(c, "kg.w_records_delete", a, ([52],))                                 # a leaf: no row went through it
+        assert _depths(c)[(a, 5)] == 7 and _hd(c, a, 51) == 2
+        call(c, "kg.w_records_upsert", a, _rec(99, 5, 50, "f2"))                   # 54's parent arrives: 54 is two hops down now
+        assert _hd(c, a, 99) == 2 and _depths(c)[(a, 5)] is None
+        _ready(c, a, 5)
+        call(c, "kg.w_records_upsert", a, _rec(60, 5, 99, "r6"))
+        assert _hd(c, a, 60) == 3 and _depths(c)[(a, 5)] == 7
+        call(c, "kg.w_depth_set", a, ([99], [3], ["f2"], [3], [0]))               # a parent the walk does not reach: its child is not reached either
+        call(c, "kg.w_records_upsert", a, _rec(61, 5, 99, "r7"))
+        assert _hd(c, a, 61) == 0 and _depths(c)[(a, 5)] == 7
+        c.execute("UPDATE kg.records SET hdepth = NULL WHERE org_id = %s AND sk = 99", (a,))
+        call(c, "kg.w_records_upsert", a, _rec(62, 5, 99, "r8"))                   # a parent of no stored depth: none derived
+        assert _hd(c, a, 62) is None and _depths(c)[(a, 5)] is None
+        call(c, "kg.w_projection_set", a, (6, 1, "shadow", None, None, None))
+        call(c, "kg.w_records_upsert", a, _rec(80, 6, 6, "p6"))
+        call(c, "kg.w_links_set", a, ([80], [1], [70]))                            # a hierarchy link of 6's row to a row not there yet
+        _ready(c, a, 5, 6)
+        call(c, "kg.w_records_upsert", a, _rec(70, 5, 50, "r9"))                   # the link's child arrives: its depth may be the link's, and 6 reaches a row of 5
+        assert _hd(c, a, 70) is None and _depths(c)[(a, 5)] is None and _depths(c)[(a, 6)] is None
+        clean(c)
+
+
+def test_a_leaf_moved_in_a_ready_connector_keeps_it_ready_and_a_row_added_during_a_recompute_waits_for_its_end(pdb):
+    """A leaf moved inside a ready connector takes its depth from its new parent and ready stays; a row with a child moved clears it. While a recompute runs (a
+    pending token) a row added under the connector's own row is marked -1 for the recompute's end and the token stays; one under another connector's row clears it."""
+    a = ORG_A
+    with conn(pdb) as c:
+        clean(c)
+        for app in (5, 6):
+            call(c, "kg.w_projection_set", a, (app, 1, "shadow", None, None, None))
+        call(c, "kg.w_records_upsert", a, _rec(50, 5, 5, "f1"))
+        call(c, "kg.w_records_upsert", a, _rec(51, 5, 50, "f2"))
+        call(c, "kg.w_records_upsert", a, _rec(52, 5, 51, "r1"))
+        call(c, "kg.w_records_upsert", a, _rec(60, 6, 6, "g6"))
+        call(c, "kg.w_depth_set", a, ([50, 51, 52], [3, 3, 3], ["f1", "f2", "r1"], [3, 3, 3], [1, 2, 3]))
+        _ready(c, a, 5)
+        call(c, "kg.w_records_upsert", a, _rec(51, 5, 5, "f2"))                    # a row with a child: not derived
+        assert _depths(c)[(a, 5)] is None
+        call(c, "kg.w_depth_set", a, ([51, 52], [3, 3], ["f2", "r1"], [3, 3], [1, 2]))
+        _ready(c, a, 5)
+        call(c, "kg.w_records_upsert", a, _rec(52, 5, 50, "r1"))                   # a leaf: under f1 now, still two hops
+        call(c, "kg.w_records_upsert", a, _rec(52, 5, 5, "r1"))                    # and under the connector: one hop
+        assert _hd(c, a, 52) == 1 and _depths(c)[(a, 5)] == 7
+        call(c, "kg.w_depth_pending", a, (5, -7))
+        call(c, "kg.w_records_upsert", a, _rec(53, 5, 50, "r2"))
+        assert _hd(c, a, 53) == -1 and _depths(c)[(a, 5)] == -7
+        call(c, "kg.w_records_upsert", a, _rec(54, 5, 60, "r3"))                   # under connector 6's row
+        assert _hd(c, a, 54) is None and _depths(c)[(a, 5)] is None
         clean(c)

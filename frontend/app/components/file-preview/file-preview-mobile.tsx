@@ -13,7 +13,7 @@ import { VersionSwitcher } from './version-switcher';
 import { useTranslation } from 'react-i18next';
 import { useCitationSync } from './use-citation-sync';
 import { usePdfZoom } from './use-pdf-zoom';
-import { downloadPreviewFile, shouldShowPagination, resolvePreviewIconExtension } from './utils';
+import { downloadPreviewFile, getRendererType, shouldShowPagination, resolvePreviewIconExtension } from './utils';
 import { resolveWebUrl } from './resolve-web-url';
 import { useOrgHref } from '@/lib/navigation';
 import {
@@ -46,6 +46,7 @@ export function FilePreviewMobile({
   latestVersion,
   onVersionChange,
   isSwitchingVersion,
+  defaultTab,
 }: FilePreviewProps) {
   const { t } = useTranslation();
   const hasCitations = citations && citations.length > 0;
@@ -54,7 +55,7 @@ export function FilePreviewMobile({
     !!showDownload && !isLoading && !hasError && (!!file.blob || !!file.url);
   const externalWebUrl = resolveWebUrl(recordDetails?.record, file.webUrl);
   const linkedWebUrl = useOrgHref(externalWebUrl ?? undefined);
-  const [showFileInfo, setShowFileInfo] = useState(false);
+  const [showFileInfo, setShowFileInfo] = useState(defaultTab === 'file-details' && !hideFileDetails);
   const [showCitationsSheet, setShowCitationsSheet] = useState(false);
   const [currentPage, setCurrentPage] = useState(initialPage ?? 1);
   const [totalPages, setTotalPages] = useState<number | null>(null);
@@ -211,7 +212,7 @@ export function FilePreviewMobile({
 
         <Flex align="center" gap="1" style={{ flexShrink: 0 }}>
           {onChat && (
-            <Button size="1" variant="surface" onClick={onChat}>
+            <Button className="touch-hit" size="1" variant="soft" onClick={onChat} style={{ fontWeight: 500, gap: 'var(--space-1)', cursor: 'pointer' }}>
               <MaterialIcon name="assistant" size={16} />
               {t('kb.chatWithSelection')}
             </Button>
@@ -325,6 +326,9 @@ export function FilePreviewMobile({
             ) : (
               <Box
                 style={{
+                  // The PDF viewer fills its parent (height: 100%) and draws no pages without a
+                  // definite height. Other previews keep an auto height so long ones scroll here.
+                  height: getRendererType(file.type || '', file.name) === 'pdf' ? '100%' : undefined,
                   minHeight: '100%',
                   width: '100%',
                   maxWidth: '100%',

@@ -34,6 +34,7 @@ from app.modules.retrieval.selection_scope import (
     SelectionScope,
     allowed_filters,
     has_selection,
+    limits_rows,
     resolve_request_scopes,
     resolve_user_key,
     selection_app_ids,
@@ -950,7 +951,9 @@ async def resolve_connector_ids_for_search(
     - Empty scope under ``strictScope`` (project chat) → search nothing.
     - No filters (chatbot "search all" mode) → get all org app IDs,
       switched-off connectors included: their records stay searchable,
-      as they do in semantic search.
+      as they do in semantic search. A hidden collection (a project's
+      files) is left out, as semantic search leaves it out: only a turn
+      that names it reaches it.
     - A selection below app level → the apps it touches; ``merge_pattern_match_results``
       then drops every hit outside the selection.
     """
@@ -964,7 +967,10 @@ async def resolve_connector_ids_for_search(
         return []
     async def org_app_ids() -> list[str]:
         org_apps = await graph_provider.get_org_apps(org_id, active_only=False)
-        ids = [app["_key"] for app in org_apps if app.get("_key")]
+        # The hit check below the grep is by access only, and a project member
+        # can read the project's collection: skipping it here is what keeps it
+        # out of an unscoped chat.
+        ids = [app["_key"] for app in org_apps if app.get("_key") and app.get("isHidden") is not True]
         if not ids:
             # A failed listing also answers []: not remembered, asked again.
             raise LookupError("no org apps")
@@ -2311,10 +2317,12 @@ async def merge_pattern_match_results(
 
     try:
         scopes: list[SelectionScope] = []
-        if has_selection(filters) or allowed_filters(filters):
-            user_key = await resolve_user_key(graph_provider, user_id, org_id)
-            if not user_key:
-                return []
+        limited = limits_rows(filters) or allowed_filters(filters)
+        user_key = await resolve_user_key(graph_provider, user_id, org_id)
+        if limited and not user_key:
+            return []
+        if user_key:
+            # Also for a request with no selection or bound: a scope an edition adds (``extra_request_scopes``) bounds the keyword hits as it bounds a search.
             selection, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filters)
             if selection is not None:
                 scope = tuple(selection.connector_ids)

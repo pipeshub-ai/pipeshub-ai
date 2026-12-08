@@ -15,6 +15,7 @@ import type {
   ConnectorStatsResponse,
   ConnectionCheckResponse,
   PermissionStatus,
+  ConnectorDeletionStatus,
   PermissionFilter,
   PermissionFilterMode,
   ReindexStage,
@@ -488,13 +489,17 @@ export const ConnectorsApi = {
     if (params.oauthError) {
       query.error = params.oauthError;
     }
-    const { data } = await apiClient.get<ConnectorOAuthCallbackRaw>('/api/v1/connectors/oauth/callback', {
-      params: query,
-      suppressErrorToast: true,
-    });
-    // The desktop app completes OAuth here even when the instance panel was closed meanwhile.
-    revalidateSwrNamespace(SWR_NS.connectorConfigs);
-    return data ?? {};
+    try {
+      const { data } = await apiClient.get<ConnectorOAuthCallbackRaw>('/api/v1/connectors/oauth/callback', {
+        params: query,
+        suppressErrorToast: true,
+      });
+      return data ?? {};
+    } finally {
+      // The desktop app completes OAuth here even when the instance panel was closed meanwhile.
+      // After a failure too: a failed sign-in can mark the connector signed out.
+      revalidateSwrNamespace(SWR_NS.connectorConfigs);
+    }
   },
 
   // ── Vector store (admin) ──
@@ -547,6 +552,14 @@ export const ConnectorsApi = {
       `${BASE_URL}/${encodeURIComponent(connectorId)}/permissions/explain`,
       { params: { userId, recordId }, suppressErrorToast: true }
     );
+    return data;
+  },
+
+  /** How far a removal has got; a 404 means the connector is gone, or the caller may not remove it. */
+  async getDeletionStatus(connectorId: string): Promise<ConnectorDeletionStatus> {
+    const { data } = await apiClient.get<ConnectorDeletionStatus>(`${BASE_URL}/${connectorId}/deletion`, {
+      suppressErrorToast: true,
+    });
     return data;
   },
 

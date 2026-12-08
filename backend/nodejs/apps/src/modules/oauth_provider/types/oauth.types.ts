@@ -76,7 +76,7 @@ export interface GenerateTokensOptions {
   accessTokenLifetimeOverrideSeconds?: number;
   name?: string;
   // User grants only: PAT and service pseudo-apps store allowedScopes once
-  // and validate against MCP_SCOPES instead.
+  // and validate each request themselves (the caller's role, and MCP_SCOPES).
   recheckAppScopes?: boolean;
   /** Stamps the token with the agent registration (`reg_…`) it was issued under. */
   agentRegistrationId?: string;
@@ -375,6 +375,8 @@ export interface OpenIDConfiguration {
   grant_types_supported: string[];
   token_endpoint_auth_methods_supported: string[];
   token_endpoint_auth_signing_alg_values_supported?: string[];
+  revocation_endpoint_auth_methods_supported: string[];
+  introspection_endpoint_auth_methods_supported: string[];
   subject_types_supported: string[];
   id_token_signing_alg_values_supported: string[];
   claims_supported: string[];

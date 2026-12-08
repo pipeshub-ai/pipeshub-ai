@@ -68,14 +68,18 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_NO_PULL PIPESHUB_PORT PIPESHUB_PROJECT PIPESHUB_PUBLIC_URL PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES \
               PIPESHUB_ENV_EXTRA PIPESHUB_INSTALL_REF PIPESHUB_BLOCK_PRIVATE_ADDRESSES HEALTH_WAIT_SECS APP_MEMORY_LIMIT \
               APP_MEMSWAP_LIMIT APP_VERSION GIT_COMMIT IMAGE_TAG DEPLOY_TYPE DATA_STORE KV_STORE_TYPE MESSAGE_BROKER \
-              COMPOSE_PROFILES QDRANT_MEMORY_LIMIT QDRANT_STEP_READY_SECS PIPESHUB_QDRANT_STORAGE_VERSION SANDBOX_DOCKER_IMAGE \
+              COMPOSE_PROFILES QDRANT_MEMORY_LIMIT QDRANT_MEMORY_RESERVATION QDRANT_STEP_READY_SECS PIPESHUB_QDRANT_STORAGE_VERSION \
+              PG_MEMORY_LIMIT PG_SHARED_BUFFERS PG_EFFECTIVE_CACHE_SIZE PG_SHM \
+              NEO4J_HEAP_INITIAL NEO4J_HEAP_MAX NEO4J_PAGECACHE NEO4J_MEMORY_LIMIT NEO4J_MEMORY_RESERVATION \
+              MONGO_GLIBC_TUNABLES MONGO_IMAGE_TAG MONGO_CACHE_GB MONGO_MEMORY_LIMIT MONGO_MEMORY_RESERVATION SANDBOX_DOCKER_IMAGE \
               PIPESHUB_AGENT_HARNESS PIPESHUB_HARDENED PIPESHUB_BIND_ADDRESS PIPESHUB_SANDBOX_IMAGE \
               PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_OFFLINE_BUNDLE PIPESHUB_IMAGE_VERIFY PIPESHUB_IMAGE_VERIFY_NO_TLOG \
               PIPESHUB_IMAGE_PUBKEY PIPESHUB_SIGNER_REPOSITORY PIPESHUB_SIGNER_WORKFLOW PIPESHUB_GVISOR \
               PIPESHUB_GVISOR_RELEASE PIPESHUB_GVISOR_BASE_URL PIPESHUB_GVISOR_BIN_DIR PIPESHUB_GVISOR_SHA512 \
               SANDBOX_MODE SANDBOX_BROKER_WAIT_SECS DOCKER_HOST MONGO_URI \
               PIPESHUB_ENGINES HARNESS_ENGINE_RUNS PIPESHUB_APP_PINNED AGENT_HARNESS_WORKER_ENABLED \
-              HARNESS_ENGINE_IMAGE_REGISTRY PIPESHUB_ENGINES_WITHOUT_GVISOR ENGINES_DOCTOR_WAIT_SECS; do
+              HARNESS_ENGINE_IMAGE_REGISTRY PIPESHUB_ENGINES_WITHOUT_GVISOR ENGINES_DOCTOR_WAIT_SECS PG_MONITOR_PASSWORD \
+              PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -134,6 +138,10 @@ _unquote() {
 }
 PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_saved_env_val PIPESHUB_IMAGE)}"
 PIPESHUB_COMPOSE_OVERRIDES="${PIPESHUB_COMPOSE_OVERRIDES:-$(_saved_env_val PIPESHUB_COMPOSE_OVERRIDES)}"
+# The PostgreSQL metrics exporters start wherever PostgreSQL runs; off, saved in .env, keeps them off on later runs. A name of its
+# own because sourcing .env below would put the saved value back over an exported PIPESHUB_PG_METRICS.
+PG_METRICS_CHOICE="${PIPESHUB_PG_METRICS:-$(_saved_env_val PIPESHUB_PG_METRICS)}"
+case "$PG_METRICS_CHOICE" in ""|on|off) ;; *) die "PIPESHUB_PG_METRICS must be on or off, not '${PG_METRICS_CHOICE}'" ;; esac
 # Compose reads COMPOSE_FILE from .env only when no -f is given; the installer names its files with -f, so the
 # engine steps read the admin's list here, before .env is sourced over the installer's own COMPOSE_FILE.
 SAVED_COMPOSE_FILE="$(_unquote "$(_saved_env_val COMPOSE_FILE)")"
@@ -290,6 +298,8 @@ Environment overrides (bypass prompts in CI):
   PIPESHUB_HARDENED      true | false  (the security profile, saved in .env; a fresh install is hardened,
                          an upgrade from a release without it keeps that release's behaviour until
                          PIPESHUB_HARDENED=true ./install.sh --upgrade; an existing .env keeps its choice)
+  PIPESHUB_PG_METRICS    on | off  (the PostgreSQL and PgBouncer metrics exporters; default on wherever PostgreSQL
+                         runs, ports on 127.0.0.1 by default; off is saved in .env)
   PIPESHUB_ENGINES       on | off  (the wizard's default answer for coding engines, default off; saved in
                          .env by --enable-engines / --disable-engines)
 EOF
@@ -638,6 +648,11 @@ secure_secret_key() { # args: hardened(true|false); reads and may set SECRET_KEY
 # --reconfigure to preserve secrets that were already used to initialise
 # database volumes — regenerating them would break authentication.
 
+# The PostgreSQL password rule of postgres/pg-entrypoint.sh (check_password); tests/installer_test.sh pins the two together.
+pg_password_ok() {
+  [[ "$1" != *[!A-Za-z0-9._~-]* ]]
+}
+
 # A key written twice counts as its last line, as Compose and `. .env` read it (a final `KEY=` is empty).
 get_existing_val() {
   local key="$1" default="$2" val=""
@@ -647,12 +662,56 @@ get_existing_val() {
   printf '%s' "${val:-$default}"
 }
 
+# Read before anything rewrites .env (a reconfigure drops keys the installer does not manage); see the ARANGO_MEMORY_LIMIT warning below.
+ARANGO_MEMORY_LIMIT_WAS="$(get_existing_val ARANGO_MEMORY_LIMIT "")"
+
 # The value Compose reads for KEY from .env: its last line, unquoted. args: key [default]
 env_unquoted() {
   local val
   val="$(_unquote "$(get_existing_val "$1" "")")"
   printf '%s' "${val:-${2:-}}"
 }
+
+# A value the operator typed into .env, written so that this script can source it and Compose reads the same
+# value: as it is when it is plain, otherwise in single quotes, where neither expands anything. Fails, printing
+# nothing, for a value that cannot be written that way: one with a quote, a $ or a backtick inside, a
+# backslash between double quotes, a trailing comment, or an odd number of trailing backslashes (the last one
+# escapes Compose's closing quote: "unterminated quoted value").
+sourceable_env_value() {
+  local v="$1"
+  if [[ ${#v} -ge 2 && "$v" == \'*\' ]]; then
+    v="${v:1:${#v}-2}"
+  elif [[ ${#v} -ge 2 && "$v" == \"*\" ]]; then
+    v="${v:1:${#v}-2}"
+    [[ "$v" != *\\* ]] || return 1
+  else
+    [[ "$v" != *[[:space:]]#* ]] || return 1
+    v="${v#"${v%%[![:space:]]*}"}"
+    v="${v%"${v##*[![:space:]]}"}"
+  fi
+  [[ "$v" != *[\'\"\$\`]* ]] || return 1
+  local trailing="${v##*[!\\]}"
+  (( ${#trailing} % 2 == 0 )) || return 1
+  if [[ "$v" =~ ^[A-Za-z0-9_.:/@%+=,-]*$ ]]; then printf '%s' "$v"; else printf "'%s'" "$v"; fi
+}
+
+# The KEY=value assignments of an env file, one per line, an `export ` in front dropped. The lines inside a quoted
+# value that runs over several lines (Compose allows it) are that value's text, not assignments, and are left out.
+env_assignments() {
+  awk '
+    q != "" { if (index($0, q)) q = ""; next }
+    { sub(/^export[ \t]+/, "") }
+    /^[A-Za-z_][A-Za-z0-9_]*=/ { print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
+      if ((c == "\047" || c == "\"") && index(substr(v, 2), c) == 0) q = c }' "$1"
+}
+
+# Keys the installer manages but leaves out of a rewritten .env on purpose (written only when set, or dropped):
+# the rewrite does not carry them over from the old .env. A key the new .env names, even as a "# KEY=" hint,
+# is the installer's too and needs no entry here.
+INSTALLER_OWNED_ENV_KEYS=(
+  PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES PIPESHUB_ENGINES HARNESS_ENGINE_RUNS
+  PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED ARANGO_MEMORY_LIMIT PROJECT_NAME
+)
 
 # Render an optional knob for .env: the operator's value when one is set,
 # otherwise a commented hint. .env is rewritten from scratch whenever the wizard
@@ -709,13 +768,20 @@ optional_env_line() {
 
 # The opt-in PostgreSQL profiles are not derived from a selector: keep the ones already set (in the shell or in the saved .env), and
 # postgres and postgres-migrate whenever the document-store override is in use, since it depends on services of both.
+# postgres-metrics is on wherever PostgreSQL runs (the postgres profile, or either PostgreSQL override) unless PIPESHUB_PG_METRICS=off.
 opt_in_profiles() {
   local o have="${COMPOSE_PROFILES:-},$(_saved_env_val COMPOSE_PROFILES)"
-  for o in postgres postgres-migrate postgres-metrics; do
-    if [[ ",${have}," == *",${o},"* || ( "$o" != postgres-metrics && "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* ) ]]; then
+  for o in postgres postgres-migrate; do
+    if [[ ",${have}," == *",${o},"* || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* ]]; then
       echo "$o"
     fi
   done
+  [[ "${PG_METRICS_CHOICE:-}" == off ]] && return 0
+  if [[ ",${have}," == *,postgres,* || ",${have}," == *,postgres-metrics,* \
+     || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* \
+     || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-only.yml* ]]; then
+    echo postgres-metrics
+  fi
 }
 
 # Derive the COMPOSE_PROFILES that the *currently configured* services require,
@@ -2473,6 +2539,13 @@ if $FLAG_UNINSTALL; then
   exit 0
 fi
 
+# An exported metrics password is saved to .env when .env has none: refuse one the server would refuse, before anything is written.
+# Kept apart because sourcing a .env with an empty PG_MONITOR_PASSWORD= line below would clear it.
+PG_MONITOR_EXPORTED="${PG_MONITOR_PASSWORD:-}"
+if [[ -n "$PG_MONITOR_EXPORTED" && -z "$(env_unquoted PG_MONITOR_PASSWORD)" ]] && ! pg_password_ok "$PG_MONITOR_EXPORTED"; then
+  die "PG_MONITOR_PASSWORD may contain only letters, digits and . _ ~ - (it goes into connection URLs). Change or unset the exported value."
+fi
+
 # ==============================================================================
 # 2c. EXISTING DEPLOYMENT
 # Fresh install (nothing running as pipeshub-ai): unchanged, that project, port 3000.
@@ -2707,6 +2780,63 @@ apply_requested_tag() {
   fi
 }
 
+# --build and PIPESHUB_IMAGE_SOURCE are likewise read only inside the wizard. Without this, `--upgrade --build` sources
+# the old IMAGE_SOURCE (or none, which means prebuilt) back out of .env, then pulls and starts the release image
+# instead of building the checkout it was asked to build.
+_REQUESTED_SOURCE_VARS=()
+apply_requested_image_source() {
+  local requested=""
+  if $FLAG_BUILD || [[ "${PIPESHUB_IMAGE_SOURCE:-}" == local ]]; then
+    requested=local
+  elif [[ "${PIPESHUB_IMAGE_SOURCE:-}" == prebuilt ]]; then
+    requested=prebuilt
+  fi
+  [[ -n "$requested" && "$requested" != "${IMAGE_SOURCE:-prebuilt}" ]] || return 0
+  # The engine steps alone never start the app on another image, so the switch would only be saved for a later run.
+  if $ENGINES_ONLY; then
+    die "Switching the image source (--build or PIPESHUB_IMAGE_SOURCE) needs a run that starts the app. Add --upgrade to this command to switch it and change the engines in one run."
+  fi
+  if [[ "$requested" == local && ! -f "${SCRIPT_DIR}/../../Dockerfile" ]]; then
+    die "Dockerfile not found at ${SCRIPT_DIR}/../../Dockerfile. Run install.sh from deployment/docker-compose/ inside the repository."
+  fi
+  # A local build is tagged "local", which no registry has: pulling it would fail and start the cached build again.
+  # Only --upgrade applies --version to a reused .env, so elsewhere the saved tag is the one that would be pulled.
+  local tag="${IMAGE_TAG:-}"
+  if $FLAG_UPGRADE; then tag="${CLI_VERSION:-${PIPESHUB_VERSION:-$tag}}"; fi
+  if [[ "$requested" == prebuilt && "$tag" == local ]]; then
+    die "This install's image tag is \"local\", which only a build makes. Pass --upgrade --version with the release to pull, e.g. --upgrade --version latest."
+  fi
+  info "Image source: ${IMAGE_SOURCE:-prebuilt} -> ${requested}"
+  _REQUESTED_SOURCE_VARS=("IMAGE_SOURCE=$requested")
+  if [[ "$requested" == local ]]; then
+    # A build has no digest to pin; Compose tags it with the service's image, where a digest is a tag Docker refuses.
+    _REQUESTED_SOURCE_VARS+=(PIPESHUB_APP_PINNED= PIPESHUB_SANDBOX_PINNED=)
+    # Compose also tags the build with IMAGE_TAG, so on a release tag it would overwrite the pulled release image, which
+    # a later switch back to prebuilt falls back to when its pull fails. A first --build tags "local" for the same reason.
+    if ! $FLAG_UPGRADE || [[ -z "${CLI_VERSION:-${PIPESHUB_VERSION:-}}" ]]; then
+      _REQUESTED_SOURCE_VARS+=(IMAGE_TAG=local)
+      if [[ "${SANDBOX_DOCKER_IMAGE:-}" == pipeshubai/pipeshub-sandbox:* ]]; then
+        _REQUESTED_SOURCE_VARS+=(SANDBOX_DOCKER_IMAGE=pipeshubai/pipeshub-sandbox:local)
+      fi
+    fi
+  fi
+  export_requested_image_source
+}
+
+# Re-applied after every re-read of .env, which still holds the old values until the save below.
+export_requested_image_source() {
+  local kv
+  for kv in ${_REQUESTED_SOURCE_VARS[@]+"${_REQUESTED_SOURCE_VARS[@]}"}; do export "${kv%%=*}=${kv#*=}"; done
+}
+
+# Saved only once the run can no longer be refused or declined (the launch question, Qdrant's backup prompt,
+# MongoDB's checks), so a stopped run leaves .env as it was, and a later plain --upgrade does what this run did.
+persist_requested_image_source() {
+  local kv
+  for kv in ${_REQUESTED_SOURCE_VARS[@]+"${_REQUESTED_SOURCE_VARS[@]}"}; do persist_env_var "${kv%%=*}" "${kv#*=}"; done
+  _REQUESTED_SOURCE_VARS=()
+}
+
 # --upgrade always reuses the existing .env. --rotate-signing-secrets does too
 # unless --reconfigure was also passed (wizard still runs, then we rotate).
 if $FLAG_ROTATE_SIGNING_SECRETS && ! $ENV_EXISTS; then
@@ -2717,6 +2847,8 @@ if $FLAG_UPGRADE; then
   info "Upgrade mode — reusing existing .env."
   set -a; . "$ENV_FILE"; set +a
   SKIP_WIZARD=true
+  # Before the engine check, which reads the capabilities of the image this run will start.
+  apply_requested_image_source
   if $FLAG_ENABLE_ENGINES; then engines_check_upgrade; fi
   apply_requested_tag
 elif $ENV_EXISTS && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
@@ -2726,6 +2858,7 @@ elif $ENV_EXISTS && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
   info "Existing .env found — reusing. Pass --reconfigure to overwrite."
   set -a; . "$ENV_FILE"; set +a
   SKIP_WIZARD=true
+  apply_requested_image_source
 else
   SKIP_WIZARD=false
   if $INSTALL_SEPARATE && $ENV_EXISTS; then
@@ -3254,27 +3387,37 @@ if ! ${SKIP_WIZARD:-false}; then
   KAFKA_PASSWORD="$(get_existing_val KAFKA_PASSWORD "$(gen_secret 24)")"
   # PostgreSQL profile (opt-in): kept across --reconfigure like the other credentials.
   PG_MAJOR="$(get_existing_val PG_MAJOR "18")"
-  for _pg in ADMIN NODE CONNECTORS INDEXING QUERY KV JOBS MIGRATE BACKUP; do
-    printf -v "PG_${_pg}_PASSWORD" '%s' "$(get_existing_val "PG_${_pg}_PASSWORD" "$(gen_secret 16)")"
+  for _pg in ADMIN NODE CONNECTORS INDEXING QUERY KV JOBS MIGRATE BACKUP MONITOR; do
+    _pw="$(gen_secret 16)"
+    # The metrics login was set by hand before the installer wrote it, so an exported value may be what its role already holds.
+    [[ "$_pg" == MONITOR ]] && _pw="${PG_MONITOR_EXPORTED:-$_pw}"
+    printf -v "PG_${_pg}_PASSWORD" '%s' "$(get_existing_val "PG_${_pg}_PASSWORD" "$_pw")"
   done
+  PG_MONITOR_PASSWORD="$(_unquote "$PG_MONITOR_PASSWORD")"
+  # A saved '' or "" is no password: the quotes made it look set above.
+  [[ -n "$PG_MONITOR_PASSWORD" ]] || PG_MONITOR_PASSWORD="${PG_MONITOR_EXPORTED:-$(gen_secret 16)}"
 
   # Optional MongoDB knobs from env.template. The wizard never asks about these,
   # but .env is rewritten in full below, so read back anything the operator set
   # by hand -- otherwise --reconfigure silently reverts their tuning and MongoDB
   # goes back to the defaults that made them set it in the first place.
-  MONGO_GLIBC_TUNABLES="$(get_existing_val MONGO_GLIBC_TUNABLES "")"
-  MONGO_IMAGE_TAG="$(get_existing_val MONGO_IMAGE_TAG "")"
-  MONGO_CACHE_GB="$(get_existing_val MONGO_CACHE_GB "")"
-  MONGO_MEMORY_LIMIT="$(get_existing_val MONGO_MEMORY_LIMIT "")"
-  MONGO_MEMORY_RESERVATION="$(get_existing_val MONGO_MEMORY_RESERVATION "")"
+  MONGO_GLIBC_TUNABLES="$(get_existing_val MONGO_GLIBC_TUNABLES "${MONGO_GLIBC_TUNABLES:-}")"
+  MONGO_IMAGE_TAG="$(get_existing_val MONGO_IMAGE_TAG "${MONGO_IMAGE_TAG:-}")"
+  MONGO_CACHE_GB="$(get_existing_val MONGO_CACHE_GB "${MONGO_CACHE_GB:-}")"
+  MONGO_MEMORY_LIMIT="$(get_existing_val MONGO_MEMORY_LIMIT "${MONGO_MEMORY_LIMIT:-}")"
+  MONGO_MEMORY_RESERVATION="$(get_existing_val MONGO_MEMORY_RESERVATION "${MONGO_MEMORY_RESERVATION:-}")"
   # Datastore memory sizing (docs/deployment/vector-db-sizing.md): an operator
   # lowers these on a small machine, so a rewrite must not put the defaults back.
-  NEO4J_HEAP_INITIAL="$(get_existing_val NEO4J_HEAP_INITIAL "")"
-  NEO4J_HEAP_MAX="$(get_existing_val NEO4J_HEAP_MAX "")"
-  NEO4J_PAGECACHE="$(get_existing_val NEO4J_PAGECACHE "")"
-  NEO4J_MEMORY_LIMIT="$(get_existing_val NEO4J_MEMORY_LIMIT "")"
-  NEO4J_MEMORY_RESERVATION="$(get_existing_val NEO4J_MEMORY_RESERVATION "")"
-  QDRANT_MEMORY_RESERVATION="$(get_existing_val QDRANT_MEMORY_RESERVATION "")"
+  NEO4J_HEAP_INITIAL="$(get_existing_val NEO4J_HEAP_INITIAL "${NEO4J_HEAP_INITIAL:-}")"
+  NEO4J_HEAP_MAX="$(get_existing_val NEO4J_HEAP_MAX "${NEO4J_HEAP_MAX:-}")"
+  NEO4J_PAGECACHE="$(get_existing_val NEO4J_PAGECACHE "${NEO4J_PAGECACHE:-}")"
+  NEO4J_MEMORY_LIMIT="$(get_existing_val NEO4J_MEMORY_LIMIT "${NEO4J_MEMORY_LIMIT:-}")"
+  NEO4J_MEMORY_RESERVATION="$(get_existing_val NEO4J_MEMORY_RESERVATION "${NEO4J_MEMORY_RESERVATION:-}")"
+  QDRANT_MEMORY_RESERVATION="$(get_existing_val QDRANT_MEMORY_RESERVATION "${QDRANT_MEMORY_RESERVATION:-}")"
+  PG_MEMORY_LIMIT="$(get_existing_val PG_MEMORY_LIMIT "${PG_MEMORY_LIMIT:-}")"
+  PG_SHARED_BUFFERS="$(get_existing_val PG_SHARED_BUFFERS "${PG_SHARED_BUFFERS:-}")"
+  PG_EFFECTIVE_CACHE_SIZE="$(get_existing_val PG_EFFECTIVE_CACHE_SIZE "${PG_EFFECTIVE_CACHE_SIZE:-}")"
+  PG_SHM="$(get_existing_val PG_SHM "${PG_SHM:-}")"
   # Qdrant's memory limit decides search speed once the index grows
   # (docs/deployment/vector-db-sizing.md); keep an operator's value.
   QDRANT_MEMORY_LIMIT="$(get_existing_val QDRANT_MEMORY_LIMIT "${QDRANT_MEMORY_LIMIT:-}")"
@@ -3436,11 +3579,12 @@ ARANGO_PASSWORD=${ARANGO_PASSWORD}
 NEO4J_USERNAME=neo4j
 NEO4J_PASSWORD=${NEO4J_PASSWORD}
 NEO4J_DATABASE=neo4j
-# Neo4j memory. Keep heap max + page cache clearly below the container limit,
-# and the initial heap no larger than the maximum.
-$(optional_env_line NEO4J_HEAP_INITIAL "$NEO4J_HEAP_INITIAL" "1G")
-$(optional_env_line NEO4J_HEAP_MAX "$NEO4J_HEAP_MAX" "2G")
-$(optional_env_line NEO4J_PAGECACHE "$NEO4J_PAGECACHE" "1G")
+# Neo4j memory. The heap, page cache and transaction memory are derived from NEO4J_MEMORY_LIMIT when
+# Neo4j starts (at least 3977M). Set one of the three below only to pin it; the rest is derived from what
+# remains. The initial heap must be no larger than the maximum.
+$(optional_env_line NEO4J_HEAP_INITIAL "$NEO4J_HEAP_INITIAL" "")
+$(optional_env_line NEO4J_HEAP_MAX "$NEO4J_HEAP_MAX" "")
+$(optional_env_line NEO4J_PAGECACHE "$NEO4J_PAGECACHE" "")
 $(optional_env_line NEO4J_MEMORY_LIMIT "$NEO4J_MEMORY_LIMIT" "4G")
 $(optional_env_line NEO4J_MEMORY_RESERVATION "$NEO4J_MEMORY_RESERVATION" "2G")
 
@@ -3472,6 +3616,14 @@ PG_KV_PASSWORD=${PG_KV_PASSWORD}
 PG_JOBS_PASSWORD=${PG_JOBS_PASSWORD}
 PG_MIGRATE_PASSWORD=${PG_MIGRATE_PASSWORD}
 PG_BACKUP_PASSWORD=${PG_BACKUP_PASSWORD}
+# The login of the postgres-metrics exporters (pg_monitor only, reads no data).
+PG_MONITOR_PASSWORD='${PG_MONITOR_PASSWORD}'
+# Server memory: the container limit, shared_buffers (about a quarter of the limit), effective_cache_size (unset: three quarters
+# of the limit) and /dev/shm for parallel index builds.
+$(optional_env_line PG_MEMORY_LIMIT "$PG_MEMORY_LIMIT" "4G")
+$(optional_env_line PG_SHARED_BUFFERS "$PG_SHARED_BUFFERS" "1GB")
+$(optional_env_line PG_EFFECTIVE_CACHE_SIZE "$PG_EFFECTIVE_CACHE_SIZE" "3GB")
+$(optional_env_line PG_SHM "$PG_SHM" "1g")
 
 # ── MongoDB ──────────────────────────────────────────────────────────────────
 MONGO_USERNAME=${MONGO_USERNAME}
@@ -3607,6 +3759,32 @@ ENVFILE
     done < "$PIPESHUB_ENV_EXTRA"
     { printf '\n# From %s\n' "$PIPESHUB_ENV_EXTRA"; cat "$PIPESHUB_ENV_EXTRA"; } >> "$ENV_FILE"
   fi
+  # Keys added to the old .env by hand (SEARXNG_SECRET, CRAWL4AI_API_TOKEN, ...) are not in the template above: carry
+  # them over, last value wins. After PIPESHUB_ENV_EXTRA, so a key set there is already in the new .env and wins.
+  if [[ -n "${_backup:-}" ]]; then
+    _carried=""
+    # A multi-line value of the old .env has a quote, so it is refused below; the lines inside it are not keys.
+    _old_lines="$(env_assignments "$_backup")"
+    _new_lines="$(env_assignments "$ENV_FILE")"
+    for _old_key in $(printf '%s\n' "$_old_lines" | grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' | tr -d = | awk '!seen[$0]++'); do
+      [[ " ${INSTALLER_OWNED_ENV_KEYS[*]} " != *" ${_old_key} "* ]] || continue
+      ! grep -qE "^${_old_key}=" <<<"$_new_lines" && ! grep -qE "^# ${_old_key}=" "$ENV_FILE" || continue
+      # A name this shell already holds (PATH, UID, the installer's own FLAG_* and settings, ...): the summary sources
+      # the new .env, so the old value would replace the installer's, or stop it for a readonly name.
+      if declare -p "$_old_key" >/dev/null 2>&1; then
+        warn "${_old_key} was not carried over to the new .env (the installer uses that name itself); copy it from $(basename "$_backup") by hand if you need it."
+        continue
+      fi
+      _old_val="$(printf '%s\n' "$_old_lines" | grep -E "^${_old_key}=" | tail -1 | cut -d= -f2-)"
+      if ! _old_val="$(sourceable_env_value "$_old_val")"; then
+        # Never print the value: these are secrets.
+        warn "${_old_key} was not carried over to the new .env (its value has a quote, \$, backtick, comment or trailing backslash); copy it from $(basename "$_backup") by hand."
+        continue
+      fi
+      [[ -z "$_old_val" ]] || _carried+="${_old_key}=${_old_val}"$'\n'
+    done
+    [[ -z "$_carried" ]] || printf '\n# Kept from the previous .env\n%s' "$_carried" >> "$ENV_FILE"
+  fi
 
   success ".env written to $ENV_FILE (permissions: owner read/write only)"
 
@@ -3620,14 +3798,25 @@ fi
 
 # Keep .env and -p in sync so later --stop / --uninstall only tear down this copy.
 persist_env_var "COMPOSE_PROJECT_NAME" "$PROJECT_NAME"
+# A .env written before the metrics login existed (reused, or --upgrade) gets its password once: the exported one, if any, as
+# pg-roles.sh may have created the role with it; else a new one. A value already in .env is kept. Single-quoted, as in the writer
+# above: bash, which reads .env back, expands a leading ~ (an allowed character), and Compose reads quotes as literal.
+[[ -n "$(env_unquoted PG_MONITOR_PASSWORD)" ]] || persist_env_var PG_MONITOR_PASSWORD "'${PG_MONITOR_EXPORTED:-$(gen_secret 16)}'"
+# Written here, not in the wizard's .env, so that --reconfigure (which rewrites .env) and a reused .env both keep the choice.
+[[ -z "$PG_METRICS_CHOICE" ]] || persist_env_var PIPESHUB_PG_METRICS "$PG_METRICS_CHOICE"
 
 # ==============================================================================
 # 14. DEPLOYMENT SUMMARY
 # ==============================================================================
 header "Deployment summary"
 
+# PROJECT_NAME is this script's: a line of that name in .env must not change the -p the launch uses (.env records it
+# as COMPOSE_PROJECT_NAME, persisted above), so it is put back after the source below.
+_project_name="$PROJECT_NAME"
 # Source .env so all variables are available for display (and for launch)
 set -a; . "$ENV_FILE"; set +a
+export_requested_image_source
+PROJECT_NAME="$_project_name"
 
 # Docker requires memswap_limit >= memory (or -1 for unlimited swap); if a user
 # raises APP_MEMORY_LIMIT without also raising APP_MEMSWAP_LIMIT, that would
@@ -3828,16 +4017,26 @@ _parse_neo4j_bytes() {
   echo "$n"
 }
 
+# ARANGO_MEMORY_LIMIT used to size the ArangoDB container. The limit and the memory ArangoDB reports (ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY, which
+# reads whole numbers only: 4.5G stops it) are now one literal in docker-compose.yml, so the variable is no longer read. Say so instead of ignoring it.
+if [[ -n "${ARANGO_MEMORY_LIMIT_WAS:-}" ]]; then
+  warn "ARANGO_MEMORY_LIMIT in .env is no longer read: ArangoDB's container limit and the memory it reports are fixed at 4G in docker-compose.yml. To change them, edit the arango service's memory limit and ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY together there."
+fi
+
 # The JVM refuses to start when the initial heap exceeds the maximum, and Neo4j
 # would then restart in a loop with only a JVM error in its log. Only Neo4j
 # reads these settings, so an ArangoDB deployment is not held to them.
 if [[ "$DATA_STORE" == "neo4j" ]]; then
-  _neo4j_heap_init="$(_parse_neo4j_bytes "${NEO4J_HEAP_INITIAL:-1G}")" || _neo4j_heap_init=""
-  _neo4j_heap_max="$(_parse_neo4j_bytes "${NEO4J_HEAP_MAX:-2G}")" || _neo4j_heap_max=""
-  if [[ -z "$_neo4j_heap_init" || -z "$_neo4j_heap_max" ]]; then
-    warn "Could not read NEO4J_HEAP_INITIAL (${NEO4J_HEAP_INITIAL:-1G}) or NEO4J_HEAP_MAX (${NEO4J_HEAP_MAX:-2G}) as a size; not checking that the initial heap fits the maximum."
-  elif (( _neo4j_heap_init > _neo4j_heap_max )); then
-    die "NEO4J_HEAP_INITIAL (${NEO4J_HEAP_INITIAL:-1G}) must be <= NEO4J_HEAP_MAX (${NEO4J_HEAP_MAX:-2G}). Lower NEO4J_HEAP_INITIAL in .env before launching."
+  # Only when the operator set BOTH: an unset one is derived by the wrapper from the container's limit (and the wrapper refuses an
+  # initial heap above the derived maximum itself), so there is no default to compare an initial heap with.
+  if [[ -n "${NEO4J_HEAP_INITIAL:-}" && -n "${NEO4J_HEAP_MAX:-}" ]]; then
+    _neo4j_heap_init="$(_parse_neo4j_bytes "$NEO4J_HEAP_INITIAL")" || _neo4j_heap_init=""
+    _neo4j_heap_max="$(_parse_neo4j_bytes "$NEO4J_HEAP_MAX")" || _neo4j_heap_max=""
+    if [[ -z "$_neo4j_heap_init" || -z "$_neo4j_heap_max" ]]; then
+      warn "Could not read NEO4J_HEAP_INITIAL ($NEO4J_HEAP_INITIAL) or NEO4J_HEAP_MAX ($NEO4J_HEAP_MAX) as a size; not checking that the initial heap fits the maximum."
+    elif (( _neo4j_heap_init > _neo4j_heap_max )); then
+      die "NEO4J_HEAP_INITIAL ($NEO4J_HEAP_INITIAL) must be <= NEO4J_HEAP_MAX ($NEO4J_HEAP_MAX). Lower NEO4J_HEAP_INITIAL (or raise NEO4J_HEAP_MAX) in .env before launching."
+    fi
   fi
 fi
 
@@ -3852,6 +4051,28 @@ if [[ "${COMPOSE_PROFILES:-}" != "$_EXPECTED_PROFILES" ]]; then
   warn "Repairing to '${_EXPECTED_PROFILES:-(none)}' so the required containers start."
   COMPOSE_PROFILES="$_EXPECTED_PROFILES"
   persist_env_var "COMPOSE_PROFILES" "$COMPOSE_PROFILES"
+fi
+
+# The exporters are on by default now, so a host port another program (or a second copy of PipesHub) holds must not stop the start:
+# move to the next free one and save it. A port saved in .env, or held by this project, is kept.
+if [[ ",${COMPOSE_PROFILES:-}," == *",postgres-metrics,"* ]] && ! $FLAG_PRINT_ENV_ONLY; then
+  # pg-backup's metrics port is left to it even while free (it may not be started yet).
+  _ep_skip="${PG_BACKUP_EXPORTER_PORT:-$(env_unquoted PG_BACKUP_EXPORTER_PORT 9188)}"
+  _ep_taken() { [[ "$1" == "$_ep_skip" ]] || { port_in_use "$1" 2>/dev/null && ! port_owned_by_project "$1"; }; }
+  for _ep in PG_EXPORTER_PORT:9187 PGBOUNCER_EXPORTER_PORT:9127; do
+    _ep_name="${_ep%%:*}"; _ep_port="${_ep#*:}"
+    [[ -z "${!_ep_name:-}" && -z "$(get_existing_val "$_ep_name" "")" ]] || continue
+    _ep_max=$(( _ep_port + 20 ))
+    while _ep_taken "$_ep_port" && (( _ep_port < _ep_max )); do _ep_port=$(( _ep_port + 1 )); done
+    # Saving a port that is still taken would keep the bind failure on every later run.
+    if _ep_taken "$_ep_port"; then
+      die "No free port for the metrics exporter in ${_ep#*:}–${_ep_max}. Free one, set ${_ep_name}, or run with PIPESHUB_PG_METRICS=off."
+    fi
+    if (( _ep_port != ${_ep#*:} )); then
+      warn "Port ${_ep#*:} is in use; the metrics exporter uses port ${_ep_port} instead (${_ep_name} in .env)."
+      persist_env_var "$_ep_name" "$_ep_port"
+    fi
+  done
 fi
 
 # The migration job is built from backend/db/Dockerfile, which only a repository checkout has (a curl-installed directory does not).
@@ -3922,11 +4143,13 @@ if $FLAG_ROTATE_SIGNING_SECRETS; then
   ROTATE_SIGNING_SECRETS="$(gen_secret 16)"
   persist_env_var ROTATE_SIGNING_SECRETS "$ROTATE_SIGNING_SECRETS"
   set -a; . "$ENV_FILE"; set +a
+  export_requested_image_source
   success "Wrote a new ROTATE_SIGNING_SECRETS id. The app will rotate secrets on next start."
 fi
 
 # --print-env-only: show the compose command and exit
 if $FLAG_PRINT_ENV_ONLY; then
+  persist_requested_image_source
   _build_flag=""
   [[ "${IMAGE_SOURCE:-prebuilt}" == "local" ]] && _build_flag=" --build"
   printf "\n"
@@ -4028,6 +4251,20 @@ snapshot_mongo_restarts() {
   for id in $(mongo_container_ids); do
     n="$(docker inspect "$id" --format '{{.RestartCount}}' 2>/dev/null || echo 0)"
     _MONGO_RESTART_BASELINE="${_MONGO_RESTART_BASELINE}${id} ${n:-0}
+"
+  done
+}
+
+# Every container's RestartCount, running state and start time before this run starts anything. The count is a
+# lifetime one, so a container that crash-looped weeks ago would read as looping now and end the health wait early;
+# only restarts since then count. Docker resets the count when a stopped container is started, hence the state.
+_RESTART_BASELINE=""
+snapshot_restarts() {
+  local id
+  _RESTART_BASELINE=""
+  for id in $(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" 2>/dev/null); do
+    _RESTART_BASELINE="${_RESTART_BASELINE}${id} $(docker inspect "$id" \
+      --format '{{.RestartCount}} {{.State.Running}} {{.State.StartedAt}}' 2>/dev/null || echo 0 false -)
 "
   done
 }
@@ -5294,6 +5531,7 @@ prepare_mongo_for_launch() {
   # Baseline before anything starts, so the post-start checks below can tell a
   # crash loop from restarts this run had nothing to do with.
   snapshot_mongo_restarts
+  snapshot_restarts
 }
 
 if $_USE_BUILD; then
@@ -5301,18 +5539,22 @@ if $_USE_BUILD; then
   info "Building image from source and starting containers..."
   info "(This may take 10–30+ minutes on first run)"
   export_build_info "$(cd "${SCRIPT_DIR}/../../" && pwd)"
+  # A local build has no registry digest or release signature to pin. Cleared before any build: Compose tags the
+  # build with the service's image, and a pinned digest there is a tag Docker refuses. Written to .env only below,
+  # once the run can no longer be declined.
+  export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""
   if [[ "$SANDBOX_PLAN" == "migrate" ]]; then
     # The broker runs from the app image, so it is built before the switch.
     docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build pipeshub-ai \
       || die "Fix the build error above and re-run install.sh."
   fi
-  # A local build has no registry digest or release signature to pin.
-  env_file_set PIPESHUB_APP_PINNED ""
-  env_file_set PIPESHUB_SANDBOX_PINNED ""
   # Before anything starts: Compose would start the pinned Qdrant on storage the walk has not yet upgraded. Before
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's cannot be undone.
   upgrade_qdrant_storage
   prepare_mongo_for_launch
+  env_file_set PIPESHUB_APP_PINNED ""
+  env_file_set PIPESHUB_SANDBOX_PINNED ""
+  persist_requested_image_source
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch build; fi
   if ! compose_up_with_mongo_heal "up --build" --build; then
@@ -5363,6 +5605,7 @@ else
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's conversion cannot be undone.
   upgrade_qdrant_storage
   prepare_mongo_for_launch
+  persist_requested_image_source
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch; fi
   info "Starting containers..."
@@ -5440,9 +5683,18 @@ sys.exit(0 if all(s.get(k) == 'healthy' for k in required) else 1)
 # OOM), 139 = segfault. Output is one indented line per offending container.
 CRASH_LOOP_THRESHOLD=4
 crash_looping_containers() {
-  local id name count exit_code
+  local id name count started base_count base_running base_started exit_code
   for id in $(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" 2>/dev/null); do
-    count="$(docker inspect "$id" --format '{{.RestartCount}}' 2>/dev/null || echo 0)"
+    read -r count started < <(docker inspect "$id" --format '{{.RestartCount}} {{.State.StartedAt}}' 2>/dev/null \
+      || echo 0 -)
+    # A container this run created or recreated has a new id, so all of its restarts are this run's.
+    read -r base_count base_running base_started < <(printf '%s' "${_RESTART_BASELINE:-}" \
+      | awk -v i="$id" '$1==i{print $2, $3, $4; exit}') || true
+    if [[ -n "${base_started:-}" && "$started" == "$base_started" ]]; then
+      continue  # not started during this run, so none of its restarts are this run's
+    elif [[ "${base_running:-}" == true ]]; then
+      count=$(( ${count:-0} - ${base_count:-0} ))
+    fi
     if [[ "${count:-0}" -ge "$CRASH_LOOP_THRESHOLD" ]]; then
       name="$(docker inspect "$id" --format '{{.Name}}' 2>/dev/null | sed 's#^/##')"
       exit_code="$(docker inspect "$id" --format '{{.State.ExitCode}}' 2>/dev/null || echo '?')"

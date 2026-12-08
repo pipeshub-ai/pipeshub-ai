@@ -29,7 +29,8 @@
 #   postgres      — PostgreSQL + PgBouncer (opt-in; the app uses it only with docker-compose.postgres-docstore.yml or
 #                   docker-compose.postgres-only.yml, see ./postgres/README.md)
 #   postgres-migrate — the schema migration job (needs the `postgres` profile too)
-#   postgres-metrics — Prometheus exporters for PostgreSQL and PgBouncer (needs `postgres` and PG_MONITOR_PASSWORD, see ./postgres/README.md)
+#   postgres-metrics — Prometheus exporters for PostgreSQL and PgBouncer (needs `postgres` and PG_MONITOR_PASSWORD, see ./postgres/README.md;
+#                   install.sh adds it wherever PostgreSQL runs, PIPESHUB_PG_METRICS=off leaves it out)
 #   search-searxng — SearXNG metasearch (then add SearXNG at http://searxng:8080 under
 #                    Workspace → Web search)
 #   fetch-crawl4ai — Crawl4AI page reader for JavaScript-heavy sites (then add Crawl4AI at
@@ -219,6 +220,7 @@ services:
       - WEB_CONNECTOR_ALLOWED_HOSTS=${WEB_CONNECTOR_ALLOWED_HOSTS:-}
       - CONNECTOR_EGRESS_IPS=${CONNECTOR_EGRESS_IPS:-}
       - PIPESHUB_BLOCK_PRIVATE_ADDRESSES=${PIPESHUB_BLOCK_PRIVATE_ADDRESSES:-}
+      - PIPESHUB_PRIVATE_AI_MODES=${PIPESHUB_PRIVATE_AI_MODES:-false}
       - PIPESHUB_NEXTCLOUD_ALLOW_INSECURE_HTTP=${PIPESHUB_NEXTCLOUD_ALLOW_INSECURE_HTTP:-}
       # Browser security headers are always on (ADR-WEB-01). Origins that may frame the app, comma-separated (never the
       # sign-in pages); true to report the CSP without enforcing it while diagnosing a page; extra CSP host sources.
@@ -480,6 +482,8 @@ services:
       - PAID_CACHE_WRITE=${PAID_CACHE_WRITE:-}
       - PAID_RESULT_REPURGE_CHAIN=${PAID_RESULT_REPURGE_CHAIN:-}
       - QUERY_UVICORN_WORKERS=${QUERY_UVICORN_WORKERS:-}
+      # Knowledge Hub read workers on the internal port 8089 (not published). Empty picks by the container's size.
+      - KH_READ_WORKERS=${KH_READ_WORKERS:-}
       # Query-service runtime tuning. Defaults reproduce current behaviour:
       # langchain transport, accessible-records cache on, signed-URL cache off.
       - PIPESHUB_AGENT_TRANSPORT=${PIPESHUB_AGENT_TRANSPORT:-langchain}
@@ -639,6 +643,7 @@ services:
       - VECTOR_SLOW_CALL_SECONDS=${VECTOR_SLOW_CALL_SECONDS:-}
       - QDRANT_OVERSAMPLING=${QDRANT_OVERSAMPLING:-}
       - QDRANT_WAL_CAPACITY_MB=${QDRANT_WAL_CAPACITY_MB:-}
+      - QDRANT_MAX_SEGMENT_SIZE_KB=${QDRANT_MAX_SEGMENT_SIZE_KB:-}
       - QDRANT_DENSE_DATATYPE=${QDRANT_DENSE_DATATYPE:-}
       - EMBED_TABLE_ROWS_PER_POINT=${EMBED_TABLE_ROWS_PER_POINT:-5}
       - EMBED_MAX_TABLE_POINTS=${EMBED_MAX_TABLE_POINTS:-200}
@@ -1036,7 +1041,7 @@ services:
   postgres:
     <<: *hardened
     profiles: ["postgres"]
-    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-2}
+    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-4}
     # The stock entrypoint starts as root: it owns the data directory and the verifier volume for the postgres user
     # (CHOWN, DAC_OVERRIDE, FOWNER) and drops to it with gosu (SETUID, SETGID).
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
@@ -1059,6 +1064,7 @@ services:
       - POSTGRES_DB=pipeshub
       - POSTGRES_PASSWORD=${PG_ADMIN_PASSWORD:-}
       - PG_SHARED_BUFFERS=${PG_SHARED_BUFFERS:-1GB}
+      - PG_EFFECTIVE_CACHE_SIZE=${PG_EFFECTIVE_CACHE_SIZE:-}   # empty: 3/4 of PG_MEMORY_LIMIT (postgres/pg-entrypoint.sh)
       # the most role setup waits for recovery to end after a point-in-time restore (postgres/pg-entrypoint.sh)
       - PG_ROLES_RECOVERY_WAIT_SECS=${PG_ROLES_RECOVERY_WAIT_SECS:-21600}
       # The cluster lives in the named volume on both majors. The 18 image would put it in 18/docker under its own anonymous volume
@@ -1099,7 +1105,7 @@ services:
   pgbouncer:
     <<: *hardened
     profiles: ["postgres"]
-    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-2}
+    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-4}
     user: postgres
     # One descriptor per client (max_client_conn 1000 in postgres/pgbouncer.ini) and per server connection: the runtime's
     # default soft limit of 1024 refuses clients before max_client_conn does.
@@ -1127,6 +1133,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+        # A recreated server may have rewritten the verifier file (an upgrade that adds the metrics login): read it again.
+        restart: true
     networks:
       - pipeshub
     healthcheck:
@@ -1169,7 +1177,7 @@ services:
     networks:
       - pipeshub
 
-  # PostgreSQL and PgBouncer metrics for Prometheus — profile: postgres-metrics (opt-in, together with `postgres`). Both exporters log in
+  # PostgreSQL and PgBouncer metrics for Prometheus — profile: postgres-metrics (with `postgres`; install.sh turns it on). Both exporters log in
   # as pipeshub_monitor, a member of pg_monitor and nothing else (no privilege on any table of ours), which the postgres service creates
   # when PG_MONITOR_PASSWORD is set; with it empty they cannot log in. Scrape http://<host>:9187/metrics (server: connections, locks,
   # long transactions, replication and WAL, dead rows, autovacuum, wraparound) and :9127/metrics (pooler: client waits, pool use).
@@ -1782,6 +1790,9 @@ services:
     restart: always
     environment:
       - ARANGO_ROOT_PASSWORD=${ARANGO_PASSWORD:-}
+      # ArangoDB sizes its caches and reports its memory from the HOST's RAM, whatever the container limit is; the app derives its
+      # per-statement budgets from what the server reports. Tell it the container's own limit (the one set below).
+      - ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY=4G
     volumes:
       - arango_data:/var/lib/arangodb3
     networks:
@@ -1799,7 +1810,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: ${ARANGO_MEMORY_LIMIT:-4G}
+          memory: 4G
           pids: 4096
   neo4j:
     <<: *hardened
@@ -1821,12 +1832,19 @@ services:
       - NEO4J_AUTH=neo4j/${NEO4J_PASSWORD:-}
       - NEO4J_PLUGINS=["apoc"]
       - NEO4J_dbms_security_procedures_unrestricted=apoc.*
-      - NEO4J_dbms_memory_heap_initial__size=${NEO4J_HEAP_INITIAL:-1G}
-      - NEO4J_dbms_memory_heap_max__size=${NEO4J_HEAP_MAX:-2G}
+      # Heap, page cache, direct memory and transaction memory are derived from the container's memory limit by
+      # ./neo4j/memory-entrypoint.sh. These three only pin one when set; whatever is left empty is derived from what remains.
+      - NEO4J_server_memory_heap_initial__size=${NEO4J_HEAP_INITIAL:-}
+      - NEO4J_server_memory_heap_max__size=${NEO4J_HEAP_MAX:-}
       # A cached plan outlives index-statistics drift this long: the knowledge hub statements take minutes to plan again.
       - NEO4J_dbms_cypher_min__replan__interval=${NEO4J_MIN_REPLAN_INTERVAL:-30m}
-      - NEO4J_dbms_memory_pagecache_size=${NEO4J_PAGECACHE:-1G}
+      - NEO4J_server_memory_pagecache_size=${NEO4J_PAGECACHE:-}
+      # Transaction logs are read only to recover after a crash. Pruning to two 256 MiB files happens at a checkpoint, so the disk bound is the logs written since the last checkpoint plus two files (the image's default keeps 2 days, up to 2G).
+      - NEO4J_db_tx__log_rotation_retention__policy=${NEO4J_TX_LOG_RETENTION:-2 files}
+    entrypoint: ["tini", "-g", "--", "/pipeshub/memory-entrypoint.sh"]
+    command: ["neo4j"]
     volumes:
+      - ./neo4j/memory-entrypoint.sh:/pipeshub/memory-entrypoint.sh:ro
       - neo4j_data:/data
       - neo4j_logs:/logs
     networks:
@@ -1836,7 +1854,7 @@ services:
         limits:
           pids: 4096
           cpus: '4'
-          # 2G heap + 1G page cache still needs JVM/native headroom.
+          # The heap and page cache are derived from this (at least 3977M).
           memory: ${NEO4J_MEMORY_LIMIT:-4G}
         reservations:
           cpus: '2'

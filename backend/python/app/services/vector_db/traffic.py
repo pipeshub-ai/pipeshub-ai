@@ -8,8 +8,8 @@ connection it has busy and the searches queue behind it until they time out.
 
 Each process wraps its provider for one lane (``VectorDBProviderFactory``): the
 query service and the agent harness for ``SEARCH``, the indexing service for
-``INDEXING``. A lane is a process-wide ``CrossLoopSemaphore`` (the indexing
-process runs one event loop per consumer), so the indexing process cannot have
+``INDEXING``. A lane is a process-wide ``CrossLoopSemaphore`` (a process can run
+more than one event loop), so the indexing process cannot have
 more vector calls in flight than its lane allows, whatever its index pools
 admit, and the search lane is a separate budget in a separate process that
 indexing cannot take.
@@ -18,7 +18,10 @@ Every governed call also reports the store's health to the resource governor
 (``resource_governor/feedback.py``), for every provider through the same rule:
 a transient failure (``transient_failure_kind``: the provider's own
 ``transient_search_error`` plus the builtin timeout and connection errors), a
-full PostgreSQL, or a call that ran longer than ``VECTOR_SLOW_CALL_SECONDS``.
+full PostgreSQL, or a call that ran longer than ``VECTOR_SLOW_CALL_SECONDS``
+once the hold of its event loop by other work that its resume waited behind (after a freeze, the freeze and its
+backlog) is taken off (when the loop
+has a ``LoopLagMonitor``; a held loop is this process's stall, not the store's).
 The governor turns those into smaller index pools, so indexing admits fewer
 records while the store is degraded and grows back once it is quiet.
 """
@@ -42,13 +45,15 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from app.core.db.errors import TooManyConnections
 from app.services.llm_gateway.limiter import CrossLoopSemaphore
 from app.services.resource_governor.feedback import get_default_downstream_feedback
-from app.services.vector_db.models import SearchFailureKind
+from app.services.vector_db.models import SearchFailureKind, VectorWriteNotCompleted
 from app.telemetry.modules.vector_traffic_metrics import (
     VECTOR_LANE_IN_USE,
     VECTOR_LANE_LIMIT,
     VECTOR_LANE_WAITING,
 )
 from app.utils.indexing_workers import indexing_worker_count
+from app.utils.logging_fields import log_event
+from app.utils.loop_lag_monitor import loop_held_seconds
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
@@ -77,7 +82,8 @@ SLOW_CALL_ENV = "VECTOR_SLOW_CALL_SECONDS"
 DEFAULT_SLOW_CALL_SECONDS = 10.0
 
 # Lifecycle and health probes: a probe must still answer while the lane is full, and its latency is not load.
-_UNGOVERNED_OPS = frozenset({"connect", "disconnect", "close", "health_check", "memory_report"})
+# ``prepare_points`` builds a write's wire payload before the flush asks for its permit, so it takes none and is no store latency.
+_UNGOVERNED_OPS = frozenset({"connect", "disconnect", "close", "health_check", "memory_report", "prepare_points"})
 # Calls that build or rebuild an index: their failures still count, their duration says nothing about the store.
 _NO_SLOW_SIGNAL_OPS = frozenset({
     "create_collection", "delete_collection", "create_index", "reconcile_storage_layout",
@@ -174,6 +180,9 @@ def transient_failure_kind(service: IVectorDBService, error: BaseException) -> S
         return SearchFailureKind.TIMEOUT
     if isinstance(error, ConnectionError):
         return SearchFailureKind.UNAVAILABLE
+    if isinstance(error, VectorWriteNotCompleted):
+        # The server stopped waiting for the shard: a slow store, which the governor must slow down for. Other statuses say nothing about load.
+        return SearchFailureKind.TIMEOUT if error.status == "wait_timeout" else None
     kind = service.transient_search_error(error)
     # A mocked service answers with a mock; only a real verdict counts.
     return kind if isinstance(kind, SearchFailureKind) else None
@@ -229,7 +238,7 @@ def _governed(
             allowance = batches if slow_signal else 0
             gate = lane_gate(lane) if lane is not None else None
             if gate is None:
-                return await _observed(fn, store, allowance, args, kwargs)
+                return await _observed(fn, store, op, allowance, args, kwargs)
             _queued(lane, +1)
             _export_lane(lane, gate)
             queued = True
@@ -238,7 +247,7 @@ def _governed(
                     _queued(lane, -1)
                     queued = False
                     _export_lane(lane, gate)
-                    return await _observed(fn, store, allowance, args, kwargs)
+                    return await _observed(fn, store, op, allowance, args, kwargs)
             finally:
                 if queued:
                     _queued(lane, -1)
@@ -271,6 +280,7 @@ def _upsert_batches(args: tuple[Any, ...], kwargs: dict[str, Any]) -> int:
 async def _observed(
     fn: Callable[..., Coroutine[Any, Any, Any]],
     store: Any,  # noqa: ANN401
+    op: str,
     slow_allowance: int,
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
@@ -284,18 +294,32 @@ async def _observed(
     except asyncio.CancelledError:
         # A caller's deadline (the search retry's attempt budget, a request deadline) cancels the call it gave up
         # on; that call was slow all the same.
-        _report_if_slow(store, slow_allowance, started)
+        _report_if_slow(store, op, slow_allowance, started)
         raise
     except Exception as error:
         report_vector_failure(store, error)
         raise
-    _report_if_slow(store, slow_allowance, started)
+    _report_if_slow(store, op, slow_allowance, started)
     return result
 
 
-def _report_if_slow(store: Any, slow_allowance: int, started: float) -> None:  # noqa: ANN401
-    if slow_allowance and time.monotonic() - started >= slow_allowance * slow_call_seconds():
+def _report_if_slow(store: Any, op: str, slow_allowance: int, started: float) -> None:  # noqa: ANN401
+    if not slow_allowance:
+        return
+    took = time.monotonic() - started
+    threshold = slow_allowance * slow_call_seconds()
+    if took < threshold:
+        return
+    # The loop resumes a call only once the hold in progress when its answer came has ended; the monitor's clock is
+    # time.monotonic too.
+    held = loop_held_seconds(started)
+    if took - held >= threshold:
         get_default_downstream_feedback().report_timeout(_service_name(store))
+        return
+    log_event(
+        logger, "vector_traffic.slow_call_excused", service=_service_name(store), op=op,
+        duration_ms=round(took * 1000), loop_held_ms=round(held * 1000), threshold_ms=round(threshold * 1000),
+    )
 
 
 def _service_name(service: object) -> str:

@@ -91,6 +91,7 @@ from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
 from app.modules.parsers.text.source_text import (
     is_document_name,
     is_repository_connector,
+    packs_source_lines,
 )
 from app.modules.parsers.text_decoding import decode_text
 from app.modules.pipeline.fingerprint import content_revision
@@ -1986,9 +1987,14 @@ class Processor:
 
     async def process_plain_text_document(
         self, recordName: str, recordId: str, text_binary: bytes | str, virtual_record_id: str,
-        event_type: str | None = None, prev_virtual_record_id: str | None = None,
+        event_type: str | None = None, prev_virtual_record_id: str | None = None, *, source_lines: bool = False,
     ) -> AsyncGenerator[PipelineEvent, None]:
-        """A log or configuration file, already capped and decoded to UTF-8, as plain text blocks."""
+        """A log or configuration file, already capped and decoded to UTF-8, as plain text blocks.
+
+        ``source_lines``: a repository data file read as its own lines (``packs_source_lines``). Its blocks are marked as code
+        text, so the vector store packs whole lines into pieces; as prose, every line would be a sentence point of its own.
+        """
+        data_format = DataFormat.CODE if source_lines else DataFormat.TXT
         try:
             text = text_binary.decode("utf-8") if isinstance(text_binary, (bytes, bytearray)) else str(text_binary)
             text_binary = None
@@ -2001,10 +2007,10 @@ class Processor:
                 return
             if parse_pool.should_offload(len(text)):
                 block_containers = await parse_pool.submit(
-                    plain_text_to_blocks, text, label=recordName, size=len(text), kind=ParseKind.TEXT,
+                    plain_text_to_blocks, text, data_format, label=recordName, size=len(text), kind=ParseKind.TEXT,
                 )
             else:
-                block_containers = await asyncio.to_thread(plain_text_to_blocks, text)
+                block_containers = await asyncio.to_thread(plain_text_to_blocks, text, data_format)
             text = None
 
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -2356,7 +2362,8 @@ class Processor:
                 raise RecordDeletedError(recordId)
             repository_file = record.get("recordType") == RecordTypes.CODE_FILE.value
             # A repository's text and data files keep their lines: the Markdown and structured readers rewrite them.
-            as_lines = is_repository_connector(record.get("connectorName")) and not is_document_name(recordName)
+            repository_connector = is_repository_connector(record.get("connectorName"))
+            as_lines = repository_connector and not is_document_name(recordName)
             record = convert_record_dict_to_record(record)
 
             # Preserve the repo-relative path so block metadata remains unique
@@ -2366,7 +2373,8 @@ class Processor:
             file_path = file_path or recordName
 
             plan = plan_code_file(
-                recordName, file_path, extension, code_binary, repository_file=repository_file
+                recordName, file_path, extension, code_binary, repository_file=repository_file,
+                repository_connector=repository_connector,
             )
 
             if plan.route is CodeFileRoute.SKIP:
@@ -2401,7 +2409,7 @@ class Processor:
                 self.logger.debug(f"{recordId} is a repository file with no code grammar; indexing its lines")
                 async for event in self.process_plain_text_document(
                     recordName, recordId, decode_text(code_binary), virtual_record_id,
-                    event_type, prev_virtual_record_id,
+                    event_type, prev_virtual_record_id, source_lines=packs_source_lines(recordName),
                 ):
                     yield event
                 return

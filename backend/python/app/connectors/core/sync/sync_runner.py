@@ -11,6 +11,7 @@ task's status, and startup-resumed syncs become visible.
 
 import asyncio
 import contextlib
+import dataclasses
 import functools
 import inspect
 import json
@@ -46,6 +47,8 @@ from app.connectors.core.sync.run_context import (
     SyncRunStats,
     bind_run_stats,
     bind_timeout_budget,
+    close_permission_skip_scope,
+    open_permission_skip_scope,
     reset_run_stats,
     reset_run_sync_id,
     reset_timeout_budget,
@@ -408,6 +411,7 @@ async def _finalize(
     outcome: SyncRunOutcome | None = None,
     summary: dict[str, object] | None = None,
     action_items: "list[ActionItem] | None" = None,
+    access_gate: DataSourceEntitiesProcessor | None = None,
     superseded: bool = False,
 ) -> None:
     """Write IDLE, then release — in that order, in one detached task.
@@ -441,9 +445,18 @@ async def _finalize(
     ``outcome`` goes in the same write too, with the finish time, so "last synced"
     means the last run that ended rather than the last write to the app doc.
 
+    ``access_gate``: the run's processor. First of all, a limit the run owes and could not set at its first skipped
+    permission write (``limit_after_skipped_writes``) is set here: in this task, so no cancel of the run skips it, and
+    before IDLE and the release, so the next run starts on a limited connector.
+
     ``superseded``: the run's heartbeat found the connector no longer its own (another run started, or another
     process marked it failed). As with a lost lease, its status is not written.
     """
+    if access_gate is not None:
+        try:
+            await access_gate.limit_after_skipped_writes(connector_id)
+        except Exception as e:
+            error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="limit_after_skips")
     owed = {ConnectorStateKeys.PENDING_FULL_SYNC: True} if full_sync_cut_short else {}
     still_requested = (
         {ConnectorStateKeys.PENDING_RESYNC: True}
@@ -873,10 +886,14 @@ async def _finish_full_sync_memberships(
     return True
 
 
-def _full_sync_coverage(connector: "BaseConnector") -> FullSyncCoverage:
+def _full_sync_coverage(connector: "BaseConnector", seen: FullSyncSeen | None = None) -> FullSyncCoverage:
     coverage = getattr(connector, "full_sync_coverage", None)
     coverage = coverage() if callable(coverage) else None
-    return coverage if isinstance(coverage, FullSyncCoverage) else FullSyncCoverage()
+    coverage = coverage if isinstance(coverage, FullSyncCoverage) else FullSyncCoverage()
+    if seen is not None and seen.has_gap and coverage.complete:
+        # Stored nodes the sync meant to keep went unnoted: the unlink would take their links.
+        return dataclasses.replace(coverage, complete=False)
+    return coverage
 
 
 def _reads_whole_source(coverage: FullSyncCoverage) -> bool:
@@ -900,7 +917,7 @@ async def _unlink_what_full_sync_missed(
     going to see. Returns False when another full sync is owed: the removal
     failed, or the sync skipped part of the source (one retry, not a chain of them).
     """
-    coverage = _full_sync_coverage(connector)
+    coverage = _full_sync_coverage(connector, seen)
     if not coverage.lists_everything:
         logger.debug("Full sync: the source lists only part of itself; nothing is unlinked")
         if not coverage.complete:
@@ -953,6 +970,12 @@ async def _unlink_what_full_sync_missed(
     return bool(ok)
 
 
+def _access_gate(connector: "BaseConnector") -> DataSourceEntitiesProcessor | None:
+    """The connector's processor, which holds the licence gate; None for a connector without one."""
+    gate = getattr(connector, "data_entities_processor", None)
+    return gate if isinstance(gate, DataSourceEntitiesProcessor) else None
+
+
 async def _lift_access_limit(
     connector: "BaseConnector",
     processor: DataSourceEntitiesProcessor,
@@ -965,7 +988,7 @@ async def _lift_access_limit(
     the limit set while the connector was unlicensed goes, and its type's permission model comes back. Not after one
     that kept stored grants for a user it could not read (``kept_unread_access``). A failure is
     logged: the limit stays, and the next sync owes another full sync (``apply_licence_gate``)."""
-    coverage = _full_sync_coverage(connector)
+    coverage = _full_sync_coverage(connector, seen)
     if not coverage.complete:
         return
     if not _reads_whole_source(coverage):
@@ -1093,6 +1116,8 @@ async def run_sync_task(
     # downstream processing can be correlated back to the run.
     run_sync_id = str(uuid4())
     run_sync_token = set_run_sync_id(run_sync_id)
+    # A permission write the run skips keeps it skipping to its end, whatever overlaps it (a reindex, say).
+    skip_scope_token = open_permission_skip_scope()
     run_stats = SyncRunStats()
     run_stats_token = bind_run_stats(run_stats)
     timeout_budget_token = bind_timeout_budget(GraphTimeoutBudget())
@@ -1170,9 +1195,7 @@ async def run_sync_task(
         except Exception as e:
             error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="clear_pending_resync")
         # The licence gate, before the source is read: raises (the run does not start) when it cannot be applied.
-        gate = getattr(connector, "data_entities_processor", None)
-        if not isinstance(gate, DataSourceEntitiesProcessor):
-            gate = None
+        gate = _access_gate(connector)
         if gate is not None:
             try:
                 can_lift = _reads_whole_source(_full_sync_coverage(connector))
@@ -1234,6 +1257,7 @@ async def run_sync_task(
                 # Logged, not raised: the finalizer below must still run.
                 error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="full_sync_tracking")
         reset_run_sync_id(run_sync_token)
+        close_permission_skip_scope(skip_scope_token)
         # Before the finalizer task copies the context: its writes are not the run's.
         reset_run_stats(run_stats_token)
         reset_timeout_budget(timeout_budget_token)
@@ -1308,6 +1332,7 @@ async def run_sync_task(
                     getattr(connector, "data_entities_processor", None), "org_id", None
                 ),
                 outcome=outcome,
+                access_gate=_access_gate(connector),
                 summary=(
                     _failed_run_summary(connector, error) if error is not None
                     else getattr(connector, "last_sync_summary", None)

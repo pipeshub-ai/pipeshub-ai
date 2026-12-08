@@ -7,6 +7,7 @@ import json
 import logging
 import logging.config
 import os
+import re
 import subprocess
 import sys
 import time
@@ -20,6 +21,7 @@ from pydantic import BaseModel, Field, ValidationError
 from app.utils import log_redaction
 from app.utils.log_redaction import (
     REDACTED,
+    WITHHELD,
     log_safe_validation_errors,
     redact_secrets_in_text,
 )
@@ -834,8 +836,9 @@ def test_every_service_installs_redaction_at_startup() -> None:
     """uvicorn replaces its handlers after app.utils.logger is imported, so
     each service's lifespan must install redaction again."""
     app_dir = Path(__file__).resolve().parents[3] / "app"
-    mains = sorted(p for p in app_dir.glob("*_main.py") if "uvicorn.run" in p.read_text())
-    assert len(mains) >= 7
+    # A service that serves through app.utils.uvicorn_launcher calls run_uvicorn rather than uvicorn.run itself.
+    mains = sorted(p for p in app_dir.glob("*_main.py") if re.search(r"uvicorn\.run\(|run_uvicorn\(", p.read_text()))
+    assert len(mains) >= 8
     for path in mains:
         tree = ast.parse(path.read_text())
         lifespans = [n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "lifespan"]
@@ -906,3 +909,217 @@ class TestRedactErrorForLog:
 
         out = redact_error_for_log("GET https://gen.example/v1?key=AIzaSyA1234567890abcdefghijklmnopqrstuv failed" + "x" * 2000)
         assert out.startswith("GET [url] failed") and "AIza" not in out and len(out) == 1000
+
+
+class TestRedactValues:
+    def test_overlapping_values_are_masked_as_one(self) -> None:
+        from app.utils.log_redaction import redact_values
+
+        long_key = "123q7Rz2mXv9LpT4wKsN3bY"
+        masked = redact_values("key abc123q7Rz2mXv9LpT4wKsN3bY refused", ("abc123", long_key))
+
+        assert masked == "key [REDACTED] refused"
+
+    @pytest.mark.parametrize(("value", "in_url"), [
+        ("q7Rz2mXv9L?pT4w KsN3bY", "q7Rz2mXv9L%3FpT4w%20KsN3bY"),
+        ("q7Rz2mXv9L?pT4w KsN3bY", "q7Rz2mXv9L%3fpT4w%20KsN3bY"),
+        ("q7Rz2mXv9L?pT4w+KsN3bY", "q7Rz2mXv9L%3FpT4w+KsN3bY"),
+        ("q7Rz2mXv9L?pT4w KsN3bY", "q7Rz2mXv9L%3FpT4w+KsN3bY"),  # a form writes a space as `+`
+        ("q7Rz2mXv9L?pT4w+KsN3bY", "q7Rz2mXv9L%3FpT4w%2BKsN3bY"),
+        ("q7Rz2mXv9L/pT4w?KsN3bY", "q7Rz2mXv9L%2fpT4w%3FKsN3bY"),  # hex case mixed within the value
+        ("q7Rz2mXv9L?pT4w[KsN3bY", "q7Rz2mXv9L%3FpT4w[KsN3bY"),
+        ("q7Rz2mXv9L%?pT4wKsN3bY", "q7Rz2mXv9L%%3FpT4wKsN3bY"),
+        ("pässwörd-q7Rz2mXv9L", "p%C3%A4ssw%c3%b6rd-q7Rz2mXv9L"),
+        ("q7Rz2m%41Xv9L?pT4wKsN3bY", "q7Rz2m%41Xv9L%3FpT4wKsN3bY"),  # the value holds an escape itself
+        ("q7Rz2m%41Xv9L?pT4wKsN3bY", "q7Rz2m%2541Xv9L%3FpT4wKsN3bY"),
+        ("q7Rz%41mXv%42LpT4wKsN3bY", "q7Rz%2541mXv%42LpT4wKsN3bY"),  # one of its own escapes encoded, one not
+        ("a%41b%42c%43d%44e%45f", "a%41b%42c%2543d%44e%45f"),  # past four of them, still each its own way
+        ("q7Rz%2541mXv%42Lp%43T4%44wK%45sN3bY", "q7Rz%2541mXv%2542Lp%43T4%44wK%45sN3bY"),  # `%2541` in the value
+        ("q7Rz%2541mXv%42Lp%43T4%44wK%45sN3bY", "q7Rz%252541mXv%2542Lp%2543T4%2544wK%2545sN3bY"),  # all of it quoted
+        ("q7Rz9%9%41|?ZX", "q7Rz9%259A%7C%3FZX"),  # a server decoded it, then quoted the `%` it left
+    ])
+    def test_a_value_a_url_holds_percent_encoded_is_masked(self, value: str, in_url: str) -> None:
+        from app.utils.log_redaction import redact_values
+
+        masked = redact_values(f"no access to https://mcp.example.com/keys/{in_url}/mcp", (value,))
+
+        assert masked == "no access to https://mcp.example.com/keys/[REDACTED]/mcp"
+
+    @pytest.mark.parametrize(("text", "value", "expected"), [
+        # Occurrences that overlap.
+        ("%61%62%63%61%62%63%61%62%63", "abc%61bc", "[REDACTED]"),
+        ("abcd%61bcd%61", "abcd%61", "[REDACTED]"),
+        ("abaX%61%62%61%58%61%62%61", "aba%58aba", "[REDACTED]"),
+        # A server that decoded the value before it echoed it, or wrote its space as `+`.
+        ("secret+key", "secret%20key", "[REDACTED]"),
+        ("hello+world+token", "hello%20world%20token", "[REDACTED]"),
+        ("q7Rz2mAXv9L%3F", "q7Rz2m%41Xv9L?", "[REDACTED]"),
+        # A form under 4 characters only where the text spelled it with an escape.
+        ("rejected x%6B%39zy", "%6B9z", "rejected x[REDACTED]y"),
+        ("the table is invalid %20", "a%62", "the table is invalid %20"),
+        ("the table is invalid", "a%62", "the table is invalid"),
+        # A text with no escape at all still holds a value a server decoded.
+        ("rejected q7RzAmXv9L", "q7Rz%41mXv9L", "rejected [REDACTED]"),
+        ("q7Rz2mAXv9L?", "q7Rz2m%41Xv9L?", "[REDACTED]"),
+        ("secret key", "secret%20key", "[REDACTED]"),
+        # Counted by escapes, not by width: `界` is three bytes and one character.
+        ("rejected 界界%78", "界界x", "rejected [REDACTED]"),
+        # Decoded once by the server, with a `%` left that a decoded view would read as an escape.
+        ("invalid token abc%9AdefXYZ12", "abc%9%41defXYZ12", "invalid token [REDACTED]"),
+        ("q7Rz9%9A|?ZX", "q7Rz9%9%41|?ZX", "[REDACTED]"),
+        # Each escape encoded a different number of times.
+        ("rejected q7Rz%252541%2541", "q7Rz%2541%2541", "rejected [REDACTED]"),
+        ("rejected q7Rz%2541%252541", "q7Rz%2541%2541", "rejected [REDACTED]"),
+        ("rejected q7Rz%2541%252541%25252541", "q7Rz%2541%2541%2541", "rejected [REDACTED]"),
+        ("rejected q7Rz%252541%2542%43%44%45", "q7Rz%2541%42%43%44%45", "rejected [REDACTED]"),
+        # The characters of an escape encoded themselves: `%25%32%35%34%31` is `%2541`.
+        ("rejected q7Rz%25%32%35%34%31%252541", "q7Rz%2541%2541", "rejected [REDACTED]"),
+        (
+            "rejected q7Rz%25%32%35%34%31%252541%42%43%44", "q7Rz%2541%2541%42%43%44", "rejected [REDACTED]",
+        ),
+        ("rejected q7Rz%252541mXv9L%3FKsN3bY", "q7Rz%2541mXv9L?KsN3bY", "rejected [REDACTED]"),
+        # A `+` of the value read as a space by the server.
+        ("secret key", "secret+key", "[REDACTED]"),
+        ("secret%20key", "secret+key", "[REDACTED]"),
+        # Decoded by the server, then each byte encoded a different number of times.
+        ("rejected %3D%26%2525253F%252525259a2%255Ca%25255D", "=&?%9%612\\a]", "rejected [REDACTED]"),
+        ("prefix t%61%62le", "a%62", "prefix t[REDACTED]le"),
+        # Overlapping candidates: the plain `aba` that the escape check drops does not hide the next.
+        ("ab%61%62a", "a%62a", "[REDACTED]"),
+        ("aba%62%61", "a%62a", "ab[REDACTED]"),
+        # A long value that decodes to under 4 characters, echoed decoded: masked where it stands alone.
+        ("rejected k9z", "%6B9z", "rejected [REDACTED]"),
+        ("rejected k9z.", "%6B9z", "rejected [REDACTED]."),
+        ("the k9zone is down", "%6B9z", "the k9zone is down"),
+    ])
+    def test_a_value_with_its_own_escapes_is_found_at_every_occurrence(self, text: str, value: str, expected: str) -> None:
+        from app.utils.log_redaction import redact_values
+
+        assert redact_values(text, (value,)) == expected
+
+    @pytest.mark.parametrize(("text", "value", "expected"), [
+        ("prefix k9%3F suffix", "k9?", "prefix [REDACTED] suffix"),
+        ("rejected %6B9z", "k9z", "rejected [REDACTED]"),
+        ("rejected %6B%39%7A", "k9z", "rejected [REDACTED]"),
+        ("rejected k9%2F", "k9/", "rejected [REDACTED]"),
+        ("rejected ok%39zz", "k9z", WITHHELD),
+        ("HTTP 401 from /a%20b", "1", "HTTP 401 from /a%20b"),
+        ("rejected x%6B%39zy", "%6B9z", "rejected x[REDACTED]y"),  # long as sent, though it decodes to 3
+        ("rejected xä9xy", "ä9x", WITHHELD),
+        ("rejected ä9x", "ä9x", "rejected [REDACTED]"),
+        ("rejected x%C3%A49xy", "ä9x", WITHHELD),
+        ("xx" + "ä9x".encode().decode("latin-1") + "yy", "ä9x", WITHHELD),  # its UTF-8 bytes read as Latin-1
+        ("xx" + "ä9x".encode().decode("latin-1") + "yy %20", "ä9x", WITHHELD),
+        ("the table is invalid %20", "a%62", "the table is invalid %20"),  # a plain `ab` is not its `%62`
+    ])
+    def test_a_short_value_follows_the_same_rules_when_encoded(self, text: str, value: str, expected: str) -> None:
+        from app.utils.log_redaction import redact_values
+
+        assert redact_values(text, (value,)) == expected
+
+    def test_a_value_is_masked_in_every_encoding_a_server_echoes(self) -> None:
+        """Seeded random values (own escapes, `%`, `?`, `#`, `+`, spaces, non-ASCII) in each way a
+        server can echo them; none may survive."""
+        import random
+        import re
+        import urllib.parse
+
+        from app.utils.log_redaction import redact_values
+
+        def some_characters(text: str) -> str:
+            return "".join(urllib.parse.quote(c, safe="") if rng.random() < 0.5 else c for c in text)
+
+        def mixed_hex(text: str) -> str:
+            return re.sub(r"%[0-9A-F]{2}", lambda m: m.group() if rng.random() < 0.5 else m.group().lower(), text)
+
+        encodings = {
+            "raw": lambda v: v,
+            "quote": lambda v: urllib.parse.quote(v, safe=""),
+            "quote, default safe": urllib.parse.quote,
+            "form": urllib.parse.quote_plus,
+            "mixed hex case": lambda v: mixed_hex(urllib.parse.quote(v, safe="")),
+            "some characters": lambda v: "".join(
+                urllib.parse.quote(c, safe="") if rng.random() < 0.5 else c for c in v
+            ),
+            "decoded, then quoted": lambda v: urllib.parse.quote(urllib.parse.unquote(v), safe=""),
+            "decoded": urllib.parse.unquote,
+            "decoded as a form": urllib.parse.unquote_plus,
+            "some characters, two or three times": lambda v: some_characters(some_characters(
+                some_characters(v) if rng.random() < 0.5 else v,
+            )),
+            "decoded as a form, then quoted": lambda v: urllib.parse.quote(urllib.parse.unquote_plus(v), safe=""),
+            "each escape encoded 1 to 3 times": lambda v: re.sub(
+                "%", lambda _: "%" + "25" * rng.randint(0, 2), urllib.parse.quote(v, safe=""),
+            ),
+            "decoded, then each byte encoded 1 to 3 times": lambda v: re.sub(
+                "%", lambda _: "%" + "25" * rng.randint(0, 2), urllib.parse.quote(urllib.parse.unquote(v), safe=""),
+            ),
+        }
+        rng = random.Random(7)
+        leaks = []
+        for _ in range(300):
+            value = "".join(rng.choice("abcXYZ0129%?# +/&=[]|^\\äé") for _ in range(rng.randint(8, 18)))
+            if rng.random() < 0.4:
+                # A literal `%` can sit right before one: `9%9%41` decodes to `9%9A`.
+                value = value[:3] + rng.choice(["", "%", "%9"]) + "%" + rng.choice("2456") + rng.choice("1AbE") + value[3:]
+            value = value.strip() or "abcdefgh"
+            for name, encode in encodings.items():
+                if name.startswith("decoded") and "\ufffd" in urllib.parse.unquote(value):
+                    continue  # not UTF-8 once decoded, so no server echoes it that way
+                masked = redact_values(f"rejected {encode(value)} for project PA", (value,))
+                if masked not in (f"rejected {REDACTED} for project PA", WITHHELD):
+                    leaks.append((name, value, masked))
+
+        assert leaks == []
+
+    def test_a_text_too_deep_to_decode_is_withheld(self) -> None:
+        from app.utils.log_redaction import redact_values
+
+        prefix = "q7Rz2mXv9LpT4wKsN3bY"
+        # Each pass decodes the last `%31` to `1`, so `%4%3...%31` is `%41` after ten passes.
+        for blocks, expected in ((8, f"rejected {REDACTED}"), (9, WITHHELD), (20, WITHHELD)):
+            assert redact_values(f"rejected {prefix}%4{'%3' * blocks}1", (prefix + "A",)) == expected
+        assert redact_values("the table is 100%25 full", ("q7Rz2mXv9L",)) == "the table is 100%25 full"
+
+    @pytest.mark.parametrize("repeated", ["Q", "%51"])
+    def test_a_repetitive_value_in_a_long_text_takes_linear_time(self, repeated: str) -> None:
+        from app.utils.log_redaction import redact_values
+
+        text = repeated * 200_000 + " tail"
+
+        def seconds(value_chars: int) -> float:
+            started = time.perf_counter()
+            assert redact_values(text, ("Q" * value_chars,)) == "[REDACTED] tail"
+            return time.perf_counter() - started
+
+        control = min(seconds(1_024) for _ in range(3))
+        long_value = min(seconds(16_384) for _ in range(3))
+        # Timed against a control on the same machine: a scan that compares the whole value at every
+        # position takes 16 times as long for a value 16 times as long; a linear one about the same.
+        assert long_value < 4 * control + 0.05
+
+    @pytest.mark.parametrize(
+        ("text", "value", "expected"),
+        [
+            ("x abcabcabc y", "abcabc", "x [REDACTED] y"),  # overlaps itself by a period
+            ("x abaXaba y", "abaXaba", "x [REDACTED] y"),
+            ("x abaXabaXaba y", "abaXaba", "x [REDACTED] y"),  # overlaps itself by a border
+            ("abaX abaX", "abaX", "[REDACTED] [REDACTED]"),
+            ("aaaa aaaaa", "aaaa", "[REDACTED] [REDACTED]"),
+        ],
+    )
+    def test_overlapping_occurrences_of_one_value_are_masked_as_one(self, text: str, value: str, expected: str) -> None:
+        from app.utils.log_redaction import redact_values
+
+        assert redact_values(text, (value,)) == expected
+
+    def test_a_value_is_found_as_a_json_string_holds_it(self) -> None:
+        from app.utils.log_redaction import redact_values
+
+        token = 'q7Rz"2m\\Xv9L\u00e9'
+        echoed = json.dumps({"message": f"bad token {token}"}, ensure_ascii=False)
+
+        masked = redact_values(echoed, (token,))
+
+        assert masked == '{"message": "bad token [REDACTED]"}'
+        assert redact_values(json.dumps({"m": token}), (token,)) == '{"m": "[REDACTED]"}'

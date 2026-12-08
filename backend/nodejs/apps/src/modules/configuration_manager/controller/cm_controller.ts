@@ -187,6 +187,11 @@ import {
 import { modelDisplayName } from '../utils/model-display-name';
 import { unavailableBeforeCheck } from '../utils/health-check-relay';
 import { currentOrgContext } from '../../../libs/context/orgContext';
+import {
+  assertLocalityDeclarable,
+  localityRemovedWarning,
+  revalidateLocality,
+} from '../../ai_mode/locality-declaration';
 
 const logger = Logger.getInstance({
   service: 'ConfigurationManagerController',
@@ -1145,6 +1150,7 @@ const labsDecision = (save: {
   notices?: unknown;
   agentHarness?: unknown;
   dataRetention?: unknown;
+  responseLanguage?: unknown;
 }): { decided: Record<string, unknown>; paths: string[] } => {
   const decided = Object.fromEntries(
     Object.entries(save).filter(([, value]) => value !== undefined),
@@ -1176,6 +1182,7 @@ export const setPlatformSettings =
         notices,
         agentHarness,
         dataRetention,
+        responseLanguage,
         expected,
       } = req.body as PlatformSettingsSave;
       if (
@@ -1216,6 +1223,7 @@ export const setPlatformSettings =
         notices,
         agentHarness,
         dataRetention,
+        responseLanguage,
       });
       const { result } = await controlPlane.run(
         { orgId, actor: actorRefOfUser(String(req.user?.userId)) },
@@ -1229,6 +1237,7 @@ export const setPlatformSettings =
                 notices,
                 agentHarness,
                 dataRetention,
+                responseLanguage,
                 expected,
               }),
             ),
@@ -3222,6 +3231,17 @@ export const createAIModelsConfig =
       }
       aiConfig.llm = aiConfig.llm ?? [];
       aiConfig.embedding = aiConfig.embedding ?? [];
+      const submitted = aiConfig as AIModelsConfig;
+      for (const modelType of AI_MODEL_TYPES) {
+        for (const entry of submitted[modelType] ?? []) {
+          assertLocalityDeclarable(
+            entry.locality,
+            modelType,
+            entry.provider,
+            entry.configuration,
+          );
+        }
+      }
 
       // Handle LLM health check
       if (aiConfig.llm.length > 0) {
@@ -3308,10 +3328,16 @@ export const createAIModelsConfig =
         });
       }
 
+      // Only the model lists are replaced: the stored mode and role
+      // assignments live in the same document and this body cannot set them.
       await aiModelsRepository(keyValueStoreService, save, req, [
         'embedding',
         'llm',
-      ]).replace(aiConfig);
+      ]).mutate((doc) => {
+        for (const modelType of AI_MODEL_TYPES) {
+          doc[modelType] = submitted[modelType] ?? [];
+        }
+      });
 
       // Notify other services about the new AI config. The initial config
       // may include LLM and/or embedding models; fire a separate event per
@@ -3829,6 +3855,7 @@ export const addAIModelProvider =
         isDefault = false,
         isReasoning = false,
         contextLength,
+        locality,
       } = req.body;
 
       // Validate required fields
@@ -3847,6 +3874,8 @@ export const addAIModelProvider =
         });
         return;
       }
+
+      assertLocalityDeclarable(locality, modelType, provider, configuration);
 
       const healthCheckPayload: Record<string, unknown> = {
         provider,
@@ -3929,6 +3958,7 @@ export const addAIModelProvider =
           isReasoning,
           contextLength,
           ...(modelFriendlyName && { modelFriendlyName }),
+          ...(locality === 'local' ? { locality: 'local' as const } : {}),
         };
 
         if (isDefault) {
@@ -4021,6 +4051,7 @@ export const updateAIModelProvider =
         isReasoning = false,
         isDefault = false,
         contextLength,
+        locality,
       } = req.body;
 
       // Validate required fields
@@ -4141,6 +4172,14 @@ export const updateAIModelProvider =
         restorable(targetModel.configuration as Record<string, unknown>),
       );
 
+      // Checked as the stored type and provider: those are what the save keeps.
+      assertLocalityDeclarable(
+        locality,
+        targetModelType,
+        targetModel.provider,
+        mergedConfiguration,
+      );
+
       const healthCheckPayload: Record<string, unknown> = {
         provider,
         configuration: mergedConfiguration,
@@ -4241,6 +4280,7 @@ export const updateAIModelProvider =
       // Set inside the mutate callback, so assert boolean to stop narrowing to false.
       let forwardingCredentialsCleared = false as boolean;
       let movedDuringCheck = false as boolean;
+      let localityRemoved = false as boolean;
       try {
         saved = await aiModelsRepository(keyValueStoreService, save, req, [
           targetModelType,
@@ -4286,6 +4326,15 @@ export const updateAIModelProvider =
           if (modelFriendlyName !== undefined) {
             current.model.modelFriendlyName = modelFriendlyName;
           }
+          if (locality === 'local') {
+            current.model.locality = 'local';
+          } else if (locality === null) {
+            delete current.model.locality;
+          }
+          // A mark the request left alone is kept only while the endpoint stays local.
+          localityRemoved =
+            locality === undefined &&
+            revalidateLocality(current.modelType, current.model);
           if (isDefault) {
             for (const config of latest[current.modelType] ?? []) {
               if (config.modelKey !== modelKey) {
@@ -4358,6 +4407,7 @@ export const updateAIModelProvider =
             ? { forwardingCredentialsCleared: true }
             : {}),
         },
+        ...(localityRemoved ? { warnings: [localityRemovedWarning] } : {}),
       });
     } catch (error: any) {
       const handleError = handleBackendError(error, 'update AI model provider');
@@ -5082,6 +5132,7 @@ export const getWebSearchProviders =
           status: 'success',
           providers: [],
           configured: false,
+          enabled: true,
           settings: DEFAULT_WEB_SEARCH_SETTINGS,
           message: 'No web search providers found',
         });
@@ -5112,11 +5163,14 @@ export const getWebSearchProviders =
           : p,
       );
       const settings = normalizeWebSearchSettings(webSearchConfig.settings);
+      const enabled = webSearchConfig.enabled !== false;
 
       res.status(200).json({
         status: 'success',
         providers,
-        configured: isWebSearchConfigured(storedProviders),
+        // Chat reads this to allow its web search switch, so a disabled search is not configured.
+        configured: enabled && isWebSearchConfigured(storedProviders),
+        enabled,
         settings,
         message: 'Web search providers retrieved successfully',
       });
@@ -5129,7 +5183,7 @@ export const updateWebSearchSettings =
   (keyValueStoreService: KeyValueStoreService) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
-      const { includeImages, maxImages } = req.body;
+      const { includeImages, maxImages, enabled } = req.body;
       const configManagerConfig = loadConfigurationManagerConfig();
 
       // Use Compare-and-Set (CAS) pattern with retries to prevent race conditions
@@ -5161,7 +5215,10 @@ export const updateWebSearchSettings =
           webSearchConfig.settings,
         );
         normalizedSettings = normalizeWebSearchSettings({
-          includeImages,
+          includeImages:
+            typeof includeImages === 'boolean'
+              ? includeImages
+              : existingSettings.includeImages,
           maxImages:
             typeof maxImages === 'number'
               ? maxImages
@@ -5169,6 +5226,7 @@ export const updateWebSearchSettings =
         });
 
         webSearchConfig.settings = normalizedSettings;
+        if (typeof enabled === 'boolean') webSearchConfig.enabled = enabled;
 
         const encryptedUpdatedConfig = EncryptionService.getInstance(
           configManagerConfig.algorithm,

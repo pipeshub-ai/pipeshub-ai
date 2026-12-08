@@ -49,6 +49,7 @@ def _app_user(sid: str, active: bool = True) -> AppUser:
 def _processor(stored_ids: list[str]) -> tuple[MagicMock, dict]:
     stored = {sid: _app_user(sid) for sid in stored_ids}
     proc = MagicMock()
+    proc.skips_permission_writes = AsyncMock(return_value=False)
     proc.org_id = "org"
     proc.on_new_app_users = AsyncMock()
     proc.on_new_user_groups = AsyncMock()
@@ -578,6 +579,8 @@ def _outlook_run(c: OutlookConnector) -> tuple[AsyncMock, AsyncMock]:
     c._sync_user_groups, c._sync_group_conversations = groups, conversations
     c._reinitialize_client_if_needed = AsyncMock()
     c.external_outlook_client = MagicMock()
+    c._list_shared_mailboxes = AsyncMock(return_value=None)
+    c._known_shared_mailbox_ids = AsyncMock(return_value=set())
 
     async def no_mail(*_a: object, **_k: object):  # noqa: ANN202
         return

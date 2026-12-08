@@ -190,6 +190,36 @@ describe('Connector routes over HTTP', () => {
     })
   })
 
+  describe('GET /:connectorId/deletion', () => {
+    const PATH = `/api/v1/connectors/${CONNECTOR_ID}/deletion`
+
+    it('forwards the call with the caller\'s own token and returns the progress as it comes', async () => {
+      const progress = { connectorId: CONNECTOR_ID, status: 'DELETING', startedAt: 1, recordsLeft: 40, retry: null }
+      h.backend.on('GET', PATH, { status: 200, body: progress })
+
+      const r = await call(h, 'GET', `/${CONNECTOR_ID}/deletion`, sessionToken(h, admin))
+
+      expect(r.status).to.equal(200)
+      expect(r.body).to.deep.equal(progress)
+      expect(single(h.backend.callsTo('GET', PATH)).headers.authorization).to.match(/^Bearer /)
+    })
+
+    it('passes on the 404 of a connector that is gone', async () => {
+      h.backend.on('GET', PATH, { status: 404, body: { detail: 'This connector was removed, or you no longer have access.' } })
+
+      const r = await call(h, 'GET', `/${CONNECTOR_ID}/deletion`, sessionToken(h, member))
+
+      expect(r.status).to.equal(404)
+    })
+
+    it('rejects a request with no token without asking the connector service', async () => {
+      const r = await call(h, 'GET', `/${CONNECTOR_ID}/deletion`)
+
+      expect(r.status).to.equal(401)
+      expect(h.backend.calls).to.have.length(0)
+    })
+  })
+
   describe('PATCH /:connectorId/permissions/filter', () => {
     const PATH = `/api/v1/connectors/${CONNECTOR_ID}/permissions/filter`
 
@@ -563,18 +593,38 @@ describe('Connector routes over HTTP', () => {
 
       const r = await call(h, 'GET', '/oauth/callback?code=c1&state=s1&baseUrl=https%3A%2F%2Fapp.acme.test', sessionToken(h, member))
 
-      expect(r.status).to.equal(200)
+      expect(r.status).to.equal(400)
       expect(r.body).to.deep.equal({
         redirectUrl: 'https://app.acme.test/connectors/done',
         success: false,
         error: 'invalid_state',
         errorMessage: 'The sign-in link expired. Start connecting again.',
+        message: 'The sign-in link expired. Start connecting again.',
       })
       const forwarded = single(h.backend.calls)
       expect(forwarded.query.get('code')).to.equal('c1')
       expect(forwarded.query.get('state')).to.equal('s1')
       expect(forwarded.query.get('base_url')).to.equal('https://app.acme.test')
     })
+
+    for (const [error, status] of [['server_error', 400], ['temporarily_unavailable', 503]] as const) {
+      it(`answers ${status}, not 200, when the connector service reports ${error}`, async () => {
+        h.backend.on('GET', '/api/v1/connectors/oauth/callback', {
+          status: 200,
+          body: {
+            redirect_url: 'https://app.acme.test/connectors/oauth/callback?oauth_error=' + error,
+            success: false,
+            error,
+            error_message: 'The sign-in could not be completed.',
+          },
+        })
+
+        const r = await call(h, 'GET', '/oauth/callback?code=c1&state=s1', sessionToken(h, member))
+
+        expect(r.status).to.equal(status)
+        expect(r.body).to.include({ success: false, error, message: 'The sign-in could not be completed.' })
+      })
+    }
 
     it('marks a successful sign-in', async () => {
       h.backend.on('GET', '/api/v1/connectors/oauth/callback', {

@@ -415,6 +415,13 @@ async def _by_external_id(w: _World, visibility: RecordVisibility) -> set[str]:
     return found
 
 
+async def _by_connector_external_ids(w: _World, visibility: RecordVisibility) -> set[str]:
+    found = await w.graph.get_records_by_connector_external_ids(
+        w.connector_id, [w.ext("live"), w.ext("trashed"), w.ext("live")], visibility=visibility,
+    )
+    return {record.id for record in found.values()}
+
+
 async def _by_status(w: _World, visibility: RecordVisibility) -> set[str]:
     return _ids(await w.graph.get_records_by_status(
         w.org_id, w.connector_id, [ProgressStatus.FAILED.value], visibility=visibility,
@@ -459,6 +466,7 @@ async def _by_revision(w: _World, visibility: RecordVisibility) -> set[str]:
 
 PARAM_PROBES = {
     "get_record_by_external_id": (_by_external_id, {"live"}, {"trashed"}),
+    "get_records_by_connector_external_ids": (_by_connector_external_ids, {"live"}, {"trashed"}),
     "get_records_by_status": (_by_status, {"live_failed"}, {"trashed_failed"}),
     "get_records_by_parent": (
         _by_parent,
@@ -486,6 +494,7 @@ EXERCISED_HERE: dict[str, str] = {
     "filter_accessible_record_ids": "test_search_permission_checks",
     "get_records_by_record_group": "test_reindex_walks",
     "get_records_by_parent_record": "test_reindex_walks",
+    "sample_record_ids_in_group": "test_reindex_walks",
     "get_records_owned_by": "test_an_owners_records",
     "get_linked_records": "test_linked_records",
     "get_kb_children": "test_kb_listings",
@@ -935,6 +944,8 @@ async def test_reindex_walks(world: _World) -> None:
     g = world.graph
     in_group = await g.get_records_by_record_group(world.record_group_id, world.connector_id, world.org_id, 0)
     assert _ids(in_group) == {world.ids["live_shared"]}
+    kind = in_group[0].record_type.value
+    assert await g.sample_record_ids_in_group(world.record_group_id, world.connector_id, world.org_id, kind, 5) == [world.ids["live_shared"]]
     under = _ids(await g.get_records_by_parent_record(world.ids["ref_trash_q"], world.connector_id, world.org_id, 1))
     assert world.ids["live"] in under and world.ids["trashed"] not in under
 

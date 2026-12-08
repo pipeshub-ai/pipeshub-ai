@@ -45,6 +45,38 @@ sql_extension = default_sql_extension
 agent_caller_policy = default_agent_caller_policy
 
 
+async def extra_request_scopes(
+    graph_provider: "IGraphDBProvider",
+    user_key: str,
+    org_id: str,
+    filters: "Mapping[str, Any] | None",
+) -> "list[RowScope]":
+    """Further scopes a cited record must lie in, each deciding by a test of the row (``RowScope.admits``)
+    rather than by an expanded set of ids. They are ANDed with the selection and the bounds. None here."""
+    return []
+
+
+async def extra_vector_narrowing(
+    graph_provider: "IGraphDBProvider",
+    org_id: str,
+    user_key: str,
+    filters: "Mapping[str, Any] | None",
+) -> "VectorNarrowing | None":
+    """One more condition for the vector filter (``VectorNarrowing``: a field and its values), ANDed in so it only narrows: the access
+    check still decides every hit. None here: the filter is what the containers and the selection make it."""
+    return None
+
+
+async def row_ancestors(
+    graph_provider: "IGraphDBProvider",
+    org_id: str,
+    rows: "Sequence[Mapping[str, Any]]",
+) -> "dict[str, list[str]]":
+    """The ids above each row, by row id: its parents, the folders and groups on the way up, and its app. Asked once
+    for a whole batch of rows, and only when a scope sets ``needs_ancestors`` (see ``RowScope``). None here."""
+    return {}
+
+
 def sa_forces_org_sharing() -> bool:
     """Service-account agents are always shared with the whole org."""
     return True
@@ -178,9 +210,9 @@ def get_data_entities_processor_cls():
 
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
-    from fastapi import FastAPI
+    from fastapi import FastAPI, Request
     from langchain_core.embeddings import Embeddings
     from langchain_core.language_models.chat_models import BaseChatModel
 
@@ -189,7 +221,11 @@ if TYPE_CHECKING:
     from app.agents.agent_loop.skills.graph_store import GraphSkillStore
     from app.agents.registry.toolset_registry import ToolsetRegistry
     from app.config.configuration_service import ConfigurationService
-    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.modules.retrieval.selection_scope import VectorNarrowing
+    from app.services.graph_db.interface.graph_db_provider import (
+        IGraphDBProvider,
+        RowScope,
+    )
     from app.services.janitor.org_redis_keys import OrgRedisKeyPurger
     from app.services.janitor.task import JanitorTask
     from app.services.messaging.consumer_concurrency import AdmissionBacklog
@@ -269,6 +305,27 @@ async def startup_embedding_configs(config_service: "ConfigurationService") -> l
 
     ai_models = await config_service.get_config(config_node_constants.AI_MODELS.value, use_cache=False)
     return (ai_models or {}).get("embedding") or []
+
+
+async def read_effective_ai_models(
+    config_service: "ConfigurationService", org_id: str, *, max_age_seconds: float
+) -> dict | None:
+    """The AI models document that applies to ``org_id``, as the AI-mode resolver reads it: through the config
+    cache, no older than ``max_age_seconds``, and raising when the store cannot be read (an outage is never read as
+    "nothing saved"). ``None`` when nothing is saved; a stored value that is not an object raises too.
+
+    OSS: the deployment's one document. An edition may answer another document for the org; it must be the one
+    Node's ``readStoredAiModelsConfig`` answers for that org, so both sides see the same mode.
+    """
+    from app.config.constants.service import config_node_constants
+
+    document = await config_service.get_config(
+        config_node_constants.AI_MODELS.value, use_cache=True, max_age_seconds=max_age_seconds, raise_on_error=True
+    )
+    if document is None or isinstance(document, dict):
+        return document
+    # A document that is not an object holds no readable mode: a failed read, never "nothing saved" (cloud).
+    raise ValueError("the stored AI model settings are not a JSON object")
 
 
 def get_group_membership_resolver(container: Any) -> "GroupMembershipResolver":  # noqa: ANN401 - an untyped dependency-injection object
@@ -389,3 +446,10 @@ def org_purge_extension(app_container: Any) -> "OrgPurgeExtension":  # noqa: ANN
     from app.services.principal_lifecycle.org_purge import OrgPurgeExtension
 
     return OrgPurgeExtension()
+
+
+async def admit_reindex(
+    request: "Request", *, connector_id: str | None = None, record_id: str | None = None, depth: int = 0,
+) -> None:
+    """Called once a reindex has passed the caller's access checks, before it is queued. Raises
+    ``HTTPException`` to refuse it. OSS: admits every one."""

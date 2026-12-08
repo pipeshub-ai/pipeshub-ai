@@ -667,6 +667,15 @@ class TestOutageStatusFor:
     def test_no_cause(self) -> None:
         assert outage_status_for(self._wrapped(None)) is None
 
+    def test_a_refused_host_is_not_an_outage(self) -> None:
+        """A personal database connector pointed at a private host: the client wraps the guard's
+        refusal in a ConnectionError, which read as an outage (502, then a 500 "try again")."""
+        from app.utils.url_fetcher import HostCheckError
+
+        connect = ConnectionError("Failed to connect to PostgreSQL")
+        connect.__cause__ = HostCheckError("10.0.0.5 is not a public server address.")
+        assert outage_status_for(self._wrapped(connect)) is None
+
     def test_only_the_explicit_cause_counts(self) -> None:
         error = self._wrapped(None)
         error.__context__ = _httpx_status(503)
@@ -707,3 +716,35 @@ class TestIsSourceOutage:
         assert not is_source_outage(ConnectorInitError("Check the site URL."))
         assert not is_source_outage(HTTPException(503, "x"))
         assert not is_source_outage(KeyError("token-abc"))
+
+
+class TestStreamResponseContentType:
+    """The response header never carries a source's raw, possibly folded, MIME type."""
+
+    async def _chunks(self) -> AsyncGenerator[bytes, None]:
+        yield b"x"
+
+    def test_folded_mime_type_becomes_a_legal_header(self) -> None:
+        from app.utils.streaming import create_stream_record_response
+
+        response = create_stream_record_response(
+            self._chunks(), "sample.lic", mime_type="text/plain;\r\n name=sample.lic; charset=utf-8"
+        )
+        content_type = response.headers["content-type"]
+        assert "\r" not in content_type and "\n" not in content_type
+        assert content_type.startswith("text/plain")
+
+    def test_a_declared_charset_reaches_the_header(self) -> None:
+        from app.utils.streaming import create_stream_record_response
+
+        # Without it the server would declare these ISO-8859-1 bytes as UTF-8.
+        response = create_stream_record_response(
+            self._chunks(), "a.txt", mime_type="text/plain;\r\n name=a.txt; charset=iso-8859-1"
+        )
+        assert response.headers["content-type"] == "text/plain; charset=iso-8859-1"
+
+    def test_unusable_mime_type_falls_back_to_octet_stream(self) -> None:
+        from app.utils.streaming import create_stream_record_response
+
+        response = create_stream_record_response(self._chunks(), "f", mime_type="\r\n")
+        assert response.headers["content-type"] == "application/octet-stream"

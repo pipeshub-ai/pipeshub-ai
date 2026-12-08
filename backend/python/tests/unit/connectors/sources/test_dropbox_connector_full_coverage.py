@@ -214,6 +214,7 @@ def mock_data_entities_processor():
     proc.org_id = "org-123"
     proc.on_new_app_users = AsyncMock()
     proc.on_new_record_groups = AsyncMock()
+    proc.skips_permission_writes = AsyncMock(return_value=False)
     proc.on_new_records = AsyncMock()
     proc.on_new_user_groups = AsyncMock()
     proc.on_record_deleted = AsyncMock()
@@ -525,6 +526,32 @@ class TestProcessDropboxEntryBranches:
         )
         assert result is not None
         assert result.record.is_shared is True
+
+    @pytest.mark.parametrize(("explicit", "shared"), [(True, True), (False, False)])
+    async def test_unlicensed_a_file_with_members_still_counts_as_shared(self, connector, explicit, shared) -> None:
+        """No member is read without a licence key; Dropbox's own flag keeps the shared-items filter working."""
+        from app.ee.permission_sync.dropbox_access import DropboxGrants
+
+        entry = _make_file_entry()
+        entry.sharing_info = None
+        entry.has_explicit_shared_members = explicit
+        connector.data_entities_processor.skips_permission_writes = AsyncMock(return_value=True)
+        connector.data_source.files_get_temporary_link = AsyncMock(
+            return_value=_make_dropbox_response(success=True, data=MagicMock(link="https://tmp"))
+        )
+        connector.data_source.sharing_create_shared_link_with_settings = AsyncMock(
+            return_value=_make_dropbox_response(success=True, data=MagicMock(url="https://preview"))
+        )
+        connector.data_source.files_get_metadata = AsyncMock(
+            return_value=_make_dropbox_response(success=False, error="path/not_found/")
+        )
+        connector._convert_dropbox_permissions_to_permissions = AsyncMock(
+            return_value=DropboxGrants([], covered_emails=set())
+        )
+
+        result = await connector._process_dropbox_entry(entry, "user1", "user@test.com", "rg1", False)
+
+        assert result is not None and result.record.is_shared is shared
 
     async def test_permission_fetch_exception_leaves_no_direct_grants(self, connector) -> None:
         entry = _make_file_entry()
@@ -2352,8 +2379,8 @@ class TestCheckAndFetchUpdatedRecord:
 
         await connector._check_and_fetch_updated_record("org1", record)
         assert [c.kwargs for c in connector.data_source.files_get_metadata.call_args_list] == [
-            {"path": "ext:1", "team_member_id": "tm:1", "team_folder_id": "ns:1"},
-            {"path": "ext:1", "team_member_id": "tm:2", "team_folder_id": "ns:1"},
+            {"path": "ext:1", "include_has_explicit_shared_members": True, "team_member_id": "tm:1", "team_folder_id": "ns:1"},
+            {"path": "ext:1", "include_has_explicit_shared_members": True, "team_member_id": "tm:2", "team_folder_id": "ns:1"},
         ]
         assert connector._process_dropbox_entry.call_args.kwargs["user_id"] == "tm:2"
 
