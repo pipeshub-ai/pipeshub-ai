@@ -1,8 +1,10 @@
 """Unit tests for app.parsing_main — Parsing service FastAPI entrypoint."""
 
 import json
+from collections.abc import Iterator
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 
 
@@ -191,6 +193,238 @@ class TestHealthCheck:
             body = json.loads((await health_check()).body)
 
         assert body["cpu"]["pdf_raster_workers"] == 2
+
+
+class TestLiveness:
+    """``/health/live`` answers while the deep ``/health`` is stuck, and ``/health`` is bounded (parsing liveness)."""
+
+    @pytest.fixture(autouse=True)
+    def _clean_health_state(self) -> Iterator[None]:
+        from app import parsing_main
+
+        pending = getattr(parsing_main, "_PENDING_HEALTH_SECTIONS", {})
+        pending.clear()
+        yield
+        pending.clear()
+
+    @staticmethod
+    def _client() -> httpx.AsyncClient:
+        from app.parsing_main import app
+
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://parsing")
+
+    @staticmethod
+    def _registry() -> MagicMock:
+        registry = MagicMock()
+        registry.list_all_formats.return_value = {}
+        return registry
+
+    @staticmethod
+    def _stuck_governor(lock, calls: list[str]) -> MagicMock:
+        """A governor whose admission read waits on ``lock`` (the real one takes its state lock there)."""
+        governor = MagicMock()
+        governor.fleet_ceilings.heavy = 6
+
+        def admission_explain() -> dict:
+            calls.append("admission_explain")
+            if not lock.acquire(timeout=8):  # bounded, so a loop that waits here fails an assertion, not the suite
+                return {}
+            lock.release()
+            return {"pools": "explained"}
+
+        governor.admission_explain.side_effect = admission_explain
+        governor.stats.return_value = {"heavy": 6}
+        return governor
+
+    async def test_live_answers_while_a_parse_and_the_health_stats_are_busy(self) -> None:
+        """A parse holds the default executor, both health threads are taken, the state lock is held and a
+        ``/health`` is in flight: ``/health/live`` still answers at once."""
+        import asyncio
+        import threading
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        from app.parsing_main import app as parsing_main_app
+        from app.services.resource_governor.controller import _HEALTH_EXECUTOR
+
+        release = threading.Event()
+        state_lock = threading.Lock()
+        state_lock.acquire()
+        loop = asyncio.get_running_loop()
+        busy = ThreadPoolExecutor(max_workers=1)
+        loop.set_default_executor(busy)
+        parse = asyncio.ensure_future(asyncio.to_thread(release.wait, 30))
+        health_threads = [_HEALTH_EXECUTOR.submit(release.wait, 30) for _ in range(2)]
+        governor = self._stuck_governor(state_lock, [])
+        try:
+            with (
+                patch.object(parsing_main_app.state, "parser_registry", self._registry(), create=True),
+                patch.object(parsing_main_app.state, "governor", governor, create=True),
+            ):
+                async with self._client() as client:
+                    deep = asyncio.ensure_future(client.get("/health"))
+                    await asyncio.sleep(0.2)
+                    started = time.monotonic()
+                    live = await asyncio.wait_for(client.get("/health/live"), 5)
+                    elapsed = time.monotonic() - started
+                    assert live.status_code == 200
+                    assert live.json() == {"status": "alive"}
+                    assert elapsed < 1.0
+                    assert (await deep).status_code == 200
+        finally:
+            release.set()
+            state_lock.release()
+            for job in health_threads:
+                job.result(timeout=10)
+            await parse
+            busy.shutdown(wait=True)
+
+    def test_live_is_quick_while_deep_health_blocks(self) -> None:
+        """The real app under uvicorn, its own thread: the governor's admission read waits on a held lock while
+        several ``/health`` calls are in flight, and ``/health/live`` is timed from the moment it is SENT (from
+        another thread), so a handler that blocks the event loop cannot hide the delay by also delaying the timer."""
+        import socket
+        import threading
+        import time
+
+        import uvicorn
+
+        from app.parsing_main import app as parsing_main_app
+
+        state_lock = threading.Lock()
+        state_lock.acquire()
+        calls: list[str] = []
+        governor = self._stuck_governor(state_lock, calls)
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        server = uvicorn.Server(
+            uvicorn.Config(parsing_main_app, host="127.0.0.1", port=port, log_level="warning", lifespan="off")
+        )
+        runner = threading.Thread(target=server.run, daemon=True)
+        base = f"http://127.0.0.1:{port}"
+        deep: dict[int, tuple[float, int]] = {}
+
+        def ask_deep(index: int) -> None:
+            sent = time.monotonic()
+            reply = httpx.get(f"{base}/health", timeout=30)
+            deep[index] = (time.monotonic() - sent, reply.status_code)
+
+        callers = [threading.Thread(target=ask_deep, args=(index,)) for index in range(8)]
+        try:
+            with (
+                patch.object(parsing_main_app.state, "parser_registry", self._registry(), create=True),
+                patch.object(parsing_main_app.state, "governor", governor, create=True),
+                patch("app.parsing_main.lanes_health", return_value={"mode": "off"}),
+                patch("app.parsing_main.container"),
+            ):
+                runner.start()
+                for _ in range(200):
+                    if server.started:
+                        break
+                    time.sleep(0.05)
+                assert server.started, "the test server did not start"
+                for caller in callers:
+                    caller.start()
+                time.sleep(0.1)
+                lives = []
+                for _ in range(5):
+                    sent = time.monotonic()
+                    reply = httpx.get(f"{base}/health/live", timeout=60)
+                    lives.append((time.monotonic() - sent, reply.status_code, reply.json()))
+                    time.sleep(0.2)
+                for caller in callers:
+                    caller.join(30)
+                assert [(code, body) for _, code, body in lives] == [(200, {"status": "alive"})] * 5
+                assert max(seconds for seconds, _, _ in lives) < 1.5, lives
+                assert {code for _, code in deep.values()} == {200}
+                assert max(seconds for seconds, _ in deep.values()) < 5.0
+                assert calls == ["admission_explain"], "a pending section was submitted again"
+        finally:
+            state_lock.release()
+            server.should_exit = True
+            if runner.is_alive():
+                runner.join(10)
+
+    def test_live_handler_touches_no_state(self) -> None:
+        """The live route is a plain ``async def`` that awaits nothing and reads nothing but its own constant."""
+        import ast
+        import inspect
+        import textwrap
+
+        from app.parsing_main import app
+
+        routes = [route for route in app.routes if getattr(route, "path", None) == "/health/live"]
+        assert len(routes) == 1, "GET /health/live is not registered"
+        (function,) = ast.parse(textwrap.dedent(inspect.getsource(routes[0].endpoint))).body
+        assert isinstance(function, ast.AsyncFunctionDef)
+        tree = ast.Module(body=[*function.body], type_ignores=[])  # the body only: the decorator names ``app``
+        assert not [node for node in ast.walk(tree) if isinstance(node, (ast.Await, ast.AsyncFor, ast.AsyncWith))]
+        called = {
+            node.func.id for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        }
+        assert called == {"JSONResponse"}
+        names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+        assert names == {"JSONResponse"}, names
+        assert not [node for node in ast.walk(tree) if isinstance(node, ast.Attribute)]
+
+    async def test_deep_health_has_one_deadline_and_never_blocks_live(self) -> None:
+        """With the governor's lock held: ``/health`` answers inside 5 s, sections that finished keep their data,
+        the stuck one says "unavailable", a second ``/health`` does not resubmit it, and ``/health/live`` is quick.
+        Control: with the lock released the same call has everything."""
+        import asyncio
+        import threading
+        import time
+
+        from app import parsing_main
+        from app.parsing_main import app as parsing_main_app
+
+        state_lock = threading.Lock()
+        state_lock.acquire()
+        calls: list[str] = []
+        governor = self._stuck_governor(state_lock, calls)
+        try:
+            with (
+                patch.object(parsing_main_app.state, "parser_registry", self._registry(), create=True),
+                patch.object(parsing_main_app.state, "governor", governor, create=True),
+                patch("app.parsing_main.lanes_health", return_value={"mode": "off"}),
+                patch("app.parsing_main.container"),
+            ):
+                async with self._client() as client:
+                    started = time.monotonic()
+                    first = asyncio.ensure_future(client.get("/health"))
+                    await asyncio.sleep(0.1)
+                    live_started = time.monotonic()
+                    live = await client.get("/health/live")
+                    live_seconds = time.monotonic() - live_started
+                    response = await first
+                    assert time.monotonic() - started < 5.0
+                    body = response.json()
+                    assert response.status_code == 200
+                    assert body["status"] == "healthy"
+                    assert body["resource_governor"] == {"heavy": 6}
+                    assert body["lanes"] == {"mode": "off"}
+                    assert body["admission"] == {"error": "unavailable"}
+                    assert live.status_code == 200
+                    assert live_seconds < 1.0
+
+                    second_started = time.monotonic()
+                    second = await client.get("/health")
+                    assert time.monotonic() - second_started < 5.0
+                    assert second.json()["admission"] == {"error": "unavailable"}
+                    assert calls == ["admission_explain"], "a pending section was submitted again"
+
+                    state_lock.release()
+                    for _ in range(100):
+                        if not parsing_main._PENDING_HEALTH_SECTIONS:
+                            break
+                        await asyncio.sleep(0.05)
+                    final = (await client.get("/health")).json()
+                    assert final["admission"]["governor"] == {"pools": "explained"}
+                    assert final["resource_governor"] == {"heavy": 6}
+        finally:
+            if state_lock.locked():
+                state_lock.release()
 
 
 class TestPdfParserWiring:

@@ -23,7 +23,9 @@
 #   SMOKE_REQUIRE_USAGE=1  fail when docker-proxy does not serve
 #                   /_pipeshub/usage (an image older than the route skips it)
 
-#   APP_IMAGE       image to install (default pipeshubai/pipeshub-ai:slim)
+#   APP_IMAGE       image to install (default pipeshubai/pipeshub-ai:slim). One that exists in the local Docker
+#                   store (docker image inspect succeeds, e.g. built from this tree) is loaded into the cluster with
+#                   kind load and installed with pullPolicy IfNotPresent, so nothing is pulled
 #   SMOKE_HARDENED  1 installs the hardened profile (default 0: the chart's default profile)
 #   KIND_CLUSTER    cluster name (default pipeshub-helm-smoke-<pid>)
 #   SMOKE_PORT      local port for the port-forward (default 13001)
@@ -143,6 +145,15 @@ else
 fi
 kubectl config use-context "kind-${CLUSTER}" >/dev/null
 
+# An image built from this tree is in the local store and in no registry: the cluster cannot pull it, so it is loaded.
+# One that is only published is left to the node to pull.
+IMAGE_ARGS=()
+if docker image inspect "$APP_IMAGE" >/dev/null 2>&1; then
+  echo "${LOG_PREFIX}: loading the local image ${APP_IMAGE} into the cluster"
+  kind load docker-image "$APP_IMAGE" --name "$CLUSTER"
+  IMAGE_ARGS=(--set image.pullPolicy=IfNotPresent)
+fi
+
 helm dependency build "$CHART" >/dev/null
 
 # What the image can run (its ai.pipeshub.capabilities label), so the chart renders what that image supports: the
@@ -187,8 +198,9 @@ if ! helm install "$RELEASE" "$CHART" \
   --set neo4j.resources.requests.cpu=250m \
   --set qdrant.resources.requests.cpu=250m \
   --set arango.resources.requests.cpu=250m \
-  "${VARIANT_ARGS[@]}" \
+  ${VARIANT_ARGS[@]+"${VARIANT_ARGS[@]}"} \
   ${CAPABILITY_ARGS[@]+"${CAPABILITY_ARGS[@]}"} \
+  ${IMAGE_ARGS[@]+"${IMAGE_ARGS[@]}"} \
   --wait --timeout "$HELM_TIMEOUT"; then
   die "helm install did not become Ready within ${HELM_TIMEOUT}"
 fi
@@ -386,5 +398,37 @@ print("sidecar", json.dumps(body["sidecar"]))
 PY
   fi
 fi
+
+# The parsing service passes its liveness probe on the shallow /health/live route (the parsing_liveness step). Only an
+# image that lists live-probes in its label has the route; any other logs why the step did not run.
+parsing_liveness() {
+  local caps="$CAPABILITIES" path restarts ready pod
+  case ",${caps// /}," in
+    *,live-probes,*) ;;
+    *) echo "${LOG_PREFIX}: parsing_liveness skipped: image capabilities (${caps:-unknown}) do not list live-probes"; return 0 ;;
+  esac
+  echo "${LOG_PREFIX}: parsing_liveness: enabling the parsing service"
+  # Trimmed so it schedules beside everything else on the one 4-CPU node; the service itself is unchanged.
+  helm upgrade "$RELEASE" "$CHART" --namespace "$NAMESPACE" --reuse-values \
+    --set parsing.enabled=true \
+    --set parsing.resources.requests.cpu=250m \
+    --set parsing.resources.requests.memory=1Gi \
+    --set parsing.resources.limits.cpu=2 \
+    --set parsing.resources.limits.memory=4Gi \
+    --wait --timeout 15m || die "helm upgrade with parsing.enabled=true did not become Ready"
+  local selector="app.kubernetes.io/instance=${RELEASE},pipeshub.ai/workload=parsing"
+  path="$(kubectl get deploy -n "$NAMESPACE" -l "$selector" \
+    -o jsonpath='{.items[0].spec.template.spec.containers[0].livenessProbe.httpGet.path}')"
+  [[ "$path" == "/health/live" ]] || die "the parsing liveness probe asks '${path}', expected /health/live"
+  # Three liveness periods (20 s each) plus the probe's own slack: a probe that fails restarts the pod within them.
+  sleep 70
+  pod="$(kubectl get pods -n "$NAMESPACE" -l "$selector" -o jsonpath='{.items[0].metadata.name}')"
+  ready="$(kubectl get pod -n "$NAMESPACE" "$pod" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')"
+  restarts="$(kubectl get pod -n "$NAMESPACE" "$pod" -o jsonpath='{.status.containerStatuses[0].restartCount}')"
+  [[ "$ready" == "True" ]] || die "the parsing pod is not Ready"
+  [[ "$restarts" == "0" ]] || die "the parsing pod restarted ${restarts} time(s) under the /health/live probe"
+  echo "${LOG_PREFIX}: parsing_liveness ok (path ${path}, Ready, 0 restarts)"
+}
+if [[ "$VARIANT" == "neo4j-kafka" ]]; then parsing_liveness; fi
 
 echo "${LOG_PREFIX}: ok (variant=${VARIANT}, core services healthy, UI 200)"
