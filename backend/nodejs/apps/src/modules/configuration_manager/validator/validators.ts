@@ -623,6 +623,59 @@ export const providerType = z.string().min(1, 'Provider is required');
 // the user uploaded one.
 //
 // Blank is allowed; the value is placed in a hostname, so nothing that could change the host.
+// The provider's own limit for one embedding model on one credential, as the
+// provider's dashboard shows it. Strict, so a misspelt key is a 400 rather than a
+// limit that is stored and silently ignored. Null or absent means no limit.
+export const RATE_LIMIT_MAX = 1_000_000_000;
+
+const rateLimitValue = (key: 'requestsPerMinute' | 'tokensPerMinute') => {
+  const error = `rateLimit.${key} must be a whole number from 1 to ${RATE_LIMIT_MAX}, or null for no limit.`;
+  return z
+    .number({ error })
+    .int({ error })
+    .min(1, { error })
+    .max(RATE_LIMIT_MAX, { error })
+    .nullable()
+    .optional();
+};
+
+export const rateLimitSchema = z
+  .strictObject(
+    {
+      requestsPerMinute: rateLimitValue('requestsPerMinute'),
+      tokensPerMinute: rateLimitValue('tokensPerMinute'),
+    },
+    {
+      error: (issue) =>
+        issue.code === 'unrecognized_keys'
+          ? `rateLimit has unknown key(s): ${issue.keys.join(', ')}. Allowed keys: requestsPerMinute, tokensPerMinute.`
+          : 'rateLimit must be an object with requestsPerMinute and/or tokensPerMinute, or null.',
+    },
+  )
+  .nullable()
+  .optional();
+
+export const RATE_LIMIT_MODEL_TYPE_MESSAGE =
+  'rateLimit is supported for embedding models only.';
+
+/** Adds an issue at `path` when a non-embedding model carries a non-null `rateLimit`. */
+const refuseRateLimitUnlessEmbedding = (
+  type: string | undefined,
+  configuration: unknown,
+  ctx: z.RefinementCtx,
+  path: (string | number)[],
+): void => {
+  if (type === 'embedding' || !configuration || typeof configuration !== 'object') return;
+  const limit = (configuration as Record<string, unknown>).rateLimit;
+  if (limit !== undefined && limit !== null) {
+    ctx.addIssue({
+      code: 'custom',
+      message: RATE_LIMIT_MODEL_TYPE_MESSAGE,
+      path: [...path, 'rateLimit'],
+    });
+  }
+};
+
 const PROVIDER_REGION_PATTERN = /^[^./\\@:#?%\s\p{Cc}]*$/u;
 export const configurationSchema = z.object({
   model: z.string().optional().describe("Model name(s) - can be comma-separated for multiple models (e.g., 'gpt-5.6-luna, gpt-5.6-terra')"),
@@ -638,6 +691,7 @@ export const configurationSchema = z.object({
     // eslint-disable-next-line prettier/prettier -- matches the unformatted schema around it; formatting it alone would mis-indent the block
   location: z.string().trim().regex(PROVIDER_REGION_PATTERN, { message: 'Location cannot contain dots, slashes, colons, @, #, ?, % or spaces' }).optional().describe("Provider location"),
   model_kwargs: z.record(z.string(), z.any()).optional().describe("Additional model kwargs"),
+  rateLimit: rateLimitSchema.describe('Provider rate limit for this embedding model'),
   encode_kwargs: z.record(z.string(), z.any()).optional().describe("Additional encoding kwargs"),
   cache_folder: z.string().optional().describe("Cache folder for models"),
   // Python's LLM factory treats a blank value as "no default", same as absent.
@@ -682,6 +736,12 @@ export const modelConfigurationSchema = z.object({
   contextLength: z.number().optional().nullable().describe("Context length for the model")
 });
 
+// Every model type but embedding refuses a non-null rateLimit (the bulk route's per-key element).
+const nonEmbeddingModelConfigurationSchema = modelConfigurationSchema.superRefine(
+  (model, ctx) =>
+    refuseRateLimitUnlessEmbedding(undefined, model.configuration, ctx, ['configuration']),
+);
+
 export const updateProviderRequestSchema = z.object({
   params: z.object({
     modelType: modelType,
@@ -695,7 +755,13 @@ export const updateProviderRequestSchema = z.object({
     isDefault: z.boolean().default(false).describe("Whether this should be the default model"),
     contextLength: z.number().optional().nullable().describe("Context length for the model")
   }),
-});
+}).superRefine((request, ctx) =>
+  // The model type is in the params, the configuration in the body.
+  refuseRateLimitUnlessEmbedding(request.params.modelType, request.body.configuration, ctx, [
+    'body',
+    'configuration',
+  ]),
+);
 
 export const discoverModelsRequestSchema = z.object({
   body: z.object({
@@ -716,6 +782,14 @@ const batchModelSchema = z.object({
   contextLength: z.number().optional().nullable(),
   configuration: z
     .record(z.string().max(64), z.unknown())
+    .superRefine((configuration, ctx) => {
+      if (!('rateLimit' in configuration)) return;
+      const parsed = rateLimitSchema.safeParse(configuration.rateLimit);
+      if (parsed.success) return;
+      for (const issue of parsed.error.issues) {
+        ctx.addIssue({ code: 'custom', message: issue.message, path: ['rateLimit', ...issue.path] });
+      }
+    })
     .optional()
     .describe(
       'Non-secret configuration keys that differ for this model, applied over the shared ones',
@@ -751,6 +825,14 @@ export const batchAddModelsRequestSchema = z.object({
       }
       seen.add(model.model);
     }
+    refuseRateLimitUnlessEmbedding(body.modelType, body.configuration, ctx, ['configuration']);
+    body.models.forEach((model, index) =>
+      refuseRateLimitUnlessEmbedding(body.modelType, model.configuration, ctx, [
+        'models',
+        index,
+        'configuration',
+      ]),
+    );
   }),
 });
 
@@ -777,7 +859,9 @@ export const addProviderRequestSchema = z.object({
     isReasoning: z.boolean().default(false).describe("Whether the model supports reasoning"),
     isDefault: z.boolean().default(false).describe("Whether this should be the default model"),
     contextLength: z.number().optional().nullable().describe("Context length for the model")
-  }),
+  }).superRefine((body, ctx) =>
+    refuseRateLimitUnlessEmbedding(body.modelType, body.configuration, ctx, ['configuration']),
+  ),
 });
 
 // Updated AI Models Config schema with proper typing
@@ -785,16 +869,16 @@ export const aiModelsConfigSchema = z.object({
   body: z
     .object(
       {
-        ocr: z.array(modelConfigurationSchema).optional(),
+        ocr: z.array(nonEmbeddingModelConfigurationSchema).optional(),
         embedding: z.array(modelConfigurationSchema).optional(),
-        slm: z.array(modelConfigurationSchema).optional(),
-        llm: z.array(modelConfigurationSchema).optional(),
-        reasoning: z.array(modelConfigurationSchema).optional(),
-        multiModal: z.array(modelConfigurationSchema).optional(),
-        imageGeneration: z.array(modelConfigurationSchema).optional(),
-        tts: z.array(modelConfigurationSchema).optional(),
-        stt: z.array(modelConfigurationSchema).optional(),
-        decision: z.array(modelConfigurationSchema).optional(),
+        slm: z.array(nonEmbeddingModelConfigurationSchema).optional(),
+        llm: z.array(nonEmbeddingModelConfigurationSchema).optional(),
+        reasoning: z.array(nonEmbeddingModelConfigurationSchema).optional(),
+        multiModal: z.array(nonEmbeddingModelConfigurationSchema).optional(),
+        imageGeneration: z.array(nonEmbeddingModelConfigurationSchema).optional(),
+        tts: z.array(nonEmbeddingModelConfigurationSchema).optional(),
+        stt: z.array(nonEmbeddingModelConfigurationSchema).optional(),
+        decision: z.array(nonEmbeddingModelConfigurationSchema).optional(),
       },
       {
         // Only the unknown-key issue carries this wording; every other issue
