@@ -31,32 +31,57 @@ export function isValidHttpUrl(s: string): boolean {
   }
 }
 
+type OAuthRedirectUriProblem = 'invalid' | 'insecure' | 'fragment';
+
 /**
  * Same acceptance as `OAuthAppService.validateRedirectUris` (whitelist, then
- * https or localhost/127.0.0.1, no fragment).
+ * https or localhost/127.0.0.1, no fragment). Returns why a URI is refused,
+ * or null when it is accepted.
  */
-export function isValidOAuthRedirectUri(s: string): boolean {
+function oauthRedirectUriProblem(s: string): OAuthRedirectUriProblem | null {
   const t = s.trim();
-  if (!t) return false;
+  if (!t) return 'invalid';
   if (ALLOWED_CUSTOM_REDIRECT_URIS.includes(t)) {
-    return true;
+    return null;
   }
   try {
     const parsed = new URL(t);
     const p = parsed.protocol.toLowerCase();
-    if (BLOCKED_REDIRECT_PROTOCOLS.has(p)) return false;
+    if (BLOCKED_REDIRECT_PROTOCOLS.has(p)) return 'invalid';
     if (
       parsed.protocol !== 'https:' &&
       parsed.hostname !== 'localhost' &&
       parsed.hostname !== '127.0.0.1'
     ) {
-      return false;
+      return 'insecure';
     }
     if (parsed.hash) {
-      return false;
+      return 'fragment';
     }
-    return true;
+    return null;
   } catch {
-    return false;
+    return 'invalid';
   }
+}
+
+export function isValidOAuthRedirectUri(s: string): boolean {
+  return oauthRedirectUriProblem(s) === null;
+}
+
+/** The message for the first refused URI, or undefined when all are accepted. */
+export function redirectUriProblemMessage(
+  uris: readonly string[],
+  t: (key: string) => string
+): string | undefined {
+  for (const u of uris) {
+    switch (oauthRedirectUriProblem(u)) {
+      case 'insecure':
+        return t('workspace.oauth2.create.errorRedirectInsecure');
+      case 'fragment':
+        return t('workspace.oauth2.create.errorRedirectFragment');
+      case 'invalid':
+        return t('workspace.oauth2.create.errorRedirectInvalid');
+    }
+  }
+  return undefined;
 }

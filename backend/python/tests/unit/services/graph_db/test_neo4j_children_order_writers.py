@@ -38,6 +38,7 @@ KEPT_BY_CALLER = {
 
 # Writers that cannot change a stamp's inputs, and why.
 UNTOUCHED = {
+    "_backfill_parked_flag": "sets the parkedWhileOff flag of parked records: no name, stub flag or hierarchy edge",
     "_move_stub_edges_query": "a user stub's edges, to the user that replaces it",
     "_record_group_link_cypher": "the builder of link_record_to_group, whose statement keeps the tree state",
     "_replace_edges_to_cypher": "the builder of replace_edges_to, which refuses hierarchy and inherit edges",
@@ -82,6 +83,7 @@ UNTOUCHED = {
     "replace_record_entity_relations": "entity relation edges",
     "reset_indexing_status_for_connector": "records' indexing status and run fields",
     "retag_push_record": "a record's external revision",
+    "set_directory_link": "AUTHENTICATED_AS edges",
     "stage_state_compare_and_set": "StageState nodes",
     "stage_state_create": "StageState nodes",
     "stage_states_delete_unheld_revisions": "StageState nodes",
@@ -89,6 +91,7 @@ UNTOUCHED = {
     "store_page_token": "PageToken nodes",
     "take_back_kept_record_group": "a group's deleted-at-source flags",
     "transition_unsupported": "a record's indexing status and reason",
+    "mark_waiting_records": "a record's waiting label and queue time (the backfill)",
     "update_agent_permission": "permission edges' roles",
     "update_drive_sync_state": "a drive edge's sync state",
     "update_kb_permission": "permission edges' roles",
@@ -231,7 +234,6 @@ NO_DOCUMENT_HANDED_OUT = {
     "soft_delete_records": "returns the marked records' ids and counts",
     "stage_state_get": "StageState nodes",
     "stage_states_for_revision": "StageState nodes",
-    "stage_states_stale": "StageState nodes",
     "stage_states_delete_unheld_revisions": "StageState nodes",
     "migrate_person_to_user": "a migration of a person's edges: returns its mode and counts",
     "reap_stale_external_app_relations": "user-app edges: returns counts",

@@ -3,10 +3,12 @@ Copyright (c) 2026 PipesHub Inc.
 
 This repository contains code under two licences.
 
-- Files whose header says "Licensed under the PipesHub Enterprise License"
-  are Enterprise Code under that licence, in the LICENSE file at the top of
-  each "ee" folder that holds them. Development, testing, evaluation and
-  prototypes are free. Production use needs a PipesHub licence key.
+- The LICENSE file at the top of every "ee" folder, and every file whose
+  header says "Licensed under the PipesHub Enterprise License", are
+  Enterprise Code under that licence, in the LICENSE file at the top of their
+  "ee" folder. Development, testing, evaluation and prototypes are free.
+  Production use needs a PipesHub licence key.
 - Everything else is under the Apache License 2.0, in the root LICENSE file.
+  That file starts by saying which files are under which licence.
 
 Third-party components keep the licences their owners chose.

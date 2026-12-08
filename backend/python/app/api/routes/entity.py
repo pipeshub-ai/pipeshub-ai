@@ -485,7 +485,8 @@ async def create_team(request: Request) -> JSONResponse:
         }
     )
 
-@router.get("/team/{team_id}", dependencies=[Depends(require_scopes(OAuthScopes.TEAM_READ))])
+# Node also calls this to check a team exists when it is added to a project (project:write).
+@router.get("/team/{team_id}", dependencies=[Depends(require_scopes(OAuthScopes.TEAM_READ, OAuthScopes.PROJECT_WRITE))])
 async def get_team(request: Request, team_id: str) -> JSONResponse:
     """Get a specific team with its users and permissions"""
     services = await get_services(request)
@@ -788,7 +789,19 @@ async def delete_team(request: Request, team_id: str) -> JSONResponse:
     finally:
         await _principals_changed(members)
 
-@router.get("/user/teams", dependencies=[Depends(require_scopes(OAuthScopes.TEAM_READ))])
+# Node calls this for the caller's own team ids while checking project, conversation and agent access.
+@router.get("/user/teams", dependencies=[Depends(require_scopes(
+    OAuthScopes.TEAM_READ,
+    OAuthScopes.PROJECT_READ,
+    OAuthScopes.PROJECT_WRITE,
+    OAuthScopes.PROJECT_DELETE,
+    OAuthScopes.CONVERSATION_READ,
+    OAuthScopes.CONVERSATION_WRITE,
+    OAuthScopes.CONVERSATION_CHAT,
+    OAuthScopes.AGENT_READ,
+    OAuthScopes.AGENT_WRITE,
+    OAuthScopes.AGENT_EXECUTE,
+))])
 async def get_user_teams(
     request: Request,
     search: Optional[str] = Query(None, description="Search teams by name"),
@@ -796,7 +809,9 @@ async def get_user_teams(
     limit: int = Query(100, ge=1, le=100, description="Number of items per page"),
     created_by: Optional[str] = Query(None, description="Filter by creator Mongo userId"),
     created_after: Optional[int] = Query(None, description="Filter teams created after this timestamp (ms)"),
-    created_before: Optional[int] = Query(None, description="Filter teams created before this timestamp (ms)")
+    created_before: Optional[int] = Query(None, description="Filter teams created before this timestamp (ms)"),
+    *,
+    members_only: bool = Query(False, alias="membersOnly", description="Only the teams the caller is in, even for an administrator"),
 ) -> JSONResponse:
     """The teams the current user is a member of; every team in the org for an administrator"""
     services = await get_services(request)
@@ -829,8 +844,14 @@ async def get_user_teams(
             graph_created_by = creator_user["_key"]
 
         # An administrator manages every team in the org, so sees them all;
-        # anyone else sees the teams they are in.
-        is_org_admin = await _caller_is_an_administrator(request)
+        # anyone else sees the teams they are in. Node's access checks (project,
+        # conversation, agent) ask for membersOnly, and a token without team:read is only
+        # here for those checks: both get the teams the caller is in, whatever their role.
+        caller = request.state.user
+        membership_only = members_only or (
+            caller.get("isOAuth", False) and OAuthScopes.TEAM_READ.value not in caller.get("oauthScopes", [])
+        )
+        is_org_admin = not membership_only and await _caller_is_an_administrator(request)
         result_list, total_count = await graph_provider.get_user_teams(
             user_key=user['_key'],
             search=search,
@@ -927,7 +948,8 @@ async def _may_list_service_accounts(request: Request, *, asked: bool) -> bool:
     return await _caller_is_an_administrator(request)
 
 
-@router.get("/user/list", dependencies=[Depends(require_scopes(OAuthScopes.TEAM_READ))])
+# Node's GET /users/graph/list (user:read) is served from here.
+@router.get("/user/list", dependencies=[Depends(require_scopes(OAuthScopes.TEAM_READ, OAuthScopes.USER_READ))])
 async def get_users(
     request: Request,
     search: Optional[str] = Query(None, description="Search users by name or email"),

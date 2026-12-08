@@ -475,6 +475,40 @@ def test_running_out_of_memory_while_checking_the_xml_parts_is_a_memory_error(mo
         presentation_to_blocks(deck, CAPS)
 
 
+def _inflate_failing_with(monkeypatch: pytest.MonkeyPatch, message: str) -> None:
+    import zlib
+
+    class Failing:
+        unconsumed_tail = b""
+        eof = False
+
+        def decompress(self, *_a: object) -> bytes:
+            raise zlib.error(message)
+
+    real = zipfile._get_decompressor  # type: ignore[attr-defined]
+    monkeypatch.setattr(
+        zipfile, "_get_decompressor", lambda kind: Failing() if kind == zipfile.ZIP_DEFLATED else real(kind),
+    )
+
+
+def test_an_inflate_the_memory_limit_refused_is_a_memory_error_not_malformed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """zlib reports a window it could not allocate (Z_MEM_ERROR) as ``zlib.error``, not ``MemoryError``."""
+    deck = decks.text_deck(1)
+    _inflate_failing_with(monkeypatch, "Error -4 while decompressing data")
+
+    with pytest.raises(MemoryError):
+        presentation_to_blocks(deck, CAPS)
+
+
+def test_a_damaged_deflate_stream_is_still_malformed(monkeypatch: pytest.MonkeyPatch) -> None:
+    deck = decks.text_deck(1)
+    _inflate_failing_with(monkeypatch, "Error -3 while decompressing data: invalid block type")
+
+    with pytest.raises(PresentationRefused) as refused:
+        presentation_to_blocks(deck, CAPS)
+    assert refused.value.reason == "malformed"
+
+
 def test_running_out_of_memory_while_checking_the_pictures_is_a_memory_error(monkeypatch: pytest.MonkeyPatch) -> None:
     from PIL import Image
 

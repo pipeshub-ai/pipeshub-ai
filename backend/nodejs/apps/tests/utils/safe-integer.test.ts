@@ -5,6 +5,7 @@ import {
   safeParsePagination,
   safeCalculateTotalPages,
 } from '../../src/utils/safe-integer';
+import { BadRequestError } from '../../src/libs/errors/http.errors';
 
 describe('safe-integer', () => {
   // -------------------------------------------------------------------------
@@ -191,6 +192,14 @@ describe('safe-integer', () => {
   // safeParsePagination
   // -------------------------------------------------------------------------
   describe('safeParsePagination', () => {
+    // A route that lets page=0 through must answer 400, not 500.
+    it('refuses a zero page or limit as a bad request', () => {
+      expect(() => safeParsePagination('0', '10')).to.throw(BadRequestError);
+      expect(() => safeParsePagination('1', '0')).to.throw(BadRequestError);
+      expect(() => safeParsePagination('1', '101')).to.throw(BadRequestError);
+      expect(() => safeParsePagination('abc', '10')).to.throw(BadRequestError);
+    });
+
     describe('when given valid string values', () => {
       it('should parse page and limit correctly', () => {
         const result = safeParsePagination('2', '10');
@@ -264,19 +273,19 @@ describe('safe-integer', () => {
 
     describe('when given invalid values', () => {
       it('should throw for non-numeric page', () => {
-        expect(() => safeParsePagination('abc', '10')).to.throw('Invalid number');
+        expect(() => safeParsePagination('abc', '10')).to.throw(BadRequestError, 'page and limit must be positive integers');
       });
 
       it('should throw for non-numeric limit', () => {
-        expect(() => safeParsePagination('1', 'xyz')).to.throw('Invalid number');
+        expect(() => safeParsePagination('1', 'xyz')).to.throw(BadRequestError, 'page and limit must be positive integers');
       });
 
       it('should throw for page 0 (below min of 1)', () => {
-        expect(() => safeParsePagination('0', '10')).to.throw('Number must be at least 1');
+        expect(() => safeParsePagination('0', '10')).to.throw(BadRequestError, 'page and limit must be positive integers');
       });
 
       it('should throw for limit exceeding maxLimit (default 100)', () => {
-        expect(() => safeParsePagination('1', '101')).to.throw('Number must be at most 100');
+        expect(() => safeParsePagination('1', '101')).to.throw(BadRequestError, 'page and limit must be positive integers');
       });
 
       it('should throw for negative page', () => {

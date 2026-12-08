@@ -1,7 +1,9 @@
+import contextlib
+import contextvars
 import functools
 import json
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 from app.services.vector_db.errors import VectorsNotFetchable
@@ -19,11 +21,20 @@ from app.services.vector_db.models import (
     VectorDBHealth,
     VectorDBMemoryReport,
     VectorPoint,
+    WireCosts,
 )
 from harness_core.deadline import bounded_read
 
 if TYPE_CHECKING:
     from app.services.vector_db.record_index import RecordIndex
+
+
+_STRONG_READS: contextvars.ContextVar[bool] = contextvars.ContextVar("pipeshub_vector_strong_reads", default=False)
+
+
+def strong_reads_active() -> bool:
+    """Whether the calling task is inside ``IVectorDBService.strong_reads()``."""
+    return _STRONG_READS.get()
 
 
 class IVectorDBService(ABC):
@@ -108,6 +119,38 @@ class IVectorDBService(ABC):
         manage their own memory (OpenSearch, Redis) need not implement it.
         """
         return None
+
+    def wire_costs(self) -> WireCosts:
+        """The per-store constants of a flush's wire bytes (``vector_budget.wire_bytes``), each an upper bound.
+
+        The default is the largest of every store's, so a store that does not override it is still bounded; every
+        store overrides it, and a contract test fails one that does not.
+        """
+        return WireCosts(per_point=320, dense_per_dim=25, sparse_per_nnz=36, payload_factor=1.25, per_key=24, text_escaped=True, per_flush=16_384)
+
+    async def prepare_points(self, points: Sequence[VectorPoint]) -> Sequence[Any]:
+        """Build what ``upsert_points`` sends, off the event loop and outside any governed call.
+
+        The writer calls this before it takes a lane permit and passes the result as ``upsert_points(points=...)``.
+        The default is the identity: a store with nothing to build up front receives the points as they are.
+
+        What a store builds here is about as large as the request it makes (``vector_budget.wire_take`` bounds it), and it is held
+        until the upsert returns. The caller holds that many bytes of ``vector_budget.wire_slots()`` from before this call to the
+        end of the upsert, so a built flush is on the gate while it exists.
+        """
+        return points
+
+    @contextlib.contextmanager
+    def strong_reads(self) -> Iterator[None]:
+        """Within the block, id reads that decide whether a write is complete ask a replicated store for its strongest answer.
+
+        Set only in the task that checks a write, never inside a flush; a store without replicas ignores it.
+        """
+        token = _STRONG_READS.set(True)
+        try:
+            yield
+        finally:
+            _STRONG_READS.reset(token)
 
     def record_index(self) -> "RecordIndex | None":
         """The provider's record index (``app.services.vector_db.record_index``), or None when it cannot answer

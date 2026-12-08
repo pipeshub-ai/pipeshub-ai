@@ -39,6 +39,12 @@ def test_wp77_pf05_1_freezing_moves_the_startup_heap_out_of_every_collection(cap
         ("app.model_gateway_main", "run_gateway", "await server.start(", "await stopped.wait()"),
         # the agents' knowledge hub reads: a listing on a large org decodes thousands of rows, and a gen-2 walk of the imported app held the loop 170-390 ms
         ("app.query_main", "lifespan", "install_log_redaction()", "await get_initialized_container()"),
+        # the other services: a gen-2 walk of the imported app held a loop up to 700 ms
+        ("app.connectors_main", "lifespan", "install_log_redaction()", "await get_initialized_container()"),
+        ("app.docling_main", "lifespan", "install_log_redaction()", "await get_initialized_container()"),
+        ("app.embedding_main", "lifespan", "install_log_redaction()", "configure_default_executor("),
+        ("app.parsing_main", "lifespan", "install_log_redaction()", "await _get_initialized_container()"),
+        ("app.extraction_main", "lifespan", "install_log_redaction()", "await _get_initialized_container()"),
     ],
 )
 def test_wp77_pf05_2_each_process_freezes_after_its_start_and_before_it_serves(

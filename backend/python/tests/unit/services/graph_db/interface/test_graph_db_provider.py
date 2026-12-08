@@ -314,6 +314,10 @@ class TestAbstractMethodInventory:
         "reset_indexing_status_for_connector",
         "compare_and_set_indexing_status",
         "list_unsupported_page",
+        "get_waiting_record_page",
+        "get_waiting_split_page",
+        "mark_waiting_records",
+        "get_virtual_record_mappings_page",
         "transition_unsupported",
         "claim_push_record",
         "retag_push_record",
@@ -557,6 +561,7 @@ class TestAbstractMethodInventory:
         # Authenticated-as (creator -> source account)
         "upsert_authenticated_as",
         "remove_authenticated_as",
+        "set_directory_link",
         # User operations
         "get_organization_users",
         # Agent permission operations

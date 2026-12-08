@@ -240,8 +240,8 @@ async def test_below_the_threshold_no_handle_and_the_same_bytes(spool, serve) ->
     very bytes it always did, and ``on_event`` is called exactly as it was (no handle argument)."""
     import contextlib
 
-    from tests.unit.services.messaging.test_download_spool import sized_handler
-    from tests.unit.services.messaging.test_record_spool_lifecycle import build
+    from tests.unit.services.messaging.record_spool_support import build
+    from tests.unit.services.messaging.spool_support import sized_handler
 
     size = 10 * 1024
     serve.add("/small", sized_handler(size))

@@ -929,6 +929,91 @@ def test_the_heading_is_the_file_change_path_else_a_group_name_else_the_record()
     }
 
 
+# ── A repository file read as its own lines (#7071's route) ──
+
+# Short lines with no URL: every line fits a piece whole (so the bound and the line check hold), and no link target is
+# dropped from the embedded text (anchor_text_only).
+_LOCALE_JSON = "{\n" + "\n".join(
+    f'  "settings.section_{i}.label": "Value number {i} for the settings page",' for i in range(300)
+) + "\n}\n"
+_LOCALE_HEADING = "en-US.json — frontend/lib/i18n/locales/en-US.json"
+
+
+@pytest.fixture
+def lines_route_knobs(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    """The knobs a point count depends on, pinned so a developer's shell cannot change it."""
+    for name, value in {"EMBED_POINT_POLICY": "A", "EMBED_SENTENCE_MIN_ALNUM": "5", "EMBED_SENTENCE_MIN_WORDS": "100",
+                        "EMBED_SENTENCE_POINTS_CAP": "256", "PIPESHUB_EMBED_TOKEN_LIMIT": "8191"}.items():
+        monkeypatch.setenv(name, value)
+    return monkeypatch
+
+
+def _lines_route_documents(data_format: DataFormat) -> tuple[list, list[Document]]:
+    from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
+
+    blocks = plain_text_to_blocks(_LOCALE_JSON, data_format).blocks
+    for block in blocks:
+        block.id = f"b{block.index}"
+    headings = vs.code_text_headings(blocks, [], _LOCALE_HEADING)
+    return blocks, vs._build_text_documents(blocks, "v", "o", "en", None, headings)
+
+
+@pytest.mark.parametrize("policy", ["A", "W"])
+def test_a_repository_data_file_read_as_lines_is_packed_by_line_not_a_point_per_line(
+    policy: str, lines_route_knobs: pytest.MonkeyPatch,
+) -> None:
+    lines_route_knobs.setenv("EMBED_POINT_POLICY", policy)
+    blocks, docs = _lines_route_documents(DataFormat.CODE)
+
+    assert len(blocks) > 1
+    room = 256 - vs._token_len(_LOCALE_HEADING) - 1
+    bound = 0
+    for block in blocks:
+        costs = [vs._token_len(line) + 1 for line in block.data.split("\n")]
+        bound += math.ceil(sum(costs) / (room - max(costs))) + 1
+    assert len(docs) <= bound
+    assert all(d.page_content.startswith(_LOCALE_HEADING + "\n") for d in docs)
+    assert all(vs._token_len(d.page_content) <= 256 for d in docs)
+    lines = {line for d in docs for line in d.page_content.split("\n")}
+    assert [line for line in _LOCALE_JSON.split("\n") if line.strip() and line not in lines] == []
+
+
+def test_a_repository_data_file_read_as_lines_has_a_tenth_of_the_points_it_had_as_prose(
+    lines_route_knobs: pytest.MonkeyPatch,
+) -> None:
+    _, as_prose = _lines_route_documents(DataFormat.TXT)
+    _, as_lines = _lines_route_documents(DataFormat.CODE)
+
+    assert len(as_prose) > 300  # the defect: a sentence point per line, plus each block's own point
+    assert len(as_lines) * 10 < len(as_prose)
+
+
+_MARKUP_LINES = {
+    "index.html": "\n".join(f'  <li class="item">Release note number {i} for the settings page</li>' for i in range(300)),
+    "LICENSE": "\n".join(f"Clause {i}: the licensee may copy and share this work freely" for i in range(300)),
+    "deploy.sh": "\n".join(f'echo "deploying service number {i} to the staging cluster"' for i in range(300)),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_MARKUP_LINES))
+def test_markup_and_scripts_read_as_lines_keep_a_sentence_point_per_line(
+    name: str, lines_route_knobs: pytest.MonkeyPatch,
+) -> None:
+    """Exact lookups of an HTML, licence or script line found it by its own point; packing cost them 26 points of hit@1."""
+    from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
+    from app.modules.parsers.text.source_text import packs_source_lines
+
+    text = _MARKUP_LINES[name]
+    blocks = plain_text_to_blocks(text, DataFormat.CODE if packs_source_lines(name) else DataFormat.TXT).blocks
+    for block in blocks:
+        block.id = f"b{block.index}"
+    docs = vs._build_text_documents(blocks, "v", "o", "en", None, vs.code_text_headings(blocks, [], name))
+
+    assert {b.format for b in blocks} == {DataFormat.TXT}
+    sentences = {d.page_content.strip() for d in docs if not d.metadata["isBlock"]}
+    assert all(line.strip() in sentences for line in text.split("\n"))
+
+
 def _github_file_change(diff: str) -> BlockGroup:
     from app.models.blocks import FileChangeMetadata, GroupSubType
     from app.utils.markdown_code import fenced_code
@@ -1016,3 +1101,13 @@ def test_code_pieces_fit_a_lower_configured_embedding_limit(limit: str, monkeypa
     assert all(vs._token_len(d.page_content) <= int(limit) for d in docs)
     lines = {line for d in docs for line in d.page_content.split("\n")}
     assert all(line in lines for line in text.split("\n"))
+
+
+def test_a_store_whose_client_was_never_built_is_classified_without_a_limit() -> None:
+    """``embedding_rate_limit`` has a class default, so a store that never built a client (or was made without ``__init__``)
+    classifies as unlimited instead of raising AttributeError."""
+    from app.modules.transformers.vectorstore import VectorStore
+
+    store = object.__new__(VectorStore)
+    store.embedding_provider, store.embedding_endpoint = "openAICompatible", "http://10.0.0.5:8000/v1"
+    assert store._is_local_cpu_embedding() is True
