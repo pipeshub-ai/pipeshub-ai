@@ -242,16 +242,43 @@ async def test_a_configured_tier_wins_over_the_disk_default_on_create(monkeypatc
 
 async def test_a_bare_ensure_that_started_first_still_places_a_new_collections_indexes() -> None:
     # A writer's ensure can start on the collection before its creator gets to its own; the creates that run after
-    # the creator recorded the placement carry it.
-    store = _store(frozenset(), delay=0.01)
+    # the creator recorded the placement carry it. The run is held inside its schema read until then.
+    store = _store(frozenset())
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def held_read(name: str, fields: dict) -> frozenset[str]:
+        entered.set()
+        await release.wait()
+        return frozenset()
+
+    store.vector_db_service.existing_payload_indexes.side_effect = held_read
     bare = asyncio.ensure_future(store._ensure_payload_indexes("entities"))
-    await asyncio.sleep(0)  # the bare run is reading the schema
+    await entered.wait()
     store._pending_placement["entities"] = (store._drops, {"on_disk": True})
-    await store._ensure_payload_indexes("entities")  # the creator joins the running task
-    await bare
+    creator = asyncio.ensure_future(store._ensure_payload_indexes("entities"))  # joins the running task
+    release.set()
+    await asyncio.gather(bare, creator)
     schemas = [c.kwargs["field_schema"] for c in store.vector_db_service.create_index.await_args_list]
     assert len(schemas) == FIELDS and all(s.get("on_disk") is True for s in schemas)
     assert "entities" not in store._pending_placement
+
+
+async def test_a_run_whose_collection_was_replaced_creates_nothing_on_the_replacement() -> None:
+    store = _store(frozenset())
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def held_read(name: str, fields: dict) -> frozenset[str]:
+        entered.set()
+        await release.wait()
+        return frozenset()
+
+    store.vector_db_service.existing_payload_indexes.side_effect = held_read
+    old = asyncio.ensure_future(store._ensure_payload_indexes("entities"))
+    await entered.wait()
+    store._drops += 1  # reset_collection dropped and recreated it while the run read the old schema
+    release.set()
+    await old
+    store.vector_db_service.create_index.assert_not_awaited()
 
 
 async def test_a_failed_read_on_an_existing_collection_sends_nothing() -> None:
@@ -270,3 +297,29 @@ async def test_a_failed_read_on_a_new_collection_creates_every_index_with_its_pl
     await store._ensure_payload_indexes("entities")
     schemas = [c.kwargs["field_schema"] for c in store.vector_db_service.create_index.await_args_list]
     assert len(schemas) == FIELDS and all(s.get("on_disk") is True for s in schemas)
+
+
+async def test_a_collection_another_replica_created_keeps_its_indexes_placement(monkeypatch) -> None:
+    # Our create lost the race; the indexes are the other replica's. A failed read then sends nothing, rather than
+    # re-sending them with this replica's placement.
+    from app.services.vector_db.models import VectorCollectionInfo
+
+    store = _store(frozenset())
+    store._embedding_size = 2
+    store._capabilities = type("Caps", (), {"supports_sparse_vectors": False})()
+    store.config_service = AsyncMock()
+    store._dense_embeddings = None
+    store._guard = lambda: AsyncMock()
+    store.vector_db_service.create_collection = AsyncMock(side_effect=RuntimeError("already exists"))
+    store.vector_db_service.get_collection_info = AsyncMock(
+        return_value=VectorCollectionInfo(name="entities", exists=True, dense_dimension=2)
+    )
+    store.vector_db_service.existing_payload_indexes.side_effect = ValueError("HTTP 500")
+    store.vector_db_service.transient_search_error = MagicMock(return_value=None)
+    monkeypatch.setattr(
+        "app.modules.transformers.entity_vectorstore.CollectionPinStore",
+        lambda *a, **k: type("P", (), {"now": lambda self: 0.0})(),
+    )
+    await store._create_collection("entities")
+    store.vector_db_service.create_index.assert_not_awaited()
+    assert "entities" not in store._pending_placement

@@ -459,7 +459,7 @@ class TestRecreateRecordsCollections:
         vdb.create_collection.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_the_rebuilt_collections_keyword_indexes_are_created_on_disk(self):
+    async def test_the_rebuilt_collections_keyword_indexes_are_created_on_disk(self) -> None:
         vdb = AsyncMock()
         vdb.get_collection_info = AsyncMock(return_value=VectorCollectionInfo(name="records", exists=False))
         vdb.existing_payload_indexes = AsyncMock(return_value=frozenset())

@@ -982,10 +982,11 @@ class EntityVectorStore:
         try:
             await self.vector_db_service.create_collection(collection_name=name, config=config)
         except Exception:
-            # Another replica created it first: fine at this dimension.
+            # Another replica created it first: fine at this dimension. Its indexes are that replica's to place, so
+            # this one's placement is dropped (re-sent with it after a failed read, one would move).
+            self._pending_placement.pop(name, None)
             info = await self.vector_db_service.get_collection_info(name)
             if not (info.exists and info.dense_dimension == self._embedding_size):
-                self._pending_placement.pop(name, None)
                 raise
         else:
             self.logger.info("Created entity vector collection '%s'", name)
@@ -1060,6 +1061,9 @@ class EntityVectorStore:
         for field, schema in wanted:
             if field in present:
                 continue
+            if self._drops != drops:
+                # The collection this run read was dropped and replaced meanwhile: its creator ensures the new one.
+                return
             # Read per create: a creator that records the placement after this run started still places the rest.
             placement = self._placement(name, drops)
             try:
