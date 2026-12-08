@@ -395,11 +395,19 @@ def defects(c: Cand, words: list[Word], hrules: Sequence[Rule], vrules: Sequence
         allcuts = sorted({x1 for row in c.cells for (_, x1, _) in row[:-1]})
         hch = [(a, b) for a, b in hch if not any(a - 1 <= x <= b + 1 for x in allcuts)]
         hl = statistics.median([ln["h"] for ln in lines]) if lines else 8.0
-        for (top, bot), row in list(zip(c.rows, c.cells))[1:]:
+        body = list(zip(c.rows, c.cells))[1:]
+        # a line on the edge of two body rows is in one of them (the lower, as a centre on a rule is), so one line
+        # never counts as two under-split rows
+        owner: dict[int, int] = {}
+        for i, ln in enumerate(lines):
+            near = [k for k, ((top, bot), _) in enumerate(body) if top - 1 <= ln["cy"] <= bot + 1]
+            if near:
+                owner[i] = next((k for k in near if body[k][0][0] <= ln["cy"] < body[k][0][1]), near[-1])
+        for k, ((top, bot), row) in enumerate(body):
             hit = False
             for (x0, x1, _) in row:
-                for ln in lines:
-                    if not top - 1 <= ln["cy"] <= bot + 1:
+                for i, ln in enumerate(lines):
+                    if owner.get(i) != k:
                         continue
                     ws = [w for w in ln["w"] if x0 - 0.5 <= cx(w) <= x1 + 0.5]
                     for a_, b_ in zip(ws, ws[1:]):
