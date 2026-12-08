@@ -229,6 +229,27 @@ async def test_the_embedding_server_client_is_guarded(monkeypatch: pytest.Monkey
     assert len(sink.requests) == 1
 
 
+async def test_the_tokenizer_client_of_the_embedding_server_is_guarded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Long document text goes to ``/tokenize``: in a Private mode it never goes through a proxy."""
+    from app.utils.embedding_server_client import EmbeddingServerEmbeddings
+
+    monkeypatch.setenv("EMBEDDING_SERVER_URL", "http://localhost:8002")
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.invalid:3128")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    config = ModeConfig("cpu")
+    await runtime.resolve_for_call(config)
+    embeddings = EmbeddingServerEmbeddings(max_retries=1)
+    with pytest.raises(Exception) as raised:
+        await asyncio.to_thread(embeddings.count_tokens, ["secret document text"])
+    chain: list[BaseException] = []
+    error: BaseException | None = raised.value
+    while error is not None and len(chain) < 10:
+        chain.append(error)
+        error = error.__cause__ or error.__context__
+    assert any(isinstance(e, LocalityRefused) for e in chain)
+
+
 async def test_a_health_check_of_a_cloud_model_in_a_private_mode_is_refused() -> None:
     from app.api.routes import health
 

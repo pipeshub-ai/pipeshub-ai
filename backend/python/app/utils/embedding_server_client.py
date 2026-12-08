@@ -354,6 +354,7 @@ class EmbeddingServerEmbeddings(Embeddings):
             base_url=_embedding_server_base_url(), api_key=_EMBEDDING_SERVER_API_KEY,
             max_retries=0, timeout=self.timeout,
         )
+        _guard_server_clients(client._client)
         try:
             body = {"model": self.model, "input": texts, "trust_remote_code": self.trust_remote_code}
             return call_with_retry(
