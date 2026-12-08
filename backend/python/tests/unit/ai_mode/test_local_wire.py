@@ -28,6 +28,7 @@ from app.services.model_identity.principal import user_principal
 from app.services.model_identity.workload import Workload
 from tests.support.ai_mode_world import ModeConfig
 from tests.support.fake_llama import FakeLlama
+from tests.support.log_capture import assert_not_logged
 
 ENDPOINT = "http://llm.internal:8080/v1"
 ENTRY = {
@@ -160,14 +161,12 @@ async def test_counts_are_logged_and_the_salt_never_is(caplog: pytest.LogCapture
     assert len(lines) == 1
     assert isinstance(lines[0].prompt_n, int) and isinstance(lines[0].cache_n, int)
     salt = server.bodies[0]["messages"][1]["content"].split("id=", 1)[1].split("/>", 1)[0]
-    for record in caplog.records:
-        text = json.dumps(record.__dict__, default=str)
-        assert salt not in text and "secret question text" not in text
+    assert_not_logged(caplog.records, salt, "secret question text")
 
 
 async def test_a_call_past_its_time_limit_is_ended_and_its_slot_freed(monkeypatch: pytest.MonkeyPatch) -> None:
     async def slow(request: httpx.Request) -> httpx.Response:
-        await asyncio.sleep(5)
+        await asyncio.Event().wait()  # never answers: the call's time limit ends it
         return httpx.Response(200, json={})
 
     async def short_budget(*_: object, **__: object) -> EndpointBudget:
@@ -317,7 +316,7 @@ async def test_sdk_retries_share_the_call_time_limit(monkeypatch: pytest.MonkeyP
     async def slow(request: httpx.Request) -> httpx.Response:
         nonlocal sends
         sends += 1
-        await asyncio.sleep(5)
+        await asyncio.Event().wait()  # never answers: the call's time limit ends it
         return httpx.Response(200, json={})
 
     async def short_budget(*_: object, **__: object) -> EndpointBudget:
@@ -572,15 +571,18 @@ async def test_a_restart_found_during_a_warm_up_is_not_dropped(monkeypatch: pyte
     calls: list[bool] = []
     hold = asyncio.Event()
 
+    entered = asyncio.Event()
+
     async def warm(key: str, *, restarted: bool = False) -> int:
         calls.append(restarted)
         if len(calls) == 1:
+            entered.set()
             await hold.wait()
         return 0
 
     monkeypatch.setattr(local_wire, "_warm", warm)
     local_wire._schedule_warm("http://llm.internal:8080")
-    await asyncio.sleep(0)
+    await entered.wait()
     local_wire._schedule_warm("http://llm.internal:8080", restarted=True)
     hold.set()
     await _warmed()
