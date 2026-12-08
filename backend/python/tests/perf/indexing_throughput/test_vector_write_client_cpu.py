@@ -34,7 +34,9 @@ BATCH = 50
 PER_RECORD = 5
 ROUNDS = ("batch", "writer", "writer", "batch", "batch", "writer")
 #: dimensions -> the most CPU the writer may use relative to the per-batch path
-CEILING = {384: 1.05, 1536: 0.90, 3072: 0.90}
+# At 384 dimensions the payload, not the vector, dominates, so the two paths cost about the same (measured 0.92-1.02 over six runs); the
+# double conversion this gate exists for costs 1.36-1.55 there, so 1.10 still catches it with room for runner noise.
+CEILING = {384: 1.10, 1536: 0.90, 3072: 0.90}
 _ACK = qgrpc.UpdateResult(operation_id=1, status=qgrpc.UpdateStatus.Completed)
 
 

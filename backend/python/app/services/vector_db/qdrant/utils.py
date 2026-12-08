@@ -366,13 +366,17 @@ class QdrantUtils:
         ``PointStruct.vectors`` > ``Vectors.vectors`` > ``NamedVectors.vectors["dense"]`` (a map entry: key 1, value 2) >
         ``Vector.dense`` > ``DenseVector.data``. The field numbers are read from the message descriptors, never written as literals.
         """
-        row = row.astype("<f4", copy=False)
-        if np.isnan(row).any():
-            # A signalling NaN turns into a quiet one on its way through a Python float; the bytes are the same for both paths.
-            bits = row.view("<u4").copy()
-            bits[np.isnan(row)] |= 0x00400000
-            row = bits.view("<f4")
-        data = _length_delimited(_DENSE_DATA_FIELD, row.tobytes())
+        raw = row.astype("<f4", copy=False).tobytes()
+        top = raw[3::4]  # the most significant byte of each float
+        if b"\x7f" in top or b"\xff" in top:
+            # Only an infinity or a NaN has an all-ones exponent, which puts 0x7f or 0xff here. A signalling NaN turns into a quiet one on
+            # its way through a Python float, so it does here, and the bytes are the same for both paths. (No array call on the common
+            # path: they release the interpreter lock, and the contention costs more than the check.)
+            bits = np.frombuffer(raw, dtype="<u4").copy()
+            nan = (bits & 0x7F800000 == 0x7F800000) & (bits & 0x007FFFFF != 0)
+            bits[nan] |= 0x00400000
+            raw = bits.tobytes()
+        data = _length_delimited(_DENSE_DATA_FIELD, raw)
         entry = _DENSE_KEY + _length_delimited(2, _length_delimited(_VECTOR_DENSE_FIELD, data))
         return _length_delimited(_POINT_VECTORS_FIELD, _length_delimited(_VECTORS_VECTORS_FIELD, _length_delimited(_NAMED_VECTORS_FIELD, entry)))
 

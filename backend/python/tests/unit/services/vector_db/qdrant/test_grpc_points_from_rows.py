@@ -69,7 +69,6 @@ def test_a_point_serialises_to_the_same_bytes_as_the_reference_builder(name: str
     assert built[0].SerializeToString(deterministic=True) == _reference(point).SerializeToString(deterministic=True)
 
 
-@pytest.mark.parametrize("name", [n for n in SHAPES if SHAPES[n] is not None and not isinstance(SHAPES[n], list)])
 def test_a_two_dimensional_row_is_refused_as_the_list_path_refused_it() -> None:
     point = VectorPoint(id="00000001-0000-4000-8000-000000000001", dense_vector=np.ones((1, 4), dtype=np.float32), payload=dict(PAYLOAD))
     with pytest.raises(TypeError):
@@ -83,6 +82,7 @@ def test_the_big_endian_case_is_not_native() -> None:
     assert SHAPES["big endian"].dtype.str == ">f4" and SHAPES["big endian strided"].dtype.str == ">f4"
 
 
+@pytest.mark.parametrize("name", [n for n in SHAPES if SHAPES[n] is not None and not isinstance(SHAPES[n], list)])
 def test_the_dense_values_read_back_are_the_rows_values(name: str) -> None:
     point = _point(name)
     built = QdrantUtils.vector_points_to_grpc([point])[0]
