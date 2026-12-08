@@ -171,6 +171,7 @@ export const CONFIG_ROUTER_SPEC: IdentityControlSpec = {
     '/mcp/access',
     '/metricsCollection/serverUrl',
     '/aiModelsConfig',
+    '/ai-mode',
   ],
   // Any write under /ai-models (providers, connections, credentials, roles, defaults,
   // identity forwarding) except the read-only identity preview.
@@ -204,6 +205,8 @@ export const CONFIG_ROUTER_SPEC: IdentityControlSpec = {
     'PUT /ai-models/providers/:modelType/:modelKey',
     'DELETE /ai-models/providers/:modelType/:modelKey',
     'PUT /ai-models/default/:modelType/:modelKey',
+    'POST /ai-mode/preview',
+    'PUT /ai-mode',
     'POST /web-search/providers',
     'PUT /web-search/providers/:providerKey',
   ],

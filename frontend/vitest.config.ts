@@ -32,7 +32,13 @@ export default defineConfig({
     // test:electron) have their own runners; the e2e lanes' own pure guards
     // (tests/e2e/**/support) are unit tested here, since no browser lane runs
     // when they refuse.
-    include: ['app/**/*.test.{ts,tsx}', 'lib/**/*.test.{ts,tsx}', 'tests/e2e/**/support/**/*.test.ts'],
+    // ee/ holds the licensed features this repository ships (SAML sign-in).
+    include: [
+      'app/**/*.test.{ts,tsx}',
+      'lib/**/*.test.{ts,tsx}',
+      'ee/**/*.test.{ts,tsx}',
+      'tests/e2e/**/support/**/*.test.ts',
+    ],
     passWithNoTests: false,
     // `include` lists every source file, loaded by a test or not, so the
     // percentage counts untested files instead of hiding them.

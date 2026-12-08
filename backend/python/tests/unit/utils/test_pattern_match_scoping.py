@@ -466,6 +466,54 @@ class TestConnectorsOfASelection:
         graph.get_org_apps.assert_not_awaited()
 
 
+class TestHiddenCollections:
+    """A project's file collection (an App with isHidden) is reached only by a
+    turn that names it, as semantic search reaches it."""
+
+    @staticmethod
+    def _graph() -> MagicMock:
+        graph = MagicMock()
+        graph.get_org_apps = AsyncMock(return_value=[
+            {"_key": "app-1", "type": "SLACK"},
+            {"_key": "kb-visible", "type": "KB", "isHidden": False},
+            {"_key": "kb-project", "type": "KB", "isHidden": True},
+            {"_key": "kb-legacy", "type": "KB"},
+        ])
+        return graph
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("filters", [None, {}, {"apps": [], "kb": []}])
+    async def test_an_unscoped_grep_leaves_out_a_hidden_collection(self, filters) -> None:
+        connectors = await resolve_connector_ids_for_search(self._graph(), "o", filters)
+
+        assert connectors == ["app-1", "kb-visible", "kb-legacy"]
+
+    @pytest.mark.asyncio
+    async def test_a_project_chat_greps_its_own_hidden_collection(self) -> None:
+        graph = self._graph()
+
+        connectors = await resolve_connector_ids_for_search(
+            graph, "o", {"apps": [], "kb": ["kb-project"], "strictScope": True},
+        )
+
+        assert connectors == ["kb-project"]
+        graph.get_org_apps.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_an_unscoped_chat_never_scans_a_hidden_collection(self) -> None:
+        from app.utils import pattern_match as pm
+
+        scan = AsyncMock(return_value=[])
+        with patch.object(pm, "check_pattern_match_eligible", AsyncMock(return_value=True)), \
+                patch.object(pm, "run_pattern_match", scan):
+            await pm.execute_pattern_match_pipeline(
+                query="zephyrquokka7741 budget", config_service=MagicMock(), org_id="o", user_id="u",
+                graph_provider=self._graph(), filters={"apps": [], "kb": []}, logger_instance=MagicMock(),
+            )
+
+        assert "kb-project" not in scan.await_args.kwargs["connector_ids"]
+
+
 class TestMergeAdjudication:
     """merge_pattern_match_results adjudicates exactly as semantic search does."""
 
