@@ -6037,6 +6037,8 @@ export function consentedView(
     ...hiddenView(row),
     content: text,
     sharedWithYou: true,
+    // How sure the model was is said of the text the reader is given, as a shared copy keeps it.
+    ...(typeof row.confidence === 'string' && { confidence: row.confidence }),
     ...(FILE_MADE.test(stored) && { filesKept: true }),
   };
 }

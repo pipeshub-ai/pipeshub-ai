@@ -6,6 +6,7 @@ import {
   fullOK,
   hiddenRowFor,
   hiddenView,
+  consentedView,
   includableRows,
   memberSinceOf,
   pubVersion,
@@ -2094,6 +2095,16 @@ describe('the reader check: who may see an answer', () => {
         'followUpQuestions', 'reasoning', 'tools', 'parts', 'seq', 'changeRev', 'createdAt', 'requestedBy',
       )
       expect(view.content).to.equal('')
+    })
+
+    it('keeps how sure the model was only on an answer shared with the reader, never on one hidden from them', () => {
+      const sure = answer('R says revenue grew 12%.', { confidence: 'Very High' }, { direct: { records: [R] } })
+      expect(hiddenView(sure)).to.not.have.property('confidence')
+      const shared = consentedView(sure, { sharedText: (text) => text })
+      expect(shared).to.include({ sharedWithYou: true, confidence: 'Very High' })
+      // Only the level's word: anything else stored there is not passed on.
+      const odd = answer('R says revenue grew 12%.', { confidence: { level: 'High', why: 'R' } }, { direct: { records: [R] } })
+      expect(consentedView(odd, { sharedText: (text) => text })).to.not.have.property('confidence')
     })
 
     it("a person's own failed run hides from them as an answer does", () => {
