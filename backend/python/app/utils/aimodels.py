@@ -31,6 +31,7 @@ from app.config.constants.ai_models import (
     REMOTE_EMBEDDING_REQUEST_TIMEOUT_SECONDS,
     AzureOpenAILLM,
 )
+from app.core.org_context import spawn_in_request
 from app.services.model_identity.transport.client_paths import (
     OPENAI_RESOURCE_CLIENTS,
     OPENAI_ROOT_CLIENTS,
@@ -561,6 +562,14 @@ class ModelSettingsError(ValueError):
     """A model's settings are missing a field or hold one that is not valid; the message is safe to show the admin."""
 
 
+def _is_throttle(exc: BaseException) -> bool:
+    """Whether a provider error is a throttle (429), as the embedding gateway reads one."""
+    from app.services.llm_gateway.embedding_gateway import EmbeddingGateway
+    from app.services.spend_guard.retry_policy import RetryKind
+
+    return EmbeddingGateway.retry_kind(exc) is RetryKind.THROTTLE
+
+
 def _bedrock_embeddings_class() -> type:
     """``BedrockEmbeddings`` that embeds Cohere documents as ``search_document``.
 
@@ -581,15 +590,16 @@ def _bedrock_embeddings_class() -> type:
                 return await super().aembed_documents(texts)
             # Every send finishes before an error is raised, so no request is still in flight when the attempt ends.
             # A caller's timeout cannot stop a send already in its thread; it can only stop waiting for it.
-            sends = [asyncio.ensure_future(run_in_executor(None, self._embed_document, text)) for text in texts]
+            sends = [spawn_in_request(run_in_executor(None, self._embed_document, text)) for text in texts]
             try:
                 results = await asyncio.gather(*sends, return_exceptions=True)
             except asyncio.CancelledError as cancelled:
                 # The caller's timeout would otherwise hide a send that already failed: a 429 must still pause the
-                # consumer, so the failure rides on the cancellation the timeout is raised from.
-                failed = next((s.exception() for s in sends if s.done() and not s.cancelled() and s.exception()), None)
-                if failed is not None and cancelled.__cause__ is None:
-                    cancelled.__cause__ = failed
+                # consumer, so the failure rides on the cancellation the timeout is raised from. A throttle is the one
+                # to carry when a send of another kind failed too: the pause reads only the chain it is handed.
+                failures = [s.exception() for s in sends if s.done() and not s.cancelled() and s.exception()]
+                if failures and cancelled.__cause__ is None:
+                    cancelled.__cause__ = next((f for f in failures if _is_throttle(f)), failures[0])
                 raise
             for result in results:
                 if isinstance(result, BaseException):

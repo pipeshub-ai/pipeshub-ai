@@ -266,3 +266,40 @@ async def test_a_throttled_send_is_kept_when_the_batch_times_out() -> None:
     coordinator = BackpressureCoordinator()
     signal_backpressure_if_rate_limited(raised.value, service_name="bedrock", coordinator=coordinator)
     assert 11 <= coordinator.pause_remaining() <= 12
+
+
+async def test_the_throttle_is_the_cause_even_when_another_failure_comes_first() -> None:
+    """A 500 sits before a completed 429 in the batch while a third send hangs at the timeout: the cancellation carries
+    the 429, because the consumer's pause reads only the chain it is handed."""
+    release = threading.Event()
+
+    class ServerErrorThenThrottleThenHang(FakeBedrockRuntime):
+        def invoke_model(self, body, modelId, accept, contentType) -> dict:
+            text = json.loads(body)["texts"][0]
+            if text.startswith("doc-0 "):
+                raise RuntimeError("500")
+            if text.startswith("doc-1 "):
+                raise _Throttled("429")
+            release.wait(timeout=10)
+            return super().invoke_model(body, modelId, accept, contentType)
+
+    model = _model("cohere.embed-english-v3", ServerErrorThenThrottleThenHang())
+    async with _default_executor(3):
+        try:
+            before = asyncio.all_tasks()
+            batch = asyncio.ensure_future(model.aembed_documents(_documents(3)))
+            await asyncio.sleep(0)
+            sends = asyncio.all_tasks() - before - {batch}
+            assert len(sends) == 3
+            for _ in range(1_000_000):  # until both failures are in; the third send is still out
+                if sum(1 for t in sends if t.done()) >= 2:
+                    break
+                await asyncio.sleep(0)
+            else:
+                pytest.fail("the two failing sends never finished")
+            batch.cancel()
+            with pytest.raises(asyncio.CancelledError) as raised:
+                await batch
+        finally:
+            release.set()
+    assert isinstance(raised.value.__cause__, _Throttled)
