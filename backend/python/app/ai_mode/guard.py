@@ -418,9 +418,22 @@ def _mark_unguarded(model: Any) -> None:  # noqa: ANN401
         _unguarded[key] = lambda model=model: model
 
 
+_WRAPPED_ATTRS = ("_inner", "inner", "_wrapped", "wrapped")
+
+
 def is_unguarded(model: Any) -> bool:  # noqa: ANN401
-    ref = _unguarded.get(id(model))
-    return ref is not None and ref() is model
+    """Whether no hook can see ``model``'s requests, looking through wrappers that keep the model they wrap (the
+    embeddings rate adapter): wrapping a model must not let it through a Private mode."""
+    seen: set[int] = set()
+    while model is not None and id(model) not in seen:
+        seen.add(id(model))
+        ref = _unguarded.get(id(model))
+        if ref is not None and ref() is model:
+            return True
+        # Read from the instance, never through a wrapper's __getattr__ pass-through.
+        fields = getattr(model, "__dict__", None) or {}
+        model = next((fields[name] for name in _WRAPPED_ATTRS if name in fields), None)
+    return False
 
 
 def ai_mode_async_client(model: Any) -> httpx.AsyncClient | None:  # noqa: ANN401

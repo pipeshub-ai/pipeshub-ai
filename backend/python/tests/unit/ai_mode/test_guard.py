@@ -436,8 +436,9 @@ async def test_an_unhashable_model_with_no_client_is_still_refused_in_a_private_
     from app.utils.aimodels import get_embedding_model
 
     model = get_embedding_model("voyage", {"provider": "voyage", "configuration": {"model": "voyage-3", "apiKey": "k"}})
+    # The remote client comes wrapped by its rate adapter; the model it wraps is the unhashable one.
     with pytest.raises(TypeError):
-        hash(model)
+        hash(getattr(model, "_inner", model))
     assert guard.is_unguarded(model)
     await refuse_unguarded(ModeConfig("cloud"), model)
     with pytest.raises(ModelNotAllowedError):
