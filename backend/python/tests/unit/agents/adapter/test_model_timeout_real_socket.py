@@ -241,14 +241,14 @@ async def test_slots_exhausted_through_chatopenai_and_local_wire(
     monkeypatch.setattr(local_wire, "budget_for", short_budget)
     server = FakeLlama(total_slots=1)
     _, client = await _world(mode, server)
-    held = await lease_for("http://llm.internal:8080", 1, ttl_s=60).acquire("other", interactive=True, timeout_s=0)
+    held = await lease_for("http://llm.internal:8080", 1).acquire("other", interactive=True, timeout_s=0, ttl_s=60)
     model = ChatOpenAI(model="gemma", base_url=ENDPOINT, api_key=SECRET_KEY, http_async_client=client, max_retries=2,
                        streaming=True)
     try:
         with bind_call_context(_ctx("u1", "conv-x")):
             completion, events = await _turn_with(model, mode)
     finally:
-        lease_for("http://llm.internal:8080", 1, ttl_s=60).release(held)
+        lease_for("http://llm.internal:8080", 1).release(held)
     assert completion["errorCode"] == code, completion
     assert server.bodies == []
     _no_leak(completion, events, ENDPOINT)

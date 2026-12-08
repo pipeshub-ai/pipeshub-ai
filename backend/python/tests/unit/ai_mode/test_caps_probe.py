@@ -320,6 +320,10 @@ async def test_a_service_that_may_not_store_the_answer_probes_once_and_uses_it(
         await asyncio.gather(*[t for t in asyncio.all_tasks() if t.get_name() == "ai-mode-probe"])
     assert probes == ["http://llm:8080/v1"]
     assert budgets[0] is None  # the first call keeps the mode's starting budget while the probe runs
-    assert all(b is not None and b.max_prompt_tokens == 4096 - 500 - probe_module.CONTEXT_MARGIN_TOKENS for b in budgets[1:])
+    from app.ai_mode.budget import STARTING_BUDGETS
+
+    # The slot's context less the answer, the margin and the thinking reserve every call keeps.
+    expected = 4096 - 500 - probe_module.CONTEXT_MARGIN_TOKENS - (STARTING_BUDGETS["cpu"].thinking_tokens or 0)
+    assert all(b is not None and b.max_prompt_tokens == expected for b in budgets[1:])
     assert ENDPOINT_CAPS_KEY not in config.values
     assert [r.getMessage() for r in caplog.records].count("ai_mode.endpoint_caps_unstored") == 1

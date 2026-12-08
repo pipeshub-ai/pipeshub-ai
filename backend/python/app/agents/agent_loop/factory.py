@@ -1288,7 +1288,6 @@ class PipesHubAgentFactory:
         # wires by default but this adapter path never goes through).
         hooks.wrapper(HookEvent.PRE_MODEL_CALL).use(retry_with_status(
             context.event_sink,
-            resend_timeouts=not turn_profile(context).private,
             **({"wait_frames": lambda retry_at, message: context.formatter.provider_wait(
                 context, retry_at=retry_at, message=message,
             )} if harness_on else {}),
