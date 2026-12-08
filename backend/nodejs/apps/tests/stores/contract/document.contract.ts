@@ -274,7 +274,7 @@ export function describeDocumentContract(fx: DocumentFixture): void {
     it('subtree returns the path and everything beneath it by whole segments, deleted rows included', async () => {
       const org = fx.newId();
       const base = `${org}/PipesHub/x`;
-      const at = await repo.create(mk(org, { documentPath: base }));
+      const at = await repo.create(mk(org, { documentPath: base, local: { url: 'u', localPath: 'file:///m/x%20/a' } }));
       const below = await repo.create(mk(org, { documentPath: `${base}/y/z` }));
       const gone = await repo.create(mk(org, { documentPath: `${base}/y` }));
       await repo.update(org, gone._id, { isDeleted: true });
@@ -286,8 +286,10 @@ export function describeDocumentContract(fx: DocumentFixture): void {
       expect(rows.map((r) => r._id).sort()).to.deep.equal([at._id, below._id, gone._id].sort());
       const deleted = rows.find((r) => r._id === gone._id);
       expect(deleted?.isDeleted).to.equal(true);
+      // moveTreeLocal reads where a row's file is on disk from it.
+      expect(rows.find((r) => r._id === at._id)?.local?.localPath).to.equal('file:///m/x%20/a');
       expect(Object.keys(rows[0]).sort()).to.deep.equal(
-        ['_id', 'documentName', 'documentPath', 'extension', 'isVersionedFile', 'versionHistory', 'isDeleted'].filter((k) => k in rows[0]!).sort(),
+        ['_id', 'documentName', 'documentPath', 'extension', 'isVersionedFile', 'versionHistory', 'isDeleted', 'local'].filter((k) => k in rows[0]!).sort(),
       );
     });
 

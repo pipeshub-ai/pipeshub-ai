@@ -35,6 +35,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app.services.parsing.wait_reason import clearing_fields
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
@@ -77,8 +79,12 @@ EVENT_ID_KEY = "_event_id"
 
 
 def cleared_fields() -> dict[str, None]:
-    """The write that ends a chain: every field of the marker set to null."""
-    return dict.fromkeys(EMBED_FIELDS)
+    """The write that ends a chain: every field of the marker set to null, and the parsing-capacity wait text with them.
+
+    The wait text is only ever written while the run is in progress; the write that ends it takes it away, so a slow
+    wait write cannot leave it on a finished record.
+    """
+    return {**dict.fromkeys(EMBED_FIELDS), **clearing_fields()}
 
 
 #: Indexing statuses that end a chain of attempts: nothing will retry the event that wrote a marker.

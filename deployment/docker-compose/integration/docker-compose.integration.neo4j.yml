@@ -96,6 +96,9 @@ services:
       - PIPESHUB_NEXTCLOUD_ALLOW_INSECURE_HTTP=true
       # The compatibility profile only reports the CSP; STRICT_MODE=true sends the hardened header set the e2e smoke checks.
       - STRICT_MODE=${STRICT_MODE:-false}
+      # Off, as an install ships it, unless the caller exports it: only the e2e smoke workflow's
+      # private-ai-modes lane turns it on, for the AI mode browser test.
+      - PIPESHUB_PRIVATE_AI_MODES=${PIPESHUB_PRIVATE_AI_MODES:-false}
       # The session-revocation checks look within seconds of a sign-out; the product default is 30s.
       - SESSION_CHECK_CACHE_SECONDS=${SESSION_CHECK_CACHE_SECONDS:-2}
       # The pinned Zammad (6.4) can't count tickets; list them every sync so a delete lands.
@@ -780,6 +783,7 @@ services:
       - NEO4J_dbms_memory_heap_initial__size=1G
       - NEO4J_dbms_memory_heap_max__size=2G
       - NEO4J_dbms_memory_pagecache_size=1G
+      - NEO4J_db_tx__log_rotation_retention__policy=2 files
     volumes:
       - neo4j_data:/data
       - neo4j_logs:/logs

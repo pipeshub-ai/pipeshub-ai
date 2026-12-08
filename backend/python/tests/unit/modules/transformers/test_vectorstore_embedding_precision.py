@@ -25,7 +25,7 @@ async def _upsert(embedder: object, witnessed: tuple[str, bool] | None) -> list:
     store.dense_embeddings = embedder
     store.graph_provider.get_document = AsyncMock(return_value={"_key": "r1"})
 
-    async def embed(texts, record_id, witness_out=None):  # noqa: ANN202
+    async def embed(texts, record_id, witness_out=None, **_kw):  # noqa: ANN202
         if witnessed is not None and witness_out is not None:
             witness_out.append(witnessed)
         return [[0.1, 0.2]]
@@ -67,7 +67,7 @@ async def test_a_refusal_stops_the_batch_before_the_upsert() -> None:
     store.dense_embeddings = _Bundled()
     store.graph_provider.get_document = AsyncMock(return_value={"_key": "r1"})
 
-    async def embed(texts, record_id, witness_out=None):  # noqa: ANN202
+    async def embed(texts, record_id, witness_out=None, **_kw):  # noqa: ANN202
         witness_out.append(("fp32", False))
         return [[0.1, 0.2]]
 
@@ -98,7 +98,7 @@ async def test_the_resume_key_does_not_change_when_a_batch_has_been_witnessed() 
     store.dense_embeddings = _Bundled()
     store.graph_provider.get_document = AsyncMock(return_value={"_key": "r1"})
 
-    async def embed(texts, record_id, witness_out=None):  # noqa: ANN202
+    async def embed(texts, record_id, witness_out=None, **_kw):  # noqa: ANN202
         witness_out.append(("int8-w", False))
         return [[0.1, 0.2]]
 

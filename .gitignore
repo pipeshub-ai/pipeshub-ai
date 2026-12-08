@@ -135,9 +135,15 @@ celerybeat.pid
 deployment/docker-compose/.env
 deployment/docker-compose/certs/
 deployment/docker-compose/docker-compose.ca.yml
+# --reconfigure's copies of it (they hold the same secrets)
+deployment/docker-compose/.env.bak.*
 deployment/docker-compose/backups/
 deployment/docker-compose/.engines-src/
 deployment/docker-compose/pgbackrest.env
+deployment/docker-compose/local-ai/
+deployment/model-server/.env
+deployment/model-server/secrets/
+deployment/model-server/models/
 env/
 venv/
 ENV/

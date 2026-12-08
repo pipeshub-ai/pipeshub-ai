@@ -23,7 +23,7 @@ export interface JitUserDetails {
   fullName: string;
 }
 
-export type JitProvider = 'google' | 'microsoft';
+export type JitProvider = 'google' | 'microsoft' | 'saml';
 
 /**
  * Service responsible for Just-In-Time (JIT) user provisioning.
@@ -38,7 +38,7 @@ export class JitProvisioningService {
   ) {}
 
   /**
-   * Provision a new user via JIT from a Google or Microsoft sign-in.
+   * Provision a new user via JIT from a Google, Microsoft or SAML sign-in.
    * Creates user, adds to everyone group, and publishes creation event.
    */
   async provisionUser(

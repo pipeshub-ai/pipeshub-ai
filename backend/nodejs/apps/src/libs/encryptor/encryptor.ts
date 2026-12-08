@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import {
   DecryptionError,
   EncryptionError,
+  EncryptionKeyError,
   InvalidKeyFormatError,
 } from '../errors/encryption.errors';
 import { Logger } from '../services/logger.service';
@@ -12,7 +13,7 @@ const logger = Logger.getInstance({
 });
 
 export class EncryptionService {
-  private static instance: EncryptionService;
+  private static instance: EncryptionService | undefined;
   private algorithm: string;
   private secretKey: string;
   /** Every key `decrypt` tries, the writer's first (ADR-KEY-01). */
@@ -35,6 +36,14 @@ export class EncryptionService {
    * under `secretKey`.
    */
   static getInstance(algorithm: string, secretKey: string): EncryptionService {
+    if (!secretKey) {
+      // A caller that has no key yet (a start-up step built with a partial configuration) must not fix the
+      // process-wide cipher to "no key": the first call that has one would then get this instance for good.
+      // The instance it gets only says so when it is used; nothing is cached and a keyed one is never replaced.
+      return (
+        EncryptionService.instance ?? new EncryptionService(algorithm, '', [])
+      );
+    }
     if (!EncryptionService.instance) {
       const keys = platformReadKeys(secretKey);
       // Given the old SHA-256 key of the deployment's secret, it still writes under the HKDF one (SEC-D-05).
@@ -63,7 +72,16 @@ export class EncryptionService {
     return new EncryptionService(algorithm, keys[0], keys);
   }
 
+  private assertKey(): void {
+    if (this.readKeys.length === 0) {
+      throw new EncryptionKeyError(
+        'No encryption key: this cipher was built without one, so it can neither encrypt nor decrypt',
+      );
+    }
+  }
+
   public encrypt(text: string): string {
+    this.assertKey();
     try {
       // Recommended IV length for GCM is 12 bytes
       const iv = crypto.randomBytes(12);
@@ -102,6 +120,7 @@ export class EncryptionService {
     plaintext: string;
     current: boolean;
   } {
+    this.assertKey();
     if (encryptedText === null || encryptedText === undefined) {
       throw new DecryptionError(
         'Decryption failed, could be due to null or undefined encrypted text',

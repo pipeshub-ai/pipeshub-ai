@@ -151,7 +151,7 @@ describe('Connector settings saved by the connector service: config audit lines'
       it(`${JSON.stringify(body)} -> reason ${reason}`, async () => {
         // A sync toggle reads the connector first, and after the save its config, for the schedule.
         h.backend.on('GET', `${C}/${ID}`, { status: 200, body: { connector: { _key: ID, type: 'Jira', isActive: false } } })
-        h.backend.on('GET', `${C}/${ID}/config`, { status: 200, body: { success: true, config: { type: 'Jira', isActive: false, config: { sync: null } } } })
+        h.backend.on('GET', `${C}/internal/all-scheduled`, { status: 200, body: { success: true, items: [{ connectorId: ID, type: 'Jira', orgId: ADMIN.orgId, isActive: false, sync: {} }], hasMore: false } })
         h.backend.on('POST', toggle, { status: 200, body: { success: true } })
         const { id, status, lines } = await send('POST', toggle, body)
         // The schedule reconcile runs after the answer; let it end before the harness closes.

@@ -24,10 +24,13 @@ from app.agents.mcp.token_refresh import (
     MCPRefreshLockTimeoutError,
     MCPTokenRefreshError,
 )
+from app.agents.mcp.url_guard import ProxyNameRefusedError
 from app.utils import error_class
 from app.utils.credential_refresh_log import MISCONFIGURED_REPEAT_S, refresh_error_class
 from app.utils.logging_fields import log_event, log_once
 from app.utils.oauth_errors import is_transient_status
+from app.utils.public_http import UnsafeUrlError
+from app.utils.url_fetcher import BlockedAddressError, UnresolvableHostError
 from mcp.shared.exceptions import MCPError
 
 
@@ -57,10 +60,39 @@ _POLICY_ERRORS = (MCPUrlBlockedError, MCPLaunchRefusedError)
 _SIGN_IN_ERRORS = (MCPTokenRefreshError, MCPOAuthError)
 
 
+def _guard_refusal(exc: BaseException) -> MCPUrlBlockedError | None:
+    """The URL guard's error behind `exc`: itself, its task group's, or the one a token request
+    (`MCPOAuthError`) or OAuth discovery (`DiscoveryBlockedError`) was raised from."""
+    for e in (exc, first_leaf(exc)):
+        for link in (e, e.__cause__):
+            if isinstance(link, MCPUrlBlockedError):
+                return link
+    return None
+
+
+def _host_unresolved(refusal: MCPUrlBlockedError) -> bool:
+    # The guard raises its own error for a name that doesn't resolve; a proxy refusing an unlisted
+    # name is a refusal, though it has the same cause.
+    return isinstance(refusal.__cause__, UnresolvableHostError) and not isinstance(refusal, ProxyNameRefusedError)
+
+
+def refused_address(exc: BaseException) -> bool:
+    """Whether the URL guard refused the address a URL names or resolves to (private, loopback,
+    link-local, metadata), as opposed to a redirect, an unlisted proxy name or a failed lookup."""
+    refusal = _guard_refusal(exc)
+    return (
+        refusal is not None and not isinstance(refusal, ProxyNameRefusedError)
+        and isinstance(refusal.__cause__, (BlockedAddressError, UnsafeUrlError))
+    )
+
+
 def classify_mcp_failure(exc: BaseException) -> MCPFailureReason:
     # The SDK can wrap the real error in its task group's ExceptionGroup.
     leaf = first_leaf(exc)
     candidates = (exc, leaf)
+    # Before the sign-in errors: a token endpoint the guard refused is no expired sign-in.
+    if (refusal := _guard_refusal(exc)) is not None:
+        return MCPFailureReason.UNREACHABLE if _host_unresolved(refusal) else MCPFailureReason.BLOCKED
     # A refresh the provider (down, overloaded, never answering) or another process's refresh stopped says
     # nothing about the sign-in.
     if any(

@@ -593,18 +593,38 @@ describe('Connector routes over HTTP', () => {
 
       const r = await call(h, 'GET', '/oauth/callback?code=c1&state=s1&baseUrl=https%3A%2F%2Fapp.acme.test', sessionToken(h, member))
 
-      expect(r.status).to.equal(200)
+      expect(r.status).to.equal(400)
       expect(r.body).to.deep.equal({
         redirectUrl: 'https://app.acme.test/connectors/done',
         success: false,
         error: 'invalid_state',
         errorMessage: 'The sign-in link expired. Start connecting again.',
+        message: 'The sign-in link expired. Start connecting again.',
       })
       const forwarded = single(h.backend.calls)
       expect(forwarded.query.get('code')).to.equal('c1')
       expect(forwarded.query.get('state')).to.equal('s1')
       expect(forwarded.query.get('base_url')).to.equal('https://app.acme.test')
     })
+
+    for (const [error, status] of [['server_error', 400], ['temporarily_unavailable', 503]] as const) {
+      it(`answers ${status}, not 200, when the connector service reports ${error}`, async () => {
+        h.backend.on('GET', '/api/v1/connectors/oauth/callback', {
+          status: 200,
+          body: {
+            redirect_url: 'https://app.acme.test/connectors/oauth/callback?oauth_error=' + error,
+            success: false,
+            error,
+            error_message: 'The sign-in could not be completed.',
+          },
+        })
+
+        const r = await call(h, 'GET', '/oauth/callback?code=c1&state=s1', sessionToken(h, member))
+
+        expect(r.status).to.equal(status)
+        expect(r.body).to.include({ success: false, error, message: 'The sign-in could not be completed.' })
+      })
+    }
 
     it('marks a successful sign-in', async () => {
       h.backend.on('GET', '/api/v1/connectors/oauth/callback', {

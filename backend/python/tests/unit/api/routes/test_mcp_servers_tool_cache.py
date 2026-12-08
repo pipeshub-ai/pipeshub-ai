@@ -50,6 +50,37 @@ async def _listed(store: FakeConfigService, discover: AsyncMock) -> dict[str, An
     return entry
 
 
+class TestARefusedSignInIsNotListedAsConnected:
+    async def test_after_one_refused_refresh_the_listing_asks_for_a_reconnect_not_the_cached_tools(self) -> None:
+        store = _store()
+        await _listed(store, _listing("search"))
+        store.data[_CREDENTIALS] = {**store.data[_CREDENTIALS], "refreshRejections": 1, "lastRejectedAt": 7}
+
+        entry = await _listed(store, AsyncMock(side_effect=AssertionError("must not connect")))
+
+        assert entry["isAuthenticated"] is True
+        assert entry["toolsErrorCode"] == "auth_expired"
+        assert entry["toolsError"] == mcp_servers._REAUTH_REQUIRED
+        assert entry["tools"] == []
+        assert entry["deauthReason"] is None
+
+    async def test_a_signed_out_credential_says_why_and_asks_for_a_reconnect(self) -> None:
+        store = _store(isAuthenticated=False, deauthReason="refresh_token_invalid")
+
+        entry = await _listed(store, AsyncMock(side_effect=AssertionError("must not connect")))
+
+        assert entry["isAuthenticated"] is False
+        assert entry["deauthReason"] == "refresh_token_invalid"
+        assert entry["toolsErrorCode"] == "auth_expired"
+
+    async def test_a_credential_never_refused_has_no_reason(self) -> None:
+        entry = await _listed(_store(), _listing("search"))
+
+        assert entry["deauthReason"] is None
+        assert entry["toolsErrorCode"] is None
+        assert [t["name"] for t in entry["tools"]] == ["search"]
+
+
 class TestTheListingsAnswerFromTheCache:
     async def test_a_live_listing_is_remembered_and_the_next_one_connects_to_nothing(self) -> None:
         store = _store()

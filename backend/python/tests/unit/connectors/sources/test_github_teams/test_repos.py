@@ -1757,6 +1757,31 @@ class TestRunDispatchEdgeCases:
 
         sync._full_sync.assert_not_awaited()
 
+    async def test_an_empty_repository_is_nothing_to_sync_not_a_failure(self) -> None:
+        """GitHub names "main" the default of a repo with no commit, yet answers 404 for the
+        branch and 409 for its commits."""
+        c = make_mock_connector()
+        c.runtime.ds_call.side_effect = [
+            failed_response("Branch not found", status_code=404),
+            failed_response("Git Repository is empty.", status_code=409),
+        ]
+        sync = ReposSync(c)
+        sync._full_sync = _async_return(True)
+
+        assert await sync.run(make_repo(repo_id=1)) is True
+
+        sync._full_sync.assert_not_awaited()
+
+    async def test_a_default_branch_404_on_a_repository_with_commits_still_fails(self) -> None:
+        c = make_mock_connector()
+        c.runtime.ds_call.side_effect = [
+            failed_response("Branch not found", status_code=404),
+            ok_response((SimpleNamespace(sha="a"), SimpleNamespace(sha="a"))),
+        ]
+        sync = ReposSync(c)
+
+        assert await sync.run(make_repo(repo_id=1)) is False
+
     async def test_missing_head_sha_skips(self) -> None:
         c = make_mock_connector()
         c.runtime.ds_call.return_value = ok_response(SimpleNamespace(commit=None))

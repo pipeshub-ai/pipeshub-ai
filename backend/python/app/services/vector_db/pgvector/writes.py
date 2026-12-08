@@ -10,6 +10,8 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 from app.services.permissions.scope_fields import (
     ACL_SCOPE_FIELD,
     PATH_IDS_FIELD,
@@ -79,7 +81,9 @@ def _text(v: object) -> str | None:
     return None if v is None else str(v)
 
 
-def halfvec_text(vec: list[float]) -> str:
+def halfvec_text(vec: "list[float] | np.ndarray") -> str:
+    if isinstance(vec, np.ndarray):
+        vec = vec.tolist()
     return "[" + ",".join(f"{x:.6g}" for x in vec) + "]"
 
 
@@ -108,7 +112,7 @@ def prepare(points: list[VectorPoint]) -> Prepared:
         if org is not None and point_org != org:
             raise OrgMismatch("a batch of points must belong to one organisation")
         org = point_org
-        if not p.dense_vector:
+        if p.dense_vector is None or len(p.dense_vector) == 0:
             raise PgVectorError(f"point {pid} has no dense vector")
         vrid = _text(meta.get("virtualRecordId"))
         out.point_ids.append(pid)

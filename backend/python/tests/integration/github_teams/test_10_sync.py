@@ -160,3 +160,43 @@ async def test_milestones_are_releases_and_one_github_deletes_is_withdrawn(world
     gh.delete_milestone(repo, shipped)
     await world.sync()
     assert await world.names("RELEASE") == ["v2.0"]
+
+
+def _rev(pr: object) -> str:
+    return str(pr.updated_at * 1000)
+
+
+@pytest.mark.behaviour(pull_list_ignores_comments=True)
+async def test_a_comment_beyond_the_pulls_stop_is_synced(world, org) -> None:
+    gh, repo = world.gh, org["repo"]
+    prs = [gh.add_pull(repo, f"PR {n:03}") for n in range(105)]  # the oldest sit on page 2 of /pulls
+    await world.sync()
+    for run, pr in enumerate(prs[:3]):
+        gh.comment(pr, f"late comment {run}")
+        await world.sync()
+        rec = await world.record(f"{repo.id}/pull/{pr.number}")
+        assert rec.external_revision_id == _rev(pr), f"run {run}"
+    diff = await world.diff()
+    assert diff.clean(), diff
+
+
+@pytest.mark.behaviour(pull_list_ignores_comments=True)
+async def test_a_change_between_the_issues_listing_and_get_pull_is_not_passed(world, org) -> None:
+    """X needs a re-read. While the connector fetches it, Z gets a comment and X changes again; the
+    checkpoint must not move to X's newer updated_at, past Z's comment."""
+    gh, repo = world.gh, org["repo"]
+    prs = [gh.add_pull(repo, f"PR {n:03}") for n in range(105)]
+    await world.sync()
+    x, z = prs[0], prs[1]
+    gh.comment(x, "x1")
+
+    def race() -> None:
+        gh.comment(z, "z1")
+        gh.tick(5)  # more than the listing's one-second margin
+        gh.comment(x, "x2")
+    hook_nth(world, f"/repos/{repo.full_name}/pulls/{x.number}", 1, race)
+    await world.sync()
+    await world.sync()
+    await world.sync()
+    rec = await world.record(f"{repo.id}/pull/{z.number}")
+    assert rec.external_revision_id == _rev(z)

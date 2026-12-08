@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import socket
 from typing import Any
+from unittest.mock import patch
 
 import httpx
 import pytest
 from mcp.shared.exceptions import MCPError
 
 from app.agents.mcp import failure as mcp_failure
+from app.agents.mcp import oauth_client, url_guard
 from app.agents.mcp.errors import (
     MCPConnectionError,
     MCPHttpStatusError,
@@ -31,6 +34,7 @@ from app.utils import logging_fields
 from app.utils.credential_refresh_log import MISCONFIGURED_REPEAT_S
 from app.utils.error_class import log_failure
 from app.utils.logger import log_record_fields
+from app.utils.url_fetcher import UnresolvableHostError
 from tests.unit.agents.mcp.refresh_failures import (
     lock_contention_error,
     token_endpoint_error,
@@ -290,3 +294,92 @@ class TestARefreshFailureOnATurnOrListing:
 
         assert self._lines(caplog) == [(logging.WARNING, "unavailable")] * 2
         assert mcp_failure.misconfigured_level("mcp-s", "unavailable") is None
+
+
+def _resolves_to(address: str) -> Any:  # noqa: ANN401
+    def _getaddrinfo(*_args: object, **_kwargs: object) -> list:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 0))]
+    return _getaddrinfo
+
+
+def _dns_down(*_args: object, **_kwargs: object) -> list:
+    raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+
+async def _guard_refusal(getaddrinfo: Any) -> MCPUrlBlockedError:  # noqa: ANN401
+    with patch("socket.getaddrinfo", getaddrinfo), pytest.raises(MCPUrlBlockedError) as exc:
+        await url_guard.assert_mcp_url_allowed("https://mcp.example.com/mcp", allow_private=False)
+    return exc.value
+
+
+async def _token_request_refused(getaddrinfo: Any) -> MCPOAuthError:  # noqa: ANN401
+    with patch("socket.getaddrinfo", getaddrinfo), pytest.raises(MCPOAuthError) as exc:
+        await oauth_client.refresh_access_token(
+            "https://auth.example.com/token", "client", None, "r", allow_private=False,
+        )
+    return exc.value
+
+
+class TestAGuardRefusal:
+    async def test_a_host_that_doesnt_resolve_is_unreachable_not_blocked(self) -> None:
+        # Reported: a DNS failure (gaierror) was coded `blocked`, telling the admin the URL was refused for safety.
+        error = await _guard_refusal(_dns_down)
+
+        assert classify_mcp_failure(error) is MCPFailureReason.UNREACHABLE
+        assert classify_mcp_failure(ExceptionGroup("tg", [error])) is MCPFailureReason.UNREACHABLE
+        assert mcp_error_class(error) == "unavailable"
+
+    async def test_a_host_that_doesnt_resolve_is_not_called_refused(self) -> None:
+        error = await _guard_refusal(_dns_down)
+
+        assert "not allowed" not in str(error)
+        assert "mcp.example.com" not in str(error)
+
+    async def test_a_private_address_is_blocked(self) -> None:
+        error = await _guard_refusal(_resolves_to("10.0.0.5"))
+
+        assert classify_mcp_failure(error) is MCPFailureReason.BLOCKED
+        assert mcp_failure.refused_address(error)
+
+    async def test_a_proxy_refusing_an_unlisted_name_is_still_blocked(self) -> None:
+        # An administrator's fix (list the name), not an outage.
+        error = url_guard.ProxyNameRefusedError("not listed")
+        error.__cause__ = UnresolvableHostError("Could not resolve hostname")
+
+        assert classify_mcp_failure(error) is MCPFailureReason.BLOCKED
+        assert not mcp_failure.refused_address(error)
+
+    async def test_a_token_endpoint_on_a_blocked_address_is_blocked_not_an_expired_sign_in(self) -> None:
+        error = await _token_request_refused(_resolves_to("10.0.0.5"))
+
+        assert classify_mcp_failure(error) is MCPFailureReason.BLOCKED
+        assert mcp_failure.refused_address(error)
+
+    async def test_a_token_endpoint_that_doesnt_resolve_is_unreachable(self) -> None:
+        error = await _token_request_refused(_dns_down)
+
+        assert classify_mcp_failure(error) is MCPFailureReason.UNREACHABLE
+
+    def test_a_refused_redirect_is_blocked_but_names_no_address(self) -> None:
+        assert not mcp_failure.refused_address(MCPUrlBlockedError("redirected to a different host"))
+
+
+def test_a_bad_port_the_guard_refused_is_not_an_address_refusal() -> None:
+    from app.agents.mcp.errors import MCPUrlBlockedError
+    from app.agents.mcp.failure import refused_address
+    from app.utils.url_fetcher import BlockedAddressError, FetchError
+
+    bad_port = MCPUrlBlockedError("The MCP server URL is not allowed.")
+    bad_port.__cause__ = FetchError("URL has an invalid port")
+    assert refused_address(bad_port) is False
+
+    private = MCPUrlBlockedError("The MCP server URL is not allowed.")
+    private.__cause__ = BlockedAddressError("Blocked unsafe URL address: 10.0.0.5")
+    assert refused_address(private) is True
+
+
+@pytest.fixture(autouse=True)
+def _no_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A proxy in the developer's environment changes how a failed lookup is reported."""
+    for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
