@@ -21,6 +21,7 @@ from app.ai_mode.guard import (
     refuse_unguarded,
 )
 from app.utils.llm import ModelNotAllowedError
+from app.utils.model_egress import VettedAsyncBackend, backend_wraps
 from tests.support.ai_mode_world import ModeConfig
 
 CLOUD = {"provider": "openAI", "configuration": {"model": "gpt-4o-mini", "apiKey": "k"}}
@@ -253,3 +254,29 @@ async def test_a_proxied_route_to_a_local_model_is_refused_when_the_mode_cannot_
     await direct.get("http://llm.internal:8080/v1/models")
     assert len(sink.requests) == 1
     assert config.reads > 0
+
+
+@pytest.mark.parametrize("local_first", [True, False])
+async def test_models_for_one_server_keep_their_own_locality_whichever_is_built_first(local_first: bool) -> None:
+    """LangChain caches one default httpx client per base URL and timeout, so two entries for one server share it."""
+    from app.services.llm_gateway.wire import find_http_clients
+    from app.utils.aimodels import get_generator_model
+
+    endpoint = f"http://llm-{secrets.token_hex(4)}.internal:8080/v1"
+    local = dict(LOCAL, configuration={**LOCAL["configuration"], "endpoint": endpoint})
+    unmarked = {key: value for key, value in local.items() if key != "locality"}
+    order = [local, unmarked] if local_first else [unmarked, local]
+    built = {id(entry): get_generator_model("openAICompatible", entry) for entry in order}
+    config = ModeConfig("cpu")
+    runtime.remember_config_service(config)
+    sink = Sink()
+    for entry, allowed in ((local, True), (unmarked, False)):
+        (client,) = [c for c in find_http_clients(built[id(entry)]) if isinstance(c, httpx.AsyncClient)]
+        assert backend_wraps(guard._pool(client)._network_backend, VettedAsyncBackend)  # a copy keeps the egress guard
+        client._transport = httpx.MockTransport(sink)
+        if allowed:
+            await client.get(f"{endpoint}/models")
+        else:
+            with pytest.raises(LocalityRefused):
+                await client.get(f"{endpoint}/models")
+    assert len(sink.requests) == 1

@@ -39,6 +39,7 @@ from app.ai_mode.provider_targets import SELF, entry_is_local, target_field
 logger = logging.getLogger(__name__)
 
 GUARD_MARKER: Final = "_pipeshub_ai_mode_guard"
+_TWINS: Final = "_pipeshub_ai_mode_twins"
 BUNDLED_URL_ENV: Final = "PIPESHUB_LOCAL_LLM_URL"
 BUNDLED_KEY_ENV: Final = "PIPESHUB_LOCAL_LLM_API_KEY"
 IN_PROCESS_PROVIDERS: Final = frozenset({"huggingFace", "sentenceTransformers"})
@@ -149,20 +150,29 @@ def _authorize_bundled(request: httpx.Request) -> None:
         request.headers["authorization"] = f"Bearer {key}"
 
 
-def _request_hooks(client: Any, *, local: bool) -> Any:  # noqa: ANN401
+def _request_hooks(client: Any) -> Any:  # noqa: ANN401
     ref = weakref.ref(client)
+
+    def local_now() -> bool:
+        # Read per request: a shared client that cannot be copied is downgraded to not local (``_own_client``).
+        return getattr(ref(), GUARD_MARKER, None) is True
+
     if isinstance(client, httpx.AsyncClient):
         async def hook(request: httpx.Request) -> None:
+            local = local_now()
             await check_request(ref(), request, local=local)
             if local:
                 _authorize_bundled(request)
+        setattr(hook, GUARD_MARKER, True)
         return hook
 
     def sync_hook(request: httpx.Request) -> None:
+        local = local_now()
         if _private_now_sync():
             _refuse_private(ref(), request, local=local)
         if local:
             _authorize_bundled(request)
+    setattr(sync_hook, GUARD_MARKER, True)
     return sync_hook
 
 
@@ -277,13 +287,54 @@ def guard_http_client(client: Any, model_type: str, provider: str, config: Mappi
     local = entry_is_local(model_type, _entry(provider, config))
     if getattr(client, GUARD_MARKER, None) is None:
         hooks = client.event_hooks
-        hooks["request"] = [_request_hooks(client, local=local), *hooks.get("request", [])]
+        hooks["request"] = [_request_hooks(client), *hooks.get("request", [])]
         client.event_hooks = hooks
         setattr(client, GUARD_MARKER, local)
     if local and not _install_dial_guard(client):
         logger.warning("ai_mode.local_client_unguarded", extra={"model_type": model_type})
         return False
     return True
+
+
+def _own_client(client: Any, local: bool, endpoint: str | None) -> Any:  # noqa: ANN401
+    """The client a model of this locality sends through. LangChain's OpenAI integration caches one default httpx
+    client per base URL and timeout, so entries for one server share it, and the request hook sees only the request:
+    a model whose locality differs from the one the client was guarded for gets a copy, one per locality, kept on the
+    shared client."""
+    from app.services.llm_gateway.wire import WIRE_MARKER
+    from app.services.model_identity.transport.private_client import private_copy
+
+    marked = getattr(client, GUARD_MARKER, None)
+    if marked is None or marked == local:
+        return client
+    twins = getattr(client, _TWINS, None)
+    if twins is None:
+        twins = {}
+        setattr(client, _TWINS, twins)
+    twin = twins.get(local)
+    if twin is None:
+        twin = private_copy(client, endpoint)
+        if twin is client:
+            # Not copyable (a transport someone built for it): neither model may count as local through it.
+            setattr(client, GUARD_MARKER, False)
+            return client
+        twin.event_hooks = {
+            name: [hook for hook in hooks if getattr(hook, GUARD_MARKER, None) is not True]
+            for name, hooks in twin.event_hooks.items()
+        }
+        if getattr(client, WIRE_MARKER, False) is True:
+            setattr(twin, WIRE_MARKER, True)  # the copy carries the wire hooks already
+        twins[local] = twin
+    return twin
+
+
+def _separate_shared_clients(model: Any, local: bool, endpoint: str | None) -> None:  # noqa: ANN401
+    from app.services.model_identity.transport.client_paths import iter_client_slots
+
+    for slot in iter_client_slots(model):
+        own = _own_client(slot.client, local, endpoint)
+        if own is not slot.client:
+            slot.replace(own)
 
 
 def _boto_refusal(**_: object) -> None:
@@ -303,6 +354,7 @@ def install_ai_mode_guards(model: Any, model_type: str, provider: str, config: M
         # The model runs in this process: nothing is sent anywhere, and its object graph holds tensors, not clients.
         return model
     try:
+        _separate_shared_clients(model, entry_is_local(model_type, entry), endpoint)
         clients = find_http_clients(model)
         botos = _boto_clients(model)
     except Exception:
