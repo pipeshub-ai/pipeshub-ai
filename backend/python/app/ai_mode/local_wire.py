@@ -268,6 +268,22 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         self._endpoint = endpoint
         self._key = endpoint_key(endpoint)
         self._entry = dict(entry) if entry is not None else None
+        # LangChain shares one client between models at one endpoint: each request is planned with the entry of the
+        # model it names, so one model's capacity never budgets another's calls.
+        self._entries: dict[str, dict[str, Any]] = {}
+
+    def add_model(self, model_name: str | None, entry: Mapping[str, Any]) -> None:
+        if model_name:
+            self._entries[model_name] = dict(entry)
+
+    async def _entry_for(self, request: httpx.Request) -> dict[str, Any] | None:
+        if len(self._entries) <= 1:
+            return next(iter(self._entries.values()), self._entry)
+        try:
+            named = json.loads(await request.aread()).get("model")
+        except (ValueError, AttributeError):
+            named = None
+        return self._entries.get(named, self._entry) if isinstance(named, str) else self._entry
 
     def __getattr__(self, name: str) -> Any:  # noqa: ANN401 - whatever the wrapped transport holds
         return getattr(self.__dict__["_inner"], name)
@@ -283,7 +299,7 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         chat = _is_chat_call(request)
         if not chat and not _is_responses_call(request):
             return await self._inner.handle_async_request(request)
-        plan = await plan_call(self._endpoint, self._entry)
+        plan = await plan_call(self._endpoint, await self._entry_for(request))
         if plan is None:
             return await self._inner.handle_async_request(request)
         if not chat:
@@ -432,8 +448,10 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
 
 
 class LocalRuntimeSyncTransport(httpx.BaseTransport):
-    """The blocking twin, for a model called without ``await``. It cannot read the mode, so it follows the mode the
-    org's last model check saw: Private adds the salt (nothing else), anything else sends the request untouched."""
+    """The blocking twin, for a model called without ``await``. It acts on the mode the client's request hook decided
+    for this request (``_private_now_sync``): only a confirmed cloud sends the request untouched. Private adds the
+    conversation salt; an undecided mode adds a random one, as the async wire does. Either refuses a Responses
+    request."""
 
     def __init__(self, inner: httpx.BaseTransport) -> None:
         self._inner = inner
@@ -448,8 +466,16 @@ class LocalRuntimeSyncTransport(httpx.BaseTransport):
         chat = _is_chat_call(request)
         if not chat and not _is_responses_call(request):
             return self._inner.handle_request(request)
-        org = runtime.call_org_id()
-        if runtime.last_known_private(org) is not True:
+        from app.ai_mode.guard import (
+            NO_SECRET,
+            PRIVATE_DECISION,
+            LocalityRefused,
+            _private_now_sync,
+        )
+
+        # A client without the guard's hook has no decision on the request: make the same one here.
+        private = request.extensions[PRIVATE_DECISION] if PRIVATE_DECISION in request.extensions else _private_now_sync()
+        if private is False:
             return self._inner.handle_request(request)
         if not chat:
             _refuse_responses()
@@ -457,12 +483,13 @@ class LocalRuntimeSyncTransport(httpx.BaseTransport):
         if not isinstance(body, dict):
             raise httpx.LocalProtocolError("a chat request body must be a JSON object")
         messages = list(body.get("messages") or [])
-        try:
-            salt = cache_params.call_salt()
-        except cache_params.SaltSecretMissing as exc:
-            from app.ai_mode.guard import NO_SECRET, LocalityRefused
-
-            raise LocalityRefused(NO_SECRET) from exc
+        if private is None:
+            salt = cache_params.random_salt()
+        else:
+            try:
+                salt = cache_params.call_salt()
+            except cache_params.SaltSecretMissing as exc:
+                raise LocalityRefused(NO_SECRET) from exc
         cache_params.add_salt(messages, salt)
         body["messages"] = messages
         return self._inner.handle_request(_rebuilt(request, body))
@@ -585,9 +612,12 @@ def install_local_runtime(model: Any, provider: str, config: Mapping[str, Any] |
     endpoint = target_address("llm", entry["provider"], entry.get("configuration"))
     if not isinstance(endpoint, str) or not endpoint:
         return model
+    model_name = getattr(model, "model_name", None) or getattr(model, "model", None)
     for client in iter_http_clients(model):
-        if isinstance(client, httpx.AsyncClient) and not isinstance(client._transport, LocalRuntimeTransport):
-            client._transport = LocalRuntimeTransport(client._transport, endpoint, entry)
+        if isinstance(client, httpx.AsyncClient):
+            if not isinstance(client._transport, LocalRuntimeTransport):
+                client._transport = LocalRuntimeTransport(client._transport, endpoint, entry)
+            client._transport.add_model(model_name if isinstance(model_name, str) else None, entry)
         elif isinstance(client, httpx.Client) and not isinstance(client._transport, LocalRuntimeSyncTransport):
             client._transport = LocalRuntimeSyncTransport(client._transport)
     return model

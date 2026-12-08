@@ -39,6 +39,9 @@ from app.ai_mode.provider_targets import SELF, entry_is_local, target_field
 logger = logging.getLogger(__name__)
 
 GUARD_MARKER: Final = "_pipeshub_ai_mode_guard"
+# The blocking hook's mode decision for one request (True Private, False cloud, None undecided), read by the local
+# model's blocking wire so both act on the same decision rather than reading the mode twice.
+PRIVATE_DECISION: Final = "pipeshub_ai_mode_private"
 _TWINS: Final = "_pipeshub_ai_mode_twins"
 BUNDLED_URL_ENV: Final = "PIPESHUB_LOCAL_LLM_URL"
 BUNDLED_KEY_ENV: Final = "PIPESHUB_LOCAL_LLM_API_KEY"
@@ -179,6 +182,7 @@ def _request_hooks(client: Any) -> Any:  # noqa: ANN401
     def sync_hook(request: httpx.Request) -> None:
         local = local_now()
         private = _private_now_sync()
+        request.extensions[PRIVATE_DECISION] = private
         if private is None:
             # As ``check_request`` does for a mode it cannot read.
             if not local:

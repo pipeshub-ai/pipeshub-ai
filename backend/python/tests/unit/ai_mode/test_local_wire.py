@@ -520,3 +520,82 @@ async def test_a_call_is_salted_when_the_mode_cannot_be_read() -> None:
     lines = [b["messages"][1]["content"].split("\n", 1)[0] for b in server.bodies]
     assert all(re.fullmatch(r"<conversation id=[0-9a-f]{32}/>", line) for line in lines), lines
     assert lines[0] != lines[1]
+
+
+@pytest.mark.parametrize("floor", [None, "cpu"], ids=["no-floor", "private-floor"])
+def test_the_blocking_wire_acts_on_the_mode_its_request_hook_decided(
+    floor: str | None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no configuration service there is no observation of the org's mode: the hook decides by the deployment
+    floor, and the wire acts on that decision. Only a confirmed cloud sends untouched; a Private floor salts a chat
+    request and refuses a Responses one."""
+    from app.ai_mode.guard import LocalityRefused, guard_http_client
+    from app.ai_mode.local_wire import LocalRuntimeSyncTransport
+
+    if floor is None:
+        monkeypatch.delenv("PIPESHUB_AI_MODE", raising=False)
+    else:
+        monkeypatch.setenv("PIPESHUB_AI_MODE", floor)
+    runtime.reset_for_tests()
+    sent: list[httpx.Request] = []
+    client = httpx.Client(transport=LocalRuntimeSyncTransport(httpx.MockTransport(lambda r: sent.append(r) or httpx.Response(200))))
+    guard_http_client(client, "llm", "openAICompatible", ENTRY)
+    body = {"model": "gemma", "messages": [STATIC, {"role": "user", "content": "q"}]}
+    with bind_call_context(_ctx("u1", "x")):
+        client.post(f"{ENDPOINT}/chat/completions", json=body)
+        if floor is None:
+            client.post(f"{ENDPOINT}/responses", json={"model": "gemma", "input": "q"})
+        else:
+            with pytest.raises(LocalityRefused, match="Responses API"):
+                client.post(f"{ENDPOINT}/responses", json={"model": "gemma", "input": "q"})
+    if floor is None:
+        assert sent[0].content == httpx.Request("POST", f"{ENDPOINT}/chat/completions", json=body).content
+        assert len(sent) == 2
+    else:
+        assert json.loads(sent[0].content)["messages"][1]["content"].startswith("<conversation id=")
+        assert len(sent) == 1
+
+
+def test_the_blocking_wire_salts_a_request_whose_mode_is_undecided(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A client without the guard's hook: the wire decides itself and an undecided mode is not taken for cloud."""
+    from app.ai_mode import guard
+    from app.ai_mode.local_wire import LocalRuntimeSyncTransport
+
+    monkeypatch.setattr(guard, "_private_now_sync", lambda: None)
+    sent: list[httpx.Request] = []
+    client = httpx.Client(transport=LocalRuntimeSyncTransport(httpx.MockTransport(lambda r: sent.append(r) or httpx.Response(200))))
+    with bind_call_context(_ctx("u1", "x")):
+        client.post(f"{ENDPOINT}/chat/completions", json={"model": "gemma", "messages": [{"role": "user", "content": "q"}]})
+    assert json.loads(sent[0].content)["messages"][0]["content"].startswith("<conversation id=")
+
+
+async def test_models_sharing_one_client_are_each_budgeted_by_their_own_capacity() -> None:
+    """LangChain shares one HTTP client between models at one endpoint and timeout. The larger model is built first;
+    the smaller one's calls must still get the smaller output cap."""
+    from app.utils.aimodels import get_generator_model
+
+    def entry(key: str, model: str) -> dict[str, Any]:
+        return {**ENTRY, "modelKey": key, "isDefault": key == "big",
+                "configuration": {**ENTRY["configuration"], "model": model}}
+
+    big, small = entry("big", "gemma-big"), entry("small", "gemma-small")
+    config = ModeConfig("cpu", ai_models={"llm": [big, small]})
+    runtime.remember_config_service(config)
+    store = CapsStore(config)
+    await store.put(ENDPOINT, EndpointCaps("vllm", 32768, None, "gemma-big", "b", 1e12), "gemma-big")
+    await store.put(ENDPOINT, EndpointCaps("vllm", 1024, None, "gemma-small", "b", 1e12), "gemma-small")
+    big_llm = get_generator_model("openAICompatible", big)
+    small_llm = get_generator_model("openAICompatible", small)
+    client = local_runtime_async_client(small_llm)
+    assert client is not None and client is local_runtime_async_client(big_llm)
+    server = FakeLlama()
+    original = client._transport._inner
+    client._transport._inner = server.transport()
+    try:
+        with bind_call_context(_ctx("u1", "x")):
+            await small_llm.ainvoke([("human", "hello")], max_tokens=4000)
+            await big_llm.ainvoke([("human", "hello")], max_tokens=4000)
+    finally:
+        client._transport._inner = original
+    sent = [(b["model"], b["max_completion_tokens"]) for b in server.bodies]
+    assert sent == [("gemma-small", 256), ("gemma-big", 500)]

@@ -491,6 +491,8 @@ def embedding_config_hash(embedding_configs: "list[dict[str, Any]] | None") -> s
             "provider": cfg.get("provider"),
             "isDefault": cfg.get("isDefault"),
             "isMultimodal": cfg.get("isMultimodal"),
+            # Which guards the client carries and whether the image provider may be built in a Private mode.
+            "locality": cfg.get("locality"),
             "model": configuration.get("model"),
             "endpoint": configuration.get("endpoint"),
             "dimensions": configuration.get("dimensions"),
