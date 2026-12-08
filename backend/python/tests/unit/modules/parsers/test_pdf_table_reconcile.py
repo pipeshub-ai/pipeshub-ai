@@ -1053,7 +1053,7 @@ def test_near_duplicate_model_boxes_keep_one_box_for_the_evidence_path(scores, m
     try:
         seen: list[list] = []
         with patch.object(tr, "reconcile", side_effect=lambda _p, _w, kept, _l: seen.append(kept) or []):
-            ola._apply_table_evidence(page, W, H, [], [], [mbox(b)[:1] + (s,) for b, s in zip(copies, scores)])
+            ola._apply_table_evidence(page, W, H, [], [], [(mbox(b)[0], s) for b, s in zip(copies, scores)])
         (kept,) = seen
         assert len(kept) == 1
         best = copies[scores.index(max(scores))]
