@@ -58,6 +58,7 @@ class FakeBucket:
         self.settled: list[tuple[Cost | None, bool]] = []
         self.throttles: list[float | None] = []
         self.held_at_admit: list[int] = []
+        self.pause_confirmed = True  # whether the store confirmed the fleet pause
 
     async def admit(self, cost: Cost, *, allowance: Any = None) -> Ticket:  # noqa: ANN401
         self.events.append("admit")
@@ -71,9 +72,10 @@ class FakeBucket:
         self.events.append("settle")
         self.settled.append((actual, ok))
 
-    async def throttled(self, ticket: Ticket | None, hint_s: float | None) -> None:
+    async def throttled(self, ticket: Ticket | None, hint_s: float | None) -> bool:
         self.events.append("throttled")
         self.throttles.append(hint_s)
+        return self.pause_confirmed
 
 
 class FakeAdapter:
@@ -469,3 +471,49 @@ async def test_a_reservation_below_what_the_points_hold_is_refused_not_clamped()
         await _write(vs, docs, reservation)
     vs.vector_db_service.upsert_points.assert_not_awaited()
     assert reservation.released and vector_budget().held == 0, "the batch gives back what it was handed when it cannot push it"
+
+
+async def test_the_one_by_one_recovery_of_a_short_answer_is_admitted_and_settled_per_text() -> None:
+    """A provider that answers a batch with too few vectors makes the store send each text alone. Every one of those requests
+    reserves, is admitted by the shared bucket and settles, so the recovery cannot send past what the key allows."""
+    events: list[str] = []
+    bucket = FakeBucket(events)
+    vs = _store(events, None)
+    texts = ["alpha", "beta", "gamma"]
+    gateway = EmbeddingGateway(retry_budget=RetryBudget())
+    with (
+        patch("app.modules.transformers.vectorstore.get_embedding_gateway", return_value=gateway),
+        patch.object(embed_admission, "limiter_for", return_value=FakeAdapter(bucket)),
+    ):
+        batch = vs._capture_batch_embedding()
+        vectors = await vs._recover_dense_count(texts, [[0.1] * DIMS], "rec-1", [], batch=batch)
+    assert len(vectors) == len(texts)
+    assert events == ["admit", "send", "settle"] * len(texts), events
+    assert [ok for _actual, ok in bucket.settled] == [True] * len(texts)
+    assert vector_budget().held == 0
+
+
+async def _sleeps_after_a_429(pause_confirmed: bool) -> list[float]:
+    events: list[str] = []
+    bucket = FakeBucket(events)
+    bucket.pause_confirmed = pause_confirmed
+    vs = _store(events, _error(429, retry_after="3"), None)
+    gateway = EmbeddingGateway(retry_budget=RetryBudget())
+    sleep = AsyncMock()
+    with (
+        patch("app.modules.transformers.vectorstore.get_embedding_gateway", return_value=gateway),
+        patch.object(embed_admission, "limiter_for", return_value=FakeAdapter(bucket)),
+        patch("app.modules.transformers.vectorstore.asyncio.sleep", sleep),
+    ):
+        hold = ReservationHold()
+        await vs._embed_documents_with_retry(["abc"], "rec-1", hold=hold)
+        hold.release()
+    return [c.args[0] for c in sleep.await_args_list]
+
+
+async def test_the_local_retry_delay_is_skipped_only_when_the_shared_pause_was_written() -> None:
+    """The next admission waits out a written pause, so the local delay would wait twice; when the pause write failed the local
+    delay is all that holds the retry back."""
+    assert await _sleeps_after_a_429(True) == [0.0]
+    kept = await _sleeps_after_a_429(False)
+    assert len(kept) == 1 and kept[0] > 0.0, kept

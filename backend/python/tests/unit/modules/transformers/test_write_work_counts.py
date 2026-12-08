@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from langchain_core.documents import Document
 
-from app.exceptions.indexing_exceptions import IndexingError, VectorStoreError
+from app.exceptions.indexing_exceptions import EmbeddingError, IndexingError, VectorStoreError
 from app.modules.transformers import vectorstore as vsmod
 from app.modules.transformers.point_writer import PointWriter
 from app.modules.transformers.vector_budget import vector_budget, wire_slots
@@ -373,37 +373,35 @@ def test_rows_are_a_matrix_view_and_a_ragged_batch_still_converts() -> None:
     assert [r.shape for r in ragged] == [(4,), (3,)]
 
 
-async def test_a_provider_that_drops_an_empty_text_writes_nothing_instead_of_shifting_vectors() -> None:
-    # An empty chunk between two real ones: the ids count it, so a provider that skips it returns one vector fewer, and without the
-    # check every later text would take its neighbour's vector.
+async def test_a_batch_whose_vectors_do_not_match_its_documents_writes_nothing_instead_of_shifting_them() -> None:
+    # The recovery of a short answer is the embedding step's; this is the last check before points are built: a count that still
+    # differs must never pair vectors with the wrong documents.
     world = World()
     vs = make_store(world)
     batch = docs(5)
-    batch[2] = Document(page_content="", metadata=batch[2].metadata)
-
-    async def embed(texts, record_id, witnessed=None, **_kw):  # noqa: ANN202
-        return [[float(i)] * DIM for i, t in enumerate(texts) if t]
-
-    vs._embed_documents_with_retry = AsyncMock(side_effect=embed)
-    with pytest.raises(VectorStoreError) as err:
-        await vs._write_and_verify(batch, "rec-1", "c")
-    assert "4 dense and 5 sparse vectors for 5 texts" in err.value.details["error"]
+    fence = fence_stub()
+    with pytest.raises(EmbeddingError, match="4 dense and 5 sparse vectors for 5 texts"):
+        async with vs._point_writer("c", fence) as writer:
+            await vs._write_embedded_batch(batch, [None] * 5, [[0.5] * DIM for _ in range(4)], [], None, "rec-1", fence, writer)
     assert world.upserts == [] and world.stored == {}
 
 
-async def test_an_empty_text_that_the_provider_answers_keeps_its_own_vector_and_position() -> None:
+async def test_a_document_with_no_text_is_skipped_and_the_others_keep_their_own_vector_and_position() -> None:
     world = World()
     vs = make_store(world)
     batch = docs(5)
     batch[2] = Document(page_content="", metadata=batch[2].metadata)
+    sent: list[list[str]] = []
 
     async def embed(texts, record_id, witnessed=None, **_kw):  # noqa: ANN202
+        sent.append(list(texts))
         return [[float(i)] * DIM for i, _ in enumerate(texts)]
 
     vs._embed_documents_with_retry = AsyncMock(side_effect=embed)
     await vs._write_and_verify(batch, "rec-1", "c")
+    assert sent == [["block number 0", "block number 1", "block number 3", "block number 4"]]
     by_block = {p.payload["metadata"]["blockId"]: float(p.dense_vector[0]) for p in world.stored.values()}
-    assert by_block == {f"b{i}": float(i) for i in range(5)}
+    assert by_block == {"b0": 0.0, "b1": 1.0, "b3": 2.0, "b4": 3.0}
 
 
 async def test_a_lost_lease_during_the_completion_check_is_a_handback_not_a_failed_record() -> None:

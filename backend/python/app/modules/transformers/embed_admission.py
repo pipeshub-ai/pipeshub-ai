@@ -75,6 +75,12 @@ class Attempt:
     ticket: Ticket
     reservation: Reservation | None
     cost: Cost
+    pause_written: bool = False  # the store confirmed the fleet pause this attempt's 429 asked for (see ``throttle``)
+
+    async def throttle(self, retry_after_s: float | None) -> None:
+        """The provider answered 429: pause the key for the fleet and remember whether the store confirmed it, so a caller
+        that waits for the next admission skips its own delay only when the pause really was written."""
+        self.pause_written = await self.adapter.bucket.throttled(self.ticket, retry_after_s)
 
     async def settle(self, *, ok: bool) -> None:
         """Square the ticket with the wire. A failure with 0 requests on the wire never left: its whole charge is given back.

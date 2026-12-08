@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import contextlib
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -12,6 +12,9 @@ from app.services.llm_gateway.embed_window import EmbedWindow
 from app.services.llm_gateway.rate_bucket import Cost, RateLimits
 from app.telemetry import ops_exporter as ox
 from tests.unit.telemetry.test_ops_exporter import _admission, _FakeGovernor, _text
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 USED = "pipeshub_embed_rate_limit_used_ratio"
 BOUND = "pipeshub_embed_rate_bound"
@@ -35,7 +38,7 @@ class _Clock:
 async def _supply_bound_window() -> EmbedWindow:
     clock = _Clock()
     w = EmbedWindow(clock=clock, capacity=lambda: 0, max_inflight=200, limits=lambda: RateLimits(tpm=1_000_000))
-    w._w, w._hold = 40, 4.0  # noqa: SLF001
+    w._w, w._hold = 40, 4.0
     with w.record() as gate:
         for _ in range(40):
             stack = contextlib.AsyncExitStack()
@@ -63,7 +66,7 @@ def _scrape(tmp_path: Path) -> str:
 
 
 async def test_a_process_with_a_limited_key_exports_its_share_of_the_limit_and_what_holds_it_down(tmp_path: Path) -> None:
-    embed_window._WINDOWS["key"] = await _supply_bound_window()  # noqa: SLF001
+    embed_window._WINDOWS["key"] = await _supply_bound_window()
     text = _scrape(tmp_path)
     assert 0.0 < _value(text, USED, service="indexing") < 0.5
     assert _value(text, BOUND, service="indexing", by="records") == 1.0

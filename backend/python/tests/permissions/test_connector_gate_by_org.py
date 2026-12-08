@@ -23,9 +23,10 @@ from typing import Any
 import pytest
 from neo4j import AsyncGraphDatabase
 
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import CollectionNames, Connectors
 from app.services.graph_db.arango import arango_http_provider
 from app.services.graph_db.arango.arango_http_provider import (
+    _aql_kb_edge_role_ok,
     _aql_limit_admits,
     aql_app_in_org,
     aql_app_not_deleting,
@@ -274,6 +275,7 @@ def _arango_gate_before(org: str = "@org_id") -> str:
                 FOR app_handle IN UNION(
                     (FOR p IN {CollectionNames.PERMISSION.value}
                         FILTER p._from == g AND STARTS_WITH(p._to, "{CollectionNames.APPS.value}/")
+                        FILTER g != u._id OR {_aql_kb_edge_role_ok("p")} OR DOCUMENT(p._to).type != "{Connectors.KNOWLEDGE_BASE.value}"
                         RETURN p._to),
                     (FOR r IN {CollectionNames.USER_APP_RELATION.value}
                         FILTER r._from == g
@@ -416,6 +418,7 @@ def _mutants() -> list[tuple[str, str, str, str]]:
         ("arango", "no-user-app-relation", "FILTER r._from == g\n", "FILTER false AND r._from == g\n"),
         ("arango", "membership-any-type", 'FILTER DOCUMENT(p._id).type == "USER"', "FILTER true"),
         ("arango", "no-teams", 'OR STARTS_WITH(p._to, "teams/")', ""),
+        ("arango", "no-kb-role", _aql_kb_edge_role_ok("p") + " OR ", "true OR "),
         ("arango", "membership-untyped-kept", 'FILTER DOCUMENT(p._id).type == "USER"', 'FILTER DOCUMENT(p._id).type IN ["USER", null]'),
     ]
 
