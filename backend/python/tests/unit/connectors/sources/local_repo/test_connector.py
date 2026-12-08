@@ -162,6 +162,17 @@ async def test_a_gitignored_file_whose_record_the_prune_cannot_remove_after_new_
     assert "a.local" not in env.graph.records and env.repo.meta()["excludedFiles"] == {"a.local": "gitignore"}
 
 
+async def test_a_gitignored_file_is_not_reported_excluded_while_the_stored_records_cannot_be_listed(env):
+    push(env.repo, **{"a.local": "x = 1\n", "app.py": "a = 1\n"})
+    await env.c.run_sync()
+    push(env.repo, **{".gitignore": "*.local\n", ".gitattributes": "gen/** linguist-generated\n"})
+    with patch.object(env.c, "_stored_ids", AsyncMock(return_value=None)):  # the listing fails: nothing is pruned
+        await env.c.run_sync()
+    assert "a.local" in env.graph.records and "a.local" not in env.repo.meta().get("excludedFiles", {})
+    await env.c.run_sync()
+    assert "a.local" not in env.graph.records and env.repo.meta()["excludedFiles"] == {"a.local": "gitignore"}
+
+
 def test_the_root_resolution_refuses_a_missing_mirror(tmp_path, monkeypatch):
     monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
     c, _ = connector()
