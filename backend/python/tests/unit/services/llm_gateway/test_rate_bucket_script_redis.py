@@ -117,6 +117,18 @@ async def test_lowest_limit_wins(engine, key) -> None:
     assert await engine._fleet.client().hget(state_key, "lo_t") == "200000"
 
 
+async def test_refund_returns_no_more_than_its_charge(engine, key) -> None:
+    """a refund at 600 TPM after another caller records 60 TPM gives back only its own charge, never the later caller's
+    reservation."""
+    client, state_key = engine._fleet.client(), engine.keys(key)[0]
+    assert (await call(engine, key, "ADMIT", tpm=600, cost_t=10, member="a")).code == ops.OK
+    assert (await call(engine, key, "ADMIT", tpm=60, cost_t=1, member="b")).code == ops.OK
+    held = float(await client.hget(state_key, "tt"))
+    await call(engine, key, "SETTLE", tpm=600, cost_t=-10, member="a")
+    refunded = held - float(await client.hget(state_key, "tt"))
+    assert abs(refunded - 10 * 60e6 / (600 * 0.85)) < 2
+
+
 async def test_members_are_observability_only(engine, key) -> None:
     """ADMIT writes the caller, LEAVE removes it, both keys expire in 15 minutes, and the rate does not depend on them."""
     await call(engine, key, "ADMIT", rpm=600, cost_r=1, member="a")
