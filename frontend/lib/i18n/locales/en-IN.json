@@ -287,7 +287,7 @@
       },
       "aiMode": {
         "title": "AI mode",
-        "description": "Choose the AI mode"
+        "description": "Choose where AI calls run"
       }
     },
     "systemConfig": "System configuration",
@@ -369,8 +369,8 @@
       "completedDescription": "You're all set now. If you want to know more check out <docs>documentation</docs>."
     },
     "stepAiMode": {
-      "title": "Choose an AI mode",
-      "intro": "The default is Cloud models unless this deployment sets a private mode. Choosing a private mode saves it, moves your model assignments to models marked local and health-checks them. Model calls are not yet restricted by the mode. You can change this later in Settings → AI Models."
+      "title": "Where should AI calls run?",
+      "intro": "Cloud models stay in use unless this deployment sets a private mode or you switch to one. You can change this later in Settings → AI Models."
     }
   },
   "nav": {
@@ -3112,6 +3112,14 @@
       },
       "fetchingModels": "Loading models…",
       "savedLeaveBlank": "Saved — leave blank to keep",
+      "rateLimitTitle": "Provider rate limit",
+      "rateLimitHelp": "Enter the limits your provider shows for this key. PipesHub paces indexing to stay under them and counts searches against them, but never delays a search. Leave both empty for no limit.",
+      "rateLimitRpmLabel": "Requests per minute (RPM)",
+      "rateLimitTpmLabel": "Tokens per minute (TPM)",
+      "rateLimitPlaceholder": "No limit",
+      "rateLimitInvalid": "Enter a whole number from 1 to {{max}}, or leave it empty for no limit.",
+      "rateLimitLowRpm": "Below {{floor}} requests per minute, indexing will be very slow.",
+      "rateLimitLowTpm": "Below {{floor}} tokens per minute, large chunks are slow, and a text that needs more than 60 seconds of this rate is refused. At this limit the largest chunk that stays within it is about {{chunk}} tokens. You can still save.",
       "modelPickerEmpty": "No models match your search.",
       "modelPickerDefault": "Default",
       "modelPickerFriendlyName": "Friendly name for {{model}}",
@@ -3224,7 +3232,7 @@
         "advanced": "Advanced",
         "use": "Use this mode",
         "propagation": "Applies to new requests within 30 seconds.",
-        "privateGuarantee": "Choosing it saves the mode, moves model assignments to models marked local and health-checks them. Model calls are not yet restricted by the mode.",
+        "privateGuarantee": "Every AI call stays on models you mark as local.",
         "modes": {
           "cloud": {
             "name": "Cloud models",
@@ -3264,7 +3272,8 @@
           "EMBEDDING_NOT_LOCAL": "Change the embedding model in Embedding settings first; this re-indexes.",
           "CAPS_TOO_LOW": "The local model servers are too small for this mode.",
           "SETTINGS_LOCKED": "AI model settings for this workspace are managed elsewhere and are read-only here.",
-          "PRIVATE_ENDPOINTS_BLOCKED": "The model endpoint policy blocks private network addresses."
+          "PRIVATE_ENDPOINTS_BLOCKED": "The model endpoint policy blocks private network addresses.",
+          "BELOW_DEPLOYMENT_FLOOR": "This deployment is set to a Private mode, so this mode can't be chosen."
         },
         "liveness": {
           "live": "Live",
@@ -3345,9 +3354,10 @@
           "loading": "Working out what changes…",
           "roles": "Roles moved to local models",
           "defaults": "Defaults moved to local models",
-          "blocked": "Models not marked local (the mode does not yet stop their use)",
+          "blocked": "Models that won't be used in this mode",
           "policy": "Settings that change with the mode",
-          "unresolved": "Roles with no local model (left as they are)",
+          "unresolved": "Roles with no local model (the default model is used instead)",
+          "unresolvedDefaults": "Models with no local replacement (calls that need them are refused in this mode)",
           "noChanges": "Nothing else changes.",
           "change": "{{name}}: {{from}} → {{to}}",
           "confirm": "Apply",
@@ -3402,7 +3412,7 @@
       },
       "locality": {
         "label": "Runs on this network (local)",
-        "hint": "Private AI modes move model assignments to models marked local. The endpoint must be a loopback, private or internal address.",
+        "hint": "Private AI modes use only models marked local. The endpoint must be a loopback, private or internal address.",
         "notPrivate": "This endpoint has a public address, so the model can't be marked local. Use a loopback, private or internal host name.",
         "chip": "Local",
         "removed": "This model's endpoint is not on a local address, so it is no longer marked local."
@@ -6727,6 +6737,7 @@
       },
       "startsOn": "This key starts on {{date}}.",
       "keyLacksPermissionSync": "This key does not include permission sync. Company-wide connectors that copy access from their source are limited to the person who created them. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source.",
+      "needMoreTime": "Need more time? Email <mail>{{email}}</mail>.",
       "procurement": {
         "trialTitle": "Free 14-day trial",
         "trialDescription": "Try every feature, including permission sync, for up to 100 users. No card needed. We email you a code to confirm your address.",
@@ -6862,6 +6873,7 @@
     "identityLoadError": "Could not load service accounts.",
     "identityRetry": "Try again",
     "identityNone": "No service accounts yet. Create one in Workspace → Service accounts.",
+    "identityAdminOnly": "Only an administrator can change the identity this agent searches as. Ask one to change it.",
     "nameRequired": "Enter a name to continue.",
     "saveAsServiceAgentFirst": "Save the agent as a service agent first, then configure toolset credentials.",
     "hidePalette": "Hide palette",

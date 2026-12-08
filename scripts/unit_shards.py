@@ -124,11 +124,14 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/modules/indexing",
         "tests/unit/utils",
     ),
-    # Keeps tests/unit/modules/parsers: unit-test.yml installs LibreOffice for this shard. The resource governor's and
-    # telemetry's suites keep services, the largest shard, under the bound.
+    # The resource governor's suites, with the closed-loop simulators of its record-concurrency controller (one file, which
+    # --dist loadfile gives to a single worker: about 3 minutes alone, more under coverage). In modules they ran at the end of
+    # a shard that already took 19 minutes, and it reached its job limit.
+    "governor": ("tests/unit/services/resource_governor",),
+    # Keeps tests/unit/modules/parsers: unit-test.yml installs LibreOffice for this shard. Telemetry's suites keep services,
+    # the largest shard, under the bound.
     "modules": (
         "tests/unit/modules",
-        "tests/unit/services/resource_governor",
         "tests/unit/telemetry",
     ),
     # The agent harness: its service tests and its engines.

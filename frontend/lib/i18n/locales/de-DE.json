@@ -287,7 +287,7 @@
       },
       "aiMode": {
         "title": "KI-Modus",
-        "description": "KI-Modus auswählen"
+        "description": "Festlegen, wo KI-Aufrufe laufen"
       }
     },
     "systemConfig": "Systemkonfiguration",
@@ -369,8 +369,8 @@
       "completedDescription": "Die Einrichtung ist abgeschlossen. Weitere Informationen finden Sie in der <docs>Dokumentation</docs>."
     },
     "stepAiMode": {
-      "title": "KI-Modus auswählen",
-      "intro": "Standard sind Cloud-Modelle, sofern diese Bereitstellung keinen privaten Modus vorgibt. Wenn Sie einen privaten Modus wählen, wird er gespeichert, Ihre Modellzuweisungen werden auf als lokal markierte Modelle verlegt und diese Modelle werden geprüft. Modellaufrufe werden durch den Modus noch nicht eingeschränkt. Sie können das später unter Einstellungen → KI-Modelle ändern."
+      "title": "Wo sollen KI-Aufrufe laufen?",
+      "intro": "Cloud-Modelle bleiben in Gebrauch, sofern diese Bereitstellung keinen privaten Modus vorgibt und Sie nicht zu einem wechseln. Sie können das später unter Einstellungen → KI-Modelle ändern."
     }
   },
   "nav": {
@@ -3112,6 +3112,14 @@
       },
       "fetchingModels": "Modelle werden geladen…",
       "savedLeaveBlank": "Gespeichert — leer lassen, um den Wert zu behalten",
+      "rateLimitTitle": "Ratenlimit des Anbieters",
+      "rateLimitHelp": "Geben Sie die Limits ein, die Ihr Anbieter für diesen Schlüssel anzeigt. PipesHub taktet die Indexierung so, dass sie darunter bleibt, und rechnet Suchen darauf an, verzögert eine Suche aber nie. Beide Felder leer lassen für kein Limit.",
+      "rateLimitRpmLabel": "Anfragen pro Minute (RPM)",
+      "rateLimitTpmLabel": "Token pro Minute (TPM)",
+      "rateLimitPlaceholder": "Kein Limit",
+      "rateLimitInvalid": "Geben Sie eine ganze Zahl von 1 bis {{max}} ein oder lassen Sie das Feld leer für kein Limit.",
+      "rateLimitLowRpm": "Unter {{floor}} Anfragen pro Minute wird die Indexierung sehr langsam.",
+      "rateLimitLowTpm": "Unter {{floor}} Token pro Minute sind große Abschnitte langsam, und ein Text, der mehr als 60 Sekunden dieser Rate braucht, wird abgelehnt. Bei diesem Limit liegt der größte Abschnitt innerhalb des Limits bei etwa {{chunk}} Token. Sie können trotzdem speichern.",
       "modelPickerEmpty": "Keine Modelle entsprechen Ihrer Suche.",
       "modelPickerDefault": "Standard",
       "modelPickerFriendlyName": "Anzeigename für {{model}}",
@@ -3224,7 +3232,7 @@
         "advanced": "Erweitert",
         "use": "Diesen Modus verwenden",
         "propagation": "Gilt innerhalb von 30 Sekunden für neue Anfragen.",
-        "privateGuarantee": "Die Auswahl speichert den Modus, verlegt Modellzuweisungen auf als lokal markierte Modelle und prüft diese. Modellaufrufe werden durch den Modus noch nicht eingeschränkt.",
+        "privateGuarantee": "Jeder KI-Aufruf bleibt bei Modellen, die Sie als lokal markieren.",
         "modes": {
           "cloud": {
             "name": "Cloud-Modelle",
@@ -3264,7 +3272,8 @@
           "EMBEDDING_NOT_LOCAL": "Ändern Sie zuerst das Embedding-Modell in den Embedding-Einstellungen; dadurch wird neu indexiert.",
           "CAPS_TOO_LOW": "Die lokalen Modellserver sind für diesen Modus zu klein.",
           "SETTINGS_LOCKED": "Die KI-Modelleinstellungen dieses Arbeitsbereichs werden an anderer Stelle verwaltet und sind hier schreibgeschützt.",
-          "PRIVATE_ENDPOINTS_BLOCKED": "Die Endpunktrichtlinie für Modelle blockiert private Netzwerkadressen."
+          "PRIVATE_ENDPOINTS_BLOCKED": "Die Endpunktrichtlinie für Modelle blockiert private Netzwerkadressen.",
+          "BELOW_DEPLOYMENT_FLOOR": "Diese Bereitstellung ist auf einen privaten Modus festgelegt, daher kann dieser Modus nicht gewählt werden."
         },
         "liveness": {
           "live": "Sofort",
@@ -3345,9 +3354,10 @@
           "loading": "Änderungen werden ermittelt…",
           "roles": "Auf lokale Modelle verschobene Rollen",
           "defaults": "Auf lokale Modelle verschobene Standards",
-          "blocked": "Nicht als lokal markierte Modelle (der Modus verhindert ihre Nutzung noch nicht)",
+          "blocked": "Modelle, die in diesem Modus nicht verwendet werden",
           "policy": "Einstellungen, die sich mit dem Modus ändern",
-          "unresolved": "Rollen ohne lokales Modell (bleiben unverändert)",
+          "unresolved": "Rollen ohne lokales Modell (stattdessen wird das Standardmodell verwendet)",
+          "unresolvedDefaults": "Modelle ohne lokalen Ersatz (Aufrufe, die sie brauchen, werden in diesem Modus abgelehnt)",
           "noChanges": "Sonst ändert sich nichts.",
           "change": "{{name}}: {{from}} → {{to}}",
           "confirm": "Anwenden",
@@ -3402,7 +3412,7 @@
       },
       "locality": {
         "label": "Läuft in diesem Netzwerk (lokal)",
-        "hint": "Private KI-Modi verlegen Modellzuweisungen auf als lokal markierte Modelle. Der Endpunkt muss eine Loopback-, private oder interne Adresse sein.",
+        "hint": "Private KI-Modi verwenden nur als lokal markierte Modelle. Der Endpunkt muss eine Loopback-, private oder interne Adresse sein.",
         "notPrivate": "Dieser Endpunkt hat eine öffentliche Adresse, daher kann das Modell nicht als lokal markiert werden. Verwenden Sie einen Loopback-, privaten oder internen Hostnamen.",
         "chip": "Lokal",
         "removed": "Der Endpunkt dieses Modells hat keine lokale Adresse, daher ist es nicht mehr als lokal markiert."
@@ -6727,6 +6737,7 @@
       },
       "startsOn": "Dieser Schlüssel gilt ab {{date}}.",
       "keyLacksPermissionSync": "Dieser Schlüssel umfasst keine Berechtigungssynchronisierung. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat.",
+      "needMoreTime": "Sie brauchen mehr Zeit? Schreiben Sie an <mail>{{email}}</mail>.",
       "procurement": {
         "trialTitle": "Kostenlose 14-Tage-Testversion",
         "trialDescription": "Testen Sie alle Funktionen, einschließlich der Berechtigungssynchronisierung, für bis zu 100 Benutzer. Keine Karte nötig. Wir senden Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen.",
@@ -6862,6 +6873,7 @@
     "identityLoadError": "Dienstkonten konnten nicht geladen werden.",
     "identityRetry": "Erneut versuchen",
     "identityNone": "Noch keine Dienstkonten. Erstellen Sie eines unter Arbeitsbereich → Dienstkonten.",
+    "identityAdminOnly": "Nur eine Administratorin oder ein Administrator kann die Identität ändern, mit der dieser Agent sucht. Bitten Sie jemanden darum.",
     "nameRequired": "Name ist erforderlich",
     "saveAsServiceAgentFirst": "Speichern Sie den Agenten zuerst als Service-Agent, dann konfigurieren Sie die Toolset-Anmeldedaten.",
     "hidePalette": "Palette ausblenden",

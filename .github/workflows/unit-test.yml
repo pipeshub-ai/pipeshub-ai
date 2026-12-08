@@ -221,7 +221,7 @@ jobs:
       matrix:
         # Must list exactly the shards in scripts/unit_shards.py, in its order;
         # scripts/test_unit_shards.py checks this.
-        shard: [connectors-a, connectors-ms, connectors-b, connectors-c, messaging, sharepoint, agents, services, gateway, modules, harness, harness-contracts, core]
+        shard: [connectors-a, connectors-ms, connectors-b, connectors-c, messaging, sharepoint, agents, services, gateway, governor, modules, harness, harness-contracts, core]
 
     steps:
       - name: Checkout code
@@ -616,6 +616,7 @@ jobs:
             --ignore=tests/integration/pg_fault \
             --ignore=tests/integration/graph_db/postgres \
             --ignore=tests/integration/skills/test_npm_import_live.py \
+            --ignore=tests/integration/ai_mode/test_local_llama_live.py \
             --ignore=tests/integration/spend \
             -v --timeout=300 --session-timeout=900
 

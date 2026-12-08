@@ -296,7 +296,7 @@
       },
       "aiMode": {
         "title": "Modo de IA",
-        "description": "Elige el modo de IA"
+        "description": "Elige dónde se ejecutan las llamadas de IA"
       }
     },
     "systemConfig": "Configuración del sistema",
@@ -378,8 +378,8 @@
       "completedDescription": "Ya está todo listo. Si quiere saber más, consulte la <docs>documentación</docs>."
     },
     "stepAiMode": {
-      "title": "Elige un modo de IA",
-      "intro": "El modo predeterminado es el de modelos en la nube, salvo que esta implementación fije un modo privado. Al elegir un modo privado, se guarda, tus asignaciones de modelos pasan a modelos marcados como locales y se comprueba su estado. El modo todavía no restringe las llamadas a modelos. Puedes cambiarlo más tarde en Configuración → Modelos de IA."
+      "title": "¿Dónde deben ejecutarse las llamadas de IA?",
+      "intro": "Se siguen usando los modelos en la nube salvo que esta implementación fije un modo privado o cambies a uno. Puedes cambiarlo más tarde en Configuración → Modelos de IA."
     }
   },
   "nav": {
@@ -3166,6 +3166,14 @@
       },
       "fetchingModels": "Cargando modelos…",
       "savedLeaveBlank": "Guardado — déjelo en blanco para conservar",
+      "rateLimitTitle": "Límite de tasa del proveedor",
+      "rateLimitHelp": "Introduzca los límites que su proveedor muestra para esta clave. PipesHub regula la indexación para mantenerse por debajo y cuenta las búsquedas dentro de ellos, pero nunca retrasa una búsqueda. Deje ambos vacíos para no tener límite.",
+      "rateLimitRpmLabel": "Solicitudes por minuto (RPM)",
+      "rateLimitTpmLabel": "Tokens por minuto (TPM)",
+      "rateLimitPlaceholder": "Sin límite",
+      "rateLimitInvalid": "Introduzca un número entero de 1 a {{max}}, o déjelo vacío para no tener límite.",
+      "rateLimitLowRpm": "Por debajo de {{floor}} solicitudes por minuto, la indexación será muy lenta.",
+      "rateLimitLowTpm": "Por debajo de {{floor}} tokens por minuto, los fragmentos grandes son lentos y se rechaza un texto que necesite más de 60 segundos de esta tasa. Con este límite, el fragmento más grande que cabe es de unos {{chunk}} tokens. Aun así puede guardar.",
       "modelPickerEmpty": "Ningún modelo coincide con la búsqueda.",
       "modelPickerDefault": "Predeterminado",
       "modelPickerFriendlyName": "Nombre para {{model}}",
@@ -3279,7 +3287,7 @@
         "advanced": "Avanzado",
         "use": "Usar este modo",
         "propagation": "Se aplica a las nuevas solicitudes en 30 segundos.",
-        "privateGuarantee": "Al elegirlo se guarda el modo, las asignaciones de modelos pasan a modelos marcados como locales y se comprueba su estado. El modo todavía no restringe las llamadas a modelos.",
+        "privateGuarantee": "Cada llamada de IA se queda en los modelos que marques como locales.",
         "modes": {
           "cloud": {
             "name": "Modelos en la nube",
@@ -3319,7 +3327,8 @@
           "EMBEDDING_NOT_LOCAL": "Cambia primero el modelo de embeddings en la configuración de embeddings; esto vuelve a indexar.",
           "CAPS_TOO_LOW": "Los servidores de modelos locales son demasiado pequeños para este modo.",
           "SETTINGS_LOCKED": "La configuración de modelos de IA de este espacio de trabajo se gestiona en otro lugar y aquí es de solo lectura.",
-          "PRIVATE_ENDPOINTS_BLOCKED": "La política de endpoints de modelos bloquea las direcciones de red privadas."
+          "PRIVATE_ENDPOINTS_BLOCKED": "La política de endpoints de modelos bloquea las direcciones de red privadas.",
+          "BELOW_DEPLOYMENT_FLOOR": "Esta implementación está configurada en un modo privado, por lo que no se puede elegir este modo."
         },
         "liveness": {
           "live": "Inmediato",
@@ -3400,9 +3409,10 @@
           "loading": "Calculando qué cambia…",
           "roles": "Roles movidos a modelos locales",
           "defaults": "Valores predeterminados movidos a modelos locales",
-          "blocked": "Modelos no marcados como locales (el modo todavía no impide su uso)",
+          "blocked": "Modelos que no se usarán en este modo",
           "policy": "Ajustes que cambian con el modo",
-          "unresolved": "Roles sin modelo local (se quedan como están)",
+          "unresolved": "Roles sin modelo local (se usa el modelo predeterminado en su lugar)",
+          "unresolvedDefaults": "Modelos sin sustituto local (las llamadas que los necesitan se rechazan en este modo)",
           "noChanges": "No cambia nada más.",
           "change": "{{name}}: {{from}} → {{to}}",
           "confirm": "Aplicar",
@@ -3457,7 +3467,7 @@
       },
       "locality": {
         "label": "Se ejecuta en esta red (local)",
-        "hint": "Los modos de IA privados pasan las asignaciones de modelos a modelos marcados como locales. El endpoint debe ser una dirección de loopback, privada o interna.",
+        "hint": "Los modos de IA privados solo usan modelos marcados como locales. El endpoint debe ser una dirección de loopback, privada o interna.",
         "notPrivate": "Este endpoint tiene una dirección pública, así que el modelo no se puede marcar como local. Usa un nombre de host de loopback, privado o interno.",
         "chip": "Local",
         "removed": "El endpoint de este modelo no está en una dirección local, así que ya no está marcado como local."
@@ -6809,6 +6819,7 @@
       },
       "startsOn": "Esta clave empieza el {{date}}.",
       "keyLacksPermissionSync": "Esta clave no incluye la sincronización de permisos. Los conectores de toda la empresa que copian los accesos de su origen quedan limitados a la persona que los creó. No se ha eliminado nada: instala una clave que incluya la sincronización de permisos y el acceso de cada conector volverá cuando una sincronización completa lea todo su origen.",
+      "needMoreTime": "¿Necesita más tiempo? Escriba a <mail>{{email}}</mail>.",
       "procurement": {
         "trialTitle": "Prueba gratuita de 14 días",
         "trialDescription": "Prueba todas las funciones, incluida la sincronización de permisos, para hasta 100 usuarios. Sin tarjeta. Te enviamos un código por correo para confirmar tu dirección.",
@@ -6944,6 +6955,7 @@
     "identityLoadError": "No se pudieron cargar las cuentas de servicio.",
     "identityRetry": "Reintentar",
     "identityNone": "Aún no hay cuentas de servicio. Crea una en Espacio de trabajo → Cuentas de servicio.",
+    "identityAdminOnly": "Solo un administrador puede cambiar la identidad con la que busca este agente. Pídeselo a uno.",
     "nameRequired": "El nombre es obligatorio",
     "saveAsServiceAgentFirst": "Guarde el agente como agente de servicio primero, luego configure las credenciales del conjunto de herramientas.",
     "hidePalette": "Ocultar paleta",
