@@ -19,7 +19,9 @@
     "drupal_wiki_sim": "Measured locally on one leg, not in CI: 44 min of pytest time on Neo4j (115 tests) against the Drupal Wiki simulator, on a host running other stacks at the same time, 2026-11-26; the ArangoDB leg is assumed similar. Replace with the minutes from the first nightly that runs it.",
     "github_teams_sim": "Measured locally on one leg, not in CI: 8.9 min of pytest time on Neo4j (92 tests) against the GitHub simulator on a busy host, 2026-11-26; the ArangoDB leg is assumed similar. Replace with the minutes from the first nightly that runs it.",
     "gitlab_sim": "Measured locally on one leg, not in CI: 6.8 min of pytest time on Neo4j (86 tests) against the GitLab simulator on a busy host, 2026-11-26; the ArangoDB leg is assumed similar. Replace with the minutes from the first nightly that runs it.",
-    "linear_sim": "Measured locally on one leg, not in CI: 13.3 min of pytest time on Neo4j (83 tests) against the Linear simulator on a busy host, 2026-11-26; the ArangoDB leg is assumed similar. Replace with the minutes from the first nightly that runs it."
+    "linear_sim": "Measured locally on one leg, not in CI: 13.3 min of pytest time on Neo4j (83 tests) against the Linear simulator on a busy host, 2026-11-26; the ArangoDB leg is assumed similar. Replace with the minutes from the first nightly that runs it.",
+    "zoom_sim": "Measured locally on one leg, not in CI: 21 min of pytest time on Neo4j (75 tests) against the Zoom simulator, on a host running other stacks at the same time, 2026-11-26; the ArangoDB leg is assumed similar. Replace with the minutes from the first nightly that runs it.",
+    "zendesk_sim": "Measured locally on one leg, not in CI: 16 min of pytest time on Neo4j (97 tests) against the Zendesk simulator, on a host running other stacks at the same time, 2026-11-26; the ArangoDB leg is assumed similar. Replace with the minutes from the first nightly that runs it."
   },
   "minutes": {
     "notion": 71.0,
@@ -60,6 +62,8 @@
     "drupal_wiki_sim": 88.0,
     "github_teams_sim": 17.8,
     "gitlab_sim": 13.6,
-    "linear_sim": 26.6
+    "linear_sim": 26.6,
+    "zoom_sim": 42.0,
+    "zendesk_sim": 32.0
   }
 }

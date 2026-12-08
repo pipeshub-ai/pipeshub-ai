@@ -75,10 +75,13 @@ async def test_zoom_with_no_refresh_token_stops_instead_of_reporting_success(mon
 
 
 async def test_zoom_renews_an_expired_token_and_carries_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    page = ZoomResponse(success=True, data={"users": []})
+    # One user: an empty list is not Zoom's answer (the account that authorized the app is always active).
+    page = ZoomResponse(success=True, data={"users": [{"id": "a"}]})
     c, service = _zoom(
         monkeypatch, {"access_token": "tok", "refresh_token": "r"}, users=AsyncMock(side_effect=[UNAUTHORIZED, page])
     )
+    c._build_app_users = MagicMock(return_value=[])
+    c._sync_meetings_for_user = AsyncMock()
     await c.run_sync()
     service.refresh_now.assert_awaited_once()
     assert _types(c) == []
