@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.config.constants.service import config_node_constants
 from app.modules.artifacts.store import ArtifactRoutesUnavailable
+from app.modules.transformers import blob_storage as blob_storage_module
+from app.modules.transformers.blob_storage import BlobStorage
 from app.services.paid_cache import store as store_module
 from app.services.paid_cache.cache import PaidResultCache
 from app.services.paid_cache.keys import CacheKey
@@ -198,6 +202,24 @@ async def test_purging_against_storage_without_the_routes_is_done(storage: FakeP
     missing = Missing(storage.blob_storage())
     await missing.purge_record("org-1", "rec-1")
     await missing.purge_org("org-1")
+
+
+async def test_an_org_with_no_storage_settings_is_still_purged(
+    storage: FakePaidResultStorage, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A deleted org that never set up storage, and inherits none, reads its storage settings as None.
+    await _store(storage).put("org-1", "rec-1", PATH, b"x")
+    monkeypatch.setattr(blob_storage_module, "mint_service_token", lambda _secret, payload: f"org:{payload['orgId']}")
+    settings = {
+        config_node_constants.SECRET_KEYS.value: {"scopedJwtSecret": "secret"},
+        config_node_constants.ENDPOINTS.value: {"cm": {"endpoint": storage.base}},
+    }
+    config_service = MagicMock()
+    config_service.get_config = AsyncMock(side_effect=lambda key, **_: settings.get(key))
+
+    await NodePaidResultStore(BlobStorage(logging.getLogger("paid-store-test"), config_service)).purge_org("org-1")
+
+    assert storage.stored("org-1", "rec-1") == []
 
 
 async def test_a_storage_failure_on_a_purge_raises_so_the_broker_retries(storage: FakePaidResultStorage) -> None:

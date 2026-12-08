@@ -1174,10 +1174,10 @@ class BlobStorage(Transformer):
 
         storage = await self.config_service.get_config(
             config_node_constants.STORAGE.value, use_cache=True
-        )
-        storage_type = storage.get("storageType")
-        if not storage_type:
-            raise ValueError("Missing storage type configuration")
+        ) or {}
+        # No storage type of its own or inherited: the storage service falls back to the
+        # deployment's default, else local, and "local" sends every call through it.
+        storage_type = storage.get("storageType") or "local"
 
         return headers, nodejs_endpoint, storage_type
 
