@@ -2008,6 +2008,7 @@ async def _probe_image_embedding(
                 model_name=model_name,
                 api_key=configuration.get("apiKey"),
                 base_url=configuration.get("endpoint") or configuration.get("baseUrl"),
+                locality=embedding_config.get("locality"),
                 region_name=configuration.get("region"),
                 aws_access_key_id=configuration.get("awsAccessKeyId"),
                 aws_secret_access_key=configuration.get("awsAccessSecretKey"),

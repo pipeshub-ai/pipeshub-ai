@@ -125,3 +125,26 @@ async def test_a_kept_client_built_in_cloud_mode_sends_nothing_after_the_switch(
     finally:
         for client, original in zip(clients, originals):
             client._transport = original
+
+
+async def test_image_embeddings_keep_the_entry_declared_local() -> None:
+    """Indexing builds the image-embedding provider from the dense embedding entry it was configured with."""
+    from types import SimpleNamespace
+
+    from app.modules.transformers.vectorstore import VectorStore
+    from app.utils.llm import build_multimodal_embeddings
+
+    config = _world()
+    for locality in ("local", None):
+        store = SimpleNamespace(
+            embedding_provider="openAICompatible", api_key="k", model_name="clip", region_name=None,
+            aws_access_key_id=None, aws_secret_access_key=None, allow_ambient_credentials=False,
+            base_url=LOCAL["configuration"]["endpoint"], locality=locality, embedding_size=512,
+            dense_embeddings=None, _normalize_image_to_base64=None, logger=logging.getLogger("test"),
+        )
+        provider_config = VectorStore._multimodal_provider_config(store)  # type: ignore[arg-type]
+        if locality == "local":
+            assert await build_multimodal_embeddings(config, provider_config) is not None
+        else:
+            with pytest.raises(ModelNotLocalError):
+                await build_multimodal_embeddings(config, provider_config)
