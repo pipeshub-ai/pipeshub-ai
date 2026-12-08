@@ -38,6 +38,7 @@ class _Parse:
 
     def __init__(self) -> None:
         self.started = asyncio.Event()
+        self.cleanup_started = asyncio.Event()
         self.release_cleanup = asyncio.Event()
         self.cleaned = asyncio.Event()
 
@@ -47,6 +48,7 @@ class _Parse:
             await asyncio.sleep(3600)
         except asyncio.CancelledError:
             # The paid-output manifest flush of a cancelled parse, here one that stalls on the store.
+            self.cleanup_started.set()
             await self.release_cleanup.wait()
             self.cleaned.set()
             raise
@@ -170,11 +172,11 @@ async def test_a_request_cancelled_while_the_deadline_clean_up_runs_does_not_cut
     request = asyncio.ensure_future(until_drain_deadline(parse.run()))
     await settle(parse.started.wait())
     notice.set()
-    await asyncio.sleep(ANSWER_S + 1)  # the deadline has passed: the parse is cancelled and its clean-up is stalled
+    await settle(parse.cleanup_started.wait())  # the deadline passed: the parse is cancelled and its clean-up has begun
     assert not request.done()
     request.cancel()
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
+    await asyncio.wait({request}, timeout=0)  # the cancel is delivered; the request waits for the clean-up
+    assert not request.done()
     parse.release_cleanup.set()
     with pytest.raises(asyncio.CancelledError):
         await settle(request)
@@ -190,9 +192,10 @@ async def test_shutdown_waits_for_the_clean_up_of_a_cut_parse(monkeypatch: pytes
     await settle(parse.started.wait())
     notice.set()
     assert (await settle(answer)).status_code == 503  # answered with the clean-up still running
+    assert parse.cleanup_started.is_set()
     joining = asyncio.ensure_future(join_unwinding_parses(60.0))
-    await asyncio.sleep(1)
-    assert not joining.done()  # the shutdown is held while the clean-up runs
+    _, still_waiting = await asyncio.wait({joining}, timeout=0)
+    assert still_waiting  # the shutdown is held while the clean-up runs
     parse.release_cleanup.set()
     await settle(joining)
     assert parse.cleaned.is_set()
