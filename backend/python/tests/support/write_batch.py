@@ -17,7 +17,7 @@ async def write_batch(
         await writer.drain()
 
 
-def with_write_path_defaults(service):
+def with_write_path_defaults(service: Any) -> Any:  # noqa: ANN401 - any mock or store stand-in, returned as given
     """The parts of a store the point writer reads: wire constants (synchronous), ``prepare_points`` (the identity) and ``strong_reads``."""
     import contextlib as _contextlib
 

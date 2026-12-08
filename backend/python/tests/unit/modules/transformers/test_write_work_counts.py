@@ -7,23 +7,31 @@ writer), so the numbers are the ones a record produces.
 from __future__ import annotations
 
 import asyncio
-import time
 from contextlib import nullcontext
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import numpy as np
 import pytest
 from langchain_core.documents import Document
 
-from app.exceptions.indexing_exceptions import EmbeddingError, IndexingError, VectorStoreError
+from app.exceptions.indexing_exceptions import (
+    EmbeddingError,
+    IndexingError,
+    VectorStoreError,
+)
 from app.modules.transformers import vectorstore as vsmod
 from app.modules.transformers.point_writer import PointWriter
 from app.modules.transformers.vector_budget import vector_budget, wire_slots
-from app.modules.transformers.vectorstore import VectorStore
 from app.services.vector_db.models import WireCosts
+from tests.support.settle import settle
 from tests.unit.modules.transformers.test_vectorstore_deep import _make_vectorstore_p1
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from app.modules.transformers.vectorstore import VectorStore
 
 pytestmark = pytest.mark.usefixtures("bound_org")
 
@@ -32,13 +40,13 @@ BASE_UPSERTS_PER_2500 = 50  # today's path: one waited upsert per 50-document ba
 
 
 @pytest.fixture(autouse=True)
-def _nothing_held_at_the_end():
+def _nothing_held_at_the_end() -> Iterator[None]:
     yield
     assert vector_budget().held == 0, "a byte reservation outlived the test"
     assert wire_slots().in_use == 0, "wire bytes outlived the test"
 
 
-def fence_stub():  # noqa: ANN202
+def fence_stub() -> SimpleNamespace:
     """A fence whose ids are the plain ones (a MagicMock's ``point_id`` would give every point one id)."""
     return SimpleNamespace(token="e1", collection="c", point_id=lambda base: base)
 
@@ -62,6 +70,7 @@ class World:
         self.appear_after_reads = 0
         self.hidden: dict[str, int] = {}
         self.store_delay = 0.0
+        self.store_gate: asyncio.Event | None = None  # when set, every write stays in flight until the test opens it
         self.fail_on: set[int] = set()
         self.strong_error: BaseException | None = None
         self.dtypes: set[str] = set()
@@ -75,7 +84,7 @@ def make_store(world: World, *, local: bool = False) -> VectorStore:
     ))
     vdb.prepare_points = AsyncMock(side_effect=lambda pts: pts)
 
-    def strong():
+    def strong() -> nullcontext[None]:
         if world.strong_error is not None:
             raise world.strong_error
         return nullcontext()
@@ -88,6 +97,8 @@ def make_store(world: World, *, local: bool = False) -> VectorStore:
         world.order.append(f"upsert{n}")
         for p in points:
             world.dtypes.add(str(getattr(p.dense_vector, "dtype", "list")))
+        if world.store_gate is not None:
+            await world.store_gate.wait()
         await asyncio.sleep(world.store_delay)
         if n in world.fail_on:
             raise ConnectionError("store down")
@@ -117,7 +128,7 @@ def make_store(world: World, *, local: bool = False) -> VectorStore:
     vs._batches_by_tokens = MagicMock(return_value=False)
     vs._compute_sparse_embeddings = AsyncMock(side_effect=lambda texts: [None] * len(texts))
 
-    async def embed(texts, record_id, witnessed=None, **_kw):  # noqa: ANN202
+    async def embed(texts: list[str], record_id: str, witnessed: list | None = None, **_kw: object) -> list[list[float]]:
         world.order.append("embed")
         return [[0.5] * DIM for _ in texts]
 
@@ -164,7 +175,7 @@ async def test_precision_is_verified_and_confirmed_once_per_flush() -> None:
     world = World()
     vs = make_store(world)
 
-    async def embed(texts, record_id, witnessed=None, **_kw):  # noqa: ANN202
+    async def embed(texts: list[str], record_id: str, witnessed: list | None = None, **_kw: object) -> list[list[float]]:
         witnessed.append(("fp32", False))
         return [[0.5] * DIM for _ in texts]
 
@@ -176,12 +187,13 @@ async def test_precision_is_verified_and_confirmed_once_per_flush() -> None:
 
 async def test_the_embedding_does_not_wait_for_the_store() -> None:
     world = World()
-    world.store_delay = 0.5
+    world.store_gate = asyncio.Event()
     vs = make_store(world)
     async with PointWriter(vs.vector_db_service, "c", dims=DIM) as writer:
-        t = time.perf_counter()
-        await vs._embed_and_upsert_documents(docs(50), "rec-1", "c", fence=fence_stub(), writer=writer)
-        assert time.perf_counter() - t < 0.2, "a batch hands its points over and goes on to the next embed"
+        # hangs (and the backstop fails it) if the batch waits for its write, which only completes once the gate opens below
+        await settle(vs._embed_and_upsert_documents(docs(50), "rec-1", "c", fence=fence_stub(), writer=writer))
+        assert world.stored == {}, "a batch hands its points over and goes on to the next embed"
+        world.store_gate.set()
         await writer.drain()
     assert world.upserts == [50]
 
@@ -200,7 +212,7 @@ async def test_a_batch_that_fails_after_three_were_pushed_writes_their_points_fi
     vs = make_store(world)
     calls = 0
 
-    async def embed(texts, record_id, witnessed=None, **_kw):  # noqa: ANN202
+    async def embed(texts: list[str], record_id: str, witnessed: list | None = None, **_kw: object) -> list[list[float]]:
         nonlocal calls
         calls += 1
         if calls == 4:
@@ -234,31 +246,98 @@ class Apply:
     def __init__(self) -> None:
         self.handle = MagicMock(confirm=AsyncMock(return_value=True))
 
-    def __enter__(self):
+    def __enter__(self) -> Apply:
         self.token = vsmod._HELD_LEASE.set(self.handle)
         return self
 
-    def __exit__(self, *a):
+    def __exit__(self, *a: object) -> None:
         vsmod._HELD_LEASE.reset(self.token)
 
 
 @pytest.fixture
-def fast_deadline(monkeypatch):
+def fast_deadline(monkeypatch) -> None:
     monkeypatch.setattr(vsmod, "_WRITE_VERIFY_DEADLINE_S", 0.4)
 
 
-async def test_ids_that_appear_during_the_poll_are_not_written_again(fast_deadline) -> None:
+async def test_ids_that_appear_during_the_poll_are_not_written_again() -> None:
+    # The default deadline (seconds) is far above the three reads' 0.3 s of backoff, so a slow scheduler cannot expire it here;
+    # what ends the poll is the ids appearing, not the clock.
     world = World()
     vs = make_store(world)
     d = docs(300)
     # every id is invisible to its first two reads: replica lag
     ids = [vsmod.deterministic_point_id(x.metadata, x.page_content, fence_stub()) for x in d]
-    world.hidden = {i: 2 for i in ids}
+    world.hidden = dict.fromkeys(ids, 2)
     vs._run_superseded = AsyncMock(return_value=False)
     with Apply():
         await vs._write_and_verify(d, "rec-1", "c", fence=fence_stub(), record=MagicMock())
     assert sum(world.upserts) == 300, "no re-send"
     assert len(world.id_reads) >= 3
+
+
+async def test_a_document_with_only_invisible_text_is_neither_written_nor_expected(fast_deadline) -> None:
+    # A batch drops it (a provider would skip it); a completion check that still expected its point would re-send it under the
+    # lease, drop it again, and fail the record.
+    world = World()
+    vs = make_store(world)
+    blank = Document(page_content="\u200b", metadata={"blockId": "summary", "virtualRecordId": "vr-1", "orgId": "org-1"})
+    vs._run_superseded = AsyncMock(return_value=False)
+    with Apply(), patch.object(vsmod, "_require_lease", AsyncMock()) as require:
+        await vs._write_and_verify([*docs(3), blank], "rec-1", "c", fence=fence_stub(), record=MagicMock())
+    assert world.upserts == [3]
+    assert require.await_count == 0, "nothing is missing, so nothing is sent again"
+
+
+async def test_a_point_deleted_after_an_earlier_read_saw_it_is_not_counted_as_stored(fast_deadline) -> None:
+    # The first read sees every point but one still hidden by replica lag; right after it, another path deletes a point that read
+    # saw. Success needs one read of the whole set, so the deleted point is found missing and sent again.
+    world = World()
+    vs = make_store(world)
+    fence = fence_stub()
+    d = docs(20)
+    ids = [vsmod.deterministic_point_id(x.metadata, x.page_content, fence) for x in d]
+    world.hidden = {ids[1]: 1}
+    real_existing = vs.vector_db_service.existing_point_ids.side_effect
+
+    async def existing(collection_name: str, asked: list[str]) -> set[str]:
+        found = await real_existing(collection_name, asked)
+        if len(world.id_reads) == 1:
+            world.stored.pop(ids[0])  # deleted after the first read saw it
+        return found
+
+    vs.vector_db_service.existing_point_ids.side_effect = existing
+    vs._run_superseded = AsyncMock(return_value=False)
+    with Apply(), patch.object(vsmod, "_require_lease", AsyncMock()):
+        await vs._write_and_verify(d, "rec-1", "c", fence=fence, record=MagicMock())
+    assert world.upserts == [20, 1], "the deleted point is sent again"
+    assert set(world.stored) == set(ids)
+
+
+async def test_a_failed_revision_read_is_not_taken_for_a_deletion(fast_deadline) -> None:
+    # The presence read answers, the revision read right after it fails: like the real provider, the fake answers None on a
+    # failure unless asked to raise. Read as "deleted", the missing point would be left unwritten and the record completed.
+    world = World()
+    vs = make_store(world)
+    fence = fence_stub()
+    d = docs(10)
+    world.lose = {vsmod.deterministic_point_id(d[0].metadata, d[0].page_content, fence)}
+    after_write: list[bool] = []
+
+    async def get_document(key: str, collection: str, *a: object, raise_on_error: bool = False) -> dict | None:
+        if not world.upserts:
+            return {"_key": key}
+        after_write.append(raise_on_error)
+        if len(after_write) == 1:
+            return {"_key": key}  # the presence check
+        if raise_on_error:
+            raise ConnectionError("graph unreachable")
+        return None
+
+    vs.graph_provider.get_document = AsyncMock(side_effect=get_document)
+    with Apply(), patch.object(vsmod, "_require_lease", AsyncMock()) as require:
+        with pytest.raises(ConnectionError):
+            await vs._write_and_verify(d, "rec-1", "c", fence=fence, record=MagicMock())
+    assert world.upserts == [10] and require.await_count == 0
 
 
 async def test_exactly_the_missing_documents_are_sent_again_under_the_lease(fast_deadline) -> None:
@@ -271,7 +350,7 @@ async def test_exactly_the_missing_documents_are_sent_again_under_the_lease(fast
     vs._run_superseded = AsyncMock(return_value=False)
     real_upsert = vs.vector_db_service.upsert_points.side_effect
 
-    async def heal(collection_name, points):  # noqa: ANN202
+    async def heal(collection_name, points) -> None:
         if world.upserts:
             world.lose = set()  # the second write lands
         await real_upsert(collection_name, points)
@@ -320,7 +399,7 @@ async def test_a_record_deleted_meanwhile_is_not_written_again_and_does_not_fail
     fence = fence_stub()
     d = docs(10)
     world.lose = {vsmod.deterministic_point_id(x.metadata, x.page_content, fence) for x in d}
-    async def get_document(*a, **k):  # noqa: ANN202
+    async def get_document(*a: object, **k: object) -> dict | None:
         return {"_key": "rec-1"} if not world.upserts else None  # present for the batches, gone once they were written
 
     vs.graph_provider.get_document = AsyncMock(side_effect=get_document)
@@ -393,7 +472,7 @@ async def test_a_document_with_no_text_is_skipped_and_the_others_keep_their_own_
     batch[2] = Document(page_content="", metadata=batch[2].metadata)
     sent: list[list[str]] = []
 
-    async def embed(texts, record_id, witnessed=None, **_kw):  # noqa: ANN202
+    async def embed(texts: list[str], record_id: str, witnessed: list | None = None, **_kw: object) -> list[list[float]]:
         sent.append(list(texts))
         return [[float(i)] * DIM for i, _ in enumerate(texts)]
 
@@ -428,7 +507,7 @@ async def test_the_providers_lists_are_dropped_before_the_handoff_waits_for_room
     seen: list[bool] = []
     holder: list[weakref.ref] = []
 
-    async def embed(texts, record_id, witnessed=None, **_k):  # noqa: ANN202
+    async def embed(texts: list[str], record_id: str, witnessed: list | None = None, **_k: object) -> list[list[float]]:
         lists = Lists([[0.5] * DIM for _ in texts])
         holder.append(weakref.ref(lists))
         return lists
@@ -437,7 +516,7 @@ async def test_the_providers_lists_are_dropped_before_the_handoff_waits_for_room
     async with PointWriter(vs.vector_db_service, "c", dims=DIM) as writer:
         real_push = writer.push
 
-        async def push(points, documents, reservation, key):  # noqa: ANN202
+        async def push(points, documents, reservation, key) -> None:
             gc.collect()
             seen.append(holder[0]() is None)
             await real_push(points, documents, reservation, key)

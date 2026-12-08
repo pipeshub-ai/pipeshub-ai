@@ -7,11 +7,11 @@ from langchain_core.documents import Document
 
 from app.services.vector_db.collection_epoch import Fence
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
+from tests.support.write_batch import write_batch
 from tests.unit.modules.transformers.test_vectorstore_point_ids import (
     _make_vectorstore,
     _meta,
 )
-from tests.support.write_batch import write_batch
 
 
 class _Bundled(EmbeddingServerEmbeddings):
@@ -37,7 +37,7 @@ async def _upsert(embedder: object, witnessed: tuple[str, bool] | None) -> list:
     store._guard.capture = AsyncMock(return_value=Fence("records", "t0"))
     store._guard.confirm_after_write = AsyncMock()
     store._guard.verify_batch = AsyncMock()
-    await write_batch(store, 
+    await write_batch(store,
         [Document(page_content="alpha", metadata=_meta())], "r1", "records",
     )
     store.verified = store._guard.verify_batch

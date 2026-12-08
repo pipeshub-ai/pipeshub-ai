@@ -23,6 +23,8 @@ from app.services.llm_gateway.rate_bucket import (
     RepackNeeded,
     Ticket,
 )
+from tests.support.eventually import until
+from tests.support.settle import settle
 
 
 @pytest.fixture(autouse=True)
@@ -119,17 +121,24 @@ def test_split_under_cuts_by_tokens_and_keeps_an_oversized_item_alone() -> None:
 async def test_record_slots_without_a_limit_are_five_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("EMBEDDING_BATCH_CONCURRENCY", raising=False)
     running = peak = 0
+    release = asyncio.Event()  # the holders stay in their slots until every other task has tried to enter
 
     async def work(slots: embed_admission.RecordSlots) -> None:
         nonlocal running, peak
         async with slots.slot():
             running += 1
             peak = max(peak, running)
-            await asyncio.sleep(0.01)
+            await release.wait()
             running -= 1
 
     with embed_admission.RecordSlots(None, 5) as slots:
-        await asyncio.gather(*[work(slots) for _ in range(20)])
+        tasks = asyncio.gather(*[work(slots) for _ in range(20)])
+        assert await until(lambda: running == 5)
+        for _ in range(10):
+            await asyncio.sleep(0)  # the other fifteen run up to the semaphore
+        assert running == 5
+        release.set()
+        await settle(tasks)
     assert peak == 5
 
 
@@ -195,3 +204,67 @@ def test_under_a_tokens_limit_a_custom_endpoint_keeps_the_count_bound_and_the_pr
     assert vs._documents_per_token_batch(50) == _TOKEN_BATCH_MAX_DOCUMENTS
     vs.embedding_provider = "awsBedrock"
     assert vs._documents_per_token_batch(50) == 50
+
+
+def test_the_key_limits_are_read_once_when_choosing_the_limiter(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A refresh can remove the key's limit between two reads of the live property: the second read answers None.
+    reads: list[int] = []
+
+    class Adapter:
+        @property
+        def limits(self) -> RateLimits | None:
+            reads.append(1)
+            return RateLimits(rpm=60) if len(reads) == 1 else None
+
+    adapter = Adapter()
+    monkeypatch.setattr(embed_admission, "_rate_module", lambda: type("M", (), {"embed_limiter_of": staticmethod(lambda e: adapter)}))
+    assert embed_admission.limiter_for(object()) is adapter
+    assert len(reads) == 1
+
+
+async def test_the_wait_the_window_learns_is_the_bucket_wait_without_the_byte_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [100.0]
+    learned: list[float] = []
+
+    class Window:
+        clock = staticmethod(lambda: now[0])
+
+        def live_due(self) -> bool:
+            return False
+
+        def note_reserved(self, nbytes: int) -> None:
+            pass
+
+        def note_admitted(self, wait_s: float, cost: Any = None) -> None:  # noqa: ANN401
+            learned.append(wait_s)
+
+    class Budget:
+        async def reserve(self, n: int) -> Any:  # noqa: ANN401 - the reservation stand-in
+            now[0] += 2.0  # two seconds waiting for local buffer bytes
+            return type("R", (), {"release": lambda self: None})()
+
+    class Bucket:
+        async def admit(self, cost: Cost, *, allowance: Any) -> Ticket:  # noqa: ANN401
+            now[0] += 0.25  # a quarter of a second in the key's queue
+            return Ticket(BucketKey("caps"), 1, cost, 0.0)
+
+    adapter = type("A", (), {"key": BucketKey("caps"), "limits": RateLimits(rpm=60), "bucket": Bucket(), "cost": lambda self, t, e: Cost(1, 10)})()
+    monkeypatch.setattr(embed_admission, "window_for", lambda key, limits=None: Window())
+    monkeypatch.setattr(embed_admission, "vector_budget", lambda: Budget())
+    attempt = await embed_admission.begin_attempt(adapter, ["text"], dims=8, extra_bytes=0, slept_s=0.0)
+    attempt.release()
+    assert learned == [0.25]
+
+
+def test_a_refresh_that_could_not_be_posted_is_logged_as_a_classified_failure(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    def broken() -> Any:  # noqa: ANN401
+        raise RuntimeError("the adapter module is gone")
+
+    monkeypatch.setattr(embed_admission, "_rate_module", broken)
+    with caplog.at_level("WARNING", logger=embed_admission.logger.name):
+        embed_admission.post_limits_refresh()
+    (record,) = [r for r in caplog.records if r.getMessage() == "embed_rate.limits_refresh_not_posted"]
+    assert record.outcome == "failure" and record.error_type == "RuntimeError" and record.error_class
+    assert "the adapter module is gone" not in str(record.__dict__)

@@ -6,8 +6,17 @@ from __future__ import annotations
 import pytest
 
 from app.services.llm_gateway import embed_rate as er
+from tests.support.embed_rate_state import (
+    isolated_embed_rate_state,  # noqa: F401 - fixture
+)
 
 BASE = {"apiKey": "sk-secret-1", "model": "text-embedding-3-small", "endpoint": "https://api.provider.test/v1"}
+
+
+@pytest.fixture(autouse=True)
+def _embed_rate_state(isolated_embed_rate_state: None) -> None:  # noqa: F811 - a fixture argument
+    """The install secret, its bound flag, the registry and the refreshers are put back after each test."""
+
 
 
 def key(provider: str = "openAI", **changes: object) -> str:

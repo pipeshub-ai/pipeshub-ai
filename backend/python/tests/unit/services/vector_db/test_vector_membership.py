@@ -26,6 +26,7 @@ from app.services.vector_db.models import ScrollResult
 from tests.support.vector_db import (
     make_collection_registry as _make_collection_registry,
 )
+from tests.support.write_batch import with_write_path_defaults, write_batch
 
 if TYPE_CHECKING:
     from app.modules.transformers.vectorstore import VectorStore
@@ -46,7 +47,6 @@ from app.services.vector_db.redis.utils import (
     split_tag_values,
     vector_point_to_hash_fields,
 )
-from tests.support.write_batch import with_write_path_defaults, write_batch
 
 
 def _graph(
@@ -295,7 +295,7 @@ class TestVectorStoreWritesMembership:
 
         tokens = set_membership_context(["conn-1"], ["rg-1"])
         try:
-            await write_batch(vs, 
+            await write_batch(vs,
                 [Document(page_content="hello", metadata={"virtualRecordId": "vr-1"})],
                 "rec-1",
                 "records",

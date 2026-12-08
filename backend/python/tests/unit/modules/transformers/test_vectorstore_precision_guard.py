@@ -17,12 +17,12 @@ from app.services.vector_db.collection_pin import FP32, INT8, CollectionPinStore
 from app.services.vector_db.precision_guard import PrecisionGuard
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
 from app.utils.precision_witness import PrecisionWitness, set_precision_witness
+from tests.support.write_batch import write_batch
 from tests.unit.modules.transformers.test_vectorstore_point_ids import (
     _make_vectorstore,
     _meta,
 )
 from tests.unit.services.vector_db.test_collection_pin import _FakeDb
-from tests.support.write_batch import write_batch
 
 log = logging.getLogger("guard-test")
 

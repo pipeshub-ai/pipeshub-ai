@@ -50,6 +50,7 @@ class OpenAICompatMultimodalProvider(IMultimodalEmbeddingProvider):
         provider_label: str = "openAICompatible",
         normalize_fn: Callable[[str], Any] | None = None,
         logger: logging.Logger | None = None,
+        locality: str | None = None,
     ) -> None:
         if not base_url:
             raise ValueError("base_url (endpoint) is required for OpenAI-compatible embeddings")
@@ -57,6 +58,7 @@ class OpenAICompatMultimodalProvider(IMultimodalEmbeddingProvider):
         self.api_key = api_key
         self.model_name = model_name
         self._provider_label = provider_label
+        self._locality = locality
         # Consumed by IMultimodalEmbeddingProvider.normalize().
         self._normalize_fn = normalize_fn
         self.logger = logger
@@ -96,6 +98,10 @@ class OpenAICompatMultimodalProvider(IMultimodalEmbeddingProvider):
                         client, endpoint, headers, [uri for _, uri in valid]
                     )
                 except Exception as standard_err:
+                    if _throttled(standard_err):
+                        # The server is pacing this key: a burst of one-image requests would only add to it. The caller's
+                        # admission sees the 429 and waits; the format question is asked again on the retry.
+                        raise
                     # vLLM's `messages` extension never adopted the `input`
                     # schema and takes one image per request, so this arm
                     # cannot batch.
@@ -114,7 +120,11 @@ class OpenAICompatMultimodalProvider(IMultimodalEmbeddingProvider):
                     return list(fallback) + invalid_results
                 return map_embedding_response(data, request_indices) + invalid_results
 
-        async with guarded_async_client(self.base_url, timeout=_REQUEST_TIMEOUT_SECONDS) as client:
+        from app.ai_mode.guard import install_ai_mode_guards
+
+        entry = {"locality": self._locality, "configuration": {"endpoint": self.base_url}}
+        client = guarded_async_client(self.base_url, timeout=_REQUEST_TIMEOUT_SECONDS)
+        async with install_ai_mode_guards(client, "embedding", self._provider_label, entry) as client:
             batches = [
                 (start, image_base64s[start:start + _BATCH_SIZE])
                 for start in range(0, len(image_base64s), _BATCH_SIZE)
@@ -175,6 +185,11 @@ class OpenAICompatMultimodalProvider(IMultimodalEmbeddingProvider):
             return map_embedding_response(resp.json().get("data", []), [index])[0]
         except Exception as vllm_err:
             return ImageEmbeddingResult(index=index, error=failure_reason(vllm_err))
+
+
+def _throttled(exc: BaseException) -> bool:
+    """Whether the server answered 429: it understood the request and asks for less of them."""
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429
 
 
 def _as_data_uri(original: str, normalized: str) -> str:

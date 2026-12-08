@@ -23,20 +23,20 @@ from __future__ import annotations
 import contextlib
 import logging
 import math
-import os
 import threading
 import time
 import weakref
 from typing import TYPE_CHECKING, Any
 
 from app.services.llm_gateway.limiter import CrossLoopSemaphore
+from app.utils.env_utils import env_int
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
 #: The most batches one process keeps in flight per key, whatever the rate and memory allow. A provider that answers in 4 s and
 #: is sent ~700-token batches needs about 75 of them in flight to use 1M tokens a minute.
-MAX_INFLIGHT = max(1, int(os.getenv("EMBEDDING_INFLIGHT_PER_PROCESS", "128") or "128"))
+MAX_INFLIGHT = env_int("EMBEDDING_INFLIGHT_PER_PROCESS", 128, lo=1)  # a value that is not a number keeps the default
 RECOMPUTE_EVERY_S = 1.0
 RATE_TIME_CONSTANT_S = 30.0
 HOLD_ALPHA = 0.2
@@ -125,6 +125,8 @@ class EmbedWindow:
         self._occupied = 0.0  # slot-seconds in use so far in this interval
         self._occupied_at = clock()
         self._busy_s = 0.0  # seconds the process has been busy without a break
+        self._active_at = clock()  # the last moment work was seen: a slot taken or handed back, a batch admitted
+        self._active_since = clock()  # when the current stretch of work began (after an interval with none seen)
         self._tok_rate = 0.0  # tokens a second this process admits, averaged
         self._util = 0.0  # share of the window's slots in use, averaged
         self.supply_bound = False
@@ -230,6 +232,7 @@ class EmbedWindow:
         slot = Slot(self)
         with self._lock:
             self._account_occupancy_locked()
+            self._note_active_locked()
             self._in_use += 1
             if self._in_use >= self._w:
                 self._saturated = True
@@ -238,6 +241,7 @@ class EmbedWindow:
         finally:
             with self._lock:
                 self._account_occupancy_locked()
+                self._active_at = self.clock()
                 self._in_use -= 1
                 if slot._admitted_at is not None:
                     held = max(0.0, self.clock() - slot._admitted_at)
@@ -251,6 +255,7 @@ class EmbedWindow:
         """A batch of this process was admitted after waiting ``wait_s`` for the bucket; ``cost`` is what it was charged."""
         with self._lock:
             self._admits += 1
+            self._note_active_locked()
             if cost is not None:
                 self._admit_tokens += float(max(0, cost.tokens))
                 self._admit_requests += float(max(1, cost.requests))
@@ -261,11 +266,20 @@ class EmbedWindow:
             if len(self._waits) < _MAX_WAIT_SAMPLES:
                 self._waits.append(max(0.0, wait_s))
 
+    def _note_active_locked(self) -> None:
+        """Work is seen now. With nothing in flight and nothing seen since the last recompute, a new stretch of work starts here:
+        the time before it was idle, however long the window went without a tick."""
+        now = self.clock()
+        if self._in_use == 0 and self._active_at <= self._last:
+            self._active_since = now
+        self._active_at = now
+
     def note_reserved(self, nbytes: int) -> None:
         """A batch reserved ``nbytes`` (``batch_bytes + extra_bytes``): the cap follows the average."""
         with self._lock:
             n = float(max(1, nbytes))
             self._reserved = n if self._reserved <= 0 else (1 - RESERVED_ALPHA) * self._reserved + RESERVED_ALPHA * n
+            self._w = min(self._w, self._cap_locked())  # a lower byte cap holds for the next grant; slots already held drain
             self._apply_locked()
 
     # -- recompute --
@@ -362,7 +376,13 @@ class EmbedWindow:
         self._tok_rate += quick * (self._admit_tokens / dt - self._tok_rate)
         self._req_rate += quick * (self._admit_requests / dt - self._req_rate)
         self._util += quick * (min(1.0, self._occupied / (dt * max(1, self._w))) - self._util)
-        self._busy_s = self._busy_s + dt if (self._admits >= 1 or self._in_use > 0) else 0.0
+        if self._admits >= 1 or self._in_use > 0:
+            # Only the time work was seen counts: a slot still held is busy up to now, otherwise up to the last activity, so an
+            # idle stretch after the last batch (nothing ticked meanwhile) is not added as continuous activity.
+            seen_until = now if self._in_use > 0 else min(now, self._active_at)
+            self._busy_s += min(dt, max(0.0, seen_until - max(now - dt, self._active_since)))
+        else:
+            self._busy_s = 0.0
         self._note_supply_locked(now, p50)
         loaded = self._admits >= 1 and (self._saturated or self._in_use >= self._w)
         # The 30 s average lags a ramp; while the process is loaded its own rate over the last second is the better estimate.

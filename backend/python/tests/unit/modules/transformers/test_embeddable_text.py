@@ -16,6 +16,7 @@ from app.exceptions.indexing_exceptions import EmbeddingError
 from app.modules.indexing.embed_resume import EmbedAttempt
 from app.modules.transformers.vectorstore import _embeddable, deterministic_point_id
 from app.services.vector_db.collection_epoch import Fence
+from tests.support.write_batch import write_batch
 from tests.unit.modules.transformers.test_embedding_count_guard import (
     Provider,
     _docs,
@@ -25,7 +26,6 @@ from tests.unit.modules.transformers.test_embedding_count_guard import (
 from tests.unit.modules.transformers.test_embedding_count_guard import (
     _store as _count_store,
 )
-from tests.support.write_batch import write_batch
 
 pytestmark = pytest.mark.usefixtures("bound_org")
 

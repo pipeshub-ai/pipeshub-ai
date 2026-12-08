@@ -6,10 +6,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from harness_core.testing.virtual_time import on_virtual_time
-from tests.support.write_batch import with_write_path_defaults
 from tests.support.vector_db import (
     make_collection_registry as _make_collection_registry,
 )
+from tests.support.write_batch import with_write_path_defaults
 
 # ---------------------------------------------------------------------------
 # Helpers

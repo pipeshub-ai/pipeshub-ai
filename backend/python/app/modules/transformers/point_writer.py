@@ -19,12 +19,12 @@ import asyncio
 import contextvars
 import logging
 import time
-from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from app.core.org_context import spawn_in_request
 from app.exceptions.indexing_exceptions import VectorStoreError
 from app.exceptions.non_retryable import NonRetryableError
 from app.modules.transformers.vector_budget import (
@@ -38,12 +38,17 @@ from app.modules.transformers.vector_budget import (
     wire_take,
 )
 from app.services.messaging.precision_flip import PrecisionFlip
-from app.services.vector_db.models import VectorWriteNotCompleted
-from app.utils.error_class import failure_reason
 from app.services.vector_db.interface.vector_db import IVectorDBService
-from app.telemetry.modules.vector_write_metrics import VECTOR_WRITE_FLUSHES, VECTOR_WRITE_POINTS
+from app.services.vector_db.models import VectorWriteNotCompleted
+from app.telemetry.modules.vector_write_metrics import (
+    VECTOR_WRITE_FLUSHES,
+    VECTOR_WRITE_POINTS,
+)
+from app.utils.error_class import failure_reason
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Coroutine, Sequence
+
     from langchain_core.documents import Document
 
     from app.services.llm_gateway.limiter import ByteBudget, Reservation, WireSlots
@@ -183,11 +188,7 @@ class PointWriter:
             for r in flush.reservations:
                 r.release()  # idempotent: a flush that ended has released its own
         self._flushes.clear()
-        for chunk in self._chunks:
-            if chunk.reservation is not None:
-                chunk.reservation.release()
-        self._chunks.clear()
-        self._buffered = 0
+        self._drop_buffered()
         self._in_flight = 0
 
     @property
@@ -238,7 +239,10 @@ class PointWriter:
             if self._passthrough:
                 await self._flush_buffer()
                 return
-            self._schedule(everything=False)
+            # A reservation that already waits got its pressure call before these points were here, and shrinking this batch's
+            # reservation may not have been enough for it (no grant, so no second call): the partial buffer goes now. With nobody
+            # waiting, only full batches go and the rest waits for the linger.
+            self._schedule(everything=self._budget.waiting > 0)
             self._arm_linger()
         finally:
             if owned is not None:
@@ -329,18 +333,28 @@ class PointWriter:
                 return
             await asyncio.gather(*running, return_exceptions=True)
 
-    def _spawn(self, coro: Awaitable[None]) -> None:
+    def _spawn(self, coro: Coroutine[Any, Any, None]) -> None:
         assert self._loop is not None and self._ctx is not None, "the writer is not open"
-        task = self._loop.create_task(coro, context=self._ctx.copy())  # type: ignore[arg-type]
+        task = spawn_in_request(coro, context=self._ctx)  # the record's context, whoever triggers the flush
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+
+    def _drop_buffered(self) -> None:
+        """Give back the bytes of every buffered point. Once the record has failed (or the writer closes) they are never written, and
+        a batch of the same record may be waiting for exactly those bytes: holding them until the writer closes would leave the
+        record waiting on itself."""
+        for chunk in self._chunks:
+            if chunk.reservation is not None:
+                chunk.reservation.release()
+        self._chunks.clear()
+        self._buffered = 0
 
     # ------------------------------------------------------------------ linger and pressure
 
     def _arm_linger(self) -> None:
         if self._linger is None and self._buffered and self._linger_s > 0 and not self._closed:
             assert self._loop is not None and self._ctx is not None
-            self._linger = self._loop.create_task(self._linger_then_flush(), context=self._ctx.copy())
+            self._linger = spawn_in_request(self._linger_then_flush(), context=self._ctx)
 
     async def _linger_then_flush(self) -> None:
         try:
@@ -399,10 +413,11 @@ class PointWriter:
             if self._failure is None:
                 # Without its traceback: the frames of the failed call hold the built messages, and the failure stays until the writer goes.
                 self._failure, self._failure_index = exc.with_traceback(None), flush.index
+                self._drop_buffered()  # nothing more is written for this record: its buffered tail's bytes go back now
             logger.warning(
                 "vector_write.flush_failed",
                 extra={
-                    "flush_index": flush.index, "points": len(flush.points), "reason": failure_reason(exc),
+                    "flush_index": flush.index, "points": len(flush.points), "failure": failure_reason(exc),
                     "seconds": round(time.monotonic() - started, 3) if started is not None else None,
                 },
             )

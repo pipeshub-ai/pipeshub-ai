@@ -158,13 +158,17 @@ class Ticket:
 class AdmitAllowance:
     """What a caller may spend waiting on a pause, and how to give its reservation back while it waits (§ the byte budget).
 
-    ``limit_s - slept_s`` is how long this record may still wait on the provider's pause. ``release`` and ``reacquire``
+    ``limit_s - slept_s - paused_s`` is how long this record may still wait on the provider's pause. ``release`` and ``reacquire``
     are awaited around a wait that is not a plain queue wait (a pause, an outage, a limit disagreement), so a waiting
     batch never holds memory that others need.
+
+    ``paused_s`` is written by the bucket: the time this admission spent parked on a provider pause (not the time queued behind
+    other waiters). The caller adds it to the ``slept_s`` of its next admission, so the allowance holds across retries.
     """
 
     limit_s: float = 60.0
     slept_s: float = 0.0
+    paused_s: float = 0.0
     single: bool = False  # one text (or image): a TOO_LARGE answer can refuse it for good
     release: Callable[[], Awaitable[None]] | None = None
     reacquire: Callable[[], Awaitable[None]] | None = None
@@ -435,6 +439,40 @@ def home_loop() -> asyncio.AbstractEventLoop:
     return _home
 
 
+_debit_gate: Callable[[], str | None] | None = None
+
+
+def set_debit_gate(gate: Callable[[], str | None] | None) -> None:
+    """A process that cannot yet reach the shared bucket (the query service before it holds the install secret and the
+    store) installs a gate: it returns None when debits may go out, else the reason they are skipped. Skipped debits are counted."""
+    global _debit_gate  # noqa: PLW0603 - one gate per process
+    _debit_gate = gate
+
+
+def _gate_reason() -> str | None:
+    gate = _debit_gate
+    if gate is None:
+        return None
+    try:
+        return gate()
+    except Exception:
+        return "gate_error"
+
+
+def debits_open() -> bool:
+    """Whether the process's gate lets rate-bucket writes go out. Counts nothing (a pause report is not a debit)."""
+    return _gate_reason() is None
+
+
+def debits_blocked() -> bool:
+    """True (and one skip counted) when the gate says a debit cannot go out yet."""
+    reason = _gate_reason()
+    if reason is None:
+        return False
+    METRICS[f"embed_rate_debit_skipped_total{{reason={reason}}}"] += 1
+    return True
+
+
 def member_id() -> str:
     host = os.getenv("HOSTNAME") or socket.gethostname()
     return host if os.getenv("WEB_CONCURRENCY", "1") in ("", "1") else f"{host}:p{os.getpid()}"
@@ -446,19 +484,19 @@ def member_id() -> str:
 WRITE_BUSY_TRIES = 4
 
 
-async def _write_call(bucket: RateBucket, op: str, args: dict[str, str]) -> bool:
-    """Send one write; True when the store applied it. A BUSY reply to a write is a lock timeout: the operation was not
-    applied, so it is sent again after a short backoff (at most ``WRITE_BUSY_TRIES`` times) instead of being dropped (False).
+async def _write_call(bucket: RateBucket, op: str, args: dict[str, str]) -> Reply | None:
+    """Send one write; the store's reply once it applied it. A BUSY reply to a write is a lock timeout: the operation was not
+    applied, so it is sent again after a short backoff (at most ``WRITE_BUSY_TRIES`` times) instead of being dropped (None).
     A call that raised may have committed and is not repeated."""
     for attempt in range(WRITE_BUSY_TRIES):
         reply = await bucket.engine.call(bucket.key, args)
         if reply.code != ops.BUSY:
-            return True
+            return reply
         if attempt + 1 < WRITE_BUSY_TRIES:
             await bucket.admitter._sleep(0.2 * 2**attempt * (1 + 0.5 * bucket.admitter._rand()))
     METRICS["embed_rate_write_dropped_total"] += 1
     logger.warning("embed_rate.write_dropped", extra={"op": op})
-    return False
+    return None
 
 
 class _Writes:
@@ -604,7 +642,6 @@ class _Waiter:
     fut: asyncio.Future[Any] | None = None
     cancelled: bool = False
     store_waited_s: float = 0.0
-    paused_s: float = 0.0  # time parked on a provider pause: the part of the wait the call's allowance covers
     ticket: Ticket | None = None
     consumed: bool = False
 
@@ -726,7 +763,7 @@ class Admitter:
                 if park.kind == "store":
                     w.store_waited_s += self._clock() - t0
                 elif park.kind == "pause":
-                    w.paused_s += self._clock() - t0
+                    w.allowance.paused_s += self._clock() - t0  # the caller's: it counts across its retries
         if w.allowance.reacquire is not None:
             await w.allowance.reacquire()
 
@@ -784,7 +821,7 @@ class Admitter:
     def _allowance_left(self, w: _Waiter) -> float:
         # What the call may still spend on the provider's pauses (a 429 or Retry-After backoff). Time queued behind other
         # waiters, which is the bucket's own fair queue and not the provider's, is not spent from it.
-        return w.allowance.limit_s - w.allowance.slept_s - w.paused_s
+        return w.allowance.limit_s - w.allowance.slept_s - w.allowance.paused_s
 
     async def _run(self) -> None:
         try:
@@ -962,7 +999,10 @@ class RateBucket:
         hint_us = int(min(max(hint_s, 0.0), 3600.0) * 1e6) if hint_s is not None and math.isfinite(hint_s) else 0
         epoch = ticket.epoch if ticket is not None and ticket.epoch >= 0 else -1
         try:
-            return await _write_call(self, "THROTTLE", _args("THROTTLE", limits, member=self.member, hint_us=hint_us, epoch=epoch, rand=random.random()))
+            reply = await _write_call(self, "THROTTLE", _args("THROTTLE", limits, member=self.member, hint_us=hint_us, epoch=epoch, rand=random.random()))
+            # Applied is not paused: a stale ticket with no Retry-After leaves an expired pause as it is. Confirmed only when the
+            # reply reports pause time left (its head is the remaining pause, then the epoch).
+            return reply is not None and reply.code == ops.OK and reply.head[0] > 0
         except Exception as e:
             METRICS["embed_rate_write_failed_total"] += 1
             logger.warning("embed_rate.throttle_failed", extra={"error_class": type(e).__name__})

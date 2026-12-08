@@ -108,6 +108,7 @@ from app.modules.parsers.link_text import anchor_text_only
 from app.modules.parsers.table_titles import table_titles
 from app.modules.parsers.text_splitting import detect_language, split_into_sentences
 from app.modules.pipeline.leases import LeaseLost, RecordBusy
+from app.modules.transformers import embed_admission
 from app.modules.transformers.code_units import (
     RESIDUE_UNIT_KIND,
     _pieces,
@@ -116,10 +117,14 @@ from app.modules.transformers.code_units import (
     group_members,
     residue_pieces,
 )
-from app.modules.transformers import embed_admission
 from app.modules.transformers.point_writer import PointWriter, PrecisionKey
 from app.modules.transformers.transformer import TransformContext, Transformer
-from app.modules.transformers.vector_budget import ids_extra_bytes, membership_id_count, point_charge, sparse_extra_bytes
+from app.modules.transformers.vector_budget import (
+    ids_extra_bytes,
+    membership_id_count,
+    point_charge,
+    sparse_extra_bytes,
+)
 from app.services.embeddings.multimodal.config import MultimodalProviderConfig
 from app.services.embeddings.multimodal.interface import ImageEmbeddingResult
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -131,7 +136,6 @@ from app.services.llm_gateway.embedding_gateway import (
 )
 from app.services.llm_gateway.limiter import Reservation, ReservationHold
 from app.services.llm_gateway.rate_bucket import RepackNeeded
-from app.services.spend_guard.retry_policy import RetryKind
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
 from app.services.messaging.config import messaging_env
 from app.services.messaging.consumer_concurrency import RecordLeaseHeld
@@ -139,6 +143,7 @@ from app.services.messaging.error_classifier import format_exception_chain
 from app.services.messaging.precision_flip import FenceMoved, PrecisionFlip
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.resource_governor.feedback import get_default_downstream_feedback
+from app.services.spend_guard.retry_policy import RetryKind
 from app.services.vector_db.collection_epoch import POINT_EPOCH, Fence
 from app.services.vector_db.collection_locator import VirtualRecordCollectionLocator
 from app.services.vector_db.collection_pin import IMAGE_TAG, CollectionPinStore
@@ -170,11 +175,6 @@ from app.services.vector_db.models import (
     VectorChunkPayload,
     VectorPoint,
 )
-from app.telemetry.modules.vector_write_metrics import (
-    VECTOR_WRITE_RESENT_POINTS,
-    VECTOR_WRITE_VERIFY_DEGRADED,
-    VECTOR_WRITE_VERIFY_MISSING,
-)
 from app.services.vector_db.precision_guard import (
     UNCONFIRMED_WRITE,
     PrecisionGuard,
@@ -183,6 +183,11 @@ from app.services.vector_db.precision_guard import (
 from app.services.vector_db.search_retry import store_unavailable
 from app.services.vector_db.sparse_embeddings import SparseEmbedder
 from app.services.vector_db.strategy import RecordContext
+from app.telemetry.modules.vector_write_metrics import (
+    VECTOR_WRITE_RESENT_POINTS,
+    VECTOR_WRITE_VERIFY_DEGRADED,
+    VECTOR_WRITE_VERIFY_MISSING,
+)
 from app.utils.aimodels import (
     AMBIENT_MULTIMODAL_PROVIDERS,
     INDEXING_SDK_RETRIES,
@@ -1497,7 +1502,12 @@ async def hold_virtual_record(owner: str, org_id: str | None, virtual_record_id:
     """Hold the lease on the virtual record for the body (unless this task already holds it), with the handle
     published so every delete under it confirms the lease. Without a lease manager the process-local lock of ``guard_virtual_record``
     stands in. A wait past the limit, or a lost lease, is a ``VirtualRecordBusy``."""
-    from app.modules.indexing.vrid_guard import guard_virtual_record, guarded_scope, is_guarded, lease_key
+    from app.modules.indexing.vrid_guard import (
+        guard_virtual_record,
+        guarded_scope,
+        is_guarded,
+        lease_key,
+    )
 
     leases = VectorStore.vrid_leases
     if _HELD_LEASE.get() is not None or is_guarded(org_id, virtual_record_id) or not org_id or not virtual_record_id:
@@ -1806,6 +1816,7 @@ class VectorStore(Transformer):
         self.aws_secret_access_key = None
         self.allow_ambient_credentials = False
         self.base_url: str | None = None
+        self.locality: str | None = None
 
         self._capabilities = self.vector_db_service.get_capabilities()
 
@@ -2280,7 +2291,8 @@ class VectorStore(Transformer):
         """Whether the stored record is no longer the revision this run indexed (a newer run took the record meanwhile, for instance after
         this one lost its lease): its virtual record or its content checksum differs. The sweep deletes by what this run's revision
         holds, so it must not run against another one."""
-        doc = await self.graph_provider.get_document(record.id, CollectionNames.RECORDS.value)
+        # A failed read raises (an outage is not a deletion): every caller treats an error as "cannot tell".
+        doc = await self.graph_provider.get_document(record.id, CollectionNames.RECORDS.value, raise_on_error=True)
         if doc is None:
             return True  # deleted: the orphan cleanup releases its points, not the sweep
         if not isinstance(doc, dict):
@@ -3009,6 +3021,7 @@ class VectorStore(Transformer):
         is_multimodal = False
         provider = None
         configuration = None
+        locality = None
 
         if not embedding_configs:
             self.logger.info(
@@ -3031,6 +3044,7 @@ class VectorStore(Transformer):
             )
             provider = config["provider"]
             configuration = config["configuration"]
+            locality = config.get("locality")
             dense_embeddings = await build_embeddings(self.config_service, config, sdk_retries=INDEXING_SDK_RETRIES)
             is_multimodal = config.get("isMultimodal")
 
@@ -3079,6 +3093,7 @@ class VectorStore(Transformer):
         # Ollama / OpenAI-compatible / LM Studio multimodal providers need the
         # configured endpoint to reach the right server.
         self.base_url = configuration.get("endpoint") if configuration else None
+        self.locality = locality
         if provider == EmbeddingProvider.AWS_BEDROCK.value and configuration:
             self.aws_access_key_id = configuration.get("awsAccessKeyId")
             self.aws_secret_access_key = configuration.get("awsAccessSecretKey")
@@ -3236,6 +3251,7 @@ class VectorStore(Transformer):
             aws_secret_access_key=self.aws_secret_access_key,
             allow_ambient_credentials=self.allow_ambient_credentials,
             base_url=getattr(self, "base_url", None),
+            locality=getattr(self, "locality", None),
             embedding_size=self.embedding_size,
             dense_embeddings=self.dense_embeddings,
             normalize_fn=self._normalize_image_to_base64,
@@ -3391,7 +3407,7 @@ class VectorStore(Transformer):
 
     @staticmethod
     async def _close_admitted_attempt(
-        admitted: "embed_admission.Attempt", ok: bool, hold: ReservationHold | None,
+        admitted: "embed_admission.Attempt", *, ok: bool, hold: ReservationHold | None,
     ) -> None:
         """Settle the ticket, then give the reservation to ``hold`` (success) or back to the budget (anything else)."""
         try:
@@ -3522,6 +3538,9 @@ class VectorStore(Transformer):
             f"Embedding provider returned {len(vectors)} vectors for {len(texts)} texts (record {record_id}); "
             "embedding the batch one text at a time"
         )
+        # The short answer is wrong as a whole and is not used: release its rows now, in place (the caller still names this
+        # list), so they never coexist with the replacements the loop below accumulates against the batch's reservation.
+        vectors.clear()
         gate, gateway = batch.gate, batch.gateway
         batch_tuple = witnessed[-1] if witnessed else None
         recovered: list[list[float]] = []
@@ -3607,6 +3626,7 @@ class VectorStore(Transformer):
                 admitted = await embed_admission.begin_attempt(
                     limiter, texts, dims=batch.dimension, extra_bytes=extra_bytes, slept_s=slept_s, progress=progress,
                 )
+                slept_s += admitted.paused_s  # the provider's pause this admission waited out is spent from the call's allowance
             attempt_ok = False
             try:
                 vectors = await self._embed_once(
@@ -3646,12 +3666,14 @@ class VectorStore(Transformer):
                     break
                 # The gateway's full-jitter wait, already capped to the call's sleep allowance: no fixed floor.
                 delay = decision.delay_s
-                slept_s += delay
             if admitted is not None and admitted.pause_written and last_error is not None:
-                # The fleet pause is written; the next attempt's admission waits it out. Its length still counts into
-                # slept_s, so repeated throttles end in a hand-back; the time spent queued for admission does not. When the
-                # pause could not be written the local delay stays, so the retry cannot reach the provider early.
+                # The fleet pause is written; the next attempt's admission waits it out, and the time it really waits there is
+                # charged to slept_s when it is admitted (above), so repeated throttles end in a hand-back; the time spent queued
+                # behind other batches is not. When the pause could not be written the local delay stays, so the retry cannot
+                # reach the provider early.
                 delay = 0.0
+            if decision is not None:
+                slept_s += delay
             # The innermost cause, not the text: the OpenAI SDK reports every transport failure as
             # "Connection error." with the httpx error that says which one as __cause__, and a
             # provider's text is its response body, which can echo the chunks.
@@ -3998,7 +4020,7 @@ class VectorStore(Transformer):
 
     async def _write_and_verify(
         self,
-        documents: List[Document],
+        documents: list[Document],
         record_id: str,
         collection_name: str,
         fence: Fence | None = None,
@@ -4006,7 +4028,13 @@ class VectorStore(Transformer):
         record: "Record | None" = None,
         verify: bool = True,
     ) -> None:
-        """Write ``documents`` and, once every flush is acknowledged, require every point they name to be there."""
+        """Write ``documents`` and, once every flush is acknowledged, require every point they name to be there.
+
+        Only the documents with text to embed are written and expected: a batch drops the others, so expecting them would wait for
+        points that are never written (see ``_embeddable_documents``)."""
+        documents = _embeddable_documents(documents)
+        if not documents:
+            return
         if fence is None:
             presence = _RecordPresence(self.graph_provider, record_id, max_age_s=_RECORD_PRESENCE_MAX_AGE_S)
             if not await self._still_present(presence, record_id):
@@ -4027,6 +4055,26 @@ class VectorStore(Transformer):
             self.logger.warning("vector_write.verify_degraded", extra={"error_class": type(e).__name__})
         return await self._existing_ids(collection_name, ids)
 
+    async def _poll_until_stored(self, collection_name: str, ids: list[str]) -> set[str]:
+        """The ids still missing once the verify deadline passes, or an empty set once ONE strong read of all of ``ids`` found every
+        one (a replica may still be catching up, so later reads only ask for what is missing). Success is never pieced together from
+        several reads: a point another path deleted after an earlier read saw it would otherwise count as stored."""
+        deadline = time.monotonic() + _WRITE_VERIFY_DEADLINE_S
+        missing = set(ids) - await self._read_ids_strong(collection_name, ids)
+        whole = True  # the last read asked for every id
+        delay = 0.1
+        while missing or not whole:
+            if not missing:
+                missing, whole = set(ids) - await self._read_ids_strong(collection_name, ids), True
+                continue
+            if time.monotonic() >= deadline:
+                return missing
+            await asyncio.sleep(min(delay, max(0.0, deadline - time.monotonic())))
+            delay = min(1.0, delay * 2)
+            missing -= await self._read_ids_strong(collection_name, list(missing))
+            whole = False
+        return set()
+
     async def _verify_complete(
         self,
         wanted: dict[str, Document],
@@ -4046,13 +4094,7 @@ class VectorStore(Transformer):
         if not wanted:
             return
         ids = list(wanted)
-        deadline = time.monotonic() + _WRITE_VERIFY_DEADLINE_S
-        missing = set(ids) - await self._read_ids_strong(collection_name, ids)
-        delay = 0.1
-        while missing and time.monotonic() < deadline:
-            await asyncio.sleep(min(delay, max(0.0, deadline - time.monotonic())))
-            delay = min(1.0, delay * 2)
-            missing -= await self._read_ids_strong(collection_name, list(missing))
+        missing = await self._poll_until_stored(collection_name, ids)
         if not missing:
             return
         presence = _RecordPresence(self.graph_provider, record_id, max_age_s=0.0)
@@ -4074,13 +4116,7 @@ class VectorStore(Transformer):
         resend = [wanted[i] for i in ids if i in missing]
         await self._process_document_chunks(resend, record_id, collection_name, fence)
         VECTOR_WRITE_RESENT_POINTS.inc(value=float(len(resend)))
-        deadline = time.monotonic() + _WRITE_VERIFY_DEADLINE_S
-        still = set(missing) - await self._read_ids_strong(collection_name, list(missing))
-        delay = 0.1
-        while still and time.monotonic() < deadline:
-            await asyncio.sleep(min(delay, max(0.0, deadline - time.monotonic())))
-            delay = min(1.0, delay * 2)
-            still -= await self._read_ids_strong(collection_name, list(still))
+        still = await self._poll_until_stored(collection_name, ids)
         if not still:
             return
         if not await presence.check():

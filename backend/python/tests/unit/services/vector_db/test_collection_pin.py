@@ -7,8 +7,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.services.vector_db.interface.vector_db import IVectorDBService
-
 from app.config.configuration_service import ConfigurationService
 from app.config.providers.in_memory_store import InMemoryKeyValueStore
 from app.services.messaging.precision_flip import PrecisionFlip
@@ -20,6 +18,7 @@ from app.services.vector_db.collection_pin import (
     STAMP_TAG,
     CollectionPinStore,
 )
+from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.precision_guard import PrecisionGuard, PrecisionUnreadable
 from app.utils.precision_witness import PrecisionWitness, set_precision_witness
 

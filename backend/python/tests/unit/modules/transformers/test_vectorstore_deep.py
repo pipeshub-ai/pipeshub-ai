@@ -19,8 +19,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import openai
 import pytest
 
-from tests.support.write_batch import with_write_path_defaults
-
 from app.exceptions.indexing_exceptions import (
     DocumentProcessingError,
     EmbeddingError,
@@ -34,6 +32,7 @@ from tests.support.eventually import until
 from tests.support.vector_db import (
     make_collection_registry as _make_collection_registry,
 )
+from tests.support.write_batch import with_write_path_defaults
 
 if TYPE_CHECKING:
     from app.modules.transformers.vectorstore import VectorStore
