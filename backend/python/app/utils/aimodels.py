@@ -498,12 +498,10 @@ def embedding_config_hash(embedding_configs: "list[dict[str, Any]] | None") -> s
     serialisable = []
     for cfg in embedding_configs:
         configuration = cfg.get("configuration") or {}
-        serialisable.append({
+        entry = {
             "provider": cfg.get("provider"),
             "isDefault": cfg.get("isDefault"),
             "isMultimodal": cfg.get("isMultimodal"),
-            # Which guards the client carries and whether the image provider may be built in a Private mode.
-            "locality": cfg.get("locality"),
             "model": configuration.get("model"),
             "endpoint": configuration.get("endpoint"),
             "dimensions": configuration.get("dimensions"),
@@ -517,7 +515,12 @@ def embedding_config_hash(embedding_configs: "list[dict[str, Any]] | None") -> s
             "project": configuration.get("project"),
             "location": configuration.get("location"),
             "identityForwarding": settings_from_config({"configuration": configuration}).fingerprint,
-        })
+        }
+        # Which guards the client carries and whether the image provider may be built in a Private mode. Added only
+        # when declared, so an entry without it hashes as before and an install does not see its config as changed.
+        if cfg.get("locality") is not None:
+            entry["locality"] = cfg["locality"]
+        serialisable.append(entry)
     return hashlib.sha256(
         json.dumps(serialisable, sort_keys=True, default=str).encode()
     ).hexdigest()[:16]
