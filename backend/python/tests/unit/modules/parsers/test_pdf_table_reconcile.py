@@ -1031,19 +1031,36 @@ def test_the_shadow_log_has_one_entry_per_box_evidence_decides(monkeypatch, capl
         pdf.close()
 
 
-def _tiles(c: canvas.Canvas) -> None:
+def _outline(c: canvas.Canvas, x: float, y: float, w: float, h: float, *, stroke: int, fill: int) -> None:
+    """A rectangle drawn as a path with an extra vertex on its lower side: pdfplumber reads it as a curve, not a rect."""
+    p = c.beginPath()
+    p.moveTo(x, y)
+    p.lineTo(x + w / 2, y)
+    p.lineTo(x + w, y)
+    p.lineTo(x + w, y + h)
+    p.lineTo(x, y + h)
+    p.close()
+    c.drawPath(p, stroke=stroke, fill=fill)
+
+
+def _tiles(c: canvas.Canvas, as_curves: bool = False) -> None:
     """Four touching background fills, 150 x 100 pt, no stroke, one word in each: no rule anywhere."""
     for i, (x, y) in enumerate([(100, 500), (250, 500), (100, 400), (250, 400)]):
         c.setFillGray(0.85)
-        c.rect(x, y, 150, 100, stroke=0, fill=1)
+        if as_curves:
+            _outline(c, x, y, 150, 100, stroke=0, fill=1)
+        else:
+            c.rect(x, y, 150, 100, stroke=0, fill=1)
         c.setFillGray(0)
         c.setFont("Helvetica", 10)
         c.drawString(x + 60, y + 45, f"Tile{i}")
 
 
-def test_touching_background_fills_are_no_ruled_table() -> None:
-    pdf, page = page_of(_tiles)
+@pytest.mark.parametrize("as_curves", [False, True], ids=["rects", "curves"])
+def test_touching_background_fills_are_no_ruled_table(as_curves) -> None:
+    pdf, page = page_of(lambda c: _tiles(c, as_curves))
     try:
+        assert len(page.curves if as_curves else page.rects) == 4
         (lattice,) = page.find_tables()  # the default finder reads the fills' outlines as a 2 x 2 lattice
         assert len(lattice.rows) == 2
         assert tr.drawn_lattices(page, *tr.page_rules(page)) == []
@@ -1065,7 +1082,27 @@ def test_a_grid_of_strokes_or_of_thin_filled_bars_is_a_drawn_lattice() -> None:
             for k in range(3):
                 c.drawString(XS[k] + 4, top(300 + 20 * r + 11), f"r{r}c{k}")
 
-    for draw, n_rows in ((simple, len(ROWS)), (bars, 3)):
+    def curve_strokes(c: canvas.Canvas) -> None:
+        for r in range(3):
+            for k in range(len(XS) - 1):
+                _outline(c, XS[k], top(300 + 20 * (r + 1)), XS[k + 1] - XS[k], 20, stroke=1, fill=0)
+        c.setFont("Helvetica", 8)
+        for r in range(3):
+            for k in range(len(XS) - 1):
+                c.drawString(XS[k] + 4, top(300 + 20 * r + 11), f"r{r}c{k}")
+
+    def curve_bars(c: canvas.Canvas) -> None:
+        c.setFillGray(0)
+        for y in (300, 320, 340, 360):
+            _outline(c, 60, top(y) - 0.5, 360, 1.0, stroke=0, fill=1)
+        for x in XS:
+            _outline(c, x - 0.5, top(360), 1.0, 60, stroke=0, fill=1)
+        c.setFont("Helvetica", 8)
+        for r in range(3):
+            for k in range(3):
+                c.drawString(XS[k] + 4, top(300 + 20 * r + 11), f"r{r}c{k}")
+
+    for draw, n_rows in ((simple, len(ROWS)), (bars, 3), (curve_strokes, 3), (curve_bars, 3)):
         pdf, page = page_of(draw)
         try:
             (lattice,) = tr.drawn_lattices(page, *tr.page_rules(page))
