@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import httpx
+import openai
 import pytest
 
 from app.ai_mode import cache_params, runtime
@@ -201,3 +202,53 @@ async def test_image_batches_to_an_openai_compatible_server_follow_its_declared_
     results = await provider.embed_images(["data:image/png;base64,AAAA"])
     assert bool(sent) is sends and (results[0].embedding is not None) is sends
     assert config.reads
+
+
+LOCAL_SPEECH = {"provider": "openAICompatible", "locality": "local",
+                "configuration": {"endpoint": "http://llm.internal:8080/v1", "model": "tts-1", "apiKey": "k"}}
+CLOUD_SPEECH = {"provider": "openAI", "configuration": {"model": "tts-1", "apiKey": "k"}}
+
+
+@pytest.fixture
+def wire(monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
+    """Every request that reached a transport, direct or through a proxy; the environment's proxy applies to all."""
+    sent: list[httpx.Request] = []
+
+    async def handle(self: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, content=b"audio", request=request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:3128")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    return sent
+
+
+@pytest.mark.parametrize(("entry", "built_in"), [(LOCAL_SPEECH, "cpu"), (CLOUD_SPEECH, "cloud")],
+                         ids=["local-behind-a-proxy", "cloud-built-before-the-switch"])
+async def test_speech_text_is_never_sent_where_a_private_mode_does_not_allow(
+    entry: dict[str, Any], built_in: str, wire: list[httpx.Request]
+) -> None:
+    from app.utils.aimodels import get_tts_model
+
+    config = ModeConfig(built_in)
+    runtime.remember_config_service(config)
+    adapter = get_tts_model(entry["provider"], entry)
+    config.set_mode("cpu")
+    with pytest.raises(openai.APIConnectionError):  # the SDK wraps the refusal
+        await adapter.synthesize("the text a user asked to hear")
+    assert wire == []
+
+
+async def test_a_media_health_probe_never_reaches_a_local_server_through_a_proxy(wire: list[httpx.Request]) -> None:
+    from app.api.routes import health
+
+    config = ModeConfig("cpu")  # held: the runtime keeps only a weak reference
+    runtime.remember_config_service(config)
+    with pytest.raises(openai.APIConnectionError):  # the SDK wraps the refusal
+        await health._probe_openai_listed_model(
+            LOCAL_SPEECH["configuration"], "tts-1", "openAICompatible", model=("tts", LOCAL_SPEECH),
+        )
+    assert wire == []
