@@ -836,10 +836,8 @@ async def test_an_account_already_linked_elsewhere_that_takes_an_address_reads_i
 @pytest.mark.parametrize("cut_short", [False, True], ids=["read_in_full", "read_cut_short"])
 async def test_an_address_two_users_share_is_left_as_it_was(world: dict[str, Any], cut_short: bool) -> None:
     """Two PipesHub users share dave's address (it differs only in case), each linked to its own Jira account, and
-    dave's account is replaced. The email upsert cannot place two accounts on one address, so the connector removes
-    nothing itself: every user linked before stays linked, over several passes. The link step's own check
-    (``SourceAccounts.before_link``) may take the address's grants, as it does for any two accounts listed with one
-    address, so nobody reads more than before."""
+    dave's account is replaced. The email upsert cannot place two accounts on one address, so this is left as on
+    main: nothing is removed, every user linked before stays linked and keeps what it read, over several passes."""
     await _sync_project(world)
     processor, connector = world["processor"], world["connector"]
     org_id, connector_id, run = world["org_id"], world["connector_id"], world["run"]
@@ -873,8 +871,7 @@ async def test_an_address_two_users_share_is_left_as_it_was(world: dict[str, Any
         assert connector._stored_app_users == stored
         assert before <= {u.id for u in await processor.get_all_app_users(connector_id)}, "a linked user lost the link"
     assert removed == []
-    after = await reads()
-    assert all(after[name] <= as_main[name] for name in as_main), "a user reads more than before"
+    assert await reads() == as_main
 
 
 @pytest.mark.parametrize("read_in_full", [True, False], ids=["read_in_full", "read_cut_short"])
