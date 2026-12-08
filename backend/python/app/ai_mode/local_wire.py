@@ -338,7 +338,7 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         if not isinstance(body, dict):
             raise httpx.LocalProtocolError("a chat request body must be a JSON object")
         messages = list(body.get("messages") or [])
-        salted = cache_params.add_salt(messages, plan.salt)
+        salted, shared = cache_params.salt_messages(messages, plan.salt)
         body["messages"] = messages
         ollama = _is_ollama_chat_call(request)
         if ollama:
@@ -363,7 +363,7 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         elif llama:
             # Nothing to salt: the server must not reuse a cached prompt for this request.
             body["cache_prompt"] = False
-        prefix_digest = self._remember_prefix(body, request.headers) if llama and salted else None
+        prefix_digest = self._remember_prefix(body, request.headers, shared) if llama and salted and shared else None
 
         released = False
 
@@ -444,11 +444,9 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         if cold:
             _schedule_warm(self._key, restarted=True)
 
-    def _remember_prefix(self, body: dict[str, Any], headers: httpx.Headers) -> str | None:
-        """The digest of this request's shared prefix, remembered for warm-up; None when it has none."""
-        static = cache_params.static_prefix_messages(body.get("messages") or [])
-        if not static:
-            return None
+    def _remember_prefix(self, body: dict[str, Any], headers: httpx.Headers, static: list[Any]) -> str | None:
+        """The digest of this request's shared prefix (``salt_messages``: the org's salt and the stable block),
+        remembered for warm-up."""
         template = {
             k: v for k, v in body.items()
             if k not in ("messages", "stream", "stream_options", "max_tokens", "max_completion_tokens", "id_slot",
@@ -537,7 +535,7 @@ class LocalRuntimeSyncTransport(httpx.BaseTransport):
                 salt = cache_params.call_salt()
             except cache_params.SaltSecretMissing as exc:
                 raise LocalityRefused(NO_SECRET) from exc
-        cache_params.add_salt(messages, salt)
+        cache_params.salt_messages(messages, salt)
         body["messages"] = messages
         if ollama:
             cache_params.lower_ollama_output_limit(body, limit)

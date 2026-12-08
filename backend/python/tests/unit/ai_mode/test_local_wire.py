@@ -43,6 +43,8 @@ TOOLS = [{"type": "function", "function": {"name": "search", "parameters": {"typ
 def _secret(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SECRET_KEY", secrets.token_urlsafe(48))
     cache_params.reset_for_tests()
+    # What the agent's prompt strategy does: it names its stable block, the only text conversations may share.
+    cache_params.declare_shared_prefix(STATIC["content"])
 
 
 async def _world(mode: str, server: FakeLlama) -> tuple[ModeConfig, httpx.AsyncClient]:
@@ -57,6 +59,20 @@ async def _world(mode: str, server: FakeLlama) -> tuple[ModeConfig, httpx.AsyncC
 def _ctx(user: str, conversation: str) -> ModelCallContext:
     return ModelCallContext(principal=user_principal({"userId": user, "orgId": "org-1"}), workload=Workload.CHAT,
                             conversation_id=conversation)
+
+
+def _salt_of(body: dict[str, Any]) -> str:
+    """The conversation salt a request carries, wherever it sits."""
+    text = json.dumps(body["messages"])
+    return text.split("<conversation id=", 1)[1].split("/>", 1)[0]
+
+
+def _is_shared_static(message: dict[str, Any]) -> bool:
+    """The stable system message as sent: the org's salt line, then the stable block, nothing else."""
+    content = message["content"]
+    return message["role"] == "system" and content.startswith("<organization id=") and content.endswith(
+        "/>\n" + STATIC["content"]
+    )
 
 
 async def _ask(client: httpx.AsyncClient, messages: list[dict[str, Any]], **extra: Any) -> httpx.Response:  # noqa: ANN401
@@ -83,7 +99,7 @@ async def test_a_private_call_is_salted_slotted_and_budgeted() -> None:
     with bind_call_context(_ctx("u1", "x")):
         await _ask(client, [STATIC, {"role": "user", "content": "what is the policy?"}], max_tokens=4000)
     sent = server.bodies[0]
-    assert sent["messages"][0] == STATIC
+    assert _is_shared_static(sent["messages"][0])
     assert sent["messages"][1]["content"].startswith("<conversation id=")
     assert sent["messages"][1]["content"].endswith("\nwhat is the policy?")
     assert sent["id_slot"] in (0, 1) and sent["cache_prompt"] is True
@@ -99,7 +115,7 @@ async def test_the_salt_is_recomputed_and_stable_for_the_conversation_only() -> 
         await _ask(client, question)
     with bind_call_context(_ctx("u2", "y")):
         await _ask(client, question)
-    salts = [b["messages"][1]["content"].split("\n", 1)[0] for b in server.bodies]
+    salts = [_salt_of(b) for b in server.bodies]
     assert salts[0] == salts[1] != salts[2]
 
 
@@ -110,7 +126,7 @@ async def test_another_conversation_reuses_nothing_past_the_shared_prefix(
     """X asks first; Y then sends the same first message on the same slot. With the salt Y's reuse stops at the
     static prefix; without it (the negative control) Y reuses X's message, which a timing probe would reveal."""
     if not salted:
-        monkeypatch.setattr(cache_params, "add_salt", lambda messages, salt: True)
+        monkeypatch.setattr(cache_params, "salt_messages", lambda messages, salt: (True, None))
     server = FakeLlama(total_slots=1)
     _, client = await _world("cpu", server)
     first = [STATIC, {"role": "user", "content": "the merger with ACME closes on the 14th, keep it quiet"}]
@@ -139,7 +155,7 @@ async def test_the_same_conversation_reuses_its_history_on_turn_two() -> None:
     assert server.bodies[0]["id_slot"] == server.bodies[1]["id_slot"]
 
 
-async def test_history_starting_at_turn_three_carries_one_salt_on_its_first_user_message() -> None:
+async def test_history_starting_at_turn_three_carries_one_salt_before_its_first_turn() -> None:
     server = FakeLlama()
     _, client = await _world("cpu", server)
     compacted = [STATIC, {"role": "user", "content": "turn three"}, {"role": "assistant", "content": "a3"},
@@ -147,6 +163,7 @@ async def test_history_starting_at_turn_three_carries_one_salt_on_its_first_user
     with bind_call_context(_ctx("u1", "x")):
         await _ask(client, compacted)
     texts = [m["content"] for m in server.bodies[0]["messages"]]
+    assert _is_shared_static(server.bodies[0]["messages"][0])
     assert texts[1].startswith("<conversation id=") and texts[1].endswith("turn three")
     assert sum("<conversation id=" in t for t in texts) == 1
 
@@ -160,7 +177,7 @@ async def test_counts_are_logged_and_the_salt_never_is(caplog: pytest.LogCapture
     lines = [r for r in caplog.records if r.getMessage() == "ai_mode.local_call"]
     assert len(lines) == 1
     assert isinstance(lines[0].prompt_n, int) and isinstance(lines[0].cache_n, int)
-    salt = server.bodies[0]["messages"][1]["content"].split("id=", 1)[1].split("/>", 1)[0]
+    salt = _salt_of(server.bodies[0])
     assert_not_logged(caplog.records, salt, "secret question text")
 
 
@@ -211,7 +228,8 @@ async def test_warm_up_sends_only_the_shared_prefix_and_a_random_nonce() -> None
     assert len(asked) == 1
     assert {b["id_slot"] for b in warm} == {0, 1, 2} - {asked[0]["id_slot"]}
     for body in warm:
-        assert body["messages"][0] == STATIC
+        assert body["messages"][0]["content"].startswith("<organization id=")
+        assert body["messages"][0]["content"].endswith(STATIC["content"])
         assert body["tools"] == TOOLS and body["max_tokens"] == 1
         nonce = body["messages"][1]["content"]
         assert nonce.startswith("<conversation id=") and "u1" not in nonce and "private words" not in nonce
@@ -624,7 +642,7 @@ async def test_a_call_is_salted_when_the_mode_cannot_be_read() -> None:
         await _ask(client, [STATIC, {"role": "user", "content": "q"}])
         await _ask(client, [STATIC, {"role": "user", "content": "q"}])
     assert config.reads > 0
-    assert [b["messages"][0] for b in server.bodies] == [STATIC, STATIC]
+    assert all(_is_shared_static(b["messages"][0]) for b in server.bodies)
     lines = [b["messages"][1]["content"].split("\n", 1)[0] for b in server.bodies]
     assert all(re.fullmatch(r"<conversation id=[0-9a-f]{32}/>", line) for line in lines), lines
     assert lines[0] != lines[1]
@@ -750,7 +768,7 @@ async def test_native_ollama_chat_in_a_private_mode_is_salted_and_its_output_low
     with bind_call_context(_ctx("u1", "x")):
         await client.post(f"{OLLAMA_ENDPOINT}/api/chat", json=body)
     out = json.loads(sent[0])
-    assert out["messages"][0] == STATIC
+    assert _is_shared_static(out["messages"][0])
     assert out["messages"][1]["content"].startswith("<conversation id=")
     assert out["messages"][1]["content"].endswith("\nwhat is the policy?")
     assert out["options"]["num_predict"] == sent_limit
@@ -881,3 +899,70 @@ async def test_a_chat_ollama_model_called_without_await_is_planned() -> None:
         client._transport._inner = original
     assert sent[0]["messages"][1]["content"].startswith("<conversation id=")
     assert sent[0]["options"]["num_predict"] == 500
+
+
+SECRET_REQUEST = "the merger with ACME closes on the 14th, keep it quiet"
+
+
+def _agent_turn(request: str, sender: str) -> list[dict[str, Any]]:
+    """The agent's prompt: the stable block, then this turn's request and sender in the same system message."""
+    system = f"{STATIC['content']}\n\n## Current request\n{request}\n\n## Sender\n{sender}"
+    return [{"role": "system", "content": system}, {"role": "user", "content": request}]
+
+
+def _ctx_in(user: str, conversation: str, org: str) -> ModelCallContext:
+    return ModelCallContext(principal=user_principal({"userId": user, "orgId": org}), workload=Workload.CHAT,
+                            conversation_id=conversation)
+
+
+@pytest.mark.parametrize("org", ["org-1", "org-2"], ids=["same-org", "other-org"])
+async def test_a_request_in_the_system_prompt_is_never_reused_by_another_person(org: str) -> None:
+    """Alice's request and name sit in the system prompt after the stable block. Another person who sends the same
+    text on the same slot reuses at most the stable block (their own org's), never Alice's request."""
+    server = FakeLlama(total_slots=1)
+    _, client = await _world("cpu", server)
+    cache_params.declare_shared_prefix(STATIC["content"])
+    with bind_call_context(_ctx_in("alice", "x", "org-1")):
+        await _ask(client, _agent_turn(SECRET_REQUEST, "Alice, finance"))
+    with bind_call_context(_ctx_in("mallory", "y", org)):
+        response = await _ask(client, _agent_turn(SECRET_REQUEST, "Alice, finance"))
+    head = server.bodies[-1]["messages"][0]["content"].split("\n\n<conversation id=")[0]
+    assert "ACME" not in head and "Alice" not in head
+    from tests.support.fake_llama import render
+
+    # The salt's value: everything before it is the org's salt line, the stable block and the salt tag's name.
+    salt_at = next(i for i, token in enumerate(render(server.bodies[-1])) if token.startswith("id=") and i > 8)
+    cache_n = response.json()["timings"]["cache_n"]
+    if org == "org-1":
+        assert salt_at - 8 <= cache_n <= salt_at  # the org's stable block is still shared, nothing after it
+    else:
+        assert cache_n <= 8  # another org shares none of it
+
+
+async def test_the_warmed_prefix_holds_the_org_salt_and_stable_block_only() -> None:
+    from app.ai_mode import local_wire
+
+    server = FakeLlama(total_slots=2)
+    _, client = await _world("cpu", server)
+    cache_params.declare_shared_prefix(STATIC["content"])
+    with bind_call_context(_ctx("alice", "x")):
+        await _ask(client, _agent_turn(SECRET_REQUEST, "Alice, finance"))
+    [prefix] = list(local_wire._prefixes.values())
+    [message] = prefix.template["messages"]
+    assert message["content"].startswith("<organization id=") and message["content"].endswith(STATIC["content"])
+    assert "ACME" not in json.dumps(prefix.template) and "Alice" not in json.dumps(prefix.template)
+
+
+async def test_a_request_whose_stable_block_is_not_named_shares_and_warms_nothing() -> None:
+    from app.ai_mode import local_wire
+
+    server = FakeLlama(total_slots=1)
+    _, client = await _world("cpu", server)
+    cache_params.declare_shared_prefix("")
+    with bind_call_context(_ctx("alice", "x")):
+        await _ask(client, _agent_turn(SECRET_REQUEST, "Alice, finance"))
+    with bind_call_context(_ctx("mallory", "y")):
+        response = await _ask(client, _agent_turn(SECRET_REQUEST, "Alice, finance"))
+    assert server.bodies[-1]["messages"][0]["content"].startswith("<conversation id=")
+    assert response.json()["timings"]["cache_n"] <= 8
+    assert not local_wire._prefixes
