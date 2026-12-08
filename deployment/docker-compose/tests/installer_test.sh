@@ -2970,6 +2970,37 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   [[ "$out" != *"$secret"* ]] && pass "--reconfigure never prints the remote key" || fail "--reconfigure never prints the remote key"
 )
 
+# Past --print-env-only, with stand-ins for Docker (it records what `up` is started with, then refuses to start),
+# the model download and the health check. .env was sourced with `set -a` before the AI mode is applied, and Compose
+# prefers the exported values to --env-file's: what the mode changes must reach `up`, not only .env.
+(
+  work="$TMP_ROOT/ai-mode-launch"; mkdir -p "$work/scripts" "$work/run" "$work/models"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\necho "model $2 umask $(umask)" >>"%s/model.log"\n' "$work" >"$work/scripts/local-ai-model.sh"
+  {
+    printf '#!/bin/sh\n'
+    printf 'case "$1 $2" in\n  "--version "*) echo "Docker version 27.0.0"; exit 0 ;;\n'
+    printf '  "compose version") echo "2.29.0"; exit 0 ;;\n  "info "*) exit 0 ;;\n  "volume "*) exit 1 ;;\nesac\n'
+    printf 'case " $* " in *" up "*) echo "up url=$PIPESHUB_LOCAL_LLM_URL key=$LOCAL_LLM_API_KEY private=$PIPESHUB_PRIVATE_AI_MODES model=$LOCAL_LLM_MODEL_FILE" >>"%s/up.log"; exit 1 ;;\n' "$work"
+    printf '  *" run "*|*" pull "*|*" start "*) exit 1 ;;\nesac\nexit 0\n'
+  } >"$work/run/docker"
+  printf '#!/bin/sh\nexit 7\n' >"$work/run/curl"
+  chmod +x "$work/scripts/local-ai-model.sh" "$work/run/docker" "$work/run/curl"
+  group_shim "$work" "$(id -un)" ""
+  base_env="IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=39978\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,local-ai\nLOCAL_LLM_MODELS_DIR=$work/models\n"
+  # A bundled install, its Private modes since switched off by the admin, moved to a model server on another machine.
+  printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=false\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=old-key\n" >"$work/.env"
+  printf 'remote-key\n' >"$work/model.key"
+  out="$(cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --ai-mode cpu --model-url http://10.1.2.3:18080/v1 \
+    --model-key-file model.key --yes </dev/null 2>&1)"
+  up="$(cat "$work/up.log" 2>/dev/null)"
+  check "the installer goes on to start the stack" "$up" "up url="
+  check "Compose is started with the new model server's URL" "$up" "url=http://10.1.2.3:18080/v1 "
+  check "and its key" "$up" "key=remote-key "
+  check "and Private modes on again" "$up" "private=true "
+)
+
 # Not as root, the key file is readable by the server's group (the installer's). Only a group no one else is in may
 # read it: a shared or common group, one this user is not in, or one that cannot be checked is refused, before the
 # key is written, with the two ways out (sudo, or LOCAL_LLM_GID).

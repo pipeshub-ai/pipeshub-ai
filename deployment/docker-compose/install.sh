@@ -944,6 +944,14 @@ LOCAL_LLM_SERVER_UID=10001
 # Q4_0 with 2 x 8K slots, both near full: 5.6 GiB of anonymous memory.
 LOCAL_LLM_RESIDENT_MB=6144
 
+# Writes KEY=VALUE to .env and to the shell's copy: .env was sourced with `set -a`, and Compose prefers the exported
+# value to --env-file's, so a changed setting written to .env alone would not reach this launch.
+ai_mode_set_env() { # args: key value
+  printf -v "$1" '%s' "$2"
+  export "${1?}"
+  persist_env_var "$1" "$2"
+}
+
 apply_ai_mode() {
   local mode="$CLI_AI_MODE" url="$CLI_MODEL_URL" key threads cpus key_file gid
   if [[ -z "$mode" ]]; then
@@ -987,20 +995,18 @@ than the local model's LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT:-12G}), 
 Use a larger machine, or run the model on its own machine (deployment/model-server, --model-url)."
     fi
   fi
-  PIPESHUB_AI_MODE="$(ai_mode_floor)"
-  export PIPESHUB_AI_MODE
-  persist_env_var PIPESHUB_AI_MODE "$PIPESHUB_AI_MODE"
+  ai_mode_set_env PIPESHUB_AI_MODE "$(ai_mode_floor)"
   if [[ "$mode" == cloud ]]; then
-    persist_env_var PIPESHUB_LOCAL_LLM_URL ""
+    ai_mode_set_env PIPESHUB_LOCAL_LLM_URL ""
     success "AI mode: cloud (the admin chooses the models)"
     return 0
   fi
   # Turned on by --ai-mode; applying the saved mode again keeps whatever the admin set since.
-  [[ -n "$CLI_AI_MODE" ]] && persist_env_var PIPESHUB_PRIVATE_AI_MODES true
+  [[ -n "$CLI_AI_MODE" ]] && ai_mode_set_env PIPESHUB_PRIVATE_AI_MODES true
   if [[ -n "$url" ]]; then
     # The app sends this key to that URL alone; .env is 0600. Without --model-key-file the saved key stays.
-    persist_env_var PIPESHUB_LOCAL_LLM_URL "$url"
-    [[ -n "$CLI_MODEL_KEY_FILE" ]] && persist_env_var LOCAL_LLM_API_KEY "$(head -n 1 "$CLI_MODEL_KEY_FILE" | tr -d '\r\n')"
+    ai_mode_set_env PIPESHUB_LOCAL_LLM_URL "$url"
+    [[ -n "$CLI_MODEL_KEY_FILE" ]] && ai_mode_set_env LOCAL_LLM_API_KEY "$(head -n 1 "$CLI_MODEL_KEY_FILE" | tr -d '\r\n')"
     local root="${url%/}"; root="${root%/v1}"
     if curl -fsS --max-time 5 "${root}/health" >/dev/null 2>&1; then
       success "The model server at ${url} answers its health check"
@@ -1011,7 +1017,7 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
     return 0
   fi
   if [[ "$mode" != cpu ]]; then
-    persist_env_var PIPESHUB_LOCAL_LLM_URL ""
+    ai_mode_set_env PIPESHUB_LOCAL_LLM_URL ""
     success "AI mode: ${mode}. Add your GPU model server in Workspace -> AI Models, declared local."
     return 0
   fi
@@ -1034,15 +1040,15 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
     chgrp "$gid" "$key_file" || die "Cannot give the local model's key file to group ${gid}."
     chmod 640 "$key_file"
   fi
-  persist_env_var LOCAL_LLM_GID "$gid"
+  ai_mode_set_env LOCAL_LLM_GID "$gid"
   cpus="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)"
   threads=$(( cpus > 16 ? 16 : cpus ))
-  persist_env_var LOCAL_LLM_API_KEY "$key"
-  persist_env_var PIPESHUB_LOCAL_LLM_URL "http://local-llm:8080/v1"
-  persist_env_var LOCAL_LLM_MODEL_FILE "gemma-4-E4B_q4_0-it.gguf"
-  persist_env_var LOCAL_LLM_SLOTS "${LOCAL_LLM_SLOTS:-2}"
-  persist_env_var LOCAL_LLM_CTX "${LOCAL_LLM_CTX:-16384}"
-  persist_env_var LOCAL_LLM_THREADS "${LOCAL_LLM_THREADS:-$threads}"
+  ai_mode_set_env LOCAL_LLM_API_KEY "$key"
+  ai_mode_set_env PIPESHUB_LOCAL_LLM_URL "http://local-llm:8080/v1"
+  ai_mode_set_env LOCAL_LLM_MODEL_FILE "gemma-4-E4B_q4_0-it.gguf"
+  ai_mode_set_env LOCAL_LLM_SLOTS "${LOCAL_LLM_SLOTS:-2}"
+  ai_mode_set_env LOCAL_LLM_CTX "${LOCAL_LLM_CTX:-16384}"
+  ai_mode_set_env LOCAL_LLM_THREADS "${LOCAL_LLM_THREADS:-$threads}"
   if $FLAG_PRINT_ENV_ONLY; then
     info "Download the local model before starting: ${SCRIPT_DIR}/scripts/local-ai-model.sh"
   else
