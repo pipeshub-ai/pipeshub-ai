@@ -6,8 +6,10 @@ The collection check against the real suite runs in CI (the `shards` job): pytho
 
 import contextlib
 import io
+import json
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -86,6 +88,38 @@ class PlanTest(unittest.TestCase):
                 self.assertTrue(in_base, "the pinned cases are there")
                 self.assertTrue(all(shards._file(i) in pinned_files for i in in_base), f"seed {seed} x{wobble}: {[i for i in in_base if shards._file(i) not in pinned_files][:3]}")
 
+    def test_the_files_that_assert_on_a_plan_stay_in_the_plan_shards_whatever_the_durations(self) -> None:
+        for seed in range(10):
+            ids, durations = world(seed, files=70)
+            plan_of = {f for f in {shards._file(i) for i in ids} if f.endswith(("3.py", "7.py", "9.py"))}      # about a third of the files assert on a plan
+            for wobble in (1.0, 0.6, 1.5):
+                rng = random.Random(seed + int(wobble * 10))
+                varied = {i: t * rng.uniform(1.0, wobble) if wobble > 1 else t * rng.uniform(wobble, 1.0) for i, t in durations.items()}
+                owner = shards.plan(ids, varied, plan_of=plan_of)
+                out = [i for i in ids if shards._file(i) in plan_of and owner[i] > shards.PLAN_SHARDS]
+                self.assertEqual(out, [], f"seed {seed} x{wobble}")
+
+    def test_the_real_plan_files_are_found_and_land_in_the_plan_shards(self) -> None:
+        durations = shards.load()
+        ids = list(durations)
+        found = shards.plan_files({shards._file(i) for i in ids})
+        self.assertGreaterEqual(len(found), 30, "the folder's EXPLAIN and plan_gate files")
+        self.assertTrue({f"{G}/test_kg_read.py", f"{G}/test_kh_listing_flat.py", f"{G}/test_kh_browse.py"} <= found)
+        owner = shards.plan(ids, durations)
+        self.assertEqual([i for i in ids if shards._file(i) in found and owner[i] > shards.PLAN_SHARDS], [])
+        self.assertEqual(shards.problems(ids, durations), [], "the plan shards fit the budget")
+
+    def test_a_new_or_renamed_test_in_a_pinned_file_stays_in_the_base_shard(self) -> None:
+        ids, durations = world(9, files=70)
+        for f in shards.STATS_FILES:
+            known = [f"{f}::test_known[{n}]" for n in range(3)]
+            heavy = f"{f}::test_world"
+            new = f"{f}::test_the_block_count_test_renamed"
+            owner = shards.plan([*ids, *known, heavy, new], {**durations, **dict.fromkeys(known, 2.0), heavy: 300.0}, plan_of={f})
+            self.assertEqual(owner[new], shards.BASE_SHARD, f)
+            self.assertEqual({owner[i] for i in known}, {shards.BASE_SHARD})
+            self.assertNotEqual(owner[heavy], shards.BASE_SHARD, "a measured slow case still leaves")
+
     def test_the_new_unmeasured_cases_never_land_in_the_base_shard_unless_pinned(self) -> None:
         ids, durations = world(8, files=70)
         new = [f"{G}/test_zz_new.py::test_a[{n}]" for n in range(30)]                                  # unmeasured, lightest shards first
@@ -108,7 +142,7 @@ class PlanTest(unittest.TestCase):
         self.assertGreater(shards.estimates([*ids, new], durations)[new], 1.0)
         self.assertEqual(shards.estimates([new], {})[new], shards.HEAVY_SECONDS, "with nothing measured, a case is assumed slow")
 
-    def test_a_new_heavy_test_in_a_file_that_holds_heavy_ones_is_not_taken_for_a_quick_one(self) -> None:
+    def test_a_new_heavy_test_in_a_file_that_holds_heavy_ones_is_estimated_as_heavy(self) -> None:
         # review 41, R41-3: a new test in an existing file used to be estimated at the file's median (0.6-0.9 s), so a 600 s one passed `check`
         browse = f"{G}/test_kh_browse.py"
         known = [f"{browse}::test_quick[{n}]" for n in range(30)] + [f"{browse}::test_world"]
@@ -118,7 +152,7 @@ class PlanTest(unittest.TestCase):
         self.assertGreaterEqual(got, shards.HEAVY_SECONDS)
         self.assertLessEqual(got, shards.UNMEASURED_FILE_CAP_SECONDS)
         owner = shards.plan([*known, new], durations)
-        self.assertNotEqual(owner[new], shards.BASE_SHARD, "an estimate of a heavy case leaves the pinned shard")
+        self.assertEqual(owner[new], shards.BASE_SHARD, "a new test of a pinned file stays pinned, whatever its estimate (R43-2); `report` flags it when it runs long")
 
     def test_new_files_are_spread_not_dropped_whole_into_one_shard(self) -> None:
         for count, each in ((12, 60.0), (20, 50.0)):                        # the counter-examples of review 36: 12 x 60 s and 20 x 50 s
@@ -293,6 +327,59 @@ class TimingsTest(unittest.TestCase):
         found, _ = shards.report({"17-3": slow}, {**reference, f"{G}/t.py::big": 36 * 60.0 / 2.0})
         self.assertTrue(any("min a job may take" in p for p in found), found)
 
+    def _legs(self, event: str) -> tuple[dict[str, list[str]], dict[str, str | None]]:
+        ids, durations = world(12, files=70)
+        owner = shards.plan(ids, durations, plan_of=set())
+        record = shards.folder_record(ids).strip()
+        legs = {f"{pg}-{k}": [i for i in ids if owner[i] == k] for pg in ("17", "18") for k in range(1, shards.SHARDS + 1) if f"{pg}-{k}" in shards.expected_legs(event)}
+        return legs, dict.fromkeys(legs, record)
+
+    def test_a_pull_request_runs_postgresql_17_on_the_plan_shards_only_and_report_accepts_it(self) -> None:
+        legs, folders = self._legs("pull_request")
+        self.assertEqual(sorted(n for n in legs if n.startswith("17-")), sorted(f"17-{k}" for k in range(1, shards.PLAN_SHARDS + 1)))
+        self.assertEqual(shards.leg_problems(legs, folders, every=shards.SHARDS), [])
+        # a leg of 17 that collected something else than the same shard of 18 is caught
+        bad = {**legs, "17-2": legs["17-2"][1:]}
+        self.assertTrue(any("17-2" in p and "different set" in p for p in shards.leg_problems(bad, folders, every=shards.SHARDS)))
+        other = {**folders, "17-3": "1 deadbeef"}
+        self.assertTrue(any("different folders" in p for p in shards.leg_problems(legs, other, every=shards.SHARDS)))
+        only17 = {n: v for n, v in legs.items() if n.startswith("17-")}
+        self.assertTrue(any("nothing to compare" in p for p in shards.leg_problems(only17, folders, every=shards.SHARDS)))
+
+    def test_the_cli_report_takes_the_legs_of_the_event_it_is_given(self) -> None:
+        for event, runs_ok in (("pull_request", True), ("schedule", False)):
+            legs, folders = self._legs("pull_request")                                     # what a pull request ran
+            reference = {i: 1.0 for ids in legs.values() for i in ids}
+            with tempfile.TemporaryDirectory() as tmp:
+                dirs = []
+                for name, ids in legs.items():
+                    d = Path(tmp) / f"pg-runtime-junit-{name}"
+                    d.mkdir()
+                    self.junit(d, dict.fromkeys(ids, 0.5))
+                    (d / "py-graph.folder").write_text(folders[name] + "\n")
+                    dirs.append(str(d))
+                real = shards.load
+                shards.load = lambda: reference
+                try:
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        code = shards._main(["report", "--event", event, *dirs])
+                finally:
+                    shards.load = real
+            self.assertEqual(code == 0, runs_ok, f"{event}: {out.getvalue()[-600:]}")
+            if not runs_ok:
+                self.assertIn("no timings uploaded", out.getvalue(), "a nightly run that lost a leg is told so")
+
+    def test_a_case_with_no_committed_time_that_took_long_is_flagged_by_the_report(self) -> None:
+        reference = {f"{G}/t.py::t{n}": 10.0 for n in range(30)}
+        run = dict(reference)
+        for name, t in (("new_900", 900.0), ("new_400_a", 400.0), ("new_400_b", 400.0), ("new_quick", 3.0)):
+            run[f"{G}/test_new.py::{name}"] = t
+        found, _ = shards.report({"17-3": run}, reference)
+        flagged = [p for p in found if "has no committed time" in p]
+        self.assertEqual(len(flagged), 3, found)
+        self.assertFalse(any("new_quick" in p for p in flagged))
+
     def test_a_node_id_with_spaces_is_read_whole(self) -> None:
         ids = [f"{G}/test_a.py::test_x[a record is deleted]", f"{G}/test_a.py::test_y"]
         with tempfile.TemporaryDirectory() as tmp:
@@ -365,6 +452,24 @@ class WorkflowTest(unittest.TestCase):
         matrix = self.python["strategy"]["matrix"]
         self.assertEqual(matrix["shard"], list(range(1, shards.SHARDS + 1)))
         self.assertNotIn("include", matrix, "a hand-placed list of files per shard is what the plan replaces")
+
+    def test_the_pull_request_exclude_of_postgresql_17_is_the_shards_without_plan_files(self) -> None:
+        expression = self.python["strategy"]["matrix"]["exclude"]
+        literal = re.search(r"'(\[\{.*?\}\])' \|\| '\[\]'", expression)
+        self.assertTrue(literal, expression)
+        excluded = json.loads(literal.group(1))
+        self.assertEqual({e["pg"] for e in excluded}, {"17"})
+        self.assertEqual(sorted(e["shard"] for e in excluded), list(range(shards.PLAN_SHARDS + 1, shards.SHARDS + 1)))
+        self.assertIn("github.event_name == 'pull_request'", expression)
+        ran = {f"{pg}-{k}" for pg in ("17", "18") for k in range(1, shards.SHARDS + 1)} - {f"{e['pg']}-{e['shard']}" for e in excluded}
+        self.assertEqual(ran, shards.expected_legs("pull_request"), "shard-times expects exactly the legs a pull request runs")
+        self.assertEqual(len(shards.expected_legs("schedule")), 2 * shards.SHARDS)
+        self.assertEqual(shards.expected_legs("workflow_dispatch"), shards.expected_legs("schedule"))
+
+    def test_the_report_step_tells_the_report_which_event_ran(self) -> None:
+        step = next(s for s in self.jobs["shard-times"]["steps"] if "pg_runtime_shards.py report" in s.get("run", ""))
+        self.assertIn('--event "$EVENT_NAME"', step["run"])
+        self.assertEqual(step["env"]["EVENT_NAME"], "${{ github.event_name }}")
 
     def test_every_shard_runs_the_plan_with_its_own_number(self) -> None:
         step = next(s for s in self.python["steps"] if "GRAPH" in str(s.get("env", "")) or "pg-shard" in s.get("run", ""))
