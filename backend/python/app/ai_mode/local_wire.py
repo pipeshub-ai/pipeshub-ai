@@ -539,11 +539,13 @@ async def _warm(key: str, *, restarted: bool = False) -> int:
                 "POST", f"{key}/v1/chat/completions",
                 headers={**prefix.headers, "content-type": "application/json"}, content=body,
             )
-            response = await asyncio.wait_for(prefix.transport.inner.handle_async_request(request), WARM_TIMEOUT_S)
-            try:
-                await asyncio.wait_for(response.aread(), WARM_TIMEOUT_S)
-            finally:
-                await response.aclose()
+            # One limit for the headers and the body, inside the lease's time to live; closed before the slot is freed.
+            async with asyncio.timeout(WARM_TIMEOUT_S):
+                response = await prefix.transport.inner.handle_async_request(request)
+                try:
+                    await response.aread()
+                finally:
+                    await response.aclose()
             if response.status_code == 200:
                 prefix.warmed.add(slot)
                 warmed += 1

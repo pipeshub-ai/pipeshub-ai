@@ -530,6 +530,42 @@ async def test_a_warm_up_after_a_probe_uses_the_key_the_probe_used() -> None:
     assert await local_wire.warm_endpoint(ENDPOINT, "new-key", caps) == 1  # the slot no conversation used
 
 
+async def test_a_warm_up_has_one_time_limit_for_headers_and_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Headers and body each within the limit but not together: the warm-up still ends at the limit (its lease must
+    not outlive it), and its answer is closed before its slot is freed."""
+    from app.ai_mode.slots import lease_for
+
+    server = FakeLlama(total_slots=1)
+    _, client = await _world("cpu", server)
+    with bind_call_context(_ctx("u1", "a")):
+        await _ask(client, [STATIC, {"role": "user", "content": "q"}])
+    await _warmed()
+    monkeypatch.setattr(local_wire, "WARM_TIMEOUT_S", 0.3)
+    pool = lease_for("http://llm.internal:8080", 1)
+    order: list[str] = []
+    real_release = pool.release
+    monkeypatch.setattr(pool, "release", lambda lease: (order.append("released"), real_release(lease)))
+
+    class SlowBody(httpx.AsyncByteStream):
+        async def __aiter__(self):  # noqa: ANN204
+            await asyncio.sleep(0.2)  # the server's own pace, not a wait of this test
+            yield b"{}"
+
+        async def aclose(self) -> None:
+            order.append("closed")
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.2)
+        return httpx.Response(200, stream=SlowBody())
+
+    client._transport._inner = httpx.MockTransport(slow)
+    local_wire._prefixes["http://llm.internal:8080"].warmed.clear()  # the server restarted
+    with pytest.raises(TimeoutError):
+        await local_wire._warm("http://llm.internal:8080", restarted=True)
+    assert order == ["closed", "released"]
+    assert pool.held() == 0
+
+
 async def test_a_restart_found_during_a_warm_up_is_not_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
     """A warm-up already running (after a probe) must not swallow the restart a call just found: the restart pass,
     which also refills the slots conversations used, runs after it."""
