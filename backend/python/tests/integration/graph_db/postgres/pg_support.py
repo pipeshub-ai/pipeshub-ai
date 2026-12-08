@@ -7,6 +7,8 @@ from collections import Counter
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
+import asyncpg
+
 import app.core.db.uow as uow
 from app.core.org_context import OrgContext, bind
 from app.services.graph_db.postgres import kh_listing
@@ -34,6 +36,27 @@ def statements(monkeypatch: pytest.MonkeyPatch) -> Iterator[Counter]:
             seen[m.group(1) if m else "?"] += 1
         return await real(self, op, sql, *args, internal=internal)
     monkeypatch.setattr(uow.Tx, "_run", run)
+    try:
+        yield seen
+    finally:
+        on[0] = False
+
+
+@contextmanager
+def round_trips(monkeypatch: pytest.MonkeyPatch) -> Iterator[Counter]:
+    """Every round trip the code under test makes to the server, the unit's BEGIN, COMMIT and savepoint control included: by ``pipeshub:`` tag, else by the
+    statement's first word (``BEGIN``, ``COMMIT``, ``ROLLBACK``, ...)."""
+    seen: Counter = Counter()
+    on = [True]
+    for name in ("execute", "fetch", "fetchrow", "fetchval", "executemany"):
+        real = getattr(asyncpg.Connection, name)
+
+        async def run(self: Any, sql: str, *args: Any, _real: Any = real, **kw: Any) -> Any:  # noqa: ANN401
+            if on[0]:
+                m = _TAG.search(sql or "")
+                seen[m.group(1) if m else (sql or "?").split(None, 1)[0].upper()] += 1
+            return await _real(self, sql, *args, **kw)
+        monkeypatch.setattr(asyncpg.Connection, name, run)
     try:
         yield seen
     finally:

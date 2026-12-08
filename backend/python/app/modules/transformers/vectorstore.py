@@ -25,6 +25,7 @@ import logging
 import math
 import os
 import time
+import unicodedata
 import uuid
 from collections import Counter
 from collections.abc import (
@@ -41,6 +42,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, List, Optional, Tuple
 
 import openai
 from langchain_core.documents import Document
+from langchain_core.embeddings import Embeddings
 
 from app.config.constants.ai_models import TOKENIZE_MAX_CHARS, TOKENIZE_MAX_ITEMS
 from app.config.constants.arangodb import CollectionNames
@@ -116,7 +118,10 @@ from app.services.embeddings.multimodal.config import MultimodalProviderConfig
 from app.services.embeddings.multimodal.interface import ImageEmbeddingResult
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.llm_gateway import wire
-from app.services.llm_gateway.embedding_gateway import get_embedding_gateway
+from app.services.llm_gateway.embedding_gateway import (
+    EmbeddingGateway,
+    get_embedding_gateway,
+)
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
 from app.services.messaging.config import messaging_env
 from app.services.messaging.consumer_concurrency import RecordLeaseHeld
@@ -170,14 +175,14 @@ from app.utils.aimodels import (
     is_local_cpu_embedding_provider,
     rate_limit_of,
 )
-from app.utils.embedding_gate import GateFailFast
+from app.utils.embedding_gate import BulkGate, GateFailFast
 from app.utils.embedding_retry import (
     is_retriable_embedding_error,
     retry_delay_seconds,
     signal_backpressure_if_rate_limited,
 )
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
-from app.utils.error_class import innermost_type, log_failure
+from app.utils.error_class import innermost_type, log_failure, mark_error
 from app.utils.image_utils import normalize_image_to_base64
 from app.utils.indexing_timing import note, stage
 from app.utils.llm import (
@@ -1112,7 +1117,7 @@ def _build_text_documents(
     # text loses their targets.
     block_texts = [anchor_text_only(b.data or "") for b in text_blocks]
     if policy in _BLOCK_POLICIES:
-        window = _prefetched(window, [t for t in block_texts if t.strip()])
+        window = _prefetched(window, [t for t in block_texts if _embeddable(t)])
     for block, block_text in zip(text_blocks, block_texts, strict=True):
         # A text block can legitimately carry no text. Blob storage strips keys
         # whose value is "" (_clean_top_level_empty_values), so a block that was
@@ -1120,7 +1125,7 @@ def _build_text_documents(
         # shows up on the blob-backed reindex path and not during normal
         # indexing. There is nothing to embed either way: an empty document would
         # just be a useless retrieval unit.
-        if not block_text.strip():
+        if not _embeddable(block_text):
             continue
         metadata = {
             "virtualRecordId": virtual_record_id,
@@ -1331,6 +1336,22 @@ class VirtualRecordBusy(IndexingError, RecordLeaseHeld):
 
 
 @dataclass(frozen=True)
+class _BatchEmbedding:
+    """What one batch of dense embeddings is sent with: the model, the per-attempt timeout, the service the failures
+    are charged to, and the gateway (``None`` for the unpaid local server). Captured once, so a batch and the recovery
+    of its short answer use the same model, bounds and accounting even if the store is reconfigured meanwhile."""
+
+    embedder: Embeddings
+    attempt_timeout: float
+    service_name: str
+    gateway: EmbeddingGateway | None
+
+    @property
+    def gate(self) -> BulkGate | None:
+        return self.embedder.bulk_gate() if isinstance(self.embedder, EmbeddingServerEmbeddings) else None
+
+
+@dataclass(frozen=True)
 class WriteCoverage:
     """What one finished write of a virtual record covered, handed down the call stack and never stored.
 
@@ -1447,6 +1468,18 @@ async def _always_current() -> bool:
 
 def _has_text(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
+
+
+def _embeddable(text: object) -> bool:
+    """True when ``text`` has something a provider can embed: not empty, not only whitespace, and not only invisible
+    format characters (a zero-width space, a joiner, a byte-order mark). Providers drop or refuse such inputs."""
+    return isinstance(text, str) and any(not ch.isspace() and unicodedata.category(ch) != "Cf" for ch in text)
+
+
+def _embeddable_documents(documents: list[Document]) -> list[Document]:
+    """The documents that carry text to embed. The expected point ids of a record and the points a batch writes must be
+    built from this same list, or a resumed run waits for points that were never written."""
+    return [d for d in documents if _embeddable(d.page_content)]
 
 
 def _is_code_item(item: Block | BlockGroup) -> bool:
@@ -3217,6 +3250,154 @@ class VectorStore(Transformer):
             return [None] * len(texts)
         return await embedder.embed_documents(texts, executor=_SPARSE_CPU)
 
+    def _capture_batch_embedding(self) -> _BatchEmbedding:
+        """The batch's settings as they are now. Synchronous, so a caller that captures right before awaiting the
+        batch gets the same values the batch captures on entry."""
+        local = self._is_local_cpu_embedding()
+        return _BatchEmbedding(
+            embedder=self.dense_embeddings,
+            attempt_timeout=_LOCAL_EMBEDDING_BATCH_TIMEOUT_S if local else _REMOTE_EMBEDDING_BATCH_TIMEOUT_S,
+            service_name=self.embedding_provider or EmbeddingProvider.DEFAULT.value,
+            gateway=None if local else get_embedding_gateway(),
+        )
+
+    async def _embed_once(
+        self,
+        texts: list[str],
+        *,
+        attempt_timeout: float,
+        gate: BulkGate | None,
+        gateway: EmbeddingGateway | None,
+        witness_out: list[tuple[str, bool]] | None,
+        embedder: Embeddings | None = None,
+        service_name: str | None = None,
+    ) -> list[list[float]]:
+        """One embedding request with every control a batch has: the bulk gate slot, the per-attempt timeout, the
+        precision witness, the wire scope with failed-send charging, 429 backpressure and progress. It raises what
+        the provider raised; whether to send again is the caller's decision."""
+        if embedder is None:
+            embedder = self.dense_embeddings
+        if service_name is None:
+            service_name = self.embedding_provider or EmbeddingProvider.DEFAULT.value
+        progress = current_progress()
+        if progress is not None:
+            progress.call_start()
+        # What the attempt puts on the wire is counted: a failed request is a send of the stage job it runs in.
+        attempt_wire, attempt_token = wire.open_scope() if gateway is not None else (None, None)
+        try:
+            # The stall timer is off while the call runs: attempt_timeout, which may be longer
+            # than the stall floor on local CPU, is what bounds a hung batch. The gate is per
+            # attempt so the backoff sleep in the caller does not hold a permit, and its wait is outside
+            # the timeout so queueing behind other batches is not counted as embedding time.
+            async with (
+                gate.slot(progress, attempt_timeout=attempt_timeout, service_name=service_name)
+                if gate is not None
+                else contextlib.nullcontext()
+            ):
+                # Gated: the client must not sleep through its own backoff while holding the permit;
+                # the caller retries, and sleeps with the permit released.
+                if isinstance(embedder, EmbeddingServerEmbeddings):
+                    # The bundled server names the weights on every response; that is the precision
+                    # these vectors have, whatever this client read earlier.
+                    vectors, precision, fallback = await asyncio.wait_for(
+                        embedder.aembed_documents_witnessed(texts, single_attempt=gate is not None),
+                        timeout=attempt_timeout,
+                    )
+                    if witness_out is not None:
+                        witness_out.append((precision, fallback))
+                    if gateway is not None:
+                        gateway.note_success()
+                    return vectors
+                vectors = await asyncio.wait_for(
+                    embedder.aembed_documents(texts, single_attempt=True)
+                    if gate is not None
+                    else embedder.aembed_documents(texts),
+                    timeout=attempt_timeout,
+                )
+                if gateway is not None:
+                    gateway.note_success()
+                return vectors
+        except asyncio.CancelledError:
+            # The stage's deadline: what the attempt sent counts before the cancellation goes on, so the run that commits
+            # the job's sends pays for it.
+            if attempt_wire is not None:
+                wire.charge_failed_sends(attempt_wire.requests)
+            raise
+        except asyncio.TimeoutError as e:
+            if attempt_wire is not None:
+                wire.charge_failed_sends(attempt_wire.requests)
+            # The gate has already reported its own fail-fast, once for all waiters.
+            if not isinstance(e, GateFailFast):
+                get_default_downstream_feedback().report_timeout(service_name)
+            raise
+        except Exception as e:
+            signal_backpressure_if_rate_limited(
+                e,
+                service_name=service_name,
+                coordinator=get_default_backpressure_coordinator(),
+            )
+            if attempt_wire is not None:
+                wire.charge_failed_sends(attempt_wire.requests)
+            raise
+        finally:
+            if attempt_token is not None:
+                wire.close_scope(attempt_token)
+            if progress is not None:
+                progress.call_end()
+
+    async def _recover_dense_count(
+        self, texts: list[str], vectors: list[list[float]], record_id: str, witnessed: list[tuple[str, bool]],
+        *, batch: _BatchEmbedding,
+    ) -> list[list[float]]:
+        """Return one vector per text. A provider may answer a batch with fewer vectors than texts (some servers skip
+        empty inputs), and pairing them as they come would shift every vector after the gap onto the wrong chunk. The
+        batch is then embedded one text at a time, each in a single request with no retry loop, so a batch costs at most
+        ``1 + len(texts)`` requests per delivery attempt. A text the provider cannot embed alone is named by its position
+        (never its content), and the error is transient like any other embedding failure. ``batch`` is what the batch
+        was sent with: every single request uses its model, timeout, service name and gateway."""
+        if len(vectors) == len(texts):
+            return vectors
+        self.logger.warning(
+            f"Embedding provider returned {len(vectors)} vectors for {len(texts)} texts (record {record_id}); "
+            "embedding the batch one text at a time"
+        )
+        gate, gateway = batch.gate, batch.gateway
+        batch_tuple = witnessed[-1] if witnessed else None
+        recovered: list[list[float]] = []
+        for index, text in enumerate(texts):
+            single_witness: list[tuple[str, bool]] = []
+            try:
+                got = await self._embed_once(
+                    [text], attempt_timeout=batch.attempt_timeout, gate=gate, gateway=gateway,
+                    witness_out=single_witness, embedder=batch.embedder, service_name=batch.service_name,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                if gateway is not None:
+                    limited = gateway.hand_back_throttle(e)
+                    if limited is not None:
+                        # The provider's message can echo the chunk: logs keep the class, not the text.
+                        mark_error(limited, hide_text=True)
+                        raise limited from e
+                failure = EmbeddingError(
+                    f"Dense embedding of text {index} of {len(texts)} failed during recovery "
+                    f"(record {record_id}): {type(e).__name__}"
+                )
+                mark_error(failure, hide_text=True)
+                raise failure from e
+            if len(got) != 1:
+                raise EmbeddingError(
+                    f"The embedding provider returned {len(got)} vectors for text {index} of {len(texts)}, "
+                    f"expected 1 (record {record_id})"
+                )
+            single_tuple = single_witness[-1] if single_witness else None
+            if single_tuple != batch_tuple:
+                raise EmbeddingError("precision changed during recovery")
+            recovered.append(got[0])
+        # The caller reads the last witness: the batch's own entry, which every single call agreed with.
+        return recovered
+
     async def _embed_documents_with_retry(
         self, texts: list[str], record_id: str, witness_out: list[tuple[str, bool]] | None = None,
     ) -> List[List[float]]:
@@ -3229,96 +3410,38 @@ class VectorStore(Transformer):
         coordinator, since retrying a saturated provider harder is what made it
         rate-limit us in the first place.
         """
-        attempt_timeout = (
-            _LOCAL_EMBEDDING_BATCH_TIMEOUT_S
-            if self._is_local_cpu_embedding()
-            else _REMOTE_EMBEDDING_BATCH_TIMEOUT_S
+        # Read once: a config change can replace the fields while a batch waits in the gate. A remote provider is paid
+        # per request: whether a failed one is sent again is the gateway's decision (None for the local server, which
+        # is not paid and keeps its own retry).
+        batch = self._capture_batch_embedding()
+        embedder, attempt_timeout, service_name, gateway = (
+            batch.embedder, batch.attempt_timeout, batch.service_name, batch.gateway,
         )
-        service_name = self.embedding_provider or EmbeddingProvider.DEFAULT.value
+        gate = batch.gate
         total_chars = sum(len(text) for text in texts)
         last_error: BaseException | None = None
         progress = current_progress()
-        # isinstance, not getattr: a duck-typed lookup answers for any Mock embedder.
-        # Read once: a config change can replace the field while a batch waits in the gate.
-        embedder = self.dense_embeddings
-        gate = embedder.bulk_gate() if isinstance(embedder, EmbeddingServerEmbeddings) else None
-        # A remote provider is paid per request: whether a failed one is sent again is the gateway's decision.
-        # The local embedding server is not paid and keeps its own retry.
-        gateway = None if self._is_local_cpu_embedding() else get_embedding_gateway()
         slept_s = 0.0
 
         for attempt in range(1, _EMBEDDING_BATCH_MAX_ATTEMPTS + 1):
-            if progress is not None:
-                progress.call_start()
-            # What the attempt puts on the wire is counted: a failed request is a send of the stage job it runs in.
-            attempt_wire, attempt_token = wire.open_scope() if gateway is not None else (None, None)
             try:
-                # The stall timer is off while the call runs: attempt_timeout, which may be longer
-                # than the stall floor on local CPU, is what bounds a hung batch. The gate is per
-                # attempt so the backoff sleep below does not hold a permit, and its wait is outside
-                # the timeout so queueing behind other batches is not counted as embedding time.
-                async with (
-                    gate.slot(progress, attempt_timeout=attempt_timeout, service_name=service_name)
-                    if gate is not None
-                    else contextlib.nullcontext()
-                ):
-                    # Gated: the client must not sleep through its own backoff while holding the permit;
-                    # this loop retries, and sleeps below with the permit released.
-                    if isinstance(embedder, EmbeddingServerEmbeddings):
-                        # The bundled server names the weights on every response; that is the precision
-                        # these vectors have, whatever this client read earlier.
-                        vectors, precision, fallback = await asyncio.wait_for(
-                            embedder.aembed_documents_witnessed(texts, single_attempt=gate is not None),
-                            timeout=attempt_timeout,
-                        )
-                        if witness_out is not None:
-                            witness_out.append((precision, fallback))
-                        if gateway is not None:
-                            gateway.note_success()
-                        return vectors
-                    vectors = await asyncio.wait_for(
-                        embedder.aembed_documents(texts, single_attempt=True)
-                        if gate is not None
-                        else embedder.aembed_documents(texts),
-                        timeout=attempt_timeout,
-                    )
-                    if gateway is not None:
-                        gateway.note_success()
-                    return vectors
+                return await self._embed_once(
+                    texts, attempt_timeout=attempt_timeout, gate=gate, gateway=gateway,
+                    witness_out=witness_out, embedder=embedder, service_name=service_name,
+                )
             except asyncio.CancelledError:
-                # The stage's deadline: what the attempt sent counts before the cancellation goes on, so the run that commits
-                # the job's sends pays for it.
-                if attempt_wire is not None:
-                    wire.charge_failed_sends(attempt_wire.requests)
                 raise
             except asyncio.TimeoutError as e:
                 last_error = e
-                if attempt_wire is not None:
-                    wire.charge_failed_sends(attempt_wire.requests)
-                # The gate has already reported its own fail-fast, once for all waiters.
-                if not isinstance(e, GateFailFast):
-                    get_default_downstream_feedback().report_timeout(service_name)
             except Exception as e:
-                signal_backpressure_if_rate_limited(
-                    e,
-                    service_name=service_name,
-                    coordinator=get_default_backpressure_coordinator(),
-                )
                 # A remote provider's failure is classified by the gateway (a 500 is transient there); the local
                 # server keeps the narrower filter.
                 retriable = (
                     gateway.retry_kind(e) is not None if gateway is not None else is_retriable_embedding_error(e)
                 )
-                if attempt_wire is not None:
-                    wire.charge_failed_sends(attempt_wire.requests)
                 if not retriable:
                     raise
                 last_error = e
-            finally:
-                if attempt_token is not None:
-                    wire.close_scope(attempt_token)
-                if progress is not None:
-                    progress.call_end()
 
             decision = gateway.decide(attempt - 1, last_error, slept_s=slept_s) if gateway is not None and last_error is not None else None
             if decision is not None and gateway is not None and last_error is not None and not decision.retry:
@@ -3384,6 +3507,14 @@ class VectorStore(Transformer):
             )
             return
 
+        # A document with no text has nothing to embed, and some providers skip such inputs, which shifts every
+        # vector after it onto the wrong chunk. Texts, sparse vectors and points are all built from the kept list.
+        kept = _embeddable_documents(documents)
+        if len(kept) != len(documents):
+            self.logger.debug(f"Record {record_id}: skipping {len(documents) - len(kept)} of {len(documents)} documents with no text")
+            documents = kept
+            if not documents:
+                return
         texts = [doc.page_content for doc in documents]
         # The epoch of the collection this batch is accepted under, read before it is embedded: a cleanup that
         # drops the collection meanwhile moves it, and the batch then claims and confirms nothing.
@@ -3398,7 +3529,13 @@ class VectorStore(Transformer):
             detail=f"batch of {len(texts)} texts / {sum(len(t) for t in texts)} chars",
         ):
             witnessed: list[tuple[str, bool]] = []
+            # One set of settings for the batch and for its recovery: a configuration change meanwhile must not mix models.
+            # The batch reads the same field before its first suspension, so this is the object it uses.
+            batch_settings = self._capture_batch_embedding()
             dense_embeddings = await self._embed_documents_with_retry(texts, record_id, witnessed)
+            dense_embeddings = await self._recover_dense_count(
+                texts, dense_embeddings, record_id, witnessed, batch=batch_settings,
+            )
 
         # The precision of this batch is compared with the index's, right before anything is written.
         batch_precision: str | None = None
@@ -3417,6 +3554,12 @@ class VectorStore(Transformer):
                 for doc in documents
             ])
 
+        if len(sparse_embeddings) != len(documents):
+            # Our own computation, so there is nothing to re-ask: a shift here would pair vectors with the wrong chunks.
+            raise EmbeddingError(
+                f"Sparse embedding returned {len(sparse_embeddings)} vectors for {len(documents)} documents (record {record_id})"
+            )
+
         # Added after the id is derived from the metadata, so it never changes an id.
         attempt = current_attempt()
         stamp = (attempt.stamp if attempt is not None else None) or {}
@@ -3434,7 +3577,7 @@ class VectorStore(Transformer):
                     doc.page_content,
                 ),
             )
-            for doc, dense, sparse in zip(documents, dense_embeddings, sparse_embeddings)
+            for doc, dense, sparse in zip(documents, dense_embeddings, sparse_embeddings, strict=True)
         ]
         with stage("vector.upsert", detail=f"{len(points)} points"):
             try:
@@ -3614,6 +3757,8 @@ class VectorStore(Transformer):
             return None
         # The epoch this record is written under, once: the ids it wants and the ids its batches write are the same ones.
         fence = _note_fence(await self._precision_guard().capture(collection_name))
+        # Documents with no text are never written (the batch drops them), so they are not wanted either.
+        documents = _embeddable_documents(documents)
         point_ids = [deterministic_point_id(d.metadata, d.page_content, fence) for d in documents]
         digest = digest_of(point_ids)
         key = self._embed_key()
