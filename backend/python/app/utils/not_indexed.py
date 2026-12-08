@@ -33,6 +33,9 @@ _WHY = {
     ProgressStatus.AUTO_INDEX_OFF.value:
         "automatic indexing is off for it, so it stays unindexed until someone indexes it",
     "FOLDER": "it is a folder, with no readable content of its own",
+    "CHAT_CONTENT":
+        "it was attached to or made in a chat and is read from that chat; it is never indexed, "
+        "so asking again will not change this",
     ProgressStatus.PAUSED.value: "indexing of its source is paused",
     ProgressStatus.FAILED.value: "indexing it failed",
     ProgressStatus.PASSWORD_PROTECTED.value:

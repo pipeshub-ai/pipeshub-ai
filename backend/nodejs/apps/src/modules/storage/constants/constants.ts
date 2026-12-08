@@ -11,6 +11,9 @@ export const MAX_SIGNED_URL_TTL_SECONDS = 604800;
 export const STORAGE_WRITE_FAILED_MESSAGE =
   "We couldn't save this file right now. Please try again in a moment; if it keeps failing, ask your admin to check the storage settings.";
 
+// The most one in-place write of a document's bytes (PUT /internal/:documentId/buffer) takes.
+export const BUFFER_WRITE_MAX_BYTES = 100 * 1024 * 1024;
+
 // Shared-content handover after a connector delete (relocate + list routes).
 export const RELOCATE_MAX_MOVES = 100;
 export const CONNECTOR_VRID_PAGE_DEFAULT = 500;

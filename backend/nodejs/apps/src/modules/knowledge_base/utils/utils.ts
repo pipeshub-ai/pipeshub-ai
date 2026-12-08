@@ -6,10 +6,16 @@ import { FileBufferInfo } from '../../../libs/middlewares/file_processor/fp.inte
 import axios from 'axios';
 import { installUpstreamLogging } from '../../../libs/http/upstream-call';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
-import { STORAGE_WRITE_FAILED_MESSAGE } from '../../storage/constants/constants';
+import {
+  BUFFER_WRITE_MAX_BYTES,
+  STORAGE_WRITE_FAILED_MESSAGE,
+} from '../../storage/constants/constants';
 import { storedServiceEndpoint } from '../../storage/utils/service-endpoint';
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
-import { BadRequestError } from '../../../libs/errors/http.errors';
+import {
+  BadRequestError,
+  LargePayloadError,
+} from '../../../libs/errors/http.errors';
 import { DefaultStorageConfig } from '../../tokens_manager/services/cm.service';
 import { RecordRelationService } from '../services/kb.relation.service';
 import { IRecordDocument } from '../types/record';
@@ -820,6 +826,15 @@ interface StoredDocumentInfo {
   documentName?: string;
   extension?: string;
   isVersionedFile?: boolean;
+  sizeInBytes?: number;
+}
+
+export interface NextVersionResult extends StorageResponseMetadata {
+  /**
+   * Set when the file was replaced in place: puts the bytes it replaced back,
+   * for a caller whose record update then failed.
+   */
+  restorePrevious?: () => Promise<void>;
 }
 
 const IN_PLACE_RETRY_MS = 500;
@@ -827,30 +842,17 @@ const IN_PLACE_RETRY_MS = 500;
 const bareExtension = (ext: string | undefined): string =>
   (ext ?? '').trim().replace(/^\./, '').toLowerCase();
 
-/**
- * Replaces the bytes of a document that keeps no versions, in place. The
- * stored document keeps its name and extension, so a file of another
- * extension is refused as storage refuses one for a new version.
- */
-const replaceStoredFile = async (
+const putStoredBuffer = async (
   storageUrl: string,
-  file: FileBufferInfo,
-  document: StoredDocumentInfo,
   documentId: string,
   storageToken: string,
-): Promise<StorageResponseMetadata> => {
-  const uploadedExtension = path.extname(file.originalname);
-  if (bareExtension(uploadedExtension) !== bareExtension(document.extension)) {
-    throw new BadRequestError(
-      `Uploaded file extension ${uploadedExtension} does not match the original document extension ${document.extension ?? ''}`,
-    );
-  }
+  buffer: Buffer,
+  filename: string,
+  contentType: string,
+): Promise<void> => {
   const put = async (): Promise<void> => {
     const formData = new FormData();
-    formData.append('file', file.buffer, {
-      filename: file.originalname,
-      contentType: file.mimetype,
-    });
+    formData.append('file', buffer, { filename, contentType });
     await axiosInstance.put(
       `${storageUrl}/api/v1/document/internal/${documentId}/buffer`,
       formData,
@@ -875,9 +877,65 @@ const replaceStoredFile = async (
     await new Promise((resolve) => setTimeout(resolve, IN_PLACE_RETRY_MS));
     await put();
   }
+};
+
+/**
+ * Replaces the bytes of a document that keeps no versions, in place. The
+ * stored document keeps its name and extension, so a file of another
+ * extension is refused as storage refuses one for a new version.
+ */
+const replaceStoredFile = async (
+  storageUrl: string,
+  file: FileBufferInfo,
+  document: StoredDocumentInfo,
+  documentId: string,
+  storageToken: string,
+): Promise<NextVersionResult> => {
+  const uploadedExtension = path.extname(file.originalname);
+  if (bareExtension(uploadedExtension) !== bareExtension(document.extension)) {
+    throw new BadRequestError(
+      `Uploaded file extension ${uploadedExtension} does not match the original document extension ${document.extension ?? ''}`,
+    );
+  }
+  // Both the new bytes and the old ones (put back if the record update fails) go through the buffer
+  // route, which takes no more than this.
+  if (
+    Math.max(file.buffer.length, document.sizeInBytes ?? 0) >
+    BUFFER_WRITE_MAX_BYTES
+  ) {
+    throw new LargePayloadError(
+      `This file keeps no versions, so it is replaced in place, which works only for files up to ${BUFFER_WRITE_MAX_BYTES / (1024 * 1024)} MB. Upload it as a new file instead.`,
+    );
+  }
+  // The record update comes after this write; read the old bytes first so a failed update can restore them.
+  const previous = await axiosInstance.get<ArrayBuffer>(
+    `${storageUrl}/api/v1/document/internal/${documentId}/buffer`,
+    {
+      headers: { Authorization: `Bearer ${storageToken}` },
+      responseType: 'arraybuffer',
+    },
+  );
+  const previousBytes = Buffer.from(previous.data);
+  await putStoredBuffer(
+    storageUrl,
+    documentId,
+    storageToken,
+    file.buffer,
+    file.originalname,
+    file.mimetype,
+  );
   return {
     documentId: document._id ?? documentId,
     documentName: document.documentName ?? file.originalname,
+    restorePrevious: () =>
+      putStoredBuffer(
+        storageUrl,
+        documentId,
+        storageToken,
+        previousBytes,
+        file.originalname,
+        file.mimetype,
+      ),
   };
 };
 
@@ -895,7 +953,7 @@ export const uploadNextVersionToStorage = async (
   // Scoped STORAGE_TOKEN — go through the INTERNAL storage route (see
   // createPlaceholderDocument) instead of forwarding the user's token.
   storageToken: string,
-): Promise<StorageResponseMetadata> => {
+): Promise<NextVersionResult> => {
   const formData = new FormData();
 
   // Add the file with proper metadata
@@ -933,16 +991,11 @@ export const uploadNextVersionToStorage = async (
     if (status === HTTP_STATUS.BAD_REQUEST) {
       // Storage refuses a new version of an unversioned document with a 400 that shares its status with
       // other refusals, so the document itself says which this is.
-      let document: StoredDocumentInfo | undefined;
-      try {
-        const info = await axiosInstance.get(
-          `${storageUrl}/api/v1/document/internal/${documentId}`,
-          { headers: { Authorization: `Bearer ${storageToken}` } },
-        );
-        document = info.data as StoredDocumentInfo;
-      } catch {
-        document = undefined;
-      }
+      const info = await axiosInstance.get(
+        `${storageUrl}/api/v1/document/internal/${documentId}`,
+        { headers: { Authorization: `Bearer ${storageToken}` } },
+      );
+      const document = info.data as StoredDocumentInfo | undefined;
       if (document && !document.isVersionedFile) {
         return replaceStoredFile(
           storageUrl,

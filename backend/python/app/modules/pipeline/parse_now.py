@@ -89,6 +89,8 @@ def is_folder_record(doc: dict[str, Any], fallback_mime: str | None = None) -> b
 
 
 FOLDER = "FOLDER"
+# A chat attachment or agent artifact: read where it was made and never indexed, so no wait makes it readable.
+CHAT_CONTENT = "CHAT_CONTENT"
 READY = "ready"
 
 
@@ -175,7 +177,7 @@ class ParseNow:
         # Read where it was made and never indexed: its per-org connector id names no app the
         # indexer could stream it through, so a parse could only fail it.
         if is_chat_content(doc):
-            return False, status
+            return False, CHAT_CONTENT
         if status not in ELIGIBLE_STATUSES or not is_live_record(doc):
             return False, status
         if (ended := terminal_marker_status(doc)) is not None:

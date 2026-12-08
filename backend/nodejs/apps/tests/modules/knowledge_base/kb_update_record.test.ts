@@ -1,8 +1,9 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
+import nock from 'nock'
 import { ConnectorServiceCommand } from '../../../src/libs/commands/connector_service/connector.service.command'
-import { BadRequestError, ServiceUnavailableError } from '../../../src/libs/errors/http.errors'
+import { BadGatewayError, BadRequestError, ServiceUnavailableError } from '../../../src/libs/errors/http.errors'
 import * as kbUtils from '../../../src/modules/knowledge_base/utils/utils'
 import { updateRecord } from '../../../src/modules/knowledge_base/controllers/kb_controllers'
 
@@ -21,7 +22,10 @@ describe('updateRecord: a new file storage refuses', () => {
     execute.onThirdCall().resolves({ statusCode: 200, data: { updatedRecord: { _key: 'r1' } } } as any)
   })
 
-  afterEach(() => sinon.restore())
+  afterEach(() => {
+    sinon.restore()
+    nock.cleanAll()
+  })
 
   const run = async (): Promise<sinon.SinonStub> => {
     const handler = updateRecord(
@@ -80,14 +84,15 @@ describe('updateRecord: a new file storage refuses', () => {
 
   // Storage checked our scoped token, not the person's session: a 401 or 403 is our failure, never a 400.
   for (const status of [401, 403]) {
-    it(`answers a storage ${status} as our own 500, without storage's words`, async () => {
+    it(`answers a storage ${status} as a 502, without storage's words`, async () => {
       const refused: any = new Error(`Request failed with status code ${status}`)
       refused.response = { status, data: { error: { message: 'Invalid or expired token' } } }
       sinon.stub(kbUtils, 'uploadNextVersionToStorage').rejects(refused)
 
       const next = await run()
 
-      expect(next.firstCall.args[0].statusCode).to.equal(500)
+      expect(next.firstCall.args[0]).to.be.instanceOf(BadGatewayError)
+      expect(next.firstCall.args[0].statusCode).to.equal(502)
       expect(next.firstCall.args[0].message).to.not.include('token')
       expect(execute.callCount).to.equal(2)
     })
@@ -119,5 +124,61 @@ describe('updateRecord: a new file storage refuses', () => {
     expect(update.uri).to.include('/api/v1/kb/record/r1')
     const body = typeof update.body === 'string' ? JSON.parse(update.body) : update.body
     expect(body.fileMetadata).to.include({ originalname: 'report.pdf', size: 16 })
+  })
+
+  // A file kept without versions is replaced in place, before the record is updated: a failed update
+  // must not leave the record describing bytes that are gone.
+  describe('a file replaced in place', () => {
+    const STORAGE = 'http://localhost:3003'
+    const DOC = '/api/v1/document/internal/doc-1'
+    const OLD_BYTES = '%PDF-1.4\nold version\n%%EOF\n'
+
+    const storageWithFlatDocument = (): string[] => {
+      const written: string[] = []
+      nock(STORAGE).post(`${DOC}/uploadNextVersion`).reply(400, { error: { message: 'This document cannot be versioned' } })
+      nock(STORAGE).get(DOC).reply(200, { _id: 'doc-1', documentName: 'report', extension: 'pdf', isVersionedFile: false })
+      nock(STORAGE).get(`${DOC}/buffer`).reply(200, Buffer.from(OLD_BYTES), { 'Content-Type': 'application/octet-stream' })
+      nock(STORAGE)
+        .put(`${DOC}/buffer`)
+        .times(2)
+        .reply((_uri, body) => {
+          written.push(String(body))
+          return [200, 'stored']
+        })
+      return written
+    }
+
+    it('puts the old bytes back when the record update fails', async () => {
+      const written = storageWithFlatDocument()
+      execute.onThirdCall().resolves({ statusCode: 409, data: { detail: 'This record was changed by someone else.' } } as any)
+
+      const next = await run()
+
+      expect(next.firstCall.args[0].statusCode).to.equal(409)
+      expect(written).to.have.length(2)
+      expect(written[0]).to.include('%PDF-1.4\n%%EOF\n')
+      expect(written[1]).to.include(OLD_BYTES)
+    })
+
+    it('keeps the new bytes when the record update succeeds', async () => {
+      const written = storageWithFlatDocument()
+
+      const next = await run()
+
+      expect(next.called).to.be.false
+      expect(written).to.have.length(1)
+      expect(written[0]).to.include('%PDF-1.4\n%%EOF\n')
+    })
+
+    it('puts the old bytes back when the record update throws, and passes on its error', async () => {
+      const restorePrevious = sinon.stub().resolves()
+      sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves({ documentId: 'doc-1', documentName: 'report', restorePrevious })
+      execute.onThirdCall().rejects(new ServiceUnavailableError('The connector service is unavailable.'))
+
+      const next = await run()
+
+      expect(restorePrevious.calledOnce).to.be.true
+      expect(next.firstCall.args[0].statusCode).to.equal(503)
+    })
   })
 })

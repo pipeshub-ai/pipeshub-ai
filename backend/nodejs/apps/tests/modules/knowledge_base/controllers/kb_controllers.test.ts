@@ -11,6 +11,7 @@ const makePresence = (online: boolean | null, connected: boolean | null = null) 
 import { ConflictError } from '../../../../src/libs/errors/http.errors'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import {
+  BadGatewayError,
   BadRequestError,
   InternalServerError,
 } from '../../../../src/libs/errors/http.errors'
@@ -3284,14 +3285,14 @@ describe('Knowledge Base Controller', () => {
     })
 
     for (const status of [401, 403]) {
-      it(`answers our own 500 when storage refuses our scoped token (${status})`, async () => {
+      it(`answers a 502 when storage refuses our scoped token (${status})`, async () => {
         const storageError = Object.assign(new Error(`Request failed with status code ${status}`), {
           response: { status, data: { error: { code: 'HTTP_UNAUTHORIZED', message: 'Invalid token' } } },
         })
 
         const err = await replaceWhenStorageRejects(storageError)
 
-        expect(err).to.be.instanceOf(InternalServerError)
+        expect(err).to.be.instanceOf(BadGatewayError)
         expect(err.message).to.include('PipesHub tried to save this file')
         expect(err.message).to.not.include('Invalid token')
         expect(err.cause).to.deep.equal({ status })

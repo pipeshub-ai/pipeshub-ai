@@ -19,10 +19,6 @@ import {
   UnauthorizedError,
 } from '../../../libs/errors/http.errors';
 import {
-  markClientSafe,
-  serverFailureMessage,
-} from '../../../libs/errors/reader-friendly';
-import {
   uploadNextVersionToStorage,
   createPlaceholderDocument,
   processUploadsInBackground,
@@ -1352,6 +1348,7 @@ export const updateRecord =
       // receives the update event and tries to download it.
       let fileUploaded = false;
       let storageDocumentId = null;
+      let restorePreviousFile: (() => Promise<void>) | undefined;
 
       if (hasFileBuffer) {
         // Get the existing record's externalRecordId for storage upload
@@ -1428,7 +1425,7 @@ export const updateRecord =
             appConfig.scopedJwtSecret,
             userId,
           );
-          await uploadNextVersionToStorage(
+          const stored = await uploadNextVersionToStorage(
             req,
             fileBuffer,
             storageDocumentId,
@@ -1436,6 +1433,7 @@ export const updateRecord =
             appConfig.storage,
             storageToken,
           );
+          restorePreviousFile = stored?.restorePrevious;
 
           logger.debug('File uploaded to storage successfully', {
             storageDocumentId,
@@ -1451,16 +1449,9 @@ export const updateRecord =
               status,
             });
           }
-          // Storage checked our scoped token, not the person's session: its 401 or 403 is our failure.
-          if (status === 401 || status === 403) {
-            throw withCause(
-              markClientSafe(
-                new InternalServerError(serverFailureMessage('save this file')),
-              ),
-              { status },
-            );
-          }
-          throw handleBackendError(storageError, 'save this file');
+          throw handleBackendError(storageError, 'save this file', {
+            credential: 'service',
+          });
         }
       }
 
@@ -1468,18 +1459,35 @@ export const updateRecord =
       // Blob is already uploaded at this point, so indexing service will find new content.
 
       // Call the Python service to update the record
-      const response = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/kb/record/${encodeURIComponent(recordId)}`,
-        HttpMethod.PUT,
-        req.headers as Record<string, string>,
-        {
-          updates: updatedData,
-          fileMetadata: fileMetadata,
-        },
-      );
-
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw handleBackendError(response, 'update record');
+      let response: Awaited<ReturnType<typeof executeConnectorCommand>>;
+      try {
+        response = await executeConnectorCommand(
+          `${appConfig.connectorBackend}/api/v1/kb/record/${encodeURIComponent(recordId)}`,
+          HttpMethod.PUT,
+          req.headers as Record<string, string>,
+          {
+            updates: updatedData,
+            fileMetadata: fileMetadata,
+          },
+        );
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          throw handleBackendError(response, 'update record');
+        }
+      } catch (updateError) {
+        // A file replaced in place has no earlier version to fall back to: put its old bytes back, or the
+        // record would go on describing a file that is gone.
+        if (restorePreviousFile) {
+          try {
+            await restorePreviousFile();
+          } catch (restoreError) {
+            logger.error('Restoring the replaced file failed', {
+              recordId,
+              storageDocumentId,
+              error: restoreError,
+            });
+          }
+        }
+        throw updateError;
       }
 
       const updateRecordResponse = response.data as any;

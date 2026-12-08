@@ -301,6 +301,16 @@ async def test_chat_content_is_never_parsed_on_demand(extra) -> None:
     graph = MagicMock()
     graph.get_document = AsyncMock()
 
-    assert await asker.assess(graph, _doc("NOT_STARTED", **extra)) == (False, "NOT_STARTED")
+    assert await asker.assess(graph, _doc("NOT_STARTED", **extra)) == (False, parse_now.CHAT_CONTENT)
     graph.get_document.assert_not_awaited()
     send.assert_not_awaited()
+
+
+def test_chat_content_has_its_own_not_indexed_wording() -> None:
+    from app.utils.not_indexed import is_index_pending, not_indexed_note
+
+    note = not_indexed_note(parse_now.CHAT_CONTENT, name="diagram.png")
+
+    assert not is_index_pending(parse_now.CHAT_CONTENT)
+    assert "chat" in note and "never indexed" in note
+    assert "still being indexed" not in note and "try again" not in note
