@@ -1369,6 +1369,20 @@ class TestBuildTextDocuments:
         assert [d.page_content.strip() for d in sentence_points] == sentences
         assert [d.page_content for d in docs if d.metadata["isBlock"]] == [blocks[0].data]
 
+    def test_english_block_in_a_hindi_record_gets_a_point_per_sentence(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """One Hindi sentence makes lingua call the record hi; Hindi rules would not end the English sentences."""
+        from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
+        from app.modules.transformers.vectorstore import _build_text_documents
+        monkeypatch.setenv("EMBED_POINT_POLICY", "A")
+        monkeypatch.setenv("EMBED_SENTENCE_MIN_WORDS", "100")
+        monkeypatch.setenv("EMBED_SENTENCE_MIN_ALNUM", "5")
+        sentences = [f"Step {n} checks that the sync agent has finished reading every folder it was given." for n in range(10)]
+        sentences.append("फिर सेवा को दोबारा शुरू करें और लॉग देखें।")
+        blocks = plain_text_to_blocks(" ".join(sentences)).blocks
+        assert len(blocks) == 1 and len(blocks[0].data.split()) > 100
+        docs = _build_text_documents(blocks, "vr-1", "org-1", "hi")
+        assert [d.page_content.strip() for d in docs if not d.metadata["isBlock"]] == sentences
+
     def test_zero_min_words_splits_every_multi_sentence_block(self, monkeypatch):
         from app.models.blocks import Block
         from app.modules.transformers.vectorstore import _build_text_documents
