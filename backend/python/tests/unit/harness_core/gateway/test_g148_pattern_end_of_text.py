@@ -116,3 +116,24 @@ def test_the_message_shows_the_pattern_as_written_and_data_is_left_alone() -> No
     (error,) = ArgumentCheck().check("tool", schema, {"path": "ab"})
     assert "^[A-Z]+$" in error.problem and "\\Z" not in error.problem
     assert ArgumentCheck().check("tool", schema, {"path": "AB", "pattern": "a$"}) == ()
+
+
+def test_a_property_named_like_a_names_map_keeps_its_own_keywords() -> None:
+    """``properties`` inside ``properties`` is a field called ``properties``; its subschema is read as any other."""
+    schema = {
+        "type": "object",
+        "properties": {
+            "properties": {
+                "type": "object",
+                "properties": {"pattern": {"type": "string", "const": "a$"}},
+            },
+            "name": {
+                "type": "object",
+                "properties": {"properties": {"type": "string", "pattern": "^[A-Z]+$"}},
+            },
+        },
+    }
+    check = ArgumentCheck()
+    assert check.check("tool", schema, {"properties": {"pattern": "a$"}}) == ()
+    assert check.check("tool", schema, {"name": {"properties": "AB"}}) == ()
+    assert check.check("tool", schema, {"name": {"properties": "AB\n"}}) != ()

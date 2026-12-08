@@ -304,33 +304,40 @@ def pattern_program(pattern: str) -> re.Pattern[str]:
 _DATA_KEYWORDS: Final = frozenset({"examples", "default", "const", "enum"})
 
 
-def _portable(node: object, *, field_names: bool = False) -> object:
+# Keywords whose value maps a name the author chose to a subschema: ``pattern`` there is a field, not a keyword.
+_NAME_MAPS: Final = frozenset(
+    {"properties", "$defs", "definitions", "dependentSchemas"}
+)
+
+
+def _portable(node: object, *, names: bool = False) -> object:
     """The schema with every ``pattern`` (and ``patternProperties`` key) read as ``portable_pattern`` reads it.
 
     The rewrite is in the document, not in a validator class, so it holds in a subschema that names its own
     ``$schema`` (jsonschema then picks the stock draft class for it and would drop a class-level override).
+    ``names`` is true only for a name-to-schema map itself; each schema in it is read as any other.
     """
     if isinstance(node, list):
         return [_portable(item) for item in cast("list[object]", node)]
     if not isinstance(node, dict):
         return node
+    items = cast("dict[str, object]", node)
+    if names:
+        return {name: _portable(sub) for name, sub in items.items()}
     out: dict[str, object] = {}
-    for key, value in cast("dict[str, object]", node).items():
-        if key in _DATA_KEYWORDS and not field_names:
+    for key, value in items.items():
+        if key in _DATA_KEYWORDS:
             out[key] = value
-        elif key == "pattern" and isinstance(value, str) and not field_names:
+        elif key == "pattern" and isinstance(value, str):
             out[key] = portable_pattern(value)
-        elif key == "patternProperties" and isinstance(value, dict) and not field_names:
+        elif key == "patternProperties" and isinstance(value, dict):
             out[key] = {
                 portable_pattern(name): _portable(sub)
                 for name, sub in cast("dict[str, object]", value).items()
             }
         else:
-            # Under ``properties`` / ``$defs`` the keys are names the author chose, so ``pattern`` there is a field.
             out[key] = _portable(
-                value,
-                field_names=key
-                in {"properties", "$defs", "definitions", "dependentSchemas"},
+                value, names=key in _NAME_MAPS and isinstance(value, dict)
             )
     return out
 
