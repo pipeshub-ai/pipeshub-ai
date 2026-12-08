@@ -373,13 +373,13 @@ export const replaySessionEnd = (
 ): Promise<void> => record(key, at, type);
 
 /**
- * Removes the records of every organisation whose erase has finished, and answers how many went. Run when the process starts, so a
- * record that an earlier process could not clear (it stopped first, or every try failed) does not stay. An organisation that
- * cannot be asked about, or whose records cannot all be removed, is left for the next start and the others go on.
+ * Removes the records of every organisation whose erase has finished. Run when the process starts, so a record that an earlier
+ * process could not clear (it stopped first, or every try failed) does not stay. An organisation that cannot be asked about, or
+ * whose records cannot all be removed, is counted in `failed` and the others go on. A listing that fails throws.
  */
 export async function sweepErasedOrgRecords(
   erased: (orgId: string) => Promise<boolean>,
-): Promise<number> {
+): Promise<{ removed: number; failed: number }> {
   const byOrg = new Map<string, string[]>();
   for (const key of await (lister ?? defaultLister)(SESSION_ENDED_PREFIX)) {
     const org = orgOfKey(key);
@@ -389,6 +389,7 @@ export async function sweepErasedOrgRecords(
     byOrg.set(org, keys);
   }
   let removed = 0;
+  let failed = 0;
   for (const [org, keys] of byOrg) {
     try {
       if (!(await erased(org))) continue;
@@ -397,13 +398,14 @@ export async function sweepErasedOrgRecords(
         removed++;
       }
     } catch (error) {
+      failed++;
       Logger.getInstance({ service: 'SessionEndedMarker' }).warn(
         'session_ended_marker.erased_sweep_failed',
         { error_type: error instanceof Error ? error.name : typeof error },
       );
     }
   }
-  return removed;
+  return { removed, failed };
 }
 
 /** How many records are held, waiting for the store. */

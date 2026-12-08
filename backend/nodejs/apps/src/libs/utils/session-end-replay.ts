@@ -204,26 +204,57 @@ export const defaultReplayDeps = (): ReplayDeps => ({
 });
 
 /**
- * Clears what an earlier process left of organisations whose erase has finished (see sweepErasedOrgRecords). Answers whether it
- * ran; a failure is logged and the start-up goes on.
+ * One try at clearing what an earlier process left of organisations whose erase has finished (see sweepErasedOrgRecords). Answers
+ * whether every organisation was settled; a failure is logged.
  */
 async function sweepErased(
   erased: (orgId: string) => Promise<boolean>,
 ): Promise<boolean> {
   try {
-    const removed = await sweepErasedOrgRecords(erased);
+    const { removed, failed } = await sweepErasedOrgRecords(erased);
     if (removed > 0)
       logger().info('session_end_replay.erased_records_removed', {
         records: removed,
       });
-    return true;
+    if (failed === 0) return true;
+    logger().warn('session_end_replay.erased_sweep_incomplete', {
+      orgs: failed,
+    });
   } catch (error) {
     logger().warn('session_end_replay.erased_sweep_failed', {
       error_type: errorType(error),
     });
-    return false;
   }
+  return false;
 }
+
+/** The clearing started by this process, which runs apart from the rewrite, and its run (a reset ends an older one). */
+let sweeping: Promise<void> | undefined;
+let sweepRun = 0;
+
+/**
+ * Starts the clearing once per process. It is tried again after each wait (the last one repeating) until every organisation is
+ * settled, whether the rewrite has finished, is still running or is switched off.
+ */
+function startErasedSweep(
+  erased: (orgId: string) => Promise<boolean>,
+  delays: readonly number[],
+): void {
+  if (sweeping !== undefined) return;
+  const run = ++sweepRun;
+  sweeping = (async () => {
+    for (let attempt = 0; !isStopped() && run === sweepRun; attempt++) {
+      if (await sweepErased(erased)) return;
+      const wait = delays[Math.min(attempt, delays.length - 1)];
+      if (wait === undefined) return;
+      await sleep(wait);
+    }
+  })();
+}
+
+/** Settles when this process's clearing has finished or given up (tests). */
+export const erasedSweepSettled = (): Promise<void> =>
+  sweeping ?? Promise.resolve();
 
 /** One pass over every organisation. Never throws: what failed shows as `complete: false`. */
 export async function replaySessionEnds(
@@ -298,6 +329,8 @@ export const resetSessionEndReplay = (): void => {
   setHeldRecordGuard();
   announced = {};
   announcing = undefined;
+  sweeping = undefined;
+  sweepRun++;
   setSessionEndRetriesStopped(false);
 };
 
@@ -525,7 +558,6 @@ export function startSessionEndReplay(
         }, options.refreshMs ?? REFRESH_MS);
       }
       let passStart: number | undefined;
-      let swept = false;
       let last: ReplayResult = { complete: false, orgs: 0, records: 0 };
       for (let attempt = 0; ; attempt++) {
         let finished = false;
@@ -542,7 +574,8 @@ export function startSessionEndReplay(
           await writeAnnouncement(windowMs);
           // stores given without an erase check: nothing is asked, as in the pass
           const erased = options.deps ? options.deps.erased : erasedByNow;
-          if (!swept && erased !== undefined) swept = await sweepErased(erased);
+          if (erased !== undefined)
+            startErasedSweep(erased, options.delaysMs ?? RETRY_DELAYS_MS);
           if (windowMs === 0) return;
           if (passStart === undefined) {
             await ensureSessionClock();

@@ -80,7 +80,7 @@ describe('the session end the Python services read', () => {
         if (orgId === String(unknown)) throw new Error('erase record unreadable')
         return orgId === String(erased)
       })
-      expect(removed).to.equal(2)
+      expect(removed).to.deep.equal({ removed: 2, failed: 1 })
       expect([...store.keys()].sort()).to.deep.equal([...kept].sort())
       expect(asked.sort()).to.deep.equal([String(ORG), String(erased), String(unknown)].sort())
     } finally {

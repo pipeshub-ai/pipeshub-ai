@@ -36,6 +36,7 @@ import {
   announceSessionEndReplay,
   defaultReplayDeps,
   erasedByNow,
+  erasedSweepSettled,
   replaySessionEnds,
   replayWindowMs,
   resetSessionEndReplay,
@@ -474,6 +475,7 @@ describe('session-end records rewritten at start-up', () => {
       store.set(sessionEndedKey(A, U1), JSON.stringify({ at: T - HOUR, type: 'LOGOUT' }));
       const deps = { ...fakes({ orgs: [] }), erased: async (orgId: string) => orgId === B };
       await startSessionEndReplay({ windowMs: WINDOW, deps });
+      await erasedSweepSettled();
       expect(removed.sort()).to.deep.equal([orgSessionEndedKey(B), sessionEndedKey(B, U1)].sort());
       expect(store.has(sessionEndedKey(A, U1))).to.equal(true);
       expect(state()?.state).to.equal('done');
@@ -484,6 +486,64 @@ describe('session-end records rewritten at start-up', () => {
       store.set(sessionEndedKey(B, U1), JSON.stringify({ at: T - HOUR, type: 'LOGOUT' }));
       const deps = { ...fakes({ orgs: [] }), erased: async (orgId: string) => orgId === B };
       await startSessionEndReplay({ windowMs: 0, deps });
+      await erasedSweepSettled();
+      expect(store.has(sessionEndedKey(B, U1))).to.equal(false);
+    });
+
+    for (const [what, failOnce] of [
+      ['listing', 'list'],
+      ['erase check', 'check'],
+      ['removal', 'remove'],
+    ] as const) {
+      it(`a clearing whose ${what} fails once is tried again after a rewrite that completed`, async () => {
+        const removed = useStoreListing();
+        store.set(sessionEndedKey(B, U1), JSON.stringify({ at: T - HOUR, type: 'LOGOUT' }));
+        let failed = false;
+        const once = (step: typeof failOnce): void => {
+          if (step === failOnce && !failed) {
+            failed = true;
+            throw new Error('store down');
+          }
+        };
+        setSessionEndedLister(async (dir) => {
+          once('list');
+          return [...store.keys()].filter((k) => k.startsWith(dir));
+        });
+        setSessionEndedRemover(async (key) => {
+          once('remove');
+          removed.push(key);
+          store.delete(key);
+        });
+        sinon.stub(Logger.prototype, 'warn');
+        const deps = {
+          ...fakes({ orgs: [{ orgId: A, removedAt: null }] }),
+          erased: async (orgId: string) => {
+            once('check');
+            return orgId === B;
+          },
+        };
+        await startSessionEndReplay({ windowMs: WINDOW, deps, delaysMs: [1] });
+        expect(state()?.state, 'the rewrite completed on its first pass').to.equal('done');
+        await erasedSweepSettled();
+        expect(failed).to.equal(true);
+        expect(store.has(sessionEndedKey(B, U1))).to.equal(false);
+        expect(removed).to.deep.equal([sessionEndedKey(B, U1)]);
+      });
+    }
+
+    it('with the rewrite switched off, a clearing that fails is still tried again', async () => {
+      useStoreListing();
+      store.set(sessionEndedKey(B, U1), JSON.stringify({ at: T - HOUR, type: 'LOGOUT' }));
+      let listings = 0;
+      setSessionEndedLister(async (dir) => {
+        if (++listings === 1) throw new Error('store down');
+        return [...store.keys()].filter((k) => k.startsWith(dir));
+      });
+      sinon.stub(Logger.prototype, 'warn');
+      const deps = { ...fakes({ orgs: [] }), erased: async (orgId: string) => orgId === B };
+      await startSessionEndReplay({ windowMs: 0, deps, delaysMs: [1] });
+      await erasedSweepSettled();
+      expect(listings).to.equal(2);
       expect(store.has(sessionEndedKey(B, U1))).to.equal(false);
     });
 
@@ -506,6 +566,7 @@ describe('session-end records rewritten at start-up', () => {
       };
       sinon.stub(Logger.prototype, 'error');
       await startSessionEndReplay({ windowMs: WINDOW, deps, delaysMs: [1] });
+      await erasedSweepSettled();
       expect(warn.getCalls().some((c) => c.args[0] === 'session_end_replay.erased_sweep_failed')).to.equal(true);
       expect(removed).to.deep.equal([sessionEndedKey(B, U1)]);
       expect(listings).to.equal(2);
