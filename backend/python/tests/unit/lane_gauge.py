@@ -111,7 +111,14 @@ def reap(*procs: subprocess.Popen) -> None:
             proc.stdout.close()
         errors = getattr(proc, "errors", None)
         if errors is not None:
+            # What the child said stays visible in the test's output (a child that raised after it printed readiness, or one
+            # a test killed, may have said something): the file replaces the inherited stderr it was before.
+            errors.seek(0)
+            said = errors.read()
+            if said.strip():
+                print(f"[lane child {proc.pid} stderr]\n{said}", file=sys.stderr)
             errors.close()
+            proc.errors = None  # type: ignore[attr-defined]  # reaping twice is fine
 
 
 def now() -> float:
