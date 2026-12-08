@@ -302,6 +302,7 @@ class TestAnAddressGivenToANewAccount:
     @staticmethod
     def _connector(links: _Links, ds: MagicMock) -> tuple[ConfluenceDataCenterConnector, list[tuple]]:
         connector = _make_connector()
+        connector._server_version = (9, 1, 0)  # before the active list: these listings are /user/list pages
         calls: list[tuple] = []
         dep = connector.data_entities_processor
 
