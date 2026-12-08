@@ -4185,10 +4185,10 @@ export const updateAIModelProvider =
         activeEmbeddingBefore?.modelKey === activeEmbeddingAfter?.modelKey &&
         isRateLimitOnlyUpdate(targetModel, {
           configuration: mergedConfiguration as Record<string, unknown>,
-          isDefault,
-          isMultimodal,
-          isReasoning,
-          contextLength,
+          isDefault: isDefault as boolean,
+          isMultimodal: isMultimodal as boolean,
+          isReasoning: isReasoning as boolean,
+          contextLength: contextLength as number | null | undefined,
         });
 
       if (!rateLimitOnly) {

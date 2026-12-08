@@ -628,7 +628,9 @@ export const providerType = z.string().min(1, 'Provider is required');
 // limit that is stored and silently ignored. Null or absent means no limit.
 export const RATE_LIMIT_MAX = 1_000_000_000;
 
-const rateLimitValue = (key: 'requestsPerMinute' | 'tokensPerMinute') => {
+const rateLimitValue = (
+  key: 'requestsPerMinute' | 'tokensPerMinute',
+): z.ZodOptional<z.ZodNullable<z.ZodNumber>> => {
   const error = `rateLimit.${key} must be a whole number from 1 to ${RATE_LIMIT_MAX}, or null for no limit.`;
   return z
     .number({ error })
@@ -665,7 +667,12 @@ const refuseRateLimitUnlessEmbedding = (
   ctx: z.RefinementCtx,
   path: (string | number)[],
 ): void => {
-  if (type === 'embedding' || !configuration || typeof configuration !== 'object') return;
+  if (
+    type === 'embedding' ||
+    !configuration ||
+    typeof configuration !== 'object'
+  )
+    return;
   const limit = (configuration as Record<string, unknown>).rateLimit;
   if (limit !== undefined && limit !== null) {
     ctx.addIssue({
@@ -691,7 +698,9 @@ export const configurationSchema = z.object({
     // eslint-disable-next-line prettier/prettier -- matches the unformatted schema around it; formatting it alone would mis-indent the block
   location: z.string().trim().regex(PROVIDER_REGION_PATTERN, { message: 'Location cannot contain dots, slashes, colons, @, #, ?, % or spaces' }).optional().describe("Provider location"),
   model_kwargs: z.record(z.string(), z.any()).optional().describe("Additional model kwargs"),
-  rateLimit: rateLimitSchema.describe('Provider rate limit for this embedding model'),
+    rateLimit: rateLimitSchema.describe(
+      'Provider rate limit for this embedding model',
+    ),
   encode_kwargs: z.record(z.string(), z.any()).optional().describe("Additional encoding kwargs"),
   cache_folder: z.string().optional().describe("Cache folder for models"),
   // Python's LLM factory treats a blank value as "no default", same as absent.
@@ -737,10 +746,12 @@ export const modelConfigurationSchema = z.object({
 });
 
 // Every model type but embedding refuses a non-null rateLimit (the bulk route's per-key element).
-const nonEmbeddingModelConfigurationSchema = modelConfigurationSchema.superRefine(
-  (model, ctx) =>
-    refuseRateLimitUnlessEmbedding(undefined, model.configuration, ctx, ['configuration']),
-);
+const nonEmbeddingModelConfigurationSchema =
+  modelConfigurationSchema.superRefine((model, ctx) =>
+    refuseRateLimitUnlessEmbedding(undefined, model.configuration, ctx, [
+      'configuration',
+    ]),
+  );
 
 export const updateProviderRequestSchema = z.object({
   params: z.object({
@@ -755,13 +766,16 @@ export const updateProviderRequestSchema = z.object({
     isDefault: z.boolean().default(false).describe("Whether this should be the default model"),
     contextLength: z.number().optional().nullable().describe("Context length for the model")
   }),
-}).superRefine((request, ctx) =>
-  // The model type is in the params, the configuration in the body.
-  refuseRateLimitUnlessEmbedding(request.params.modelType, request.body.configuration, ctx, [
-    'body',
-    'configuration',
-  ]),
-);
+  })
+  .superRefine((request, ctx) =>
+    // The model type is in the params, the configuration in the body.
+    refuseRateLimitUnlessEmbedding(
+      request.params.modelType,
+      request.body.configuration,
+      ctx,
+      ['body', 'configuration'],
+    ),
+  );
 
 export const discoverModelsRequestSchema = z.object({
   body: z.object({
@@ -787,7 +801,11 @@ const batchModelSchema = z.object({
       const parsed = rateLimitSchema.safeParse(configuration.rateLimit);
       if (parsed.success) return;
       for (const issue of parsed.error.issues) {
-        ctx.addIssue({ code: 'custom', message: issue.message, path: ['rateLimit', ...issue.path] });
+        ctx.addIssue({
+          code: 'custom',
+          message: issue.message,
+          path: ['rateLimit', ...issue.path],
+        });
       }
     })
     .optional()
@@ -825,14 +843,17 @@ export const batchAddModelsRequestSchema = z.object({
       }
       seen.add(model.model);
     }
-    refuseRateLimitUnlessEmbedding(body.modelType, body.configuration, ctx, ['configuration']);
-    body.models.forEach((model, index) =>
-      refuseRateLimitUnlessEmbedding(body.modelType, model.configuration, ctx, [
-        'models',
-        index,
+      refuseRateLimitUnlessEmbedding(body.modelType, body.configuration, ctx, [
         'configuration',
-      ]),
-    );
+      ]);
+      body.models.forEach((model, index) =>
+        refuseRateLimitUnlessEmbedding(
+          body.modelType,
+          model.configuration,
+          ctx,
+          ['models', index, 'configuration'],
+        ),
+      );
   }),
 });
 
@@ -859,9 +880,12 @@ export const addProviderRequestSchema = z.object({
     isReasoning: z.boolean().default(false).describe("Whether the model supports reasoning"),
     isDefault: z.boolean().default(false).describe("Whether this should be the default model"),
     contextLength: z.number().optional().nullable().describe("Context length for the model")
-  }).superRefine((body, ctx) =>
-    refuseRateLimitUnlessEmbedding(body.modelType, body.configuration, ctx, ['configuration']),
-  ),
+    })
+    .superRefine((body, ctx) =>
+      refuseRateLimitUnlessEmbedding(body.modelType, body.configuration, ctx, [
+        'configuration',
+      ]),
+    ),
 });
 
 // Updated AI Models Config schema with proper typing
@@ -875,7 +899,9 @@ export const aiModelsConfigSchema = z.object({
         llm: z.array(nonEmbeddingModelConfigurationSchema).optional(),
         reasoning: z.array(nonEmbeddingModelConfigurationSchema).optional(),
         multiModal: z.array(nonEmbeddingModelConfigurationSchema).optional(),
-        imageGeneration: z.array(nonEmbeddingModelConfigurationSchema).optional(),
+        imageGeneration: z
+          .array(nonEmbeddingModelConfigurationSchema)
+          .optional(),
         tts: z.array(nonEmbeddingModelConfigurationSchema).optional(),
         stt: z.array(nonEmbeddingModelConfigurationSchema).optional(),
         decision: z.array(nonEmbeddingModelConfigurationSchema).optional(),
