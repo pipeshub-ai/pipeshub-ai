@@ -2655,8 +2655,13 @@ EOF
   check_exact "a second run keeps the server key" "$(grep '^LOCAL_LLM_API_KEY=' "$work/.env" | tail -1 | cut -d= -f2-)" "$key"
   check_exact "the server reads the same key from its file" "$(cat "$work/local-ai/api-key")" "$key"
   key_mode="$(stat -c %a "$work/local-ai/api-key" 2>/dev/null || stat -f %Lp "$work/local-ai/api-key")"
-  check_exact "the key file is the installer's, readable by its group (0640) when not installed as root" "$key_mode" "640"
-  check "the server reads it with the installer's group" "$(cat "$work/.env")" "LOCAL_LLM_GID=$(id -g)"
+  # Not as root only: as root the key goes to the server's user, 0600 (tested with a stand-in root identity below).
+  if [[ "$(id -u)" == 0 ]]; then
+    pass "the key file's mode and group when not installed as root (skipped: these tests run as root)"
+  else
+    check_exact "the key file is the installer's, readable by its group (0640) when not installed as root" "$key_mode" "640"
+    check "the server reads it with the installer's group" "$(cat "$work/.env")" "LOCAL_LLM_GID=$(id -g)"
+  fi
   [[ "$(cat "$work/.env")" != *"LOCAL_LLM_UID="* ]] && pass "the server's user is not the installer's" \
     || fail "the server's user is not the installer's"
   check "the local model server runs as its own user" "$(cat "$work/docker-compose.yml")" 'user: "10001:${LOCAL_LLM_GID:-10001}"'
@@ -3059,8 +3064,9 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
 
 # Not as root, the key file is readable by the server's group (the installer's). Only a group no one else is in may
 # read it: a shared or common group, one this user is not in, or one that cannot be checked is refused, before the
-# key is written, with the two ways out (sudo, or LOCAL_LLM_GID).
+# key is written, with the two ways out (sudo, or LOCAL_LLM_GID). Root is never asked about a group: skipped as root.
 (
+  [[ "$(id -u)" != 0 ]] || { pass "the key group's checks when not installed as root (skipped: these tests run as root)"; exit 0; }
   work="$TMP_ROOT/ai-mode-group"; mkdir -p "$work/scripts"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"

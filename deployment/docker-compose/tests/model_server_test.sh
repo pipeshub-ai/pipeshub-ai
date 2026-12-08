@@ -75,8 +75,13 @@ PATH="$TMP_ROOT/own-group:$PATH"
   key="$(cat "$dir/secrets/api-key")"
   [[ ${#key} -ge 32 ]] && pass "a key is generated" || fail "a key is generated"
   mode="$(stat -c %a "$dir/secrets/api-key" 2>/dev/null || stat -f %Lp "$dir/secrets/api-key")"
-  check "the key file is the installer's, readable by its group (0640) when not installed as root" "$mode" "640"
-  check "the server reads it with the installer's group" "$env_text" "MODEL_SERVER_GID=$(id -g)"
+  # Not as root only: as root the key goes to the server's user, 0600 (tested with a stand-in root identity below).
+  if [[ "$(id -u)" == 0 ]]; then
+    pass "the key file's mode and group when not installed as root (skipped: these tests run as root)"
+  else
+    check "the key file is the installer's, readable by its group (0640) when not installed as root" "$mode" "640"
+    check "the server reads it with the installer's group" "$env_text" "MODEL_SERVER_GID=$(id -g)"
+  fi
   refute "the server's user is not the installer's" "$env_text" "MODEL_SERVER_UID="
   env_mode="$(stat -c %a "$dir/.env" 2>/dev/null || stat -f %Lp "$dir/.env")"
   check ".env is 0600" "$env_mode" "600"
@@ -162,8 +167,10 @@ PATH="$TMP_ROOT/own-group:$PATH"
 )
 
 # Not as root, the key file is readable by the server's group. Only a group no one else is in may read it: a shared
-# or common group, or one this user is not in, is refused before the key is written, with the two ways out.
+# or common group, or one this user is not in, is refused before the key is written, with the two ways out. Root is
+# never asked about a group: skipped as root.
 (
+  [[ "$(id -u)" != 0 ]] || { pass "the key group's checks when not installed as root (skipped: these tests run as root)"; exit 0; }
   for c in "a primary group with other members|devs|$(id -un),alice|" \
            "a primary group another account also has|devs||carol:x:4242:$(id -g)::/home/carol:/bin/sh" \
            "a common primary group (users)|users||" "a common primary group (staff)|staff||"; do
