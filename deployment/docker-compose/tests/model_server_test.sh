@@ -203,7 +203,7 @@ PATH="$TMP_ROOT/own-group:$PATH"
   dir="$(copy run)"; bin="$TMP_ROOT/run-bin"; mkdir -p "$bin"
   printf '#!/bin/sh\n[ -z "$FAIL_DOWNLOAD" ] || exit 1\nmkdir -p "$1" && echo weights >"$1/$2"\n' \
     >"$dir/../docker-compose/scripts/local-ai-model.sh"
-  printf '#!/bin/sh\necho "$*" >>"%s/docker.log"\ncase "$*" in *" up "*) [ -z "$FAIL_UP" ] || exit 1 ;; esac\n' "$dir" >"$bin/docker"
+  printf '#!/bin/sh\necho "$*" >>"%s/docker.log"\necho "$BIND_ADDRESS $PORT $COMPOSE_PROFILES $MODELS_DIR" >>"%s/docker.env"\ncase "$*" in *" up "*) [ -z "$FAIL_UP" ] || exit 1 ;; esac\n' "$dir" "$dir" >"$bin/docker"
   printf '#!/bin/sh\nexit 0\n' >"$bin/curl"
   chmod +x "$dir/../docker-compose/scripts/local-ai-model.sh" "$bin/docker" "$bin/curl"
   # The caller's umask is the strictest: the server's own user (10001) must still read the model.
@@ -239,6 +239,19 @@ PATH="$TMP_ROOT/own-group:$PATH"
   check "the next run after a failed rotation recreates the server" "$(cat "$dir/docker.log")" "compose up -d --force-recreate"
   run gpu_small
   refute "once the new key is applied, a re-run does not recreate the server" "$(cat "$dir/docker.log")" "--force-recreate"
+  # Compose takes a variable from the shell before .env: the checked settings are passed to every call, and up starts
+  # the selected service only.
+  : >"$dir/docker.env"
+  BIND_ADDRESS=0.0.0.0 PORT=80 COMPOSE_PROFILES=gpu MODELS_DIR=/elsewhere run cpu
+  [[ "$(sort -u "$dir/docker.env")" == "10.0.0.5 8080 cpu ./models" ]] \
+    && pass "an exported BIND_ADDRESS, PORT, COMPOSE_PROFILES or MODELS_DIR does not reach Compose" \
+    || fail "an exported BIND_ADDRESS, PORT, COMPOSE_PROFILES or MODELS_DIR does not reach Compose (got $(sort -u "$dir/docker.env" | tr '\n' '|'))"
+  check "up starts the selected service" "$(grep ' up ' "$dir/docker.log")" "up -d llama-cpu"
+  # A relative --models-dir is a directory beside the package for both the download and the Compose mount.
+  : >"$dir/docker.log"
+  PATH="$bin:$PATH" bash "$dir/install-model-server.sh" --mode cpu --bind 10.0.0.5 --models-dir weights >/dev/null 2>&1
+  check "a relative --models-dir is written as a path" "$(cat "$dir/.env")" "MODELS_DIR=./weights"
+  [[ -f "$dir/weights/gemma-4-E4B_q4_0-it.gguf" ]] && pass "and the model is downloaded there" || fail "and the model is downloaded there"
 )
 
 # A re-run keeps the saved address, port, models directory and the settings the installer does not write; --mode
@@ -299,6 +312,10 @@ PATH="$TMP_ROOT/own-group:$PATH"
       health="$(printf '%s' "$json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"][sys.argv[1]]["healthcheck"]["test"])' "$svc")"
       check "$svc has a health check" "$health" "/health"
     done
+    dir2="$(copy compose-weights)"
+    bash "$dir2/install-model-server.sh" --mode cpu --bind 10.0.0.5 --models-dir weights --print-env-only >/dev/null 2>&1
+    vol="$(cd "$dir2" && docker compose config --format json 2>&1 | python3 -c 'import json,sys; v=json.load(sys.stdin)["services"]["llama-cpu"]["volumes"][0]; print(v["type"], v["source"])' 2>&1)"
+    check "a relative --models-dir is mounted as that directory" "$vol" "bind $dir2/weights"
     check "the gpu service puts every layer on the GPU" \
       "$(cd "$dir" && COMPOSE_PROFILES=gpu docker compose config 2>/dev/null)" "-ngl"
     out="$(cd "$TMP_ROOT" && mkdir -p bare && cp "$SERVER_DIR/docker-compose.yml" bare/ && cd bare && mkdir -p secrets && : > secrets/api-key \

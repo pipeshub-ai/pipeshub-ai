@@ -121,6 +121,8 @@ private_model_address "$bind" \
 
 threads="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 16)"
 models_dir="${models_dir:-./models}"
+# Compose reads a volume source that does not start with / or . as a named volume, not this directory.
+case "$models_dir" in /*|.*) ;; *) models_dir="./${models_dir}" ;; esac
 
 # The server runs as its own user (10001), never a login user, whose shell could signal it. As root the key file
 # goes to that user, 0600. Otherwise it stays the installer's, 0640, and the server runs with a group that may read it:
@@ -152,21 +154,12 @@ else
   chmod 640 "$KEY_FILE"
 fi
 
-(umask 077 && cat > "$ENV_FILE") <<EOF
-# Written by install-model-server.sh --mode ${mode}. Edit and run docker compose up -d to change a value.
-COMPOSE_PROFILES=${profile}
-AI_MODE=${mode}
-MODEL_FILE=${model}
-MODELS_DIR=${models_dir}
-SLOTS=${slots}
-CTX=${ctx}
-THREADS=${threads}
-REASONING=${reasoning}
-BIND_ADDRESS=${bind}
-PORT=${port}
-MODEL_SERVER_GID=${server_gid}
-EOF
-[[ ${#kept[@]} -eq 0 ]] || printf '%s\n' "${kept[@]}" >>"$ENV_FILE"
+# Also passed to every Compose call: Compose takes a variable from the shell before .env, so an exported BIND_ADDRESS
+# would otherwise publish the port on an address that was never checked.
+settings=(COMPOSE_PROFILES="$profile" AI_MODE="$mode" MODEL_FILE="$model" MODELS_DIR="$models_dir" SLOTS="$slots"
+  CTX="$ctx" THREADS="$threads" REASONING="$reasoning" BIND_ADDRESS="$bind" PORT="$port" MODEL_SERVER_GID="$server_gid")
+(umask 077 && { echo "# Written by install-model-server.sh --mode ${mode}. Edit and run docker compose up -d to change a value."
+  printf '%s\n' "${settings[@]}" ${kept[@]+"${kept[@]}"}; } >"$ENV_FILE")
 chmod 600 "$ENV_FILE"
 
 host="$bind"
@@ -179,12 +172,12 @@ if ! $print_only; then
   # Both profiles' servers publish the same address and port, and Compose leaves a service of a profile that is not
   # selected running: the other mode's server is removed (stopped alone, restart: always brings it back with Docker).
   other=gpu; [[ "$profile" == gpu ]] && other=cpu
-  (cd "$here" && docker compose --profile "$other" rm -f -s "llama-${other}") || die "could not remove the ${other} server"
+  (cd "$here" && env "${settings[@]}" docker compose --profile "$other" rm -f -s "llama-${other}") || die "could not remove the ${other} server"
   # Compose recreates a container when its configuration changes, not its secret file's contents, and llama.cpp reads
   # the key once at start: a new key needs a new container.
   recreate=()
   [[ -e "$PENDING" ]] && recreate=(--force-recreate)
-  (cd "$here" && docker compose up -d ${recreate[@]+"${recreate[@]}"}) || die "docker compose up failed"
+  (cd "$here" && env "${settings[@]}" docker compose up -d ${recreate[@]+"${recreate[@]}"} "llama-${profile}") || die "docker compose up failed"
   rm -f "$PENDING"
   echo "model-server: waiting for the server to load the model"
   for _ in $(seq 1 120); do
