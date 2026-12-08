@@ -6906,6 +6906,7 @@
     "identityLoadError": "無法載入服務帳號。",
     "identityRetry": "重試",
     "identityNone": "尚無服務帳號。請在「工作區 → 服務帳號」中建立。",
+    "identityAdminOnly": "只有管理員才能變更此代理檢索時使用的身分。請聯絡管理員變更。",
     "nameRequired": "請輸入名稱以繼續。",
     "saveAsServiceAgentFirst": "請先將代理儲存為服務代理，再設定工具組憑證。",
     "hidePalette": "隱藏元件面板",

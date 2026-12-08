@@ -6863,6 +6863,7 @@
     "identityLoadError": "Dienstkonten konnten nicht geladen werden.",
     "identityRetry": "Erneut versuchen",
     "identityNone": "Noch keine Dienstkonten. Erstellen Sie eines unter Arbeitsbereich → Dienstkonten.",
+    "identityAdminOnly": "Nur eine Administratorin oder ein Administrator kann die Identität ändern, mit der dieser Agent sucht. Bitten Sie jemanden darum.",
     "nameRequired": "Name ist erforderlich",
     "saveAsServiceAgentFirst": "Speichern Sie den Agenten zuerst als Service-Agent, dann konfigurieren Sie die Toolset-Anmeldedaten.",
     "hidePalette": "Palette ausblenden",

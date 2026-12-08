@@ -6906,6 +6906,7 @@
     "identityLoadError": "无法加载服务账号。",
     "identityRetry": "重试",
     "identityNone": "尚无服务账号。请在“工作区 → 服务账号”中创建。",
+    "identityAdminOnly": "只有管理员才能更改该智能体检索时使用的身份。请联系管理员更改。",
     "nameRequired": "请输入名称以继续。",
     "saveAsServiceAgentFirst": "请先将该智能体保存为服务智能体，然后再配置工具集凭据。",
     "hidePalette": "隐藏面板",

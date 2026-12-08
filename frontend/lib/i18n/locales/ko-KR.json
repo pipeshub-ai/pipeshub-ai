@@ -6906,6 +6906,7 @@
     "identityLoadError": "서비스 계정을 불러오지 못했습니다.",
     "identityRetry": "다시 시도",
     "identityNone": "아직 서비스 계정이 없습니다. 워크스페이스 → 서비스 계정에서 만드세요.",
+    "identityAdminOnly": "이 에이전트가 검색에 사용하는 ID는 관리자만 변경할 수 있습니다. 관리자에게 변경을 요청하세요.",
     "nameRequired": "계속하려면 이름을 입력하세요.",
     "saveAsServiceAgentFirst": "먼저 에이전트를 서비스 에이전트로 저장한 후 툴셋 자격 증명을 구성하세요.",
     "hidePalette": "팔레트 숨기기",
