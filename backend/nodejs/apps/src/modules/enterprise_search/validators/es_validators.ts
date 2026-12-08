@@ -60,7 +60,7 @@ export function withBodyFields(
     return schema;
   }
   const body = (schema.shape as ZodRawShape).body as z.ZodObject;
-  return schema.extend({ body: body.extend(fields) });
+  return schema.extend({ body: body.safeExtend(fields) });
 }
 
 /** Common pagination preprocessor: coerce string -> number with bounds. */
