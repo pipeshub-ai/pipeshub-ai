@@ -73,6 +73,7 @@ describe('chatResponseProps', () => {
       modelInfo: undefined,
       collections: undefined,
       appliedFilters: undefined,
+      filterExtras: null,
       attachments: undefined,
       messageId: 'a1',
       isLastMessage: true,
