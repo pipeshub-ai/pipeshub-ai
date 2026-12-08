@@ -13,13 +13,22 @@ import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from tests.perf.indexing_throughput import driver, gates
 from tests.perf.indexing_throughput import fake_provider as fp
-from tests.perf.indexing_throughput.scenarios import PARITY, SCENARIOS, T1_IDS
+from tests.perf.indexing_throughput.scenarios import (
+    CONTROL_IDS,
+    PARITY,
+    SCENARIOS,
+    T1_IDS,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 REPO = Path(__file__).resolve().parents[5]
 WORKFLOWS = REPO / ".github" / "workflows"
@@ -54,7 +63,8 @@ async def test_offered_load_includes_requests_answered_429() -> None:
     assert stats["window_max"]["offered_requests_60s"] == 6, stats["window_max"]
     assert stats["window_max"]["offered_requests_10s"] == 6
     assert stats["window_max"]["accepted_requests_60s"] == 2, "accepted load is a second series"
-    assert stats["totals"]["offered_tokens"] == 6 * 10 and stats["totals"]["accepted_tokens"] == 2 * 10
+    each = fp._tokens("x" * 40)  # counted with the client's tokenizer (cl100k), not as characters / 4
+    assert stats["totals"]["offered_tokens"] == 6 * each and stats["totals"]["accepted_tokens"] == 2 * each
 
 
 def _row(offered: int, limited: int, seconds: int = 100, limit_rpm: float = 3, **extra) -> dict:
@@ -233,6 +243,78 @@ def test_search_gate_reports_a_throttled_query() -> None:
 def _verdict(reasons: list[str]) -> dict:
     return {"verdict": "FAIL" if reasons else "PASS", "reasons": reasons, "numbers": {}}
 
+# The entries the rows had before the limiter: kept here so the expected-fail machinery stays tested after every row passes.
+BEFORE_THE_LIMITER = {
+    "expected_fail_before_limiter": {
+        "a_fast-r4": {
+            "any_of": [
+                "throttled",
+                "failed_records"
+            ],
+            "allowed": [
+                "throttled",
+                "failed_records",
+                "under_target"
+            ]
+        },
+        "a_fast-r16": {
+            "any_of": [
+                "throttled",
+                "failed_records"
+            ],
+            "allowed": [
+                "throttled",
+                "failed_records",
+                "under_target"
+            ]
+        },
+        "run4-p1": {
+            "any_of": [
+                "under_target"
+            ],
+            "allowed": [
+                "under_target"
+            ]
+        },
+        "run4-p4": {
+            "any_of": [
+                "under_target",
+                "throttled"
+            ],
+            "allowed": [
+                "under_target",
+                "throttled",
+                "failed_records"
+            ]
+        },
+        "a_slow-r1": {
+            "any_of": [
+                "under_target"
+            ],
+            "allowed": [
+                "under_target"
+            ]
+        },
+        "t1e": {
+            "any_of": [
+                "under_target"
+            ],
+            "allowed": [
+                "under_target"
+            ]
+        },
+        "t1f": {
+            "any_of": [
+                "under_target"
+            ],
+            "allowed": [
+                "under_target"
+            ]
+        }
+    },
+    "expected_fail_note": "any_of: the reason codes a row is expected to give, and at least one of them must appear. allowed: every code the row may give today. allowed is wider than any_of for two rows because a first run showed it: a_fast-* can also read under_target (a_fast-r4 gave 72% of the limit with 75% of requests answered 429), and run4-p4 can also lose a record (failed_records). A code outside allowed fails the row, so a new kind of failure is still caught."
+}
+
 
 def _check_expected_rows(expected: dict) -> None:
     """Only throughput rows may be listed (a promoted row is removed from the list and stays in ``T1_IDS``)."""
@@ -252,18 +334,19 @@ def _check_widened(b: dict) -> None:
 
 
 def test_expected_fail_rows_are_the_t1_rows_still_listed() -> None:
-    _check_expected_rows(gates.budgets()["expected_fail_before_limiter"])
+    _check_expected_rows(BEFORE_THE_LIMITER["expected_fail_before_limiter"])
+    _check_expected_rows(gates.budgets()["expected_fail_before_limiter"])  # a promoted row may leave the live list
 
 
 def test_widened_allowed_sets_are_the_documented_ones() -> None:
-    _check_widened(gates.budgets())
+    _check_widened(BEFORE_THE_LIMITER)
 
 
 def test_promoting_a_row_keeps_the_suite_green() -> None:
     """Deleting a row's entry (the README's step when a row starts to pass) must not break the structural checks."""
     import copy
 
-    b = copy.deepcopy(gates.budgets())
+    b = copy.deepcopy(BEFORE_THE_LIMITER)
     del b["expected_fail_before_limiter"]["a_fast-r4"]
     del b["expected_fail_before_limiter"]["run4-p4"]
     _check_expected_rows(b["expected_fail_before_limiter"])
@@ -272,15 +355,13 @@ def test_promoting_a_row_keeps_the_suite_green() -> None:
 
 def test_a_window_reason_outside_the_allowed_set_fails_an_expected_fail_row() -> None:
     """``run4-p4`` may not give ``over_limit_60s``: the window gate's reasons are judged against the same allowed set."""
-    assert not gates.check_expected_fail("run4-p4", _verdict(["under_target"]), window=_verdict([]))
-    problems = gates.check_expected_fail("run4-p4", _verdict(["under_target"]), window=_verdict(["over_limit_60s"]))
+    assert not gates.check_expected_fail("run4-p4", _verdict(["under_target"]), BEFORE_THE_LIMITER, window=_verdict([]))
+    problems = gates.check_expected_fail("run4-p4", _verdict(["under_target"]), BEFORE_THE_LIMITER, window=_verdict(["over_limit_60s"]))
     assert problems and "window gate" in problems[0], problems
 
 
 def test_a_t1_row_that_passes_fails_the_expected_fail_check() -> None:
-    if "a_fast-r4" not in gates.budgets()["expected_fail_before_limiter"]:
-        pytest.skip("a_fast-r4 was promoted to a required PASS")
-    problems = gates.check_expected_fail("a_fast-r4", _verdict([]))
+    problems = gates.check_expected_fail("a_fast-r4", _verdict([]), BEFORE_THE_LIMITER)
     assert problems and problems[0].startswith("unexpected_pass"), problems
 
 
@@ -297,9 +378,7 @@ def test_a_t1_row_that_passes_fails_the_expected_fail_check() -> None:
     ("t1e", ["failed_records"], False),
 ])
 def test_expected_fail_reason_codes(case: str, reasons: list[str], ok: bool) -> None:
-    if case not in gates.budgets()["expected_fail_before_limiter"]:
-        pytest.skip(f"{case} was promoted to a required PASS")
-    assert (not gates.check_expected_fail(case, _verdict(reasons))) is ok
+    assert (not gates.check_expected_fail(case, _verdict(reasons), BEFORE_THE_LIMITER)) is ok
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -409,6 +488,14 @@ def test_driver_reports_a_process_that_fails_to_start(tmp_path: Path, monkeypatc
 # Wiring: the workflow and the registry that keeps `slow` lanes honest
 # --------------------------------------------------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _fresh_tokenizer() -> Iterator[None]:
+    """The fake provider caches its tokenizer (or the failure to load one) for the process; no test inherits another's."""
+    fp._encoder.cache_clear()
+    yield
+    fp._encoder.cache_clear()
+
+
 def test_workflow_is_wired() -> None:
     text = (WORKFLOWS / "perf-embedding.yml").read_text()
     assert "EMBED_PERF: '1'" in text or 'EMBED_PERF: "1"' in text
@@ -421,6 +508,10 @@ def test_workflow_is_wired() -> None:
     longest = int(re.search(r'"\$DURATION_INPUT" -le (\d+)', text).group(1))
     timeout = int(re.search(r"--timeout=(\d+)", text).group(1))
     assert longest + 180 <= timeout, "a case at the longest accepted duration must fit its test timeout"
+    # Every timed run of the whole set, at the longest duration, plus a minute each for start-up and drain, fits the job.
+    job_minutes = int(re.search(r"timeout-minutes:\s*(\d+)", text).group(1))
+    timed_runs = len(T1_IDS) + len(CONTROL_IDS) + 2 * (len(CONTROL_IDS) - 1) + 1  # rows, controls, the paired rows, search
+    assert timed_runs * (longest + 60) <= job_minutes * 60, "the full set at the longest accepted duration must fit the job's timeout"
     indexing = (WORKFLOWS / "perf-indexing.yml").read_text()
     runner = re.search(r"^\s*runs-on: runs-on=.*?/(runner=[\w-]+)/", indexing, re.M)
     assert runner and re.search(rf"^\s*runs-on: runs-on=.*?/{runner.group(1)}/", text, re.M), "the 4-CPU runner of perf-indexing.yml"
@@ -493,3 +584,32 @@ def test_embedding_config_hash_is_byte_identical(monkeypatch: pytest.MonkeyPatch
         with_extra = [{**cfg[0], "configuration": {**cfg[0]["configuration"], "rateLimit": {"requestsPerMinute": 3000}}}]
         assert embedding_config_hash(with_extra) == golden[name], f"{name}: an unknown configuration key changed the hash"
     assert embedding_config_hash(None) == "default"
+
+
+def test_a_limited_row_never_runs_unlimited_where_the_tree_has_a_limiter(monkeypatch: pytest.MonkeyPatch) -> None:
+    limited, free = SCENARIOS["t1f"], replace(SCENARIOS["t1f"], unlimited_provider=True)
+    monkeypatch.setattr(gates, "limiter_in_tree", lambda: False)
+    assert not driver.limiter_bound(limited), "no limiter in the tree: the row runs the pre-limiter code"
+    monkeypatch.setattr(gates, "limiter_in_tree", lambda: True)
+    assert driver.limiter_bound(limited) and not driver.limiter_bound(free)
+    monkeypatch.delenv("EMBED_PERF_REDIS_URL", raising=False)
+    with pytest.raises(RuntimeError, match="EMBED_PERF_REDIS_URL"):
+        asyncio.run(driver._build_store(limited, "http://127.0.0.1:1", "m"))
+    assert driver._s1_probes(limited)["limiter_bound"] is True and driver._s1_probes(free)["limiter_bound"] is False
+
+
+def test_rows_are_expected_to_fail_only_in_a_tree_without_the_limiter(monkeypatch: pytest.MonkeyPatch) -> None:
+    budget = {"expected_fail_before_limiter": {"some-row": {"any_of": ["under_target"], "allowed": ["under_target"]}}}
+    monkeypatch.setattr(gates, "limiter_in_tree", lambda: False)
+    assert gates.expected_failures(budget) == budget["expected_fail_before_limiter"]
+    monkeypatch.setattr(gates, "limiter_in_tree", lambda: True)
+    assert gates.expected_failures(budget) == {}
+
+
+def test_the_tokenizer_cache_is_filled_by_a_count() -> None:
+    assert fp._tokens("two words") >= 1
+    assert fp._encoder.cache_info().currsize == 1
+
+
+def test_the_tokenizer_cache_starts_empty_in_the_next_test() -> None:
+    assert fp._encoder.cache_info().currsize == 0

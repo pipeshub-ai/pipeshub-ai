@@ -45,13 +45,14 @@ from app.services.parsing.interface import (
     ParserProvider,
 )
 from app.services.parsing.remote_concurrency import remote_parse_concurrency
+from app.services.parsing.wait_reason import note_parsing_capacity_wait
 from app.utils.converters.caption_map import apply_caption_map
 from app.utils.llm import LLMUnavailableError
 from app.utils.table_row_memory import encode_stored_tables, previous_row_texts
 
 if TYPE_CHECKING:
-    from app.services.messaging.backpressure import BackpressureCoordinator
     from app.modules.parsers.pdf.docling_processor import DoclingProcessor
+    from app.services.messaging.backpressure import BackpressureCoordinator
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +150,8 @@ class ParsingClient(BaseServiceClient):
         # Docling-backed providers defer block construction to keep the Parsing
         # service stateless; this client completes that phase locally on demand.
         self._docling_processor: DoclingProcessor | None = None
+        # A wait on the service's 429 shows on the record being parsed (a no-op where no record is bound).
+        self.on_backpressure = lambda _wait: note_parsing_capacity_wait()
 
     def _get_docling_processor(self) -> DoclingProcessor:
         if self._docling_processor is None:

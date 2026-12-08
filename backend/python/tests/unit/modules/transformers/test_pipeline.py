@@ -21,6 +21,7 @@ from app.modules.transformers.transformer import (
     ENRICHMENT_FOLLOWS,
     ReconciliationContext,
 )
+from tests.support.eventually import until
 
 _SENTINEL = object()
 
@@ -112,6 +113,24 @@ class TestApplyEmpty:
         assert fields["hasIndexedCopy"] is False
         sink_orchestrator.index.assert_not_awaited()
         stage_ingress.on_indexed.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_empty_write_clears_the_wait_text(self, pipeline, doc_extraction) -> None:
+        from app.services.parsing import wait_reason
+
+        graph = MagicMock()
+        graph.update_node_fields_if_match = AsyncMock(return_value=True)
+        wait_reason.bind_wait_reason_sink("rec-1", graph, attempt_started_at=1)
+        try:
+            wait_reason.note_parsing_capacity_wait()
+            assert await until(lambda: wait_reason._sink.get().landed)  # the write has applied
+            await pipeline.apply(_make_ctx(_make_record(blocks=[], block_groups=[], record_id="rec-1")))
+        finally:
+            wait_reason.release_wait_reason_sink()
+
+        fields = doc_extraction.graph_provider.update_node.await_args.args[2]
+        assert fields["indexingStatus"] == ProgressStatus.EMPTY.value
+        assert fields.get("reason", "missing") is None
 
     @pytest.mark.asyncio
     async def test_empty_blocks_update_failure_logs_and_returns(

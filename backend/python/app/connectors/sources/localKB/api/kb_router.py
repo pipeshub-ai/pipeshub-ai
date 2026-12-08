@@ -1,6 +1,7 @@
 # router.py fixes - Add return type annotations
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any, Dict, List, NoReturn, Optional, Union
 
 from dependency_injector.wiring import inject
@@ -51,6 +52,7 @@ from app.connectors.sources.localKB.handlers.kb_service import (
     PAGE_BEYOND_LIMIT,
     ConnectionCheck,
     KnowledgeBaseService,
+    _hidden_kb_follows_project_membership,
 )
 from app.connectors.sources.localKB.push import admission
 from app.connectors.sources.localKB.push import api as push_api
@@ -69,6 +71,7 @@ from app.modules.record_metadata.schemas import MetadataSchemaRegistry
 from app.services.graph_db.common.utils import api_record
 from app.services.storage_documents import StorageDocuments
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.user_lookup import get_document_or_503
 from app.utils.user_messages import action_failed
 
 # Handlers bind their own ``logger`` from the container inside the request, so the
@@ -131,6 +134,23 @@ async def get_kafka_service(request: Request) -> KafkaService:
     """Get KafkaService from container."""
     container: ConnectorAppContainer = request.app.container
     return container.kafka_service()
+
+
+def kb_scope_or_project_kb(kb_scope: OAuthScopes) -> Callable[[str, Request], Awaitable[None]]:
+    """Dependency for a route that also admits a project scope: an OAuth/PAT token without
+    ``kb_scope`` reaches only a project's linked (hidden) KB of its own org."""
+
+    async def _check(kb_id: str, request: Request) -> None:
+        user = request.state.user
+        if not user.get("isOAuth", False) or kb_scope.value in user.get("oauthScopes", []):
+            return
+        kb_doc = await get_document_or_503(request.app.state.graph_provider, kb_id, CollectionNames.APPS.value)
+        kb_org = org_context.org_of(kb_doc)
+        if _hidden_kb_follows_project_membership(kb_doc) and kb_org is not None and kb_org == org_context.bound_org_id():
+            return
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Insufficient scope. Required: {kb_scope.value}")
+
+    return _check
 
 
 # Constants for HTTP status codes
@@ -329,11 +349,12 @@ async def list_user_knowledge_bases(
         )
 
 
+# Node's upload (kb:upload) and record update (kb:write) check KB access here first.
 @kb_router.get(
     "/{kb_id}",
     response_model=KnowledgeBaseResponse,
     responses={403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ))],
+    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ, OAuthScopes.KB_WRITE, OAuthScopes.KB_UPLOAD))],
 )
 @inject
 async def get_knowledge_base(
@@ -412,7 +433,11 @@ async def update_knowledge_base(
         403: {"model": ErrorResponse},
         404: {"model": ErrorResponse}
     },
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_DELETE))],
+    # Node's DELETE /projects/:id (project:delete) deletes the project's linked KB with the caller's token.
+    dependencies=[
+        Depends(require_scopes(OAuthScopes.KB_DELETE, OAuthScopes.PROJECT_DELETE)),
+        Depends(kb_scope_or_project_kb(OAuthScopes.KB_DELETE)),
+    ],
 )
 @inject
 async def delete_knowledge_base(
@@ -1114,7 +1139,11 @@ async def get_folder_children(
     "/{kb_id}/permissions",
     response_model=CreatePermissionsResponse,
     responses={403: {"model": ErrorResponse}},
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_WRITE))],
+    # Node's project visibility/member writes (project:write) grant on the project's linked KB.
+    dependencies=[
+        Depends(require_scopes(OAuthScopes.KB_WRITE, OAuthScopes.PROJECT_WRITE)),
+        Depends(kb_scope_or_project_kb(OAuthScopes.KB_WRITE)),
+    ],
 )
 @inject
 async def create_kb_permissions(
@@ -1219,7 +1248,11 @@ async def update_kb_permission(
     "/{kb_id}/permissions",
     response_model=RemovePermissionResponse,
     responses={403: {"model": ErrorResponse}},
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_DELETE))],
+    # Node's project visibility/member writes (project:write) revoke on the project's linked KB.
+    dependencies=[
+        Depends(require_scopes(OAuthScopes.KB_DELETE, OAuthScopes.PROJECT_WRITE)),
+        Depends(kb_scope_or_project_kb(OAuthScopes.KB_DELETE)),
+    ],
 )
 @inject
 async def remove_kb_permission(

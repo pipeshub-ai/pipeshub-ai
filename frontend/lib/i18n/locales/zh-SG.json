@@ -943,6 +943,7 @@
       "fileTypeNotSupported": "不支持的文件类型",
       "notStarted": "未开始",
       "queued": "已排队",
+      "waitingForParsingCapacity": "正在等待解析容量。索引会自动继续。",
       "manualIndexing": "手动索引",
       "empty": "空",
       "paused": "已暂停",

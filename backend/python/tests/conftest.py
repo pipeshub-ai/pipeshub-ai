@@ -528,6 +528,18 @@ def _sse_shutdown_state_is_per_test() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _tracemalloc_stops_with_its_test() -> Iterator[None]:
+    """A test that measures memory and times out between ``tracemalloc.start()`` and ``stop()`` would leave tracing on for every
+    later test of its worker, which runs them several times slower (two byte-budget tests then ran past the job's limit)."""
+    import tracemalloc
+
+    was_tracing = tracemalloc.is_tracing()
+    yield
+    if not was_tracing and tracemalloc.is_tracing():
+        tracemalloc.stop()
+
+
+@pytest.fixture(autouse=True)
 def _reset_default_backpressure_coordinator():
     """ParsingClient/DoclingClient default to a process-wide
     BackpressureCoordinator singleton when the caller doesn't pass one

@@ -31,9 +31,13 @@ def _issue_pages(world, start: int) -> int:
     return len([c for c in world.api_calls(since=start) if c.path.endswith("/issues")])
 
 
+# One /issues page for the issue listing, one for the pull request comment re-read.
+QUIET_ISSUE_PAGES = 2
+
+
 async def test_quiet_repo_with_newer_prs_makes_no_sweep_and_one_listing_page(world, org, monkeypatch) -> None:
     """Gate shape at small size: newest change an unedited issue, then 120 PRs after it (2 pages of stubs).
-    Quiet syncs: no sweep, one /issues page."""
+    Quiet syncs: no sweep, one issue listing page."""
     gh, repo = world.gh, org["repo"]
     for n in range(3):
         gh.add_issue(repo, f"Issue {n}")
@@ -44,7 +48,7 @@ async def test_quiet_repo_with_newer_prs_makes_no_sweep_and_one_listing_page(wor
     for _ in range(2):
         start = len(gh.calls)
         await world.sync()
-        assert _issue_pages(world, start) == 1
+        assert _issue_pages(world, start) == QUIET_ISSUE_PAGES
     assert sweeps == []
     assert (await world.diff()).clean()
 
@@ -68,7 +72,7 @@ async def test_listing_cut_short_after_pr_stub_pages_resumes_and_then_goes_quiet
     sweeps = _sweeps(monkeypatch)
     start = len(gh.calls)
     await world.sync()
-    assert _issue_pages(world, start) == 1
+    assert _issue_pages(world, start) == QUIET_ISSUE_PAGES
     assert sweeps == []
     del late
 

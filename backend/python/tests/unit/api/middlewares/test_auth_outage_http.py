@@ -2,7 +2,7 @@
 hand the gate's answer on with its headers (docs/logging.md, "Auth refusals").
 
 Every case goes through the real app object of the connectors service (``app.connectors_main.app``, its
-``authenticate_requests`` wrapper) and of the query service (``app.query_main.app``, its ``AuthenticateRequests`` wrapper),
+``authenticate_requests`` wrapper), of the Knowledge Hub read service (``app.kh_read_main.app``, the same wrapper) and of the query service (``app.query_main.app``, its ``AuthenticateRequests`` wrapper),
 plus one ``Depends(authMiddleware)`` app (the shape parsing and extraction use), with the real request logging, gate,
 caller-role cache and ``ConfigurationService``. Only the edges are faked: the key-value store under ``ConfigurationService``
 (``EncryptedKeyValueStore.get_key``'s contract: a failure is ``None`` unless ``raise_on_error=True``) and Node's
@@ -118,12 +118,14 @@ def _container(config_service: ConfigurationService) -> SimpleNamespace:
 def _service_app(name: str) -> FastAPI:
     if name == "connectors":
         import app.connectors_main as module
+    elif name == "kh_read":
+        import app.kh_read_main as module
     else:
         import app.query_main as module
     return module.app
 
 
-@pytest.fixture(params=["connectors", "query"])
+@pytest.fixture(params=["connectors", "kh_read", "query"])
 def service(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
             caplog: pytest.LogCaptureFixture) -> Iterator[SimpleNamespace]:
     store, node = Store(), Node()
