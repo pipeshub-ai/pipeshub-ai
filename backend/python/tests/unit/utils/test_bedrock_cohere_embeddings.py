@@ -192,28 +192,43 @@ class _Throttled(Exception):
 
 async def test_every_send_finishes_before_the_first_error_is_raised() -> None:
     finished: list[str] = []
+    failed = threading.Event()
+    release = threading.Event()
 
     class FailingFirstRuntime(FakeBedrockRuntime):
         def invoke_model(self, body, modelId, accept, contentType) -> dict:
             text = json.loads(body)["texts"][0]
             if text.startswith("doc-1 "):
+                failed.set()
                 raise _Throttled("429")
+            assert release.wait(10)  # held until the test has given the loop time to raise the failure, if it would
             try:
                 return super().invoke_model(body, modelId, accept, contentType)
             finally:
                 finished.append(text)
+
+    async def release_after_the_failure_could_have_surfaced() -> None:
+        loop = asyncio.get_running_loop()
+        with ThreadPoolExecutor(max_workers=1) as watcher_pool:
+            await loop.run_in_executor(watcher_pool, failed.wait, 10)
+        for _ in range(200):  # loop turns, not time: the failure has every chance to reach the caller first
+            await asyncio.sleep(0)
+        release.set()
 
     client = FailingFirstRuntime()
     model = _model("cohere.embed-english-v3", client)
     small_pool = ThreadPoolExecutor(max_workers=2)
     loop = asyncio.get_running_loop()
     loop.set_default_executor(small_pool)
+    watcher = asyncio.ensure_future(release_after_the_failure_could_have_surfaced())
     try:
         with pytest.raises(_Throttled):
             await model.aembed_documents(_documents(20))
         # The error surfaced only after the other 19 sends were done.
         assert len(finished) == 19
     finally:
+        release.set()
+        await watcher
         small_pool.shutdown(wait=True)
 
 
