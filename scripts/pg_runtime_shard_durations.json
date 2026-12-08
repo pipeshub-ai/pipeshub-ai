@@ -2233,7 +2233,7 @@
   "tests/integration/graph_db/postgres/test_kh_listing_flat.py::test_concurrent_pages_never_wait_for_a_second_pooled_connection[not_served]": 0.52,
   "tests/integration/graph_db/postgres/test_kh_listing_flat.py::test_concurrent_pages_never_wait_for_a_second_pooled_connection[served]": 0.45,
   "tests/integration/graph_db/postgres/test_kh_listing_flat.py::test_every_listing_statement_reads_the_connector_by_an_index_and_never_scans_the_organisation[after_analyze]": 1.75,
-  "tests/integration/graph_db/postgres/test_kh_listing_flat.py::test_every_listing_statement_reads_the_connector_by_an_index_and_never_scans_the_organisation[before_analyze]": 1.26,
+  "tests/integration/graph_db/postgres/test_kh_listing_flat.py::test_every_listing_statement_reads_the_connector_by_an_index_and_never_scans_the_organisation[after_first_load]": 1.26,
   "tests/integration/graph_db/postgres/test_kh_listing_flat.py::test_names_longer_than_the_indexed_prefix_page_in_the_order_of_the_whole_name_both_ways[ASC]": 0.71,
   "tests/integration/graph_db/postgres/test_kh_listing_flat.py::test_names_longer_than_the_indexed_prefix_page_in_the_order_of_the_whole_name_both_ways[DESC]": 0.8,
   "tests/integration/graph_db/postgres/test_kh_listing_flat.py::test_the_exact_total_stops_at_its_cap_and_says_so": 0.41,
