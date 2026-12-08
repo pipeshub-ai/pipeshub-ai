@@ -6,7 +6,7 @@ applies the park flag rule on Neo4j (``with_parked_flag``) and the waiting marke
 from __future__ import annotations
 
 import logging
-from contextlib import AbstractContextManager
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
@@ -17,6 +17,9 @@ from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.common.utils import WAITING_MARKER_FIELD
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.user_errors import CONNECTOR_OFF
+
+if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
 
 _logger = logging.getLogger("settle-owed-copy")
 PARKED = "parkedWhileOff"
