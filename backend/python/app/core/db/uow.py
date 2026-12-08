@@ -18,8 +18,20 @@ import random
 import re
 import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import (
+    AbstractAsyncContextManager,
+    asynccontextmanager,
+    contextmanager,
+    suppress,
+)
 from dataclasses import dataclass
 from typing import Any, Literal, NamedTuple, TypeVar, cast
 
@@ -47,6 +59,7 @@ from app.core.db.errors import (
     SessionRoleLeak,
     UnsupportedIsolation,
     UowUsageError,
+    WritesRefused,
 )
 from app.core.db.pool import connect_failure, create_pool, lost_state
 from app.telemetry.backend import METRICS_BACKEND
@@ -392,6 +405,56 @@ def _text(sql: str) -> _Text:
 MAX_SIDE_LOOPS = 4  # event loops besides the one that started KernelDB (the indexing consumers each run one)
 
 
+_writes_refused = threading.Event()
+_reads_only: contextvars.ContextVar[bool] = contextvars.ContextVar("pipeshub_reads_only", default=False)
+# The writes a process that refuses writes may still make, each by name (``allowed_write``). Every other write unit stays refused.
+# kg.demote_request: the request row (and notice) that asks the worker to take a connector whose kg differs from the walk back to the walk
+# (``kg.net._ask``); without it only the process that saw the difference would stop trusting kg.
+ALLOWED_WRITES = frozenset({"kg.demote_request"})
+_allowed_write: contextvars.ContextVar[str | None] = contextvars.ContextVar("pipeshub_allowed_write", default=None)
+
+
+def refuse_writes() -> None:
+    """From now on every write unit of work in this process raises ``WritesRefused`` before it takes a connection. For a process that
+    serves reads only (``app.kh_read_main``): its read units already run ``READ ONLY``, and this turns a write on its path into a loud error."""
+    _writes_refused.set()
+
+
+def writes_refused() -> bool:
+    """Whether this process (``refuse_writes``) or the work in hand (``reads_only``) may not write: the stores' own setup steps ask too."""
+    return _writes_refused.is_set() or _reads_only.get()
+
+
+def _refuse_a_write(*, write: bool) -> None:
+    # Before a pool is resolved: on a new event loop that would open a connection first, and a failing one would hide the refusal.
+    if write and writes_refused():
+        if (name := _allowed_write.get()) is None:
+            raise WritesRefused("this process serves reads only")
+        logger.info("db.allowed_write %s in a process that refuses writes", name)
+
+
+@contextmanager
+def allowed_write(name: str) -> Iterator[None]:
+    """Let the write units inside this block run where writes are refused, for one of ``ALLOWED_WRITES`` only. Keep the block to that write alone."""
+    if name not in ALLOWED_WRITES:
+        raise ValueError(f"{name!r} is not an allowed write")
+    token = _allowed_write.set(name)
+    try:
+        yield
+    finally:
+        _allowed_write.reset(token)
+
+
+@contextmanager
+def reads_only() -> Iterator[None]:
+    """``refuse_writes`` for the work done inside this block only (its task and the tasks it starts), so a test can hold a read path to it."""
+    token = _reads_only.set(True)
+    try:
+        yield
+    finally:
+        _reads_only.reset(token)
+
+
 class KernelDB:
     """One per process, built from the profile. Opt-in: nothing constructs it unless a feature selects PostgreSQL."""
 
@@ -502,6 +565,7 @@ class KernelDB:
     @asynccontextmanager
     async def _open_org(self, *, write: bool, timeout_ms: int | None, isolation: str, lineage: bool, custom_plan: bool,
                       idempotent: bool, jobs: bool) -> AsyncIterator[Tx]:
+        _refuse_a_write(write=write)
         try:
             if jobs:
                 ctx = org_context.current_or_system()
@@ -532,6 +596,7 @@ class KernelDB:
     @asynccontextmanager
     async def _open_runtime(self, *, write: bool, timeout_ms: int | None, org: bool) -> AsyncIterator[Tx]:
         # Not tracked as the current unit: a key-value read may happen while an org unit is open (config lookups), on its own connection.
+        _refuse_a_write(write=write)
         org_id = (org_context.current().org_id or "") if org else ""
         pool = await self._pool_here(jobs=False)
         if pool is None:
@@ -602,6 +667,7 @@ class KernelDB:
                     custom_plan: bool = False, idempotent: bool = False) -> AsyncIterator[Tx]:
         if isolation not in _ISOLATION:
             raise ValueError(f"isolation must be one of {_ISOLATION}")
+        _refuse_a_write(write=write)
         if write and isolation != "read_committed":
             raise UnsupportedIsolation("write units of work run at read_committed only")
         tc = TIMEOUT_CLASSES[klass]
