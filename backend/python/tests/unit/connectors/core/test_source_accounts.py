@@ -198,6 +198,23 @@ async def test_an_old_account_gone_with_two_live_accounts_listed_is_a_change_of_
 
 
 @pytest.mark.asyncio
+async def test_an_account_that_stays_listed_after_sharing_an_address_keeps_it(world) -> None:
+    """Of two live accounts listed with an address, the one still listed later is no change of hands, whichever one the
+    address was noted with; after an earlier change of hands it is still admitted by id."""
+    directory, accounts, _ = world
+    await _admit(directory, accounts, [_user("ana@x.com", "acc-a"), _user("ana@x.com", "acc-b")])
+    await _admit(directory, accounts, [_user("ana@x.com", "acc-b")])
+
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-old")])
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-c"), _user("dave@x.com", "acc-b")])
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-b")])
+
+    assert [c for c in directory.calls if c[0] == "remove"] == [("remove", "dave@x.com")]
+    await accounts.ensure_loaded()
+    assert accounts.admits("dave@x.com", "acc-b") and not accounts.admits("dave@x.com", "acc-old")
+
+
+@pytest.mark.asyncio
 async def test_a_shared_address_split_over_the_pages_of_one_run_is_no_change_of_hands(world) -> None:
     """A connector that lists users a page per call: the run is judged as one listing, in either page order."""
     directory, accounts, _ = world
