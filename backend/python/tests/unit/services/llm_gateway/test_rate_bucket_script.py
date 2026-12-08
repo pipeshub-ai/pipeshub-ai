@@ -58,7 +58,7 @@ async def test_lua_matches_reference(shard) -> None:
         members = [f"pod{i}" for i in range(8)]
         for i in range(10):
             now += rng.choice([1000, 50_000, 700_000, 5_000_000, 90_000_000, -3_600_000_000, 40_000_000_000])
-            args = _random_args(rng, 1, members)
+            args = _random_args(rng, 1, members, an_guess=int(float(state.fields.get("an", now))))
             state2, expect = ops.step(state, args, None, now)
             got = await _lua(redis, script, args, now)
             assert got == expect, (seed, i, args)
@@ -72,7 +72,8 @@ async def test_lua_matches_reference(shard) -> None:
             state, expect = ops.step(state, args, None, now)
             assert await _lua(redis, script, args, now) == expect, (seed, "burst", j)
         for j in rng.sample(range(40), 12):
-            args = ops.args_of("SETTLE", rpm=600, tpm=200_000, member="pod1", cost_r=-1, cost_t=-rng.randint(0, 900), ok=1, epoch=0)
+            args = ops.args_of("SETTLE", rpm=600, tpm=200_000, member="pod1", cost_r=-1, cost_t=-rng.randint(0, 900), ok=1, epoch=0,
+                            seq=rng.choice([-1, int(float(state.fields.get("an", now))), 3]))
             state, expect = ops.step(state, args, None, now + j)
             assert await _lua(redis, script, args, now + j) == expect, (seed, "settle", j)
         await _same_store(redis, state)
@@ -80,12 +81,13 @@ async def test_lua_matches_reference(shard) -> None:
 
 
 def test_production_script_has_no_clock_argument() -> None:
-    """production reads Redis TIME, takes nothing from ARGV past the sixteen arguments, and the template defines
-    now in one place only."""
-    assert "ARGV[17]" not in RATE_BUCKET_LUA
+    """production reads Redis TIME, takes nothing from ARGV past the seventeen arguments (the last is ``seq``), and the
+    template defines now in one place only."""
+    assert "ARGV[18]" not in RATE_BUCKET_LUA
+    assert "ARGV[17]" in RATE_BUCKET_LUA
     assert "redis.call('TIME')" in RATE_BUCKET_LUA
     assert RATE_BUCKET_LUA.count("local now") == 1
-    assert "ARGV[17]" in clocked_script()
+    assert "ARGV[18]" in clocked_script()
     assert clocked_script().count("local now") == 1
 
 

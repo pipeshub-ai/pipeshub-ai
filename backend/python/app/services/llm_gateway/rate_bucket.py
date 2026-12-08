@@ -149,6 +149,7 @@ class Ticket:
     charged: Cost
     wait_s: float
     wire_requests: int = 0  # requests the wire hooks counted under this ticket
+    seq: int = -1  # this admission's place in the key's grants (-1: the store gave none, so a refund keeps the old rule)
 
 
 @dataclass
@@ -175,6 +176,8 @@ class Reply:
     mismatch_age_us: int
     lowest_member: str
     highest_member: str
+    seq: int = -1  # an OK admission's number among the key's grants; -1 when the reply carries none
+
 
 
 _HEAD_LEN = {ops.OK: 2, ops.BUSY: 1, ops.BUSY_MISMATCH: 1, ops.PAUSED: 2, ops.TOO_LARGE: 4}
@@ -193,7 +196,8 @@ def parse_reply(raw: list[Any]) -> Reply:
         n = _HEAD_LEN[code]
         head = tuple(int(x) for x in raw[1 : 1 + n])
         rest = raw[1 + n :]
-        return Reply(code, head, bool(int(rest[0])), int(rest[1]), text(rest[2]), text(rest[3]))
+        seq = int(rest[4]) if len(rest) > 4 else -1
+        return Reply(code, head, bool(int(rest[0])), int(rest[1]), text(rest[2]), text(rest[3]), seq)
     except RateBucketStoreError:
         raise
     except (IndexError, KeyError, TypeError, ValueError) as e:
@@ -456,6 +460,7 @@ class _Writes:
     def __init__(self, bucket: RateBucket) -> None:
         self._b = bucket
         self._settle = [0.0, 0.0, False, -1]  # delta_r, delta_t, ok, epoch of an ok settle
+        self._unsent: tuple[float, float, int] | None = None  # the one refund that may rewind, with its ticket's seq (batched stores)
         self._debit: dict[str, list[float]] = {"index": [0.0, 0.0], "query": [0.0, 0.0]}
         self._timer: asyncio.TimerHandle | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
@@ -479,6 +484,29 @@ class _Writes:
 
     def debit(self, kind: str, cost: Cost) -> None:
         self._on_home(self._debit_now, kind, cost)
+
+    def refund(self, ticket: Ticket) -> None:
+        """Give back the charge of a ticket whose request was not sent."""
+        self._on_home(self._refund_now, ticket)
+
+    def _refund_now(self, ticket: Ticket) -> None:
+        c = ticket.charged
+        if ticket.seq < 0:  # the store numbered no grants: the rule of before, summed with the other settlements
+            self._settle_now(-c.requests, -c.tokens, ok=False, epoch=ticket.epoch)
+        elif ticket.seq != self._b.admitter.latest_seq:
+            # Another grant of this process came after it, so the key's last grant is not this ticket: its rewind would
+            # fall into a later slot. Nothing to send.
+            METRICS["embed_rate_refund_not_tail_total"] += 1
+        elif self._b.engine.batch_writes:
+            self._unsent = (-float(c.requests), -float(c.tokens), ticket.seq)  # one per flush: only the newest can match
+            self._arm()
+        else:
+            self._spawn(self.send_unsent(ticket))
+
+    async def send_unsent(self, ticket: Ticket) -> None:
+        """Send the refund of an unsent ticket now, as a SETTLE of its own that names the ticket's place in the grants."""
+        c = ticket.charged
+        await self._send("SETTLE", cost_r=-c.requests, cost_t=-c.tokens, ok=0, epoch=-1, seq=ticket.seq)
 
     def _settle_now(self, delta_r: float, delta_t: float, *, ok: bool, epoch: int) -> None:
         if self._b.engine.batch_writes:
@@ -525,6 +553,9 @@ class _Writes:
     async def flush(self) -> None:
         self._timer = None
         s, self._settle = self._settle, [0.0, 0.0, False, -1]
+        unsent, self._unsent = self._unsent, None
+        if unsent is not None:
+            await self._send("SETTLE", cost_r=unsent[0], cost_t=unsent[1], ok=0, epoch=-1, seq=unsent[2])
         if s[0] or s[1] or s[2]:
             await self._send("SETTLE", cost_r=s[0], cost_t=s[1], ok=int(bool(s[2])), epoch=int(s[3]) if s[2] else -1)
         for kind, d in list(self._debit.items()):
@@ -604,6 +635,7 @@ class Admitter:
         self._resumers: list[tuple[int, asyncio.AbstractEventLoop, asyncio.Future[None]]] = []
         self._interest_at = 0.0
         self._inflight: _Waiter | None = None
+        self.latest_seq = -1  # the number of the last grant this process received (a refund of any other ticket cannot match)
         self.calls = 0  # ADMIT calls to the store, for the tests' calls-per-admission gate
 
     # -- the caller's side (any loop) --
@@ -730,8 +762,7 @@ class Admitter:
     def _refund(self, ticket: Ticket) -> None:
         if ticket.epoch < 0:
             return
-        c = ticket.charged
-        self._b.writes.settle(-c.requests, -c.tokens, ok=False, epoch=ticket.epoch)
+        self._b.writes.refund(ticket)
 
     def _deliver_all(self, value_for: Callable[[_Waiter], object]) -> None:
         waiters, self._fifo = self._fifo, []
@@ -790,9 +821,12 @@ class Admitter:
         code = reply.code
         if code == ops.OK:
             self._leave_fifo(w)
-            ticket = Ticket(self._b.key, reply.head[1], w.cost, reply.head[0] / 1e6)
+            ticket = Ticket(self._b.key, reply.head[1], w.cost, reply.head[0] / 1e6, seq=reply.seq)
+            self.latest_seq = max(self.latest_seq, reply.seq)
             if w.cancelled:
-                self._refund(ticket)
+                # Sent before the next ADMIT: a grant that follows it would make this refund miss the tail.
+                if ticket.epoch >= 0:
+                    await self._refund_before_next_admit(ticket)
             else:
                 w.ticket = ticket
                 _deliver(w, ticket)
@@ -832,6 +866,13 @@ class Admitter:
                 _deliver(w, EmbeddingRequestTooLarge("embedding input exceeds 60 seconds of the configured rate limit"))
             else:
                 _deliver(w, EmbeddingRateLimited("embedding input exceeds the rate limit window", retry_after=_RETRY_AFTER_S))
+
+    async def _refund_before_next_admit(self, ticket: Ticket) -> None:
+        """Refund a head that was cancelled while its ADMIT was in flight, and wait for the store to take it."""
+        if ticket.seq < 0:
+            self._refund(ticket)  # nothing is numbered: the old rule, which does not depend on the order
+            return
+        await self._b.writes.send_unsent(ticket)
 
     async def _outage(self, limits: RateLimits) -> None:
         """The store did not answer. Every waiter gives its reservation back and waits for the store to return (each leaves
@@ -889,14 +930,14 @@ class RateBucket:
         concurrent send may still be in flight)."""
         if ticket.epoch < 0:
             return
-        c = ticket.charged
         if actual is None:
-            dr, dt = -c.requests, -c.tokens
-        else:
-            dr, dt = actual.requests - c.requests, actual.tokens - c.tokens
-            if not ok:
-                dr, dt = max(0, dr), max(0, dt)
-        self.writes.settle(dr, dt, ok=ok, epoch=ticket.epoch)
+            self.writes.refund(ticket)  # unsent: only the key's last grant may take its time back
+            return
+        c = ticket.charged
+        dr, dt = actual.requests - c.requests, actual.tokens - c.tokens
+        if not ok:
+            dr, dt = max(0, dr), max(0, dt)
+        self.writes.settle(dr, dt, ok=ok, epoch=ticket.epoch)  # after a send: today's rule, see the module text
 
     async def throttled(self, ticket: Ticket | None, hint_s: float | None) -> None:
         """The provider answered 429: pause the key for the fleet. Escalates once per pause epoch; a caller with no ticket

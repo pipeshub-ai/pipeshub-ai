@@ -33,7 +33,7 @@ OPS: Final = ("ADMIT", "SETTLE", "THROTTLE", "DEBIT", "MEMBERS", "LEAVE")
 # The positional arguments every call carries, in order. SETTLE sends its deltas in ``cost_r`` / ``cost_t``.
 ARG_NAMES: Final = (
     "op", "rpm", "tpm", "target", "B", "H", "cost_r", "cost_t", "kind",
-    "member", "hint_us", "epoch", "ok", "rand", "m", "single",
+    "member", "hint_us", "epoch", "ok", "rand", "m", "single", "seq",
 )  # fmt: skip
 
 US: Final = 1_000_000.0
@@ -50,7 +50,7 @@ TERMINAL_CAP: Final = 20
 NUM_FIELDS: Final = (
     "tr", "tt", "pz", "pn", "pe",
     "lo_r", "lo_t", "lo_r_at", "lo_t_at", "hi_r", "hi_t", "hi_r_at", "hi_t_at",
-    "lo_r_set", "lo_t_set", "mm_since", "tf_n", "tf_at", "qa",
+    "lo_r_set", "lo_t_set", "mm_since", "tf_n", "tf_at", "qa", "an",
 )  # fmt: skip
 EST_FIELDS: Final = ("qr", "qk")
 STR_FIELDS: Final = ("lo_r_m", "lo_t_m", "hi_r_m", "hi_t_m")
@@ -76,7 +76,7 @@ def args_of(op: str, **kw: object) -> dict[str, str]:
     base: dict[str, object] = {
         "op": op, "rpm": 0, "tpm": 0, "target": 850_000, "B": 1_000_000, "H": 1_000_000,
         "cost_r": 0, "cost_t": 0, "kind": "index", "member": "", "hint_us": 0, "epoch": -1,
-        "ok": 0, "rand": 0, "m": 150_000, "single": 0,
+        "ok": 0, "rand": 0, "m": 150_000, "single": 0, "seq": -1,
     }  # fmt: skip
     base.update(kw)
     unknown = set(base) - set(ARG_NAMES)
@@ -144,6 +144,7 @@ class _Args:
     rand: float
     m: float
     single: float
+    seq: float
 
 
 def _parse(a: dict[str, str]) -> _Args | None:
@@ -167,6 +168,7 @@ def _parse(a: dict[str, str]) -> _Args | None:
         "rand": _arg(a.get("rand", "0"), 0, 0.999999999),
         "m": _arg(a.get("m", "150000"), 0, 1e6),
         "single": _flag(a.get("single", "0")),
+        "seq": _arg(a.get("seq", "-1"), -1, 9e15),
     }
     if any(x is None for x in v.values()):
         return None
@@ -216,6 +218,7 @@ class _Ctx:
     mm_since: float | None
     tf_n: float
     tf_at: float
+    an: float
 
 
 def _common(st: dict[str, str], a: _Args, now: float) -> _Ctx:
@@ -283,7 +286,14 @@ def _common(st: dict[str, str], a: _Args, now: float) -> _Ctx:
         now=now, a=a, tat=tat, lo=lo, hi=hi, lo_at=lo_at, hi_at=hi_at, lo_set=lo_set, lo_m=lo_m, hi_m=hi_m,
         limit=limit, unit=unit, q=q, pz=pz, pn=pn, pe=rd("pe") or 0.0, qa=qa if qa is not None else now,
         mismatch=mismatch, mm_since=mm_since, tf_n=rd("tf_n") or 0.0, tf_at=rd_time("tf_at") or 0.0,
+        an=_admissions(rd("an"), now),
     )  # fmt: skip
+
+
+def _admissions(stored: float | None, now: float) -> float:
+    """How many admissions the key has granted. A key that has none stored starts from the store's clock in microseconds, so a
+    key whose state was lost never hands out a number an outstanding ticket may still hold."""
+    return math.floor(now) if stored is None else stored
 
 
 def _limited(c: _Ctx) -> list[str]:
@@ -329,6 +339,7 @@ def _write(st: dict[str, str], c: _Ctx) -> None:
     put("mm_since", c.mm_since)
     put("tf_n", c.tf_n)
     put("tf_at", c.tf_at)
+    put("an", c.an)
 
 
 def _head(c: _Ctx) -> list[object]:
@@ -360,6 +371,8 @@ def step(state: BucketState, op: str | dict[str, str], args: dict[str, str] | No
     elif a.op == "SETTLE":
         for d in _limited(c):
             delta = a.cost_r if d == "r" else a.cost_t
+            if delta < 0 and a.seq >= 0 and a.seq != c.an:
+                continue  # an unsent refund of a ticket that is not the last one granted: a later slot may hold the time
             c.tat[d] = max(now, c.tat[d] + delta * _settle_unit(c, d, delta))
         if a.ok and a.epoch == c.pe:
             c.pn = 0.0
@@ -443,7 +456,8 @@ def _admit(c: _Ctx) -> list[object]:
         return [BUSY, math.floor(backlog - (a.B + a.H)), *trailer(c)]
     for d in lim:
         c.tat[d] = max(c.tat[d], start) + charge[d]
-    return [OK, math.floor(start - now), math.floor(c.pe), *trailer(c)]
+    c.an += 1
+    return [OK, math.floor(start - now), math.floor(c.pe), *trailer(c), math.floor(c.an)]
 
 
 def _debit(c: _Ctx) -> None:
