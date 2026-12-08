@@ -3496,6 +3496,7 @@
           "blocked": "이 모드에서 사용되지 않는 모델",
           "policy": "모드에 따라 바뀌는 설정",
           "unresolved": "로컬 모델이 없는 역할(대신 기본 모델 사용)",
+          "unresolvedDefaults": "로컬 대체 모델이 없는 모델(이 모드에서는 해당 모델이 필요한 호출이 거부됨)",
           "noChanges": "그 밖에는 바뀌는 것이 없습니다.",
           "change": "{{name}}: {{from}} → {{to}}",
           "confirm": "적용",

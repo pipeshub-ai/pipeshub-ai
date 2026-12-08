@@ -3345,6 +3345,7 @@
           "blocked": "Modelle, die in diesem Modus nicht verwendet werden",
           "policy": "Einstellungen, die sich mit dem Modus ändern",
           "unresolved": "Rollen ohne lokales Modell (stattdessen wird das Standardmodell verwendet)",
+          "unresolvedDefaults": "Modelle ohne lokalen Ersatz (Aufrufe, die sie brauchen, werden in diesem Modus abgelehnt)",
           "noChanges": "Sonst ändert sich nichts.",
           "change": "{{name}}: {{from}} → {{to}}",
           "confirm": "Anwenden",

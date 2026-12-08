@@ -3400,6 +3400,7 @@
           "blocked": "Modelos que no se usarán en este modo",
           "policy": "Ajustes que cambian con el modo",
           "unresolved": "Roles sin modelo local (se usa el modelo predeterminado en su lugar)",
+          "unresolvedDefaults": "Modelos sin sustituto local (las llamadas que los necesitan se rechazan en este modo)",
           "noChanges": "No cambia nada más.",
           "change": "{{name}}: {{from}} → {{to}}",
           "confirm": "Aplicar",

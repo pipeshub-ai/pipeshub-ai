@@ -3663,6 +3663,7 @@
           "blocked": "Modely, které se v tomto režimu nepoužijí",
           "policy": "Nastavení, která se mění s režimem",
           "unresolved": "Role bez místního modelu (místo něj se použije výchozí model)",
+          "unresolvedDefaults": "Modely bez místní náhrady (volání, která je potřebují, jsou v tomto režimu odmítnuta)",
           "noChanges": "Nic dalšího se nemění.",
           "change": "{{name}}: {{from}} → {{to}}",
           "confirm": "Použít",
