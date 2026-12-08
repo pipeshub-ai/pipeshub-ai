@@ -37,6 +37,7 @@ from app.agents.constants.mcp_server_constants import (
 from app.agents.mcp.models import MCPCamelModel
 from app.agents.mcp.service import credential_owner_id, is_personal
 from app.utils.env_utils import env_int
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from app.agents.mcp.models import MCPServerConfig, MCPToolInfo
@@ -347,8 +348,11 @@ async def set_refused(
         elif await is_refused(config_service, instance=instance, owner_id=owner_id, auth=auth):
             await config_service.delete_config(path)
     except Exception as e:
-        # The type only: a store's error text can carry what it was writing.
-        logger.warning(f"MCP tool cache: couldn't record a refused credential of {instance['_id']}: {type(e).__name__}")
+        # No error text: a store's can carry what it was writing.
+        log_failure(
+            logger, "mcp.refused_credential.write", e, level=logging.WARNING, include_error_text=False,
+            mcp_server_id=instance["_id"],
+        )
 
 
 async def is_refused(
@@ -360,6 +364,9 @@ async def is_refused(
             _refused_path(instance, owner_id, auth), default=None, use_cache=False, keep_in_cache=False,
         )
     except Exception as e:
-        logger.warning(f"MCP tool cache: couldn't read a refused credential of {instance['_id']}: {type(e).__name__}")
+        log_failure(
+            logger, "mcp.refused_credential.read", e, level=logging.WARNING, include_error_text=False,
+            mcp_server_id=instance["_id"],
+        )
         return False
     return isinstance(mark, dict) and mark.get("refused") is True
