@@ -11860,6 +11860,7 @@
       "keys": {
         "title": "Klávesové zkratky",
         "expand": "rozbalit",
+        "toggle": "rozbalit nebo sbalit",
         "hide": "skrýt",
         "fit": "přizpůsobit obrazovce",
         "clear": "zrušit výběr",

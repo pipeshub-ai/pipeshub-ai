@@ -11458,6 +11458,7 @@
       "keys": {
         "title": "Tastenkürzel",
         "expand": "erweitern",
+        "toggle": "erweitern oder einklappen",
         "hide": "ausblenden",
         "fit": "an Bildschirm anpassen",
         "clear": "Auswahl aufheben",
