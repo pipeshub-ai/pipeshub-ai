@@ -162,6 +162,28 @@ describe('openai_compat chat stream', () => {
     expect(err).to.include({ message: 'The model is not reachable', code: 'llm_unavailable', status: 502 });
   });
 
+  it("answers with this run's row when a later run of the conversation has already saved its own", async () => {
+    const both = frame('RUN_FINISHED', {
+      result: {
+        conversation: {
+          _id: CONV,
+          messages: [
+            { messageType: 'user_query', content: 'a' },
+            { messageType: 'bot_response', content: 'Answer of run A', runId: 'run-a' },
+            { messageType: 'user_query', content: 'b' },
+            { messageType: 'error', content: 'Run B failed', errorCode: 'llm_unavailable', runId: 'run-b' },
+          ],
+        },
+      },
+    });
+    const run = (id: string) => answerFromFrames(readSSE(chunks(frame('RUN_STARTED', { runId: id }), both)), '', null);
+    expect((await run('run-a')).text).to.equal('Answer of run A');
+    const err: any = await run('run-b').catch((e) => e);
+    expect(err).to.include({ message: 'Run B failed', code: 'llm_unavailable' });
+    // A run id no row carries: the newest answer row is the turn's.
+    expect((await run('other').catch((e) => e)).message).to.equal('Run B failed');
+  });
+
   it('throws when the finished conversation holds no answer row', async () => {
     const noAnswer = frame('RUN_FINISHED', {
       result: { conversation: { _id: CONV, messages: [{ messageType: 'user_query', content: 'q' }] } },
