@@ -40,21 +40,26 @@ def _case_peak() -> Iterator[dict[str, Any]]:
 
     A reset of ``memory.peak`` holds only for reads through the descriptor that wrote it (cgroup v2, Linux 6.12+), so
     one descriptor resets and reads. ``peak_scope`` says what the number covers: ``case`` after a reset, ``container``
-    (the peak since the container started, an upper bound) when the kernel refused the reset, None with no
-    ``memory.peak``.
+    (the peak since the container started, an upper bound) when the reset could not be made (the kernel refused it,
+    or ``/sys/fs/cgroup`` is mounted read-only, as in a container by default), None with no ``memory.peak``.
     """
     out: dict[str, Any] = {"memory_peak": None, "peak_scope": None}
+    scope = "case"
     try:
         fd = os.open(CGROUP_PEAK, os.O_RDWR)
     except OSError:
-        yield out
-        return
-    try:
+        scope = "container"
         try:
-            os.write(fd, b"0")
-            scope = "case"
+            fd = os.open(CGROUP_PEAK, os.O_RDONLY)
         except OSError:
-            scope = "container"
+            yield out
+            return
+    try:
+        if scope == "case":
+            try:
+                os.write(fd, b"0")
+            except OSError:
+                scope = "container"
         yield out
         os.lseek(fd, 0, os.SEEK_SET)
         text = os.read(fd, 64).decode().strip()

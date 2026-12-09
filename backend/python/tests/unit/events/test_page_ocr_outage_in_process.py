@@ -56,6 +56,7 @@ def small_12() -> bytes:
 
 
 @pytest.mark.asyncio
+@pytest.mark.timeout(180)  # several real layout parses of the 12-page PDF: about 40 s on a CI runner
 async def test_page_ocr_errors_wait_or_complete_never_fail_the_document(small_12: bytes) -> None:
     classify = MessageErrorClassifier.classify_by_exception
     outage = ProviderUnavailableError("down", provider="p", retry_after=30.0, sent=True)

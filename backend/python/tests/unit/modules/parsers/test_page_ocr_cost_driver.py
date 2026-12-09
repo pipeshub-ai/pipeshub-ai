@@ -123,3 +123,19 @@ def test_a_branch_peak_under_the_baseline_is_within_budget_and_the_arms_are_told
     budget.test_the_baseline_reads_no_page_by_ocr(_arm(None, []))
     with pytest.raises(AssertionError):
         budget.test_the_baseline_reads_no_page_by_ocr(_arm("Text on page 3 could not be fully read.", [3]))
+
+
+def test_a_read_only_cgroup_still_reports_the_containers_peak(tmp_path: Path) -> None:
+    # A container mounts /sys/fs/cgroup read-only: the peak is read, not lost, and said to cover the container.
+    module = _driver()
+    real_open = os.open
+
+    def read_only(path: object, flags: int, *args: object) -> int:
+        if str(path).endswith("memory.peak") and flags & os.O_RDWR:
+            raise OSError(30, "Read-only file system")
+        return real_open(path, flags, *args)
+
+    with patch("os.open", read_only):
+        out, _ = _run_main(module, tmp_path)
+    assert {case["peak_scope"] for case in out["cases"].values()} == {"container"}
+    assert {case["memory_peak"] for case in out["cases"].values()} == {4096}

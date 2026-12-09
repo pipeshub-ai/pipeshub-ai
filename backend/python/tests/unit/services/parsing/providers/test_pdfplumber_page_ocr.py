@@ -58,18 +58,18 @@ def _texts(parsed: object, page: int) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_outlined_pages_are_read_by_ocr_on_the_service(outlined_40: bytes) -> None:
+async def test_outlined_pages_are_read_by_ocr_on_the_service(small_12: bytes) -> None:
     with patch.object(page_ocr, "page_ocr_max_pages", return_value=0):
-        before = await _parser(ai_config()).parse(outlined_40, "x.pdf", {"skip_table_enrichment": True})
+        before = await _parser(ai_config()).parse(small_12, "x.pdf", {"skip_table_enrichment": True})
     with fake_vlm() as sent:
-        result = await _parser(ai_config()).parse(outlined_40, "x.pdf", {"skip_table_enrichment": True})
-    assert sent == list(range(1, 9)), "the eight outlined pages are sent, as one document of eight pages"
-    assert result.metadata["ocr_pages"] == list(range(21, 29))
+        result = await _parser(ai_config()).parse(small_12, "x.pdf", {"skip_table_enrichment": True})
+    assert sent == list(range(1, 5)), "the four pages without a text layer are sent, as one document of four pages"
+    assert result.metadata["ocr_pages"] == fx.SMALL_12_PAGES
     assert INDEXING_NOTE_KEY not in result.metadata
-    for number in range(21, 29):
+    for number in fx.SMALL_12_PAGES:
         assert any(PHRASE in t for t in _texts(result, number)), number
         assert not any(PHRASE in t for t in _texts(before, number)), "without the step these pages are empty"
-    for number in list(range(1, 21)) + list(range(29, 41)):
+    for number in sorted(set(range(1, 13)) - set(fx.SMALL_12_PAGES)):
         old = [b.model_dump(exclude=_RUNNING) for b in before.block_container.blocks if b.citation_metadata.page_number == number]
         new = [b.model_dump(exclude=_RUNNING) for b in result.block_container.blocks if b.citation_metadata.page_number == number]
         assert old and old == new, number
@@ -84,10 +84,10 @@ async def test_a_text_pdf_is_unchanged_and_reads_no_settings(text_only_40: bytes
 
 
 @pytest.mark.asyncio
-async def test_no_model_leaves_the_pages_and_notes_them(outlined_40: bytes) -> None:
-    result = await _parser(ai_config({"llm": [], "ocr": []})).parse(outlined_40, "x.pdf", {"skip_table_enrichment": True})
+async def test_no_model_leaves_the_pages_and_notes_them(small_12: bytes) -> None:
+    result = await _parser(ai_config({"llm": [], "ocr": []})).parse(small_12, "x.pdf", {"skip_table_enrichment": True})
     assert "ocr_pages" not in result.metadata
-    assert result.metadata[INDEXING_NOTE_KEY] == unreadable_pages_note(list(range(21, 29)))
+    assert result.metadata[INDEXING_NOTE_KEY] == unreadable_pages_note(fx.SMALL_12_PAGES)
 
 
 @pytest.mark.asyncio
@@ -101,10 +101,10 @@ async def test_unreadable_ai_settings_stop_before_the_layout_parse(outlined_40: 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sent", [False, True])
-async def test_a_provider_outage_is_not_indexed_as_empty_pages(outlined_40: bytes, sent: bool) -> None:
+async def test_a_provider_outage_is_not_indexed_as_empty_pages(small_12: bytes, sent: bool) -> None:
     outage = ProviderUnavailableError("down", provider="p", retry_after=30.0, sent=sent)
-    with fake_vlm(dict.fromkeys(range(1, 9), outage)), pytest.raises(ProviderUnavailableError) as raised:
-        await _parser(ai_config()).parse(outlined_40, "x.pdf", {"skip_table_enrichment": True})
+    with fake_vlm(dict.fromkeys(range(1, 5), outage)), pytest.raises(ProviderUnavailableError) as raised:
+        await _parser(ai_config()).parse(small_12, "x.pdf", {"skip_table_enrichment": True})
     assert type(raised.value) is ProviderUnavailableError
 
 
@@ -237,16 +237,16 @@ async def test_a_refusal_outside_the_page_call_lists_every_page_and_a_deleted_re
 
 @pytest.mark.asyncio
 async def test_an_untyped_outage_on_every_page_completes_with_a_note_and_an_event(
-    outlined_40: bytes, caplog: pytest.LogCaptureFixture
+    small_12: bytes, caplog: pytest.LogCaptureFixture
 ) -> None:
     counter = MagicMock()
-    with fake_vlm({n: TimeoutError("slow") for n in range(1, 9)}), patch.object(page_ocr, "PAGES_UNREAD", counter), \
+    with fake_vlm({n: TimeoutError("slow") for n in range(1, 5)}), patch.object(page_ocr, "PAGES_UNREAD", counter), \
          caplog.at_level(logging.ERROR, logger=LOGGER.name):
-        result = await _parser(ai_config()).parse(outlined_40, "x.pdf", {"skip_table_enrichment": True})
-    assert result.metadata[INDEXING_NOTE_KEY] == unreadable_pages_note(list(range(21, 29)))
+        result = await _parser(ai_config()).parse(small_12, "x.pdf", {"skip_table_enrichment": True})
+    assert result.metadata[INDEXING_NOTE_KEY] == unreadable_pages_note(fx.SMALL_12_PAGES)
     events = [r for r in caplog.records if r.getMessage() == "page_ocr.all_pages_failed"]
     assert len(events) == 1 and events[0].error_classes == "TimeoutError"
-    assert [c.args for c in counter.inc.call_args_list] == [("error",)] * 8
+    assert [c.args for c in counter.inc.call_args_list] == [("error",)] * 4
 
 
 @pytest.mark.asyncio
@@ -278,7 +278,7 @@ async def test_unread_pages_are_counted_by_cause(small_12: bytes, caplog: pytest
 
 
 @pytest.mark.asyncio
-async def test_cap_zero_turns_page_ocr_off_on_the_service(outlined_40: bytes, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_cap_zero_turns_page_ocr_off_on_the_service(small_12: bytes, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(page_ocr.PAGE_OCR_MAX_PAGES_ENV, "0")
     config = ai_config()
     labels: list[object] = []
@@ -289,7 +289,7 @@ async def test_cap_zero_turns_page_ocr_off_on_the_service(outlined_40: bytes, mo
         return await real_submit(*args, **kwargs)
 
     with patch.object(page_ocr.parse_pool, "submit", side_effect=submit):
-        result = await _parser(config).parse(outlined_40, "x.pdf", {"skip_table_enrichment": True})
+        result = await _parser(config).parse(small_12, "x.pdf", {"skip_table_enrichment": True})
     assert "page-ocr-detect" not in labels
     config.get_config.assert_not_awaited()
     assert "ocr_pages" not in result.metadata

@@ -47,12 +47,12 @@ def test_the_parse_route_reads_outlined_pages() -> None:
     ocr.parse = AsyncMock()
     plumber = PdfPlumberParser(PDFPlumberOpenCVProcessor(logger=MagicMock(), config=ai_config()))
     smart = SmartPDFParser(MagicMock(), ocr, large_pdf_parser=plumber)
-    with fake_vlm(), patch("app.services.parsing.providers.smart_pdf_parser._detect_needs_ocr", return_value=(False, 40)), \
+    with fake_vlm(), patch("app.services.parsing.providers.smart_pdf_parser._detect_needs_ocr", return_value=(False, 12)), \
          patch("app.services.parsing.providers.smart_pdf_parser.docling_takes", return_value=False):
-        response = _post(smart, fx.outlined_40())
+        response = _post(smart, fx.small_12())
     assert response.status_code == 200, response.text
     metadata = response.json()["data"]["metadata"] if "data" in response.json() else response.json()["metadata"]
-    assert metadata["ocr_pages"] == list(range(21, 29))
+    assert metadata["ocr_pages"] == fx.SMALL_12_PAGES
     assert "ocr_provider" not in metadata
     assert PHRASE in response.text
     ocr.parse.assert_not_awaited()
@@ -61,7 +61,7 @@ def test_the_parse_route_reads_outlined_pages() -> None:
 def test_unreadable_ai_settings_answer_424_before_any_parse() -> None:
     processor = PDFPlumberOpenCVProcessor(logger=MagicMock(), config=ai_config(error=ConnectionError("down")))
     with patch.object(PDFPlumberOpenCVProcessor, "parse_document", AsyncMock()) as layout:
-        response = _post(PdfPlumberParser(processor), fx.outlined_40())
+        response = _post(PdfPlumberParser(processor), fx.small_12())
     assert response.status_code == 424
     layout.assert_not_awaited()
 
@@ -71,8 +71,8 @@ def test_a_provider_outage_during_page_ocr_answers_424() -> None:
 
     outage = ProviderUnavailableError("down", provider="p", retry_after=30.0, sent=True)
     plumber = PdfPlumberParser(PDFPlumberOpenCVProcessor(logger=MagicMock(), config=ai_config()))
-    with fake_vlm(dict.fromkeys(range(1, 9), outage)):
-        response = _post(plumber, fx.outlined_40())
+    with fake_vlm(dict.fromkeys(range(1, 5), outage)):
+        response = _post(plumber, fx.small_12())
     assert response.status_code == 424
 
 
@@ -184,12 +184,12 @@ def test_page_ocr_reads_settings_inside_the_authenticated_request() -> None:
          patch("app.api.middlewares.auth.resolve_request_role", AsyncMock(return_value="member")):
         client = TestClient(_app_with_real_auth(plumber), raise_server_exceptions=False)
         forged = client.post(
-            "/api/v1/parse", files={"file": ("scan.pdf", fx.outlined_40(), "application/pdf")},
+            "/api/v1/parse", files={"file": ("scan.pdf", fx.small_12(), "application/pdf")},
             data={**FORM, "org_id": "org-claimed-by-the-client"},
         )
         assert forged.status_code == 403 and not seen, "an org the token does not carry reads nothing"
         response = client.post(
-            "/api/v1/parse", files={"file": ("scan.pdf", fx.outlined_40(), "application/pdf")},
+            "/api/v1/parse", files={"file": ("scan.pdf", fx.small_12(), "application/pdf")},
             data={**FORM, "org_id": "org-from-token"},
         )
     assert response.status_code == 200, response.text
