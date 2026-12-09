@@ -62,3 +62,22 @@ class TestTheShapingWindow:
     @pytest.mark.parametrize("configured", [None, 32_768])
     def test_cloud_keeps_the_stored_value(self, configured: int | None) -> None:
         assert _shaping_window(CLOUD_PROFILE, configured, 128_000) == configured
+
+
+class TestDisabledInternalSearch:
+    """The caller's `agentCapabilities.internalSearch: false` holds in any chat mode, as the assistant's agent turn
+    run as a quick search sends it."""
+
+    def test_a_quick_search_with_internal_search_off_searches_nothing(self) -> None:
+        from app.agents.chat_modes.policy import INTERNAL_SEARCH_POLICY
+        from app.api.routes.chatbot import _without_disabled_search
+
+        policy = _without_disabled_search(INTERNAL_SEARCH_POLICY, {"internalSearch": False, "webSearch": True})
+        assert not policy.has_knowledge and not policy.prefetch_retrieval
+
+    @pytest.mark.parametrize("caps", [None, {}, {"internalSearch": True}, "not a dict"])
+    def test_otherwise_the_policy_is_unchanged(self, caps: object) -> None:
+        from app.agents.chat_modes.policy import INTERNAL_SEARCH_POLICY
+        from app.api.routes.chatbot import _without_disabled_search
+
+        assert _without_disabled_search(INTERNAL_SEARCH_POLICY, caps) is INTERNAL_SEARCH_POLICY

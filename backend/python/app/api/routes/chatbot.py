@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import contextlib
+import dataclasses
 import json
 import logging
 from collections.abc import AsyncGenerator, Mapping
@@ -37,7 +38,11 @@ from app.agents.agent_loop.skills.graph_store import (
 from app.agents.agent_loop.stream_bridge import run_chat_stream
 from app.agents.agent_loop.turn_log import log_turn_end
 from app.agents.chat_modes import resolve_chat_mode_policy
-from app.agents.chat_modes.policy import AgentCapabilities, resolve_agent_policy
+from app.agents.chat_modes.policy import (
+    AgentCapabilities,
+    ChatModePolicy,
+    resolve_agent_policy,
+)
 from app.agents.chat_modes.private_mode import (
     ChatProfile,
     chat_profile,
@@ -491,6 +496,14 @@ async def _selected_model_key(
         return model_key
     selected, _ = await get_model_config(config_service, None, model_name)
     return selected.get("modelKey") if isinstance(selected, dict) else None
+
+
+def _without_disabled_search(policy: ChatModePolicy, raw_caps: object) -> ChatModePolicy:
+    """``policy`` with no knowledge search when the caller turned internal search off, in any chat mode: an
+    assistant's agent turn that an AI mode runs as a quick search keeps the capabilities it was sent with."""
+    if isinstance(raw_caps, dict) and raw_caps.get("internalSearch") is False and policy.has_knowledge:
+        return dataclasses.replace(policy, has_knowledge=False, prefetch_retrieval=False)
+    return policy
 
 
 def _shaping_window(profile: ChatProfile, configured: int | None, capped: int) -> int | None:
@@ -2771,6 +2784,7 @@ async def _stream_chat_via_agent_loop(
                 deep_search=bool(raw_caps.get("deepSearch", False)),
             )
             policy = resolve_agent_policy(caps)
+    policy = _without_disabled_search(policy, query_info.agentCapabilities)
     policy = private_mode_policy(policy, turn_profile)
 
     # strictScope rides along inside `filters` (not a separate top-level key)
