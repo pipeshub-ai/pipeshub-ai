@@ -513,13 +513,13 @@ Costs and caveats:
 
 ### An index emptied from outside
 
-The entity index is not part of "Delete all embeddings", nor of the records
-rebuild that an embedding model change runs. Both go through
-`CollectionRegistry.recreate_records_collections`, which drops and recreates
-records collections only. That holds even where the collection manifest lists
-`entities`: an earlier release adopted it into the manifest on some
-deployments, and there the cleanup dropped it. On a model change the entity
-store recreates and refills its own collection, as described above.
+`CollectionRegistry.recreate_records_collections` drops and recreates records
+collections only, even where the collection manifest lists `entities` (an
+earlier release adopted it into the manifest on some deployments, and there
+the cleanup dropped it). "Clean up embeddings" (`DELETE_VECTOR_COLLECTION`)
+then resets the entity index on its own (`EntityVectorStore.reset_collection`):
+the new collection has no stamp, so the rebuild refills it. On a model change
+the entity store recreates and refills its own collection, as described above.
 
 Nothing else would notice an entities collection that was emptied anyway
 (dropped by hand, or by that earlier cleanup), because every document still
