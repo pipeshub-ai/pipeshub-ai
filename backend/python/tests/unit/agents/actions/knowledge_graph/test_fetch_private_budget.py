@@ -92,23 +92,24 @@ class TestWithinTheTurnsBudget:
         from app.agents.actions.knowledge_graph.ops.fetch import execute_fetch_record
 
         context = _private_context(retrieval_service=_hits("b", [350]))
+        by_id = {r["id"]: r for r in (_text_record("b", 400, 400), _text_record("c", 400, 400))}
         texts: list[str] = []
 
-        async def read(records: list[dict[str, Any]]) -> None:
-            async def slow(**_: object) -> dict[str, Any]:
-                await asyncio.sleep(0)  # the other fetch runs here
-                return {"ok": True, "records": records, "not_available_ids": []}
+        async def slow(*, record_ids: list[str], **_: object) -> dict[str, Any]:
+            await asyncio.sleep(0)  # the other fetch runs here
+            return {"ok": True, "records": [by_id[i] for i in record_ids], "not_available_ids": []}
 
-            structured = MagicMock()
-            structured.coroutine = slow
-            with patch("app.utils.fetch_full_record.create_fetch_full_record_tool", return_value=structured):
-                output, _ = await execute_fetch_record(
-                    context=context, virtual_records={}, citation_ref_mapper=None,
-                    record_ids=[r["id"] for r in records], reason="read it",
-                )
+        async def read(record_id: str) -> None:
+            output, _ = await execute_fetch_record(
+                context=context, virtual_records={}, citation_ref_mapper=None, record_ids=[record_id], reason="read it",
+            )
             texts.append(str(output.data))
 
-        await asyncio.gather(read([_text_record("b", 400, 400)]), read([_text_record("c", 400, 400)]))
+        structured = MagicMock()
+        structured.coroutine = slow
+        # One patch around both reads: a patch per task, exited in another order than entered, leaves a mock behind.
+        with patch("app.utils.fetch_full_record.create_fetch_full_record_tool", return_value=structured):
+            await asyncio.gather(*(read(record_id) for record_id in by_id))
         assert context.tool_state[FETCH_SPENT_STATE_KEY] <= CPU.fetch_tokens
         assert sum(estimate_tokens(text) for text in texts) <= CPU.fetch_tokens
 
