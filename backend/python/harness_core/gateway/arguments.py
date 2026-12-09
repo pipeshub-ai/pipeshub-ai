@@ -328,49 +328,50 @@ def _unreadable_reference(root: object, resolver: object) -> str | None:
             contents, here = resolved.contents, resolved.resolver
         return False
 
-    def walk(node: object, scope: object) -> str | None:
-        resource, here = cast("Any", node), cast("Any", scope)
-        contents = resource.contents
-        if not isinstance(contents, dict):
-            return None
-        mark = (id(contents), str(getattr(here, "_base_uri", "")))
-        if mark in seen:
-            return None
-        seen.add(mark)
-        keywords = keywords_of(resource)
-        for keyword in _REFERENCES:
-            target = contents.get(keyword)
-            if keyword not in keywords or not isinstance(target, str):
+    def walk(first: object, first_scope: object) -> str | None:
+        """Visit every reachable resource with an explicit stack: a long chain of references is data, and must not
+        use up the call stack of a gateway whose tool schema is valid."""
+        pending: list[tuple[Any, Any]] = [(first, first_scope)]
+        while pending:
+            resource, here = pending.pop()
+            contents = resource.contents
+            if not isinstance(contents, dict):
                 continue
-            shown = _shown_reference(target)
-            try:
-                resolved = here.lookup(target)
-            except Unresolvable:
-                return f"unresolvable reference {shown}"
-            if not isinstance(resolved.contents, dict | bool):
-                return f"reference {shown} points at something that is not a schema"
-            if cycles(contents, here, keywords):
-                return f"reference {shown} leads back to itself"
-            if isinstance(resolved.contents, dict):
-                pointed = Resource.from_contents(
-                    resolved.contents, default_specification=resource._specification
-                )
-                if (found := walk(pointed, resolved.resolver)) is not None:
-                    return found
-        subresources = list(resource.subresources())
-        if "dependencies" in keywords and isinstance(contents.get("dependencies"), dict):
-            # The library yields these only when the first value is a schema; a mixed map has schemas after a list.
-            subresources += [
-                Resource.from_contents(value, default_specification=resource._specification)
-                for value in contents["dependencies"].values()
-                if isinstance(value, dict)
-            ]
-        if "$ref" in contents and id(resource._specification) in _REF_SIBLINGS_IGNORED:
-            subresources = []
-        for sub in subresources:
+            mark = (id(contents), str(getattr(here, "_base_uri", "")))
+            if mark in seen:
+                continue
+            seen.add(mark)
+            keywords = keywords_of(resource)
+            for keyword in _REFERENCES:
+                target = contents.get(keyword)
+                if keyword not in keywords or not isinstance(target, str):
+                    continue
+                shown = _shown_reference(target)
+                try:
+                    resolved = here.lookup(target)
+                except Unresolvable:
+                    return f"unresolvable reference {shown}"
+                if not isinstance(resolved.contents, dict | bool):
+                    return f"reference {shown} points at something that is not a schema"
+                if cycles(contents, here, keywords):
+                    return f"reference {shown} leads back to itself"
+                if isinstance(resolved.contents, dict):
+                    pointed = Resource.from_contents(
+                        resolved.contents, default_specification=resource._specification
+                    )
+                    pending.append((pointed, resolved.resolver))
+            subresources = list(resource.subresources())
+            if "dependencies" in keywords and isinstance(contents.get("dependencies"), dict):
+                # The library yields these only when the first value is a schema; a mixed map has schemas after a list.
+                subresources += [
+                    Resource.from_contents(value, default_specification=resource._specification)
+                    for value in contents["dependencies"].values()
+                    if isinstance(value, dict)
+                ]
+            if "$ref" in contents and id(resource._specification) in _REF_SIBLINGS_IGNORED:
+                subresources = []
             # A draft-07 `dependencies` entry may be a list of names: not a schema, nothing to rebase or walk.
-            if isinstance(sub.contents, dict) and (found := walk(sub, here.in_subresource(sub))) is not None:
-                return found
+            pending.extend((sub, here.in_subresource(sub)) for sub in subresources if isinstance(sub.contents, dict))
         return None
 
     return walk(root, resolver)

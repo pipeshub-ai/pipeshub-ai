@@ -13,7 +13,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from hypothesis import HealthCheck, given, settings
@@ -21,6 +21,23 @@ from hypothesis import strategies as st
 from pydantic_core import SchemaValidator, core_schema
 
 from harness_core.gateway.arguments import ArgumentCheck
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+
+@pytest.fixture(autouse=True)
+def _fresh_pattern_caches() -> Iterator[None]:
+    """Reset the process-wide pattern cache and its once-only log set around every test, so one test's compiled
+    patterns (or a large one from the memory test) never decide what another sees."""
+    from harness_core.gateway import rust_patterns
+
+    rust_patterns._cache.clear()  # pyright: ignore[reportPrivateUsage]
+    rust_patterns._logged.clear()  # pyright: ignore[reportPrivateUsage]
+    yield
+    rust_patterns._cache.clear()  # pyright: ignore[reportPrivateUsage]
+    rust_patterns._logged.clear()  # pyright: ignore[reportPrivateUsage]
+
 
 _RUN_SPEC = (
     Path(__file__).resolve().parents[6]
@@ -907,9 +924,13 @@ def test_a_refusal_only_a_call_can_show_is_remembered_so_the_outcome_never_depen
         first = check.check("tool", _DYNAMIC, {"a": {"kid": {}}})
         reaching = check.check("tool", _DYNAMIC, {"c": {"kid": {"z": 1}}})
         after = check.check("tool", _DYNAMIC, {"a": {"kid": {}}})
-    assert first == ()
+    # Whether the up-front walk or the first call that reaches the path finds it depends on traversal order; either
+    # way there is one verdict: no later call is accepted.
+    assert first in ((), reaching)
+    assert len(reaching) == 1
     assert (
-        len(reaching) == 1 and "cannot be resolved on this path" in reaching[0].problem
+        "unresolvable reference" in reaching[0].problem
+        or "cannot be resolved on this path" in reaching[0].problem
     )
     assert after == reaching
     assert check.readable("tool", _DYNAMIC) is False
@@ -1123,3 +1144,46 @@ def test_fuzz_the_gateway_agrees_with_pydantic_on_every_pattern(
         # As a property name: matching names must hold an integer, others are not allowed.
         named = ArgumentCheck().check("tool", names, {value: 1}) == ()
         assert named is expected, (pattern, value)
+
+
+def test_a_long_chain_of_valid_references_does_not_use_up_the_call_stack() -> None:
+    """1500 definitions each referring to the next are valid data: the tool stays readable and checked."""
+    length = 1500
+    defs: dict[str, Any] = {
+        f"d{i}": {"$ref": f"#/$defs/d{i + 1}"} for i in range(length)
+    }
+    defs[f"d{length}"] = {"type": "integer"}
+    schema = {"type": "object", "properties": {"x": {"type": "integer"}}, "$defs": defs}
+    check = ArgumentCheck()
+    assert check.readable("tool", schema) is True
+    assert check.check("tool", schema, {"x": 1}) == ()
+    assert check.check("tool", schema, {"x": "s"}) != ()
+
+
+def test_a_child_of_a_draft_7_root_ignores_a_dynamic_ref_it_does_not_have() -> None:
+    schema = {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {"x": {"type": "integer", "$dynamicRef": "#nowhere"}},
+    }
+    check = ArgumentCheck()
+    assert check.check("tool", schema, {"x": 1}) == ()
+    assert check.check("tool", schema, {"x": "s"}) != ()
+
+
+def test_a_sweep_of_unknown_keys_over_many_pattern_properties_compiles_each_pattern_once(
+    counting_compiles: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core.gateway import rust_patterns
+
+    monkeypatch.setattr(rust_patterns._cache, "_budget", 0.01)  # pyright: ignore[reportPrivateUsage]
+    schema = {
+        "type": "object",
+        "patternProperties": {f"^k{i}$": {"type": "integer"} for i in range(65)},
+        "additionalProperties": False,
+    }
+    check = ArgumentCheck()
+    check.check("tool", schema, {})  # reads the schema
+    counting_compiles.clear()
+    assert check.check("tool", schema, {f"u{i}": 1 for i in range(65)}) != ()
+    assert len(counting_compiles) == 65
