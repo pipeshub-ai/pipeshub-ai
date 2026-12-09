@@ -217,37 +217,6 @@ def check_pattern(pattern: str) -> str | None:
     return program.reason if isinstance(program, _Unreadable) else None
 
 
-def schema_patterns(node: object, *, names: bool = False) -> Iterator[str]:
-    """Every ``pattern`` and ``patternProperties`` key in a schema, leaving out values that are data, not schema."""
-    if isinstance(node, list):
-        for item in cast("list[object]", node):
-            yield from schema_patterns(item)
-    elif isinstance(node, dict):
-        for key, value in cast("dict[str, object]", node).items():
-            if names:
-                yield from schema_patterns(value)
-            elif key in SCHEMA_DATA_KEYWORDS:
-                continue
-            elif key == "pattern" and isinstance(value, str):
-                yield value
-            elif key == "patternProperties" and isinstance(value, dict):
-                for name, sub in cast("dict[str, object]", value).items():
-                    yield name
-                    yield from schema_patterns(sub)
-            else:
-                yield from schema_patterns(
-                    value, names=key in SCHEMA_NAME_MAPS and isinstance(value, dict)
-                )
-
-
-def unreadable_pattern(schema: object) -> str | None:
-    """The first reason a pattern in ``schema`` cannot be read faithfully, or ``None``."""
-    for pattern in dict.fromkeys(schema_patterns(schema)):
-        if (reason := check_pattern(pattern)) is not None:
-            return reason
-    return None
-
-
 def matches(pattern: str, text: str) -> bool:
     """Whether ``pattern`` matches somewhere in ``text``, as pydantic's ``str_schema(pattern=...)`` reads it.
 

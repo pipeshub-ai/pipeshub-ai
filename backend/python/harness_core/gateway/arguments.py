@@ -45,7 +45,7 @@ from referencing.jsonschema import (
 
 from harness_core.gateway.rust_patterns import (
     PatternUnreadable,
-    unreadable_pattern,
+    check_pattern,
     using,
     with_rust_patterns,
 )
@@ -309,23 +309,30 @@ def _unreadable_reference(root: object, resolver: object) -> str | None:
     leads back to itself through references alone (``{"$ref": "#"}``) is named here, once, instead of failing a
     call.
     """
-    seen: set[tuple[int, str]] = set()
+    seen: set[tuple[int, str, int]] = set()
 
     def keywords_of(resource: Any) -> Any:  # noqa: ANN401
         return _VALIDATORS_BY_SPECIFICATION.get(id(resource._specification), Draft202012Validator).VALIDATORS
 
+    acyclic: set[tuple[int, str]] = set()
+
     def cycles(contents: object, here: Any, keywords: Any) -> bool:  # noqa: ANN401
-        """Whether following ``$ref`` from ``contents`` comes back to a node it already passed."""
-        passed: set[int] = set()
+        """Whether following ``$ref`` from ``contents`` comes back to a node it already passed. A chain that has been
+        followed to its end once is remembered, so a long run of references is read once, not once per link."""
+        passed: dict[int, tuple[int, str]] = {}
         while isinstance(contents, dict) and isinstance(contents.get("$ref"), str) and "$ref" in keywords:
+            mark = (id(contents), str(getattr(here, "_base_uri", "")))
+            if mark in acyclic:
+                break
             if id(contents) in passed:
                 return True
-            passed.add(id(contents))
+            passed[id(contents)] = mark
             try:
                 resolved = here.lookup(contents["$ref"])
             except Unresolvable:
                 return False
             contents, here = resolved.contents, resolved.resolver
+        acyclic.update(passed.values())
         return False
 
     def walk(first: object, first_scope: object) -> str | None:
@@ -337,11 +344,26 @@ def _unreadable_reference(root: object, resolver: object) -> str | None:
             contents = resource.contents
             if not isinstance(contents, dict):
                 continue
-            mark = (id(contents), str(getattr(here, "_base_uri", "")))
+            # The same schema is read once per draft it is read as: a 2020-12 `$ref` into a draft-07 resource
+            # sees keywords (`dependentSchemas`) that the draft-07 structural view of it ignores.
+            mark = (id(contents), str(getattr(here, "_base_uri", "")), id(resource._specification))
             if mark in seen:
                 continue
             seen.add(mark)
             keywords = keywords_of(resource)
+            legacy_ref = "$ref" in contents and id(resource._specification) in _REF_SIBLINGS_IGNORED
+            if not legacy_ref:
+                # The patterns are read where the references are: in the schema positions of each resource, and
+                # in whatever a reference points at, so a pattern in `examples` that a `$ref` uses is checked and
+                # one in an annotation (`x-doc`) that nothing uses is not.
+                if "pattern" in keywords and isinstance(contents.get("pattern"), str) and (
+                    why := check_pattern(contents["pattern"])
+                ) is not None:
+                    return why
+                if "patternProperties" in keywords and isinstance(contents.get("patternProperties"), dict):
+                    for name in contents["patternProperties"]:
+                        if (why := check_pattern(name)) is not None:
+                            return why
             for keyword in _REFERENCES:
                 target = contents.get(keyword)
                 if keyword not in keywords or not isinstance(target, str):
@@ -434,8 +456,6 @@ class ArgumentCheck:
         candidate = cls(document, format_checker=FormatChecker(), registry=Registry())
         root = Resource.from_contents(document, default_specification=DRAFT202012)
         if (why := _unreadable_reference(root, cast("Any", candidate)._resolver)) is not None:
-            return None, why
-        if (why := unreadable_pattern(document)) is not None:
             return None, why
         return candidate, None
 

@@ -417,7 +417,8 @@ def test_one_call_compiles_each_pattern_once_however_many_items_it_checks(
     )  # the first call reads the schema, which compiles each pattern once
     counting_compiles.clear()
     assert check.check("tool", document, {"xs": ["nope"] * 100}) != ()
-    assert len(counting_compiles) == 65
+    # at most once each (the one program the tiny cache still holds is a hit), never once per item
+    assert 60 <= len(counting_compiles) <= 65
 
 
 def test_the_cache_is_bounded_by_the_estimated_size_not_by_the_count(
@@ -1186,4 +1187,93 @@ def test_a_sweep_of_unknown_keys_over_many_pattern_properties_compiles_each_patt
     check.check("tool", schema, {})  # reads the schema
     counting_compiles.clear()
     assert check.check("tool", schema, {f"u{i}": 1 for i in range(65)}) != ()
-    assert len(counting_compiles) == 65
+    assert 60 <= len(counting_compiles) <= 65
+
+
+def test_a_pattern_in_a_resolved_reference_target_is_checked_up_front() -> None:
+    schema = {
+        "type": "object",
+        "examples": [{"type": "string", "pattern": "(unclosed"}],
+        "properties": {"x": {"$ref": "#/examples/0"}},
+    }
+    check = ArgumentCheck()
+    verdicts = {check.check("tool", schema, call) for call in ({}, {"x": "a"}, {})}
+    (only,) = verdicts
+    assert len(only) == 1 and "not a valid regular expression" in only[0].problem
+
+
+def test_a_pattern_in_an_annotation_nothing_uses_is_not_read_as_a_schema() -> None:
+    schema = {
+        "type": "object",
+        "x-doc": {"pattern": "(unclosed"},
+        "properties": {"a": {"type": "integer"}},
+        "examples": [{"pattern": "(unclosed"}],
+    }
+    check = ArgumentCheck()
+    assert check.readable("tool", schema) is True
+    assert check.check("tool", schema, {"a": 1}) == ()
+    assert check.check("tool", schema, {"a": "s"}) != ()
+
+
+def test_a_pattern_beside_a_draft_7_ref_is_ignored_like_the_ref_siblings() -> None:
+    schema = {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {"s": {"type": "object"}},
+        "$ref": "#/definitions/s",
+        "pattern": "(unclosed",
+    }
+    assert ArgumentCheck().readable("tool", schema) is True
+
+
+def test_a_long_run_of_references_is_read_once_not_once_per_link(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from referencing import _core
+
+    lookups: list[str] = []
+    real = _core.Resolver.lookup
+
+    def counted(self: object, ref: str) -> object:
+        lookups.append(ref)
+        return real(cast("Any", self), ref)
+
+    monkeypatch.setattr(_core.Resolver, "lookup", counted)
+    length = 800
+    defs: dict[str, Any] = {"d0": {"type": "integer"}}
+    for i in range(
+        1, length + 1
+    ):  # terminal first, so a recursive walk would stay shallow
+        defs[f"d{i}"] = {"$ref": f"#/$defs/d{i - 1}"}
+    schema = {
+        "type": "object",
+        "properties": {"x": {"$ref": f"#/$defs/d{length}"}},
+        "$defs": defs,
+    }
+    assert ArgumentCheck().readable("tool", schema) is True
+    ours = [ref for ref in lookups if ref.startswith("#/$defs/d")]
+    assert len(ours) < 10 * length, f"{len(ours)} lookups for {length} links"
+
+
+def test_a_2020_12_reference_into_a_draft_7_resource_is_walked_as_2020_12_too() -> None:
+    """The draft-07 view of ``x`` ignores ``dependentSchemas``; the 2020-12 view that validation uses does not."""
+    schema = {
+        "type": "object",
+        "properties": {"a": {"$ref": "#/$defs/d7/definitions/x"}},
+        "$defs": {
+            "d7": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "definitions": {
+                    "x": {"dependentSchemas": {"trigger": {"$ref": "#/$defs/missing"}}}
+                },
+            }
+        },
+    }
+    check = ArgumentCheck()
+    assert check.readable("tool", schema) is False
+    verdicts = {
+        check.check("tool", schema, call) for call in ({}, {"a": {"trigger": 1}})
+    }
+    (only,) = verdicts
+    assert (
+        len(only) == 1 and "unresolvable reference #/$defs/missing" in only[0].problem
+    )
