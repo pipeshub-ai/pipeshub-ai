@@ -133,6 +133,11 @@ async def test_any_order_probe_decides_as_the_ordered_one(store: Store) -> None:
     await cases.check_any_order_probe_decides_as_the_ordered_one(store)
 
 
+async def test_by_key_walk_and_email_pages(store: Store) -> None:
+    """A by-key window resumes after the last id of the one before, never capped; the email read pages by keyset."""
+    await cases.check_by_key_walk_and_email_pages(store)
+
+
 async def test_three_copies_order(store: Store) -> None:
     """R3-1: an unreadable copy that the scope order meets first never decides which person stands for the content."""
     await cases.check_three_copies_order(store)

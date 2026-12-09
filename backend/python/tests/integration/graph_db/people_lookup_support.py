@@ -659,6 +659,78 @@ async def check_any_order_probe_decides_as_the_ordered_one(store: Store) -> None
         assert (("users", MIXED) in want) and await store.provider.find_nodes_by_emails(org_id, []) == []
 
 
+async def check_by_key_walk_and_email_pages(store: Store) -> None:
+    """On a real store. A by-key window reads a person's candidates in record id order after the ref's ``after``, never
+    capped: windows of 20 over Mallory Many's 61 records resume after the last id of the one before and together are
+    exactly the whole candidate set (each id once, ascending), the last one short. The people lookup's probe, forced
+    onto that walk (an any-order window of 2, by-key windows of 5), still finds her, whose one readable record is the
+    last of 61 by id, and not Hidra. ``find_nodes_by_emails`` paged one node at a time after ``(collection, id)`` gives
+    the same nodes as the whole read, in byte order."""
+    from app.agents.actions.knowledge_graph.ops.entity_filters import (
+        load_entity_access_context,
+    )
+    from app.core.org_context import OrgContext, bind
+    from app.modules.retrieval import entity_permissions as ep
+    from app.modules.retrieval.person_roles import edge_types_for
+
+    world = _with_many_unreadable(lookup_world(), 60)
+    world.records["MMzread"] = _rec("MMzread", ORG_A, "FILE", 1, 1)
+    world.edges.append(Edge("records", "MMzread", "person", MANY, "AUTHORED_BY"))
+    world.grants.append({"kind": "org", "org": ORG_A, "record": "MMzread"})
+    await _load(store, world)
+    org_id = store.org(ORG_A)
+    edges = edge_types_for(AUTHOR)
+    with bind(OrgContext(org_id, token(ARJUN), "user", "jwt", "req-it")):
+        state = {"org_id": org_id, "user_id": token(ARJUN), "graph_provider": store.provider, "filters": {}}
+        context = await load_entity_access_context(state)
+        many = {**ep._person_ref([("person", MANY)], edges)}
+        many["connectorIds"] = context.connector_scope(many["type"], many["id"])
+        key = (many["type"], many["id"])
+        common = {"app_level_connector_ids": many["connectorIds"], "limit_per_entity": 500}
+        provider = store.provider
+        whole = await provider.get_permitted_entity_records([many], org_id, context.user_key, window=500, **common)
+        everything = sorted(r["_key"] for r in whole[key])
+        assert len(everything) == 61 and everything[-1] == "MMzread", everything[-3:]
+        seen, after = [], None
+        for _ in range(10):
+            ref = {**many, **({"after": after} if after else {})}
+            win = (await provider.get_permitted_entity_records(
+                [ref], org_id, context.user_key, window=20, by_key=True, listed=True, **common))[key]
+            keys = [r["_key"] for r in win]
+            assert keys == sorted(keys) and len(keys) == win.window_size <= 20 and not win.capped, keys
+            seen += keys
+            if win.window_size < 20:
+                break
+            after = keys[-1]
+        assert seen == sorted(set(seen)) and set(seen) == set(everything), (len(seen), len(everything))
+        assert len(seen) == 61
+
+        nodes = [("users", u) for u, v in world.users.items() if v["org"] == ORG_A]
+        nodes += [("person", p) for p, v in world.person_nodes.items() if v["org"] == ORG_A]
+        refs = [ep._person_ref([node], edges) for node in nodes]
+        with patch.object(ep, "ANY_ORDER_WINDOW", 2), patch.object(ep, "BY_KEY_WINDOWS", (5,)):
+            walked = await ep.probe_any_readable(provider, context, refs, deadline_seconds=60)
+        assert walked.complete
+        found = {k[1] for k in walked.found}
+        assert ep._person_ref([("person", MANY)], edges)["id"] in found
+        assert ep._person_ref([("person", HIDRA)], edges)["id"] not in found
+
+        addresses = ["priya@acme.test", "sam@acme.test", "mei@acme.test", "lena@acme.test"]
+        every = await provider.find_nodes_by_emails(org_id, addresses)
+        assert len(every) >= 2, every
+        order = [(r["collection"], r["id"]) for r in every]
+        assert order == sorted(order)
+        paged, cursor = [], None
+        for _ in range(len(every) + 2):
+            page = await provider.find_nodes_by_emails(org_id, addresses, limit=1, after=cursor)
+            if not page:
+                break
+            assert len(page) == 1
+            paged.append((page[0]["collection"], page[0]["id"]))
+            cursor = paged[-1]
+        assert paged == order, (paged, order)
+
+
 SCALE_PEOPLE = 200
 
 

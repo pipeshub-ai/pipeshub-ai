@@ -154,6 +154,7 @@ describe('appliedFiltersFromNodes', () => {
 
 describe('replayComposerFilters (TS-UIC-05)', () => {
   const composer = () => useComposerFiltersStore.getState();
+  const everyone = () => true;
   beforeEach(() => useComposerFiltersStore.setState({ bySlot: {} }));
 
   it('replays the latest question as chips', () => {
@@ -169,7 +170,7 @@ describe('replayComposerFilters (TS-UIC-05)', () => {
         },
       },
       { messageType: 'bot_response' },
-    ]);
+    ], everyone);
     expect(composer().get('s1').people).toEqual([{ id: 'u-priya', name: 'Priya Shah' }]);
   });
 
@@ -177,17 +178,39 @@ describe('replayComposerFilters (TS-UIC-05)', () => {
     replayComposerFilters('s1', [
       { messageType: 'user_query', appliedFilters: { apps: [], kb: [], people: [{ roles: ['author'], ids: ['u-arjun'], labels: ['Arjun Rao'] }] } },
       { messageType: 'user_query' },
-    ]);
+    ], everyone);
     expect(composer().get('s1').people).toEqual([]);
   });
 
   it("another person's shared turn (people removed by the server) replays no filter", () => {
-    replayComposerFilters('s1', [{ messageType: 'user_query', appliedFilters: { apps: [], kb: [] } }]);
+    replayComposerFilters('s1', [{ messageType: 'user_query', appliedFilters: { apps: [], kb: [] } }], everyone);
     expect(composer().get('s1').people).toEqual([]);
   });
 
   it('replays into the slot it was given only', () => {
-    replayComposerFilters('s1', [{ messageType: 'user_query', appliedFilters: { apps: [], kb: [], people: [{ roles: ['author'], ids: ['u-arjun'], labels: ['Arjun Rao'] }] } }]);
+    replayComposerFilters('s1', [{ messageType: 'user_query', appliedFilters: { apps: [], kb: [], people: [{ roles: ['author'], ids: ['u-arjun'], labels: ['Arjun Rao'] }] } }], everyone);
     expect(composer().get('s2').people).toEqual([]);
+  });
+
+  it("replays the viewer's own latest question, not a newer one another person asked", () => {
+    const people = (id: string) => [{ roles: ['author'], ids: [id], labels: [id] }];
+    replayComposerFilters(
+      's1',
+      [
+        { _id: 'q1', messageType: 'user_query', appliedFilters: { apps: [], kb: [], people: people('mine') } },
+        { _id: 'q2', messageType: 'user_query', appliedFilters: { apps: [], kb: [], people: people('theirs') } },
+      ],
+      (msg) => msg._id === 'q1',
+    );
+    expect(composer().get('s1').people).toEqual([{ id: 'mine', name: 'mine' }]);
+  });
+
+  it('replays nothing when none of the questions is the viewer\'s own', () => {
+    replayComposerFilters(
+      's1',
+      [{ _id: 'q2', messageType: 'user_query', appliedFilters: { apps: [], kb: [], people: [{ roles: ['author'], ids: ['theirs'], labels: ['theirs'] }] } }],
+      () => false,
+    );
+    expect(composer().get('s1').people).toEqual([]);
   });
 });

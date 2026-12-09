@@ -13297,7 +13297,7 @@ components:
                 authorIds:
                   type: array
                   nullable: true
-                  description: The author ids the listing used (the cursor's, when one was sent) that are a user or person of your organization; an id that is not is left out. Absent or `null` when none.
+                  description: The author ids the listing used (the cursor's, when one was sent), as sent, whether or not an id names anyone. Absent or `null` when none.
                   items:
                     type: string
                 indexingStatus:

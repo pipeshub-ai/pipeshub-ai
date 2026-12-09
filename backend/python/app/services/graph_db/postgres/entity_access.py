@@ -141,6 +141,28 @@ _PERSON_ANY_ORDER_SQL = """/* pipeshub:graph.get_entity_candidate_records_person
                 LIMIT $6"""
 
 
+# ``by_key``: a person's candidate records in id order (byte order) after the cursor $11, the first $6 of them. The
+# cursor and the order apply to the edges' ids, before any record is read, so the plan can sort the ids and read
+# records only until the limit: no candidate count bounds the walk. A record linked twice comes back once per link,
+# which only shortens the window. The filters and the other parameters are ``_PERSON_ANY_ORDER_SQL``'s.
+_PERSON_BY_KEY_SQL = (
+    _PERSON_ANY_ORDER_SQL
+    .replace("get_entity_candidate_records_person_any */", "get_entity_candidate_records_person_by_key */")
+    .replace("AND p.doc->>'orgId' = $2 AND e.doc->>'edgeType' = ANY($8::text[])\n",
+             "AND p.doc->>'orgId' = $2 AND e.doc->>'edgeType' = ANY($8::text[])\n"
+             "                      AND ($11::text IS NULL OR e.from_id COLLATE \"C\" > $11::text COLLATE \"C\")\n")
+    .replace("AND p.doc->>'orgId' = $2 AND e.doc->>'edgeType' = ANY($9::text[])) l",
+             "AND p.doc->>'orgId' = $2 AND e.doc->>'edgeType' = ANY($9::text[])\n"
+             "                      AND ($11::text IS NULL OR e.to_id COLLATE \"C\" > $11::text COLLATE \"C\")) l")
+    .replace("                LIMIT $6", "                ORDER BY l.id COLLATE \"C\" LIMIT $6")
+    # The edges' ids are read first and once (MATERIALIZED), then each record by its key: without statistics the
+    # planner would join the two as a nested loop over every record of the org.
+    .replace("*/ SELECT r.id, r.doc FROM (", "*/ WITH l AS MATERIALIZED (")
+    .replace(") l\n                JOIN graph.nodes r", ")\n                SELECT r.id, r.doc FROM l JOIN graph.nodes r")
+)
+assert _PERSON_BY_KEY_SQL.count("$11") == 4 and "WITH l AS MATERIALIZED (" in _PERSON_BY_KEY_SQL and "FROM l JOIN graph.nodes r" in _PERSON_BY_KEY_SQL and _PERSON_BY_KEY_SQL.count("ORDER BY l.id") == 1
+
+
 # ``listed``: the same read over the records the Knowledge listing shows, indexed or not (no placeholder, no internal
 # record), in place of the indexed ones.
 _INDEXED_RECORD = "AND (r.doc->>'indexingStatus' = 'COMPLETED' OR coalesce((r.doc->>'hasIndexedCopy')::boolean, false))"
@@ -158,16 +180,23 @@ def _listed_variant(sql: str, tag: str) -> str:
 
 
 _PERSON_ANY_ORDER_LISTED_SQL = _listed_variant(_PERSON_ANY_ORDER_SQL, "person_any")
+_PERSON_BY_KEY_LISTED_SQL = _listed_variant(_PERSON_BY_KEY_SQL, "person_by_key")
 
 
 class EntityAccessMixin(PgBase):
     # ---- the records of an entity ------------------------------------------------------------------------------
     async def _scan(self, tx: Tx, org: str, org_id: str, typ: str, ref: dict, record_types: list[str] | None, within: list | None, offset: int, limit: int,
-                    *, any_order: bool = False, listed: bool = False) -> tuple[list, bool]:
+                    *, any_order: bool = False, by_key: bool = False, listed: bool = False) -> tuple[list, bool]:
         """One page of the live records of the org that ``ref`` links to, newest first, from at most ``ENTITY_CANDIDATE_SCAN_CAP`` found; whether the cap was reached.
         A record found by its own name is shown whether or not its content is indexed, the others only when it is. ``any_order``: the first ``limit`` candidates
         in no set order from offset 0, never capped (see ``get_permitted_entity_records``). ``listed``: the listing's records,
-        indexed or not (``check_window_mode`` admits it only with a person ref in an any-order window)."""
+        indexed or not (``check_window_mode`` admits it only with a person ref in an any-order or by-key window). ``by_key``: the first ``limit``
+        candidates in record id order after the ref's ``after``, never capped."""
+        if by_key:
+            rows = await tx.fetch(_PERSON_BY_KEY_LISTED_SQL if listed else _PERSON_BY_KEY_SQL, org, org_id, ref["connectorIds"], list(record_types) if record_types else None,
+                                  _j(within) if within is not None else None, limit, ref["userIds"], ref["outTypes"], ref["inTypes"], ref["personIds"],
+                                  ref.get("after"))
+            return [(r["id"], _doc(r["doc"])) for r in rows if r["id"]], False
         if any_order and typ == PERSON_ENTITY_TYPE:
             rows = await tx.fetch(_PERSON_ANY_ORDER_LISTED_SQL if listed else _PERSON_ANY_ORDER_SQL, org, org_id, ref["connectorIds"], list(record_types) if record_types else None,
                                   _j(within) if within is not None else None, limit, ref["userIds"], ref["outTypes"], ref["inTypes"], ref["personIds"])
@@ -244,10 +273,10 @@ class EntityAccessMixin(PgBase):
     async def get_permitted_entity_records(self, refs: list[dict[str, Any]], org_id: str, user_key: str, *, app_level_connector_ids: list[str],
                                            record_types: list[str] | None = None, limit_per_entity: int = 20, offset: int = 0, window: int = 200,
                                            timeout_seconds: float | None = None, within: list[dict[str, list[str]]] | None = None,
-                                           any_order: bool = False, listed: bool = False) -> dict[tuple[str, str], PermittedEntityRows]:
+                                           any_order: bool = False, by_key: bool = False, listed: bool = False) -> dict[tuple[str, str], PermittedEntityRows]:
         """The window ``[offset, offset + window)`` of each entity's candidates, walked in order for up to ``limit_per_entity`` rows the user may read: one in a
         connector of ``app_level_connector_ids``, or one the user holds a permission role on. A user the graph does not know gets no rows. ``timeout_seconds`` is not applied."""
-        check_window_mode(refs, offset=offset, any_order=any_order, listed=listed)
+        check_window_mode(refs, offset=offset, any_order=any_order, by_key=by_key, listed=listed)
         org = current_org_id()
         if not refs or not org_id or not user_key:
             return {}
@@ -262,7 +291,7 @@ class EntityAccessMixin(PgBase):
                     if not await tx.fetchval("/* pipeshub:graph.get_permitted_entity_records_user */ SELECT count(*) FROM graph.nodes WHERE org_id = $1 AND coll = 'users' AND id = $2", org, user_key):
                         return None
                     found, capped = await self._scan(tx, org, org_id, typ, ref, record_types, scopes, max(0, offset), max(1, window), any_order=any_order,
-                                                    listed=listed)
+                                                    by_key=by_key, listed=listed)
                     hits = []
                     roles: dict[str, Any] = {}
                     for pos, (rid, doc) in enumerate(found):
@@ -298,17 +327,17 @@ class EntityAccessMixin(PgBase):
         app-level that they hold a grant on (their own, a group's or role's, their team's, the organization's; the source account's only in its connector), and what
         inherits from them (through record groups, from a group not hiding its children)."""
         org = current_org_id()
-        user = await self.get_user_by_user_id(user_id, raise_on_error=True)
+        user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
         if not user:
             return None
         uk = user["id"]
         want, skip = list(source_ids or []), sorted(exclude_app_ids)
 
         async def go(tx: Tx) -> dict[str, Any]:
-            linked = await tx.fetch("""/* pipeshub:graph.get_entity_access_context_principals */ SELECT e.to_coll, e.to_id, e.doc->>'connectorId' AS cid FROM graph.edges e
-                JOIN graph.nodes s ON s.org_id = e.org_id AND s.coll = e.to_coll AND s.id = e.to_id AND coalesce(s.doc->>'state', '') <> 'withdrawn'
-                WHERE e.org_id = $1 AND e.coll = 'authenticatedAs' AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll IN ('users', 'sourceAccounts')""", org, uk)
-            principals = [("users", uk, None), *((r["to_coll"], r["to_id"], r["cid"]) for r in linked)]
+            linked = await tx.fetch("""/* pipeshub:graph.get_entity_access_context_principals */ SELECT e.to_id, e.doc->>'connectorId' AS cid FROM graph.edges e
+                JOIN graph.nodes s ON s.org_id = e.org_id AND s.coll = 'users' AND s.id = e.to_id
+                WHERE e.org_id = $1 AND e.coll = 'authenticatedAs' AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll = 'users'""", org, uk)
+            principals = [(uk, None), *((r["to_id"], r["cid"]) for r in linked)]
             rows = await tx.fetch("""/* pipeshub:graph.get_entity_access_context_apps */ SELECT DISTINCT a.id, a.doc FROM graph.nodes a WHERE a.org_id = $1 AND $1 = $3 AND a.coll = 'apps' AND a.id IN (
                   SELECT e.to_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'userAppRelation' AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll = 'apps'
                   UNION SELECT t.to_id FROM graph.edges p JOIN graph.nodes tm ON tm.org_id = p.org_id AND tm.coll = 'teams' AND tm.id = p.to_id
@@ -327,18 +356,18 @@ class EntityAccessMixin(PgBase):
                 AND ((cardinality($8::text[]) = 0 AND NOT coalesce((a.doc->>'isHidden')::boolean, false)) OR a.id = ANY($8::text[])) AND NOT a.id = ANY($9::text[]) ORDER BY a.id""".replace(
                                       "__LIMIT_ADMITS__", access_sql.limit_admits("a", "$1", "$10", "$2")).replace(       # a limited app: whom its limit admits, whatever edges exist
                                       "__L_OF_ORG__", access_sql.app_of_org("l", "$3")).replace("__A_OF_ORG__", access_sql.app_of_org("a", "$3")),
-                                  org, uk, org_id, _KB, _RETIRED, list(TEAM_GRANT_ROLES), [cid for _, _, cid in principals if cid], want, skip, user_id)
+                                  org, uk, org_id, _KB, _RETIRED, list(TEAM_GRANT_ROLES), [cid for _, cid in principals if cid], want, skip, user_id)
             apps = [{"id": r["id"], **{k: _doc(r["doc"]).get(k) for k in ("name", "type", "permissionModel")}} for r in rows]
             levels = [a["id"] for a in apps if (a["type"] or "") != _KB and (a["permissionModel"] or "") != PermissionModel.APP_LEVEL.value]
-            seeds = await tx.fetch("""/* pipeshub:graph.get_entity_access_context_seeds */ WITH pr AS (SELECT * FROM unnest($3::text[], $4::text[], $7::text[]) AS p(uid, cid, ucoll)),
+            seeds = await tx.fetch("""/* pipeshub:graph.get_entity_access_context_seeds */ WITH pr AS (SELECT * FROM unnest($3::text[], $4::text[]) AS p(uid, cid)),
                 reach AS (
-                  SELECT e.to_id AS rg, pr.cid FROM pr JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'permission' AND e.from_coll = pr.ucoll AND e.from_id = pr.uid
+                  SELECT e.to_id AS rg, pr.cid FROM pr JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'permission' AND e.from_coll = 'users' AND e.from_id = pr.uid
                     AND e.to_coll = 'recordGroups' AND e.doc->>'type' = 'USER'
-                  UNION ALL SELECT g.to_id, pr.cid FROM pr JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'permission' AND e.from_coll = pr.ucoll AND e.from_id = pr.uid
+                  UNION ALL SELECT g.to_id, pr.cid FROM pr JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'permission' AND e.from_coll = 'users' AND e.from_id = pr.uid
                     AND e.to_coll IN ('groups', 'roles') AND e.doc->>'type' = 'USER'
                     JOIN graph.nodes m ON m.org_id = e.org_id AND m.coll = e.to_coll AND m.id = e.to_id
                     JOIN graph.edges g ON g.org_id = $1 AND g.coll = 'permission' AND g.from_coll = e.to_coll AND g.from_id = m.id AND g.to_coll = 'recordGroups'
-                  UNION ALL SELECT g.to_id, pr.cid FROM pr JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'permission' AND e.from_coll = pr.ucoll AND e.from_id = pr.uid
+                  UNION ALL SELECT g.to_id, pr.cid FROM pr JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'permission' AND e.from_coll = 'users' AND e.from_id = pr.uid
                     AND e.to_coll = 'teams' AND e.doc->>'type' = 'USER'
                     JOIN graph.nodes m ON m.org_id = e.org_id AND m.coll = 'teams' AND m.id = e.to_id
                     JOIN graph.edges g ON g.org_id = $1 AND g.coll = 'permission' AND g.from_coll = 'teams' AND g.from_id = m.id AND g.to_coll = 'recordGroups' AND g.doc->>'type' = 'TEAM'
@@ -348,7 +377,7 @@ class EntityAccessMixin(PgBase):
                 SELECT DISTINCT rg.id, coalesce((rg.doc->>'hideChildren')::boolean, false) AS hide, rg.doc->>'connectorId' AS cid FROM reach JOIN graph.nodes rg ON rg.org_id = $1 AND rg.coll = 'recordGroups' AND rg.id = reach.rg
                 WHERE rg.doc->>'orgId' = $5 AND coalesce((rg.doc->>'isDeleted')::boolean, false) = false AND rg.doc->>'connectorId' = ANY($6::text[])
                   AND (reach.cid IS NULL OR rg.doc->>'connectorId' = reach.cid)""",
-                                    org, uk, [p for _, p, _ in principals], [c for _, _, c in principals], org_id, levels, [k for k, _, _ in principals])
+                                    org, uk, [p for p, _ in principals], [c for _, c in principals], org_id, levels)
             roots = [r for r in seeds if not r["hide"]]
             # The walk stays inside each seed's connector.
             nested = await tx.fetch("""/* pipeshub:graph.get_entity_access_context_nested */ WITH RECURSIVE w(id, cid, depth) AS (

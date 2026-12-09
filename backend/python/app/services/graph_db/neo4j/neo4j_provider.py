@@ -27648,7 +27648,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
               }}"""
 
     def _permitted_entity_records_cypher(
-        self, entity_type: str, *, role_test: bool = True, any_order: bool = False, listed: bool = False,
+        self, entity_type: str, *, role_test: bool = True, any_order: bool = False, by_key: bool = False,
+        listed: bool = False,
     ) -> str:
         walk = self._permitted_entity_walk_cypher(role_test=role_test)
         record_filter = self._ENTITY_LISTED_RECORD_FILTER if listed else self._ENTITY_CANDIDATE_RECORD_FILTER
@@ -27661,6 +27662,28 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
               OPTIONAL MATCH (rec:Record {{id: ref.id}})
               WHERE $offset = 0 AND {self._ENTITY_RECORD_TITLE_FILTER}
                 AND {self._ENTITY_WITHIN_FILTER}
+              WITH collect(rec) AS win, u
+              {walk}
+              RETURN hits, size(win) AS window_size, false AS capped
+            }}
+            RETURN ref.id AS id, hits, window_size, capped
+            """
+
+        if by_key:
+            # Record id order after the ref's cursor: a top-k sort, so only $window candidates are held however many
+            # the person has, and the next window resumes after the last id.
+            return f"""
+            MATCH (u:User {{id: $user_key}})
+            UNWIND $refs AS ref
+            CALL {{
+              WITH ref, u
+              {self._entity_candidate_match(entity_type)}
+              WHERE {record_filter}
+                AND {self._ENTITY_WITHIN_FILTER}
+                AND (ref.after IS NULL OR rec.id > ref.after)
+              WITH DISTINCT rec, u
+              ORDER BY rec.id
+              LIMIT $window
               WITH collect(rec) AS win, u
               {walk}
               RETURN hits, size(win) AS window_size, false AS capped
@@ -27860,10 +27883,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         timeout_seconds: float | None = None,
         within: list[dict[str, list[str]]] | None = None,
         any_order: bool = False,
+        by_key: bool = False,
         listed: bool = False,
     ) -> dict[tuple[str, str], PermittedEntityRows]:
         """See :meth:`IGraphDBProvider.get_permitted_entity_records`."""
-        check_window_mode(refs, offset=offset, any_order=any_order, listed=listed)
+        check_window_mode(refs, offset=offset, any_order=any_order, by_key=by_key, listed=listed)
         if not refs or not org_id or not user_key:
             return {}
         if not self.client:
@@ -27879,7 +27903,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             role_test = any(not app_level.issuperset(ref["connectorIds"]) for ref in typed_refs)
             return await self.client.execute_query(
                 self._permitted_entity_records_cypher(
-                    entity_type, role_test=role_test, any_order=any_order, listed=listed,
+                    entity_type, role_test=role_test, any_order=any_order, by_key=by_key, listed=listed,
                 ),
                 parameters={
                     "refs": typed_refs,
@@ -28090,7 +28114,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         )
         return [dict(row) for row in rows or [] if row.get("id")]
 
-    async def find_nodes_by_emails(self, org_id: str, emails: Sequence[str]) -> list[dict[str, Any]]:
+    async def find_nodes_by_emails(
+        self, org_id: str, emails: Sequence[str], *, limit: int | None = None, after: tuple[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.find_nodes_by_emails`."""
         wanted = sorted({e for e in emails or () if e})
         if not org_id or not wanted:
@@ -28099,14 +28125,18 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             raise RuntimeError("Neo4j client is not connected")
         person = collection_to_label(CollectionNames.PEOPLE.value)
         match = "n.orgId = $org_id AND toLower(trim(coalesce(n.email, ''))) IN $emails"
+
+        def keyset(coll: str) -> str:
+            return f"($ac IS NULL OR $ac < ${coll} OR ($ac = ${coll} AND n.id > $aid))"
+
         rows = await self.client.execute_query(
             f"""
             CALL {{
-                MATCH (n:User) WHERE {match}
+                MATCH (n:User) WHERE {match} AND {keyset("users")}
                 WITH n ORDER BY n.id LIMIT $limit
                 RETURN n, $users AS collection
                 UNION
-                MATCH (n:{person}) WHERE {match}
+                MATCH (n:{person}) WHERE {match} AND {keyset("people")}
                 WITH n ORDER BY n.id LIMIT $limit
                 RETURN n, $people AS collection
             }}
@@ -28115,7 +28145,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             ORDER BY collection, id LIMIT $limit
             """,
             parameters={
-                "org_id": org_id, "emails": wanted, "limit": EMAIL_NODES_MAX,
+                "org_id": org_id, "emails": wanted, "limit": max(1, EMAIL_NODES_MAX if limit is None else limit),
+                "ac": after[0] if after else None, "aid": after[1] if after else None,
                 "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value,
             },
         )

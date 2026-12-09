@@ -44,7 +44,7 @@ from app.connectors.sources.localKB.handlers.kh_search import (
     at_least_shown,
     search_page,
 )
-from app.core.org_context import for_org, org_of
+from app.core.org_context import for_org
 from app.exceptions.graph_db_exceptions import (
     KnowledgeHubListingBusy,
     KnowledgeHubListingNotReady,
@@ -1005,9 +1005,8 @@ class KnowledgeHubService:
                 updated_at=updated_at, size=size,
                 sort_by=sort_by, sort_order=sort_order,
             )
-            if applied_filters.authorIds:
-                # Spec: an id that is no user or person of this org resolves to nothing and is not echoed (another org's and a made-up one alike).
-                applied_filters.authorIds = await self._resolved_author_ids(org_id, applied_filters.authorIds)
+            # ``authorIds`` is echoed as sent (format-checked, distinct, at most 20 by the route): no lookup of whether an id
+            # names anyone, so the echo depends only on the request.
 
             # Build filters info (without available filters initially)
             filters_info = FiltersInfo(applied=applied_filters)
@@ -1256,14 +1255,6 @@ class KnowledgeHubService:
         except Exception as e:
             self.logger.error(f"Failed to get available filters: {e}")
             return AvailableFilters()
-
-    async def _resolved_author_ids(self, org_id: str, author_ids: list[str]) -> list[str]:
-        """The ids among ``author_ids`` that are a user or a person node of ``org_id``, in their order. A failed read raises."""
-        found: set[str] = set()
-        for collection in (CollectionNames.USERS.value, CollectionNames.PEOPLE.value):
-            docs = await self.graph_provider.get_nodes_by_field_in(collection, "_key", list(author_ids), raise_on_error=True)
-            found |= {str(d.get("_key") or d.get("id")) for d in docs or [] if org_of(d) == org_id and (d.get("_key") or d.get("id"))}
-        return [i for i in author_ids if i in found]
 
     async def _get_permissions(
         self,

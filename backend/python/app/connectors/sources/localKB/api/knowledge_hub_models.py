@@ -3,7 +3,7 @@
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from app.services.graph_db.common.utils import KB_MAX_FOLDER_DEPTH
 
@@ -176,7 +176,7 @@ class AppliedFilters(BaseModel):
     recordTypes: Optional[List[str]] = Field(None, description="Applied record type filters")
     origins: Optional[List[str]] = Field(None, description="Applied origin filters")
     connectorIds: Optional[List[str]] = Field(None, description="Applied connector instance ID filters")
-    authorIds: Optional[list[str]] = Field(None, description="Applied author filters: the ids sent that are a user or person of the caller's organization")
+    authorIds: Optional[list[str]] = Field(None, description="Applied author filters: the ids sent, as sent")
     indexingStatus: Optional[List[str]] = Field(None, description="Applied indexing status filters")
     createdAt: Optional[DateRangeFilter] = Field(None, description="Applied created date range")
     updatedAt: Optional[DateRangeFilter] = Field(None, description="Applied updated date range")
@@ -186,6 +186,14 @@ class AppliedFilters(BaseModel):
 
     class Config:
         exclude_none = True
+
+    @model_serializer(mode="wrap")
+    def _omit_unsent_author_ids(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # A listing without an author filter answers exactly as before the filter existed: no ``authorIds`` key.
+        data = handler(self)
+        if self.authorIds is None:
+            data.pop("authorIds", None)
+        return data
 
 class FiltersInfo(BaseModel):
     """Response model for filters information"""

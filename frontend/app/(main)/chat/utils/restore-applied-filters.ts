@@ -103,15 +103,17 @@ export function appliedFiltersFromNodes(nodes: AppliedFilterNode[]): AppliedFilt
 }
 
 /**
- * Put a loaded conversation's "Answer only from" filters back in its composer: from its latest
- * question, as it was sent. A question with none means the person had removed them. A slot the
- * person already changed in this session is left as it is.
+ * Put a loaded conversation's "Answer only from" filters back in its composer: from the latest question the viewer
+ * asked, as it was sent. A question with none means the person had removed them. Another person's question in a
+ * shared chat is never replayed, nor does it clear the viewer's own filters (`isOwnQuestion`). A slot the person
+ * already changed in this session is left as it is.
  */
-export function replayComposerFilters(
+export function replayComposerFilters<M extends { _id?: string; messageType?: string; appliedFilters?: AppliedFilters | null }>(
   slotId: string,
-  messages: ReadonlyArray<{ _id?: string; messageType?: string; appliedFilters?: AppliedFilters | null }>,
+  messages: ReadonlyArray<M>,
+  isOwnQuestion: (message: M) => boolean,
 ): void {
-  const last = [...messages].reverse().find((msg) => msg.messageType === 'user_query');
+  const last = [...messages].reverse().find((msg) => msg.messageType === 'user_query' && isOwnQuestion(msg));
   // The question's id lets a refetch (invalidateConversation) replay a newer question asked elsewhere.
   useComposerFiltersStore.getState().replay(slotId, last?.appliedFilters ?? null, last?._id ?? (last ? '' : undefined));
 }
@@ -119,12 +121,13 @@ export function replayComposerFilters(
 /**
  * The latest question in `messages` was asked from this device (its answer just landed): mark it replayed, so a
  * refetch of the same question does not put back a filter the person removed since. Only a newer question, asked
- * elsewhere, replays.
+ * elsewhere, replays. Like the replay, it looks only at the viewer's own questions (`isOwnQuestion`).
  */
-export function noteQuestionsSentHere(
+export function noteQuestionsSentHere<M extends { _id?: string; messageType?: string }>(
   slotId: string,
-  messages: ReadonlyArray<{ _id?: string; messageType?: string }>,
+  messages: ReadonlyArray<M>,
+  isOwnQuestion: (message: M) => boolean,
 ): void {
-  const last = [...messages].reverse().find((msg) => msg.messageType === 'user_query');
+  const last = [...messages].reverse().find((msg) => msg.messageType === 'user_query' && isOwnQuestion(msg));
   if (last?._id) useComposerFiltersStore.getState().markReplayed(slotId, last._id);
 }

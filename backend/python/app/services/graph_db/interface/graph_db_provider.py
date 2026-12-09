@@ -10216,6 +10216,7 @@ class IGraphDBProvider(ABC):
         timeout_seconds: float | None = None,
         within: list[dict[str, list[str]]] | None = None,
         any_order: bool = False,
+        by_key: bool = False,
         listed: bool = False,
     ) -> "dict[tuple[str, str], PermittedEntityRows]":
         """One window of each entity's candidate records, filtered inside the
@@ -10265,7 +10266,16 @@ class IGraphDBProvider(ABC):
                 entity has. Only ``offset`` 0 is allowed. For an existence
                 check: a row found is a candidate, and a ``window_size`` below
                 ``window`` means every candidate was read. ``capped`` is False.
-            listed: Person refs in an ``any_order`` window only (else
+            by_key: Person refs only. Each ref's candidates in record id order
+                (the store's string order), after the id the ref gives as
+                ``after`` (none: from the start), the first ``window`` of
+                them, with no scan cap: a ref's whole candidate set can be
+                walked window by window, each resuming after the last id of the
+                one before (the ``_key`` of the last row of the window). Only
+                ``offset`` 0 is allowed, and not with ``any_order``. A
+                ``window_size`` below ``window`` means every candidate was
+                read. ``capped`` is False.
+            listed: Person refs in an ``any_order`` or ``by_key`` window only (else
                 ``ValueError``). The candidates are the records the Knowledge
                 listing shows (live, never a placeholder or an internal
                 record) whether or not their content is indexed, in place of
@@ -10345,15 +10355,17 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
-    async def find_nodes_by_emails(self, org_id: str, emails: Sequence[str]) -> list[dict[str, Any]]:
-        """The user and person nodes of ``org_id`` whose email, trimmed and lower-cased, is one of ``emails`` (given
-        trimmed and lower-cased), in one read. No permission check and no active-member filter, as
-        :meth:`find_named_nodes`. At most ``EMAIL_NODES_MAX`` (``graph_db.common.utils``) rows are read: a caller
-        that gets that many must not take them as all.
+    async def find_nodes_by_emails(
+        self, org_id: str, emails: Sequence[str], *, limit: int | None = None, after: tuple[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """One page of the user and person nodes of ``org_id`` whose email, trimmed and lower-cased, is one of
+        ``emails`` (given trimmed and lower-cased). No permission check and no active-member filter, as
+        :meth:`find_named_nodes`. At most ``limit`` rows (``EMAIL_NODES_MAX``, ``graph_db.common.utils``, when None)
+        are read: a caller that gets that many reads the next page with ``after`` and does not take one page as all.
 
         Returns:
             ``{"id", "collection", "fullName", "firstName", "lastName", "email"}`` ordered by collection, then id
-            (byte order). No ``emails`` reads nothing.
+            (byte order), after the ``(collection, id)`` keyset ``after`` when given. No ``emails`` reads nothing.
 
         Raises:
             Exception: on any query failure; never answered as "no one".

@@ -883,7 +883,7 @@ function ChatContent() {
         if (lastFiltered?.appliedFilters) {
           restoreAppliedFilters(lastFiltered.appliedFilters, Boolean(historyAndShareAgentId), projectId);
         }
-        replayComposerFilters(activeSlotId, messages);
+        replayComposerFilters(activeSlotId, messages, (msg) => chatExtension.history.restoresFiltersOf(msg, { isOwner }));
 
         const { messages: formattedMessages, unansweredAskUserQuestion } = loadHistoricalMessages(messages, {
           runInProgress: detail.conversation.status === 'Inprogress',

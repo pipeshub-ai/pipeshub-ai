@@ -2,16 +2,17 @@
 chat composer and for the Knowledge listing's Author filter.
 
 The read never enumerates what the caller can read: the directory is read by the name's text (``find_named_nodes``,
-the same match ``find_people_linked_to_records`` makes, paged), then each node the name rules could name is probed
-for one record the caller can read that links it by one of the asked roles (``entity_permissions.probe_any_readable``:
-any such record decides, so a person with many records costs one window of them, not a walk of all).
-The name rules of the people filter (``people_filter._named_users`` and ``_named_persons``: an exact name or email
-before a prefix, from 3 characters, every user of a matched email) are applied only to the nodes the probe found
-readable (the users sharing a listed person's email are read after that check, ``EMAILS_PER_READ`` addresses a
-read), and the cut to ``limit`` comes last, so who is listed, and in what order, is the answer of the same world
-with every record the caller cannot read deleted. No cap is counted before the access check. The whole lookup runs
-under one deadline (``DEADLINE_SECONDS``); when the deadline, or a store's scan cap, leaves any node undecided the
-lookup fails with the generic "try again" error, never a part of the list.
+the same match ``find_people_linked_to_records`` makes), page by page, with the members that share a named member's
+email (``find_nodes_by_emails``, page by page). Those reads cost no access check. A node is listed only when it links by one of the
+asked roles to a record the caller can read (``entity_permissions.probe_any_readable``: any such record decides, over
+all of the node's records however many). The name rules of the people filter (``people_filter._named_users`` and
+``_named_persons``: an exact name or email before a prefix, from 3 characters, every user of a matched email) apply
+to readable nodes only, so the nodes an exact rule names are probed first. The rest are probed in the answer's order
+(the caller first, then by name and id), one whole person at a time, and the probing stops once ``limit`` people are
+listed ahead of every person not yet probed (``_Walk``). So who is listed, and in what order, is the answer of the
+same world with every record the caller cannot read deleted, and the cost follows the people listed, not the people
+the name matches. No count of anything the caller cannot read is taken: only the deadline (``DEADLINE_SECONDS``, one
+for the whole lookup) stops it, and then the lookup fails with the generic "try again" error, never a part of the list.
 """
 from __future__ import annotations
 
@@ -31,12 +32,10 @@ from app.modules.retrieval.entity_permissions import (
 )
 from app.modules.retrieval.people_filter import (
     _email,
-    _named_persons,
-    _named_users,
     _words,
 )
 from app.modules.retrieval.person_roles import edge_types_for
-from app.services.graph_db.common.utils import EMAIL_NODES_MAX, is_full_address
+from app.services.graph_db.common.utils import is_full_address
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -48,17 +47,17 @@ MAX_LIMIT = 20
 # One deadline for the whole lookup: the directory pages, the email reads and the probe. Past it the lookup fails.
 DEADLINE_SECONDS = 3.0
 DIRECTORY_PAGE = 1000
-# Memory guard on the directory read; past it the lookup fails as at the deadline, never with a part of the list.
-MAX_DIRECTORY_NODES = 50_000
-# Addresses asked of the store in one read when the people listed widen to every user of their email.
+# Addresses asked of the store in one read when the people listed widen to every user of their email, and the users
+# read per page of that read.
 EMAILS_PER_READ = 200
+EMAIL_PAGE = 1000
 
 _USERS = CollectionNames.USERS.value
 _PEOPLE = CollectionNames.PEOPLE.value
 
 
 class PeopleLookupUndecided(PermissionVerificationUnavailableError):
-    """The lookup could not decide every node the name may name (deadline, a store's scan cap or the memory guard).
+    """The lookup could not decide every node the name may name before the deadline.
     Answered as the generic "try again" error, never as no one or as a part of the list."""
 
 
@@ -89,14 +88,14 @@ async def lookup_readable_people(
     """``[{id, name, isCurrentUser}]`` of the people ``q`` names (a name prefix, or a whole email) who are linked by
     one of ``roles`` to a record the caller can read inside ``context``: the caller first, then by name; at most
     ``limit``. Empty when no one is, or when ``q`` is shorter than ``MIN_QUERY_CHARS``. A lookup that cannot decide
-    every node it reads raises rather than answer in part.
+    every person it could list raises rather than answer in part.
 
     ``caller_nodes`` are the caller's own ``(collection, id)`` nodes, which mark ``isCurrentUser``.
 
     Raises:
         ValueError: the context has no org (before any read).
         PermissionVerificationUnavailableError: a graph read or the access check failed. Never read as "no one".
-        PeopleLookupUndecided: the deadline or a scan cap left a node undecided.
+        PeopleLookupUndecided: the deadline left a person undecided.
     """
     if not context.org_id:
         raise ValueError("A people lookup needs an org")
@@ -104,52 +103,183 @@ async def lookup_readable_people(
     if len(asked) < MIN_QUERY_CHARS or not context.app_ids:
         return []
     deadline = time.monotonic() + DEADLINE_SECONDS
-    nodes = await _readable_named(graph_provider, context, asked.lower(), edge_types_for(roles), deadline)
-    mine = set(caller_nodes)
-    shown = [entry for group in _people(nodes) if (entry := _entry(group, mine)) is not None]
-    # The cut comes after the access check, so a readable person is never dropped for people the caller cannot see.
-    shown.sort(key=lambda p: (not p["isCurrentUser"], p["name"].casefold(), p["id"]))
-    return shown[: max(1, min(limit, MAX_LIMIT))]
+    wanted = asked.lower()
+    walk = _Walk(graph_provider, context, wanted, edge_types_for(roles), set(caller_nodes), deadline)
+    return await walk.first(max(1, min(limit, MAX_LIMIT)))
 
 
-async def _readable_named(
-    graph: IGraphDBProvider, context: EntityAccessContext, wanted: str, edge_types: list[str], deadline: float,
-) -> list[dict[str, Any]]:
-    """The nodes ``wanted`` names among those linked to a readable record: the people filter's answer for the same
-    name, read from the name's side instead of the readable records' side."""
-    fragment = wanted if "@" in wanted else wanted.split(" ")[0]
-    rows = await _directory(graph, context.org_id, fragment, deadline)
-    users = [r for r in rows if r["collection"] == _USERS]
-    persons = [r for r in rows if r["collection"] == _PEOPLE]
-    # Every node any reading of the rules could name: exact and prefix hits alike, so an exact hit the caller cannot
-    # read never hides a prefix hit they can.
-    candidates = [r for r in users if _could_name_user(r, wanted)]
-    candidates += [r for r in persons if _could_name_person(r, wanted)]
-    readable = await _readable(graph, context, candidates, edge_types, deadline)
-    readable_users = [r for r in readable if r["collection"] == _USERS]
-    named = _named_users(readable_users, wanted)
-    # Every readable user of a named email, also one whose name and email lack the fragment: read after the access
-    # check, so only for people already shown (one more read each, as before).
-    emails = {_email(r) for r in named} - {""}
-    others = sorted(e for e in emails if fragment not in e)
-    probed = {r["id"] for r in candidates if r["collection"] == _USERS}
-    # A user the fragment matched but no name rule names still joins a named email's group, as before.
-    sharers = [r for r in users if r["id"] not in probed and _email(r) in emails]
-    seen = {r["id"] for r in users}
-    for start in range(0, len(others), EMAILS_PER_READ):
-        for r in await _by_emails(graph, context.org_id, others[start:start + EMAILS_PER_READ], deadline):
-            if r["collection"] == _USERS and _email(r) in emails and r["id"] not in seen:
-                seen.add(r["id"])
-                sharers.append(r)
-    if sharers:
-        readable_users += await _readable(graph, context, sharers, edge_types, deadline)
-    readable_users.sort(key=lambda r: str(r["id"]))
-    readable_persons = sorted((r for r in readable if r["collection"] == _PEOPLE), key=lambda r: str(r["id"]))
-    hits = _named_users(readable_users, wanted) + _named_persons(readable_persons, wanted)
-    return [
-        {"id": str(r["id"]), "collection": r["collection"], "fullName": r.get("fullName"), "email": r.get("email")}
-        for r in hits
-    ]
+class _Walk:
+    """The answer's people decided in the answer's order, stopping once ``limit`` are listed ahead of every person
+    not yet decided.
+
+    The directory is read by the name's text (every page; reading costs no probe). The people filter's name rules
+    give an exact hit before a prefix hit, so every node an exact rule names is probed first, which fixes the rule
+    for the rest. The nodes the rule can name are then grouped as ``_people`` groups them (one email, one person),
+    with the members that share a named member's email (read by email, also before any probe), and each group gets a
+    lower bound of the place it could take in the answer: the caller first, then the smallest name and id any of its
+    nodes could give it. Groups are probed in that order, whole groups at a time, in batches that double. The walk
+    stops when ``limit`` people are listed and the last of them sorts before the bound of the next group, so a group
+    it never probed could not have been listed: the answer is the first ``limit`` of the answer over every node,
+    the same with every record the caller cannot read deleted. Only the deadline stops it otherwise.
+    """
+
+    def __init__(self, graph: IGraphDBProvider, context: EntityAccessContext, wanted: str, edge_types: list[str],
+                 mine: set[tuple[str, str]], deadline: float) -> None:
+        self.graph, self.context, self.wanted, self.edge_types = graph, context, wanted, edge_types
+        self.mine, self.deadline = mine, deadline
+        self.readable: dict[tuple[str, str], bool] = {}
+
+    async def first(self, limit: int) -> list[dict[str, Any]]:
+        users, persons = await self._candidates()
+        await self._decide([r for r in users if _user_exact(r, self.wanted)]
+                           + [r for r in persons if _person_exact(r, self.wanted)])
+        user_rule = _user_exact if any(self._is(r) for r in users if _user_exact(r, self.wanted)) else _user_prefix
+        person_rule = (_person_exact if any(self._is(r) for r in persons if _person_exact(r, self.wanted))
+                       else _person_prefix)
+        hit_users = [r for r in users if user_rule(r, self.wanted)]
+        hit_persons = [r for r in persons if person_rule(r, self.wanted)]
+        groups = _groups(hit_users, hit_persons, await self._sharers(hit_users))
+        order = sorted((g for g in groups if g.bound(self.mine) is not None), key=lambda g: g.bound(self.mine))
+        done: list[_Group] = []
+        shown: list[dict[str, Any]] = []
+        at, batch = 0, limit
+        while at < len(order):
+            take = order[at:at + batch]
+            await self._decide([r for g in take for r in g.nodes])
+            done += take
+            at, batch = at + len(take), batch * 2
+            shown = self._entries(done, user_rule, person_rule)
+            if at < len(order) and len(shown) >= limit and _key(shown[limit - 1]) < order[at].bound(self.mine):
+                break
+        return shown[:limit]
+
+    def _is(self, r: dict[str, Any]) -> bool:
+        return self.readable.get((r["collection"], str(r["id"])), False)
+
+    def _entries(self, groups: list[_Group], user_rule: Any, person_rule: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        """The answer over the decided groups' readable nodes, with the rule the exact probe fixed."""
+        nodes = {(r["collection"], str(r["id"])): r for g in groups for r in g.nodes if self._is(r)}
+        users = sorted((r for r in nodes.values() if r["collection"] == _USERS), key=lambda r: str(r["id"]))
+        hits = [r for r in users if user_rule(r, self.wanted)]
+        emails, ids = {_email(r) for r in hits} - {""}, {r["id"] for r in hits}
+        rows = [r for r in users if r["id"] in ids or _email(r) in emails]
+        rows += sorted((r for r in nodes.values() if r["collection"] == _PEOPLE and person_rule(r, self.wanted)),
+                       key=lambda r: str(r["id"]))
+        listed = [{"id": str(r["id"]), "collection": r["collection"], "fullName": r.get("fullName"),
+                   "email": r.get("email")} for r in rows]
+        shown = [entry for group in _people(listed) if (entry := _entry(group, self.mine)) is not None]
+        # The cut comes after the access check, so a readable person is never dropped for people the caller cannot see.
+        return sorted(shown, key=_key)
+
+    async def _candidates(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Every user and person node any reading of the name rules could name, read page by page."""
+        fragment = self.wanted if "@" in self.wanted else self.wanted.split(" ")[0]
+        seen: dict[tuple[str, str], dict[str, Any]] = {}
+        after: tuple[str, str] | None = None
+        while True:
+            page, after = await _directory_page(self.graph, self.context.org_id, fragment, after, self.deadline)
+            for r in page:
+                named = ((_user_exact(r, self.wanted) or _user_prefix(r, self.wanted)) if r["collection"] == _USERS
+                         else (_person_exact(r, self.wanted) or _person_prefix(r, self.wanted)))
+                if named:
+                    seen[(r["collection"], str(r["id"]))] = r
+            if after is None:
+                break
+        nodes = list(seen.values())
+        return [r for r in nodes if r["collection"] == _USERS], [r for r in nodes if r["collection"] == _PEOPLE]
+
+    async def _sharers(self, hit_users: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+        """The members holding each address a user the rule names holds (also those the name does not name),
+        ``EMAILS_PER_READ`` addresses a read, page by page."""
+        emails = sorted({_email(r) for r in hit_users} - {""})
+        out: dict[str, list[dict[str, Any]]] = {}
+        for start in range(0, len(emails), EMAILS_PER_READ):
+            chunk, last = set(emails[start:start + EMAILS_PER_READ]), None
+            while True:
+                page, last = await _users_by_emails(self.graph, self.context.org_id, sorted(chunk), last,
+                                                    self.deadline)
+                for r in page:
+                    if _email(r) in chunk:
+                        out.setdefault(_email(r), []).append(r)
+                if last is None:
+                    break
+        return out
+
+    async def _decide(self, nodes: list[dict[str, Any]]) -> None:
+        """Probe the ``nodes`` not decided yet. No count of the nodes decided ends the lookup: which nodes a batch
+        decides depends on the outsiders the name also names, which the world without unreadable records lacks."""
+        todo = list({(r["collection"], str(r["id"])): r for r in nodes
+                     if (r["collection"], str(r["id"])) not in self.readable}.values())
+        found = await _readable(self.graph, self.context, todo, self.edge_types, self.deadline)
+        for r in todo:
+            self.readable[(r["collection"], str(r["id"]))] = False
+        for r in found:
+            self.readable[(r["collection"], str(r["id"]))] = True
+
+
+class _Group:
+    """The nodes that can make up one listed person: every node of one ``_people`` key, and the members sharing the
+    address of a named member."""
+
+    def __init__(self) -> None:
+        self.nodes: list[dict[str, Any]] = []
+        self.keys: set[tuple[str, str]] = set()
+        self._bound: tuple[bool, str, str] | None = None
+        self._set = False
+
+    def bound(self, mine: set[tuple[str, str]]) -> tuple[bool, str, str] | None:
+        """A key no listing of this group sorts before (``_key``): the caller first, then the smallest name any node
+        could give it (``_entry``: a full name, or a member's email), then the smallest id. None when no node can
+        name it, so it is never listed."""
+        if not self._set:
+            names = [n.casefold() for r in self.nodes for n in (
+                (r.get("fullName") or "").strip(),
+                (r.get("email") or "") if r["collection"] == _USERS else "") if n]
+            ids = [str(r["id"]) for r in self.nodes]
+            current = any((r["collection"], r["id"]) in mine or (r["collection"], str(r["id"])) in mine
+                          for r in self.nodes)
+            self._bound = (not current, min(names), min(ids)) if names else None
+            self._set = True
+        return self._bound
+
+
+def _groups(hit_users: list[dict[str, Any]], hit_persons: list[dict[str, Any]],
+            sharers: dict[str, list[dict[str, Any]]]) -> list[_Group]:
+    """The named nodes and their sharers by ``_people``'s key; a sharer whose key differs from its named member's
+    (case folding beyond lower case) joins that member's group too, so a group is decided with all it depends on."""
+    parent: dict[str, str] = {}
+
+    def find(k: str) -> str:
+        while parent.setdefault(k, k) != k:
+            k = parent[k]
+        return k
+
+    def union(a: str, b: str) -> None:
+        parent[find(a)] = find(b)
+
+    members = [(_people_key(r), r) for r in hit_users + hit_persons]
+    for r in hit_users:
+        for sharer in sharers.get(_email(r), ()):
+            s = {**sharer, "collection": _USERS}
+            members.append((_people_key(s), s))
+            union(_people_key(s), _people_key(r))
+    out: dict[str, _Group] = {}
+    for k, r in members:
+        group = out.setdefault(find(k), _Group())
+        if (r["collection"], str(r["id"])) not in group.keys:
+            group.keys.add((r["collection"], str(r["id"])))
+            group.nodes.append(r)
+    return list(out.values())
+
+
+def _people_key(r: dict[str, Any]) -> str:
+    """``_people``'s grouping key."""
+    email = (r.get("email") or "").strip().casefold()
+    return email or f"{r.get('collection')}:{r['id']}"
+
+
+def _key(entry: dict[str, Any]) -> tuple[bool, str, str]:
+    return (not entry["isCurrentUser"], entry["name"].casefold(), entry["id"])
 
 
 async def _readable(
@@ -169,71 +299,76 @@ async def _readable(
     return [r for r, ref in zip(nodes, refs, strict=True) if (PERSON_ENTITY_TYPE, ref["id"]) in probe.found]
 
 
-async def _directory(graph: IGraphDBProvider, org_id: str, fragment: str, deadline: float) -> list[dict[str, Any]]:
-    """Every node ``find_named_nodes`` matches, page by page under ``deadline``."""
-    rows: list[dict[str, Any]] = []
-    after: tuple[str, str] | None = None
-    while True:
-        if time.monotonic() >= deadline or len(rows) > MAX_DIRECTORY_NODES:
-            raise PeopleLookupUndecided()
-        try:
-            page = await asyncio.wait_for(
-                graph.find_named_nodes(org_id, fragment, limit=DIRECTORY_PAGE, after=after),
-                timeout=max(0.0, deadline - time.monotonic()),
-            )
-        except TimeoutError as exc:
-            raise PeopleLookupUndecided() from exc
-        except Exception as exc:
-            raise PermissionVerificationUnavailableError() from exc
-        page = [r for r in page if r.get("id") and r.get("collection") in (_USERS, _PEOPLE)]
-        rows += page
-        if len(page) < DIRECTORY_PAGE:
-            return rows
-        after = (page[-1]["collection"], str(page[-1]["id"]))
-
-
-async def _by_emails(graph: IGraphDBProvider, org_id: str, emails: list[str], deadline: float) -> list[dict[str, Any]]:
-    """The nodes holding one of ``emails``, in one read under ``deadline``. A read that hit its row bound cannot be
-    taken as all of them, so it leaves the lookup undecided."""
+async def _within_deadline(read: Any, deadline: float) -> Any:  # noqa: ANN401
+    """``read`` awaited under ``deadline``: past it the lookup is undecided; any other failure is an outage, never
+    "no one"."""
     if time.monotonic() >= deadline:
+        read.close()
         raise PeopleLookupUndecided()
     try:
-        rows = await asyncio.wait_for(
-            graph.find_nodes_by_emails(org_id, emails), timeout=max(0.0, deadline - time.monotonic()),
-        )
+        return await asyncio.wait_for(read, timeout=max(0.0, deadline - time.monotonic()))
     except TimeoutError as exc:
         raise PeopleLookupUndecided() from exc
     except Exception as exc:
         raise PermissionVerificationUnavailableError() from exc
-    if len(rows) >= EMAIL_NODES_MAX:
-        raise PeopleLookupUndecided()
-    return [r for r in rows if r.get("id") and r.get("collection") in (_USERS, _PEOPLE)]
+
+
+async def _directory_page(
+    graph: IGraphDBProvider, org_id: str, fragment: str, after: tuple[str, str] | None, deadline: float,
+) -> tuple[list[dict[str, Any]], tuple[str, str] | None]:
+    """One page of the nodes ``find_named_nodes`` matches after ``after``, and the keyset of the next page (None after
+    the last)."""
+    page = await _within_deadline(graph.find_named_nodes(org_id, fragment, limit=DIRECTORY_PAGE, after=after), deadline)
+    nxt = (page[-1].get("collection"), str(page[-1].get("id"))) if len(page) >= DIRECTORY_PAGE else None
+    return [r for r in page if r.get("id") and r.get("collection") in (_USERS, _PEOPLE)], nxt
+
+
+async def _users_by_emails(
+    graph: IGraphDBProvider, org_id: str, emails: list[str], after: tuple[str, str] | None, deadline: float,
+) -> tuple[list[dict[str, Any]], tuple[str, str] | None]:
+    """One page of the members holding one of ``emails`` after the keyset ``after``, and the next page's (None after the
+    last). The store's page holds members and outsiders alike; only the members are returned."""
+    page = await _within_deadline(
+        graph.find_nodes_by_emails(org_id, emails, limit=EMAIL_PAGE, after=after), deadline,
+    )
+    nxt = (page[-1].get("collection"), str(page[-1].get("id"))) if len(page) >= EMAIL_PAGE else None
+    return [r for r in page if r.get("id") and r.get("collection") == _USERS], nxt
 
 
 def _name_texts(r: dict[str, Any]) -> tuple[str, str]:
     return _words(r.get("fullName")), _words(f"{r.get('firstName') or ''} {r.get('lastName') or ''}")
 
 
-def _could_name_user(r: dict[str, Any], wanted: str) -> bool:
-    """``people_filter._named_users``'s exact test or its prefix test, either one."""
+def _user_exact(r: dict[str, Any], wanted: str) -> bool:
+    """``people_filter._named_users``'s exact test (an email query: the same address)."""
     if "@" in wanted:
         return _email(r) == wanted
-    name, parts = _name_texts(r)
-    if wanted in (_email(r), name, parts):
-        return True
+    return wanted in (_email(r), *_name_texts(r))
+
+
+def _user_prefix(r: dict[str, Any], wanted: str) -> bool:
+    """``people_filter._named_users``'s prefix test (none for an email query)."""
+    if "@" in wanted:
+        return False
+    name = _words(r.get("fullName"))
     return len(wanted) >= 3 and (
         name.startswith(wanted) or any(w.startswith(wanted) for w in name.split(" "))
         or _email(r).split("@")[0].startswith(wanted)
     )
 
 
-def _could_name_person(r: dict[str, Any], wanted: str) -> bool:
-    """``people_filter._named_persons``'s exact test or its prefix test, either one."""
+def _person_exact(r: dict[str, Any], wanted: str) -> bool:
+    """``people_filter._named_persons``'s exact test (an email query: the same whole address)."""
     if "@" in wanted:
         return is_full_address(wanted) and _email(r) == wanted
-    name, parts = _name_texts(r)
-    if wanted in (name, parts):
-        return True
+    return wanted in _name_texts(r)
+
+
+def _person_prefix(r: dict[str, Any], wanted: str) -> bool:
+    """``people_filter._named_persons``'s prefix test (none for an email query)."""
+    if "@" in wanted:
+        return False
+    name = _words(r.get("fullName"))
     return len(wanted) >= 3 and (name.startswith(wanted) or any(w.startswith(wanted) for w in name.split(" ")))
 
 
@@ -251,6 +386,6 @@ def _entry(group: list[dict[str, Any]], mine: set[tuple[str, str]]) -> dict[str,
 
 
 __all__ = [
-    "DEADLINE_SECONDS", "MAX_DIRECTORY_NODES", "MAX_LIMIT", "MIN_QUERY_CHARS", "PeopleLookupUndecided",
+    "DEADLINE_SECONDS", "MAX_LIMIT", "MIN_QUERY_CHARS", "PeopleLookupUndecided",
     "lookup_readable_people", "narrowed",
 ]

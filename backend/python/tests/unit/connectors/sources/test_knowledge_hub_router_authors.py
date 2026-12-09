@@ -250,25 +250,25 @@ class TestTheServiceOnEveryStore:
         assert pages and all(p["flatten"] is True and p["filters"]["author_ids"] == [PRIYA] for p in pages)
         assert [i.id for i in at_root.items] == ["p1"] and [i.id for i in in_app.items] == ["p1"]
 
-    async def test_applied_echoes_only_ids_of_the_callers_org(self, provider: type) -> None:
-        """Spec section 8 (review R1-5): another org's id and a made-up id resolve to nothing and are not echoed, alike."""
-        graph = self._graph(provider)
+    async def test_applied_echoes_the_ids_as_sent_whoever_they_name(self, provider: type) -> None:
+        """The ids are echoed as sent: an id of a member, a removed member, a person known only through an unreadable
+        or deleted record, another org's person and a made-up id are echoed alike, and the listing is the same either way:
+        no lookup of the ids is made, so only the request decides the echo."""
+        ids = [PRIYA, "removed-member", "person-of-unreadable-record", "person-of-deleted-record", "foreign-1", "made-up-1"]
+        answers = []
+        for known in ({PRIYA: "org-1", MEI: "org-1", "foreign-1": "org-2"}, {}):
+            graph = self._graph(provider)
+            _people(graph, known)
+            answers.append(await _service(graph).get_nodes("user-1", "org-1", author_ids=list(ids)))
+            graph.get_nodes_by_field_in.assert_not_awaited()
 
-        foreign = await _service(graph).get_nodes("user-1", "org-1", author_ids=[PRIYA, "foreign-1"])
-        made_up = await _service(graph).get_nodes("user-1", "org-1", author_ids=[PRIYA, "made-up-1"])
-
-        assert foreign.filters.applied.authorIds == [PRIYA] == made_up.filters.applied.authorIds
-        assert [i.id for i in foreign.items] == [i.id for i in made_up.items] == ["p1"]
-        assert foreign.pagination.totalItems == made_up.pagination.totalItems
-
-    async def test_a_failed_id_read_fails_the_listing(self, provider: type) -> None:
-        """The echo's read failing is an error, never an empty echo."""
-        graph = self._graph(provider)
-        graph.get_nodes_by_field_in.side_effect = RuntimeError("down")
-
-        result = await _service(graph).get_nodes("user-1", "org-1", author_ids=[PRIYA])
-
-        assert result.success is False and result.errorCode >= 500
+        for result in answers:
+            assert result.success is True, result.error
+            assert result.filters.applied.authorIds == ids
+        first, second = answers
+        assert [i.id for i in first.items] == [i.id for i in second.items]
+        assert first.pagination.totalItems == second.pagination.totalItems
+        assert first.filters.applied.model_dump() == second.filters.applied.model_dump()
 
     async def test_a_search_forwards_author_ids_and_flattens(self, provider: type) -> None:
         graph = self._graph(provider)

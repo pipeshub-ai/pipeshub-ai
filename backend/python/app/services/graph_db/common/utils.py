@@ -449,20 +449,27 @@ def is_full_address(text: str) -> bool:
     return _FULL_ADDRESS.fullmatch(text) is not None
 
 
-def check_window_mode(refs: list[dict[str, Any]], *, offset: int, any_order: bool, listed: bool = False) -> None:
-    """The window modes of ``get_permitted_entity_records`` the stores serve alike: ``any_order`` starts at offset 0, and
-    ``listed`` takes person refs in an ``any_order`` window only.
+def check_window_mode(
+    refs: list[dict[str, Any]], *, offset: int, any_order: bool, by_key: bool = False, listed: bool = False,
+) -> None:
+    """The window modes of ``get_permitted_entity_records`` the stores serve alike: ``any_order`` and ``by_key`` start
+    at offset 0 and exclude each other, ``by_key`` pages person refs only, and ``listed`` takes person refs in one of
+    those two windows only.
 
     Raises:
         ValueError: any other combination.
     """
-    if any_order and offset:
-        raise ValueError("an any-order window starts at offset 0")
-    if listed and (not any_order or any(ref.get("type") != PERSON_ENTITY_TYPE for ref in refs)):
-        raise ValueError("listed records are read for person refs in an any-order window only")
+    if (any_order or by_key) and offset:
+        raise ValueError("an any-order or by-key window starts at offset 0")
+    if any_order and by_key:
+        raise ValueError("any_order and by_key exclude each other")
+    if by_key and any(ref.get("type") != PERSON_ENTITY_TYPE for ref in refs):
+        raise ValueError("a by-key window pages person refs only")
+    if listed and (not (any_order or by_key) or any(ref.get("type") != PERSON_ENTITY_TYPE for ref in refs)):
+        raise ValueError("listed records are read for person refs in an any-order or by-key window only")
 
 
-def person_query_ref(ref: dict[str, Any]) -> dict[str, list[str]]:
+def person_query_ref(ref: dict[str, Any]) -> dict[str, Any]:
     """The person fields of a ``person`` ref as a candidate query reads them:
     its user and person node ids, and its edge types kept to the person
     allow-list. A role is one edge type whichever way a connector stored it,
@@ -488,6 +495,8 @@ def person_query_ref(ref: dict[str, Any]) -> dict[str, list[str]]:
         "personIds": person_ids,
         "outTypes": edge_types,
         "inTypes": list(edge_types),
+        # The ``by_key`` cursor of ``get_permitted_entity_records``, only when given.
+        **({"after": str(ref["after"])} if ref.get("after") else {}),
     }
 
 

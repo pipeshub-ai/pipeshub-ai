@@ -24,6 +24,7 @@ import { behindGuard, realGuards } from '../helpers/guarded-chat'
 import { SharedArtifactService } from '../../../../src/modules/agent-harness/application/shared-artifacts'
 import { InMemoryArtifactReadAccess } from '../../../../src/modules/agent-harness/adapters/in-memory-artifact-access'
 import { conversationExtensions, useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
+import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { chatArchivesScope, withListScope } from '../helpers/list-scope'
 import { VECTOR_EXAMPLES } from '../../agent-harness/support/canary-scan'
 
@@ -1857,3 +1858,95 @@ describe('the people a turn was filtered to', () => {
   })
 })
 
+describe('the people a turn was filtered to: the conversation detail route', () => {
+  const PEOPLE = [{ roles: ['author'], ids: ['person-secret-1'], labels: ['Priya Secret'] }]
+  const THIRD = '999999999999999999999999'
+  // A question as the store holds it: its asker in `authorUserId` (the owner's own carry none).
+  const asked = (authorUserId: string | undefined) => ({
+    _id: 'a1a1a1a1a1a1a1a1a1a1a1a1',
+    messageType: 'user_query',
+    content: 'what did she write',
+    ...(authorUserId !== undefined && { authorUserId }),
+    appliedFilters: { people: PEOPLE, records: [] },
+  })
+
+  // The route as it runs with answer labels on: questions skip the per-record view (`unlabelledAnswers`).
+  beforeEach(() => configureVisibility({ switchAt: async () => undefined, labelRule: async () => true }))
+  afterEach(() => {
+    sinon.restore()
+    resetVisibility()
+  })
+
+  it('a member who is not the asker gets no people, ids or labels from GET /conversations/:id', async () => {
+    stubAccess([])
+    stubConversation([asked(THIRD)])
+    const message = await fetchConversation(VIEWER)
+    expect(message.appliedFilters).to.not.have.property('people')
+    expect(JSON.stringify(message)).to.not.contain('Priya Secret').and.not.contain('person-secret-1')
+  })
+
+  it('the owner reading a collaborator question gets none either', async () => {
+    stubAccess([])
+    stubConversation([asked(VIEWER)])
+    const message = await fetchConversation(OWNER)
+    expect(message.appliedFilters).to.not.have.property('people')
+    expect(JSON.stringify(message)).to.not.contain('Priya Secret')
+  })
+
+  it('the asker keeps their own people, a collaborator and the owner alike', async () => {
+    stubAccess([])
+    stubConversation([asked(VIEWER)])
+    expect((await fetchConversation(VIEWER)).appliedFilters.people).to.deep.equal(PEOPLE)
+    sinon.restore()
+    stubAccess([])
+    stubConversation([asked(undefined)])
+    expect((await fetchConversation(OWNER)).appliedFilters.people).to.deep.equal(PEOPLE)
+  })
+})
+
+describe('the people a turn was filtered to: whose row it is, with answer labels on and off', () => {
+  const PEOPLE = [{ roles: ['author'], ids: ['person-secret-2'], labels: ['Priya Hidden'] }]
+  const THIRD = '999999999999999999999999'
+  const row = (who: Record<string, unknown>, messageType = 'user_query') => ({
+    _id: 'a2a2a2a2a2a2a2a2a2a2a2a2',
+    messageType,
+    content: 'what did she write',
+    ...who,
+    appliedFilters: { people: PEOPLE, records: [] },
+  })
+
+  afterEach(() => {
+    sinon.restore()
+    resetVisibility()
+  })
+
+  // Each case names the row's author the way a different writer stores it, and who reads the row.
+  const cases: Array<{ name: string; row: Record<string, unknown>; reader: string; keeps: boolean }> = [
+    { name: 'authorUserId a third member, read by a member', row: row({ authorUserId: THIRD }), reader: VIEWER, keeps: false },
+    { name: 'authorUserId a third member, read by the owner', row: row({ authorUserId: THIRD }), reader: OWNER, keeps: false },
+    { name: 'only senderId a third member, read by a member', row: row({ senderId: THIRD }), reader: VIEWER, keeps: false },
+    { name: 'only senderId a third member, read by the owner', row: row({ senderId: THIRD }), reader: OWNER, keeps: false },
+    { name: 'only requestedBy a third member, read by a member', row: row({ requestedBy: THIRD }), reader: VIEWER, keeps: false },
+    { name: 'only requestedBy a third member, read by the owner', row: row({ requestedBy: THIRD }), reader: OWNER, keeps: false },
+    { name: 'a note by a third member, read by a member', row: row({ authorUserId: THIRD }, 'note'), reader: VIEWER, keeps: false },
+    { name: 'only senderId the reader, read by that reader', row: row({ senderId: VIEWER }), reader: VIEWER, keeps: true },
+    { name: 'a row naming nobody, read by the owner', row: row({}), reader: OWNER, keeps: true },
+  ]
+
+  for (const labelsOn of [true, false]) {
+    for (const c of cases) {
+      it(`${c.name}, answer labels ${labelsOn ? 'on' : 'off'}: ${c.keeps ? 'keeps' : 'gets no'} people`, async () => {
+        configureVisibility({ switchAt: async () => undefined, labelRule: async () => labelsOn })
+        stubAccess([])
+        stubConversation([c.row])
+        const message = await fetchConversation(c.reader)
+        if (c.keeps) {
+          expect(message.appliedFilters.people).to.deep.equal(PEOPLE)
+        } else {
+          expect(message.appliedFilters).to.not.have.property('people')
+          expect(JSON.stringify(message)).to.not.contain('Priya Hidden').and.not.contain('person-secret-2')
+        }
+      })
+    }
+  }
+})

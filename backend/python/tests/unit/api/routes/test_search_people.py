@@ -214,29 +214,34 @@ async def test_a_name_that_matches_many_nodes_is_read_in_full_and_cut_after_the_
     got = await _lookup(world, "sam", graph=graph)
     assert _ids(got) == [f"u-{i:04d}" for i in range(2470, 2490)]
     assert got == await _lookup(world.pruned(), "sam")
-    # 25 directory pages (and the empty 26th), then one read for the 30 readable people's emails, which lack "sam".
+    # 25 directory pages (and the empty 26th), then the members of the 2,500 named emails, ``EMAILS_PER_READ`` a read:
+    # reads by name and email cost no access check, so they are made before it, for every person the name names.
     assert graph.find_named_nodes.await_count == 26
-    assert graph.find_nodes_by_emails.await_count == 1
-    assert len(graph.find_nodes_by_emails.await_args.args[1]) == 30
+    assert graph.find_nodes_by_emails.await_count == -(-2500 // people_lookup.EMAILS_PER_READ)
+    assert len({a for c in graph.find_nodes_by_emails.await_args_list for a in c.args[1]}) == 2500
     afters = [c.kwargs["after"] for c in graph.find_named_nodes.await_args_list]
     assert afters[0] is None and afters[1] == ("users", "u-0099")
 
 
-async def test_the_memory_guard_fails_as_try_again_never_a_part(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_no_count_of_nodes_fails_the_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the deadline ends a lookup undecided: there is no memory guard on the nodes a name names. However many
+    readable or unreadable nodes it names, the lookup lists the first ``limit``, as with unreadable records deleted."""
     monkeypatch.setattr(people_lookup, "DIRECTORY_PAGE", 10)
-    monkeypatch.setattr(people_lookup, "MAX_DIRECTORY_NODES", 25)
+    assert not hasattr(people_lookup, "MAX_DIRECTORY_NODES")
     many = [node(f"u-{i:04d}", f"Sam {i:04d}", f"s{i}@acme.test") for i in range(40)]
-    world = World(users=many, links={u["id"]: authored(u["id"] + "-r") for u in many}, readable={"u-0000-r"})
-    with pytest.raises(people_lookup.PeopleLookupUndecided):
-        await _lookup(world, "sam")
+    hidden = World(users=many, links={u["id"]: authored(u["id"] + "-r") for u in many}, readable={"u-0000-r"})
+    assert _ids(await _lookup(hidden, "sam")) == ["u-0000"]
+    seen = World(users=many, links=hidden.links, readable={u["id"] + "-r" for u in many})
+    for world in (seen, seen.pruned()):
+        assert _ids(await _lookup(world, "sam")) == [f"u-{i:04d}" for i in range(20)]
     assert issubclass(people_lookup.PeopleLookupUndecided, PermissionVerificationUnavailableError)
 
 
 @pytest.mark.parametrize("budget", ["deadline", "scan_cap", "slow_directory"])
 async def test_an_undecided_lookup_fails_as_try_again_never_a_part(budget: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The deadline (owner: timing, so the generic error is acceptable) and a store's scan cap each fail the whole
-    lookup, never answer a list or no one that unreadable records decided: Priya Zed's readable record is reachable,
-    Priya Late's sits behind unreadable ones."""
+    """The deadline (owner: timing, so the generic error is acceptable) fails the whole lookup, never answers a list
+    or no one that unreadable records decided: Priya Zed's readable record is reachable, Priya Late's sits behind
+    unreadable ones. A store's newest-first scan cap is no budget of the lookup: it answers in full."""
     import asyncio
 
     from tests.unit.api.routes import people_lookup_fakes as fakes
@@ -263,11 +268,12 @@ async def test_an_undecided_lookup_fails_as_try_again_never_a_part(budget: str, 
             return await real(*args, **kwargs)
 
         graph.find_named_nodes.side_effect = slow
+    if budget == "scan_cap":
+        assert _ids(await _lookup(world, "priya", graph=graph)) == ["u-late", "u-zed"]
+        assert _ids(await _lookup(world, "priya zed", graph=graph)) == ["u-zed"]
+        return
     with pytest.raises(people_lookup.PeopleLookupUndecided):
         await _lookup(world, "priya", graph=graph)
-    if budget == "scan_cap":
-        # A name the cap still decides in full is unaffected.
-        assert _ids(await _lookup(world, "priya zed", graph=graph)) == ["u-zed"]
 
 
 async def test_an_incomplete_probe_never_lists_part_of_the_answer() -> None:
@@ -696,12 +702,19 @@ async def test_the_email_widening_reads_many_addresses_at_once(monkeypatch: pyte
     assert sorted(a for c in graph.find_nodes_by_emails.await_args_list for a in c.args[1]) == [f"x{i}@acme.test" for i in range(5)]
 
 
-async def test_an_email_read_at_its_bound_fails_as_try_again(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An email read that comes back at the store's row bound may be a part: the lookup fails, never lists from it."""
-    monkeypatch.setattr(people_lookup, "EMAIL_NODES_MAX", 1)
-    world = World(users=[node("u-p0", "Priya 0", "x0@acme.test")], links={"u-p0": authored("r0")}, readable={"r0"})
-    with pytest.raises(people_lookup.PeopleLookupUndecided):
-        await _lookup(world, "priya")
+async def test_the_email_read_pages_and_counts_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The members of a listed email are read page by page after the last ``(collection, id)``, with no count: four
+    accounts of one email, a page of one, the three readable ones listed together as with the hidden one deleted."""
+    monkeypatch.setattr(people_lookup, "EMAIL_PAGE", 1)
+    accounts = [node(f"u-x{i}", f"Account {i}", "x@acme.test") for i in range(4)]
+    priya = node("u-p0", "Priya 0", "x@acme.test")
+    world = World(users=[priya, *accounts], links={u["id"]: authored(u["id"] + "-r") for u in [priya, *accounts]},
+                  readable={u["id"] + "-r" for u in [priya, *accounts[:3]]})
+    graph = graph_of(world)
+    got = await _lookup(world, "priya", graph=graph)
+    assert got == await _lookup(world.pruned(), "priya") and len(got) == 1
+    afters = [c.kwargs["after"] for c in graph.find_nodes_by_emails.await_args_list]
+    assert afters == [None, ("users", "u-p0"), ("users", "u-x0"), ("users", "u-x1"), ("users", "u-x2"), ("users", "u-x3")]
 
 
 async def test_an_email_read_outage_is_never_no_one() -> None:

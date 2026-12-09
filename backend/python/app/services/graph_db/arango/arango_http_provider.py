@@ -24740,7 +24740,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         RETURN 1) == 0)"""
 
     def _entity_candidate_scan_aql(
-        self, entity_type: str, *, filter_record_types: bool, filter_within: bool = False,
+        self, entity_type: str, *, filter_record_types: bool, filter_within: bool = False, by_key: bool = False,
         listed: bool = False,
     ) -> tuple[str, str]:
         """``(scope, scan_expr)`` for a non-record entity type: ``scope``
@@ -24754,13 +24754,19 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             "FILTER rec.recordType IN @record_types" if filter_record_types else ""
         )
         within_filter = f"FILTER {self._entity_within_aql('rec')}" if filter_within else ""
+        # ``by_key``: record id order after the ref's cursor, ``@window`` at a time from ``@offset``. The edges' record ids
+        # are sorted before any record is read, so the LIMIT stops the reads: no candidate count bounds the walk. The
+        # sort and the cursor compare the same string (the record's ``_id``), so the two agree under AQL's string order.
+        cut = "LIMIT @offset, @window" if by_key else "LIMIT @scan_cap"
+        after_filter = (f'FILTER ref.after == null OR rec_id > CONCAT("{records}/", ref.after)\n                        SORT rec_id'
+                        if by_key else "")
         record_filter = f"""FILTER rec != null AND rec.orgId == @org_id AND rec.isDeleted != true
                         FILTER {"rec.isPlaceholder != true AND rec.isInternal != true" if listed
                                 else aql_searchable_record("rec", "completed")}
                         FILTER rec.connectorId IN ref.connectorIds
                         {record_type_filter}
                         {within_filter}
-                        LIMIT @scan_cap
+                        {cut}
                         RETURN rec"""
         if entity_type == PERSON_ENTITY_TYPE:
             # Each type in both directions, the person always at the users or
@@ -24786,6 +24792,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             FILTER edge._from IN people AND edge.edgeType IN ref.inTypes
                                 AND STARTS_WITH(edge._to, "{records}/")
                             RETURN edge._to))
+                        {after_filter}
                         LET rec = DOCUMENT(rec_id)
                         {record_filter}
                 )"""
@@ -24879,7 +24886,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             """
 
     def _permitted_entity_records_aql(
-        self, entity_type: str, *, filter_record_types: bool, listed: bool = False,
+        self, entity_type: str, *, filter_record_types: bool, by_key: bool = False, listed: bool = False,
     ) -> str:
         """Walk each ref's candidate window in order, keeping up to ``@limit``
         rows the user ``u`` may read, each with its position in the window.
@@ -24899,6 +24906,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     AND one.isDeleted != true
                     AND one.connectorId IN ref.connectorIds {record_type_check}
                     AND {self._entity_within_aql("one")}) ? [one] : []
+                LET capped = false"""
+        elif by_key:
+            scope, scan_expr = self._entity_candidate_scan_aql(
+                entity_type, filter_record_types=filter_record_types, filter_within=True, by_key=True, listed=listed,
+            )
+            window = f"""
+                {scope}
+                LET win = {scan_expr}
                 LET capped = false"""
         else:
             scope, scan_expr = self._entity_candidate_scan_aql(
@@ -24939,7 +24954,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         LIMIT @limit
                         RETURN {{pos: pos, row: {projection}}}
                 )
-                RETURN {{id: ref.id, hits: hits, window_size: LENGTH(win), capped: capped}}
+                RETURN {{id: ref.id, hits: hits, window_size: LENGTH(win), capped: capped,
+                         last: LENGTH(win) > 0 ? LAST(win)._key : null}}
             """
 
     async def get_record_people(self, record_id: str, org_id: str) -> list[dict[str, Any]]:
@@ -25050,10 +25066,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         timeout_seconds: float | None = None,
         within: list[dict[str, list[str]]] | None = None,
         any_order: bool = False,
+        by_key: bool = False,
         listed: bool = False,
     ) -> dict[tuple[str, str], PermittedEntityRows]:
         """See :meth:`IGraphDBProvider.get_permitted_entity_records`."""
-        check_window_mode(refs, offset=offset, any_order=any_order, listed=listed)
+        check_window_mode(refs, offset=offset, any_order=any_order, by_key=by_key, listed=listed)
         if not refs or not org_id or not user_key:
             return {}
 
@@ -25078,14 +25095,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if record_types:
                 bind_vars["record_types"] = list(record_types)
             query = self._permitted_entity_records_aql(
-                ref_type, filter_record_types=bool(record_types), listed=listed,
+                ref_type, filter_record_types=bool(record_types), by_key=by_key, listed=listed,
             )
             for key, rows in (await self._walk_permitted_windows(
                 query, bind_vars, query_refs, ref_type,
                 offset=max(0, offset), window=max(1, window), limit=limit,
-                timeout_seconds=timeout_seconds,
+                timeout_seconds=timeout_seconds, by_key=by_key,
                 # The scan stops after the window's candidates, so it reads no more than it returns.
-                scan_cap=max(1, window) if any_order else ENTITY_CANDIDATE_SCAN_CAP,
+                scan_cap=None if by_key else max(1, window) if any_order else ENTITY_CANDIDATE_SCAN_CAP,
             )).items():
                 results[(ref_type, key)] = rows
         return results
@@ -25101,11 +25118,16 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         window: int,
         limit: int,
         timeout_seconds: float | None,
-        scan_cap: int = ENTITY_CANDIDATE_SCAN_CAP,
+        scan_cap: int | None = ENTITY_CANDIDATE_SCAN_CAP,
+        by_key: bool = False,
     ) -> dict[str, PermittedEntityRows]:
         """Run the permitted-records query over ``window`` in chunks of
         ``_PERMITTED_WALK_CHUNK`` candidates, dropping each ref once it has
         ``limit`` rows or its candidates run out.
+
+        ``by_key``: each chunk starts after the last candidate id of the one
+        before, not at an offset, so a candidate deleted or added between two
+        chunk queries cannot shift the next chunk past one still there.
 
         AQL evaluates a subquery for every row of a block before a later
         LIMIT applies, so one query over the whole window does the full
@@ -25118,15 +25140,17 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         capped: dict[str, bool] = dict.fromkeys(hits, False)
         short: set[str] = set()
         pending = list(refs)
+        last: dict[str, str] = {}
         walked = 0
         single = ref_type == EntityType.RECORD.value
         while pending and walked < window:
             size = window - walked if single else min(_PERMITTED_WALK_CHUNK, window - walked)
-            binds = {**bind_vars, "refs": pending, "offset": offset + walked}
+            binds = {**bind_vars, "refs": pending, "offset": offset if by_key else offset + walked}
             # Arango rejects bind vars the query does not reference.
             if not single:
                 binds["window"] = size
-                binds["scan_cap"] = scan_cap
+                if scan_cap is not None:
+                    binds["scan_cap"] = scan_cap
             remaining = None
             if timeout_seconds is not None:
                 remaining = timeout_seconds - (time.monotonic() - started)
@@ -25156,11 +25180,18 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 capped[ref_id] = capped[ref_id] or bool(row.get("capped"))
                 if got < size:
                     short.add(ref_id)
+                elif by_key:
+                    if not row.get("last"):
+                        # Fail closed: without the cursor the next chunk could only repeat or skip candidates.
+                        raise RuntimeError("permitted-records walk got a full chunk without its last candidate id")
+                    last[ref_id] = str(row["last"])
             short.update(r["id"] for r in pending if r["id"] not in answered)
             walked += size
             if single:
                 short.update(hits)
             pending = [r for r in pending if r["id"] not in short and len(hits[r["id"]]) < limit]
+            if by_key:
+                pending = [{**r, "after": last[r["id"]]} for r in pending]
         return {
             # A ref stopped by its limit has more candidates than were read;
             # only a short chunk gives the window's true size.
@@ -25375,24 +25406,30 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         )
         return [dict(row) for row in rows or [] if row and row.get("id")]
 
-    async def find_nodes_by_emails(self, org_id: str, emails: Sequence[str]) -> list[dict[str, Any]]:
+    async def find_nodes_by_emails(
+        self, org_id: str, emails: Sequence[str], *, limit: int | None = None, after: tuple[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.find_nodes_by_emails`."""
         wanted = sorted({e for e in emails or () if e})
         if not org_id or not wanted:
             return []
+
+        def keyset(coll: str) -> str:
+            return f"(@ac == null OR @ac < @{coll} OR (@ac == @{coll} AND n._key > @aid))"
+
         match = 'n.orgId == @org_id AND LOWER(TRIM(NOT_NULL(n.email, ""))) IN @emails'
         rows = await self.execute_query(
             f"""
             LET users = (
                 FOR n IN {CollectionNames.USERS.value}
-                    FILTER {match}
+                    FILTER {match} AND {keyset("users")}
                     SORT n._key LIMIT @limit
                     RETURN {{id: n._key, collection: @users, fullName: n.fullName, firstName: n.firstName,
                              lastName: n.lastName, email: n.email}}
             )
             LET people = (
                 FOR n IN {CollectionNames.PEOPLE.value}
-                    FILTER {match}
+                    FILTER {match} AND {keyset("people")}
                     SORT n._key LIMIT @limit
                     RETURN {{id: n._key, collection: @people, fullName: n.fullName, firstName: n.firstName,
                              lastName: n.lastName, email: n.email}}
@@ -25403,7 +25440,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 RETURN row
             """,
             bind_vars={
-                "org_id": org_id, "emails": wanted, "limit": EMAIL_NODES_MAX,
+                "org_id": org_id, "emails": wanted, "limit": max(1, EMAIL_NODES_MAX if limit is None else limit),
+                "ac": after[0] if after else None, "aid": after[1] if after else None,
                 "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value,
             },
         )

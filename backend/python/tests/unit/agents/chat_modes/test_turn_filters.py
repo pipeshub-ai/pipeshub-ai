@@ -11,6 +11,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from starlette.datastructures import QueryParams
 
 from app.agents.actions.knowledge_graph.ops.search import execute_search
 from app.agents.actions.knowledge_graph.ops.time_range import parse_time_range
@@ -40,7 +41,7 @@ async def _assistant_query_dict(**body: Any) -> dict[str, Any]:  # noqa: ANN401
 
     request = MagicMock()
     request.state.user = {"orgId": "org-1", "userId": "user-1", "email": "u@example.com"}
-    request.query_params = {"sendUserInfo": True}
+    request.query_params = QueryParams({"sendUserInfo": "true"})
     request.app.container.logger.return_value = MagicMock()
 
     async def _fake_run_chat_stream(*_args: Any, **_kwargs: Any):  # noqa: ANN401, ANN202

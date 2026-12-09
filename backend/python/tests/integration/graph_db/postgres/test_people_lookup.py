@@ -38,6 +38,12 @@ class Store:
         mapped = with_org_ids(world, self.org_ids)
         await seed_into(self.provider, mapped, org_scope=self.org_ctx)
         await cases.write_names(self.provider, mapped, org_scope=self.org_ctx)
+        # A bulk load leaves the planner without statistics, which plans the person's edge join as a nested loop over
+        # every record; a served database has them.
+        with self.org_ctx(next(iter(self.org_ids.values()))):
+            for table in ("graph.nodes", "graph.edges"):
+                await self.provider._q(
+                    lambda tx, table=table: tx.execute(f"/* pipeshub:test.analyze */ ANALYZE {table}"), None)
 
     async def clear(self, world: World) -> None:
         """Nothing to clear: the next load writes into orgs of its own."""
@@ -111,6 +117,11 @@ async def test_matching_parity_with_the_lookup_it_replaces(store: Store) -> None
 async def test_any_order_probe_decides_as_the_ordered_one(store: Store) -> None:
     """The existence probe's answer equals the newest-first walk's; its window reads no more than its size."""
     await cases.check_any_order_probe_decides_as_the_ordered_one(store)
+
+
+async def test_by_key_walk_and_email_pages(store: Store) -> None:
+    """A by-key window resumes after the last id of the one before, never capped; the email read pages by keyset."""
+    await cases.check_by_key_walk_and_email_pages(store)
 
 
 async def test_three_copies_order(store: Store) -> None:

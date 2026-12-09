@@ -173,6 +173,10 @@ function slotIsVisible(slotId: string): boolean {
   return activeSlotId === slotId || (slot !== undefined && chatExtension.slot.isOnScreen(slot, activeSlotId));
 }
 
+/** The viewer's own questions in this slot's conversation: the ones whose filters the composer takes back. */
+const ownQuestionIn = (slotId: string) => (message: unknown) =>
+  chatExtension.history.restoresFiltersOf(message as never, { isOwner: useChatStore.getState().slots[slotId]?.isOwner === true });
+
 /**
  * Grace period between posting a cooperative cancel and hard-aborting the
  * connection if the backend hasn't finished the run by then. Long enough
@@ -1827,7 +1831,7 @@ export async function streamMessageForSlot(
                 const current = useChatStore.getState().slots[slotId];
                 if (current?.convId !== reloadId || current.messages !== settledMessages) return;
                 // As on the normal path: this device asked the latest question, so its refetch keeps later changes.
-                noteQuestionsSentHere(slotId, detail.messages);
+                noteQuestionsSentHere(slotId, detail.messages, ownQuestionIn(slotId));
                 // History returns its latest page only, so pagination restarts from it.
                 useChatStore.getState().updateSlot(slotId, {
                   messages: withSearchDegraded(loadHistoricalMessages(detail.messages).messages, current.messages),
@@ -1871,7 +1875,7 @@ export async function streamMessageForSlot(
           : data.conversation.messages;
 
         // This device asked the latest question: a later refetch of it must not undo chips removed since (R1).
-        noteQuestionsSentHere(slotId, rows);
+        noteQuestionsSentHere(slotId, rows, ownQuestionIn(slotId));
         // Build finalized messages from API response
         const historical = loadHistoricalMessages(rows);
         const { unansweredAskUserQuestion } = historical;
@@ -2670,7 +2674,7 @@ export async function streamRegenerateForSlot(
           : await ChatApi.fetchConversation(slot.convId!));
         if (!slotIsOnRun(slotId, streamRunId)) return;
         const pendingBefore = useChatStore.getState().slots[slotId]?.pendingAskUserQuestion;
-        noteQuestionsSentHere(slotId, detail.messages);
+        noteQuestionsSentHere(slotId, detail.messages, ownQuestionIn(slotId));
         const historical = loadHistoricalMessages(detail.messages);
         const { unansweredAskUserQuestion } = historical;
         const exactRegenRowId = exactAssistantRowIdForBackendMessage(historical.messages, messageId);

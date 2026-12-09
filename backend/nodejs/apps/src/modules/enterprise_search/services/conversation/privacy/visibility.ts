@@ -81,6 +81,7 @@ import type { AppConfig } from '../../../../tokens_manager/config/config';
 import { splitQuotedSelection } from '../../../utils/quoted-selection';
 import { getConversationRepository } from '../../../../../libs/repositories/conversation';
 import { Logger } from '../../../../../libs/services/logger.service';
+import { appliedFiltersFor } from '../../../../../libs/utils/applied-filters';
 
 const logger = Logger.getInstance({ service: 'Reader Check' });
 
@@ -6122,17 +6123,25 @@ export async function readerView<M extends object>(
   return { rows: out, verdicts };
 }
 
-/** Another person's row names none of their runs: a reader follows no run of anyone else's. */
+/**
+ * Another person's row names none of their runs (a reader follows no run of anyone else's) and holds none of the
+ * people they filtered by: those are the asker's alone (`appliedFiltersFor`).
+ */
 const othersWithoutRunIds = <M extends object>(
   view: M,
   row: M,
   viewerId: string,
   ownerId: string | undefined,
-): M =>
+): M => {
   // A row that names nobody is its sender's turn, as the per-record view reads it.
-  rowAuthorOf(row, turnOwnerOf(row, ownerId)) === viewerId
-    ? view
-    : (withoutRunIds(view as unknown as Plain) as unknown as M);
+  const author = rowAuthorOf(row, turnOwnerOf(row, ownerId));
+  if (author === viewerId) return view;
+  const bare = withoutRunIds(view as unknown as Plain) as unknown as M;
+  const filters = (bare as { appliedFilters?: unknown }).appliedFilters;
+  if (typeof filters !== 'object' || filters === null) return bare;
+  const shown = appliedFiltersFor(filters, author ?? '', viewerId);
+  return shown === filters ? bare : { ...bare, appliedFilters: shown };
+};
 
 /** `value` without `keys`, when it is a plain object; anything else as it is. */
 const withoutKeys = (value: unknown, keys: readonly string[]): unknown =>

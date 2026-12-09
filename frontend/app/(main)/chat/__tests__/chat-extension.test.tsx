@@ -12,6 +12,7 @@ vi.mock('@/lib/api', () => ({
 const { defaultChatExtension: ext, defaultChatSlots: slots } = await import('../chat-extension');
 const { useChatStore } = await import('../store');
 const { useFeatureFlagsStore } = await import('@/lib/store/feature-flags-store');
+const { useUserStore: userStore } = await import('@/lib/store/user-store');
 import type { ChatSlot, ConversationMessage, StreamChatRequest } from '../types';
 import type { MessagePair } from '../components/message-area/message-pairs';
 
@@ -275,5 +276,18 @@ describe('default chat slots', () => {
     expect(list.getByText('the message list')).toBeTruthy();
     expect(render(<slots.SidePanel slotId="s1" />).container.innerHTML).toBe('');
     expect(render(<slots.SidePanel slotId={null} />).container.innerHTML).toBe('');
+  });
+});
+
+describe('default chat extension: whose question the composer takes back', () => {
+  it('takes back only the viewer\'s own question', async () => {
+    userStore.setState({ profile: { userId: 'me' } as never });
+    const asked = (author: unknown) => ({ _id: 'q', messageType: 'user_query', author }) as never;
+    expect(ext.history.restoresFiltersOf(asked({ userId: 'me' }), { isOwner: false })).toBe(true);
+    expect(ext.history.restoresFiltersOf(asked({ userId: 'bob' }), { isOwner: true })).toBe(false);
+    expect(ext.history.restoresFiltersOf(asked(null), { isOwner: true })).toBe(false);
+    // No author: from before the chat was shared, or never shared: its owner's.
+    expect(ext.history.restoresFiltersOf(asked(undefined), { isOwner: true })).toBe(true);
+    expect(ext.history.restoresFiltersOf(asked(undefined), { isOwner: false })).toBe(false);
   });
 });

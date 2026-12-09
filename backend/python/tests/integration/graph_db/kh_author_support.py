@@ -304,8 +304,8 @@ async def listing(kit: Kit, viewer: str, *, author_ids: list[str] | None, limit:
                 **({"cursor": cursor} if cursor else {"author_ids": author_ids, "flattened": True, **filters}),
             )
         assert page.success, page.error
-        # Only the ids that are people of the caller's org are echoed (spec section 8).
-        assert (page.filters.applied.authorIds or []) == [a for a in author_ids or () if a in kit.people_a]
+        # The ids are echoed as sent, whoever they name: the echo never depends on what the caller can read.
+        assert (page.filters.applied.authorIds or []) == list(author_ids or ())
         rows += [kit.name_of(item.id) for item in page.items]
         cursor = page.pagination.nextCursor
         if not cursor:

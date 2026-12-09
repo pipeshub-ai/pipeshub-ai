@@ -447,7 +447,8 @@ class IdentityMixin(PgBase):
             [current_org_id(), wanted, after_coll, after_id, max(1, limit)], None)
         return [dict(r) for r in rows]
 
-    async def find_nodes_by_emails(self, org_id: str, emails: Sequence[str]) -> list[dict[str, Any]]:
+    async def find_nodes_by_emails(self, org_id: str, emails: Sequence[str], *, limit: int | None = None,
+                                   after: tuple[str, str] | None = None) -> list[dict[str, Any]]:
         # Not _soft: a failed read raises.
         wanted = sorted({e for e in emails or () if e})
         if not org_id or not wanted:
@@ -455,14 +456,16 @@ class IdentityMixin(PgBase):
         if org_id != current_org_id():
             # current_org_id() raises when no org is bound; another org is a caller fault, never "no one".
             raise OrgMismatch("the org of this people read differs from the bound one")
+        after_coll, after_id = after if after else ("", "")
         rows = await self._id_rows("""/* pipeshub:graph.find_nodes_by_emails */ SELECT x.coll AS collection, x.id,
                    x.doc->>'fullName' AS "fullName", x.doc->>'firstName' AS "firstName",
                    x.doc->>'lastName' AS "lastName", x.doc->>'email' AS email
             FROM graph.nodes x
             WHERE x.org_id = $1 AND x.coll IN ('users', 'person') AND x.doc->>'orgId' = $1
               AND lower(btrim(coalesce(x.doc->>'email', ''))) = ANY($2::text[])
-            ORDER BY x.coll COLLATE "C", x.id COLLATE "C" LIMIT $3""",
-            [current_org_id(), wanted, EMAIL_NODES_MAX], None)
+              AND (x.coll COLLATE "C", x.id COLLATE "C") > ($3::text COLLATE "C", $4::text COLLATE "C")
+            ORDER BY x.coll COLLATE "C", x.id COLLATE "C" LIMIT $5""",
+            [current_org_id(), wanted, after_coll, after_id, max(1, EMAIL_NODES_MAX if limit is None else limit)], None)
         return [dict(r) for r in rows]
 
     async def find_people_linked_to_records(self, org_id: str, fragment: str, *, record_ids: Sequence[str],

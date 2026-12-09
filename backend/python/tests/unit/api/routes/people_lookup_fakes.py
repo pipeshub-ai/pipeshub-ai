@@ -3,8 +3,11 @@
 * ``find_named_nodes``: the user and person nodes of ``ORG`` whose lower-cased full name, first + last name or email
   contains the fragment. Ordered by collection, then id, after the ``after`` keyset; ``LIMIT limit``.
 * ``get_permitted_entity_records``: a person ref's linked records (by the ref's nodes and edge types), in a fixed
-  newest-first order, one window at a time, the provider's scan cap (``SCAN_CAP``) included. Every candidate is
+  newest-first order, one window at a time, the provider's scan cap (``SCAN_CAP``) included; ``any_order`` reverses
+  that order with no cap, ``by_key`` reads record-key order after the ref's ``after`` with no cap. Every candidate is
   returned as permitted, so ``check_access`` (``readable``) alone decides, as ``admitted_node_ids`` makes it.
+* ``find_nodes_by_emails``: the user and person nodes whose lower-cased email is one of the emails, ordered by
+  collection, then id, after the ``(collection, id)`` keyset ``after``; ``LIMIT limit``.
 * ``get_entity_access_context``: the caller reaches the apps of ``World.apps``; a source list narrows them.
 
 So ``entity_permissions.probe_any_readable`` and the lookup's own name rules run for real over it: who is linked
@@ -84,7 +87,7 @@ def graph_of(world: World, *, fail: str | None = None, me: dict[str, Any] | None
     async def permitted(refs: list[dict], org_id: str, user_key: str, *, app_level_connector_ids: list[str],
                         record_types: list[str] | None = None, within: Any = None, limit_per_entity: int = 20,  # noqa: ANN401
                         offset: int = 0, window: int = 200, timeout_seconds: float | None = None,
-                        any_order: bool = False, listed: bool = False) -> dict:
+                        any_order: bool = False, by_key: bool = False, listed: bool = False) -> dict:
         out = {}
         for ref in refs:
             ids = {("users", i) for i in ref.get("userIds") or ()} | {("person", i) for i in ref.get("personIds") or ()}
@@ -98,7 +101,12 @@ def graph_of(world: World, *, fail: str | None = None, me: dict[str, Any] | None
                     if edge in types and world.record_apps.get(key, APP) in apps:
                         cands.setdefault(key)
             cands = list(cands)
-            if any_order:
+            if by_key:
+                # Record-key order after the ref's cursor, never capped.
+                assert offset == 0 and not any_order
+                after = ref.get("after")
+                capped, win = False, sorted(k for k in cands if after is None or k > after)[:window]
+            elif any_order:
                 # Another order than the walk's, with no cap: an any-order window must not depend on it.
                 assert offset == 0
                 capped, win = False, cands[::-1][:window]
@@ -119,13 +127,15 @@ def graph_of(world: World, *, fail: str | None = None, me: dict[str, Any] | None
         apps = [a for a in world.apps if scope is None or a in scope]
         return {"user_key": ME_KEY, "apps": [{"id": a, "type": "drive", "name": a} for a in apps], "record_group_ids": []}
 
-    async def find_nodes_by_emails(org_id: str, emails: Any) -> list[dict]:  # noqa: ANN401
+    async def find_nodes_by_emails(org_id: str, emails: Any, *, limit: int | None = None,  # noqa: ANN401
+                                   after: tuple[str, str] | None = None) -> list[dict]:
         wanted = set(emails or ())
         if org_id != ORG or not wanted:
             return []
         out = [{"id": n["id"], "collection": coll, **{k: n.get(k) for k in ("fullName", "firstName", "lastName", "email")}}
-               for coll, n in nodes if (n.get("email") or "").strip().lower() in wanted]
-        return sorted(out, key=lambda r: (r["collection"], r["id"]))
+               for coll, n in nodes if (n.get("email") or "").strip().lower() in wanted
+               and (after is None or (coll, n["id"]) > after)]
+        return sorted(out, key=lambda r: (r["collection"], r["id"]))[:5_000 if limit is None else limit]
 
     graph.find_named_nodes = AsyncMock(side_effect=find_named_nodes)
     graph.find_nodes_by_emails = AsyncMock(side_effect=find_nodes_by_emails)

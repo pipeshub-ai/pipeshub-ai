@@ -286,7 +286,7 @@ describe('re-review round 1 (R1)', () => {
   it('a question sent from this device is not replayed again: a cleared Author stays cleared after a refetch', () => {
     const slotId = useChatStore.getState().createSlot('conv-1');
     const q1 = { _id: 'q1', messageType: 'user_query', appliedFilters: { apps: [], kb: [] } };
-    replayComposerFilters(slotId, [q1] as never);
+    replayComposerFilters(slotId, [q1] as never, () => true);
 
     // Q2 is asked here with Author X; its stored copy comes back with the answer.
     filters().setPeople(slotId, [priya]);
@@ -295,11 +295,11 @@ describe('re-review round 1 (R1)', () => {
       messageType: 'user_query',
       appliedFilters: { apps: [], kb: [], people: [{ roles: ['author'], ids: ['u-priya'], labels: ['Priya Shah'] }] },
     };
-    noteQuestionsSentHere(slotId, [q1, q2] as never);
+    noteQuestionsSentHere(slotId, [q1, q2] as never, () => true);
 
     // The person clears X, then a refetch (invalidateConversation) loads the same latest question.
     filters().setPeople(slotId, []);
-    replayComposerFilters(slotId, [q1, q2] as never);
+    replayComposerFilters(slotId, [q1, q2] as never, () => true);
     expect(filters().get(slotId).people).toEqual([]);
 
     // A newer question asked elsewhere still replays.
@@ -308,7 +308,26 @@ describe('re-review round 1 (R1)', () => {
       messageType: 'user_query',
       appliedFilters: { apps: [], kb: [], people: [{ roles: ['author'], ids: ['u-3'], labels: ['Third'] }] },
     };
-    replayComposerFilters(slotId, [q1, q2, q3] as never);
+    replayComposerFilters(slotId, [q1, q2, q3] as never, () => true);
     expect(filters().get(slotId).people).toEqual([{ id: 'u-3', name: 'Third' }]);
+  });
+});
+
+describe('the marking and the replay look at the same question', () => {
+  it("another person's later question is not marked, so the viewer's own removed filter stays removed", () => {
+    const slotId = useChatStore.getState().createSlot('conv-1');
+    const own = (m: { _id?: string }) => m._id === 'x';
+    const withPeople = (id: string) => ({ apps: [], kb: [], people: [{ roles: ['author'], ids: [id], labels: [id] }] });
+    const x = { _id: 'x', messageType: 'user_query', appliedFilters: withPeople('u-x') };
+    const y = { _id: 'y', messageType: 'user_query', appliedFilters: withPeople('u-y') };
+
+    // The viewer asked X with a filter; a member asked Y before the answer landed; the viewer then removed the filter.
+    filters().setPeople(slotId, [priya]);
+    noteQuestionsSentHere(slotId, [x, y] as never, own);
+    filters().setPeople(slotId, []);
+
+    // The refetch replays the viewer's latest own question, X, which was marked: nothing comes back.
+    replayComposerFilters(slotId, [x, y] as never, own);
+    expect(filters().get(slotId).people).toEqual([]);
   });
 });
