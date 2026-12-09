@@ -766,11 +766,22 @@ _APP_MEMORY_CAP_MB=32768
 # OOM-killing the container.
 _APP_SWAP_HEADROOM_MB=6144
 
+# The bundled local model server's memory limit in MB when it runs on this host (profile local-ai, as opt_in_profiles
+# decides), else 0. It keeps its weights in memory with no swap, so none of it is the app's. A limit of 0 (none) still
+# holds the model's resident size; a size Compose cannot read counts as the default, which apply_ai_mode then refuses.
+local_llm_memory_mb() {
+  if [[ "$(ai_mode_floor)" != cpu ]] || ! ai_mode_uses_bundled_server; then echo 0; return 0; fi
+  local limit="${LOCAL_LLM_MEMORY_LIMIT:-$(_unquote "$(_saved_env_val LOCAL_LLM_MEMORY_LIMIT)")}" mb
+  mb="$(_parse_mem_mb "${limit:-12G}")" || mb="$(_parse_mem_mb 12G)"
+  (( mb > 0 )) || mb="$(local_llm_resident_mb "${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}")"
+  echo "$mb"
+}
+
 # Largest APP_MEMORY_LIMIT this machine can give the app container, in MB.
 # Echoes nothing when the available memory cannot be determined, so the caller
 # falls back to the compose default rather than guessing.
 recommended_app_memory_mb() {
-  local available_mb=0 derived
+  local available_mb=0 derived llm_mb
   # On Docker Desktop the VM is the real ceiling, not host RAM: the host may
   # have 64 GB while the VM is capped at 8.
   if $IS_MACOS || $IS_WINDOWS; then
@@ -781,11 +792,51 @@ recommended_app_memory_mb() {
   fi
   (( available_mb > 0 )) || return 0
 
-  derived=$(( available_mb - _SIBLING_MEMORY_RESERVE_MB ))
-  (( derived < _APP_MEMORY_FLOOR_MB )) && derived=$_APP_MEMORY_FLOOR_MB
+  llm_mb="$(local_llm_memory_mb)"
+  derived=$(( available_mb - _SIBLING_MEMORY_RESERVE_MB - llm_mb ))
+  if (( derived < _APP_MEMORY_FLOOR_MB )); then
+    # Without the local model the floor is the historical default and says nothing; with it the limits add up to more
+    # than the machine has, and the kernel kills one of them under load.
+    (( llm_mb > 0 )) && warn "This machine has ${available_mb} MB of memory, less than the $(( _APP_MEMORY_FLOOR_MB \
++ _SIBLING_MEMORY_RESERVE_MB + llm_mb )) MB the app (at least ${_APP_MEMORY_FLOOR_MB} MB), the local model \
+(${llm_mb} MB, LOCAL_LLM_MEMORY_LIMIT) and the datastores (${_SIBLING_MEMORY_RESERVE_MB} MB) need together. Use a larger \
+machine, or run the model on its own machine (deployment/model-server, --model-url)." >&2
+    derived=$_APP_MEMORY_FLOOR_MB
+  fi
   (( derived > _APP_MEMORY_CAP_MB )) && derived=$_APP_MEMORY_CAP_MB
   # Whole gigabytes: the value goes into .env for humans to read and edit.
   echo $(( derived / 1024 * 1024 ))
+}
+
+# Whole MiB in a size as Compose reads it (go-units RAMInBytes): a decimal number (a fraction or exponent allowed), an
+# optional space, then optionally b, or k, m, g, t or p followed by nothing, b or ib, in any case; binary multiples; a
+# bare number is bytes. 0 means no limit and prints 0; any other size under 1 MiB prints 1. Status 1 for anything
+# Compose refuses: no number, a negative one, another suffix, or more bytes than fit in 64 bits.
+# shortcut: hexadecimal floats (0x1p4g), which Go also parses, are refused; nobody writes a memory size so.
+_parse_mem_mb() {
+  local v="$1" num sfx mul
+  [[ "$v" == *[0-9.\ ]* ]] || return 1
+  sfx="${v##*[0-9. ]}"
+  num="${v%"$sfx"}"
+  [[ "$num" == *" " ]] && num="${num% }"
+  [[ "$num" =~ ^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$ ]] || return 1
+  sfx="$(printf '%s' "$sfx" | tr 'A-Z' 'a-z')"
+  case "$sfx" in
+    ""|b) mul=1 ;;
+    k|kb|kib) mul=1024 ;;
+    m|mb|mib) mul=1048576 ;;
+    g|gb|gib) mul=1073741824 ;;
+    t|tb|tib) mul=1099511627776 ;;
+    p|pb|pib) mul=1125899906842624 ;;
+    *) return 1 ;;
+  esac
+  awk -v n="$num" -v m="$mul" 'BEGIN {
+    b = n * m
+    if (b < 0 || b > 9223372036854775808) exit 1
+    b = int(b); mib = int(b / 1048576)
+    if (mib == 0 && b > 0) mib = 1
+    printf "%.0f\n", mib
+  }'
 }
 
 optional_env_line() {
@@ -3865,7 +3916,8 @@ if ! ${SKIP_WIZARD:-false}; then
     _derived_app_mem_mb="$(recommended_app_memory_mb)"
     if [[ -n "$_derived_app_mem_mb" ]] && (( _derived_app_mem_mb > 0 )); then
       APP_MEMORY_LIMIT="$(( _derived_app_mem_mb / 1024 ))G"
-      info "Sizing app container memory: APP_MEMORY_LIMIT=${APP_MEMORY_LIMIT} (reserving $(( _SIBLING_MEMORY_RESERVE_MB / 1024 ))G for the datastores and OS). Override by setting APP_MEMORY_LIMIT before running, or edit .env."
+      _llm_mem_mb="$(local_llm_memory_mb)"
+      info "Sizing app container memory: APP_MEMORY_LIMIT=${APP_MEMORY_LIMIT} (reserving $(( _SIBLING_MEMORY_RESERVE_MB / 1024 ))G for the datastores and OS$( (( _llm_mem_mb > 0 )) && printf ', and %sM for the local model' "$_llm_mem_mb")). Override by setting APP_MEMORY_LIMIT before running, or edit .env."
       if [[ -z "$APP_MEMSWAP_LIMIT" ]]; then
         APP_MEMSWAP_LIMIT="$(( (_derived_app_mem_mb + _APP_SWAP_HEADROOM_MB) / 1024 ))G"
       fi
@@ -4252,36 +4304,6 @@ PROJECT_NAME="$_project_name"
 # otherwise only surface as a cryptic Docker error at container start. Only
 # checked for sizes _parse_mem_mb reads — anything else (e.g. -1) is left to
 # Docker's own validation.
-# Whole MiB in a size as Compose reads it (go-units RAMInBytes): a decimal number (a fraction or exponent allowed), an
-# optional space, then optionally b, or k, m, g, t or p followed by nothing, b or ib, in any case; binary multiples; a
-# bare number is bytes. 0 means no limit and prints 0; any other size under 1 MiB prints 1. Status 1 for anything
-# Compose refuses: no number, a negative one, another suffix, or more bytes than fit in 64 bits.
-# shortcut: hexadecimal floats (0x1p4g), which Go also parses, are refused; nobody writes a memory size so.
-_parse_mem_mb() {
-  local v="$1" num sfx mul
-  [[ "$v" == *[0-9.\ ]* ]] || return 1
-  sfx="${v##*[0-9. ]}"
-  num="${v%"$sfx"}"
-  [[ "$num" == *" " ]] && num="${num% }"
-  [[ "$num" =~ ^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$ ]] || return 1
-  sfx="$(printf '%s' "$sfx" | tr 'A-Z' 'a-z')"
-  case "$sfx" in
-    ""|b) mul=1 ;;
-    k|kb|kib) mul=1024 ;;
-    m|mb|mib) mul=1048576 ;;
-    g|gb|gib) mul=1073741824 ;;
-    t|tb|tib) mul=1099511627776 ;;
-    p|pb|pib) mul=1125899906842624 ;;
-    *) return 1 ;;
-  esac
-  awk -v n="$num" -v m="$mul" 'BEGIN {
-    b = n * m
-    if (b < 0 || b > 9223372036854775808) exit 1
-    b = int(b); mib = int(b / 1048576)
-    if (mib == 0 && b > 0) mib = 1
-    printf "%.0f\n", mib
-  }'
-}
 _app_mem_mb="$(_parse_mem_mb "${APP_MEMORY_LIMIT:-10G}")" || _app_mem_mb=""
 _app_memswap_mb="$(_parse_mem_mb "${APP_MEMSWAP_LIMIT:-16G}")" || _app_memswap_mb=""
 # 0 is Docker's "not set" (no swap limit of its own): only a positive swap limit is compared.
