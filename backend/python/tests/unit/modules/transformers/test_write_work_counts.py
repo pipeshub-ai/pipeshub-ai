@@ -551,3 +551,59 @@ async def test_the_providers_lists_are_dropped_before_the_handoff_waits_for_room
         await vs._embed_and_upsert_documents(docs(5), "rec-1", "c", fence=fence_stub(), writer=writer)
         await writer.drain()
     assert seen == [True], "the provider's lists were still referenced when the handoff began"
+
+
+# -- a run that writes a replacement copy ------------------------------------------------------------------------------------------
+
+OLD, OWN, OTHER = "vr-old", "vr-own", "vr-other"
+
+
+def _replacing_run(world: World, pending: str) -> tuple[VectorStore, SimpleNamespace, list[Document], set[str]]:
+    """The record still serves OLD and names ``pending`` as its pending copy; the run writes OWN and one of its points is lost."""
+    vs = make_store(world)
+    fence = fence_stub()
+    d = docs(10)
+    lost = {vsmod.deterministic_point_id(d[3].metadata, d[3].page_content, fence)}
+    world.lose = set(lost)
+    real_upsert = vs.vector_db_service.upsert_points.side_effect
+
+    async def heal(collection_name: str, points: list) -> None:
+        if world.upserts:
+            world.lose = set()  # the second write lands
+        await real_upsert(collection_name, points)
+
+    vs.vector_db_service.upsert_points.side_effect = heal
+    vs.graph_provider.get_document = AsyncMock(
+        return_value={"_key": "rec-1", "virtualRecordId": OLD, "pendingVirtualRecordId": pending},
+    )
+    return vs, SimpleNamespace(id="rec-1", virtual_record_id=OWN, md5_hash=None), d, lost
+
+
+async def test_a_run_writing_its_own_pending_copy_sends_a_missing_point_again(fast_deadline) -> None:
+    # The record serves the old copy until the commit; one missing point of the new copy would otherwise go unnoticed whenever
+    # another point of its block remains (the commit's check is per block).
+    world = World()
+    vs, record, d, lost = _replacing_run(world, pending=OWN)
+    with Apply(), patch.object(vsmod, "_require_lease", AsyncMock()) as require:
+        await vs._write_and_verify(d, "rec-1", "c", fence=fence_stub(), record=record)
+    assert world.upserts == [10, 1] and require.await_count == 1
+    assert lost <= set(world.stored)
+
+
+async def test_a_run_whose_pending_copy_another_run_replaced_sends_nothing_again(fast_deadline) -> None:
+    # Named mutation: treating any pending copy as the run's own sends the point of a copy another run now owns.
+    world = World()
+    vs, record, d, _ = _replacing_run(world, pending=OTHER)
+    with Apply(), patch.object(vsmod, "_require_lease", AsyncMock()) as require:
+        await vs._write_and_verify(d, "rec-1", "c", fence=fence_stub(), record=record)
+    assert world.upserts == [10] and require.await_count == 0
+
+
+async def test_the_stray_sweep_still_treats_a_copy_not_yet_served_as_another_revision() -> None:
+    # Named mutation: the sweep asking with ``own_pending`` would delete from a copy the record does not serve yet.
+    world = World()
+    vs, record, _, _ = _replacing_run(world, pending=OWN)
+    with patch.object(vsmod, "_require_lease", AsyncMock()):
+        assert await vs._still_current(record) is False
+    assert await vs._run_superseded(record) is True
+    assert await vs._run_superseded(record, own_pending=True) is False
