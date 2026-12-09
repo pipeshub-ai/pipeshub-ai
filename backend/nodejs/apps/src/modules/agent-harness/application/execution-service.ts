@@ -2416,8 +2416,12 @@ export class ExecutionService {
           };
     // First: an expired approval resumes its run, which the store's sweep would otherwise fail at the same deadline.
     const approvals = await this.expireApprovalWaits(bound);
+    // The stores read a sweep of 0 as 1, so a bound the expiry used up sweeps nothing more this tick.
     const swept =
-      approvals + (await this.store.sweep(bound - approvals, observed));
+      approvals +
+      (bound - approvals > 0
+        ? await this.store.sweep(bound - approvals, observed)
+        : 0);
     const orphans =
       bound - swept > 0 ? await this.cancelOrphans(bound - swept) : 0;
     const left = bound - swept - orphans;

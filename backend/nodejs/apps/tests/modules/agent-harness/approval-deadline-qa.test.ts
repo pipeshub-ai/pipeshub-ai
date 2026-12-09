@@ -120,6 +120,25 @@ describe('APPROVAL-DEADLINE QA (adversarial)', () => {
     expect(await h.service.sweep(10)).to.equal(0);
   });
 
+  it('QA-AD-5: an expiry that uses up the bound leaves the store sweep for the next tick', async () => {
+    const overdue = await h.claim(
+      (
+        await h.admit({
+          agentKey: 'agent-1',
+          authorization: 'Bearer user',
+          deadlineMs: HOUR,
+        })
+      ).run,
+      'worker-b',
+      20 * MINUTE,
+    );
+    const run = await waiting([['ix.approve.t2.0', 'approval']]);
+    h.setNow(EXPIRES_AT);
+    expect(await h.service.sweep(1)).to.equal(1);
+    expect((await get(run)).status).to.equal('queued');
+    expect((await get(overdue)).status).to.equal('running');
+  });
+
   it('QA-AD-2: a person decides between the sweeper listing the run and expiring it: the decision stands, nothing fails', async () => {
     const run = await waiting([['ix.approve.t2.0', 'approval']]);
     const store = h.backend.executionStore;

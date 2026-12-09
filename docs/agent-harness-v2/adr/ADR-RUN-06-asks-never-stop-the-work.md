@@ -108,13 +108,15 @@ finished its turn with an answer. D2's "a turn that ends before the decision sus
 whole person wait (`HARNESS_WAIT_FOR_PERSON_DAYS`, 7 days). The kernel cannot tell "finished without the call" from
 "stopped to wait for it", so it still suspends (D2 unchanged), but:
 
-- **D6.** A wait suspended on an approval lasts `HARNESS_APPROVAL_WAIT_HOURS` (default 8, the schedules' own approval
+- **D6.** A wait suspended on tool approvals only lasts `HARNESS_APPROVAL_WAIT_HOURS` (default 8, the schedules' own approval
   deadline; never longer than the person wait). A decision within it resumes the run exactly as before. Past it, the
   sweeper resolves each open interaction `expired` (`channel: system`, `by: p_system_expiry`;
-  `ExecutionService.expireApprovalWaits`) and the run resumes with its held working time. A late decision is refused
-  (`INTERACTION_NOT_OPEN`).
+  `ExecutionService.expireApprovalWaits`) and the run resumes with its held working time. A late decision is refused:
+  `DEADLINE_EXCEEDED` from the store's deadline guard before the sweeper's next pass, `INTERACTION_NOT_OPEN` once it
+  has resolved the approval.
 - **D7.** An engine run resumed with every deferred call `expired` and no queued input completes with its last turn's
-  answer, without another turn (`_next` → `_Finish`); a mix with a person's decision is told to the engine as before.
+  answer, without another turn (`_next` → `_Finish(settle=True)`), settled as a normal end is (WP-70: a file still
+  owed is written from what was gathered, and a child's result says whether it answered); a mix with a person's decision is told to the engine as before.
   A loop run folds `expired` as a refusal and takes its next turn. Only tool approvals (`ix.approve.`) expire: the
   driver also suspends for `approval` on a connect and on an unknown outcome, and an unknown outcome folded as a
   refusal could repeat a call that ran; a wait holding either keeps the person wait.
