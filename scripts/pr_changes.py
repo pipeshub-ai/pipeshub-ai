@@ -450,7 +450,7 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
         for name in (
             "airtable", "asana", "bitbucket", "box", "clickhouse", "clickup", "cloudflare_r2", "databricks", "discord",
             "dropbox_individual", "evernote", "freshdesk", "hackernews", "lattice", "linkedin",
-            "lumos", "monday", "pagerduty", "posthog", "redshift", "trello", "workday",
+            "lumos", "monday", "pagerduty", "posthog", "redshift", "taskade", "trello", "workday",
         )
     },
     "azure": ("azure_blob", "azure_files"),
