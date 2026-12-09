@@ -8466,11 +8466,15 @@ describe('ConfigurationManager Controller', () => {
     }
 
     it("relays a Private AI mode's refusal code from the health check's shape (AI_MODE_MODEL_NOT_LOCAL)", async () => {
-      // The body `health.py` `_ai_mode_refusal` answers: its code under `details.error_code`.
+      // The body `health.py` `_private_mode_refusal` answers (test_settings_health_locality.py pins it).
       const words = "This model can't be used here, because this workspace runs in a Private AI mode."
+      const refusal = {
+        status: 'error', message: words, error: words, code: 'AI_MODE_MODEL_NOT_LOCAL',
+        details: { error_code: 'AI_MODE_MODEL_NOT_LOCAL' }, timestamp: 1,
+      }
       stubAiService((uri) =>
         uri.endsWith('/llm-health-check')
-          ? { statusCode: 400, data: { status: 'not healthy', error: words, code: 'AI_MODE_MODEL_NOT_LOCAL', details: { error_code: 'AI_MODE_MODEL_NOT_LOCAL' } } }
+          ? { statusCode: 400, data: refusal }
           : { statusCode: 200, data: { status: 'healthy' } },
       )
       const handler = createAIModelsConfig(createMockKeyValueStore(), createMockEventService(), appConfig)
