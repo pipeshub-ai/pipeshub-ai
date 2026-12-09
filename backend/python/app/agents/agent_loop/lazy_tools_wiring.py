@@ -328,7 +328,8 @@ class PipesHubGlobalCatalogFallback:
                 if ts_class is not None and _has_tool_decorated_methods(ts_class)
                 else ts_name
             )
-            reason = "not_authenticated" if failures.get(ts_name) == "not_authenticated" else "not_attached"
+            failure = failures.get(ts_name)
+            reason = failure if failure in ("not_authenticated", "misconfigured") else "not_attached"
 
             for tool in ts_meta.get("tools", []):
                 tool_name = tool.get("name", "")
@@ -348,17 +349,28 @@ class PipesHubGlobalCatalogFallback:
                     # reference it (e.g. an attach-flow follow-up call).
                     name=f"{group_name}__{tool_name}",
                     toolset=group_name,
-                    description=(
-                        f"{description} — configured but not authenticated; "
-                        "tell the user to authenticate this toolset under "
-                        f"{where_to_authenticate(is_service_account=_service_agent(self._context))}."
-                        if reason == "not_authenticated" else description
-                    ),
+                    description=self._describe(description, reason, ts_name),
                     reason=reason,
                 ))
                 if len(hits) >= limit:
                     return hits
         return hits
+
+    def _describe(self, description: str, reason: str, ts_name: str) -> str:
+        if reason == "not_authenticated":
+            return (
+                f"{description} — configured but not authenticated; "
+                "tell the user to authenticate this toolset under "
+                f"{where_to_authenticate(is_service_account=_service_agent(self._context))}."
+            )
+        if reason == "misconfigured":
+            fix = (getattr(self._context, "toolset_misconfigurations", None) or {}).get(ts_name)
+            return (
+                f"{description} — configured, but its saved settings are wrong; "
+                "tell the user an administrator must fix them"
+                + (f": {fix}" if fix else ".")
+            )
+        return description
 
     def _mcp_hits(self, query_terms: list[str], limit: int) -> list["GlobalToolHit"]:
         """Matches `query_terms` against the attached (but unavailable) tool

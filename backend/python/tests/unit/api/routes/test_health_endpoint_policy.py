@@ -83,8 +83,10 @@ class TestHealthCheckRoute:
     async def test_a_config_without_an_endpoint_is_checked_as_usual(
         self, blocked_mode: None, model_type: str, performer: str
     ) -> None:
+        # A provider whose endpoint is optional: an OpenAI-compatible one without it is refused as incomplete.
+        config = {**_config(None), "provider": "openAI"}
         with patch.object(health, performer, new_callable=AsyncMock, return_value="checked") as perform:
-            assert await health.health_check(_request(), model_type, _config(None)) == "checked"
+            assert await health.health_check(_request(), model_type, config) == "checked"
         perform.assert_awaited_once()
 
 

@@ -206,6 +206,33 @@ class TestALoadFailureIsLoggedOnce:
         assert (failed.levelno, failed.exc_text) == (logging.WARNING, None)
         assert (log_record_fields(failed)["reason"], log_record_fields(failed)["error_class"]) == ("not_authenticated", "auth_expired")
 
+    async def test_a_misconfigured_toolset_is_named_with_its_fix_and_logged_as_a_warning(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A Jira toolset saved with a site that is not Atlassian: the admin's to fix, not a crash."""
+        import logging
+
+        from app.agents.tools.factories.base import ToolsetMisconfiguredError
+        from app.utils.logger import log_record_fields
+
+        message = "The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net"
+        caplog.set_level(logging.DEBUG)
+        monkeypatch.setattr(ClientFactoryRegistry, "_factories", {"onedrive": _Raising(ToolsetMisconfiguredError(message))})
+        monkeypatch.setattr(ClientFactoryRegistry, "_initialized", True)
+        context = _context([{"name": "onedrive", "instanceId": "od-1"}], logging.getLogger("tests.instance_creator"))
+        with _catalogue():
+            await PipesHubToolLoader().load(context)
+
+        assert context.toolset_load_failures == {"onedrive": "misconfigured"}
+        assert context.toolset_misconfigurations == {"onedrive": message}
+        assert context.tool_state["toolset_misconfigurations"] is context.toolset_misconfigurations
+        (failed,) = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        fields = log_record_fields(failed)
+        assert (failed.levelno, failed.exc_text, failed.exc_info) == (logging.WARNING, None, None)
+        assert (failed.getMessage(), fields["reason"], fields["error_class"]) == (
+            "toolset.load_failed", "misconfigured", "misconfigured",
+        )
+
     async def test_a_toolset_that_cant_be_grouped_is_logged(
         self, factories: dict[str, _RecordingFactory], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
     ) -> None:

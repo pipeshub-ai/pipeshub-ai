@@ -68050,6 +68050,8 @@ paths:
             but neither an object nor null ("Auth configuration must be an object."). For an OAuth
             connector also: a non-admin sent neither an OAuth app nor its credentials, a personal app's
             credentials lack a required field, or one of its addresses is not public https.
+
+            A Jira Cloud connector that uses `API_TOKEN` or `BASIC_AUTH` is refused a `baseUrl` that is not an Atlassian Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
           content:
             application/json:
               schema:
@@ -71214,6 +71216,7 @@ paths:
             - The connector is active: disable it before updating
             - The connector ID is an unsafe path segment
             - For an OAUTH connector: a new client ID sent without its client secret; a replacement OAuth app that would lack a required field; or a client secret sent while the connector still lacks its own authorize and token URLs (ServiceNow). Nothing is stored.
+            - A Jira Cloud connector that uses `API_TOKEN` or `BASIC_AUTH` is refused a `baseUrl` that is not an Atlassian Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`)
           content:
             application/json:
               schema:
@@ -71343,6 +71346,8 @@ paths:
           description: |
             Invalid auth settings, `auth` is not an object ("Auth configuration must be an object."),
             or the connector is active
+
+            A Jira Cloud connector that uses `API_TOKEN` or `BASIC_AUTH` is refused a `baseUrl` that is not an Atlassian Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
           content:
             application/json:
               schema:
@@ -73866,6 +73871,9 @@ paths:
             contain `/`, `\`, `?`, `#`, `%` or a control character, or are `.` or `..` (answered before the
             token check).
 
+            A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -73970,6 +73978,9 @@ paths:
             toolset does not declare (`Unexpected credential fields for this toolset: ...`). The path values
             contain `/`, `\`, `?`, `#`, `%` or a control character, or are `.` or `..` (answered before the
             token check).
+
+            A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -74497,6 +74508,9 @@ paths:
             and client secret of your own OAuth app.`), an address is not public or a URL is not http(s),
             or the toolset connects to a server by host name, which only an administrator can add.
 
+            A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -74746,6 +74760,9 @@ paths:
             without `clientId` or `clientSecret`, or holds an address that is not public or a URL that is
             not http(s). The path id contains `/`, `\`, `?`, `#`, `%` or a control character, or is `.` or
             `..` (`HTTP_BAD_REQUEST`, answered before the token check).
+
+            A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -75014,6 +75031,9 @@ paths:
             contains `/`, `\`, `?`, `#`, `%` or a control character, or is `.` or `..` (answered before the
             token check).
 
+            A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -75116,6 +75136,9 @@ paths:
             reauthenticate to start a new one.`); or `auth` holds a field the toolset does not declare
             (`Unexpected credential fields for this toolset: ...`). A secret sent back as the mask `••••••••` keeps the stored value, but not when the save also changes, blanks or leaves out an address field that has a stored value (`Enter the credentials again to use this new endpoint.`). The path id contains `/`, `\`, `?`, `#`,
             `%` or a control character, or is `.` or `..` (answered before the token check).
+
+            A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -85781,6 +85804,11 @@ paths:
             could not be reached, or `contextLength` is outside 1,024 to 20,000,000.
             `error.message` names the setting to fix.
 
+            Also returned when a setting the provider requires is empty, such as an
+            OpenAI-compatible endpoint, an Azure OpenAI deployment name or a Vertex AI
+            project (`<Provider> models need a <setting>. Enter it in Workspace > AI Models,
+            then try again.`). The check is refused before any call to the provider.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -85867,6 +85895,11 @@ paths:
             mismatch, missing fields), or a health check the provider refused because
             of these settings: it rejected the API key, could not find the model, or its
             endpoint could not be reached, or `contextLength` is outside 1,024 to 20,000,000.
+
+            Also returned when a setting the provider requires is empty, such as an
+            OpenAI-compatible endpoint, an Azure OpenAI deployment name or a Vertex AI
+            project (`<Provider> models need a <setting>. Enter it in Workspace > AI Models,
+            then try again.`). The check is refused before any call to the provider.
 
             Also returned, with no `error_code`, when `provider` differs (ignoring case) from the
             saved model: a model's provider cannot be changed here.

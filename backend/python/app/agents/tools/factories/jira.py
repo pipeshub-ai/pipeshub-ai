@@ -4,7 +4,11 @@ Client factories for Jira.
 
 from typing import Any, Optional
 
-from app.agents.tools.factories.base import ClientFactory, ToolsetAuthError
+from app.agents.tools.factories.base import (
+    ClientFactory,
+    ToolsetAuthError,
+    ToolsetMisconfiguredError,
+)
 from app.modules.agents.qna.chat_state import ChatState
 from app.sources.client.jira.jira import JiraClient, JiraRESTClientViaApiKey
 from app.sources.external.common.atlassian import (
@@ -56,13 +60,28 @@ class JiraClientFactory(ClientFactory):
             )
             if self._CLOUD_SITE_ONLY and isinstance(client.get_client(), JiraRESTClientViaApiKey):
                 rest_client = client.get_client()
-                rest_client.base_url = atlassian_cloud_site_root(rest_client.get_base_url())
+                rest_client.base_url = self._cloud_site_root(rest_client.get_base_url())
                 client.site_url = rest_client.base_url
             return client
         except AtlassianMultiSiteError as e:
             # Translate the provider-specific error to the generic toolset error the
             # wrapper handles, so no Atlassian knowledge leaks into generic code.
             raise ToolsetAuthError(str(e), title=self._AUTH_ERROR_TITLE) from e
+
+    def check_settings(self, auth_type: str, settings: dict[str, Any]) -> None:
+        # OAuth needs no check here: its site is matched against the sites the token can reach.
+        if not self._CLOUD_SITE_ONLY or (auth_type or "").strip().upper() != "API_TOKEN":
+            return
+        site = (settings or {}).get("baseUrl")
+        if isinstance(site, str) and site.strip():
+            self._cloud_site_root(site)
+
+    @staticmethod
+    def _cloud_site_root(site_url: str) -> str:
+        try:
+            return atlassian_cloud_site_root(site_url)
+        except ValueError as e:
+            raise ToolsetMisconfiguredError(str(e)) from e
 
     async def test_connection(
         self,
