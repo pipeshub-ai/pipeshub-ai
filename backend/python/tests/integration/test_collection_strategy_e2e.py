@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.services.vector_db.collection_manifest import CollectionManifestStore
 from app.services.vector_db.collection_registry import CollectionRegistry
 from app.services.vector_db.filters import (
@@ -371,8 +372,7 @@ class TestConnectorDeletionPreservesOtherConnectors:
             config_service=_make_config_service(),
             graph_provider=graph_provider,
             collection_registry=registry,
-            vector_db_service=vdb,
-        )
+            vector_db_service=vdb, stored_content=StoredContentCleanup(MagicMock(), graph_provider, AsyncMock()))
 
         ctx = DeleteContext(org_id="org-1", connector_id="conn-drive", connector_name="GOOGLE_DRIVE")
         import app.modules.indexing.run as run_mod
@@ -424,8 +424,7 @@ class TestConnectorDeletionPreservesOtherConnectors:
             config_service=_make_config_service(),
             graph_provider=graph_provider,
             collection_registry=registry,
-            vector_db_service=vdb,
-        )
+            vector_db_service=vdb, stored_content=StoredContentCleanup(MagicMock(), graph_provider, AsyncMock()))
 
         ctx = DeleteContext(org_id="org-1", connector_id="conn-drive")
         result = await pipeline.purge_connector_by_virtual_record_ids(ctx, ["vr-shared"])

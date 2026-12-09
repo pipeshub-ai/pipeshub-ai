@@ -44,7 +44,11 @@ from app.agents.mcp import oauth_client as oauth_client_module
 from app.agents.mcp import service as mcp_service
 from app.agents.mcp import token_refresh as mcp_token_refresh
 from app.agents.mcp.client import MCPConnectionError, typed_refusal
-from app.agents.mcp.discovery import cached_tools_for_owner, discover_tools_for_owner
+from app.agents.mcp.discovery import (
+    cached_tools_for_owner,
+    credential_was_refused,
+    discover_tools_for_owner,
+)
 from app.agents.mcp.errors import (
     MCPHttpStatusError,
     MCPInsufficientScopeError,
@@ -2409,8 +2413,12 @@ async def _build_mcp_instance_entry(
     # When the tools shown were discovered, if they came from the tool cache (epoch ms).
     entry["toolsCachedAt"] = None
 
-    # The provider refused to renew this sign-in: its cached tools would only hide that until the sign-out.
-    if entry["deauthReason"] or (entry["isAuthenticated"] and record.get(mcp_token_refresh.REJECTIONS_FIELD)):
+    # The provider refused to renew this sign-in, or the server refused its stored token: the cached
+    # tools would only hide that.
+    if entry["deauthReason"] or (entry["isAuthenticated"] and (
+        record.get(mcp_token_refresh.REJECTIONS_FIELD)
+        or await credential_was_refused(config_service, instance, owner_id, record)
+    )):
         entry["toolsErrorCode"] = MCPFailureReason.AUTH_EXPIRED.value
         entry["toolsError"] = _REAUTH_REQUIRED
     elif include_tools and entry["isAuthenticated"]:
