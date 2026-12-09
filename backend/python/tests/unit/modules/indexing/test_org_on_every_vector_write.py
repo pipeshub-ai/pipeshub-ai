@@ -19,7 +19,9 @@ from app.services.vector_db.collection_locator import StaticCollectionLocator
 from app.services.vector_db.errors import OrgRequired
 from app.services.vector_db.filters import build_filter_expression
 from app.services.vector_db.membership import (
-    rewrite_or_delete_virtual_record,
+    rewrite_or_delete_virtual_record as _membership_rewrite,
+)
+from app.services.vector_db.membership import (
     sync_vector_membership,
     write_membership_batch_locked,
 )
@@ -35,6 +37,15 @@ if TYPE_CHECKING:
 
     from app.modules.indexing.run import IndexingPipeline
     from app.modules.transformers.vectorstore import VectorStore
+
+async def rewrite_or_delete_virtual_record(vector_db, locator, graph, vrid, logger, release_mapping=None):  # noqa: ANN201
+    """The release runs the way the pipeline wires it: the mapping row is dropped after the points."""
+
+    async def drop_row(ids):  # noqa: ANN202
+        await graph.delete_nodes(keys=ids, collection="virtualRecordToDocIdMapping")
+
+    return await _membership_rewrite(vector_db, locator, graph, vrid, logger, release_mapping or drop_row)
+
 
 A, B = "a" * 24, "b" * 24
 VRID = "vr-1"

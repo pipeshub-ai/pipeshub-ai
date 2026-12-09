@@ -71,6 +71,14 @@ UserActivitySchema.index(
   { name: 'session_ending_activity_lookup' },
 );
 
+// The start-up rewrite of session-end records reads one organisation's entries in person order, newest first (equality on orgId,
+// then userId and createdAt in index order), so a page stops after its people. Cost: one more index entry per activity written
+// (four fields, about the size of the lookup index above), and a build when the index is first created.
+UserActivitySchema.index(
+  { orgId: 1, userId: 1, createdAt: -1, _id: -1 },
+  { name: 'org_session_ending_scan' },
+);
+
 // A session-ending activity is timed by the shared session clock (not this instance's own), because a session has ended when
 // such a time is at or after its start, and the start was stamped by whichever instance signed the person in.
 UserActivitySchema.pre('validate', async function () {

@@ -299,7 +299,7 @@ describe('the reader check: who may see an answer', () => {
         const a = answer('Dana: R says revenue grew.', {}, { direct: { records: [R] } })
         const w = world([a], { fail: true })
         const carol = await readerView(reader(CAROL), session, [a], { deps: w.deps, member: true, perRecordView })
-        expect((carol.rows[0] as { content: string }).content).to.equal("We couldn't confirm your access. Try again.")
+        expect((carol.rows[0] as { content: string }).content).to.equal("We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.")
       })
 
       it('an agent the check cannot settle is the asker\'s still; a check that ran and found her access gone still hides it', async () => {
@@ -330,7 +330,7 @@ describe('the reader check: who may see an answer', () => {
         }
         const dana = await readerView(reader(DANA), session, [a], { deps: w.deps, member: true, perRecordView: marking, perRecordFor: unlabelledAnswers })
         expect(seen).to.have.length(1)
-        expect((dana.rows[0] as { content: string }).content).to.equal("We couldn't confirm your access. Try again.")
+        expect((dana.rows[0] as { content: string }).content).to.equal("We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.")
       })
 
       it("her model is given her own answer while the check can't run", async () => {
@@ -648,7 +648,7 @@ describe('the reader check: who may see an answer', () => {
       const view = (await readerView(reader(who), session, [row], { deps: w.deps, member: true, perRecordView })).rows[0] as Record<string, unknown>
       return { content: view.content, reason: (view.answerHidden as { reason?: unknown } | undefined)?.reason }
     }
-    const LOST = { content: 'This answer used content you can no longer access.', reason: 'no_longer_accessible' }
+    const LOST = { content: "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.", reason: 'no_longer_accessible' }
     const GONE = { content: "You can't see this answer. A source it used was deleted.", reason: 'deleted' }
 
     it('its asker still reads it, by its label', async () => {
@@ -2177,7 +2177,7 @@ describe('the reader check: who may see an answer', () => {
     it("the asker's own, once she can't open what it read, hides from her as an answer does", async () => {
       const row = failed({ requestedBy: BOB }, { direct: { records: [R] } })
       const own = (await read(BOB, row, world([row]))).row
-      expect(own).to.include({ messageType: 'bot_response', content: 'This answer used content you can no longer access.' })
+      expect(own).to.include({ messageType: 'bot_response', content: "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it." })
       expect(own.answerHidden).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
       expect(JSON.stringify(own)).to.not.include(CANARY)
     })
