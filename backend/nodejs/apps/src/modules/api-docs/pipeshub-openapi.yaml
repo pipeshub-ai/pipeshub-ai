@@ -68051,7 +68051,7 @@ paths:
             connector also: a non-admin sent neither an OAuth app nor its credentials, a personal app's
             credentials lack a required field, or one of its addresses is not public https.
 
-            A Jira Cloud connector that uses `API_TOKEN` or `BASIC_AUTH` is refused a `baseUrl` that is not an Atlassian Cloud site, unless its host is listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            A Jira Cloud connector that uses `API_TOKEN` or `BASIC_AUTH` is refused a `baseUrl` that is not an Atlassian Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`). The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https` whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
           content:
             application/json:
               schema:
@@ -71216,7 +71216,7 @@ paths:
             - The connector is active: disable it before updating
             - The connector ID is an unsafe path segment
             - For an OAUTH connector: a new client ID sent without its client secret; a replacement OAuth app that would lack a required field; or a client secret sent while the connector still lacks its own authorize and token URLs (ServiceNow). Nothing is stored.
-            - A Jira Cloud connector that uses `API_TOKEN` or `BASIC_AUTH` is refused a `baseUrl` that is not an Atlassian Cloud site, unless its host is listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`)
+            - A Jira Cloud connector that uses `API_TOKEN` or `BASIC_AUTH` is refused a `baseUrl` that is not an Atlassian Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`). The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https` whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept
           content:
             application/json:
               schema:
@@ -71347,7 +71347,7 @@ paths:
             Invalid auth settings, `auth` is not an object ("Auth configuration must be an object."),
             or the connector is active
 
-            A Jira Cloud connector that uses `API_TOKEN` or `BASIC_AUTH` is refused a `baseUrl` that is not an Atlassian Cloud site, unless its host is listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            A Jira Cloud connector that uses `API_TOKEN` or `BASIC_AUTH` is refused a `baseUrl` that is not an Atlassian Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`). The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https` whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
           content:
             application/json:
               schema:
@@ -73872,8 +73872,10 @@ paths:
             token check).
 
             A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
-            Cloud site, unless its host is listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS`
-            (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site
+            (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https`
+            whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -73981,8 +73983,10 @@ paths:
             token check).
 
             A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
-            Cloud site, unless its host is listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS`
-            (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site
+            (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https`
+            whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -74511,8 +74515,10 @@ paths:
             or the toolset connects to a server by host name, which only an administrator can add.
 
             A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
-            Cloud site, unless its host is listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS`
-            (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site
+            (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https`
+            whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -74765,8 +74771,10 @@ paths:
             `..` (`HTTP_BAD_REQUEST`, answered before the token check).
 
             A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
-            Cloud site, unless its host is listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS`
-            (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site
+            (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https`
+            whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -75036,8 +75044,10 @@ paths:
             token check).
 
             A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
-            Cloud site, unless its host is listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS`
-            (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site
+            (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https`
+            whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -75143,8 +75153,10 @@ paths:
             `%` or a control character, or is `.` or `..` (answered before the token check).
 
             A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
-            Cloud site, unless its host is listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS`
-            (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site
+            (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https`
+            whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
