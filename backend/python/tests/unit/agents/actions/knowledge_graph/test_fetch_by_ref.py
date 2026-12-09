@@ -487,6 +487,8 @@ class TestARepeatedWholeRead:
         spent = context.tool_state[FETCH_SPENT_STATE_KEY]
         second, structured = await self._read(context, [record], ["rec-b"], whole_record=True)
         assert _shown(first, "b") and second == REPEAT_WHOLE_READ_NOTE
+        # The first read stopped before the end (400 sections): the repeat line must not say it was read in full.
+        assert "record continues" in first and "in full" not in second
         structured.coroutine.assert_not_awaited()
         assert context.tool_state[FETCH_SPENT_STATE_KEY] == spent
 
