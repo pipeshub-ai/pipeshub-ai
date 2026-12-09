@@ -126,6 +126,16 @@ describe('one row per picked source, in its own section', () => {
 });
 
 describe('PanelContext', () => {
+  it('lists the rows a build adds for the question (extras) after its picks, and on their own when it picked nothing else', () => {
+    withSwr(<PanelContext slotId={slotId} pair={pairOf({ appliedFilters: FILTERS })} extras={<div>Quarterly review</div>} />);
+    expect(screen.getByText('Engineering Handbook')).toBeTruthy();
+    expect(screen.getByText('Quarterly review')).toBeTruthy();
+    cleanup();
+    withSwr(<PanelContext slotId={slotId} pair={pairOf({ appliedFilters: { apps: [], kb: [] } })} extras={<div>Quarterly review</div>} />);
+    expect(screen.getByText('Quarterly review')).toBeTruthy();
+    expect(api.listCollectionsForChat).not.toHaveBeenCalled();
+  });
+
   it('a narrowed question lists exactly what it was pointed at, and asks for nothing', () => {
     withSwr(<PanelContext slotId={slotId} pair={pairOf({ appliedFilters: FILTERS, attachments: [UPLOAD] })} />);
     expect(screen.getByText('Engineering Handbook')).toBeTruthy();

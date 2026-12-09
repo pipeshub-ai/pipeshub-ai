@@ -1203,8 +1203,15 @@
     "forkOriginUnavailable": "原始對話已無法使用",
     "regenerate": "重新產生",
     "answerHidden": {
-      "lost": "此回答使用了您已無權存取的內容。",
-      "unconfirmed": "無法確認您的存取權限，請重試。",
+      "lost": "此回答已隱藏，因為它使用了您已無法存取的來源，例如共用設定已變更的連接器或檔案。如有需要，請聯絡管理員，或重新提問，根據您現在可以開啟的內容取得回答。",
+      "lostReader": "此回答已隱藏，因為它使用了您無權存取的來源，例如共用設定已變更的連接器或檔案。如有需要，請聯絡管理員。",
+      "notTheirs": {
+        "personal": "此回答已隱藏，因為它是使用提問者的存取權限產生的，而您沒有這些權限。",
+        "agent": "此回答已隱藏，因為它使用了您無法使用的代理程式。",
+        "deleted": "此回答已隱藏，因為它使用的某個來源已被刪除。",
+        "stopped": "提問者停止了此回答。"
+      },
+      "unconfirmed": "我們無法檢查您對此回答所用來源的存取權限，因此暫時隱藏。請稍後再試。",
       "askAgain": "重新提問"
     },
     "readAloud": "朗讀",
@@ -2670,21 +2677,22 @@
       },
       "seeWhatsInEnterprise": "查看企業版功能",
       "sidebarCard": {
-        "title": "企業版",
-        "body": "多租戶、SSO、SCIM 佈建、稽核記錄等。",
-        "action": "查看包含的功能",
-        "dismiss": "隱藏企業版卡片"
+        "title": "Business 與企業版",
+        "body": "權限同步、SAML 登入、多租戶、稽核記錄等。",
+        "action": "查看方案",
+        "dismiss": "隱藏方案卡片",
+        "bodyPro": "您目前使用 Business。企業版另外提供多租戶、SCIM 佈建、稽核記錄等。"
       },
       "overview": {
-        "currentEdition": "目前版本：社群版",
-        "title": "企業版",
-        "subtitle": "包含社群版的全部功能，另有多租戶、SSO、SCIM 佈建、稽核記錄和成本控管。",
+        "currentEdition": "您的方案：{{plan}}",
+        "title": "方案",
+        "subtitle": "社群版免費。Business 新增權限同步和 SAML 登入，可線上購買。企業版新增本頁其餘所有功能，由我們的團隊與您一起部署。",
         "seePreview": "預覽",
         "seePreviewLabel": "預覽{{name}}",
         "plans": {
           "community": {
             "name": "社群版",
-            "yourPlan": "目前版本",
+            "yourPlan": "目前方案",
             "summary": "免費、開源、自行部署",
             "lead": "社群版包含",
             "items": {
@@ -2693,12 +2701,20 @@
               "people": "使用者和團隊",
               "signIn": "密碼、電子郵件一次性驗證碼、Google 和 Microsoft 登入"
             },
-            "current": "你目前的版本"
+            "current": "您的目前方案"
+          },
+          "pro": {
+            "name": "Business",
+            "summary": "適合搜尋必須遵守「誰能看到什麼」的團隊。線上購買，按月或按年計費。",
+            "lead": "包含社群版的全部功能，另外還有：",
+            "buy": "購買 Business",
+            "manage": "管理授權",
+            "current": "您的目前方案"
           },
           "enterprise": {
             "name": "企業版",
             "summary": "適合規模較大的組織。價格請洽詢。",
-            "lead": "包含社群版的全部功能，另外還有：",
+            "lead": "包含 Business 的全部功能，另外還有：",
             "seeAll": "查看全部功能"
           }
         },
@@ -2706,15 +2722,19 @@
           "title": "版本比較",
           "feature": "功能",
           "community": "社群版",
+          "pro": "Business",
           "enterprise": "企業版",
           "pricing": "價格請洽詢",
+          "proPricing": "線上購買",
           "included": "包含",
           "notIncluded": "不包含",
           "communityHas": {
+            "permissionSync": "需要授權金鑰後，僅限各連接器的建立者使用",
+            "samlSso": "密碼、電子郵件一次性驗證碼、Google 和 Microsoft",
             "scim": "手動管理使用者",
             "collaborativeChat": "共用聊天供閱讀",
             "groups": "團隊",
-            "sso": "密碼、電子郵件一次性驗證碼、Google 和 Microsoft"
+            "oidc": "Google 和 Microsoft"
           }
         },
         "faq": {
@@ -2722,6 +2742,14 @@
           "free": {
             "question": "社群版會一直免費嗎？",
             "answer": "會。它將繼續開源且免費。"
+          },
+          "proVsEnterprise": {
+            "question": "Business 和企業版有什麼不同？",
+            "answer": "Business 是您為此安裝線上購買的授權金鑰，用來開啟權限同步和 SAML 登入。企業版是由我們的團隊與您一起部署的獨立版本：包含 Business 的全部功能，以及本頁其餘的功能。"
+          },
+          "getPro": {
+            "question": "如何取得 Business？",
+            "answer": "在「{{license}}」頁面：以信用卡購買、開始 14 天免費試用，或取得用於測試的免費開發金鑰。"
           },
           "preview": {
             "question": "能先預覽某項功能嗎？",
@@ -2739,6 +2767,14 @@
           "cost": "成本與索引"
         },
         "items": {
+          "permissionSync": {
+            "name": "權限同步",
+            "description": "搜尋、聊天和代理程式只向每個人顯示其在來源應用程式中可以開啟的內容。"
+          },
+          "samlSso": {
+            "name": "SAML 單一登入",
+            "description": "透過 Okta、OneLogin 或任何 SAML 2.0 提供者登入。"
+          },
           "tenants": {
             "name": "多租戶",
             "description": "一套部署中，每個團隊、地區或客戶各有獨立的組織。"
@@ -2767,10 +2803,6 @@
             "name": "使用者應用程式治理",
             "description": "審查並移除使用者連接的 OAuth 應用程式、動作和 MCP 伺服器。"
           },
-          "sso": {
-            "name": "單一登入 (SSO)",
-            "description": "透過 Okta、OneLogin 或任何 SAML 2.0、OpenID Connect (OIDC) 提供者登入。"
-          },
           "auditLogs": {
             "name": "稽核記錄",
             "description": "依執行者、時間、IP 位址和結果追蹤每項操作。可篩選、提醒和匯出。"
@@ -2786,9 +2818,14 @@
           "indexingPriority": {
             "name": "索引優先順序",
             "description": "選擇優先索引的記錄、集合和上傳內容。"
+          },
+          "oidc": {
+            "name": "OpenID Connect (OIDC) 登入",
+            "description": "透過任何 OpenID Connect 提供者登入。"
           }
         }
-      }
+      },
+      "seePlans": "查看方案"
     },
     "teams": {
       "title": "團隊",
@@ -3034,6 +3071,7 @@
         "serviceAccountLoading": "正在載入服務帳號…",
         "serviceAccountNone": "目前還沒有服務帳號。請在「工作區 → 服務帳號」中建立一個，然後返回此處。",
         "serviceAccountLoadError": "無法載入服務帳號。請稍後再試。",
+        "clientCredentialsAdminOnly": "只有管理員可以建立使用用戶端憑證的應用程式。",
         "serviceAccountRetry": "重試",
         "errorServiceAccountRequired": "請選擇此應用程式代表其行事的服務帳號。"
       }
@@ -3649,7 +3687,7 @@
         "superOrgs": "組織",
         "oauthApps": "連接器 OAuth 應用程式",
         "serviceAccounts": "服務帳戶",
-        "enterprise": "企業版",
+        "enterprise": "方案",
         "aiAccounts": "AI 帳戶",
         "schedules": "排程",
         "memories": "記憶",
@@ -3929,9 +3967,9 @@
         "cancel": "繼續編輯"
       },
       "edition": {
-        "title": "版本",
-        "name": "社群版",
-        "description": "開源、自行部署。企業版另有多租戶、SSO、SCIM 佈建、稽核記錄等功能。"
+        "title": "方案",
+        "description": "開放原始碼，自行託管。Business 新增權限同步和 SAML 登入；企業版新增多租戶、SCIM 佈建、稽核記錄等。",
+        "descriptionPro": "Business 包含權限同步和 SAML 登入；「{{license}}」頁面會顯示此安裝的金鑰涵蓋哪些內容。企業版另外提供多租戶、SCIM 佈建、稽核記錄等。"
       }
     },
     "mcpAccess": {
@@ -4947,17 +4985,20 @@
       "accessCheck": {
         "open": "檢查某人的存取權限",
         "title": "檢查某人的存取權限",
-        "description": "查看某人能否讀取此連接器中的記錄，以及無法讀取的原因。",
+        "description": "查看某人能否讀取此連接器中的項目，以及無法讀取的原因。",
         "personLabel": "人員",
-        "personPlaceholder": "選擇人員",
+        "personPlaceholder": "依姓名或電子郵件搜尋",
         "peopleLoading": "正在載入人員...",
+        "peopleNoMatches": "沒有符合該姓名或電子郵件的人員。",
+        "peopleMore": "顯示 {{total}} 人中的 {{shown}} 人。繼續輸入姓名或電子郵件以縮小清單。",
+        "peopleMatches": "符合的人員",
         "peopleFailed": "無法載入人員清單。",
-        "recordLabel": "記錄",
-        "recordHint": "依名稱搜尋，或貼上記錄 ID。搜尋只會顯示您可以開啟的記錄。",
+        "recordLabel": "項目",
+        "recordHint": "依名稱搜尋，或貼上項目 ID。搜尋只會顯示您能開啟的項目。",
         "recordSearching": "正在搜尋...",
-        "recordSearchFailed": "搜尋失敗。您仍可以貼上記錄 ID。",
-        "recordNoMatches": "沒有您可以開啟的相符記錄。您仍可以貼上記錄 ID。",
-        "recordMatches": "相符的記錄",
+        "recordSearchFailed": "搜尋失敗。您仍可以貼上項目 ID。",
+        "recordNoMatches": "沒有您能開啟的項目符合。您仍可以貼上項目 ID。",
+        "recordMatches": "相符的項目",
         "check": "檢查",
         "checking": "正在檢查...",
         "close": "關閉",
@@ -4967,20 +5008,20 @@
         "pathLabel": "位置：{{path}}",
         "reference": "參考編號：{{ref}}（如果原因看起來不對，請提供給支援人員）",
         "verdict": {
-          "granted": "{{name}} 可以檢視此記錄。",
-          "denied": "{{name}} 無法檢視此記錄。"
+          "granted": "{{name}} 可以檢視此項目。",
+          "denied": "{{name}} 無法檢視此項目。"
         },
         "reason": {
           "granted": "如果它在搜尋中缺失，可能是尚未建立索引，或連接器仍在同步。",
           "not_linked": "{{name}} 沒有連結到此連接器的帳戶。",
           "no_grant": "{{container}} 中沒有任何內容授予 {{name}} 存取權限。",
           "restricted_container": "{{container}} 僅限其他人存取。",
-          "item_restricted": "此記錄有自己的限制，{{name}} 不在其中。",
-          "parent_not_readable": "{{name}} 無法開啟此記錄所需的上層項目。",
-          "pending_rewrite": "此記錄所在的資料夾正在更新。",
+          "item_restricted": "此項目有自己的限制，{{name}} 不在其中。",
+          "parent_not_readable": "{{name}} 無法開啟此項目所需的上層項目。",
+          "pending_rewrite": "此項目所在的資料夾正在更新。",
           "syncing": "連接器尚未完成此部分的同步。",
           "scheme_unreadable": "連接器無法讀取此區域的存取規則，因此對所有人隱藏。",
-          "deleted_at_source": "此記錄已在來源端刪除。",
+          "deleted_at_source": "此項目已在來源端刪除。",
           "unexplained": "我們無法顯示原因。"
         },
         "next": {
@@ -4997,11 +5038,11 @@
         },
         "errors": {
           "failed": "無法完成檢查。請再試一次。",
-          "notFound": "在此連接器中找不到該人員或記錄。",
+          "notFound": "在此連接器中找不到該人員或項目。",
           "rateLimited": "檢查次數過多。請一分鐘後再試。"
         },
         "peopleRetry": "重試",
-        "askedAbout": "關於記錄 {{record}}"
+        "askedAbout": "關於 {{record}}"
       },
       "access": {
         "title": "存取",
@@ -5675,21 +5716,30 @@
         "candidateGone": "此候選項目已審核過",
         "conflict": "此技能已在其他位置被變更",
         "conflictDescription": "請重新載入最新版本，然後再次套用您的編輯。",
-        "conflictReload": "重新載入"
+        "conflictReload": "重新載入",
+        "fileRefused": "無法新增 {{path}}，因此未建立技能",
+        "resourceReplaced": "已取代 {{path}}",
+        "resourceRemoved": "已移除 {{path}}"
       },
       "builtinReadOnly": "這是內建技能，無法編輯。",
       "editorPanel": {
         "createTitle": "新增技能",
         "reviewTitle": "審核並編輯候選項目",
-        "requiredHint": "必填：{{fields}}",
-        "bodyHint": "撰寫代理程式使用此技能時要遵循的指示。可使用 Markdown 標題、清單與程式碼區塊。"
+        "bodyHint": "撰寫代理程式使用此技能時要遵循的指示。可使用 Markdown 標題、清單與程式碼區塊。",
+        "uploading": "正在上傳 {{percent}}%",
+        "creating": "正在建立…",
+        "closeWhileSaving": "正在儲存技能，完成後即可關閉。",
+        "discardTitle": "捨棄變更？",
+        "discardBody": "你對此技能的變更尚未儲存。現在關閉，這些變更將會遺失。",
+        "keepEditing": "繼續編輯"
       },
       "tabs": {
         "content": "內容",
         "metadata": "中繼資料",
         "resources": "資源",
         "versions": "版本",
-        "command": "指令"
+        "command": "指令",
+        "resourcesCount": "資源（{{count}}）"
       },
       "form": {
         "name": "名稱",
@@ -5711,7 +5761,10 @@
         "replacedBy": "取代者",
         "noReplacement": "無取代項目",
         "typeNameToConfirm": "輸入「{{name}}」以確認",
-        "replacedBy_withName": "由 {{name}} 取代"
+        "replacedBy_withName": "由 {{name}} 取代",
+        "nameTooLong": "名稱最多 {{max}} 個字元。",
+        "nameReserved": "{{name}} 是內建技能的名稱。請換一個名稱。",
+        "nameTaken": "已有名為 {{name}} 的技能。請換一個名稱。"
       },
       "dangerZone": {
         "title": "危險區域",
@@ -5729,7 +5782,32 @@
         "empty": "尚無隨附資源。",
         "addNew": "新增資源",
         "path": "路徑",
-        "content": "內容"
+        "content": "內容",
+        "download": "下載 {{path}}",
+        "remove": "移除 {{path}}",
+        "downloadError": "無法下載該檔案",
+        "replaceTitle": "要取代 {{path}} 嗎？",
+        "replaceBody": "{{path}} 已存在。新增此文字會取代現有的檔案。",
+        "stagedHint": "建立技能時，這些檔案會隨技能一起儲存。",
+        "addText": "新增文字檔",
+        "refused": "此類檔案無法新增至技能。",
+        "pathAbsolute": "{{path}}：路徑不能以 / 開頭。",
+        "pathBackslash": "{{path}}：路徑中請使用正斜線（/）。",
+        "pathTraversal": "{{path}}：路徑不能包含空白部分、. 或 ..。",
+        "pathReserved": "SKILL.md 是技能本身的檔案，請使用其他名稱。",
+        "fileTooLarge": "{{path}} 超過 25 MB。",
+        "totalTooLarge": "技能的檔案和 SKILL.md 合計最多 50 MB。",
+        "tooManyFiles": "一個技能最多可包含 {{max}} 個檔案。",
+        "replaceStagedBody": "{{path}} 已在清單中。新增此檔案將取代它。",
+        "pathTooLong": "{{path}}：路徑最多 255 個字元。",
+        "pathHiddenChars": "{{path}}：路徑不能包含控制字元或不可見字元。",
+        "pathTooDeep": "{{path}}：路徑最多 32 層資料夾。",
+        "pathAlias": "{{path}} 和 {{other}} 僅大小寫或 Unicode 形式不同，一個技能不能同時包含兩者。",
+        "view": "檢視 {{path}}",
+        "previewCut": "僅顯示前 200 KB。下載檔案即可查看全部內容。",
+        "previewError": "無法開啟檔案",
+        "removeTitle": "刪除 {{path}}？",
+        "removeBody": "這會從技能中移除 {{path}}。技能歷程中的早期版本仍保留該檔案。"
       },
       "versions": {
         "empty": "尚無版本歷程。",
@@ -5737,7 +5815,11 @@
         "updatedBy": "由 {{who}} 更新",
         "rollback": "回復",
         "rollbackTitle": "要回復至 v{{version}} 嗎？",
-        "rollbackBody": "這會以 v{{version}} 的內容建立新版本。版本歷程將會保留。"
+        "rollbackBody": "這會用 v{{version}} 的說明和檔案建立一個新版本。v{{version}} 之後新增的檔案會從技能中移除，但仍保留在版本歷程中。",
+        "view": "檢視",
+        "viewLabel": "檢視 v{{version}}",
+        "viewTitle": "v{{version}} 的說明",
+        "viewError": "無法載入此版本"
       },
       "import": {
         "title": "匯入技能",
@@ -5758,7 +5840,8 @@
         "nameInvalid": "名稱只能包含小寫字母、數字和單一連字號。",
         "originalName": "原始名稱：{{name}}",
         "resourceCount_other": "{{count}} 個資源",
-        "skippedBinary_other": "已略過 {{count}} 個二進位檔案（尚未支援）"
+        "skippedBinary_other": "有 {{count}} 個檔案未匯入。請查看警告。",
+        "filesLabel": "套件中的檔案"
       },
       "candidates": {
         "title": "待審核的技能候選項目",
@@ -6727,7 +6810,7 @@
     },
     "license": {
       "title": "授權",
-      "subtitle": "為此安裝執行個體安裝授權金鑰，並查看其涵蓋的內容。",
+      "subtitle": "為此安裝安裝 Business 授權金鑰，並查看其涵蓋的內容。",
       "loadFailed": "無法載入授權狀態。請重新整理頁面再試一次。",
       "upgradeGrace": "此安裝執行個體會從資料來源複製存取權限，這需要授權金鑰。權限同步將維持開啟至 {{date}}。請安裝包含權限同步、且在該日期仍然有效的金鑰以維持開啟。",
       "permissionSyncOff": "權限同步已關閉。從資料來源複製存取權限的全公司連接器現在僅限其建立者使用。沒有刪除任何內容：安裝包含權限同步的金鑰後，當某次完整同步讀完連接器的全部資料來源時，其存取權限就會恢復。",
@@ -6741,14 +6824,14 @@
         "none": "無授權金鑰"
       },
       "type": {
-        "trial": "試用",
-        "pro": "Pro",
-        "development": "開發"
+        "trial": "Business 試用",
+        "pro": "Business",
+        "development": "Business 開發金鑰"
       },
       "notForProduction": "不可用於正式環境",
       "unlimitedSeats": "不限",
       "fields": {
-        "type": "類型",
+        "type": "方案",
         "licensee": "授權對象",
         "seats": "使用者數",
         "endDate": "結束日期",
@@ -6771,6 +6854,7 @@
       },
       "errors": {
         "badSignature": "此金鑰的簽章不相符。檔案可能在簽發後遭到修改，或並非由 PipesHub 簽發。請按收到時的原樣貼上檔案。",
+        "addressRequired": "此金鑰未註明適用的網址。請向 PipesHub 索取為您的使用者所開啟位址簽發的金鑰。",
         "wrongAddress": "此金鑰適用於其他網址。金鑰只能在使用者開啟的位址（即 FRONTEND_PUBLIC_URL）上使用。請申請為此安裝執行個體位址簽發的金鑰。",
         "wrongInstall": "此金鑰是為其他安裝簽發的。金鑰只能在取得它的安裝上使用。",
         "expired": "此金鑰已到期。請取得新金鑰並安裝。",
@@ -6782,8 +6866,8 @@
       "keyLacksPermissionSync": "此金鑰不包含權限同步。從資料來源複製存取權限的全公司連接器僅限其建立者使用。沒有刪除任何內容：安裝包含權限同步的金鑰後，當某次完整同步讀完連接器的全部資料來源時，其存取權限就會恢復。",
       "needMoreTime": "需要更多時間？請寄電子郵件至 <mail>{{email}}</mail>。",
       "procurement": {
-        "trialTitle": "免費試用 14 天",
-        "trialDescription": "為最多 100 位使用者試用所有功能，包括權限同步。無需信用卡。我們會透過電子郵件傳送驗證碼以確認您的地址。",
+        "trialTitle": "14 天免費試用 Business",
+        "trialDescription": "試用 Business，包括權限同步和 SAML 登入，最多 100 位使用者。不需要信用卡。我們會透過電子郵件寄送驗證碼以確認您的地址。",
         "startTrial": "開始 14 天試用",
         "emailLabel": "工作電子郵件",
         "sendCode": "傳送驗證碼",
@@ -6792,8 +6876,8 @@
         "verify": "驗證並安裝",
         "cancel": "取消",
         "trialInstalled": "試用金鑰已安裝",
-        "buyTitle": "購買授權",
-        "buyDescription": "透過 Stripe 以信用卡按月或按年付費。我們會先寄送驗證碼到您的電子郵件以確認地址。付款返回後，金鑰會安裝到這裡，並在訂閱期間自動續期。",
+        "buyTitle": "購買 Business",
+        "buyDescription": "Business 會開啟權限同步和 SAML 登入。透過 Stripe 以信用卡按月或按年付費。我們會先寄送驗證碼到您的電子郵件以確認地址。付款返回後，金鑰會安裝到這裡，並在訂閱期間自動續期。",
         "buy": "購買",
         "seatsLabel": "使用者人數",
         "billingEmailLabel": "接收收據和金鑰的電子郵件",
@@ -6807,7 +6891,7 @@
         "planAnnual": "按年",
         "planMonthly": "按月",
         "continue": "繼續",
-        "devTitle": "免費開發金鑰",
+        "devTitle": "免費 Business 開發金鑰",
         "devDescription": "用於開發和測試：最多 10 位使用者，效期一年，不可用於正式環境。我們會寄送驗證碼到您的電子郵件以確認地址。用同一地址再次取得即可續期一年。",
         "getDevKey": "取得免費開發金鑰",
         "devInstalled": "開發金鑰已安裝",
@@ -6826,7 +6910,7 @@
         "manageSubscription": "管理訂閱",
         "subscriptionLoadFailed": "無法讀取訂閱。這裡的金鑰仍可使用；請稍後再試。",
         "errors": {
-          "domain_used": "貴公司已使用過試用。請購買授權，如需更多時間請聯絡 PipesHub。",
+          "domain_used": "貴公司已經試用過。請購買 Business，如需更多時間請聯絡 PipesHub。",
           "email_used": "此電子郵件地址已使用過試用。",
           "install_used": "此安裝已使用過試用。",
           "install_licensed": "此安裝已有授權金鑰，因此無法開始試用。",
@@ -11353,6 +11437,7 @@
       "keys": {
         "title": "快速鍵",
         "expand": "展開",
+        "toggle": "展開或收合",
         "hide": "隱藏",
         "fit": "符合螢幕",
         "clear": "取消選取",

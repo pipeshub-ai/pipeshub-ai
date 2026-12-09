@@ -76,6 +76,7 @@
       "messageType": "bot_response",
       "content": "Ticket T-42 is resolved and Priya owns it.",
       "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
       "citations": [],
       "confidence": null,
       "followUpQuestions": [],

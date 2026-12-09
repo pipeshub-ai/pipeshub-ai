@@ -777,7 +777,7 @@ async def _endpoint_refusal(config: dict) -> JSONResponse | None:
     if not isinstance(configuration, dict):
         return None  # the health check that follows reports the malformed config
     try:
-        for field in ("endpoint", "baseUrl"):
+        for field in ("endpoint", "baseUrl", "endpoint_url"):
             await require_public_endpoint(configuration.get(field))
     except ValueError as e:
         return _config_error(str(e), config, configuration.get("model", ""))
@@ -2003,7 +2003,10 @@ async def _probe_image_embedding(
     quietly missing from the index.
     """
     from app.services.embeddings.multimodal.config import MultimodalProviderConfig
-    from app.services.embeddings.multimodal.factory import MultimodalEmbeddingFactory
+    from app.services.embeddings.multimodal.factory import (
+        MultimodalEmbeddingFactory,
+        configured_base_url,
+    )
     from app.utils.aimodels import (
         AMBIENT_MULTIMODAL_PROVIDERS,
         _ambient_cloud_credentials_allowed,
@@ -2017,7 +2020,7 @@ async def _probe_image_embedding(
                 provider=provider,
                 model_name=model_name,
                 api_key=configuration.get("apiKey"),
-                base_url=configuration.get("endpoint") or configuration.get("baseUrl"),
+                base_url=configured_base_url(provider, configuration),
                 locality=embedding_config.get("locality"),
                 region_name=configuration.get("region"),
                 aws_access_key_id=configuration.get("awsAccessKeyId"),

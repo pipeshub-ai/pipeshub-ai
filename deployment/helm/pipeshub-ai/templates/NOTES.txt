@@ -273,5 +273,13 @@ pods can run). Set sandbox.capacity.maxTotal to override.
   config.dockerHost and setting config.sandboxMode=broker.
 {{- end }}
 {{- end }}
+{{- $delayOverridden := false }}
+{{- range .Values.parsing.extraEnv }}{{- if and (eq .name "PARSING_DRAIN_DELAY_SECONDS") (hasKey . "value") (ne (toString .value) "") }}{{- $delayOverridden = true }}{{- end }}{{- end }}
+{{- if and .Values.parsing.enabled (not $delayOverridden) (eq (toString ((.Values.parsing.drain | default dict).delaySeconds) | replace "<nil>" "") "") (lt (int .Values.parsing.terminationGracePeriodSeconds) 55) }}
+
+  NOTE: parsing.terminationGracePeriodSeconds ({{ .Values.parsing.terminationGracePeriodSeconds }}) is too short for the 10 s stop delay that lets
+  the Service stop routing to a parsing pod before it stops accepting, so the delay was shortened to
+  {{ max 0 (sub (int .Values.parsing.terminationGracePeriodSeconds) 45) }} s. Raise the grace period to 55 s or more for the full delay.
+{{- end }}
 
 For more information, visit: https://pipeshub.com
