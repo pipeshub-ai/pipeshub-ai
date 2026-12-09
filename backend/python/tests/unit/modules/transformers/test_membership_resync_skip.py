@@ -393,3 +393,18 @@ async def test_a_scope_that_equals_the_bound_one_but_is_not_trusted_does_not_ski
     monkeypatch.setattr(membership_mod, "scope_fields_for_state", AsyncMock(return_value=untrusted))
     await world.sync(await world.opened(scope=untrusted))
     assert world.wrote()
+
+
+async def test_a_refused_bump_whose_mark_lands_while_the_token_is_being_confirmed_prevents_the_skip(world: World) -> None:
+    expected = await world.opened()
+    real_confirm = world.store.confirm_token
+
+    async def confirm_then_a_mark_moves(vrid: str, token: str) -> bool:
+        ok = await real_confirm(vrid, token)
+        await seq.write_refused_mark()   # another process's refused bump lands between the confirm and the decision
+        return ok
+
+    world.store.confirm_token = confirm_then_a_mark_moves  # type: ignore[method-assign]
+    await world.sync(expected)
+    assert world.wrote()
+    assert world.outcomes.count("refused_mark") == 1
