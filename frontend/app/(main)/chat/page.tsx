@@ -77,7 +77,6 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SharedReadOnlyNote, sharerName } from './components/shared-read-only-note';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { toast } from '@/lib/store/toast-store';
-import { useToastClearance } from '@/app/components/feedback/toast-corner';
 import { isGoneError, isProcessedError, isTransientError } from '@/lib/api/api-error';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { useServicesHealthStore } from '@/lib/store/services-health-store';
@@ -1556,12 +1555,8 @@ function ChatContent() {
     observer.observe(row);
     return () => observer.disconnect();
   }, [dockComposer]);
-  // Toasts in the bottom corner sit above the composer, wherever it is docked, not over its Send button.
-  const [composerColumnEl, setComposerColumnEl] = useState<HTMLDivElement | null>(null);
-  useToastClearance(showChatInput ? composerColumnEl : null);
   const composerColumn = (
     <Box
-      ref={setComposerColumnEl}
       // Side gutter from the shared column class, as the message column's.
       className="chat-column-gutter chat-composer-column"
       style={{

@@ -2,8 +2,6 @@
 
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 
-import { TOAST_WIDTH } from './toast';
-
 /** Every toast sits this far from the screen's bottom and right edges (or the device's safe area, if larger). */
 export const TOAST_EDGE = 'var(--space-4)';
 
@@ -15,15 +13,9 @@ export interface CornerStack {
 
 const EMPTY: CornerStack = { px: 0, gaps: 0 };
 
-/**
- * Set while a chat composer shows at the foot of the page under the toast corner: how far its top is above the screen's
- * bottom edge.
- */
-const CLEARANCE = '--ph-toast-clearance';
-
 /** The bottom edge of a toast with `below` under it in the corner. */
 export function toastBottom(below: CornerStack = EMPTY): string {
-  const edge = `max(${TOAST_EDGE}, env(safe-area-inset-bottom, 0px), calc(var(${CLEARANCE}, 0px) + var(--space-3)))`;
+  const edge = `max(${TOAST_EDGE}, env(safe-area-inset-bottom, 0px))`;
   return below.gaps > 0 ? `calc(${edge} + ${below.px}px + ${below.gaps} * var(--space-3))` : edge;
 }
 
@@ -98,59 +90,4 @@ export function useToastCornerCard(card: HTMLElement | null): CornerStack {
   }, [card, id]);
   if (list.some(([key]) => key === id)) last.current = stackBefore(list, id);
   return last.current;
-}
-
-/**
- * Where a bottom toast's left edge falls: a box as wide as a toast, laid out in the corner the toasts share. Corner
- * cards are no wider than the app's toast. It is laid out inside the theme `from` is in, as the toasts are: the
- * spacing their sizes use is defined there, not on the page's body.
- */
-function toastCornerLeft(from: Element): number {
-  const probe = document.createElement('div');
-  probe.setAttribute('aria-hidden', 'true');
-  probe.dataset.phToastProbe = '';
-  Object.assign(probe.style, {
-    position: 'fixed',
-    visibility: 'hidden',
-    pointerEvents: 'none',
-    bottom: '0',
-    right: TOAST_RIGHT,
-    width: TOAST_WIDTH,
-    maxWidth: `calc(100vw - 2 * ${TOAST_EDGE})`,
-  });
-  (from.closest('.radix-themes') ?? document.body).appendChild(probe);
-  const left = probe.getBoundingClientRect().left;
-  probe.remove();
-  return left;
-}
-
-/**
- * While `composer` shows at the foot of the page and reaches under the toast corner, bottom toasts and corner cards
- * sit above it, so none covers its Send button or model picker. A composer that ends left of the corner (a wide
- * window) leaves them in the corner, as do pages without a composer.
- */
-export function useToastClearance(composer: HTMLElement | null): void {
-  useLayoutEffect(() => {
-    if (!composer) return undefined;
-    const root = document.documentElement.style;
-    const measure = () => {
-      const box = composer.getBoundingClientRect();
-      // The column's side gutter is empty: only what is in it can be covered.
-      const right = box.right - (parseFloat(getComputedStyle(composer).paddingRight) || 0);
-      // Not laid out (hidden), or wholly left of the toasts: nothing to keep clear of.
-      if (box.height === 0 || right <= toastCornerLeft(composer)) root.removeProperty(CLEARANCE);
-      else root.setProperty(CLEARANCE, `${Math.max(0, Math.round(window.innerHeight - box.top))}px`);
-    };
-    measure();
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
-    observer?.observe(composer);
-    // A centred composer moves without resizing when a panel beside the chat opens or closes; its pane resizes.
-    if (composer.parentElement) observer?.observe(composer.parentElement);
-    window.addEventListener('resize', measure);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener('resize', measure);
-      root.removeProperty(CLEARANCE);
-    };
-  }, [composer]);
 }
