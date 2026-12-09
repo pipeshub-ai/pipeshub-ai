@@ -71,7 +71,9 @@ class CollectionManifestStore:
     def config_service(self):  # noqa: ANN201
         return self._config_service
 
-    async def list(self, *, fresh: bool = False, strict: bool = False) -> list[ManagedCollection]:
+    async def list(
+        self, *, fresh: bool = False, strict: bool = False, raise_if_unreadable: bool = False
+    ) -> list[ManagedCollection]:
         """Every managed collection.
 
         ``fresh=True`` bypasses the TTL cache. Use it on paths that drop or
@@ -79,8 +81,9 @@ class CollectionManifestStore:
 
         ``strict=True`` raises when the KV store cannot be read, instead of
         answering as if the manifest were empty. A delete path needs it.
+        ``raise_if_unreadable=True`` raises only on a failed read (``_read``).
         """
-        entries = await self._read(fresh=fresh, strict=strict)
+        entries = await self._read(fresh=fresh, strict=strict, raise_if_unreadable=raise_if_unreadable)
         return list(entries.values())
 
     async def get(
@@ -144,9 +147,13 @@ class CollectionManifestStore:
             if (time.monotonic() - self._cached_at) < _MANIFEST_TTL_SECONDS:
                 return dict(self._cache)
 
-        raw = await self._config_service.get_config(
-            MANIFEST_CONFIG_KEY, default={}, raise_on_error=strict or raise_if_unreadable
-        )
+        try:
+            raw = await self._config_service.get_config(MANIFEST_CONFIG_KEY, default={}, raise_on_error=True)
+        except Exception:
+            if strict or raise_if_unreadable:
+                raise
+            # Answered as empty but not cached: a later strict reader within the TTL would take it for the manifest.
+            return {}
         # Only a missing value becomes {}. `or {}` would also turn a stored
         # [] / "" / 0 / false into {} before the check below, and a strict
         # reader would take a malformed manifest for an empty one.

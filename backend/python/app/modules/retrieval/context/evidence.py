@@ -35,6 +35,7 @@ from app.modules.reranker.local_model import MAX_RERANK_DOCUMENTS
 from app.modules.retrieval.context.ranking import overlap_scores, rank_units
 from app.modules.retrieval.context.renderer import render_knowledge
 from app.modules.retrieval.context.units import unit_children, unit_score
+from app.utils import error_class
 from app.utils.chat_helpers import CitationRefMapper, is_base64_image
 
 if TYPE_CHECKING:
@@ -191,9 +192,9 @@ async def _rerank(
             break
         except Exception as exc:  # the passages not scored keep the retrieval order
             outcome["timeouts" if isinstance(exc, TimeoutError) else "errors"] += 1
-            logger.warning(
-                "evidence.rerank_failed",
-                extra={"error_class": type(exc).__name__, "documents": len(documents), "scored": len(scores)},
+            error_class.log_failure(
+                logger, "evidence.rerank_failed", exc, level=logging.WARNING, include_error_text=False,
+                documents=len(documents), scored=len(scores),
             )
             break
         for hit in hits:
@@ -250,19 +251,36 @@ def _trimmed_to(unit: Unit, records: dict[str, Any], room: int, query: str) -> U
 def fit_to_budget(selection: SelectedEvidence, records: dict[str, Any], budget: int, query: str = "") -> list[Unit]:
     """Cut ``selection``'s units again to ``budget``, after enrichment added related tables and record headers,
     and keep its counts true to what is returned. ``query`` picks the blocks a cut table or group keeps."""
-    selection.units = _within_budget(selection.units, records, budget, query)
+    units = _within_budget(selection.units, records, budget, query)
+    # The best passage was cut short or left out (a unit kept whole is the same object).
+    cut = bool(selection.units) and (not units or units[0] is not selection.units[0])
+    best = records.get(selection.units[0].get("virtual_record_id")) if cut else None
+    if best and (best.get("node_relations") or best.get("address_links")):
+        # The related records a header lists are optional, the passage is not: they go before it does.
+        records[selection.units[0].get("virtual_record_id")] = {**best, "node_relations": [], "address_links": None}
+        units = _within_budget(selection.units, records, budget, query)
+    selection.units = units
     selection.counts["kept"] = len(selection.units)
     return selection.units
 
 
 def _blocks_within(unit: Unit, records: dict[str, Any], room: int, query: str) -> Unit | None:
     """A group or table unit cut to its blocks that best match ``query`` (the overlap block citations are resolved
-    by; then the blocks the search matched; then reading order), as many as fit ``room``, shown in reading order."""
+    by; then the blocks the search matched; then the nearest to them), as many as fit ``room``, shown in reading
+    order."""
     summary, children = unit["content"][0], unit_children(unit)
     texts = [child["content"] if isinstance(child.get("content"), str) else "" for child in children]
     scores = overlap_scores(query, texts)
     matched = unit.get("hit_block_scores") or {}
-    best = sorted(range(len(children)), key=lambda i: (-scores[i], children[i].get("block_index") not in matched, i))
+    hit_indices = [index for index in matched if isinstance(index, int)]
+
+    def distance(i: int) -> int:
+        index = children[i].get("block_index")
+        return min(abs(index - hit) for hit in hit_indices) if hit_indices and isinstance(index, int) else 0
+
+    best = sorted(
+        range(len(children)), key=lambda i: (-scores[i], children[i].get("block_index") not in matched, distance(i), i),
+    )
 
     def first(count: int) -> Unit:
         return {**unit, "content": (summary, [children[i] for i in sorted(best[:count])])}

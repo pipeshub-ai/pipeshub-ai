@@ -13,8 +13,9 @@ no value (a CI job or an image build, with no stack at all) cover the default mo
 A Private mode makes no call to a public model hub at run time: ``process_monitor.sh`` turns the hub clients offline
 (``HF_HUB_OFFLINE=1``), so the embedder, the reranker and Docling's layout and table models must already be in
 HF_HOME, the model volume (Compose: ``pipeshub_hf_cache``). Run this once with a route out, in the app container
-(``docker compose run --rm --no-deps --entrypoint /usr/local/bin/docker-entrypoint.sh pipeshub-ai sh -c
-'cd /app/python && python -m app.ai_mode.prefetch'``: the service's own entrypoint ignores the command), or on
+(``docker compose run --rm --no-deps --entrypoint /usr/local/bin/docker-entrypoint.sh -e HF_HUB_OFFLINE=
+-e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c 'cd /app/python && python -m app.ai_mode.prefetch'``: the service's own
+entrypoint ignores the command, and a saved ``HF_HUB_OFFLINE=1`` would stop the download), or on
 a connected machine with HF_HOME set to a folder you then copy into the volume. The embedder and the reranker are
 pinned to the revisions their quality and latency were measured on.
 
@@ -23,6 +24,7 @@ Only the standard library is imported at module level: the embedding server impo
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import posixpath
@@ -39,7 +41,8 @@ from app.config.constants.ai_models import (
     embedder_in_use,
 )
 
-PREFETCH_COMMAND: Final = "cd /app/python && python -m app.ai_mode.prefetch"
+# In the app container the hub clients are held offline; the fetch is the one step that must reach the hub.
+PREFETCH_COMMAND: Final = "cd /app/python && HF_HUB_OFFLINE= TRANSFORMERS_OFFLINE= python -m app.ai_mode.prefetch"
 
 _RERANKER: Final = "cross-encoder/ettin-reranker-32m-v1"  # app.modules.reranker.local_model.CPU_RERANKER_MODEL
 _RERANKER_REVISION: Final = "b33e5ceb5110773ea9cf5e00c9bedc83a8c2afdd"
@@ -61,14 +64,17 @@ DOCLING_REPOS: Final = tuple(DOCLING_FILES)
 IGNORE_PATTERNS: Final = [
     "*.onnx", "*.msgpack", "*.h5", "*.tflite", "*.ot", "onnx/**", "openvino/**", "coreml/**",
 ]
-# Files every sentence-transformers snapshot needs; ``modules.json`` then names the modules whose files are checked too.
-_REQUIRED: Final = ("config.json", "modules.json", "tokenizer_config.json")
+# The file every sentence-transformers snapshot needs; it names the modules, each loaded from its own ``path`` (the
+# root holds no model files when no module sits there, as in a word-embedding model).
+_REQUIRED: Final = ("modules.json",)
 # One of each group. An interrupted download leaves the files it finished, so the weights and tokenizer are looked for.
 _WEIGHTS: Final = ("model.safetensors", "pytorch_model.bin", "model.safetensors.index.json", "pytorch_model.bin.index.json")
 _TOKENIZER: Final = ("tokenizer.json", "tokenizer.model", "sentencepiece.bpe.model", "spiece.model", "vocab.txt", "vocab.json")
 # What a module type (the class name in ``modules.json``) loads from its folder; Normalize and other types load nothing.
 _MODULE_FILES: Final = {
     "Transformer": (("config.json",), _WEIGHTS, _TOKENIZER),
+    "WordEmbeddings": (("wordembedding_config.json",), _WEIGHTS, ("whitespacetokenizer_config.json",
+                       "phrasetokenizer_config.json", *_TOKENIZER)),
     "Pooling": (("config.json",),),
     "Dense": (("config.json",), _WEIGHTS),
     "LayerNorm": (("config.json",), _WEIGHTS),
@@ -115,6 +121,7 @@ def _snapshot(repo: str, revision: str | None, *, local_files_only: bool) -> str
 def fetch(extra_models: tuple[str, ...] = ()) -> None:
     """Download every Private-mode model (and ``extra_models``, at their current revision) into the cache."""
     from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import EntryNotFoundError
 
     from app.modules.parsers.pdf.docling_models import fetch as fetch_docling
 
@@ -124,6 +131,11 @@ def fetch(extra_models: tuple[str, ...] = ()) -> None:
         hf_hub_download(_RERANKER, name, revision=_RERANKER_REVISION)
     for repo in extra_models:
         _snapshot(repo, None, local_files_only=False)
+        if not _cached(repo, None, "modules.json"):
+            # Asked for alone, a file the repository lacks is recorded in the cache as absent: the check then tells a
+            # plain checkpoint from a download cut short before its modules.json.
+            with contextlib.suppress(EntryNotFoundError):
+                hf_hub_download(repo, "modules.json")
     fetch_docling()
 
 
@@ -194,11 +206,18 @@ def _cached(repo: str, revision: str | None, name: str) -> str | None:
 
 def _loadable(repo: str, revision: str | None, extra: tuple[str, ...] = ()) -> bool:
     """Whether the snapshot holds what sentence-transformers loads: each module's config, weights (every shard of a
-    sharded checkpoint) and tokenizer, plus ``extra``."""
-    if not all(_cached(repo, revision, f) for f in _REQUIRED + extra):
+    sharded checkpoint) and tokenizer, plus ``extra``. A plain Transformers checkpoint, one the cache records as having
+    no ``modules.json``, loads as one Transformer module at the root, then pooling that reads no file."""
+    from huggingface_hub import _CACHED_NO_EXIST, try_to_load_from_cache
+
+    plain = try_to_load_from_cache(repo, "modules.json", revision=revision) is _CACHED_NO_EXIST
+    if not all(_cached(repo, revision, f) for f in (() if plain else _REQUIRED) + extra):
         return False
     try:
-        for module in json.loads(Path(_cached(repo, revision, "modules.json") or "").read_text()):
+        modules = [{"type": "Transformer"}] if plain else json.loads(
+            Path(_cached(repo, revision, "modules.json") or "").read_text()
+        )
+        for module in modules:
             folder = module.get("path") or ""
             for group in _MODULE_FILES.get(str(module.get("type") or "").rsplit(".", 1)[-1], ()):
                 found = next((p for f in group if (p := _cached(repo, revision, posixpath.join(folder, f)))), None)

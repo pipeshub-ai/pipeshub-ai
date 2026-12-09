@@ -605,8 +605,18 @@ class CollectionRegistry:
         existing = await self._manifest_store.get(name, fresh=True, raise_if_unreadable=True)
         # No entry is an index the manifest never named: judged like an entry that names no model. Recording the new
         # model would relabel vectors of the old one: the write is refused instead.
-        if not same_embedder(existing.embedding_model if existing else None, ctx.embedding_model) and await self._holds_points(name):
+        stored = existing.embedding_model if existing else None
+        if not same_embedder(stored, ctx.embedding_model) and await self._holds_points(name):
             raise EmbedderMismatchError(name)
+        # Relabelled while empty, so like a drop: a new epoch, moved before the new model is recorded. A batch accepted under
+        # the old epoch cannot confirm and is swept or embedded again; a batch of the new model passes its model check
+        # (check_writer_model) only after the record, so under the new epoch, which this does not retire. Moved after the
+        # record, a batch of the new model confirmed in between would be swept with the old epoch.
+        # shortcut: a batch of the old model that captures the new epoch, embeds and confirms all between this move and the
+        # record stays (a whole embedding inside two key-value writes), as does one of a provider that does not witness its
+        # weights (never confirmed after a write); bind the model to the epoch if either ever matters.
+        epochs = self._pins().epochs if stored and not same_embedder(stored, ctx.embedding_model) else None
+        ticket = await epochs.begin_reset(name) if epochs is not None else None
         await self._manifest_store.record(
             ManagedCollection(
                 name=name,
@@ -616,6 +626,16 @@ class CollectionRegistry:
                 embedding_model=ctx.embedding_model,
             )
         )
+        if epochs is not None and ticket is not None:
+            await epochs.confirm_reset(ticket)
+
+    async def check_writer_model(self, name: str, model: str | None) -> None:
+        """Raise ``EmbedderMismatchError`` when the manifest names another model for the collection. Read fresh right
+        before each batch is written: the check in ``ensure_collection`` is cached, and the collection may have been
+        relabelled for another model since."""
+        existing = await self._manifest_store.get(name, fresh=True, raise_if_unreadable=True)
+        if existing is not None and existing.embedding_model and not same_embedder(existing.embedding_model, model):
+            raise EmbedderMismatchError(name)
 
     async def _holds_points(self, name: str) -> bool:
         info = await self._vector_db_service.get_collection_info(name)
@@ -871,7 +891,8 @@ class CollectionRegistry:
         strategy can legitimately name a collection before anything has been
         indexed into it.
         """
-        managed = await self._manifest_store.list()
+        # Strict: a failed read is not a manifest that names no model, which a Private floor reads as the default model.
+        managed = await self._manifest_store.list(raise_if_unreadable=True)
         candidates = [
             sanitize_collection_name(name)
             for name in self._strategy.resolve_read_collections(ctx, managed)
