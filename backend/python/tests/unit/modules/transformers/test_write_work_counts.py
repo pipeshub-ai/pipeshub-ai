@@ -607,3 +607,27 @@ async def test_the_stray_sweep_still_treats_a_copy_not_yet_served_as_another_rev
         assert await vs._still_current(record) is False
     assert await vs._run_superseded(record) is True
     assert await vs._run_superseded(record, own_pending=True) is False
+
+
+async def test_each_batch_is_checked_against_the_collection_s_model_before_it_is_written() -> None:
+    world = World()
+    vs = make_store(world)
+    vs.model_name = "bge-m3"
+    vs.collection_registry.check_writer_model = AsyncMock()
+    await vs._write_and_verify(docs(3), "rec-1", "c", fence=fence_stub())
+    vs.collection_registry.check_writer_model.assert_awaited_with("c", "bge-m3")
+    assert world.upserts == [3]
+
+
+async def test_a_batch_of_another_model_writes_nothing_and_holds_no_bytes() -> None:
+    world = World()
+    vs = make_store(world)
+    vs.collection_registry.check_writer_model = AsyncMock(side_effect=IndexingError("the collection holds vectors of another model"))
+    with pytest.raises(Exception) as caught:  # noqa: PT011 - the batch's failure is wrapped; its cause is the refusal
+        await vs._write_and_verify(docs(3), "rec-1", "c", fence=fence_stub())
+    chain, e = [], caught.value
+    while e is not None:
+        chain.append(str(e))
+        e = e.__cause__
+    assert any("another model" in m for m in chain), chain
+    assert world.upserts == []

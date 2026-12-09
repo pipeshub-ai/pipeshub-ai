@@ -477,6 +477,7 @@ else
 fi
 check "compose wires PIPESHUB_ENABLE_DCR" "$compose" 'PIPESHUB_ENABLE_DCR=${PIPESHUB_ENABLE_DCR:-}'
 check "compose wires PIPESHUB_ENABLE_DEVICE_GRANT" "$compose" 'PIPESHUB_ENABLE_DEVICE_GRANT=${PIPESHUB_ENABLE_DEVICE_GRANT:-}'
+check "compose passes the published port to the app" "$compose" 'APP_PORT=${APP_PORT:-3000}'
 
 echo "== In-tree installer: crash-loop detection (real function) =="
 eval "$(extract_fn crash_looping_containers "$INNER_INSTALLER")"
@@ -2618,7 +2619,7 @@ EOF
   # The install itself, past --print-env-only: the downloaded installer runs the downloaded script on the model
   # directory in .env. The model is already there (as on an air-gapped host) and a stand-in sha256sum answers the
   # pinned checksum, so no 5 GB file is needed. A docker stand-in answers the checks and refuses to pull, run or start
-  # anything, so the start that follows the model step is refused and nothing runs.
+  # anything, so the install stops at the next step (the model volume's prefetch) with nothing started.
   pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$dest/scripts/local-ai-model.sh" | head -1)"
   models="$work/models"; mkdir -p "$models" "$work/run"; : >"$models/gemma-4-E4B_q4_0-it.gguf"
   real_sha="$(command -v sha256sum 2>/dev/null || true)"
@@ -2638,11 +2639,9 @@ EOF
   check "the installer runs the downloaded model script on the model directory in .env" "$out" \
     "local-ai: gemma-4-E4B_q4_0-it.gguf is present and verified"
   check "and passes that step" "$out" "AI mode: cpu, with a local chat model"
-  check "then goes on to the start, which the stand-in refuses" "$out" "docker compose up failed"
-  model_at="$(grep -n 'is present and verified' <<<"$out" | head -1 | cut -d: -f1)"
-  start_at="$(grep -n 'Starting containers' <<<"$out" | head -1 | cut -d: -f1)"
-  [[ -n "$model_at" && -n "$start_at" && "$model_at" -lt "$start_at" ]] \
-    && pass "the model is in place before anything starts" || fail "the model is in place before anything starts"
+  check "then stops before anything starts" "$out" "the stack was not started"
+  [[ "$(grep -c ' up ' "$work/docker.log" 2>/dev/null || true)" == 0 ]] && pass "no container was started" \
+    || fail "no container was started"
   # A helper the release lacks stops the install: the downloaded installer is never run without it.
   out="$(PATH="$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$work/nohelper" MISSING=local-ai-model.sh \
     bash "$work/install.sh" --ai-mode cpu --yes --print-env-only </dev/null 2>&1)" \
@@ -2695,8 +2694,13 @@ EOF
   # The installer's group is its own here (as on most Linux hosts), so the key may be group-readable.
   group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
   printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' >"$work/.env"
-  (cd "$work" && bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1) \
+  out="$(cd "$work" && bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
     && pass "--ai-mode cpu exits 0" || fail "--ai-mode cpu exits 0"
+  # Its models load only from the model volume: the printed start is preceded by the manual fetch, not held offline.
+  check "--print-env-only in a Private mode prints the model fetch before the start" \
+    "$(sed -n '/app.ai_mode.prefetch/,$p' <<<"$out")" " up -d"
+  check "with the image's entrypoint, not held offline by a saved HF_HUB_OFFLINE" "$out" \
+    "-p testproj run --rm --no-deps --entrypoint /usr/local/bin/docker-entrypoint.sh -e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c 'cd /app/python && python -m app.ai_mode.prefetch'"
   env_text="$(cat "$work/.env")"
   check "--ai-mode cpu holds the install to cpu" "$env_text" "PIPESHUB_AI_MODE=cpu"
   check "--ai-mode cpu turns Private modes on" "$env_text" "PIPESHUB_PRIVATE_AI_MODES=true"
@@ -2705,6 +2709,10 @@ EOF
   key="$(grep '^LOCAL_LLM_API_KEY=' "$work/.env" | tail -1 | cut -d= -f2-)"
   [[ ${#key} -ge 32 ]] && pass "--ai-mode cpu writes a server key" || fail "--ai-mode cpu writes a server key"
   [[ ! -f "$work/model.log" ]] && pass "--print-env-only downloads no model" || fail "--print-env-only downloads no model"
+  [[ "$env_text" != *"EMBEDDING_SERVER_RUNTIME="* && "$env_text" != *"EMBEDDING_SERVER_MAX_SEQ_LENGTH="* \
+     && "$env_text" != *"EMBEDDING_SERVER_RERANK_THREADS="* && "$env_text" != *"EMBEDDING_SERVER_THREADS="* ]] \
+    && pass "--ai-mode cpu on an existing install leaves the embedder as it is" \
+    || fail "--ai-mode cpu on an existing install leaves the embedder as it is"
   (cd "$work" && bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1)
   check_exact "a second run keeps the server key" "$(grep '^LOCAL_LLM_API_KEY=' "$work/.env" | tail -1 | cut -d= -f2-)" "$key"
   check_exact "the server reads the same key from its file" "$(cat "$work/local-ai/api-key")" "$key"
@@ -2744,7 +2752,9 @@ EOF
   else
     pass "the local model server's flags (skipped: no docker compose here)"
   fi
-  (cd "$work" && bash ./install.sh --ai-mode cloud --yes --print-env-only >/dev/null 2>&1)
+  out="$(cd "$work" && bash ./install.sh --ai-mode cloud --yes --print-env-only 2>&1)"
+  [[ "$out" != *"app.ai_mode.prefetch"* ]] && pass "--print-env-only in cloud mode prints no model fetch" \
+    || fail "--print-env-only in cloud mode prints no model fetch"
   check "--ai-mode cloud takes the floor off" "$(cat "$work/.env")" "PIPESHUB_AI_MODE="
   [[ "$(grep '^PIPESHUB_AI_MODE=' "$work/.env" | tail -1)" == "PIPESHUB_AI_MODE=" ]] \
     && pass "--ai-mode cloud leaves no floor" || fail "--ai-mode cloud leaves no floor"
@@ -2917,6 +2927,90 @@ ROWS
   check "as root the server runs with its own group" "$(cat "$work/.env")" "LOCAL_LLM_GID=10001"
 )
 
+# --ai-mode cpu on a new install (no .env yet) also picks the CPU embedder: OpenVINO int8 weights, a 384-token window,
+# four rerank threads. Compose passes them to the app, where the embedding server reads them.
+(
+  work="$TMP_ROOT/ai-mode-new"; mkdir -p "$work/scripts"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"
+  chmod +x "$work/scripts/local-ai-model.sh"
+  group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
+  # A Private mode is applied only on an image that has it: the stand-in reports this release's capabilities.
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
+  (cd "$work" && bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1) \
+    && pass "--ai-mode cpu on a new install exits 0" || fail "--ai-mode cpu on a new install exits 0"
+  env_text="$(cat "$work/.env" 2>/dev/null)"
+  check "--ai-mode cpu on a new install runs the embedder on OpenVINO" "$env_text" "EMBEDDING_SERVER_RUNTIME=openvino"
+  check "--ai-mode cpu on a new install caps the embedder window at 384" "$env_text" "EMBEDDING_SERVER_MAX_SEQ_LENGTH=384"
+  check "--ai-mode cpu on a new install gives the reranker 4 threads" "$env_text" "EMBEDDING_SERVER_RERANK_THREADS=4"
+  cores="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)"
+  llm="$(grep '^LOCAL_LLM_THREADS=' "$work/.env" | tail -1 | cut -d= -f2-)"
+  left=$(( cores - llm - 4 ))
+  check_exact "--ai-mode cpu on a new install gives the embedder the cores the model server and reranker leave" \
+    "$(grep '^EMBEDDING_SERVER_THREADS=' "$work/.env" | tail -1 | cut -d= -f2-)" "$(( left > 2 ? left : 2 ))"
+  compose="$(cat "$work/docker-compose.yml")"
+  for var in EMBEDDING_SERVER_RUNTIME EMBEDDING_SERVER_MAX_SEQ_LENGTH EMBEDDING_SERVER_RERANK_THREADS EMBEDDING_SERVER_THREADS; do
+    check "Compose passes $var to the app, empty by default" "$compose" "- ${var}=\${${var}:-}"
+  done
+  (cd "$work" && bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1)
+  check_exact "a later run keeps the new install's embedder runtime" \
+    "$(grep -c '^EMBEDDING_SERVER_RUNTIME=openvino$' "$work/.env")" "1"
+)
+# The same on a new install whose model server is on another machine (--model-url): the embedder still runs here, and
+# every core but the reranker's is its own.
+(
+  work="$TMP_ROOT/ai-mode-new-remote"; mkdir -p "$work/bin"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\nexit 7\n' >"$work/bin/curl"; chmod +x "$work/bin/curl"  # no request leaves the test
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$work/bin:$PATH"
+  printf 'remote-key\n' >"$work/model.key"
+  (cd "$work" && bash ./install.sh --ai-mode cpu --model-url http://10.1.2.3:18080/v1 --model-key-file model.key --yes \
+    --print-env-only >/dev/null 2>&1) && pass "--ai-mode cpu --model-url on a new install exits 0" || fail "--ai-mode cpu --model-url on a new install exits 0"
+  env_text="$(cat "$work/.env" 2>/dev/null)"
+  check "--ai-mode cpu --model-url on a new install runs the embedder on OpenVINO" "$env_text" "EMBEDDING_SERVER_RUNTIME=openvino"
+  check "--ai-mode cpu --model-url on a new install caps the embedder window at 384" "$env_text" "EMBEDDING_SERVER_MAX_SEQ_LENGTH=384"
+  cores="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)"
+  check_exact "--ai-mode cpu --model-url on a new install reserves no core for the remote model server" \
+    "$(grep '^EMBEDDING_SERVER_THREADS=' "$work/.env" | tail -1 | cut -d= -f2-)" "$(( cores - 4 > 2 ? cores - 4 : 2 ))"
+)
+# The embedder's threads leave the same-host model server's threads and the reranker's free, so a chat turn is not
+# slowed by indexing; never under 2 (the torch default); an explicit value is kept.
+(
+  fn="$(extract_fn cpu_embedder_for_new_install "$INNER_INSTALLER"; extract_fn ai_mode_set_env "$INNER_INSTALLER")"
+  embedder_threads() { # host_cores model_server_threads [rerank_threads] [explicit]
+    (
+      info() { :; }; persist_env_var() { [[ "$1" == EMBEDDING_SERVER_THREADS ]] && echo "$2"; return 0; }
+      eval "$fn"
+      unset EMBEDDING_SERVER_THREADS EMBEDDING_SERVER_RERANK_THREADS
+      [[ -n "${3:-}" ]] && EMBEDDING_SERVER_RERANK_THREADS="$3"
+      [[ -n "${4:-}" ]] && EMBEDDING_SERVER_THREADS="$4"
+      cpu_embedder_for_new_install false "$1" "$2"
+    )
+  }
+  check_exact "64 cores, model server on 16, reranker on its default 4: the embedder gets 44" "$(embedder_threads 64 16)" "44"
+  check_exact "32 cores, model server on 16: the embedder gets 12" "$(embedder_threads 32 16)" "12"
+  check_exact "16 cores, model server on all 16: the embedder keeps 2" "$(embedder_threads 16 16)" "2"
+  check_exact "16 cores, model server elsewhere (0 here): every core but the reranker's" "$(embedder_threads 16 0)" "12"
+  check_exact "64 cores, model server on 16, reranker on 2: the embedder gets 46" "$(embedder_threads 64 16 2)" "46"
+  check_exact "an unreadable rerank setting counts as the default 4" "$(embedder_threads 64 16 many)" "44"
+  check_exact "an explicit EMBEDDING_SERVER_THREADS is kept" "$(embedder_threads 64 16 2 8)" "8"
+  check_exact "an unreadable model server thread count reserves every core (the embedder keeps 2)" "$(embedder_threads 64 lots)" "2"
+  check_exact "a model server thread count with a leading zero is read as decimal" "$(embedder_threads 64 08 2>&1)" "52"
+  # .env was sourced with `set -a`, so its empty settings are exported, and Compose prefers them to --env-file's: the
+  # resolved values must reach this launch's environment, not only .env.
+  launched="$(
+    info() { :; }; persist_env_var() { :; }
+    eval "$fn"
+    export EMBEDDING_SERVER_RUNTIME= EMBEDDING_SERVER_MAX_SEQ_LENGTH= EMBEDDING_SERVER_RERANK_THREADS= EMBEDDING_SERVER_THREADS=
+    cpu_embedder_for_new_install false 16 0
+    env | grep '^EMBEDDING_SERVER_' | sort | tr '\n' ' '
+  )"
+  check_exact "a new install's embedder defaults are exported to this launch, over empty exported values" "$launched" \
+    "EMBEDDING_SERVER_MAX_SEQ_LENGTH=384 EMBEDDING_SERVER_RERANK_THREADS=4 EMBEDDING_SERVER_RUNTIME=openvino EMBEDDING_SERVER_THREADS=12 "
+)
+
 # The model server on another machine (--model-url): only a private address is accepted, before anything is
 # written; the key comes from its file and is never printed; this host then starts no model server of its own.
 (
@@ -2994,6 +3088,8 @@ for r in json.load(open(sys.argv[1], encoding="utf-8"))["cases"]: print(("1" if 
   env_text="$(cat "$work/.env")"
   check "--model-url points the app at the remote server" "$env_text" "PIPESHUB_LOCAL_LLM_URL=http://10.1.2.3:18080/v1"
   check "--model-key-file's key is what the app sends" "$env_text" "LOCAL_LLM_API_KEY=${secret}"
+  check_exact "an existing install's embedder runtime is left as it is with --model-url" \
+    "$(grep -c '^EMBEDDING_SERVER_RUNTIME=' "$work/.env")" "0"
   # The key validated is the key saved: the file is read once. A head that fails any second read of it stands in for a
   # file moved while the installer waits.
   real_head="$(command -v head)"; mkdir -p "$work/once"
@@ -3070,9 +3166,10 @@ exec "%s" "$@"
 )
 
 # A re-run without --ai-mode keeps every Private AI mode setting, --reconfigure included (it rewrites .env): the mode,
-# the switch, the server's URL, key, key file and group, its tuned size, and the local-ai profile. The saved mode is applied again: a lost key file is
+# the switch, the server's URL, key, key file and group, its tuned size, the embedder that indexed the stored vectors
+# (changing it means re-indexing), and the local-ai profile. The saved mode is applied again: a lost key file is
 # written again with the same key.
-ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOCAL_LLM_[A-Z_]+)='
+ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOCAL_LLM_[A-Z_]+|EMBEDDING_SERVER_[A-Z_]+)='
 (
   work="$TMP_ROOT/ai-mode-keep"; mkdir -p "$work/scripts"
   docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
@@ -3194,6 +3291,8 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
     # Docker's record of this project's local-llm: llm.up while one exists; rm.fail makes its removal fail.
     printf 'case " $* " in *" ps "*" local-llm "*) [ ! -f "%s/llm.up" ] || echo c0ffee; exit 0 ;;\nesac\n' "$work"
     printf 'case " $* " in *" rm "*) echo "$*" >>"%s/rm.log"; [ ! -f "%s/rm.fail" ] || exit 1; rm -f "%s/llm.up" ;;\nesac\n' "$work" "$work" "$work"
+    # The Private mode's models are already in the model volume: the prefetch check finds them and fetches nothing.
+    printf 'case " $* " in *"app.ai_mode.prefetch --check"*) exit 0 ;;\nesac\n'
     printf 'case " $* " in *" up "*) echo "up url=$PIPESHUB_LOCAL_LLM_URL key=$LOCAL_LLM_API_KEY private=$PIPESHUB_PRIVATE_AI_MODES model=$LOCAL_LLM_MODEL_FILE" >>"%s/up.log"; exit 1 ;;\n' "$work"
     printf '  *" image inspect "*) exec "%s/docker/bin/docker" "$@" ;;\n' "$work"
     printf '  *" run "*|*" pull "*|*" start "*) exit 1 ;;\nesac\nexit 0\n'
@@ -3428,6 +3527,82 @@ PY
   key_mode="$(stat -c %a "$work/local-ai/api-key" 2>/dev/null || stat -f %Lp "$work/local-ai/api-key")"
   check_exact "a group only this user is in may read the key (0640)" "$key_mode" "640"
   check "the server runs with that group" "$(cat "$work/.env")" "LOCAL_LLM_GID=$(id -g)"
+)
+
+echo "== In-tree installer: prefetch_private_models (real function, stubbed Docker) =="
+(
+  eval "$(extract_fn prefetch_private_models "$INNER_INSTALLER"; extract_fn manual_prefetch_command "$INNER_INSTALLER")"
+  info() { echo "INFO $*"; }; success() { echo "OK $*"; }; warn() { echo "WARN $*"; }; die() { echo "DIE $*"; exit 1; }
+  ENV_FILE="$TMP_ROOT/prefetch.env"; PROJECT_NAME=pf; COMPOSE_FILES=(-f x.yml)
+  CALLS="$TMP_ROOT/prefetch.calls"
+  ai_mode_floor() { printf '%s' "${FLOOR:-}"; }
+  # CHECK_RC: the model volume already holds every model (0) or not (1); FETCH_RC: the download worked (0) or not.
+  docker() { echo "$*" >>"$CALLS"; case "$*" in *--check*) return "${CHECK_RC:-1}" ;; *app.ai_mode.prefetch*) return "${FETCH_RC:-0}" ;; esac; }
+  run() { : >"$CALLS"; ( prefetch_private_models ) 2>&1; }
+  for floor in "" cloud; do
+    out="$(FLOOR="$floor"; run)"
+    check_exact "no Private mode ('$floor'): nothing is run" "$(cat "$CALLS")$out" ""
+  done
+  for floor in cpu gpu_small gpu_large; do
+    out="$(FLOOR=$floor; CHECK_RC=1; FETCH_RC=0; run)"
+    check_exact "$floor, empty volume: check, then one fetch" "$(grep -c -- '--check' "$CALLS") $(grep -vc -- '--check' "$CALLS")" "1 1"
+  done
+  fetch_line="$(grep -v -- '--check' "$CALLS")"
+  check_line="$(grep -- '--check' "$CALLS")"
+  # The service's entrypoint ignores the command and starts the app's process monitor; the image's runs the command,
+  # as the app user, once it has handed the model volume to that user.
+  for line in "$fetch_line" "$check_line"; do
+    check "the prefetch runs through the image's entrypoint, not the service's" "$line" \
+      "run --rm --no-deps --entrypoint /usr/local/bin/docker-entrypoint.sh -e HF_HUB_OFFLINE="
+  done
+  check "the service's own entrypoint starts the app, whatever the command" \
+    "$(cat "$COMPOSE_DIR/docker-compose.yml")" "then exec /usr/local/bin/docker-entrypoint.sh /app/process_monitor.sh;"
+  check "that is the image's entrypoint" "$(cat "$REPO_ROOT/Dockerfile")" 'ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]'
+  check "which runs the command it is given" "$(cat "$REPO_ROOT/deployment/docker-entrypoint.sh")" '--no-new-privs -- "$@"'
+  check "the fetch runs the app image with the project's files, without dependencies" "$fetch_line" "compose -f x.yml -p pf --env-file $ENV_FILE run --rm --no-deps"
+  check "the fetch runs the prefetch module" "$fetch_line" "cd /app/python && python -m app.ai_mode.prefetch"
+  check "the fetch is not held offline by a saved HF_HUB_OFFLINE" "$fetch_line" "-e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= -e PIPESHUB_PREFETCH_NEW_INSTALL="
+  out="$(FLOOR=cpu; CHECK_RC=0; run)"
+  check_exact "a re-run with the models in the volume downloads nothing" "$(grep -vc -- '--check' "$CALLS")" "0"
+  check "and says they are there" "$out" "OK "
+  out="$(FLOOR=cpu; CHECK_RC=1; FETCH_RC=1; run)"
+  check "a failed fetch stops the install" "$out" "DIE "
+  check "the stop names the command" "$out" "python -m app.ai_mode.prefetch"
+  check "with the image's entrypoint, not held offline by a saved HF_HUB_OFFLINE" "$out" \
+    "--entrypoint /usr/local/bin/docker-entrypoint.sh -e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c"
+  check "the documented manual fetch is not held offline either" "$(cat "$COMPOSE_DIR/ADVANCED_DEPLOYMENT.md")" \
+    "-e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c 'cd /app/python && python -m app.ai_mode.prefetch'"
+  check "the stop names the air-gapped route (HF_HOME copied into the volume)" "$out" "pf_pipeshub_hf_cache"
+  # Exit 2: the rest is in the volume but the saved embedding model could not be looked up (its store is down).
+  out="$(FLOOR=cpu; CHECK_RC=2; run)"
+  check_exact "unread settings: nothing is fetched (a fetch could not read them either)" "$(grep -vc -- '--check' "$CALLS")" "0"
+  check "and the embedding model is reported unchecked, not certified" "$out" "WARN AI mode cpu: the pinned models are in the model volume, but the saved embedding model was not checked"
+  check_exact "and the install goes on" "$(grep -c -E '^(OK|DIE) ' <<<"$out")" "0"
+  out="$(FLOOR=cpu; CHECK_RC=1; FETCH_RC=2; run)"
+  check "a fetch that could not read them says so too" "$out" "WARN AI mode cpu: the pinned models are in the model volume"
+  check_exact "and does not stop the install" "$(grep -c '^DIE ' <<<"$out")" "0"
+  # Settings that cannot be read count as none saved only where none can be: a new install.
+  out="$(FLOOR=cpu; CHECK_RC=0; _ai_mode_env_existed=false; run)"
+  check "a new install says so to the prefetch" "$(cat "$CALLS")" "-e PIPESHUB_PREFETCH_NEW_INSTALL=true pipeshub-ai"
+  for existed in true ""; do
+    out="$(FLOOR=cpu; CHECK_RC=0; _ai_mode_env_existed=$existed; run)"
+    check "an existing install ('$existed') says it is one" "$(cat "$CALLS")" "-e PIPESHUB_PREFETCH_NEW_INSTALL=false pipeshub-ai"
+  done
+  # Order: after the images are pulled or built, before every start of the stack; never in --print-env-only.
+  n=0
+  for up in $(grep -n 'compose_up_with_mongo_heal "up' "$INNER_INSTALLER" | grep -v '^[0-9]*: *compose_up_with_mongo_heal()' | cut -d: -f1); do
+    pre="$(awk -v u="$up" 'NR<u && /^  prefetch_private_models( --build)?$/ {l=NR} END{print l+0}' "$INNER_INSTALLER")"
+    pull="$(awk -v u="$up" 'NR<u && /pin_release_images|export_build_info/ {l=NR} END{print l+0}' "$INNER_INSTALLER")"
+    [[ "$pre" -gt 0 && "$pre" -gt "$pull" && "$((up - pre))" -lt 12 ]] && n=$((n + 1))
+  done
+  check_exact "both starts (pulled image, local build) fetch first" "$n" "2"
+  check "a source install fetches with its own build" "$(grep -n -E '^  prefetch_private_models --build$' "$INNER_INSTALLER" | wc -l | tr -d ' ')" "1"
+  out="$(FLOOR=cpu; CHECK_RC=1; : >"$CALLS"; ( prefetch_private_models --build ) 2>&1)"
+  check "--build reaches compose run" "$(cat "$CALLS")" "docker-entrypoint.sh --build -e HF_HUB_OFFLINE="
+  env_only="$(grep -n '^if \$FLAG_PRINT_ENV_ONLY; then' "$INNER_INSTALLER" | tail -1 | cut -d: -f1)"
+  first="$(grep -n -E '^  prefetch_private_models( --build)?$' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+  [[ -n "$env_only" && -n "$first" && "$env_only" -lt "$first" ]] && pass "--print-env-only stops before any fetch" \
+    || fail "--print-env-only stops before any fetch"
 )
 
 PASS="$(wc -l <"$PASS_FILE" | tr -d ' ')"

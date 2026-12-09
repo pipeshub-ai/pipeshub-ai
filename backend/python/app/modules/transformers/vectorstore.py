@@ -1399,6 +1399,7 @@ class _BatchEmbedding:
     service_name: str
     gateway: EmbeddingGateway | None
     dimension: int  # of the vectors this embedder returns: what a reservation for the batch is sized with
+    model: str | None = None  # the name the collection's manifest knows the embedder by
 
     @property
     def gate(self) -> BulkGate | None:
@@ -3391,6 +3392,7 @@ class VectorStore(Transformer):
             service_name=self.embedding_provider or EmbeddingProvider.DEFAULT.value,
             gateway=None if local else get_embedding_gateway(),
             dimension=self.embedding_size or 0,
+            model=self.model_name,
         )
 
     async def _embed_once(
@@ -3751,6 +3753,9 @@ class VectorStore(Transformer):
         # reservation shrinks to the rows' size there, so nothing else may keep the lists.
         reservation = hold.take()
         try:
+            # The model of this batch is compared with the collection's right before anything is written (its precision is checked
+            # by the writer before each flush).
+            await self.collection_registry.check_writer_model(collection_name, batch_settings.model)
             rows = _float32_rows(dense_embeddings) if len(dense_embeddings) == len(documents) else dense_embeddings
         except BaseException:
             if reservation is not None:

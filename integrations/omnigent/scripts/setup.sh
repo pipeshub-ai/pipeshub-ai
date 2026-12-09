@@ -128,6 +128,13 @@ fi
 ACCESS_TOKEN=""
 REFRESH_TOKEN=""
 
+# The request files below hold a password or client secret: remove them however
+# setup ends, including Ctrl-C.
+AUTH_REQUEST=""
+TOKEN_REQUEST=""
+trap 'rm -f -- "$AUTH_REQUEST" "$TOKEN_REQUEST"' EXIT
+trap 'exit 130' INT TERM
+
 case "$AUTH_METHOD" in
   token)
     if [[ -n "${PIPESHUB_MCP_TOKEN:-}" ]]; then
@@ -186,11 +193,13 @@ PY
     fi
 
     AUTH_BODY="$(mktemp)"
+    AUTH_REQUEST="$(LOGIN_EMAIL="$EMAIL" LOGIN_PASSWORD="$PASSWORD" python3 -c 'import json,os; print(json.dumps({"email":os.environ["LOGIN_EMAIL"],"method":"password","credentials":{"password":os.environ["LOGIN_PASSWORD"]}}))' | private_tmp)"
     HTTP_CODE="$(curl -sS -o "$AUTH_BODY" -w '%{http_code}' \
       -X POST "${ORIGIN}/api/v1/userAccount/authenticate" \
       -H "Content-Type: application/json" \
       -H "x-session-token: ${SESSION_TOKEN}" \
-      -d "$(python3 -c 'import json,sys; print(json.dumps({"email":sys.argv[1],"method":"password","credentials":{"password":sys.argv[2]}}))' "$EMAIL" "$PASSWORD")" || true)"
+      --data-binary @"$AUTH_REQUEST" || true)"
+    rm -f "$AUTH_REQUEST"
     PASSWORD=""
     if [[ "$HTTP_CODE" != "200" ]]; then
       msg="$(python3 - "$AUTH_BODY" <<'PY'
@@ -247,10 +256,12 @@ PY
     [[ -n "$CLIENT_ID" && -n "$CLIENT_SECRET" ]] || die "client id and secret are required"
     info "Requesting client_credentials token from ${ORIGIN} ..."
     TOKEN_BODY="$(mktemp)"
+    TOKEN_REQUEST="$(OAUTH_CLIENT_ID="$CLIENT_ID" OAUTH_CLIENT_SECRET="$CLIENT_SECRET" OAUTH_SCOPE="$OAUTH_SCOPES" python3 -c 'import json,os; print(json.dumps({"grant_type":"client_credentials","client_id":os.environ["OAUTH_CLIENT_ID"],"client_secret":os.environ["OAUTH_CLIENT_SECRET"],"scope":os.environ["OAUTH_SCOPE"]}))' | private_tmp)"
     HTTP_CODE="$(curl -sS -o "$TOKEN_BODY" -w '%{http_code}' \
       -X POST "${ORIGIN}/api/v1/oauth2/token" \
       -H 'Content-Type: application/json' \
-      -d "$(python3 -c 'import json,sys; print(json.dumps({"grant_type":"client_credentials","client_id":sys.argv[1],"client_secret":sys.argv[2],"scope":sys.argv[3]}))' "$CLIENT_ID" "$CLIENT_SECRET" "$OAUTH_SCOPES")" || true)"
+      --data-binary @"$TOKEN_REQUEST" || true)"
+    rm -f "$TOKEN_REQUEST"
     CLIENT_SECRET=""
     if [[ "$HTTP_CODE" != "200" ]]; then
       rm -f "$TOKEN_BODY"
@@ -285,7 +296,7 @@ write_agent_config "$MCP_URL"
 if [[ "$SKIP_MCP_CHECK" -eq 0 ]]; then
   info "Checking MCP endpoint ${MCP_URL} ..."
   # shellcheck disable=SC2086
-  python3 "${SCRIPT_DIR}/mcp-check.py" --url "$MCP_URL" --token "$ACCESS_TOKEN" --require-tool ${REQUIRED_TOOLS}
+  PIPESHUB_MCP_TOKEN="$ACCESS_TOKEN" python3 "${SCRIPT_DIR}/mcp-check.py" --url "$MCP_URL" --require-tool ${REQUIRED_TOOLS}
 else
   info "Skipped MCP check (--skip-mcp-check)."
 fi

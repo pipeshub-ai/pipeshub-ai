@@ -310,6 +310,8 @@ dependencies = [
     "nltk==3.10.4",
     "numpy==2.5.4",
     "onnxruntime==1.31.0",
+    # The CPU runtime for local embedding and rerank models (int8 weights): EMBEDDING_SERVER_RUNTIME=openvino.
+    "openvino==2026.4.1",
     "opencv-python-headless==5.0.0.93",
     "openpyxl==3.1.5",
     # litellm arrives through opik; 1.82.7, 1.82.8 and 1.107.0 shipped credential stealers, so none of them resolves.

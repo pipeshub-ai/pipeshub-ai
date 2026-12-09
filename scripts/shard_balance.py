@@ -41,7 +41,7 @@ HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake", "slack_sim", "box_sim", "j
 # Suites with a job of their own, named after their marker. "demo" must start on
 # a stack no other suite has touched; "ai_agents" costs model calls, so its job
 # runs on the nightly only. Core must leave them out, or they run twice.
-SOLO_SHARDS = ("demo", "ai_agents")
+SOLO_SHARDS = ("demo", "parsing_page_ocr", "ai_agents")
 
 _SHARD_LINE = re.compile(r'^\s*CONN_SHARD_(\d+):\s*"([^"]*)"\s*$', re.MULTILINE)
 _CORE_MARKER_LINE = re.compile(

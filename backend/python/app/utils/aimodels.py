@@ -25,13 +25,14 @@ from langchain_core.language_models.chat_models import BaseChatModel
 
 from app.config.constants.ai_models import (
     AZURE_EMBEDDING_API_VERSION,
-    DEFAULT_EMBEDDING_MODEL,
     DEFAULT_REASONING_EFFORT,
     EMBEDDING_SERVER_REQUEST_TIMEOUT_SECONDS,
     OPENROUTER_BASE_URL,
     REASONING_EFFORT_VALUES,
     REMOTE_EMBEDDING_REQUEST_TIMEOUT_SECONDS,
     AzureOpenAILLM,
+    fallback_embedding_model,
+    iter_model_names,
 )
 from app.services.model_identity.transport.client_paths import (
     OPENAI_RESOURCE_CLIENTS,
@@ -406,6 +407,17 @@ def _media_client_kwargs(
     return kwargs
 
 
+def _ai_mode_http_client(ai_mode_entry: tuple[str, str, Mapping[str, Any]] | None, timeout: float) -> httpx.AsyncClient:
+    """The httpx client for a media adapter that calls its provider's REST API itself, with the AI mode's request and
+    dial guards when the factory gave it an entry (as ``_media_client_kwargs`` does for the SDK adapters)."""
+    client = httpx.AsyncClient(timeout=timeout)
+    if ai_mode_entry is not None:
+        from app.ai_mode.guard import guard_http_client
+
+        guard_http_client(client, *ai_mode_entry)
+    return client
+
+
 # Where each kind of model keeps its SDK clients; shared with identity forwarding.
 _OPENAI_ROOT_CLIENTS = OPENAI_ROOT_CLIENTS
 _OPENAI_RESOURCE_CLIENTS = OPENAI_RESOURCE_CLIENTS
@@ -628,11 +640,9 @@ def rate_limit_of(configuration: object) -> RateLimits | None:
 
 
 def get_default_embedding_model() -> Embeddings:
-    embeddings = get_embedding_server_embeddings(DEFAULT_EMBEDDING_MODEL)
-    return _decorate_embeddings(
-        embeddings, "default", DEFAULT_EMBEDDING_MODEL,
-        {"configuration": {"model": DEFAULT_EMBEDDING_MODEL}},
-    )
+    model = fallback_embedding_model()
+    embeddings = get_embedding_server_embeddings(model)
+    return _decorate_embeddings(embeddings, "default", model, {"configuration": {"model": model}})
 
 logger = create_logger("aimodels")
 
@@ -848,20 +858,6 @@ def _set_openai_client_limits_kwargs(
 # token IDs would be meaningless to a non-OpenAI model even where accepted.
 def _accepts_token_array_embedding_input(base_url: str | None) -> bool:
     return is_openai_api_url(base_url)
-
-
-def iter_model_names(configuration: Mapping[str, Any] | None) -> list[str]:
-    """Split a stored ``configuration.model`` into individual names.
-
-    Older entries kept several models in one comma-separated string. New
-    entries store one name. Both shapes go through this helper.
-    """
-    if not isinstance(configuration, Mapping):
-        return []
-    raw = configuration.get("model")
-    if raw is None:
-        return []
-    return [name.strip() for name in str(raw).split(",") if name.strip()]
 
 
 def select_model_name(
@@ -1140,8 +1136,9 @@ def _get_embedding_model_impl(
 
 
     elif provider == EmbeddingProvider.DEFAULT.value:
-        # Raw client: get_embedding_model() decorates the result once.
-        return get_embedding_server_embeddings(DEFAULT_EMBEDDING_MODEL)
+        # The model the entry was saved with (the built-in service's offer at the time); raw client:
+        # get_embedding_model() decorates the result once.
+        return get_embedding_server_embeddings(model_name)
 
     elif provider == EmbeddingProvider.FIREWORKS.value:
         from langchain_fireworks import FireworksEmbeddings
@@ -3314,8 +3311,6 @@ class _OpenRouterImageAdapter(ImageGenerationAdapter):
     ) -> list[bytes]:
         import base64
 
-        import httpx
-
         body: Dict[str, Any] = {
             "model": self.model,
             "prompt": prompt,
@@ -3328,7 +3323,7 @@ class _OpenRouterImageAdapter(ImageGenerationAdapter):
             "Content-Type": "application/json",
         }
 
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with _ai_mode_http_client(self.ai_mode_entry, 120.0) as client:
             response = await client.post(url, headers=headers, json=body)
 
         if response.status_code >= 400:
@@ -3662,8 +3657,6 @@ class _GeminiTTSAdapter(TTSAdapter):
     ) -> bytes:
         import base64
 
-        import httpx
-
         fmt = (response_format or self.default_format or "wav").lower()
         if fmt not in _GEMINI_TTS_VALID_FORMATS:
             fmt = "wav"
@@ -3689,7 +3682,7 @@ class _GeminiTTSAdapter(TTSAdapter):
         # OpenAI adapter but don't forward it.
         _ = speed
 
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with _ai_mode_http_client(self.ai_mode_entry, 120.0) as client:
             response = await client.post(url, headers=headers, json=body)
 
         if response.status_code >= 400:
@@ -4119,8 +4112,6 @@ class _WisprFlowSTTAdapter(STTAdapter):
     ) -> str:
         import base64
 
-        import httpx
-
         wav_bytes = await _transcode_to_wispr_wav(audio)
         if len(wav_bytes) > _WISPR_MAX_WAV_BYTES:
             raise RuntimeError(
@@ -4146,7 +4137,7 @@ class _WisprFlowSTTAdapter(STTAdapter):
             "properties": properties,
         }
 
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with _ai_mode_http_client(self.ai_mode_entry, 60.0) as client:
             response = await client.post(url, headers=headers, json=body)
 
         if response.status_code >= 400:
@@ -4265,8 +4256,6 @@ class _GeminiSTTAdapter(STTAdapter):
     ) -> str:
         import base64
 
-        import httpx
-
         effective_mime = _gemini_stt_mime(mime, filename)
         prompt = _GEMINI_STT_TRANSCRIBE_PROMPT
         if language:
@@ -4294,7 +4283,7 @@ class _GeminiSTTAdapter(STTAdapter):
             "generationConfig": {"responseModalities": ["TEXT"]},
         }
 
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with _ai_mode_http_client(self.ai_mode_entry, 120.0) as client:
             response = await client.post(url, headers=headers, json=body)
 
         if response.status_code >= 400:
@@ -4408,8 +4397,6 @@ class _OpenRouterSTTAdapter(STTAdapter):
     ) -> str:
         import base64
 
-        import httpx
-
         fmt = _openrouter_stt_format(mime, filename)
         body: Dict[str, Any] = {
             "model": self.model,
@@ -4427,7 +4414,7 @@ class _OpenRouterSTTAdapter(STTAdapter):
             "Content-Type": "application/json",
         }
 
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with _ai_mode_http_client(self.ai_mode_entry, 120.0) as client:
             response = await client.post(url, headers=headers, json=body)
 
         if response.status_code >= 400:
