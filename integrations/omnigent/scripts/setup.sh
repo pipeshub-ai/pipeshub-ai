@@ -253,7 +253,7 @@ PY
     fi
     # Ask for the kit's scopes that this account may give a token, never "all":
     # a create request without scopes gets every scope the instance allows.
-    PAT_REQUEST="$(WANTED_SCOPES="$OAUTH_SCOPES" TOKEN_NAME="Omnigent kit on $(hostname 2>/dev/null || echo this computer) $(date +%Y-%m-%d)" \
+    PAT_REQUEST="$(WANTED_SCOPES="$PAT_SCOPES" TOKEN_NAME="Omnigent kit on $(hostname 2>/dev/null || echo this computer) $(date +%Y-%m-%d)" \
       python3 - "$SCOPES_BODY" <<'PY' | private_tmp
 import json,os,sys
 try:
@@ -337,8 +337,19 @@ PY
     rm -f "$TOKEN_REQUEST"
     CLIENT_SECRET=""
     if [[ "$HTTP_CODE" != "200" ]]; then
+      msg="$(python3 - "$TOKEN_BODY" <<'PY'
+import json,sys
+try:
+  data=json.load(open(sys.argv[1]))
+except Exception:
+  data={}
+if not isinstance(data, dict):
+  data={}
+print(data.get("error_description") or data.get("error") or "no details")
+PY
+)"
       rm -f "$TOKEN_BODY"
-      die "oauth token request failed with HTTP ${HTTP_CODE}"
+      die "oauth token request failed with HTTP ${HTTP_CODE}: ${msg}. The OAuth app must hold every scope in: ${OAUTH_SCOPES}"
     fi
     ACCESS_TOKEN="$(python3 - "$TOKEN_BODY" <<'PY'
 import json,sys

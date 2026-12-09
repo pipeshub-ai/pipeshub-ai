@@ -87,10 +87,13 @@ Notes:
   `agent:execute` for agents) when you create the token if you want those.
   Tokens last 7, 30, 90 or 365 days, and **Change access** on a token limits it
   to the sources you pick.
-- Scopes for the read-only tools, requested by OAuth `client_credentials` and
-  given to the token password sign-in creates:
-  `semantic:write connector:read kb:read user:read usergroup:read team:read agent:read code:read`.
-  Add `conversation:chat agent:execute` for chat and org agents (`OAUTH_SCOPES=...`).
+- OAuth `client_credentials` scopes requested for the read-only tools:
+  `semantic:write connector:read kb:read user:read team:read agent:read code:read`.
+  The OAuth app must hold every one of them, or the grant fails. Add
+  `conversation:chat agent:execute` for chat and org agents (`OAUTH_SCOPES=...`).
+- The token password sign-in creates asks for the same scopes plus
+  `usergroup:read`, which `pipeshub_directory` needs on some PipesHub releases,
+  and leaves out any your account can't give (`PAT_SCOPES=...` to change them).
 - Omnigent does not yet sign in to MCP servers through the browser. That is
   proposed in [omnigent-ai/omnigent#4400](https://github.com/omnigent-ai/omnigent/pull/4400),
   and PipesHub already supports it: dynamic client registration is on by

@@ -189,7 +189,7 @@ fi
 
 # --- OAuth scopes cover the read-only tools ---
 missing_scopes=()
-for scope in semantic:write connector:read kb:read user:read usergroup:read team:read agent:read code:read; do
+for scope in semantic:write connector:read kb:read user:read team:read agent:read code:read; do
   if [[ " ${OAUTH_SCOPES} " != *" ${scope} "* ]]; then
     missing_scopes+=("$scope")
   fi
@@ -248,7 +248,7 @@ fi
 # Runs setup.sh with MODE against tests/fake_pipeshub.py. Sets PW_STATUS,
 # PW_OUT, PW_LOG and PW_TMP (setup's temp dir, which must end up empty).
 run_password_setup() {
-  local mode="$1" port_file
+  local mode="$1" auth="${2:-password}" port_file
   PW_TMP="$(mktemp -d)"
   PW_LOG="${PW_TMP}.log"
   port_file="${PW_TMP}.port"
@@ -258,8 +258,9 @@ run_password_setup() {
   for _ in $(seq 50); do [[ -s "$port_file" ]] && break; sleep 0.1; done
   PW_STATUS=0
   PW_OUT="$(TMPDIR="$PW_TMP" PIPESHUB_PASSWORD='correct-horse-battery' \
+    PIPESHUB_CLIENT_ID='kit-app' PIPESHUB_CLIENT_SECRET='app-secret-value' \
     bash "${ROOT}/scripts/setup.sh" --url "http://localhost:$(cat "$port_file")" \
-      --auth password --email dev@example.com --non-interactive --skip-mcp-check 2>&1)" || PW_STATUS=$?
+      --auth "$auth" --email dev@example.com --non-interactive --skip-mcp-check 2>&1)" || PW_STATUS=$?
   kill "$server_pid" 2>/dev/null || true
   wait "$server_pid" 2>/dev/null || true
   rm -f "$port_file"
@@ -274,13 +275,14 @@ if [[ "$PW_STATUS" -eq 0 ]] \
 else
   fail "password sign-in stores only the new personal access token (status ${PW_STATUS}): ${PW_OUT}"
 fi
-if OAUTH_SCOPES="$OAUTH_SCOPES" python3 - "$PW_LOG" <<'PY'
+if PAT_SCOPES="$PAT_SCOPES" python3 - "$PW_LOG" <<'PY'
 import json, os, sys
 reqs = [json.loads(line) for line in open(sys.argv[1])]
 create = [r for r in reqs if r["method"] == "POST" and r["path"] == "/api/v1/personal-access-tokens"]
 assert len(create) == 1, create
 body = create[0]["body"]
-expected = [s for s in os.environ["OAUTH_SCOPES"].split() if s != "code:read"]
+expected = [s for s in os.environ["PAT_SCOPES"].split() if s != "code:read"]
+assert "usergroup:read" in expected, expected
 assert body["scopes"] == expected, body["scopes"]
 assert body["expiryDays"] == 30, body
 assert body["name"].startswith("Omnigent kit on ") and len(body["name"]) <= 100, body["name"]
@@ -316,6 +318,28 @@ if [[ "$PW_STATUS" -ne 0 && ! -e "${CREDENTIALS_FILE}" && -z "$(ls -A "$PW_TMP")
   pass "an SSO or multi-step account is told to use a token"
 else
   fail "an SSO or multi-step account is told to use a token (status ${PW_STATUS}): ${PW_OUT}"
+fi
+rm -rf "$PW_TMP" "$PW_LOG"
+
+# An OAuth app registered with the kit's scope list must keep working, and a
+# refused grant must say why.
+run_password_setup ok oauth
+if [[ "$PW_STATUS" -eq 0 ]] && grep -Fq 'oauth-fake-access-token' "${CREDENTIALS_FILE}" \
+  && [[ -z "$(ls -A "$PW_TMP")" ]] && ! grep -Fq 'app-secret-value' <<<"$PW_OUT"; then
+  pass "OAuth client_credentials asks only for the kit's scope list"
+else
+  fail "OAuth client_credentials asks only for the kit's scope list (status ${PW_STATUS}): ${PW_OUT}"
+fi
+rm -rf "$PW_TMP" "$PW_LOG"
+OAUTH_SCOPES_SAVED="$OAUTH_SCOPES"
+export OAUTH_SCOPES="${OAUTH_SCOPES} usergroup:read"
+run_password_setup ok oauth
+export OAUTH_SCOPES="$OAUTH_SCOPES_SAVED"
+if [[ "$PW_STATUS" -ne 0 && ! -e "${CREDENTIALS_FILE}" ]] \
+  && grep -Fq 'Scope not allowed for this app: usergroup:read' <<<"$PW_OUT"; then
+  pass "a refused OAuth grant shows the server's reason"
+else
+  fail "a refused OAuth grant shows the server's reason (status ${PW_STATUS}): ${PW_OUT}"
 fi
 rm -rf "$PW_TMP" "$PW_LOG"
 write_credentials "http://localhost:3000" "test-token-value" "token"

@@ -13,11 +13,14 @@ CONFIG_FILE="${CONFIG_FILE:-${AGENT_DIR}/config.yaml}"
 # Space-separated MCP tools that setup/run preflight must see: search and
 # reading a record, which a personal access token's default scopes cover.
 REQUIRED_TOOLS="${REQUIRED_TOOLS:-pipeshub_search pipeshub_get_record_content}"
-# Scopes for the agent's read-only tools: requested by OAuth client_credentials
-# and given to the token password sign-in creates. Add conversation:chat and
-# agent:execute to use pipeshub_chat and org agents. usergroup:read is for
-# pipeshub_directory on PipesHub releases whose MCP server still asks for it.
-OAUTH_SCOPES="${OAUTH_SCOPES:-semantic:write connector:read kb:read user:read usergroup:read team:read agent:read code:read}"
+# OAuth client_credentials scopes for the agent's read-only tools. The app must
+# hold every one, or the grant fails. Add conversation:chat and agent:execute to
+# use pipeshub_chat and org agents.
+OAUTH_SCOPES="${OAUTH_SCOPES:-semantic:write connector:read kb:read user:read team:read agent:read code:read}"
+# Scopes for the token password sign-in creates. Setup leaves out any the account
+# can't give, so this can also ask for usergroup:read, which pipeshub_directory
+# needs on releases whose MCP server is 4.10.0.
+PAT_SCOPES="${PAT_SCOPES:-${OAUTH_SCOPES} usergroup:read}"
 MIN_OMNIGENT_VERSION="${MIN_OMNIGENT_VERSION:-0.7.0}"
 
 die() {

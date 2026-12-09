@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A stand-in PipesHub for testing setup.sh's password sign-in offline.
+"""A stand-in PipesHub for testing setup.sh's password and OAuth sign-in offline.
 
 Usage: fake_pipeshub.py PORT_FILE LOG_FILE MODE
 MODE is ok, sso (sign-in needs another step) or pat-refused (token creation
@@ -15,6 +15,8 @@ SESSION = "session-jwt-for-test"
 PAT = "pat_fake-personal-access-token"
 # code:read is left out to check that setup drops a scope the account can't give.
 OFFERED = ["openid", "semantic:write", "connector:read", "kb:read", "user:read", "usergroup:read", "team:read", "agent:read"]
+# The OAuth app was registered with the kit's scope list; a grant for any other scope fails.
+APP_SCOPES = {"semantic:write", "connector:read", "kb:read", "user:read", "team:read", "agent:read", "code:read"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -62,6 +64,11 @@ class Handler(BaseHTTPRequestHandler):
                 "id": "1", "name": body["name"], "scopes": body["scopes"],
                 "expiresAt": "2027-01-08T00:00:00.000Z", "accessToken": PAT,
             }})
+        if self.path == "/api/v1/oauth2/token" and self.command == "POST":
+            extra = sorted(set(json.loads(raw).get("scope", "").split()) - APP_SCOPES)
+            if extra:
+                return self._reply(400, {"error": "invalid_scope", "error_description": "Scope not allowed for this app: " + " ".join(extra)})
+            return self._reply(200, {"access_token": "oauth-fake-access-token", "token_type": "Bearer"})
         return self._reply(404, {"error": {"message": "not found"}})
 
     do_GET = _handle
