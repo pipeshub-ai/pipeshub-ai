@@ -718,7 +718,12 @@ async def _unindexed_matches(
                 timeout=ENTITY_SEARCH_DEADLINE_SECONDS + 2.0,
             )
 
-        return await asyncio.wait_for(_lookup(), timeout=total_timeout)
+        return await await_bounded(
+            _lookup(),
+            total_timeout,
+            timeout_message="Unindexed title lookup timed out",
+            task_pool=_BACKGROUND_TITLE_TASKS,
+        )
     except Exception as exc:
         # The search answers without it. Text-free: the title check's embedding error is the provider's body.
         log_failure(logger, "title_lookup.failed", exc, include_error_text=False)

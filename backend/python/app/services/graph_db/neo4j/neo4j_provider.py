@@ -10810,6 +10810,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 **limit_kw,
             ),
             rem,
+            detach=transaction is None,
         )
         if not rows:
             return None

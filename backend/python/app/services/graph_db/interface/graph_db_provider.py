@@ -50,6 +50,7 @@ from app.utils import error_class
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
 from app.utils.kh_breadcrumbs import browse_scope
 from app.utils.kh_chain_tops import place_chain_tops
+from app.utils.request_deadline import await_bounded
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 _T = TypeVar("_T")
@@ -8877,7 +8878,10 @@ class IGraphDBProvider(ABC):
                 **timeout_kw,
             )
             if use_client_wait:
-                rows = await asyncio.wait_for(rows_coro, timeout=rows_rem)
+                if transaction is None:
+                    rows = await await_bounded(rows_coro, rows_rem, timeout_message="Access check timed out")
+                else:
+                    rows = await asyncio.wait_for(rows_coro, timeout=rows_rem)
             else:
                 rows = await rows_coro
             # Inside the same guard: an edition's ancestor read that fails is a check that could not answer.
@@ -8886,7 +8890,10 @@ class IGraphDBProvider(ABC):
             if use_client_wait:
                 anc_rem = remaining_timeout(deadline)
                 anc_coro = with_ancestors(self, org_id, rows, scopes)
-                rows = await asyncio.wait_for(anc_coro, timeout=anc_rem)
+                if transaction is None:
+                    rows = await await_bounded(anc_coro, anc_rem, timeout_message="Access check timed out")
+                else:
+                    rows = await asyncio.wait_for(anc_coro, timeout=anc_rem)
             else:
                 rows = await with_ancestors(self, org_id, rows, scopes)
         except NotImplementedError:

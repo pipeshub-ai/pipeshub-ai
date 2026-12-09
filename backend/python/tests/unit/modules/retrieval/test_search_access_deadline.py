@@ -1199,7 +1199,7 @@ async def test_narrowing_pass_local_budget_timeout_vs_non_timeout_failures(
     assert chunk_res["status"] == Status.SUCCESS.value
     assert chunk_res["narrowingIncomplete"] is True
     assert chunk_res["searchDegraded"] is True
-    assert chunk_res["searchIncomplete"] == mod.SEARCH_DEGRADED_MESSAGE
+    assert chunk_res["searchIncomplete"] == f"{mod.SEARCH_DEGRADED_MESSAGE} {mod.SEARCH_NARROWING_CUTOFF_MESSAGE}"
     assert chunk_res["appliedFilters"] == {"kb": ["kb1"], "kb_count": 1}
     assert [h["metadata"]["virtualRecordId"] for h in chunk_res["searchResults"]] == ["vr1"]
     assert vec_calls == 2

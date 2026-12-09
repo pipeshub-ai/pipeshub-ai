@@ -742,6 +742,9 @@ SEARCH_DEGRADED_MESSAGE = (
 SEARCH_PARTIAL_MESSAGE = (
     "Part of this search could not run in full, so this search may have missed documents."
 )
+SEARCH_NARROWING_CUTOFF_MESSAGE = (
+    "This search did not finish before its time limit, so it may have missed documents."
+)
 _OUT_OF_TIME_REASONS = frozenset({"timeout", "admission", "overload"})
 # Flagged but complete: with the bit index off pgvector reads exactly (or the index with a deeper rerank), and misses nothing a full search finds.
 _COMPLETE_DEGRADED_REASONS = frozenset({"quantization"})
@@ -1308,10 +1311,24 @@ class RetrievalService:
                 for r in responses
             )
 
-        def _finish_narrowing(selected: dict[str, Any]) -> dict[str, Any]:
+        def _finish_narrowing(selected: dict[str, Any], *, cutoff: bool = False) -> dict[str, Any]:
             if selected.get("status") == Status.PERMISSION_CHECK_UNAVAILABLE.value:
                 degraded_notice.note_access([{"code": "check_unavailable"}])
-            return selected
+                return selected
+            if not cutoff:
+                return selected
+            existing = selected.get("searchIncomplete")
+            note = (
+                f"{existing} {SEARCH_NARROWING_CUTOFF_MESSAGE}"
+                if isinstance(existing, str) and existing and SEARCH_NARROWING_CUTOFF_MESSAGE not in existing
+                else (existing if isinstance(existing, str) and existing else SEARCH_NARROWING_CUTOFF_MESSAGE)
+            )
+            return {
+                **selected,
+                "narrowingIncomplete": True,
+                "narrowingIncompleteReason": "cutoff",
+                "searchIncomplete": note,
+            }
 
         async def _run_pass(narrowing_arg: VectorNarrowing, pass_budget: float) -> tuple[dict[str, Any], bool]:
             # Each later chunk/fusion pass gets a fresh access budget bounded by the remaining narrowing and request time.
@@ -1357,7 +1374,7 @@ class RetrievalService:
             answers.append(answer)
         merged = merge_chunk_responses(answers, size, incomplete=cut)
         if cut:
-            return _finish_narrowing(merged)
+            return _finish_narrowing(merged, cutoff=True)
         candidates = candidate_virtual_ids(answers, _NARROWING_FUSE_CANDIDATES)
         # Only a record-level narrowing can be fused by the records the chunks found; any other key would lose its own condition. Alternatives are fused too:
         # each of their keys is a field every point of a virtual record carries alike (see VectorNarrowing.alternatives), so the points of the records they
@@ -1368,20 +1385,20 @@ class RetrievalService:
         # fused over all of them in one query (the one-query answer).
         remaining = _pass_remaining()
         if remaining <= 0:
-            return _finish_narrowing({**merged, "narrowingIncomplete": True, "narrowingIncompleteReason": "cutoff"})
+            return _finish_narrowing(merged, cutoff=True)
         try:
             final, final_timed_out = await _run_pass(
                 dataclasses.replace(plan, key="virtualRecordId", values=candidates, chunks=[], alternatives=[]),
                 remaining,
             )
         except TimeoutError:
-            return _finish_narrowing({**merged, "narrowingIncomplete": True, "narrowingIncompleteReason": "cutoff"})
+            return _finish_narrowing(merged, cutoff=True)
         if (
             final.get("status") == Status.PERMISSION_CHECK_UNAVAILABLE.value
             and final_timed_out
             and _has_verified_hits([merged])
         ):
-            return _finish_narrowing({**merged, "narrowingIncomplete": True, "narrowingIncompleteReason": "cutoff"})
+            return _finish_narrowing(merged, cutoff=True)
         if final.get("status") != Status.SUCCESS.value:
             selected = join_flags(merged, final) if final.get("status") in (Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value) else final
             return _finish_narrowing(selected)
@@ -1730,6 +1747,9 @@ class RetrievalService:
                         replacement = None
                         plan.failed_collections, plan.collections_searched = kept_failed, kept_searched
                         plan.degraded, plan.degraded_reasons = kept_partial
+                        if isinstance(exc, PermissionVerificationUnavailableError) or _caused_by_timeout(exc):
+                            plan.degraded = True
+                            plan.degraded_reasons.add("permission_check_incomplete")
                     if replacement is None:
                         search_results, accessible_virtual_id_to_record_id = adjudicated
                     elif replacement.empty_scope:
@@ -3172,6 +3192,8 @@ class RetrievalService:
                 # permission-verification unavailability instead of turning a failed retry into an empty answer.
                 if best_surviving <= 0:
                     best_degraded = True
+                else:
+                    best_partial = (True, {*best_partial[1], "permission_check_incomplete"})
                 # Retrying would hammer a graph that has just failed to answer.
                 break
 
@@ -3795,10 +3817,9 @@ class RetrievalService:
         if limit <= 0.0:
             return None
         try:
-            kw = {"timeout": limit} if accepts_timeout(self.graph_provider.get_accessible_connector_types) else {}
             with optional_turn_lookups():
                 names = await await_bounded(
-                    self.graph_provider.get_accessible_connector_types(user_id, org_id, **kw),
+                    self.graph_provider.get_accessible_connector_types(user_id, org_id),
                     limit,
                     timeout_message="Accessible connector types lookup timed out",
                     task_pool=_BACKGROUND_NOTICE_TASKS,

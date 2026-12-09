@@ -1217,7 +1217,7 @@ async def _execute_search(
         # extraction/linking gap), the candidate set is empty even though
         # content-matching documents exist. Retry once without them, and say
         # so in the result so the model does not treat it as entity-scoped.
-        if not search_results and entity_filter_groups:
+        if not search_results and entity_filter_groups and narrowing_incomplete != "cutoff":
             logger_instance.info(
                 "knowledgegraph__search: entity-filtered search returned zero "
                 "results (query_chars=%d, filter_groups=%d) — retrying without entity filters",
