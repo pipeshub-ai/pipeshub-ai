@@ -55,6 +55,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('api/routes/parsing.py', 'dict', "'memory'"): 1,
     ('api/routes/parsing.py', 'dict', 'DOCLING_UNAVAILABLE_REASON'): 1,
     ('api/routes/parsing.py', 'dict', "'parse_pool'"): 1,  # the 429's error detail; the indexing side shows the capacity wait
+    ('api/routes/search.py', 'dict', "'ai_mode_unavailable'"): 1,  # a log field: the rewrite skipped for an unreadable mode
     ('api/routes/toolsets.py', 'keyword', "'auth_failed'"): 1,
     ('api/routes/toolsets.py', 'keyword', "'missing_parameters'"): 1,
     ('api/routes/toolsets.py', 'keyword', "'provider_error'"): 1,

@@ -1845,8 +1845,11 @@ services:
       - "-fa"
       - "on"
       - "--jinja"
+      # Thinking only when a request asks for it, capped by the request, and returned apart from the answer.
       - "--reasoning"
       - "off"
+      - "--reasoning-format"
+      - "deepseek"
       - "--no-kv-unified"
       - "--cache-reuse"
       - "0"

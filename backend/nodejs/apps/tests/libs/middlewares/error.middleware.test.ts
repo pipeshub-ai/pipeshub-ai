@@ -478,6 +478,17 @@ describe('ErrorMiddleware', () => {
       expect(res2.json.firstCall.args[0].error.reason).to.have.length(300)
     })
 
+    it("relays an upper-case refusal code (a Private AI mode's), and never a mixed-case word or a sentence", () => {
+      const res = createMockResponse()
+      handler(new BadRequestError('Not local.', { reasonCode: 'AI_MODE_MODEL_NOT_LOCAL' }), createMockRequest(), res, createMockNext())
+      expect(res.json.firstCall.args[0].error.reasonCode).to.equal('AI_MODE_MODEL_NOT_LOCAL')
+      for (const notACode of ['Ai_Mode', 'two words', 'AI-MODE', 'a'.repeat(70)]) {
+        const r = createMockResponse()
+        handler(new BadRequestError('x', { reasonCode: notACode }), createMockRequest(), r, createMockNext())
+        expect(r.json.firstCall.args[0].error).to.not.have.property('reasonCode')
+      }
+    })
+
     it('does not relay a reason that is not text, or one on a failure of our own plumbing', () => {
       const res = createMockResponse()
       handler(new BadRequestError('x', { reason: { nested: 'object' } }), createMockRequest(), res, createMockNext())
