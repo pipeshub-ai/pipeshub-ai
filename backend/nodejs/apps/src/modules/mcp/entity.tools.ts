@@ -206,7 +206,8 @@ const MAX_PAGE = 50;
  * the limit: a short page (the scan stopped at its budget) is continued by its cursor alone.
  */
 function nextPageOf(text: string, limit: number): number | undefined {
-  const shown = /Children \d+-(\d+)/.exec(text);
+  // The heading line itself: a node named "Children 1-100" can appear in Path: or a row before it.
+  const shown = /^Children \d+-(\d+)(?: of (?:at least )?\d+)?:$/m.exec(text);
   const next = shown !== null ? Number(shown[1]) / limit + 1 : NaN;
   return Number.isInteger(next) && next <= MAX_PAGE ? next : undefined;
 }

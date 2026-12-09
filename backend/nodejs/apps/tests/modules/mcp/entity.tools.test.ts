@@ -359,6 +359,11 @@ describe('MCP entity tools', () => {
         .to.equal('pipeshub_get_record_content(mode="navigate", nodeId="x", page=2, modifiedBefore="2026-02-01") to go back')
     })
 
+    it('counts from the listing heading, not a node named like one', () => {
+      const text = 'Path: Root > Children 1-100\nRecord: Children 1-100 | Record ID: g1\n\nChildren 1-50 of 300:\n- a\n\nNext: navigate(node_id="g1", cursor="abc") for more'
+      expect(rewriteGuidance(text)).to.contain('pipeshub_get_record_content(mode="navigate", nodeId="g1", page=2) for more')
+    })
+
     it('names no page when none continues the listing', () => {
       for (const shown of [
         'Children 51-80 of 200:', // short page: the scan stopped at its budget, only the cursor resumes at row 81
