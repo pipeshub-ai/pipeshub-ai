@@ -97,3 +97,17 @@ async def test_sj4_the_end_of_stdout_fails_pending_requests_and_reaches_the_read
     with pytest.raises(ClaudeStreamEnded):
         await stream.control("interrupt")
     await stream.close()
+    assert stream.incoming.empty(), "closing after the process ended queues no second end"
+
+
+async def test_closing_while_a_turn_reads_ends_the_reader() -> None:
+    """A turn waiting on events when its session is closed sees the end; closing cancels the channel's reader
+    before it could report one, so the turn used to wait forever."""
+    process = ScriptedProcess()
+    stream = ClaudeStream(process)
+    stream.start()
+    reader = asyncio.ensure_future(stream.incoming.get())
+    await asyncio.sleep(0)
+    await stream.close()
+    assert isinstance(await asyncio.wait_for(reader, 5), StreamEnd)
+    assert stream.incoming.empty()

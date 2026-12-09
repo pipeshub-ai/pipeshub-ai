@@ -44,6 +44,8 @@ def _token(role: str) -> str:
 
 class _Config:
     async def get_config(self, key: str, **kwargs: object) -> object:
+        if key == auth_module.REPLAY_STATE_KEY:  # Node's session-end records are complete: its answers may be reused
+            return {"state": "done", "at": 1, "instance": "node-1"}
         if key.startswith(auth_module.SESSION_ENDED_PREFIX):
             return None
         return {"jwtSecret": JWT_SECRET, "scopedJwtSecret": SCOPED_SECRET, "nodejs": {"endpoint": NODE}}
