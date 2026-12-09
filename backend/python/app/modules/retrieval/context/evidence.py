@@ -324,9 +324,24 @@ def _blocks_within(unit: Unit, records: dict[str, Any], room: int, query: str) -
                 short_low = middle
             else:
                 short_high = middle - 1
-        if not short_low:
-            return None
-        trimmed = shortened(short_low)
+        if short_low:
+            trimmed = shortened(short_low)
+        else:
+            # The summary alone fills the room (a wide table's full DDL): it is shortened, so the matched block shows
+            # whole beside it, rather than the group being dropped.
+            def with_summary(chars: int) -> Unit:
+                return {**unit, "content": (summary[:chars], [lead_child])}
+
+            sum_low, sum_high = 0, len(summary or "")
+            while sum_low < sum_high:
+                middle = (sum_low + sum_high + 1) // 2
+                if evidence_tokens_of([with_summary(middle)], records) <= room:
+                    sum_low = middle
+                else:
+                    sum_high = middle - 1
+            if not sum_low and evidence_tokens_of([with_summary(0)], records) > room:
+                return None
+            trimmed = with_summary(sum_low)
     # The unit's own block (its link, its citation's fallback, the blocks recorded as shown) and its hit were the
     # search's match, which the cut may have dropped: they become the best block shown.
     lead = children[best[0]]

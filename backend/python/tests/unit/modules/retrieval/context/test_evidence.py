@@ -352,6 +352,22 @@ class TestTokenBudget:
         assert evidence_tokens_of(chosen.units, records) <= 300
 
     @pytest.mark.asyncio
+    async def test_a_tables_summary_too_large_for_the_room_is_shortened_beside_its_matched_row(self) -> None:
+        # A wide table's summary holds its full column list: alone it fills the room, so it gives way to the row.
+        records = {"a": _record("a")}
+        ddl = "CREATE TABLE tides (" + ", ".join(f"column_{i} VARCHAR(64)" for i in range(400)) + ")"
+        row = {"content": "Berth 7: spring tide 4.2 m on 12 March.", "block_type": "table_row", "block_index": 3,
+               "virtual_record_id": "a", "metadata": {"blockNum": [4]}}
+        table = {"virtual_record_id": "a", "block_index": 3, "block_type": GroupType.TABLE.value, "score": 0.9,
+                 "metadata": {"blockNum": [4]}, "hit_block_scores": {3: 0.9}, "content": (ddl, [row])}
+        chosen = await select_evidence([table], readable={"a": {}}, records=records, plan=_plan(evidence_tokens=300))
+        [kept] = chosen.units
+        summary, [shown] = kept["content"]
+        assert shown == row, "the matched row shows whole"
+        assert 0 < len(summary) < len(ddl) and ddl.startswith(summary)
+        assert evidence_tokens_of(chosen.units, records) <= 300
+
+    @pytest.mark.asyncio
     async def test_a_cut_prefers_a_search_hit_among_blocks_that_match_alike(self) -> None:
         records = {"a": _record("a")}
         rows = [{"content": f"Moon tides line {i}", "block_type": "text", "block_index": i, "virtual_record_id": "a"}
