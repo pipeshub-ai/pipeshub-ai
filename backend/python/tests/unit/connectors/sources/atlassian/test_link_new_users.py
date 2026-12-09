@@ -182,7 +182,8 @@ async def test_jira_cloud_pass_takes_the_old_accounts_grants_before_linking_a_ne
 @pytest.mark.asyncio
 async def test_jira_cloud_pass_queues_a_new_holder_already_linked_elsewhere_for_the_next_syncs_reread() -> None:
     """The link pass between syncs moves an address to an account linked at another address: that account is saved
-    for the next sync's reread before the old holder's grants go."""
+    for the next sync's reread before the old holder's grants go, and the address it left (y@x.com, listed with
+    nobody after a complete read) is withdrawn."""
     import json
     from functools import partial
 
@@ -202,17 +203,21 @@ async def test_jira_cloud_pass_queues_a_new_holder_already_linked_elsewhere_for_
     order.attach_mock(AsyncMock(), "save")
     order.attach_mock(AsyncMock(), "remove")
     order.attach_mock(AsyncMock(), "link")
+    order.attach_mock(AsyncMock(), "withdraw")
+    c._directory_read_complete = lambda: True
     c.issues_sync_point.read_sync_point = order.read
     c.issues_sync_point.update_sync_point = order.save
     c.data_entities_processor.remove_user_node_access_to_connector = order.remove
     c.data_entities_processor.on_new_app_users = order.link
+    c.data_entities_processor.withdraw_user_from_connector = order.withdraw
     c._note_people_to_reread = partial(JiraConnector._note_people_to_reread, c)
     c._link_app_users = partial(JiraConnector._link_app_users, c)
 
     await JiraConnector._link_users_groups_and_roles(c)
 
-    assert [m[0] for m in order.mock_calls if m[0] != "read"] == ["save", "remove", "link"]
+    assert [m[0] for m in order.mock_calls if m[0] != "read"] == ["save", "remove", "withdraw", "link"]
     order.save.assert_awaited_once_with("people_reread", {"accounts": json.dumps(["B"]), "generation": 1, "base": 0})
+    order.withdraw.assert_awaited_once_with("c", "ny")
 
 
 @pytest.mark.asyncio
