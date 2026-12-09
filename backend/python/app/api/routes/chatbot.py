@@ -482,6 +482,26 @@ async def get_run_cancellation_registry(request: Request) -> RunCancellationRegi
     return container.run_cancellation_registry()
 
 
+async def _selected_model_key(
+    config_service: ConfigurationService, model_key: str | None, model_name: str | None,
+) -> str | None:
+    """The key of the model this turn runs, for its budget: a request may name the model only by ``modelName``,
+    which ``get_model_config`` selects. None reads as the default model."""
+    if model_key is not None or not model_name:
+        return model_key
+    selected, _ = await get_model_config(config_service, None, model_name)
+    return selected.get("modelKey") if isinstance(selected, dict) else None
+
+
+def _shaping_window(profile: ChatProfile, configured: int | None, capped: int) -> int | None:
+    """The window the agent shapes the prompt for. A Private turn always gets its capped window, set or not, so an
+    unknown local model is never shaped for the model table's default; cloud keeps the stored value (None: the
+    table's)."""
+    if profile.private:
+        return capped
+    return configured
+
+
 async def get_model_config(config_service: ConfigurationService, model_key: str | None = None, model_name: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """Get model configuration based on user selection or fallback to default
 
@@ -2687,7 +2707,8 @@ async def _stream_chat_via_agent_loop(
     # streamed byte, so they run as one wave instead of serial round trips.
     async def _turn_model() -> tuple[ChatProfile, Any]:
         # The AI mode first: it decides how the model is built, and a mode that cannot be decided sends nothing.
-        profile = await chat_profile(config_service, org_id, query_info.modelKey)
+        model_key = await _selected_model_key(config_service, query_info.modelKey, query_info.modelName)
+        profile = await chat_profile(config_service, org_id, model_key)
         return profile, await get_llm_for_chat(
             config_service, query_info.modelKey, query_info.modelName, query_info.chatMode,
             reasoning_effort=profile.reasoning_effort(query_info.reasoningEffort),
@@ -2736,9 +2757,7 @@ async def _stream_chat_via_agent_loop(
     policy = resolve_chat_mode_policy(query_info.chatMode)
     is_multimodal_llm = bool(model_config.get("isMultimodal"))
     context_length = turn_profile.window(model_config.get("contextLength") or DEFAULT_CONTEXT_LENGTH)
-    configured_window = model_config.get("contextLength")
-    if turn_profile.private and configured_window:
-        configured_window = turn_profile.window(configured_window)
+    configured_window = _shaping_window(turn_profile, model_config.get("contextLength"), context_length)
 
     # When the request carries agentCapabilities and we're in agent mode,
     # build a capabilities-aware policy instead of the static AGENT_POLICY.
