@@ -97,6 +97,23 @@ def test_the_janitor_of_the_whole_store_visits_every_repository(tmp_path, monkey
     assert totals["repositories"] == 2 and totals["objects"] == 2  # each repository's orphan; the staged file a row names stays
 
 
+def test_a_repository_whose_manifest_cannot_be_read_does_not_end_the_janitor_pass(tmp_path, monkeypatch):
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    repos = []
+    for key in ("repo-key-0001", "repo-key-0002", "repo-key-0003"):
+        r = store.Repo("org1", "user1", key, base=tmp_path)
+        r.save_meta(name=key)
+        put(r, **{"a.py": "a\n"})
+        repos.append(r)
+    broken = sorted(repos, key=lambda r: str(r.dir))[0]
+    (broken.dir / "manifest.db").write_bytes(b"this is not a database" * 500)
+    for suffix in ("-wal", "-shm"):
+        (broken.dir / f"manifest.db{suffix}").unlink(missing_ok=True)
+    totals = store.janitor_all(tmp_path, revalidate=True)  # neither the start-up revalidation nor the visit of the broken one stops the pass
+    assert totals["repositories"] == 2
+    assert (broken.dir / "manifest.db").read_bytes().startswith(b"this is not a database")  # kept as it was, not replaced by empty state
+
+
 def _child(code: str) -> subprocess.Popen:
     return subprocess.Popen([sys.executable, "-I", "-c", textwrap.dedent(code)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 

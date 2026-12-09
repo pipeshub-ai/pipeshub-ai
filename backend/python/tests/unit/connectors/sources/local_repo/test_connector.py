@@ -949,3 +949,48 @@ async def test_an_unreadable_gitattributes_fails_the_sync_deletes_nothing_and_re
         await env.c.run_sync()
     assert env.graph.deleted == [] and "src/app.py" in env.graph.records
     assert list((env.repo.dir / "readers").iterdir()) == []
+
+
+async def test_a_generated_source_file_that_is_deleted_in_the_next_commit_does_not_stop_the_sync(env):
+    # api.proto has no grammar, so it is stored as a plain file; the next sync looks at it again to see if the code rule now keeps it, but it is gone.
+    push(env.repo, **{"api.proto": '// @generated\nsyntax = "proto3";\n', "keep.py": "k = 1\n"})
+    await env.c.run_sync()
+    assert "api.proto" in env.graph.records
+    env.repo.diff([], False, ["api.proto"])
+    env.repo.commit()
+    await env.c.run_sync()  # must not raise HeadUnreadable out of the candidate scan
+    assert "api.proto" not in env.graph.records and "keep.py" in env.graph.records
+
+
+async def test_a_file_whose_head_cannot_be_read_is_pending_not_a_failure_of_the_reader_check(env):
+    from app.connectors.sources.local_folder.connector import HeadUnreadable
+    from app.connectors.sources.local_folder.scan import Entry
+
+    def unreadable(*_a, **_k):
+        raise HeadUnreadable("a.proto: its head could not be read")
+
+    with patch.object(env.c, "_file_record", unreadable):
+        assert await env.c._reader_changed(Entry("a.proto", 0, 0), "x", ("file", "text/plain"), False) is True
+
+
+async def test_a_csv_the_store_accepts_above_the_folder_default_is_read_by_the_sync(env):
+    big = "a,b\n" + "1,2\n" * (1_700_000)  # about 6.5 MiB: under the store's bound for structured data, over the Folder's 5 MiB
+    assert len(big) > 5 * 1024 * 1024
+    stored, rejected = env.repo.store([{"path": "data.csv", "sha256": sha(big), "content": big}])
+    assert stored == ["data.csv"] and rejected == []
+    env.repo.commit()
+    await env.c.run_sync()
+    assert "data.csv" in env.graph.records  # reported stored, so it is not silently dropped by the walk
+
+
+async def test_a_lower_configured_file_size_limit_still_applies_to_the_repository_walk(tmp_path, monkeypatch):
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    c, graph = connector(extra_sync={"max_file_size_mb": 1})
+    repo = store.Repo("org-1", "u1", KEY)
+    repo.save_meta(name="x", connectorId="c1")
+    text = "a,b\n" + "1,2\n" * 400_000  # about 1.5 MiB
+    repo.store([{"path": "data.csv", "sha256": sha(text), "content": text}, {"path": "s.csv", "sha256": sha("a\n"), "content": "a\n"}])
+    repo.commit()
+    with patch.object(mod, "load_connector_filters", AsyncMock(return_value=(FilterCollection(), FilterCollection()))):
+        await c.run_sync()
+    assert "s.csv" in graph.records and "data.csv" not in graph.records

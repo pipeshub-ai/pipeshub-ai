@@ -153,6 +153,34 @@ def test_upgrade_downgrade_push_upgrade_loses_nothing(base):
     assert (tree / "a.py").read_text() == "v = 3\n" and (tree / "n.py").read_text() == "n = 1\n"
 
 
+def test_a_manifest_the_older_release_writes_after_a_downgrade_is_imported_even_when_it_equals_an_earlier_import(base):
+    legacy = legacy_repo(base)
+    legacy.store([{"path": "a.py", "sha256": sha("v = 1\n"), "content": "v = 1\n"}])
+    legacy.commit()
+    repo = new_repo(base)
+    assert repo.manifest()["a.py"][0] == sha("v = 1\n")  # imported once
+    put(repo, **{"a.py": "v = 2\n"})
+    repo.commit()
+    repo.export_for_downgrade()
+    legacy2 = old.Repo("org1", "user1", KEY, base=base)
+    legacy2.store([{"path": "a.py", "sha256": sha("v = 1\n"), "content": "v = 1\n"}])  # the older release stages the first import's bytes again
+    again = new_repo(base)
+    assert again.manifest()["a.py"][0] == sha("v = 1\n")  # not skipped as "already imported", which would leave the database describing v = 2
+    assert again.staged_bytes("a.py") == b"v = 1\n"
+
+
+def test_an_entry_whose_committed_file_has_the_size_but_not_the_hash_is_missing_not_committed(base):
+    legacy = legacy_repo(base)
+    legacy.store([{"path": "a.py", "sha256": sha("v = 1\n"), "content": "v = 1\n"}])
+    legacy.commit()
+    legacy.store([{"path": "a.py", "sha256": sha("v = 2\n"), "content": "v = 2\n"}])  # the manifest names v = 2 ...
+    (legacy.staging / "a.py").unlink()  # ... and its staged bytes went when a deletion's manifest write failed; the tree serves v = 1
+    repo = new_repo(base)
+    with repo._db().read() as conn:
+        assert manifest_db.ManifestDB.row(conn, "a.py")[3] == manifest_db.MISSING
+    assert repo.diff([{"path": "a.py", "sha256": sha("v = 2\n"), "size": 6}], False, []).upload == ["a.py"]
+
+
 def test_the_downgrade_export_names_the_rows_it_leaves_out(base):
     repo = new_repo(base)
     repo.save_meta(name="shop")

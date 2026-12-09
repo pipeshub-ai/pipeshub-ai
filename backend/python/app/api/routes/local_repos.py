@@ -302,8 +302,10 @@ def _kick_when_published(org_id: str, repo: store.Repo, loop: asyncio.AbstractEv
 async def _status(request: Request, repo: store.Repo, *, with_limits: bool = False, failed_files: bool = False) -> dict[str, Any]:
     """The repository's status. ``commit`` is the state of the build that publishes the pushed files; while one is pending or has failed the
     legacy ``state`` says so (``syncing``, ``failed``), never ``ready`` or ``stuck``, so a client that polls ``state`` keeps polling."""
-    out = await _status_of_sync(request, repo, with_limits=with_limits, failed_files=failed_files)
+    # The build's progress is read first: a build that publishes while the sync's state is being computed leaves the commit still pending here,
+    # so the answer is never "ready" for the generation before the one just published.
     commit = await asyncio.to_thread(repo.commit_status)
+    out = await _status_of_sync(request, repo, with_limits=with_limits, failed_files=failed_files)
     out["commit"] = commit
     if commit["epoch"] > commit["committedEpoch"]:
         if commit["state"] == "failed":

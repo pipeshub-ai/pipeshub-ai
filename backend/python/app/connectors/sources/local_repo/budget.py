@@ -16,6 +16,7 @@ import contextlib
 import fcntl
 import json
 import os
+import sqlite3
 import time
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -96,7 +97,7 @@ def rebuild_summary(base: Path, physical_of: Callable[[Path], int]) -> dict[str,
     """The summary from the repositories themselves (``physical_of`` reads one repository's counter from its database)."""
     repos: dict[str, int] = {}
     for db in base.glob("*/*/*/manifest.db"):
-        with contextlib.suppress(OSError, ValueError):
+        with contextlib.suppress(OSError, ValueError, sqlite3.Error):  # a manifest that cannot be read is left out of the summary, not replaced
             repos[str(db.parent.relative_to(base))] = physical_of(db)
     write_summary(base, repos)
     return repos

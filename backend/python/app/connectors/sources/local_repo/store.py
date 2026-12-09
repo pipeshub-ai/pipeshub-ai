@@ -654,7 +654,7 @@ class Repo:
                 sha, size = hashlib.sha256(content).hexdigest(), len(content)
                 blocks = self._put_object(sha, content, written)
                 rows.append((path, sha, size, blocks, STAGED))
-            elif tree is not None and (tree / path).is_file() and (tree / path).stat().st_size == size:
+            elif tree is not None and self._is_committed_copy(tree / path, sha, size):
                 rows.append((path, sha, size, 0, COMMITTED))
             else:
                 rows.append((path, sha, size, 0, MISSING))
@@ -668,6 +668,22 @@ class Repo:
             ManifestDB.set_meta(conn, "imported_from", digest)
             ManifestDB.bump_seq(conn)
         shutil.rmtree(self.staging, ignore_errors=True)  # the older layout, now in objects/
+
+    @staticmethod
+    def _is_committed_copy(file: Path, sha: str, size: int) -> bool:
+        """Whether ``file`` (in the current generation) holds the bytes the older manifest names: the size and the hash both match. A size alone is
+        not proof: the older release can have unlinked a staged same-size replacement after a failed manifest write, leaving the manifest naming
+        bytes the tree does not serve."""
+        try:
+            if not file.is_file() or file.is_symlink() or file.stat().st_size != size:
+                return False
+            digest = hashlib.sha256()
+            with file.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    digest.update(chunk)
+            return digest.hexdigest() == sha
+        except OSError:
+            return False
 
     def manifest(self) -> dict[str, list[Any]]:
         """Every path with ``[sha, size]`` (a whole read: for tests and the downgrade export, never on the push path)."""
@@ -997,12 +1013,16 @@ class Repo:
             return int(ManifestDB.get_meta(conn, "commit_epoch", "0") or 0) > int(ManifestDB.get_meta(conn, "committed_epoch", "0") or 0)
 
     def _run_builds(self, run: _Build) -> None:
-        db = self._db()
-        lock_fd = self._wait_build_lock(db)
-        if lock_fd is None:  # nothing left to build: whoever held the lock published it
-            run.done.set()
-            return
+        lock_fd: int | None = None
+        nothing_to_build = False
         try:
+            # Opening the database and the build lock are part of the build: a failure here (a full disk cannot even open the lock file) is a failed
+            # build, recorded like any other, and the thread still ends the run, so a status read or the janitor starts another when space is back.
+            db = self._db()
+            lock_fd = self._wait_build_lock(db)
+            if lock_fd is None:  # nothing left to build: whoever held the lock published it
+                nothing_to_build = True
+                return
             while True:
                 with db.read() as conn:
                     requested, done = int(ManifestDB.get_meta(conn, "commit_epoch", "0")), int(ManifestDB.get_meta(conn, "committed_epoch", "0"))
@@ -1019,21 +1039,28 @@ class Repo:
         except BaseException as exc:  # the failure is recorded and raised to whoever waits; the thread must not die silently
             run.error = exc
             log_failure(logger, "local_repo.commit_failed", exc, repo_key=self.key)
-            with db.tx() as conn:
-                ManifestDB.set_meta(conn, "commit_state", "failed")
-                ManifestDB.set_meta(conn, "commit_reason", exc.reason if isinstance(exc, StoreError) else type(exc).__name__)
+            try:
+                with self._db().tx() as conn:
+                    ManifestDB.set_meta(conn, "commit_state", "failed")
+                    ManifestDB.set_meta(conn, "commit_reason", exc.reason if isinstance(exc, StoreError) else type(exc).__name__)
+            except BaseException:  # the failure cannot be written either (the disk is full): the epoch stays requested and unbuilt, so it is retried
+                logger.warning("local repo: the failure of a commit of %s could not be recorded; it is retried", self.key, exc_info=True)
         finally:
-            os.close(lock_fd)
-            with run.guard:
-                run.finished = True
-                callbacks, run.on_published = run.on_published, []
-            run.done.set()
-            if run.error is None:
-                for callback in callbacks:
-                    try:
-                        callback()
-                    except Exception:  # a callback must not end the build thread
-                        logger.warning("local repo: a commit callback failed", exc_info=True)
+            if lock_fd is not None:
+                os.close(lock_fd)
+            if nothing_to_build:
+                run.done.set()
+            else:
+                with run.guard:
+                    run.finished = True
+                    callbacks, run.on_published = run.on_published, []
+                run.done.set()
+                if run.error is None:
+                    for callback in callbacks:
+                        try:
+                            callback()
+                        except Exception:  # a callback must not end the build thread
+                            logger.warning("local repo: a commit callback failed", exc_info=True)
 
     def _build_epoch(self, db: ManifestDB, epoch: int) -> None:
         with db.tx() as conn:
@@ -1453,6 +1480,30 @@ class Repo:
                 if self._drop_row(conn, path, doomed):
                     out.deleted.append(path)
 
+    @contextlib.contextmanager
+    def _user_file_lock(self) -> Iterator[None]:
+        """An ``flock`` on the user's folder, held for a batch: two processes on the volume (a rolling restart) cannot each read the same quota and
+        both spend it. Other users' batches do not wait for it. A wait that runs out is ``repository_busy``, like the repository lock's."""
+        user_dir = self._user_dir()
+        user_dir.mkdir(parents=True, exist_ok=True)
+        fd = os.open(user_dir / ".quota.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        deadline = _monotonic() + LOCK_WAIT_SECONDS
+        try:
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if _monotonic() > deadline:
+                        raise StoreError("repository_busy") from None
+                    time.sleep(0.02)
+            try:
+                yield
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
     def store(self, files: list[dict[str, Any]]) -> tuple[list[str], list[dict[str, str]]]:
         """Stage a batch: each file's bytes are written and synced under their sha, then one transaction records the rows and the counters."""
         stored: list[str] = []
@@ -1463,12 +1514,14 @@ class Repo:
         base = self.dir.parents[2]
         name = str(self.dir.relative_to(base))
         estimate = sum(budget.physical(len(str(e.get("content") or "").encode("utf-8", "replace"))) for e in files)
-        with self._user_lock, self._lock:  # the repository's own lock carries the batch; the store-wide lock below is held only for short sections
+        # The user's quota is read and then spent: the user's lock (this process's threads, and any other process on the volume) is held across it.
+        # The repository's own lock carries the batch; the store-wide lock below is held only for short sections.
+        with self._user_lock, self._user_file_lock(), self._lock:
             db = self._db(create=True)
             self.objects.mkdir(parents=True, exist_ok=True)
             user_total = self.user_bytes()
-            admitted = self.budget()
             with _store_lock(base):  # admission: promise this batch part of the free bytes, so a batch of another repository cannot spend the same
+                admitted = self.budget()  # the free space is read here, with the promises of the others: a batch that finished meanwhile has been counted
                 promised = admitted.available - admitted.reserve - budget.reserved_by_others(base, name)
                 room = max(min(estimate, promised), 0)
                 budget.write_reservation(base, name, room)
@@ -1508,11 +1561,14 @@ class Repo:
                     if ManifestDB.has_below(conn, path):
                         rejected.append({"path": path, "reason": "invalid_path"})  # a directory with files in it; the client sends those deletions first
                         continue
-                    growth = budget.physical(len(data)) - (_held(old[1], old[2]) if old else 0)
+                    sha = hashlib.sha256(data).hexdigest()
+                    # A replacement writes a new object and the old one stays until the janitor reclaims it, so it is credited with the old bytes only
+                    # when it needs no new object: the same content again, or content whose object is already held.
+                    credit = _held(old[1], old[2]) if old and (old[0] == sha or self._object(sha).is_file()) else 0
+                    growth = budget.physical(len(data)) - credit
                     if growth > 0 and growth > room:
                         rejected.append({"path": path, "reason": "insufficient_space"})  # the volume cannot take it without eating into the reserve
                         continue
-                    sha = hashlib.sha256(data).hexdigest()
                     try:
                         blocks = self._put_object(sha, data, written)
                     except StoreError as exc:
@@ -1543,7 +1599,7 @@ class Repo:
                     user_total += len(data) - old_size
                     new_held = max(blocks, budget.physical(len(data)))
                     held += new_held - (_held(old[1], old[2]) if old else 0)
-                    room -= new_held - (_held(old[1], old[2]) if old else 0)
+                    room -= new_held - credit
                     stored_bytes += len(data)
                     stored.append(path)
                 ManifestDB.set_meta(conn, "file_count", count)
@@ -1615,6 +1671,10 @@ class Repo:
                     raise StoreError("staged_rows")
                 rows = {p: [sha, int(size)] for p, sha, size in conn.execute("SELECT path, sha, size FROM files WHERE state = ?", (COMMITTED,))}
                 missing = [r[0] for r in conn.execute("SELECT path FROM files WHERE state = ?", (MISSING,))]
+            with db.tx() as conn:
+                # The older release owns the manifest from here: what the database imported before no longer says what the database holds, so a later
+                # ``files.json`` with the same bytes (the older release staging a file again) must be imported again, not taken for a known one.
+                ManifestDB.set_meta(conn, "imported_from", "")
             self._write_json("files.json", rows)
             with db.tx() as conn:
                 ManifestDB.set_meta(conn, "downgraded_at", _now_ms())
@@ -1658,7 +1718,7 @@ def janitor_all(base: Path | None = None, max_seconds: float | None = None, *, r
     total = {"repositories": 0, "builds": 0, "objects": 0, "generations": 0, "temporary": 0, "stopped": 0}
     root = base or store_base()
     if revalidate:
-        with contextlib.suppress(OSError, ValueError):
+        with contextlib.suppress(OSError, ValueError, sqlite3.Error):
             budget.rebuild_summary(root, _physical_of)
     try:
         cursor = json.loads((root / JANITOR_CURSOR).read_text("utf-8"))
@@ -1684,7 +1744,7 @@ def janitor_all(base: Path | None = None, max_seconds: float | None = None, *, r
             if repo.dir != marker.parent:
                 continue
             done = repo.janitor()
-        except (OSError, ValueError, StoreError, TypeError):
+        except (OSError, ValueError, StoreError, TypeError, sqlite3.Error):  # one damaged repository does not end the pass: the next one is visited
             logger.warning("local repo: janitor skipped %s", marker.parent, exc_info=True)
             continue
         finally:

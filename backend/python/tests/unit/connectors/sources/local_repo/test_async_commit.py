@@ -121,6 +121,26 @@ def test_a_failed_build_is_reported_and_a_new_commit_repeats_it(repo, monkeypatc
     assert repo.wait_commit(again["epoch"], 60) and (repo.current_tree() / "a.py").exists()
 
 
+def test_a_build_that_cannot_take_its_lock_for_lack_of_space_ends_its_run_and_is_retried_when_space_is_back(repo, monkeypatch):
+    import errno
+
+    put(repo, **{"a.py": "a = 1\n"})
+    real = store.Repo._take_build_lock
+
+    def full(self):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(store.Repo, "_take_build_lock", full)
+    status = repo.request_commit()
+    with pytest.raises(OSError):
+        repo.wait_commit(status["epoch"], 30)  # the run ended (it did not hang) and says why
+    assert not repo._build_alive()  # a run that never ended would keep every later commit from starting a build
+    assert repo.commit_status()["state"] == "failed"
+    monkeypatch.setattr(store.Repo, "_take_build_lock", real)
+    again = repo.request_commit()
+    assert repo.wait_commit(again["epoch"], 60) and (repo.current_tree() / "a.py").exists()
+
+
 def test_the_build_reports_progress(repo, monkeypatch):
     put(repo, **{f"f{i}.py": f"x = {i}\n" for i in range(30)})
     seen = []

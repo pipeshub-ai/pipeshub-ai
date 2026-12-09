@@ -188,6 +188,7 @@ class FolderConnector(BaseConnector):
     subclass is the Local Repository connector, whose root is the server's mirror of the files a person pushed.
     """
     MAX_LINKS = 1  # hard links a file may have: one, unless the root is the server's own
+    DEFAULT_MAX_MB = 5  # the largest file read when the config sets no ``max_file_size_mb``; a lower setting always applies
     CONNECTOR = Connectors.LOCAL_REPO
     FILTER_KEY = "localrepository"
     DEFAULT_IGNORES = scan.DEFAULT_IGNORES
@@ -235,9 +236,9 @@ class FolderConnector(BaseConnector):
         self.user_patterns = _patterns(_cfg(sync_cfg, IGNORE_KEY, ""))
         self.use_gitignore = _as_bool(_cfg(sync_cfg, GITIGNORE_KEY, True), True)
         try:
-            mb = float(_cfg(sync_cfg, MAX_MB_KEY, 5))
+            mb = float(_cfg(sync_cfg, MAX_MB_KEY, self.DEFAULT_MAX_MB))
         except (TypeError, ValueError):
-            mb = 5
+            mb = self.DEFAULT_MAX_MB
         self.max_bytes = int(max(1, min(mb, 100)) * 1024 * 1024)
         try:
             self.batch_size = max(1, int(_cfg(sync_cfg, "batchSize", _cfg(sync_cfg, "batch_size", 50))))
@@ -655,9 +656,13 @@ class FolderConnector(BaseConnector):
             name = rel.rsplit("/", 1)[-1]
             ext = name.rsplit(".", 1)[-1].lower() if "." in name else None
             want = RecordType.CODE_FILE.value if detect_language(name) else RecordType.FILE.value
-            if want == RecordType.CODE_FILE.value and kept[0] == RecordType.FILE.value and not config_for_extension(ext) \
-                    and not self._may_index_code(scan.Entry(rel, 0, 0), name)[0]:
-                want = RecordType.FILE.value  # source with no grammar that the code rule leaves out: settled as a plain file
+            if want == RecordType.CODE_FILE.value and kept[0] == RecordType.FILE.value and not config_for_extension(ext):
+                try:
+                    settled = not self._may_index_code(scan.Entry(rel, 0, 0), name)[0]
+                except HeadUnreadable:
+                    continue  # gone or unreadable now: a deletion is the walk's to find, an unreadable one is looked at again at the next sync
+                if settled:
+                    want = RecordType.FILE.value  # source with no grammar that the code rule leaves out: settled as a plain file
             new_mime = _mime(name, ext)
             if file_types.keeps_stored_mime(kept[1], new_mime, name) and kept[0] == want:
                 continue  # a .log/.cfg stored as text/plain keeps being read as text
@@ -667,7 +672,10 @@ class FolderConnector(BaseConnector):
 
     async def _reader_changed(self, entry: scan.Entry, sha: str, kept: tuple[str, str | None], manual_only: bool) -> bool:  # noqa: FBT001
         """Whether the record this file gets now is read by another reader than the stored one."""
-        rec = await asyncio.to_thread(self._file_record, entry, sha, manual_only)
+        try:
+            rec = await asyncio.to_thread(self._file_record, entry, sha, manual_only)
+        except HeadUnreadable:
+            return True  # not decided: the file goes to the pending pass, which keeps its stored state and classifies it again at the next sync
         if rec is None:
             return False
         name = entry.rel.rsplit("/", 1)[-1]

@@ -749,3 +749,23 @@ def test_the_commit_route_asks_to_be_told_when_a_long_build_publishes_and_then_s
     finally:
         loop.call_soon_threadsafe(loop.stop)
         thread.join(5)
+
+
+def test_a_build_that_publishes_while_the_sync_state_is_computed_is_not_reported_ready(world, monkeypatch):
+    """The commit's progress is read before the sync's state: a build that finishes in between leaves the answer ``syncing``, never the previous
+    generation's ``ready``."""
+    world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    repo = store.Repo("org1", "u1", KEY)
+    published = {"yes": False}
+
+    async def sync_state(request, repo, **kw):
+        published["yes"] = True  # the build finishes while this is computed
+        return {"state": "ready"}
+
+    def commit_status():
+        return {"epoch": 2, "committedEpoch": 2, "state": "idle", "reason": ""} if published["yes"] else {"epoch": 2, "committedEpoch": 1, "state": "building", "reason": ""}
+
+    monkeypatch.setattr(local_repos, "_status_of_sync", sync_state)
+    monkeypatch.setattr(repo, "commit_status", commit_status)
+    out = asyncio.run(local_repos._status(SimpleNamespace(), repo))
+    assert out["state"] == "syncing"

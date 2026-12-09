@@ -706,3 +706,24 @@ def test_unsetting_a_mark_on_code_the_path_rule_leaves_out_is_a_code_change(repo
     push(repo, **{".gitattributes": "third_party/** -linguist-vendored\n"})  # the repository says it is source
     meta = repo.commit()
     assert meta["codeChangedAt"] == meta["committedAt"] > before
+
+
+def test_a_batch_of_the_same_user_waits_for_the_user_lock_another_process_holds_and_other_users_do_not(tmp_path, monkeypatch):
+    import fcntl
+
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    monkeypatch.setattr(store, "LOCK_WAIT_SECONDS", 0.2)
+    mine = store.Repo("org1", "user1", "repo-key-0001", base=tmp_path)
+    mine.save_meta(name="x")
+    other_user = store.Repo("org1", "user2", "repo-key-0001", base=tmp_path)
+    other_user.save_meta(name="y")
+    fd = os.open(mine.dir.parent / ".quota.lock", os.O_RDWR | os.O_CREAT, 0o600)  # what another process's batch of this user holds
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(store.StoreError) as exc:
+            push(mine, **{"a.py": "a = 1\n"})
+        assert exc.value.reason == "repository_busy"
+        assert push(other_user, **{"a.py": "a = 1\n"})[0] == ["a.py"]
+    finally:
+        os.close(fd)
+    assert push(mine, **{"a.py": "a = 1\n"})[0] == ["a.py"]  # released: the batch goes through

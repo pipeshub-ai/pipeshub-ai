@@ -1,6 +1,6 @@
 """What a push may take from the volume: live free space, the bytes the store already holds, and a reserve derived from the other writers."""
 
-# ruff: noqa: ANN201
+# ruff: noqa: ANN201, ANN202
 from __future__ import annotations
 
 import hashlib
@@ -42,14 +42,43 @@ def test_a_push_the_volume_cannot_take_without_eating_the_reserve_is_refused_wit
     assert repo.manifest() == {}  # nothing was recorded for it
 
 
-def test_a_repository_that_fits_keeps_accepting_a_replacement_of_the_same_size_when_the_volume_is_nearly_full(repo, monkeypatch):
+def test_a_nearly_full_volume_takes_the_same_content_again_but_not_a_replacement_that_needs_a_new_object(repo, monkeypatch):
     state = volume(monkeypatch, available=40 * GIB, used=10 * GIB)
     put(repo, **{"a.py": "v = 1\n", "b.py": "w = 1\n"})
     state["available"] = 1024  # the volume is now full, below even the reserve
-    stored, rejected = put(repo, **{"a.py": "v = 2\n"})  # the same size: it needs no new block
+    stored, rejected = put(repo, **{"a.py": "v = 1\n"})  # the same bytes again: its object is held, nothing new is written
     assert stored == ["a.py"] and rejected == []
-    _, rejected = put(repo, **{"c.py": "new file\n"})  # a new file does need one
+    # a different content of the same size writes a new object, and the old one stays until the janitor reclaims it: it is not free
+    stored, rejected = put(repo, **{"a.py": "v = 2\n"})
+    assert stored == [] and rejected == [{"path": "a.py", "reason": "insufficient_space"}]
+    _, rejected = put(repo, **{"c.py": "new file\n"})  # a new file needs one as well
     assert rejected == [{"path": "c.py", "reason": "insufficient_space"}]
+    state["available"] = 40 * GIB
+    assert put(repo, **{"a.py": "v = 2\n"})[0] == ["a.py"]  # with room, the replacement goes through
+
+
+def test_the_free_space_is_read_under_the_store_lock_with_the_promises_of_the_others(repo, monkeypatch):
+    volume(monkeypatch, available=40 * GIB, used=10 * GIB)
+    held = {"now": False}
+    real_lock = budget.store_lock
+    real_budget = store.Repo.budget
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def tracked(base, wait=60.0):
+        with real_lock(base, wait):
+            held["now"] = True
+            try:
+                yield
+            finally:
+                held["now"] = False
+
+    seen: list[bool] = []
+    monkeypatch.setattr(budget, "store_lock", tracked)
+    monkeypatch.setattr(store.Repo, "budget", lambda self: seen.append(held["now"]) or real_budget(self))
+    put(repo, **{"a.py": "a = 1\n"})
+    assert seen and all(seen)  # a batch that finished between the read and the lock would otherwise be counted twice
 
 
 def test_the_budget_does_not_shrink_as_the_repository_grows(repo, monkeypatch):

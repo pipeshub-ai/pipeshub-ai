@@ -65,6 +65,10 @@ class LocalRepoConnector(FolderConnector):
 
     MAX_LINKS = store.MAX_FILE_LINKS  # one link per retained generation that shares the file, plus a staged object and one spare (all server-made)
 
+    # What the store admits for the readers that take large text (csv, tsv, json, yaml) is a transport bound, not the Folder's 5 MB: the walk takes
+    # what a push could store, so no file is reported stored and then left out. A smaller ``max_file_size_mb`` in the config still applies.
+    DEFAULT_MAX_MB = (store.MAX_BODY_BYTES - store.ENVELOPE_BYTES) / (1024 * 1024)
+
     _linguist = code_rule.NO_RULES
 
     async def _load_config(self) -> None:
