@@ -5853,6 +5853,7 @@
         "description": "Öffnet neben jedem Chat den Bereich mit den Quellen, Zitaten und Ergebnissen jeder Antwort. Sie können ihn in jedem Chat weiterhin öffnen oder schließen.",
         "failed": "Die Einstellung konnte nicht gespeichert werden. Versuchen Sie es erneut.",
         "label": "Kontext-Bereich standardmäßig anzeigen",
+        "loadFailed": "Die Einstellung konnte nicht geladen werden.",
         "title": "Chat"
       }
     },

@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, Switch, Text } from '@radix-ui/themes';
+import { Box, Button, Flex, Switch, Text } from '@radix-ui/themes';
 import {
   loadPanelPreference,
   setOpenByDefault,
@@ -17,11 +17,19 @@ export function ChatPanelSection() {
   const pref = usePanelPreferenceStore((s) => s.pref);
   const saving = useRef(false);
   const [failed, setFailed] = useState(false);
+  // The setting could not be read: the switch can't show it, so it stays off-limits and says why, with a way to retry.
+  const [readFailed, setReadFailed] = useState(false);
   const label = t('workspace.profile.chatPanel.label');
 
-  useEffect(() => {
-    void loadPanelPreference();
+  const read = useCallback(async () => {
+    setReadFailed(false);
+    await loadPanelPreference();
+    if (usePanelPreferenceStore.getState().pref === null) setReadFailed(true);
   }, []);
+
+  useEffect(() => {
+    void read();
+  }, [read]);
 
   // One save at a time. The switch is not disabled meanwhile: a disabled switch drops a keyboard user's focus.
   const change = async (next: boolean) => {
@@ -53,6 +61,16 @@ export function ChatPanelSection() {
             />
           </Flex>
         </SettingsRow>
+        {readFailed && pref === null && (
+          <Flex align="center" gap="2" wrap="wrap" style={{ marginTop: 'var(--space-2)' }}>
+            <Text size="1" as="p" role="alert" style={{ color: 'var(--red-11)' }}>
+              {t('workspace.profile.chatPanel.loadFailed')}
+            </Text>
+            <Button size="1" variant="soft" color="gray" onClick={() => void read()}>
+              {t('action.tryAgain')}
+            </Button>
+          </Flex>
+        )}
         {failed && (
           <Text size="1" as="p" role="alert" style={{ color: 'var(--red-11)', marginTop: 'var(--space-2)' }}>
             {t('workspace.profile.chatPanel.failed')}
