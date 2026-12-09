@@ -88,19 +88,23 @@ export function useCitationActions(): CitationCallbacks {
       const highlightBox = citation.boundingBox;
 
       // Derive preview-level citations for this record from the full map
-      const recordCitations: PreviewCitation[] = citationMaps
+      const sourceCitations = citationMaps
         ? Object.entries(citationMaps.citationsOrder)
             .sort(([a], [b]) => Number(a) - Number(b))
             .map(([, citId]) => citationMaps.citations[citId])
             .filter((c) => c && c.recordId === citation.recordId)
-            .map((c) => ({
-              id: c.citationId,
-              content: c.content,
-              pageNumbers: c.pageNum,
-              paragraphNumbers: c.blockNum,
-              boundingBox: c.boundingBox,
-            }))
         : [];
+      if (citation.sheetName && !sourceCitations.some((c) => c.citationId === citation.citationId)) {
+        sourceCitations.push(citation);
+      }
+      const recordCitations: PreviewCitation[] = sourceCitations.map((c) => ({
+        id: c.citationId,
+        content: c.content,
+        pageNumbers: c.pageNum,
+        paragraphNumbers: c.blockNum,
+        sheetName: c.sheetName,
+        boundingBox: c.boundingBox,
+      }));
 
       await loadRecordPreview(
         {

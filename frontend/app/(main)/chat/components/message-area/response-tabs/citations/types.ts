@@ -39,6 +39,8 @@ export interface CitationData {
   pageNum?: number[];
   /** Block / paragraph numbers */
   blockNum?: number[];
+  /** Worksheet name for spreadsheet citations */
+  sheetName?: string;
   /** Whether the file can be rendered in preview */
   previewRenderable: boolean;
   /** Whether the webUrl should be hidden from the user */
@@ -102,6 +104,7 @@ export interface StreamingCitationData {
     extension: string;
     mimeType: string;
     blockNum?: number[];
+    sheetName?: string;
     webUrl?: string;
     previewRenderable: boolean;
     hideWeburl: boolean;

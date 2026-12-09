@@ -61,6 +61,8 @@ export interface PreviewCitation {
   pageNumbers?: number[];
   /** Block / paragraph numbers */
   paragraphNumbers?: number[];
+  /** Worksheet name for spreadsheet citations (absent in older citations). */
+  sheetName?: string;
   /** Bounding box for highlighting the cited region (normalized 0-1 coordinates) */
   boundingBox?: Array<{ x: number; y: number }>;
 }

@@ -90,6 +90,13 @@ describe('building citation maps from a saved answer', () => {
     expect(maps.citations.c1).toMatchObject({ pageNum: [3], blockNum: undefined, recordName: 'Untitled Document' });
   });
 
+  it('preserves worksheet metadata in saved and streaming citations', () => {
+    const saved = apiCitation('c1', 1, 'r1', { sheetName: 'February', blockNum: [7] });
+    const streamed = { ...saved.citationData } as unknown as StreamingCitationData;
+    expect(buildCitationMapsFromApi([saved]).citations.c1).toMatchObject({ sheetName: 'February', blockNum: [7] });
+    expect(buildCitationMapsFromStreaming([streamed]).citations['streaming-1']).toMatchObject({ sheetName: 'February', blockNum: [7] });
+  });
+
   it('builds the same shape from citations streamed with the answer', () => {
     const streamed = [
       { chunkIndex: 2, content: 'b', citationType: 'x', metadata: { recordId: 'r2', recordName: 'b.pdf' } },
@@ -184,7 +191,7 @@ describe('clicking a citation', () => {
       citations: {
         c1: citation({ citationId: 'c1', chunkIndex: 1, pageNum: [4] }),
         c2: citation({ citationId: 'c2', chunkIndex: 2, recordId: 'other' }),
-        c3: citation({ citationId: 'c3', chunkIndex: 3, pageNum: [9], blockNum: [2] }),
+        c3: citation({ citationId: 'c3', chunkIndex: 3, pageNum: [9], blockNum: [2], sheetName: 'February' }),
       },
       sources: {},
       sourcesOrder: [],
@@ -211,6 +218,7 @@ describe('clicking a citation', () => {
         initialCitationId: 'c3',
       });
       expect(preview()?.citations?.map((c) => c.id)).toEqual(['c1', 'c3']);
+      expect(preview()?.citations?.[1]).toMatchObject({ sheetName: 'February', paragraphNumbers: [2] });
       expect(api.sent.find((r) => r.url.includes('/stream/'))?.config.params).toEqual({});
     });
 
@@ -261,6 +269,17 @@ describe('clicking a citation', () => {
         expect(preview()?.jumpSeq).toBe((shown.jumpSeq ?? 0) + 10);
         // The same set of citations keeps its identity, so renderers do not re-apply highlights.
         expect(preview()?.citations).toBe(shown.citations);
+      });
+
+      it('refreshes cached preview citations when the worksheet metadata changes', async () => {
+        const api = fakeApi(pdfRoutes());
+        const first = citation({ citationId: 'c1', sheetName: 'January', blockNum: [7] });
+        const second = { ...first, sheetName: 'February' };
+        await actions().onPreview(first);
+        expect(preview()?.citations?.[0].sheetName).toBe('January');
+        await actions().onPreview(second);
+        expect(preview()?.citations?.[0].sheetName).toBe('February');
+        expect(api.count(`GET ${KB}/stream/record/r1`)).toBe(1);
       });
 
       it('the same chip twice counts as two jumps', async () => {
