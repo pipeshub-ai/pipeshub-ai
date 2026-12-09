@@ -981,6 +981,12 @@ async def read_whole_target(context: AgentContext, goal: Goal, *, log: logging.L
         if shrunk:
             await restore_history(agent, context)
     goal.attachment_text = f"{goal.attachment_text}\n\n{part}" if goal.attachment_text else part
+    if not read and fallback is not None:
+        from app.agents.agent_loop.private_turn import PLACED_TOKENS_STATE_KEY
+        from app.ai_mode.tokens import estimate_tokens
+
+        # The hint is in the message too: what a later fetch's room is measured against.
+        state[PLACED_TOKENS_STATE_KEY] = estimate_tokens(goal.request_text())
     log.debug("prefetch.private whole_read=%s", bool(read))
 
 
@@ -1033,6 +1039,7 @@ def _restore_ordinary_evidence(context: AgentContext, goal: Goal, fallback: dict
     """Replaces the evidence a server-read turn shrank with the ordinary turn's, keeping every passage already shown
     (their ids are minted, so they stay in the message)."""
     from app.agents.agent_loop.private_turn import (
+        PARTIAL_EVIDENCE_STATE_KEY,
         PLACED_TOKENS_STATE_KEY,
         SHOWN_STATE_KEY,
     )
@@ -1045,17 +1052,27 @@ def _restore_ordinary_evidence(context: AgentContext, goal: Goal, fallback: dict
         fallback["units"], fallback["records"], mapper, max_tokens=fallback["share"],
         first_max_tokens=fallback["share"], trim_first=True,
     )
-    refs = {p.ref for p in ordinary}
-    passages = [*ordinary, *(p for p in before if p.ref not in refs)]
     shown_before = {p.ref for p in before}
+    kept_before = [p for p in before if p.ref not in {o.ref for o in ordinary}]
+    # The passages already shown stay (their ids are in the message); new ones fill only what is left of the
+    # ordinary share, so the restored evidence never grows past it.
+    room = fallback["share"] - sum(p.tokens for p in kept_before) if fallback["share"] is not None else None
+    ordinary = [
+        p for p in ordinary
+        if p.ref in shown_before or room is None or (room := room - p.tokens) >= 0
+    ]
+    passages = [*ordinary, *kept_before]
     newly_shown = [p for p in ordinary if p.ref not in shown_before]
     _record_shown(context, fallback["prefetch"], fallback["units"], newly_shown, mapper)
+    # What is shown in part after the restore, and the counts of a record still partial.
+    state[PARTIAL_EVIDENCE_STATE_KEY] = _shown_in_part(context, passages, mapper)
     _note_lead_coverage(context, passages, mapper)
     shown = _evidence_message(fallback["notes"], passages, "")
     if fallback["shown"] and fallback["shown"] in (goal.attachment_text or ""):
         goal.attachment_text = goal.attachment_text.replace(fallback["shown"], shown, 1)
     state[SHOWN_STATE_KEY] = passages
-    state[PLACED_TOKENS_STATE_KEY] = estimate_tokens(goal.request_text()) + estimate_tokens(shown)
+    # Measured once, on the message as it now stands (the restored evidence is already in it).
+    state[PLACED_TOKENS_STATE_KEY] = estimate_tokens(goal.request_text())
 
 
 def _evidence_message(notes: list[str], passages: list[ShownPassage], hint: str) -> str:
@@ -1121,10 +1138,13 @@ def _note_lead_coverage(context: AgentContext, passages: list[ShownPassage], map
     if not passages:
         return
     coverage = _shown_coverage(context, passages, mapper)
-    first = _unit_records([u for u in context.tool_state.get("final_results") or ()
-                           if u.get("block_web_url") == mapper.ref_to_url.get(passages[0].ref)])
-    if first and first[0] in coverage:
-        note_partial_coverage(context, *coverage[first[0]])
+    units = context.tool_state.get("final_results") or ()
+    # The first passage whose record is still shown only in part: a record shown whole needs no note.
+    for passage in passages:
+        record = _unit_records([u for u in units if u.get("block_web_url") == mapper.ref_to_url.get(passage.ref)])
+        if record and record[0] in coverage and coverage[record[0]][0] < coverage[record[0]][1]:
+            note_partial_coverage(context, *coverage[record[0]])
+            return
 
 
 def _shown_in_part(context: AgentContext, passages: list[ShownPassage], mapper: CitationRefMapper) -> set[str]:
