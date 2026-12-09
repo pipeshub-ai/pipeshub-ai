@@ -513,6 +513,16 @@ export function ChatInput({
   /** id of the `UploadedFile` currently shown in the text preview dialog (composer, pre-send). */
   const [textPreviewFileId, setTextPreviewFileId] = useState<string | null>(null);
   const { t, i18n } = useTranslation();
+  // Enter while a file uploads says why nothing was sent: once per info toast's 4 s, however often it is pressed.
+  const uploadHintAt = useRef(0);
+  const waitForUploads = (): boolean => {
+    if (!uploadedFiles.some((f) => f.status === 'uploading')) return false;
+    if (Date.now() - uploadHintAt.current > 4000) {
+      uploadHintAt.current = Date.now();
+      toast.info(t('chat.waitingForUpload'));
+    }
+    return true;
+  };
   // UXINT-5: while a card waits, the box says so; what is typed steers the run and the card stays.
   // A question ended its run: typing starts a new one and skips it (D6). An approval holds a running task: typing steers it.
   const waitingForYou = useChatStore((s) => {
@@ -1726,7 +1736,7 @@ export function ChatInput({
     // Block submit while any chip is still uploading — every chip must be
     // either `uploaded` (forwarded as a ref) or removed by the user before
     // we hand off to the runtime.
-    if (uploadedFiles.some((f) => f.status === 'uploading')) return;
+    if (waitForUploads()) return;
 
     // ── Message action intercept ──────────────────────────────
     if (activeMessageAction) {
@@ -1964,7 +1974,7 @@ export function ChatInput({
   /** A message while a durable run streams joins that running task (T2), with its files (C-21). */
   const sendToRunningTask = (slotId: string) => {
     const text = message.trim();
-    if (uploadedFiles.some((f) => f.status === 'uploading')) return;
+    if (waitForUploads()) return;
     const files = uploadedFiles;
     const refs = files.filter((f) => f.status === 'uploaded' && f.ref).map((f) => f.ref!);
     if (!text && refs.length === 0) return;

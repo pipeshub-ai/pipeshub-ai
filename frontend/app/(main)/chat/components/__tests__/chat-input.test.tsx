@@ -829,6 +829,9 @@ describe('ChatInput — attachments', () => {
     expect(sendButton().getAttribute('aria-disabled')).toBe('true');
     fireEvent.keyDown(composer(), { key: 'Enter' });
     expect(onSend).not.toHaveBeenCalled();
+    // Enter says why nothing was sent, once however often it is pressed (round 3, L3 P17).
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(toastTitles()).toEqual(['Waiting for the upload to finish…']);
 
     await act(async () => upload.resolve(ref('rec-1')));
     expect(screen.queryByLabelText('Uploading report.pdf')).toBeNull();

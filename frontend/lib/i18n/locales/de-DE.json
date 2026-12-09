@@ -939,6 +939,7 @@
     "record": "Datensatz"
   },
   "chat": {
+    "waitingForUpload": "Warten auf den Abschluss des Uploads…",
     "promptLibrary": {
       "title": "Prompt-Bibliothek",
       "newTitle": "Neuer Prompt",
@@ -7034,8 +7035,8 @@
     "svcAcctAckKnowledge": "Ich verstehe, welches Wissen gilt, dass die Suche mit meinen Berechtigungen als Person läuft, die diesen Agenten gespeichert hat, und dass Nutzer in meiner Organisation Antworten aus Inhalten sehen können, auf die ich in diesen Quellen Zugriff habe.",
     "svcAcctAckToolsets": "Ich verstehe, dass Toolsets die für diesen Agenten gespeicherten Anmeldedaten (Schlüssel-Symbol in der Palette) verwenden und dass Nutzer bei Toolset-Aufrufen nicht ihre persönliche Toolset-Anmeldung verwenden.",
     "svcAcctAckOrg": "Ich verstehe, dass dieser Agent für alle in meiner Organisation verfügbar ist.",
-    "svcAcctCheckboxHintConvert": "Aktivieren Sie alle drei Kontrollkästchen, um umzuwandeln.",
-    "svcAcctCheckboxHintCreate": "Aktivieren Sie alle drei Kontrollkästchen, um zu erstellen.",
+    "svcAcctCheckboxHintConvert": "Aktivieren Sie alle Kontrollkästchen, um umzuwandeln.",
+    "svcAcctCheckboxHintCreate": "Aktivieren Sie alle Kontrollkästchen, um zu erstellen.",
     "toolsetCredentialsTitle": "Agenten-Toolset-Anmeldedaten",
     "toolsetCredentialsBadge": "Service-Agent",
     "toolsetCredentialsDesc": "Anmeldedaten gelten nur für diesen Agenten. Alle Aufrufe dieses Toolsets über den Agenten verwenden diese Anmeldedaten.",

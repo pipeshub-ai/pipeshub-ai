@@ -956,6 +956,7 @@
     "record": "registro"
   },
   "chat": {
+    "waitingForUpload": "Esperando a que termine la carga…",
     "promptLibrary": {
       "title": "Biblioteca de prompts",
       "newTitle": "Nuevo prompt",
@@ -7118,8 +7119,8 @@
     "svcAcctAckKnowledge": "Entiendo qué conocimiento aplica, que la búsqueda usa mis permisos como la persona que guardó este agente y que los usuarios de mi organización pueden ver respuestas basadas en contenido al que yo podría acceder en esas fuentes.",
     "svcAcctAckToolsets": "Entiendo que los conjuntos usan las credenciales guardadas para este agente (el icono de llave en la paleta) y que quien usa el agente no ejecuta los conjuntos con su propio inicio de sesión personal.",
     "svcAcctAckOrg": "Entiendo que este agente estará disponible para todas las personas de mi organización.",
-    "svcAcctCheckboxHintConvert": "Seleccione las tres casillas para convertir.",
-    "svcAcctCheckboxHintCreate": "Seleccione las tres casillas para crear.",
+    "svcAcctCheckboxHintConvert": "Seleccione todas las casillas para convertir.",
+    "svcAcctCheckboxHintCreate": "Seleccione todas las casillas para crear.",
     "toolsetCredentialsTitle": "Credenciales del conjunto de herramientas del agente",
     "toolsetCredentialsBadge": "Agente de servicio",
     "toolsetCredentialsDesc": "Las credenciales se aplican solo a este agente. Todas las invocaciones de este conjunto de herramientas a través del agente usan estas credenciales.",

@@ -1025,6 +1025,7 @@
     "record": "记录"
   },
   "chat": {
+    "waitingForUpload": "正在等待上传完成…",
     "promptLibrary": {
       "title": "提示词库",
       "newTitle": "新建提示词",
@@ -7127,8 +7128,8 @@
     "svcAcctAckKnowledge": "我了解适用哪些知识、搜索将使用我（保存此智能体的人）的权限，并且我组织中的用户可能会看到从我可访问的这些来源内容中得出的答案。",
     "svcAcctAckToolsets": "我了解工具集使用为此智能体存储的凭据（面板中的钥匙图标），并且使用此智能体的人不会以他们个人的登录信息运行工具集。",
     "svcAcctAckOrg": "我了解此智能体对我组织中的所有人可用。",
-    "svcAcctCheckboxHintConvert": "勾选全部三个复选框以进行转换。",
-    "svcAcctCheckboxHintCreate": "勾选全部三个复选框以进行创建。",
+    "svcAcctCheckboxHintConvert": "勾选所有复选框以进行转换。",
+    "svcAcctCheckboxHintCreate": "勾选所有复选框以进行创建。",
     "toolsetCredentialsTitle": "智能体工具集凭据",
     "toolsetCredentialsBadge": "服务智能体",
     "toolsetCredentialsDesc": "仅为此智能体存储。所有人的运行都将使用这些凭据。",

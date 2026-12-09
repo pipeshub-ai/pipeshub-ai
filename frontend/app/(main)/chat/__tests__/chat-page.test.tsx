@@ -1049,6 +1049,18 @@ describe('Chat page — opening a conversation', () => {
       expect(openSlot().failedLoad ?? null).toBeNull();
     });
 
+    it('a busy server (429): says it is busy, not to check the connection, and opens it by itself (round 3)', async () => {
+      const failure = new AxiosError('Too many requests');
+      failure.response = { status: 429, statusText: '', data: {}, headers: new AxiosHeaders(), config: { headers: new AxiosHeaders() } } as never;
+      fetchConversation.mockRejectedValueOnce(processError(failure as AxiosError<never>)).mockResolvedValue(conversationDetail());
+      renderPage('conversationId=conv-1');
+
+      expect(await screen.findByText(FAILED)).toBeTruthy();
+      expect(screen.getByText('PipesHub is busy right now. Please try again in a few seconds.')).toBeTruthy();
+      expect(screen.queryByText('Check your connection and try again.')).toBeNull();
+      expect(await screen.findByText('You get 25 days a year.', {}, { timeout: 3_000 })).toBeTruthy();
+    });
+
     it('the first of an agent chat, whose loader is the same', async () => {
       getAgent.mockResolvedValue({ agent: AGENT_WITH_TOOLS, toolFullNames: [] });
       fetchAgentConversation.mockRejectedValueOnce(networkError()).mockResolvedValue(conversationDetail());
