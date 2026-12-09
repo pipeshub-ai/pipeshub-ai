@@ -34,6 +34,7 @@ export function typeLabel(t: TFunction, type: string): string {
 export function installErrorMessage(t: TFunction, reason: string | null, serverMessage: string): string {
   switch (reason) {
     case 'LICENSE_BAD_SIGNATURE': return t('workspace.license.errors.badSignature');
+    case 'LICENSE_ADDRESS_REQUIRED': return t('workspace.license.errors.addressRequired');
     case 'LICENSE_WRONG_ADDRESS': return t('workspace.license.errors.wrongAddress');
     case 'LICENSE_WRONG_INSTALL': return t('workspace.license.errors.wrongInstall');
     case 'LICENSE_EXPIRED': return t('workspace.license.errors.expired');

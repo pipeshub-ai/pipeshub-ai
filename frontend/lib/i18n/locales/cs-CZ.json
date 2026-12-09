@@ -2836,16 +2836,16 @@
       },
       "seeWhatsInEnterprise": "Co nabízí edice Enterprise",
       "sidebarCard": {
-        "title": "Pro a Enterprise",
+        "title": "Business a Enterprise",
         "body": "Synchronizace oprávnění, přihlášení přes SAML, multitenance, auditní protokoly a další.",
         "action": "Zobrazit plány",
         "dismiss": "Skrýt kartu s plány",
-        "bodyPro": "Používáte Pro. Edice Enterprise přidává multitenanci, zřizování přes SCIM, auditní protokoly a další."
+        "bodyPro": "Používáte Business. Edice Enterprise přidává multitenanci, zřizování přes SCIM, auditní protokoly a další."
       },
       "overview": {
         "currentEdition": "Váš plán: {{plan}}",
         "title": "Plány",
-        "subtitle": "Edice Community je zdarma. Pro přidává synchronizaci oprávnění a přihlášení přes SAML a kupuje se online. Edice Enterprise přidává vše ostatní na této stránce a nastaví ji s vámi náš tým.",
+        "subtitle": "Edice Community je zdarma. Business přidává synchronizaci oprávnění a přihlášení přes SAML a kupuje se online. Edice Enterprise přidává vše ostatní na této stránce a nastaví ji s vámi náš tým.",
         "seePreview": "Náhled",
         "seePreviewLabel": "Náhled: {{name}}",
         "plans": {
@@ -2863,17 +2863,17 @@
             "current": "Váš aktuální plán"
           },
           "pro": {
-            "name": "Pro",
+            "name": "Business",
             "summary": "Pro týmy, jejichž vyhledávání musí respektovat, kdo co smí vidět. Kupuje se online, účtuje se měsíčně nebo ročně.",
             "lead": "Vše z edice Community a navíc:",
-            "buy": "Koupit Pro",
+            "buy": "Koupit Business",
             "manage": "Spravovat licenci",
             "current": "Váš aktuální plán"
           },
           "enterprise": {
             "name": "Edice Enterprise",
             "summary": "Pro větší organizace. Cena na vyžádání.",
-            "lead": "Vše z Pro a navíc:",
+            "lead": "Vše z Business a navíc:",
             "seeAll": "Zobrazit všechny funkce"
           }
         },
@@ -2881,7 +2881,7 @@
           "title": "Srovnání edic",
           "feature": "Funkce",
           "community": "Community",
-          "pro": "Pro",
+          "pro": "Business",
           "enterprise": "Enterprise",
           "pricing": "Cena na vyžádání",
           "proPricing": "Nákup online",
@@ -2903,11 +2903,11 @@
             "answer": "Ano. Zůstane open source a zdarma."
           },
           "proVsEnterprise": {
-            "question": "Jaký je rozdíl mezi Pro a edicí Enterprise?",
-            "answer": "Pro je licenční klíč pro tuto instalaci, který koupíte online. Zapne synchronizaci oprávnění a přihlášení přes SAML. Edice Enterprise je samostatné sestavení, které s vámi nastaví náš tým: vše z Pro a navíc vše ostatní na této stránce."
+            "question": "Jaký je rozdíl mezi Business a edicí Enterprise?",
+            "answer": "Business je licenční klíč pro tuto instalaci, který koupíte online. Zapne synchronizaci oprávnění a přihlášení přes SAML. Edice Enterprise je samostatné sestavení, které s vámi nastaví náš tým: vše z Business a navíc vše ostatní na této stránce."
           },
           "getPro": {
-            "question": "Jak získám Pro?",
+            "question": "Jak získám Business?",
             "answer": "Na stránce {{license}}: kupte ho kartou, spusťte bezplatnou 14denní zkušební verzi, nebo si vezměte bezplatný vývojový klíč pro testování."
           },
           "preview": {
@@ -4138,8 +4138,8 @@
       },
       "edition": {
         "title": "Plán",
-        "description": "Open source a vlastní hosting. Pro přidává synchronizaci oprávnění a přihlášení přes SAML; edice Enterprise přidává multitenanci, zřizování přes SCIM, auditní protokoly a další.",
-        "descriptionPro": "Pro zahrnuje synchronizaci oprávnění a přihlášení přes SAML; stránka {{license}} ukazuje, co klíč této instalace pokrývá. Edice Enterprise přidává multitenanci, zřizování přes SCIM, auditní protokoly a další."
+        "description": "Open source a vlastní hosting. Business přidává synchronizaci oprávnění a přihlášení přes SAML; edice Enterprise přidává multitenanci, zřizování přes SCIM, auditní protokoly a další.",
+        "descriptionPro": "Business zahrnuje synchronizaci oprávnění a přihlášení přes SAML; stránka {{license}} ukazuje, co klíč této instalace pokrývá. Edice Enterprise přidává multitenanci, zřizování přes SCIM, auditní protokoly a další."
       }
     },
     "mcpAccess": {
@@ -5928,21 +5928,30 @@
         "candidateGone": "Tento kandidát už byl zkontrolován",
         "conflict": "Tato dovednost byla změněna jinde",
         "conflictDescription": "Načtěte nejnovější verzi a poté své úpravy proveďte znovu.",
-        "conflictReload": "Načíst znovu"
+        "conflictReload": "Načíst znovu",
+        "fileRefused": "Soubor {{path}} nelze přidat, dovednost proto nebyla vytvořena",
+        "resourceReplaced": "Soubor {{path}} byl nahrazen",
+        "resourceRemoved": "Soubor {{path}} byl odebrán"
       },
       "builtinReadOnly": "Toto je vestavěná dovednost a nelze ji upravovat.",
       "editorPanel": {
         "createTitle": "Nová dovednost",
         "reviewTitle": "Posoudit a upravit kandidáta",
-        "requiredHint": "Povinné: {{fields}}",
-        "bodyHint": "Napište pokyny, kterými se bude agent při používání této dovednosti řídit. Používejte nadpisy, seznamy a bloky kódu v Markdownu."
+        "bodyHint": "Napište pokyny, kterými se bude agent při používání této dovednosti řídit. Používejte nadpisy, seznamy a bloky kódu v Markdownu.",
+        "uploading": "Nahrávání {{percent}} %",
+        "creating": "Vytváření…",
+        "closeWhileSaving": "Dovednost se ukládá. Zavřít to půjde, až bude hotovo.",
+        "discardTitle": "Zahodit změny?",
+        "discardBody": "Změny této dovednosti nejsou uložené. Když ji teď zavřete, přijdete o ně.",
+        "keepEditing": "Pokračovat v úpravách"
       },
       "tabs": {
         "content": "Obsah",
         "metadata": "Metadata",
         "resources": "Zdrojové soubory",
         "versions": "Verze",
-        "command": "Příkaz"
+        "command": "Příkaz",
+        "resourcesCount": "Zdroje ({{count}})"
       },
       "form": {
         "name": "Název",
@@ -5964,7 +5973,10 @@
         "replacedBy": "Nahrazena dovedností",
         "noReplacement": "Bez náhrady",
         "typeNameToConfirm": "Pro potvrzení napište \"{{name}}\"",
-        "replacedBy_withName": "Nahrazena dovedností {{name}}"
+        "replacedBy_withName": "Nahrazena dovedností {{name}}",
+        "nameTooLong": "Název může mít nejvýše {{max}} znaků.",
+        "nameReserved": "{{name}} je název vestavěné dovednosti. Zvolte jiný název.",
+        "nameTaken": "Dovednost s názvem {{name}} už existuje. Zvolte jiný název."
       },
       "dangerZone": {
         "title": "Nebezpečná zóna",
@@ -5982,7 +5994,32 @@
         "empty": "Zatím žádné přibalené zdrojové soubory.",
         "addNew": "Přidat zdrojový soubor",
         "path": "Cesta",
-        "content": "Obsah"
+        "content": "Obsah",
+        "download": "Stáhnout {{path}}",
+        "remove": "Odebrat {{path}}",
+        "downloadError": "Soubor se nepodařilo stáhnout",
+        "replaceTitle": "Nahradit {{path}}?",
+        "replaceBody": "{{path}} už existuje. Přidáním tohoto textu nahradíte soubor, který tam je teď.",
+        "stagedHint": "Tyto soubory se uloží s dovedností, až ji vytvoříte.",
+        "addText": "Přidat textový soubor",
+        "refused": "Tento druh souboru nelze do dovednosti přidat.",
+        "pathAbsolute": "{{path}}: cesta nesmí začínat znakem /.",
+        "pathBackslash": "{{path}}: v cestě používejte lomítka (/).",
+        "pathTraversal": "{{path}}: cesta nesmí obsahovat prázdné části ani části „.“ a „..“.",
+        "pathReserved": "SKILL.md je vlastní soubor dovednosti. Použijte jiný název.",
+        "fileTooLarge": "Soubor {{path}} je větší než 25 MB.",
+        "totalTooLarge": "Soubory dovednosti a SKILL.md mohou mít dohromady nejvýše 50 MB.",
+        "tooManyFiles": "Dovednost může mít nejvýše {{max}} souborů.",
+        "replaceStagedBody": "Soubor {{path}} už v seznamu je. Přidáním tohoto souboru jej nahradíte.",
+        "pathTooLong": "{{path}}: cesta může mít nejvýše 255 znaků.",
+        "pathHiddenChars": "{{path}}: cesta nesmí obsahovat řídicí ani neviditelné znaky.",
+        "pathTooDeep": "{{path}}: cesta může být vnořená nejvýše do 32 složek.",
+        "pathAlias": "{{path}} a {{other}} se liší jen velikostí písmen nebo tvarem Unicode, takže dovednost nemůže obsahovat obojí.",
+        "view": "Zobrazit {{path}}",
+        "previewCut": "Zobrazuje se prvních 200 KB. Celý soubor uvidíte po stažení.",
+        "previewError": "Soubor se nepodařilo otevřít",
+        "removeTitle": "Smazat {{path}}?",
+        "removeBody": "Tím se soubor {{path}} odebere z dovednosti. Starší verze v historii dovednosti ho dál obsahují."
       },
       "versions": {
         "empty": "Zatím žádná historie verzí.",
@@ -5990,7 +6027,11 @@
         "updatedBy": "Aktualizoval(a) {{who}}",
         "rollback": "Vrátit zpět",
         "rollbackTitle": "Vrátit na verzi v{{version}}?",
-        "rollbackBody": "Tímto se vytvoří nová verze s obsahem verze v{{version}}. Historie verzí zůstane zachována."
+        "rollbackBody": "Vytvoří se nová verze s pokyny a soubory z v{{version}}. Soubory přidané po v{{version}} se z dovednosti odeberou, ale zůstanou v historii verzí.",
+        "view": "Zobrazit",
+        "viewLabel": "Zobrazit v{{version}}",
+        "viewTitle": "Pokyny ve v{{version}}",
+        "viewError": "Tuto verzi se nepodařilo načíst"
       },
       "import": {
         "title": "Importovat dovednost",
@@ -6014,10 +6055,11 @@
         "resourceCount_few": "{{count}} zdrojové soubory",
         "resourceCount_many": "{{count}} zdrojového souboru",
         "resourceCount_other": "{{count}} zdrojových souborů",
-        "skippedBinary_one": "{{count}} binární soubor byl přeskočen (zatím není podporován)",
-        "skippedBinary_few": "{{count}} binární soubory byly přeskočeny (zatím nejsou podporovány)",
-        "skippedBinary_many": "{{count}} binárního souboru bylo přeskočeno (zatím není podporováno)",
-        "skippedBinary_other": "{{count}} binárních souborů bylo přeskočeno (zatím nejsou podporovány)"
+        "skippedBinary_one": "{{count}} soubor nebyl importován. Podívejte se na upozornění.",
+        "skippedBinary_few": "{{count}} soubory nebyly importovány. Podívejte se na upozornění.",
+        "skippedBinary_many": "{{count}} souboru nebylo importováno. Podívejte se na upozornění.",
+        "skippedBinary_other": "{{count}} souborů nebylo importováno. Podívejte se na upozornění.",
+        "filesLabel": "Soubory v balíčku"
       },
       "candidates": {
         "title": "Čekající kandidáti na dovednosti",
@@ -7001,7 +7043,7 @@
     },
     "license": {
       "title": "Licence",
-      "subtitle": "Nainstalujte licenční klíč Pro pro tuto instalaci a podívejte se, co pokrývá.",
+      "subtitle": "Nainstalujte licenční klíč Business pro tuto instalaci a podívejte se, co pokrývá.",
       "loadFailed": "Stav licence se nepodařilo načíst. Obnovte stránku a zkuste to znovu.",
       "upgradeGrace": "Tato instalace přebírá přístupová práva ze svých zdrojů, k čemuž je potřeba licenční klíč. Synchronizace oprávnění zůstane zapnutá do {{date}}. Aby zůstala zapnutá i potom, nainstalujte klíč se synchronizací oprávnění, který bude v tu chvíli stále platit.",
       "permissionSyncOff": "Synchronizace oprávnění je vypnutá. Celofiremní konektory, které přebírají přístupová práva ze svého zdroje, jsou omezené na osobu, která je vytvořila. Nic nebylo smazáno: nainstalujte klíč se synchronizací oprávnění a přístup ke každému konektoru se obnoví, jakmile úplná synchronizace přečte celý jeho zdroj.",
@@ -7015,9 +7057,9 @@
         "none": "Žádný licenční klíč"
       },
       "type": {
-        "trial": "Pro – zkušební verze",
-        "pro": "Pro",
-        "development": "Pro – vývojový klíč"
+        "trial": "Business – zkušební verze",
+        "pro": "Business",
+        "development": "Business – vývojový klíč"
       },
       "notForProduction": "Není pro produkční provoz",
       "unlimitedSeats": "Neomezeně",
@@ -7045,6 +7087,7 @@
       },
       "errors": {
         "badSignature": "Podpis tohoto klíče nesouhlasí. Soubor mohl být po vydání změněn, nebo ho nevydal PipesHub. Vložte soubor přesně tak, jak jste ho obdrželi.",
+        "addressRequired": "Tento klíč neuvádí webovou adresu, pro kterou platí. Požádejte PipesHub o klíč vydaný pro adresu, kterou otevírají vaši uživatelé.",
         "wrongAddress": "Tento klíč je pro jinou webovou adresu. Klíč funguje jen na adrese, kterou otevírají vaši uživatelé (nastavené jako FRONTEND_PUBLIC_URL). Požádejte o klíč vydaný pro adresu této instalace.",
         "wrongInstall": "Tento klíč byl vydán pro jinou instalaci. Klíč funguje jen na instalaci, která ho získala.",
         "expired": "Platnost tohoto klíče už skončila. Získejte nový klíč a nainstalujte ho.",
@@ -7056,8 +7099,8 @@
       "keyLacksPermissionSync": "Tento klíč nezahrnuje synchronizaci oprávnění. Celofiremní konektory, které přebírají přístupová práva ze svého zdroje, jsou omezené na osobu, která je vytvořila. Nic nebylo smazáno: nainstalujte klíč se synchronizací oprávnění a přístup ke každému konektoru se obnoví, jakmile úplná synchronizace přečte celý jeho zdroj.",
       "needMoreTime": "Potřebujete více času? Napište na <mail>{{email}}</mail>.",
       "procurement": {
-        "trialTitle": "Bezplatná 14denní zkušební verze Pro",
-        "trialDescription": "Vyzkoušejte Pro včetně synchronizace oprávnění a přihlášení přes SAML až pro 100 uživatelů. Karta není potřeba. Pošleme vám e-mailem kód pro ověření adresy.",
+        "trialTitle": "Bezplatná 14denní zkušební verze Business",
+        "trialDescription": "Vyzkoušejte Business včetně synchronizace oprávnění a přihlášení přes SAML až pro 100 uživatelů. Karta není potřeba. Pošleme vám e-mailem kód pro ověření adresy.",
         "startTrial": "Spustit 14denní zkušební verzi",
         "emailLabel": "Pracovní e-mail",
         "sendCode": "Poslat kód",
@@ -7066,8 +7109,8 @@
         "verify": "Ověřit a nainstalovat",
         "cancel": "Zrušit",
         "trialInstalled": "Zkušební klíč nainstalován",
-        "buyTitle": "Koupit Pro",
-        "buyDescription": "Pro zapne synchronizaci oprávnění a přihlášení přes SAML. Účtováno měsíčně nebo ročně kartou přes Stripe. Nejprve vám e-mailem pošleme kód k ověření adresy. Klíč se sem nainstaluje, až se vrátíte z platby, a obnovuje se automaticky, dokud předplatné běží.",
+        "buyTitle": "Koupit Business",
+        "buyDescription": "Business zapne synchronizaci oprávnění a přihlášení přes SAML. Účtováno měsíčně nebo ročně kartou přes Stripe. Nejprve vám e-mailem pošleme kód k ověření adresy. Klíč se sem nainstaluje, až se vrátíte z platby, a obnovuje se automaticky, dokud předplatné běží.",
         "buy": "Koupit",
         "seatsLabel": "Počet uživatelů",
         "billingEmailLabel": "E-mail pro doklad a klíč",
@@ -7081,7 +7124,7 @@
         "planAnnual": "Ročně",
         "planMonthly": "Měsíčně",
         "continue": "Pokračovat",
-        "devTitle": "Bezplatný vývojový klíč Pro",
+        "devTitle": "Bezplatný vývojový klíč Business",
         "devDescription": "Pro vývoj a testování: až 10 uživatelů na rok, ne pro produkční provoz. E-mailem vám pošleme kód k ověření adresy. Získejte ho znovu ze stejné adresy a prodloužíte ho o další rok.",
         "getDevKey": "Získat bezplatný vývojový klíč",
         "devInstalled": "Vývojový klíč nainstalován",
@@ -7100,7 +7143,7 @@
         "manageSubscription": "Správa předplatného",
         "subscriptionLoadFailed": "Předplatné se nepodařilo načíst. Klíč zde funguje dál; zkuste to později.",
         "errors": {
-          "domain_used": "Vaše společnost už zkušební verzi měla. Kupte Pro, nebo kontaktujte PipesHub, pokud potřebujete více času.",
+          "domain_used": "Vaše společnost už zkušební verzi měla. Kupte Business, nebo kontaktujte PipesHub, pokud potřebujete více času.",
           "email_used": "Tato e-mailová adresa už zkušební verzi měla.",
           "install_used": "Tato instalace už zkušební verzi měla.",
           "install_licensed": "Tato instalace už má licenční klíč, takže nemůže spustit zkušební verzi.",

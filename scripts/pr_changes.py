@@ -460,7 +460,7 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     **{
         name: ()
         for name in (
-            "airtable", "asana", "bitbucket", "box", "clickhouse", "clickup", "cloudflare_r2", "databricks", "discord",
+            "airtable", "asana", "bitbucket", "clickhouse", "clickup", "cloudflare_r2", "databricks", "discord",
             "dropbox_individual", "evernote", "freshdesk", "hackernews", "lattice", "linkedin",
             "lumos", "monday", "pagerduty", "posthog", "redshift", "trello", "workday",
         )
@@ -469,6 +469,8 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     "azure_blob": ("azure_blob",),
     "azure_files": ("azure_files",),
     "bookstack": ("bookstack", "bookstack_sim"),
+    # box_sim runs on dispatch only, so a Box code change runs core alone.
+    "box": (),
     "cifs": ("smb",),
     "demo": ("demo",),
     # external/bookstack imports external/dropbox.
@@ -500,6 +502,9 @@ CONNECTOR_TESTS = "integration-tests/connectors"
 # test_pr_changes.py checks that every test file in a folder carries one of them.
 CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "bookstack": ("bookstack", "bookstack_sim"),
+    # Marked box_sim, which no shard selects: it runs on dispatch only.
+    "box": (),
+    "jira": ("jira",),
     "drupal_wiki": ("drupal_wiki_sim",),
     "servicenow": ("servicenow", "servicenow_sim"),
     "zammad": ("zammad", "zammad_sim"),
@@ -516,18 +521,21 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "cifs": (),
     # Marked snowflake, which no shard selects: it needs a live account.
     "snowflake": (),
+    # Marked slack_sim, which no shard selects: it runs on dispatch only.
+    "slack": (),
 }
 # Shards whose suites import a connector test folder's helpers, beyond the
 # folder's own: MinIO's tests build on S3's, the personal GitHub suite on GitHub
 # Teams' (which, like GitLab's, uses Jira's block parser), Gmail and the individual
 # Google Drive suite on the workspace Drive suite's helpers, Salesforce on Gmail's
 # user helper, and the cleanup tests on core create MinIO, Postgres and S3 connectors.
+# jira_sim and google_drive_workspace_sim run on dispatch only, which the rules count as core.
 # test_pr_changes.py follows the suite's imports and fails when this misses one.
 CONNECTOR_TESTS_ALSO_RUN: dict[str, tuple[str, ...]] = {
     "github_teams": ("connectors-1",),
     "gmail": ("connectors-3",),
-    "google_drive_workspace": ("connectors-2", "connectors-4"),
-    "jira": ("connectors-1", "connectors-4"),
+    "google_drive_workspace": ("connectors-2", "connectors-4", "core"),
+    "jira": ("connectors-1", "connectors-4", "core"),
     "minio": ("core",),
     "postgres": ("core",),
     "s3": ("connectors-1", "core"),

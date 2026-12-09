@@ -245,11 +245,11 @@ describe('License page: the 14-day trial', () => {
     // A paid key is pasted and answered while the trial's answer is still on its way.
     type('License key', JSON.stringify({ license: { licenseId: 'lic-paid' }, signature: 'sig' }));
     click('Install key');
-    expect(await screen.findByText('Pro')).toBeTruthy();
+    expect(await screen.findByText('Business')).toBeTruthy();
     api.getStatus.mockResolvedValue(installed('pro').status);
     answerTrial(installed('trial'));
     await waitFor(() => expect(api.getStatus).toHaveBeenCalledTimes(2));
-    expect(await screen.findByText('Pro')).toBeTruthy();
+    expect(await screen.findByText('Business')).toBeTruthy();
     expect(screen.queryByText('Trial')).toBeNull();
   });
 
