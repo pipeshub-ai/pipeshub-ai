@@ -14,6 +14,9 @@ import pytest
 
 from app.sandbox.roots import SANDBOX_ROOT_ENV
 from tests.support.edition_defaults import unit_test_fixtures
+from tests.support.mock_config_ai_mode import (
+    _ai_mode_of_a_mock_config_is_cloud,  # noqa: F401  (autouse)
+)
 from tests.support.mock_config_epoch import (
     _epoch_of_a_collection_whose_config_is_a_mock,  # noqa: F401  (autouse)
 )

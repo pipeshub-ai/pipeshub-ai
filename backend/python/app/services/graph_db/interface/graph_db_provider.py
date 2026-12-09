@@ -14,6 +14,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Optional, Protocol, TypeVar
 
 from app import edition as _edition
@@ -38,6 +39,7 @@ from app.services.graph_db.common.record_visibility import (
     is_searchable_record,
 )
 from app.services.graph_db.conditions import Cond, EdgeSpec
+from app.services.graph_db.copy_fence import CopyFence
 from app.services.graph_db.push_claim import PushClaim, PushExpect, PushSet
 from app.services.graph_db.taxonomy import MAX_TAXONOMY_ALIASES
 from app.utils import error_class
@@ -63,6 +65,10 @@ UNSUPPORTED_PAGE_FIELDS = (
     "orgId", "connectorId", "recordType", "recordName", "mimeType", "sizeInBytes", "isInternal", "isPlaceholder",
     "reason",
 )
+
+# The two sets of INDEXED records whose enrichment may wait for a stage hand-off that was lost: what ``get_extraction_waiting_page`` pages.
+EXTRACTION_WAITING_KINDS = ("queued", "deferred")
+
 
 # The statuses a record waits in for its indexing event: what `get_waiting_record_page` pages.
 WAITING_RECORD_STATUSES = ("QUEUED", "NOT_STARTED")
@@ -148,6 +154,15 @@ class RefAccess:
 
 #: Linking records taken per document and per call; any readable one grants, more than the cap is not an error.
 REF_LINKS_PER_DOC = 8
+
+# Fields that name a node, which are stored differently on each store (Arango's ``_key``, a node's ``id``).
+_NODE_KEY_FIELDS = frozenset({"_key", "_id", "id"})
+
+
+def refuse_key_field(field_name: str) -> None:
+    """Refuse a key field in ``remove_nodes_by_field``: it matches on one store and silently on none of the others."""
+    if field_name in _NODE_KEY_FIELDS:
+        raise ValueError(f"remove_nodes_by_field cannot match on the key field {field_name!r}; use delete_nodes")
 REF_LINKS_PER_CALL = 128
 
 
@@ -319,43 +334,104 @@ DUPLICATE_RECONCILE_PENDING_FIELD = "duplicateReconcilePending"
 # fences the flag clear: a sweep clears only the promotion it read.
 DUPLICATE_RECONCILE_DUE_AT_FIELD = "duplicateReconcileDueAt"
 DUPLICATE_RECONCILE_ATTEMPTS_FIELD = "duplicateReconcileAttempts"
+# Monotonic: every arm increments it in the same write, and every clear is fenced on the value it read
+# before reconciling. The due time alone cannot tell two arms of the same millisecond apart.
+DUPLICATE_RECONCILE_TOKEN_FIELD = "duplicateReconcileToken"
 # The record handler reconciles within seconds of a promotion; only after this
 # is the primary the retry sweep's to take.
 DUPLICATE_RECONCILE_GRACE_MS = 10 * 60 * 1000
 
 
-_EXTRACTION_PENDING = frozenset({
-    ProgressStatus.QUEUED.value,
-    ProgressStatus.IN_PROGRESS.value,
-    ProgressStatus.PAUSED.value,
+CLASSIFY_OWED_FIELD = "classifyOwed"
+CLASSIFY_OWED_DUE_AT_FIELD = "classifyOwedDueAt"
+ENTITIES_OWED_FIELD = "entitiesOwed"
+ENTITIES_OWED_DUE_AT_FIELD = "entitiesOwedDueAt"
+#: Stage name -> (marker field, due-time field) of the enrichment a duplicate copy still owes.
+OWED_FIELDS: Mapping[str, tuple[str, str]] = MappingProxyType({
+    "classify": (CLASSIFY_OWED_FIELD, CLASSIFY_OWED_DUE_AT_FIELD),
+    "entities": (ENTITIES_OWED_FIELD, ENTITIES_OWED_DUE_AT_FIELD),
+})
+#: When a copy began to owe (epoch ms): the wait before a copy that cannot be settled is read again grows with it, and a copy that has
+#: owed too long is given up (``followers.OWED_GIVE_UP_MS``).
+OWED_SINCE_FIELD = "owedSince"
+def other_owed_marker(stage: str) -> str:
+    """The marker of the other follower stage: a settle that removes ``stage``'s marker drops ``owedSince`` only when this one is absent too."""
+    return next(marker for name, (marker, _due) in OWED_FIELDS.items() if name != stage)
+
+
+#: Every owed-enrichment marker and due time: what a record drops when it leaves its revision or vrid.
+OWED_MARKER_FIELDS = frozenset({*(name for pair in OWED_FIELDS.values() for name in pair), OWED_SINCE_FIELD})
+#: Fields that describe one content revision: every write that moves a record to another
+#: ``contentRev`` (or vrid) drops them in the same statement. Markers are present-or-absent, never false.
+REVISION_BOUND_FIELDS = frozenset({
+    "pageCount",
+    CLASSIFY_OWED_FIELD,
+    CLASSIFY_OWED_DUE_AT_FIELD,
+    ENTITIES_OWED_FIELD,
+    ENTITIES_OWED_DUE_AT_FIELD,
+    OWED_SINCE_FIELD,
 })
 
 
-def promoted_duplicate_extraction_status(
-    new_indexing_status: str, primary: Mapping[str, Any]
-) -> str | None:
-    """``extractionStatus`` for a QUEUED duplicate promoted when ``primary`` finished,
-    or None while the primary's classification is still pending, so the duplicates
-    stay QUEUED until the classify stage writes the primary's final status and
-    releases them.
+def next_reconcile_token(record: Mapping[str, Any]) -> int:
+    """The arm token after ``record``'s: every arm increments it, every clear compares it (so two arms
+    in the same millisecond are told apart)."""
+    token = record.get(DUPLICATE_RECONCILE_TOKEN_FIELD)
+    return (token if isinstance(token, int) and not isinstance(token, bool) else 0) + 1
 
-    The duplicate shares the primary's enrichment, so an indexed primary lends
-    its own outcome once it has one: COMPLETED, SKIPPED or FAILED. The indexed
-    write sets QUEUED, and older inline enrichment wrote IN_PROGRESS, so both
-    mean "not decided yet". A primary with no status comes from before that write
-    existed; nothing would ever resume it, so it is promoted as the old mapping
-    did, COMPLETED.
+
+def copy_enrichment_fields(
+    new_indexing_status: str,
+    primary: Mapping[str, Any],
+    now_ms: int,
+    *,
+    entities_owed: bool = False,
+    owed_markers: bool = True,
+) -> dict[str, Any]:
+    """The enrichment fields of a duplicate copy written COMPLETED, EMPTY or failed alongside ``primary``.
+
+    A copy is searchable once its twin is indexed, so it never waits for the twin's classification.
+    Its ``extractionStatus`` is never QUEUED, IN_PROGRESS or PAUSED (nothing would finalise it);
+    when it still owes enrichment it is NOT_STARTED and carries the owed markers, written in the same
+    statement as its indexing status. The follower settle later writes the outcome and removes the markers.
+
+    * COMPLETED: NOT_STARTED, the twin's ``contentRev``, ``classifyOwed`` (unless the twin's classification is deferred to first
+      use) and ``entitiesOwed`` when named-entity extraction is enabled, each with its due time
+      now + ``DUPLICATE_RECONCILE_GRACE_MS``. A twin with no extraction status predates the status
+      write; its copy takes COMPLETED as the old mapping did and owes nothing.
+    * EMPTY: EMPTY. PASSWORD_PROTECTED: SKIPPED. Anything else: FAILED.
+
+    ``lastExtractionTimestamp`` is not stamped; the settle stamps it with the outcome.
     """
-    if new_indexing_status == ProgressStatus.COMPLETED.value:
-        primary_status = primary.get("extractionStatus")
-        if primary_status in _EXTRACTION_PENDING:
-            return None
-        return primary_status or ProgressStatus.COMPLETED.value
     if new_indexing_status == ProgressStatus.EMPTY.value:
-        return ProgressStatus.EMPTY.value
+        return {"extractionStatus": ProgressStatus.EMPTY.value}
     if new_indexing_status == ProgressStatus.PASSWORD_PROTECTED.value:
-        return ProgressStatus.SKIPPED.value
-    return ProgressStatus.FAILED.value
+        return {"extractionStatus": ProgressStatus.SKIPPED.value}
+    if new_indexing_status != ProgressStatus.COMPLETED.value:
+        return {"extractionStatus": ProgressStatus.FAILED.value}
+    if not primary.get("extractionStatus") or not owed_markers:
+        # A store whose record schema does not declare the owed markers yet (see ``accepts_owed_copy_fields``) is written as before they
+        # existed: the copy takes COMPLETED and owes nothing.
+        return {"extractionStatus": ProgressStatus.COMPLETED.value}
+    fields: dict[str, Any] = {"extractionStatus": ProgressStatus.NOT_STARTED.value}
+    if primary.get("contentRev"):
+        # The copy follows the revision of the twin whose vrid it now holds: the followers find it, and the settle
+        # fences on it, by ``(vrid, contentRev)``. A copy that waited QUEUED may have no revision of its own yet.
+        fields["contentRev"] = primary["contentRev"]
+    due = now_ms + DUPLICATE_RECONCILE_GRACE_MS
+    deferred = (
+        primary.get("extractionStatus") == ProgressStatus.NOT_STARTED.value
+        and bool(primary.get("extractionDeferred"))
+    )
+    if not deferred:
+        fields[CLASSIFY_OWED_FIELD] = True
+        fields[CLASSIFY_OWED_DUE_AT_FIELD] = due
+    if entities_owed:
+        fields[ENTITIES_OWED_FIELD] = True
+        fields[ENTITIES_OWED_DUE_AT_FIELD] = due
+    if CLASSIFY_OWED_FIELD in fields or ENTITIES_OWED_FIELD in fields:
+        fields[OWED_SINCE_FIELD] = now_ms
+    return fields
 
 
 def requested_scope_ids(filters: "Mapping[str, Any] | None") -> tuple[str, ...] | None:
@@ -3012,6 +3088,52 @@ class IGraphDBProvider(ABC):
         """
         raise NotImplementedError
 
+    async def get_records_updated_since(
+        self,
+        connector_id: str,
+        org_id: str,
+        *,
+        since: int | float,
+        after_id: str,
+        props_hash: str,
+        props_gen: int,
+        limit: int,
+        transaction: str | None = None,
+    ) -> list[dict]:
+        """Live records of the connector whose platform write time is at or after ``since`` and whose
+        projected property values are out of date for ``(props_hash, props_gen)``, as record documents.
+
+        Ordered by ``(updatedAtTimestamp, id)``; a record sorts after the cursor ``(since, after_id)``
+        when its time is later, or equal and its id is greater. Raises when the read fails (an empty
+        list means there is nothing, never that the read failed). Implemented for ArangoDB, Neo4j and PostgreSQL.
+        """
+        raise NotImplementedError
+
+    async def get_records_needing_projection(
+        self,
+        connector_id: str,
+        org_id: str,
+        *,
+        after_key: str | None,
+        props_hash: str,
+        props_gen: int,
+        limit: int,
+        transaction: str | None = None,
+    ) -> list[dict]:
+        """Live records of the connector, by id after ``after_key``, whose projected property values are
+        out of date for ``(props_hash, props_gen)``, as record documents. Raises when the read fails."""
+        raise NotImplementedError
+
+    async def ensure_record_change_index(self) -> None:
+        """Create the ``(connectorId, updatedAtTimestamp)`` index on records if no equivalent exists, without
+        blocking writes where the engine can build in the background. An equivalent index under another
+        name is not an error."""
+        raise NotImplementedError
+
+    async def record_change_index_online(self) -> bool:
+        """Whether that index exists and is built. False while it is absent, populating or failed."""
+        raise NotImplementedError
+
     @abstractmethod
     async def create_node_if_absent(
         self,
@@ -3302,6 +3424,33 @@ class IGraphDBProvider(ABC):
         """
         pass
 
+    async def get_extraction_waiting_page(
+        self,
+        org_id: str,
+        kind: str,
+        after_key: str | None,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """One page, in key order after ``after_key``, of the INDEXED (``indexingStatus`` COMPLETED) records of ``org_id`` whose
+        classification has not run: ``kind`` ``"queued"`` is ``extractionStatus = QUEUED``; ``"deferred"`` is ``extractionStatus =
+        NOT_STARTED`` with ``extractionDeferred = true`` (classification waits for first use). Anything else raises ``ValueError``.
+
+        Each row is the whole record document with ``_key``. The three stores answer with a seek of an index on (org, indexing status,
+        extraction state, key) read in its own order, so a page costs a page however many other records the organisation holds (the
+        fallback below, for a store or a test double with no such index, filters ``get_documents_paginated`` and costs what it costs).
+        A page shorter than ``limit`` is the last. A failure raises ``GraphQueryError``.
+        """
+        if kind not in EXTRACTION_WAITING_KINDS:
+            raise ValueError(f"get_extraction_waiting_page pages {EXTRACTION_WAITING_KINDS}, not {kind!r}")
+        filters: dict[str, Any] = {"indexingStatus": "COMPLETED", "orgId": org_id}
+        if kind == "queued":
+            filters["extractionStatus"] = "QUEUED"
+        else:
+            filters.update({"extractionStatus": "NOT_STARTED", "extractionDeferred": True})
+        return await self.get_documents_paginated(
+            CollectionNames.RECORDS.value, limit=limit, filters=filters, sort_field="_key", raise_on_error=True, after_key=after_key or "",
+        )
+
     @abstractmethod
     async def mark_waiting_records(self, org_id: str, rows: list[tuple[str, float]], deferring: Sequence[str] = ()) -> int:
         """Give records that are waiting (QUEUED or NOT_STARTED) the marker the due seek reads, and a numeric queue time where they have none: ``rows`` are
@@ -3515,6 +3664,86 @@ class IGraphDBProvider(ABC):
         Returns the ids updated; a record that moved to another revision is left alone.
         Raises on infrastructure errors.
         """
+
+    # ==================== Duplicate copies that owe enrichment ====================
+
+    @abstractmethod
+    async def owed_copies_for_revision(
+        self, org_id: str, virtual_record_id: str, rev: str, stage: str, after_key: str, limit: int
+    ) -> list[dict[str, Any]]:
+        """Records of the org on ``(virtual_record_id, rev)`` carrying the ``stage`` owed marker,
+        with key > ``after_key``, ordered by key, at most ``limit``. Whatever their due time.
+        Rides the ``virtualRecordId`` index. Raises on infrastructure errors."""
+
+    @abstractmethod
+    async def owed_copies_due(
+        self, org_id: str, stage: str, due_at_or_before_ms: int, after: tuple[int, str] | None, limit: int
+    ) -> list[dict[str, Any]]:
+        """Records carrying the ``stage`` due time ``<= due_at_or_before_ms``, keyset-ordered by
+        ``(dueAt, key)`` after ``after``, at most ``limit``. Uses the owed-row index; rows with no due time
+        are not read. Raises on infrastructure errors."""
+
+    @abstractmethod
+    async def settle_owed_copy(
+        self,
+        record_id: str,
+        rev: str,
+        stage: str,
+        fields: dict[str, Any],
+        *,
+        keep_marker: bool = False,
+        expected_due_ms: int | None = None,
+        fence_due: bool = False,
+    ) -> bool:
+        """The fenced settle CAS: only while the record is COMPLETED, on ``contentRev == rev`` and the
+        ``stage`` marker is present, write ``fields`` and REMOVE the marker and its due time
+        (with ``keep_marker``, remove only the due time). False when the fence fails (a no-op).
+        With ``fence_due`` the whole CAS also requires the stored due time to equal ``expected_due_ms``, where
+        None means "must be absent": a settle that read the copy earlier (with or without a due time) must not
+        erase a due time a follower wrote since (a follower that wrote a due time since is not overwritten). Without ``fence_due`` the due time is
+        not compared (``expected_due_ms`` is then ignored).
+        Removing the marker (a real settle) is final and needs no due-time fence.
+        Raises on infrastructure errors."""
+
+    @abstractmethod
+    async def set_owed_due_time(
+        self,
+        record_id: str,
+        rev: str,
+        stage: str,
+        due_at_ms: int | None,
+        *,
+        expected_due_ms: int | None = None,
+        fence_due: bool = False,
+    ) -> bool:
+        """Set (or, with None, remove) the ``stage`` due time, only while the marker is present and
+        ``contentRev == rev`` and, with ``fence_due``, the stored due time still equals ``expected_due_ms``
+        (None = must be absent). Every removal passes ``fence_due=True`` with the value it read. False when the fence fails. Raises on infrastructure errors."""
+
+    @abstractmethod
+    async def remove_orphan_owed_markers(self, record_id: str, rev: str) -> bool:
+        """Remove both markers and due times when the record is still on ``rev`` and is not COMPLETED. A record that moved to another
+        revision is left alone, whatever its status: its markers were written for that revision (a revision change drops the old ones in
+        the same write), so a cleanup that observed an older row must not take them. True when removed."""
+
+    @abstractmethod
+    async def stage_state_followers_cas(
+        self,
+        key: str,
+        *,
+        expected_attempt: int,
+        expected_after_key: str | None,
+        after_key: str | None,
+        clear_due: bool,
+    ) -> bool:
+        """Follower progress on a terminal stage-state row, fenced on ``attempt`` and on the
+        ``followersAfterKey`` the caller read (None = absent). Writes ``followersAfterKey = after_key``
+        and, with ``clear_due``, REMOVES ``followersDue`` and ``followersAfterKey``. False when the fence
+        fails. Raises on infrastructure errors."""
+
+    @abstractmethod
+    async def stage_states_followers_due(self, updated_before_ms: int, limit: int) -> list[dict[str, Any]]:
+        """Terminal stage states with ``followersDue`` set and ``updatedAtMs < updated_before_ms``, oldest first."""
 
     @abstractmethod
     async def get_existing_keys(
@@ -4107,10 +4336,11 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,
-        org_id: str | None = None,
+        org_id: str,
     ) -> dict[str, 'User']:
         """
-        Get the users whose email is any of ``emails``, in one query.
+        Get the users of org ``org_id`` whose email is any of ``emails``, in one query. The org is required: an address is
+        unique only within an org, so an unscoped read could answer another org's user.
 
         Matching ignores case. The result maps each matched address, lowercased,
         to its user; an address with no user is absent, and no addresses give
@@ -4337,8 +4567,9 @@ class IGraphDBProvider(ABC):
     ) -> list[dict]:
         """Every user of the org linked to the connector with a source user id, guests
         included (``get_app_users`` lists org members only). Each item is
-        ``{"id": <user key>, "sourceUserId": <id at the source>}``. Used to find the links
-        to withdraw. Reads inside ``transaction`` when given. A failed read raises.
+        ``{"id": <user key>, "sourceUserId": <id at the source>, "email": <the user's address>}``.
+        Used to find the links to withdraw, and which account an address was linked to.
+        Reads inside ``transaction`` when given. A failed read raises.
         """
         pass
 
@@ -5342,9 +5573,16 @@ class IGraphDBProvider(ABC):
         virtual_record_id: str | None = None,
         transaction: str | None = None,
         reason: str | None = None,
+        *,
+        entities_owed: bool = False,
     ) -> int:
         """
         Find all QUEUED duplicate records with the same md5 hash and update their status.
+
+        One SET writes the status, the vrid, ``hasIndexedCopy`` and ``copy_enrichment_fields(...)``
+        (the owed markers and their due times, ``entities_owed`` when named-entity extraction is
+        enabled) on every promoted row, only on rows that are still QUEUED. A twin whose classification
+        is still pending does not hold its copies back.
 
         Scoped to the reference record's org; a reference record with no
         orgId updates nothing.
@@ -5372,7 +5610,9 @@ class IGraphDBProvider(ABC):
         self,
         source_key: str,
         target_key: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        fence: CopyFence | None = None,
     ) -> bool:
         """
         Copy all relationships (edges) from source document to target document.
@@ -5382,6 +5622,9 @@ class IGraphDBProvider(ABC):
             source_key (str): Key/ID of the source document
             target_key (str): Key/ID of the target document
             transaction (Optional[str]): Optional transaction ID
+            fence (Optional[CopyFence]): with it, edges are read and written only while the target holds
+                ``fence.target_rev`` and the source ``fence.source_rev`` (the empty revision for a record with
+                none); a copy the fence refuses writes nothing and returns False
 
         Returns:
             bool: True if successful, False otherwise
@@ -6373,12 +6616,33 @@ class IGraphDBProvider(ABC):
         connector_id: str,
         org_id: str,
         transaction: str | None = None,
+        *,
+        target_collection: str = "users",
     ) -> None:
         """
-        Link a connector creator to the source-account user the connector is authenticated as.
+        Link a connector creator to the source account the connector is authenticated as: a ``users`` node, or a
+        ``sourceAccounts`` node when the connector keeps its accounts in the graph (``target_collection``).
 
-        Exactly one link exists per connector instance: re-linking with a different
-        source user repoints the existing link.
+        Exactly one such link exists per connector instance: re-linking repoints it. The directory links of the
+        connector (``via``: ``directory``) are not this link and are left alone, here and in ``remove_authenticated_as``.
+        """
+        pass
+
+    @abstractmethod
+    async def set_directory_link(
+        self,
+        user_key: str,
+        connector_id: str,
+        email: str,
+        org_id: str,
+        transaction: str | None = None,
+    ) -> None:
+        """
+        The user's only directory link (``via``: ``directory``) in the connector goes to the one account of the connector whose address is
+        ``email`` and that is not withdrawn; with none or several, or when the user is deactivated (``isActive`` false; a missing field is a
+        live user), the user has none. The accounts and the user are locked before they are read, so a concurrent withdrawal or delete is
+        seen, whoever chose the address. Only directory links are read, written or removed: an authenticator link of the same pair, or a
+        link without ``via``, is another edge and stays.
         """
         pass
 
@@ -6388,7 +6652,7 @@ class IGraphDBProvider(ABC):
         connector_id: str,
         transaction: str | None = None,
     ) -> bool:
-        """Remove the authenticated-as link for a connector instance. True if one existed."""
+        """Remove the authenticated-as link for a connector instance (not its directory links). True if one existed."""
         pass
 
     async def remove_listed_authenticator_links(self, app_types: list[str]) -> tuple[list[dict], list[str]]:
@@ -7051,6 +7315,18 @@ class IGraphDBProvider(ABC):
         raises.
         """
         raise NotImplementedError
+
+    def has_owed_copy_schema_gate(self) -> bool:
+        """Whether ``accepts_owed_copy_fields`` can answer no on this store, so that a copy can be attached without its owed markers during
+        an upgrade (only ArangoDB's validated schema can); on the others no such copy exists and the owed-copy repair has nothing to read."""
+        return False
+
+    async def accepts_owed_copy_fields(self) -> bool:
+        """Whether the store takes the fields a duplicate copy carries while it owes enrichment (the owed markers and their due times, the
+        reconcile token). True except on a store whose record schema is validated and does not declare them yet: while a mixed fleet is
+        upgrading, a replica that writes them there is refused (and an older replica's schema would refuse the copy's later writes), so it
+        writes the copy as before they existed and owes nothing."""
+        return True
 
     @abstractmethod
     async def is_trash_walk_index_ready(self) -> bool:
@@ -8645,6 +8921,11 @@ class IGraphDBProvider(ABC):
     async def kh_refresh_plans(self, max_age: float | None = None) -> int:
         """Plan again, off the request path, the listing statements in use whose cached plan is older than ``max_age``;
         how many were planned. 0 for a backend with no plan cache to keep."""
+        return 0
+
+    async def kh_warm_classes(self) -> int:
+        """Build, off the request path, what the bound org's listings keep per connector between requests, so that no person's page builds it; how many connectors
+        it holds that for afterwards. 0 for a backend that keeps nothing of the kind."""
         return 0
 
     async def kh_scope_enabled(self) -> bool:
@@ -10634,7 +10915,9 @@ class IGraphDBProvider(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    async def copy_named_entity_mentions(self, source_key: str, target_key: str) -> int:
+    async def copy_named_entity_mentions(self, source_key: str, target_key: str, *, fence: CopyFence | None = None) -> int:
+        """Give the target the source's mentions. With ``fence`` (see ``CopyFence``) nothing is written while either record is on another
+        revision, and a copy it refused raises ``CopyFenceError``."""
         raise NotImplementedError
 
     def is_named_entity_write_retryable(self, error: BaseException) -> bool:

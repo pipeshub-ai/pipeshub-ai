@@ -22,12 +22,12 @@ APP = Path(__file__).resolve().parents[2] / "app"
 FRONTEND = Path(__file__).resolve().parents[4] / "frontend" / "lib" / "utils"
 
 # Trees whose ``reason`` is not a record's field (agent tools, the harness, connector API replies, telemetry) or that exist
-# in one edition only.
+# in one build only.
 NOT_RECORDS = (
     "agents/", "agent_loop_lib/", "harness/", "control_plane/", "toolsets/", "telemetry", "connectors/sources/localKB/",
     "connectors/api/", "sandbox/", "capacity/", "core/", "utils/query_decompose", "utils/streaming", "utils/chat_helpers",
     "modules/retrieval",
-    "ee/",  # the paid tree: the writers only the paid edition has sit outside this shared inventory
+    "ee/",  # a separately licensed tree: its writers sit outside this shared inventory
 )
 _STATUS_CALL = re.compile(r"update|set|reset|write|mark|requeue|persist|status|fields|dict", re.IGNORECASE)
 _QUERY_WRITE = re.compile(r"(\breason\s*:|\.reason\s*=|\bSET\b[^;]*\breason\b)")
@@ -37,6 +37,7 @@ _QUERY_VERB = re.compile(r"UPDATE|SET|MERGE|WITH|INSERT")
 # (file under app/, form, the value written) -> how many such writers the file has. At most; a file may lose one without a change
 # here. A value that changes at an existing writer is a new entry, so it has to be looked at.
 WRITERS: dict[tuple[str, str, str], int] = {
+    ('ai_mode/funnel.py', 'attribute', 'reason'): 1,  # ModelNotLocalError's refusal, worded by the settings check; never a record's
     ('api/middlewares/auth.py', 'attribute', 'reason'): 1,
     ('api/routes/agent.py', 'dict', "(MCPFailureReason.UNAUTHORIZED if entry['problem'] == 'not_connected' else MCPFailureReason.ERROR).value"): 1,
     ('api/routes/agent.py', 'dict', "failure.get('reason')"): 1,
@@ -45,6 +46,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('api/routes/chatbot.py', 'dict', 'outcome.reason'): 1,
     ('api/routes/health.py', 'dict', 'error[:_PROVIDER_REASON_MAX_CHARS]'): 1,
     ('api/routes/health.py', 'dict', 'shown'): 3,
+    ('api/routes/local_repos.py', 'dict', "r.get('reason')"): 1,
     ('api/routes/mcp_servers.py', 'keyword', "'provider_error'"): 1,
     ('api/routes/mcp_servers.py', 'keyword', 'reason'): 1,
     ('api/routes/mcp_servers.py', 'keyword', "response['error']"): 1,
@@ -52,6 +54,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('api/routes/parsing.py', 'dict', "'max_concurrent'"): 1,
     ('api/routes/parsing.py', 'dict', "'memory'"): 1,
     ('api/routes/parsing.py', 'dict', 'DOCLING_UNAVAILABLE_REASON'): 1,
+    ('api/routes/parsing.py', 'dict', "'parse_pool'"): 1,  # the 429's error detail; the indexing side shows the capacity wait
     ('api/routes/toolsets.py', 'keyword', "'auth_failed'"): 1,
     ('api/routes/toolsets.py', 'keyword', "'missing_parameters'"): 1,
     ('api/routes/toolsets.py', 'keyword', "'provider_error'"): 1,
@@ -142,8 +145,16 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', "'too few valid words'"): 1,
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', "f'raster failed: {e!r}'"): 1,
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', 'hard_reject_reason'): 1,
+    ('modules/parsers/pdf/page_ocr.py', 'dict', "'model_returned_no_text'"): 1,  # a log line's field, never a record's
     ('modules/parsers/pptx/chat_presentation.py', 'attribute', 'reason'): 1,
-    ('modules/pipeline/coordinator.py', 'keyword', 'reason'): 2,
+    ('modules/pipeline/coordinator.py', 'keyword', 'reason'): 3,
+    # the owed duplicate copies' enrichment outcome (a copy is COMPLETED, indexed: the reason says why its enrichment is skipped, failed or
+    # given up, never a wait, so the UI hides it while the record is queued or in progress)
+    ('modules/pipeline/followers.py', 'dict', 'None'): 1,
+    ('modules/pipeline/followers.py', 'dict', "document.get('reason')"): 1,
+    ('modules/pipeline/followers.py', 'subscript', 'ENRICHMENT_FAILED'): 1,
+    ('modules/pipeline/followers.py', 'subscript', 'None'): 1,
+    ('modules/pipeline/followers.py', 'subscript', 'reason'): 1,
     ('modules/pipeline/models.py', 'keyword', 'None'): 1,
     ('modules/pipeline/models.py', 'keyword', 'reason'): 4,
     ('modules/pipeline/models.py', 'keyword', "reason or f'Waiting for {MODEL_BUDGET}: the model gateway refused the call for budget'"): 1,
@@ -328,6 +339,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'no_stage_state'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'no_virtual_record_id'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'not_found'"): 1,
+    ('services/messaging/kafka/handlers/record.py', 'keyword', "'not_indexed'"): 1,  # chat content's dropped event; a log note, never a record's
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'org_deleted'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'parse_now_refused'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'queued_copies_release_failed'"): 1,

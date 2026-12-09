@@ -60,6 +60,7 @@ from app.connectors.sources.localKB.handlers.kh_merge import key_for, sort_order
 from app.core.db import writes_refused
 from app.core.org_context import (
     MissingOrgContext,
+    current_org_id,
     org_optional,
     require_system,
     system_unscoped,
@@ -332,6 +333,7 @@ from app.services.graph_db.conditions import (
     EdgeSpec,
     check_conditions,
 )
+from app.services.graph_db.copy_fence import CopyFenceError
 from app.services.graph_db.dated_scope import (
     DatedRow,
     frozen_filters,
@@ -358,8 +360,13 @@ from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_DUE_AT_FIELD,
     DUPLICATE_RECONCILE_GRACE_MS,
     DUPLICATE_RECONCILE_PENDING_FIELD,
+    DUPLICATE_RECONCILE_TOKEN_FIELD,
+    EXTRACTION_WAITING_KINDS,
     FOLDER_CHANGED_DURING_DELETE_MESSAGE,
     MAX_INDEXED_COPIES_PER_ITEM,
+    OWED_FIELDS,
+    OWED_MARKER_FIELDS,
+    OWED_SINCE_FIELD,
     REF_LINKS_PER_DOC,
     STRICT_SCOPE_FILTER_KEY,
     UNSUPPORTED_PAGE_FIELDS,
@@ -373,8 +380,16 @@ from app.services.graph_db.interface.graph_db_provider import (
     WaitingRecordPage,
     _distinct_connector_types,
     _unsupported_container_filters,
-    promoted_duplicate_extraction_status,
+    copy_enrichment_fields,
+    next_reconcile_token,
+    other_owed_marker,
+    refuse_key_field,
     requested_scope_ids,
+)
+from app.services.graph_db.property_projection_queries import (
+    CHANGE_INDEX_FIELDS,
+    build_records_needing_projection_aql,
+    build_records_updated_since_aql,
 )
 from app.services.graph_db.push_claim import (
     KB_DELETING_STATUS,
@@ -426,6 +441,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 
     from app.modules.retrieval.record_query.pushdown import Pushdown, PushedFacts
+    from app.services.graph_db.copy_fence import CopyFence
 
 # Constants for ArangoDB document ID format
 ARANGO_ID_PARTS_COUNT = 2  # ArangoDB document IDs are in format "collection/key"
@@ -506,6 +522,8 @@ def _aql_kb_edge_role_ok(edge: str) -> str:
 _TEAM_GRANT_ROLE_AQL = aql_team_grant_role("team_grant", "team_member")
 
 _WRITE_CONFLICT_ATTEMPTS = 6
+# What a duplicate copy and its twin's reconcile bookkeeping write that an older release's record schema does not declare.
+_OWED_SCHEMA_FIELDS = (*sorted(OWED_MARKER_FIELDS), DUPLICATE_RECONCILE_TOKEN_FIELD)
 # Candidates per permitted-records query; see _walk_permitted_windows.
 _PERMITTED_WALK_CHUNK = 100
 _RECORDS_ORG_KEY_INDEX = "records_org_key"
@@ -1299,6 +1317,8 @@ _STAGE_STATE_INDEXES: tuple[tuple[str, ...], ...] = (
     ("virtualRecordId", "rev"),
     ("connectorId",),
 )
+# The coordinator republishes follower jobs of terminal states whose ``followersDue`` still stands.
+_STAGE_STATE_FOLLOWERS_FIELDS = ["followersDue", "updatedAtMs"]
 # A stage retry pages a connector's states in one status by key; named, so the query can
 # hint it over the primary index, which would also serve `_key > @after` but scan every
 # connector's states.
@@ -1310,6 +1330,46 @@ _STAGE_STATE_PAGE_INDEX = "stage_state_connector_stage_status_key"
 # otherwise takes and then filters every completed record of the connector.
 _INDEXED_SINCE_INDEX = "records_connector_status_indexed_at"
 _STAGE_STATE_PAGE_FIELDS = ["connectorId", "stage", "status", "_key"]
+
+
+def owed_due_index_name(due_field: str) -> str:
+    """Named, so the page query can hint it over the ``(orgId, connectorId, indexingStatus, _key)`` index the optimizer prefers."""
+    return f"records_{due_field.lower()}_page"
+
+
+EXTRACTION_WAITING_INDEXES = {
+    "queued": ("records_extraction_waiting", ["orgId", "indexingStatus", "extractionStatus", "_key"]),
+    "deferred": ("records_extraction_deferred_waiting", ["orgId", "indexingStatus", "extractionDeferred", "extractionStatus", "_key"]),
+}
+
+
+def _extraction_waiting_aql(kind: str) -> str:
+    """The keyset page of ``get_extraction_waiting_page``: one range seek of the set's persistent index (every attribute but the key bound by an
+    equality), read in its order."""
+    name, fields = EXTRACTION_WAITING_INDEXES[kind]
+    state = "doc.extractionStatus == 'QUEUED'" if kind == "queued" else "doc.extractionDeferred == true AND doc.extractionStatus == 'NOT_STARTED'"
+    sort = ", ".join(f"doc.{f}" for f in fields)
+    return f"""
+            FOR doc IN @@collection OPTIONS {{ indexHint: "{name}", forceIndexHint: true }}
+                FILTER doc.orgId == @org AND doc.indexingStatus == 'COMPLETED' AND {state} AND doc._key > @after
+                SORT {sort}
+                LIMIT @limit
+                RETURN doc
+            """
+
+
+def _owed_due_aql(due_field: str) -> str:
+    """The keyset page of owed copies whose due time has come: one range seek on the sparse ``(orgId, dueAt)`` index (a sparse index is used only while every indexed attribute has a bound, so the key is not part of it)."""
+    return f"""
+            FOR doc IN @@collection OPTIONS {{ indexHint: "{owed_due_index_name(due_field)}", forceIndexHint: true }}
+                FILTER doc.orgId == @org AND doc.{due_field} >= @after_due AND doc.{due_field} <= @due
+                    AND [doc.{due_field}, doc._key] > [@after_due, @after_key]
+                SORT doc.{due_field}, doc._key
+                LIMIT @limit
+                RETURN doc
+            """
+
+
 # Blocks per batch when deleting a connector's or a record set's blocks.
 BLOCK_DELETE_BATCH_SIZE = 1000
 
@@ -1795,6 +1855,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             stages, _STAGE_STATE_PAGE_FIELDS, name=_STAGE_STATE_PAGE_INDEX
         ):
             raise RuntimeError(f"could not ensure the index {_STAGE_STATE_PAGE_FIELDS} on '{stages}'")
+        if not await client.ensure_persistent_index(stages, _STAGE_STATE_FOLLOWERS_FIELDS, sparse=True):
+            raise RuntimeError(f"could not ensure the index {_STAGE_STATE_FOLLOWERS_FIELDS} on '{stages}'")
 
     async def _ensure_edge_definitions_up_to_date(self, graph_name: str) -> None:
         """Ensure existing graph edge definitions include all declared vertex collections.
@@ -1900,6 +1962,19 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 if not await self.http_client.ensure_persistent_index(collection, list(fields)):
                     # Not fatal for the schema (it would hold every service's start for one feature's index); the next start retries it.
                     self.logger.error("The index %s on collection '%s' was not created", list(fields), collection)
+        # Owed-enrichment due times of duplicate copies: keyset pages by (dueAt, key), owed rows only (a sparse index leaves out a settled
+        # copy, which has no due time); and indexed records whose classification has not run: keyset pages by (org, indexing status,
+        # extraction state, key), the deferred one sparse. Built in the background: a foreground build holds the collection's exclusive
+        # lock, so every record write would wait for it on the first start after an upgrade. Their reads hint the index, so one that was
+        # not built is an error (the next start builds it again).
+        record_indexes = [(["orgId", due], True, owed_due_index_name(due)) for _marker, due in OWED_FIELDS.values()] + [
+            (fields, kind == "deferred", name) for kind, (name, fields) in EXTRACTION_WAITING_INDEXES.items()
+        ]
+        for fields, sparse, name in record_indexes:
+            if not await self.http_client.ensure_persistent_index(
+                CollectionNames.RECORDS.value, fields, sparse=sparse, name=name, in_background=True,
+            ):
+                self.logger.error("The index %s on collection '%s' was not created", name, CollectionNames.RECORDS.value)
         # The link of a connector is found, repointed and removed by its connector id.
         await self.http_client.ensure_persistent_index(CollectionNames.AUTHENTICATED_AS.value, ["connectorId"])
         # ==================== TAXONOMY INDEXES ====================
@@ -1963,6 +2038,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             await self.http_client.ensure_persistent_index(CollectionNames.USER_APP_RELATION.value, fields)
         await self.http_client.ensure_persistent_index(
             CollectionNames.STAGE_STATES.value, _STAGE_STATE_PAGE_FIELDS, name=_STAGE_STATE_PAGE_INDEX
+        )
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.STAGE_STATES.value, _STAGE_STATE_FOLLOWERS_FIELDS, sparse=True
         )
         # SPARSE: recordLinks.recordGroupId, the late-write sweep's lookup of a deleted
         # connector's links (the edge index covers only _from and _to).
@@ -2391,6 +2469,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         await self.http_client.ensure_persistent_index(
             CollectionNames.PEOPLE.value, ["orgId", "sourceKey"], unique=True, sparse=True,
         )
+
+        # One source account per (org, connector, source user id); its key is derived from the same three. By address for
+        # linking, by connector for deletion.
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.SOURCE_ACCOUNTS.value, ["orgId", "connectorId", "sourceUserId"], unique=True,
+        )
+        await self.http_client.ensure_persistent_index(CollectionNames.SOURCE_ACCOUNTS.value, ["email"])
+        await self.http_client.ensure_persistent_index(CollectionNames.SOURCE_ACCOUNTS.value, ["connectorId"])
 
         # UNIQUE: entityRelations (_from, _to, edgeType) closes the UPSERT race of
         # _upsert_entity_relations. Not sparse: edgeType is required by the schema.
@@ -4273,6 +4359,49 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         return found[:limit]
 
     @override
+    async def stage_state_followers_cas(
+        self,
+        key: str,
+        *,
+        expected_attempt: int,
+        expected_after_key: str | None,
+        after_key: str | None,
+        clear_due: bool,
+    ) -> bool:
+        patch = "{ followersDue: null, followersAfterKey: null }" if clear_due else "{ followersAfterKey: @after_key }"
+        try:
+            rows = await self._stage_aql(
+                f"""
+                FOR doc IN @@collection
+                    FILTER doc._key == @key AND doc.attempt == @attempt AND doc.followersDue == true
+                        AND doc.followersAfterKey == @expected_after
+                    UPDATE doc WITH {patch} IN @@collection OPTIONS {{ keepNull: false }}
+                    RETURN 1
+                """,
+                {"key": key, "attempt": expected_attempt, "expected_after": expected_after_key,
+                 **({} if clear_due else {"after_key": after_key})},
+            )
+        except ArangoQueryError as exc:
+            if exc.error_num == ARANGO_CONFLICT:
+                return False
+            raise
+        return bool(rows)
+
+    @override
+    async def stage_states_followers_due(self, updated_before_ms: int, limit: int) -> list[dict[str, Any]]:
+        rows = await self._stage_aql(
+            """
+            FOR doc IN @@collection
+                FILTER doc.followersDue == true AND doc.updatedAtMs < @before
+                SORT doc.updatedAtMs ASC
+                LIMIT @limit
+                RETURN doc
+            """,
+            {"before": updated_before_ms, "limit": limit},
+        )
+        return [self._stage_doc_from_arango(row) for row in rows]
+
+    @override
     async def stage_states_delete_for_virtual_records(self, virtual_record_ids: list[str]) -> int:
         ids = sorted({vrid for vrid in virtual_record_ids if vrid})
         if not ids:
@@ -4525,6 +4654,132 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             binds,
         )
         return [key for key in rows if isinstance(key, str)]
+
+    # ==================== Duplicate copies that owe enrichment ====================
+
+    @staticmethod
+    def _owed_fields(stage: str) -> tuple[str, str]:
+        try:
+            return OWED_FIELDS[stage]
+        except KeyError:
+            raise ValueError(f"unknown enrichment stage {stage!r}") from None
+
+    async def _owed_aql(self, query: str, bind_vars: dict[str, Any]) -> list[Any]:
+        if self.http_client is None:
+            raise RuntimeError("ArangoDB client is not connected")
+        return await self.http_client.execute_aql(query, {"@collection": CollectionNames.RECORDS.value, **bind_vars})
+
+    @override
+    async def owed_copies_for_revision(
+        self, org_id: str, virtual_record_id: str, rev: str, stage: str, after_key: str, limit: int
+    ) -> list[dict[str, Any]]:
+        marker, _due = self._owed_fields(stage)
+        rows = await self._owed_aql(
+            f"""
+            FOR doc IN @@collection
+                FILTER doc.virtualRecordId == @vrid AND doc.orgId == @org AND doc.contentRev == @rev
+                    AND doc.{marker} == true AND doc._key > @after
+                SORT doc._key
+                LIMIT @limit
+                RETURN doc
+            """,
+            {"vrid": virtual_record_id, "org": org_id, "rev": rev, "after": after_key, "limit": limit},
+        )
+        return list(rows or [])
+
+    @override
+    async def get_extraction_waiting_page(self, org_id: str, kind: str, after_key: str | None, limit: int) -> list[dict[str, Any]]:
+        if kind not in EXTRACTION_WAITING_KINDS:
+            raise ValueError(f"get_extraction_waiting_page pages {EXTRACTION_WAITING_KINDS}, not {kind!r}")
+        rows = await self._owed_aql(_extraction_waiting_aql(kind), {"org": org_id, "after": after_key or "", "limit": limit})
+        return list(rows or [])
+
+    @override
+    async def owed_copies_due(
+        self, org_id: str, stage: str, due_at_or_before_ms: int, after: tuple[int, str] | None, limit: int
+    ) -> list[dict[str, Any]]:
+        _marker, due = self._owed_fields(stage)
+        after_due, after_key = after if after is not None else (-1, "")
+        rows = await self._owed_aql(
+            _owed_due_aql(due),
+            {"org": org_id, "due": due_at_or_before_ms, "after_due": after_due, "after_key": after_key, "limit": limit},
+        )
+        return list(rows or [])
+
+    @override
+    async def settle_owed_copy(
+        self, record_id: str, rev: str, stage: str, fields: dict[str, Any], *, keep_marker: bool = False,
+        expected_due_ms: int | None = None, fence_due: bool = False,
+    ) -> bool:
+        marker, due = self._owed_fields(stage)
+        removed = {due: None} if keep_marker else {marker: None, due: None}
+        # FILTER + UPDATE in one statement; a concurrent writer of the same document fails with a write-write conflict. That is retried: a
+        # conflict is not a fence mismatch (a copy left with its marker and no due time is never visited again), and one that outlasts the
+        # retries raises, so the caller defers the copy. The removal needs keepNull false.
+        try:
+            rows = await self._retry_write_conflicts(lambda: self._owed_aql(
+                f"""
+                FOR doc IN @@collection
+                    FILTER doc._key == @key AND doc.orgId == @org AND doc.indexingStatus == 'COMPLETED'
+                        AND (doc.contentRev == @rev OR (@rev == '' AND doc.contentRev == null)) AND doc.{marker} == true AND (!@fence_due OR doc.{due} == @expected_due)
+                    UPDATE doc WITH MERGE(@fields, @removed, (!@keep AND doc.{other_owed_marker(stage)} == null) ? {{ {OWED_SINCE_FIELD}: null }} : {{}})
+                        IN @@collection OPTIONS {{ keepNull: false }}
+                    RETURN 1
+                """,
+                {"key": record_id, "org": current_org_id(), "rev": rev, "fields": waiting_marked(CollectionNames.RECORDS.value, fields), "removed": removed, "expected_due": expected_due_ms, "fence_due": fence_due,
+                 "keep": keep_marker},
+            ), None)
+        except ArangoQueryError as exc:
+            if exc.error_num == ARANGO_CONFLICT:
+                raise GraphLockUnavailableError("the owed-copy write kept conflicting with another writer") from exc
+            raise
+        return bool(rows)
+
+    @override
+    async def set_owed_due_time(
+        self, record_id: str, rev: str, stage: str, due_at_ms: int | None, *, expected_due_ms: int | None = None,
+        fence_due: bool = False,
+    ) -> bool:
+        marker, due = self._owed_fields(stage)
+        try:
+            rows = await self._retry_write_conflicts(lambda: self._owed_aql(
+                f"""
+                FOR doc IN @@collection
+                    FILTER doc._key == @key AND doc.orgId == @org
+                        AND (doc.contentRev == @rev OR (@rev == '' AND doc.contentRev == null)) AND doc.{marker} == true
+                        AND (!@fence_due OR doc.{due} == @expected_due)
+                    UPDATE doc WITH {{ {due}: @due }} IN @@collection OPTIONS {{ keepNull: false }}
+                    RETURN 1
+                """,
+                {"key": record_id, "org": current_org_id(), "rev": rev, "due": due_at_ms, "expected_due": expected_due_ms, "fence_due": fence_due},
+            ), None)
+        except ArangoQueryError as exc:
+            if exc.error_num == ARANGO_CONFLICT:
+                raise GraphLockUnavailableError("the owed-copy write kept conflicting with another writer") from exc
+            raise
+        return bool(rows)
+
+    @override
+    async def remove_orphan_owed_markers(self, record_id: str, rev: str) -> bool:
+        names = [name for pair in OWED_FIELDS.values() for name in pair]
+        has_any = " OR ".join(f"doc.{name} != null" for name in names)
+        try:
+            rows = await self._retry_write_conflicts(lambda: self._owed_aql(
+                f"""
+                FOR doc IN @@collection
+                    FILTER doc._key == @key AND doc.orgId == @org AND ({has_any})
+                        AND doc.indexingStatus != 'COMPLETED'
+                        AND (doc.contentRev == @rev OR (@rev == '' AND doc.contentRev == null))
+                    UPDATE doc WITH @removed IN @@collection OPTIONS {{ keepNull: false }}
+                    RETURN 1
+                """,
+                {"key": record_id, "org": current_org_id(), "rev": rev, "removed": dict.fromkeys([*names, OWED_SINCE_FIELD])},
+            ), None)
+        except ArangoQueryError as exc:
+            if exc.error_num == ARANGO_CONFLICT:
+                raise GraphLockUnavailableError("the owed-copy write kept conflicting with another writer") from exc
+            raise
+        return bool(rows)
 
     async def get_existing_record_keys(
         self,
@@ -4788,6 +5043,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         try:
             if not nodes:
                 return True
+            nodes = [await self._owed_fields_only_if_accepted(collection, node) for node in nodes]
 
             # Translate nodes from generic format to ArangoDB format
             arango_nodes = [waiting_marked(collection, n) for n in self._translate_nodes_to_arango(nodes)]
@@ -5006,6 +5262,40 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         except Exception:
             raise
 
+    _OWED_SCHEMA_RECHECK_S = 15.0
+    _owed_schema_accepted = False
+    _owed_schema_recheck_at = 0.0
+
+    def has_owed_copy_schema_gate(self) -> bool:
+        return True
+
+    async def accepts_owed_copy_fields(self) -> bool:
+        """See the interface. Read from the live ``records`` schema (not this process's own): a yes is kept, a no is read again after a few seconds,
+        so a replica that started before the schema was widened starts writing the fields once it is. Only a schema that was read and does not
+        declare the fields answers no; a read that fails raises (the caller's attach or promotion is retried), because a copy written without its
+        owed markers is never settled."""
+        if self._owed_schema_accepted:
+            return True
+        now = time.monotonic()
+        if now < self._owed_schema_recheck_at:
+            return False
+        schema = await self.http_client.get_collection_schema(CollectionNames.RECORDS.value)
+        rule = schema.get("rule") if isinstance(schema, dict) else None
+        properties = rule.get("properties") if isinstance(rule, dict) else None
+        # No validation schema, or one that does not name properties, refuses nothing.
+        accepted = not isinstance(properties, dict) or all(name in properties for name in _OWED_SCHEMA_FIELDS)
+        if accepted:
+            self._owed_schema_accepted = True
+        else:
+            self._owed_schema_recheck_at = now + self._OWED_SCHEMA_RECHECK_S
+        return accepted
+
+    async def _owed_fields_only_if_accepted(self, collection: str, fields: dict[str, Any]) -> dict[str, Any]:
+        """``fields`` without the reconcile token while the live schema does not declare it (the bookkeeping the token fences is then as before)."""
+        if collection != CollectionNames.RECORDS.value or DUPLICATE_RECONCILE_TOKEN_FIELD not in fields or await self.accepts_owed_copy_fields():
+            return fields
+        return {k: v for k, v in fields.items() if k != DUPLICATE_RECONCILE_TOKEN_FIELD}
+
     _RECORD_GROUP_WALK_FIELDS = ["orgId", "recordGroupId", "_key"]
 
     async def ensure_record_group_walk_index(self) -> None:
@@ -5038,6 +5328,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         Returns:
             bool: True if successful
         """
+        updates = await self._owed_fields_only_if_accepted(collection, updates)
         try:
             updates = waiting_marked(collection, updates)
             if collection == CollectionNames.RECORDS.value and _scope_changed_keys([{**updates, "_key": key}]):
@@ -6718,6 +7009,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         Returns:
             int: Number of nodes removed
         """
+        refuse_key_field(field)
         query = f"""
         FOR doc IN {collection}
             FILTER doc.{field} == @value
@@ -8137,6 +8429,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """See :meth:`IGraphDBProvider.update_node_fields_if_match`."""
         if not expected:
             raise ValueError("update_node_fields_if_match needs an expectation")
+        updates = await self._owed_fields_only_if_accepted(collection, updates)
         if clock_at_most is not None and transaction is not None:
             raise ValueError("update_node_fields_if_match: clock_at_most is checked in a transaction of its own on ArangoDB, not in the caller's")
         bind_vars: dict[str, Any] = {"@collection": collection, "key": key, "updates": dict(waiting_marked(collection, updates))}
@@ -8493,6 +8786,71 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         return await self.update_node_fields_if(
             key, CollectionNames.RECORDS.value, {"recordProps": dict(values), **controls}, conditions,
             transaction, replace_objects=True,
+        )
+
+    async def get_records_updated_since(
+        self,
+        connector_id: str,
+        org_id: str,
+        *,
+        since: int | float,
+        after_id: str,
+        props_hash: str,
+        props_gen: int,
+        limit: int,
+        transaction: str | None = None,
+    ) -> list[dict]:
+        """See :meth:`IGraphDBProvider.get_records_updated_since`."""
+        rows = await self.http_client.execute_aql(
+            build_records_updated_since_aql(),
+            bind_vars={
+                "connector_id": connector_id, "org_id": org_id, "since": since, "after_id": after_id,
+                "props_hash": props_hash, "props_gen": props_gen, "limit": max(1, int(limit)),
+            },
+            txn_id=transaction,
+        )
+        return [dict(row) for row in rows or []]
+
+    async def get_records_needing_projection(
+        self,
+        connector_id: str,
+        org_id: str,
+        *,
+        after_key: str | None,
+        props_hash: str,
+        props_gen: int,
+        limit: int,
+        transaction: str | None = None,
+    ) -> list[dict]:
+        """See :meth:`IGraphDBProvider.get_records_needing_projection`."""
+        bind_vars: dict[str, Any] = {
+            "connector_id": connector_id, "org_id": org_id, "props_hash": props_hash,
+            "props_gen": props_gen, "limit": max(1, int(limit)),
+        }
+        if after_key:
+            bind_vars["after_key"] = after_key
+        rows = await self.http_client.execute_aql(
+            build_records_needing_projection_aql(has_after_key=bool(after_key)),
+            bind_vars=bind_vars,
+            txn_id=transaction,
+        )
+        return [dict(row) for row in rows or []]
+
+    async def ensure_record_change_index(self) -> None:
+        """See :meth:`IGraphDBProvider.ensure_record_change_index`. Built in the background: a foreground build
+        of an index over every record holds writes to the collection for as long as it takes."""
+        if not await self.http_client.ensure_persistent_index(
+            CollectionNames.RECORDS.value, list(CHANGE_INDEX_FIELDS), in_background=True,
+        ):
+            raise RuntimeError("Could not create the record change index")
+
+    async def record_change_index_online(self) -> bool:
+        """See :meth:`IGraphDBProvider.record_change_index_online`."""
+        indexes = await self.http_client.get_indexes(CollectionNames.RECORDS.value)
+        return any(
+            index.get("type") == "persistent" and index.get("fields") == list(CHANGE_INDEX_FIELDS)
+            and not index.get("isBuilding") and not index.get("sparse")
+            for index in indexes
         )
 
     async def create_node_if_absent(
@@ -9214,9 +9572,17 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             FILTER edge._to == vertex._id
                                 AND edge.role == 'OWNER'
                                 AND edge.type == 'USER'
-                            LET user_key = SPLIT(edge._from, '/')[1]
-                            LET user = DOCUMENT('{CollectionNames.USERS.value}', user_key)
-                            FILTER user.userId == @user_id
+                            // the owner is the user, or a source account the user is linked to in this connector
+                            LET holder = DOCUMENT(edge._from)
+                            FILTER holder != null AND (
+                                (IS_SAME_COLLECTION('{CollectionNames.USERS.value}', holder) AND holder.userId == @user_id)
+                                OR (IS_SAME_COLLECTION('{CollectionNames.SOURCE_ACCOUNTS.value}', holder) AND holder.state != 'withdrawn' AND LENGTH(
+                                    FOR l IN {CollectionNames.AUTHENTICATED_AS.value}
+                                        FILTER l._to == holder._id AND l.connectorId == @connector_id
+                                        LET me = DOCUMENT(l._from)
+                                        FILTER me != null AND me.userId == @user_id
+                                        LIMIT 1
+                                        RETURN 1) > 0))
                             LIMIT 1
                         RETURN record
             """
@@ -9734,21 +10100,19 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,
-        org_id: str | None = None,
+        org_id: str,
     ) -> dict[str, User]:
         """See :meth:`IGraphDBProvider.get_users_by_emails`."""
         wanted = list(dict.fromkeys(e.lower() for e in emails if e))
         if not wanted:
             return {}
-        scoped = org_id is not None
-        org_filter = "FILTER user.orgId == @org_id" if scoped else ""
-        bind_vars = {"emails": wanted, **({"org_id": org_id} if scoped else {})}
+        bind_vars = {"emails": wanted, "org_id": org_id}
         # LOWER(user.email) keeps matching case-insensitive, which no index on
         # users.email can serve; one scan per call instead of one per address.
         query = f"""
         FOR user IN {CollectionNames.USERS.value}
             FILTER LOWER(user.email) IN @emails
-            {org_filter}
+            FILTER user.orgId == @org_id
             RETURN user
         """
         try:
@@ -10378,7 +10742,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FILTER edge.sourceUserId != null
                 LET user = DOCUMENT(edge._from)
                 FILTER user != null AND user.orgId == @org_id
-                RETURN {{ id: user._key, sourceUserId: edge.sourceUserId }}
+                RETURN {{ id: user._key, sourceUserId: edge.sourceUserId, email: user.email }}
         """
         return await self.http_client.execute_aql(
             query, bind_vars={"connector_id": connector_id, "org_id": org_id}, txn_id=transaction
@@ -12292,6 +12656,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         virtual_record_id: str | None = None,
         transaction: str | None = None,
         reason: str | None = None,
+        *,
+        entities_owed: bool = False,
     ) -> int:
         """
         Find all QUEUED duplicate records with the same md5 hash and update their status.
@@ -12353,16 +12719,6 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 self.logger.debug(f"Record {record_id} missing orgId, skipping queued duplicate update")
                 return 0
 
-            extraction_status = promoted_duplicate_extraction_status(
-                new_indexing_status, ref_record
-            )
-            if extraction_status is None:
-                self.logger.info(
-                    "Record %s is indexed but its enrichment has not ended; its queued duplicates wait",
-                    record_id,
-                )
-                return 0
-
             # Find all queued duplicate records directly from RECORDS collection
             query = f"""
             FOR record IN {CollectionNames.RECORDS.value}
@@ -12419,6 +12775,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 ),
             )
 
+            owed_markers = await self.accepts_owed_copy_fields()
             for queued_record in queued_records:
                 doc = dict(queued_record)
                 record_key = doc.get("_key") or doc.get("id")
@@ -12432,7 +12789,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     "lastIndexTimestamp": current_timestamp,
                     "isDirty": False,
                     "virtualRecordId": virtual_record_id,
-                    "extractionStatus": extraction_status,
+                    # The status and the owed-enrichment markers are one write: a copy is searchable
+                    # as soon as its twin is indexed, and carries what it still owes from then on.
+                    **copy_enrichment_fields(
+                        new_indexing_status, ref_record, current_timestamp, entities_owed=entities_owed,
+                        owed_markers=owed_markers,
+                    ),
                     **run_reference({}, WriteKind.STATUS_VAR, current_timestamp, status=new_indexing_status),
                     **(parser_plan or {}).get(record_key, {}),
                 }
@@ -12446,10 +12808,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # The reference's bookkeeping goes first: a crash between the two writes leaves a pending marker that finds no
             # copies, never copies promoted with nothing to trigger their taxonomy. Only an indexed primary has anything to copy.
             if new_indexing_status in _RECONCILED_STATUSES:
+                # The token only while the live schema declares it, by the same answer the copies' payload was built with (a write that
+                # carried it against a narrow schema would be refused, or widen the schema mid-call and leave the payload without markers).
                 bookkeeping_ok = await self.batch_update_nodes([{
                     "id": record_id,
                     DUPLICATE_RECONCILE_PENDING_FIELD: True,
                     DUPLICATE_RECONCILE_ATTEMPTS_FIELD: 0,
+                    **({DUPLICATE_RECONCILE_TOKEN_FIELD: next_reconcile_token(ref_record)} if owed_markers else {}),
                     DUPLICATE_RECONCILE_DUE_AT_FIELD: current_timestamp + DUPLICATE_RECONCILE_GRACE_MS,
                 }], CollectionNames.RECORDS.value, transaction)
                 if not bookkeeping_ok:
@@ -12462,6 +12827,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             return promoted
 
+        except RecordSchemaNarrowError:
+            raise        # the schema was narrower than the payload at the write: its owner runs the promotion again, a -1 would leave the copies QUEUED
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="update_queued_duplicates_status")
@@ -12533,15 +12900,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             FOR vertex IN 0..8 OUTBOUND @node_key @@inherit_collection
                 FOR edge IN @@edge_collection
                     FILTER edge._to == vertex._id
-                    FOR user IN @@user_collection
-                        FILTER user._id == edge._from
-                        LIMIT 1
-                        RETURN user
+                    // a source account the connector acts as holds a grant like a synced user
+                    LET user = DOCUMENT(edge._from)
+                    FILTER user != null AND (IS_SAME_COLLECTION("users", user) OR (IS_SAME_COLLECTION("sourceAccounts", user) AND user.state != "withdrawn"))
+                    LIMIT 1
+                    RETURN user
             """
             bind_vars = {
                 "@inherit_collection": CollectionNames.INHERIT_PERMISSIONS.value,
                 "@edge_collection": CollectionNames.PERMISSION.value,
-                "@user_collection": CollectionNames.USERS.value,
                 "node_key": node_key
             }
 
@@ -12583,14 +12950,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             FOR vertex IN 0..8 OUTBOUND @node_key @@inherit_collection
                 FOR edge IN @@edge_collection
                     FILTER edge._to == vertex._id
-                    FOR user IN @@user_collection
-                        FILTER user._id == edge._from
-                        RETURN DISTINCT user
+                    LET user = DOCUMENT(edge._from)
+                    FILTER user != null AND (IS_SAME_COLLECTION("users", user) OR (IS_SAME_COLLECTION("sourceAccounts", user) AND user.state != "withdrawn"))
+                    RETURN DISTINCT user
             """
             bind_vars = {
                 "@inherit_collection": CollectionNames.INHERIT_PERMISSIONS.value,
                 "@edge_collection": CollectionNames.PERMISSION.value,
-                "@user_collection": CollectionNames.USERS.value,
                 "node_key": node_key
             }
 
@@ -12655,8 +13021,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FILTER edge._to == vertex._id
                     FILTER edge.role == 'OWNER'
                     FILTER edge.type == 'USER'
-                    LET user_key = SPLIT(edge._from, '/')[1]
-                    LET user = DOCUMENT('{CollectionNames.USERS.value}', user_key)
+                    LET user = DOCUMENT(edge._from)
+                    FILTER user != null AND (IS_SAME_COLLECTION('{CollectionNames.USERS.value}', user)
+                        OR IS_SAME_COLLECTION('{CollectionNames.SOURCE_ACCOUNTS.value}', user))
                     LIMIT 1
                     RETURN user.email
             """
@@ -13316,42 +13683,99 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         connector_id: str,
         org_id: str,
         transaction: str | None = None,
+        *,
+        target_collection: str = CollectionNames.USERS.value,
     ) -> None:
-        # _key = connector_id keeps exactly one link per connector instance; UPSERT repoints on re-auth.
+        # _key = connector_id keeps exactly one link per connector instance; UPSERT repoints on re-auth. A directory link
+        # has a key of its own, so neither this nor remove_authenticated_as touches one. The empty update writes the user, so a
+        # concurrent delete conflicts instead of being missed: a deactivated user (isActive false; a missing field is a live user)
+        # keeps no authenticator link and gets none.
         ts = get_epoch_timestamp_in_ms()
-        # One link per connector: a copy an older absorb left under a random key would keep pointing at the old
-        # source account, and every access read finds links by connectorId. The drop comes first, so a failure
-        # between the two statements leaves no stale link rather than two.
+        users = CollectionNames.USERS.value
+        # One authenticator link per connector: a copy an older absorb left under a random key would keep pointing at
+        # the old source account, and every access read finds links by connectorId. Directory links (a ``via`` other
+        # than the authenticator's) are not copies and stay. The drop comes first, so a failure between the two
+        # statements leaves no stale link rather than two.
         await self.execute_query(
             f"""
             FOR link IN {CollectionNames.AUTHENTICATED_AS.value}
                 FILTER link.connectorId == @connectorId AND link._key != @connectorId
+                    AND (link.via == null OR link.via == "authenticator")
                 REMOVE link IN {CollectionNames.AUTHENTICATED_AS.value}
             """,
             bind_vars={"connectorId": connector_id},
             transaction=transaction,
         )
+        # One statement: the user stays written until the link write commits, so a delete between the two cannot be missed.
         query = f"""
-        UPSERT {{ connectorId: @connectorId }}
-        INSERT {{
-            _key: @connectorId, _from: @from, _to: @to,
-            connectorId: @connectorId, orgId: @orgId,
-            createdAtTimestamp: @ts, updatedAtTimestamp: @ts
-        }}
-        UPDATE {{ _from: @from, _to: @to, orgId: @orgId, updatedAtTimestamp: @ts }}
-        IN {CollectionNames.AUTHENTICATED_AS.value}
+        LET user = FIRST(FOR x IN {users} FILTER x._key == @creatorKey UPDATE x WITH {{}} IN {users} RETURN NEW)
+        LET live = user == null OR user.isActive != false
+        FOR i IN (live ? [1] : [])
+            UPSERT {{ _key: @connectorId }}
+            INSERT MERGE({{
+                _key: @connectorId, _from: @from, _to: @to,
+                connectorId: @connectorId, orgId: @orgId,
+                createdAtTimestamp: @ts, updatedAtTimestamp: @ts
+            }}, @via == null ? {{}} : {{ via: @via }})
+            UPDATE {{ _from: @from, _to: @to, orgId: @orgId, via: @via, updatedAtTimestamp: @ts }}
+            IN {CollectionNames.AUTHENTICATED_AS.value} OPTIONS {{ keepNull: false }}
+        RETURN live
         """
-        await self.execute_query(
+        written = await self.execute_query(
             query,
             bind_vars={
+                "creatorKey": creator_key,
                 "connectorId": connector_id,
                 "from": f"{CollectionNames.USERS.value}/{creator_key}",
-                "to": f"{CollectionNames.USERS.value}/{source_user_key}",
+                "to": f"{target_collection}/{source_user_key}",
+                "via": "authenticator" if target_collection == CollectionNames.SOURCE_ACCOUNTS.value else None,
                 "orgId": org_id,
                 "ts": ts,
             },
             transaction=transaction,
         )
+        if not written:      # a deactivated user: no row, and its authenticator link goes
+            await self.remove_authenticated_as(connector_id, transaction=transaction)
+
+    async def set_directory_link(
+        self,
+        user_key: str,
+        connector_id: str,
+        email: str,
+        org_id: str,
+        transaction: str | None = None,
+    ) -> None:
+        # The empty updates write the user and the accounts, so a concurrent withdrawal or delete conflicts with this one instead of being
+        # missed. Directory links only: the authenticator link (keyed by the connector) and links without via are never touched.
+        links, users, accounts = CollectionNames.AUTHENTICATED_AS.value, CollectionNames.USERS.value, CollectionNames.SOURCE_ACCOUNTS.value
+        frm = f"{users}/{user_key}"
+        rows = await self.execute_query(f"""
+        LET user = FIRST(FOR x IN {users} FILTER x._key == @userKey AND x.orgId == @orgId UPDATE x WITH {{}} IN {users} RETURN NEW)
+        LET live = (FOR s IN {accounts}
+            FILTER s.orgId == @orgId AND s.connectorId == @connectorId AND s.email == @email
+            UPDATE s WITH {{}} IN {accounts}
+            FILTER NEW.state != 'withdrawn'
+            RETURN NEW._id)
+        // a user whose address changed since the caller read it is left as it is: the relink of its new address decides
+        LET holds = user != null AND LOWER(user.email) == LOWER(@email)
+        LET want = (holds AND user.isActive != false AND LENGTH(live) == 1) ? live[0] : null
+        LET gone = (FOR link IN {links}
+            FILTER holds AND link._from == @from AND link.connectorId == @connectorId AND link.via == 'directory' AND link._to != want
+            REMOVE link IN {links} RETURN 1)
+        RETURN want
+        """, bind_vars={"userKey": user_key, "orgId": org_id, "connectorId": connector_id, "email": email, "from": frm},
+            transaction=transaction)
+        want = rows[0] if rows else None
+        if not want:
+            return
+        ts = get_epoch_timestamp_in_ms()
+        await self.execute_query(f"""
+        UPSERT {{ _from: @from, _to: @to, connectorId: @connectorId, via: 'directory' }}
+        INSERT {{ _from: @from, _to: @to, connectorId: @connectorId, via: 'directory', orgId: @orgId,
+                  createdAtTimestamp: @ts, updatedAtTimestamp: @ts }}
+        UPDATE {{ updatedAtTimestamp: @ts }}
+        IN {links}
+        """, bind_vars={"from": frm, "to": want, "connectorId": connector_id, "orgId": org_id, "ts": ts}, transaction=transaction)
 
     async def remove_authenticated_as(
         self,
@@ -13361,6 +13785,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         query = f"""
         FOR link IN {CollectionNames.AUTHENTICATED_AS.value}
             FILTER link._key == @connectorId OR link.connectorId == @connectorId
+            FILTER link.via == null OR link.via == "authenticator"
             REMOVE link IN {CollectionNames.AUTHENTICATED_AS.value}
             RETURN OLD._key
         """
@@ -13374,6 +13799,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         # keeps it to one pass over the links.
         query = f"""
         FOR link IN {CollectionNames.AUTHENTICATED_AS.value}
+            FILTER link.via == null OR link.via == "authenticator"
             LET app = DOCUMENT('{CollectionNames.APPS.value}', link.connectorId)
             FILTER app != null AND app.type IN @appTypes
             LET listed = LENGTH(
@@ -15209,6 +15635,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 CollectionNames.SOLD_IN.value,
                 CollectionNames.MEMBER_OF.value,
                 CollectionNames.AGENT_KNOWLEDGE.value,
+                CollectionNames.SOURCE_ACCOUNTS.value,
             ]
 
             # Blocks are the bulk of a code connector. Deleted inside the
@@ -15316,6 +15743,20 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         agent_knowledge_keys or [],
                         CollectionNames.AGENT_KNOWLEDGE.value,
                         transaction=transaction,
+                    )
+
+                    # The connector's source accounts name it by connectorId; their grants and links go with them.
+                    account_keys = await self.http_client.execute_aql(
+                        f"""
+                        FOR a IN {CollectionNames.SOURCE_ACCOUNTS.value}
+                            FILTER a.connectorId == @connector_id
+                            RETURN a._key
+                        """,
+                        bind_vars={"connector_id": connector_id},
+                        txn_id=transaction,
+                    )
+                    await self.delete_nodes_and_edges(
+                        account_keys or [], CollectionNames.SOURCE_ACCOUNTS.value, transaction=transaction,
                     )
 
                     # Step 13: Delete the app itself. Gone is gone, whoever removed it.
@@ -16992,13 +17433,23 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         user_key: str,
         transaction: str | None = None
     ) -> str | None:
-        """Check user's permission role on a record."""
+        """Check user's permission role on a record: their own grant, or that of a source account they are linked to in the record's connector."""
         try:
             query = f"""
+            LET rec = DOCUMENT(@record_to)
+            LET principals = APPEND([@user_from], (
+                FOR l IN {CollectionNames.AUTHENTICATED_AS.value}
+                    FILTER l._from == @user_from AND rec != null AND l.connectorId == rec.connectorId
+                        AND STARTS_WITH(l._to, "{CollectionNames.SOURCE_ACCOUNTS.value}/")
+                    FILTER DOCUMENT(l._to).state != 'withdrawn'      // a withdrawn SourceAccount links nobody
+                    RETURN l._to
+            ))
             FOR edge IN {CollectionNames.PERMISSION.value}
                 FILTER edge._to == @record_to
-                    AND edge._from == @user_from
+                    AND edge._from IN principals
                     AND edge.type == 'USER'
+                // the strongest of the user's and the linked accounts' grants, not whichever is read first
+                SORT NOT_NULL(@role_rank[UPPER(edge.role)], 0) DESC
                 LIMIT 1
                 RETURN edge.role
             """
@@ -17007,7 +17458,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 query,
                 bind_vars={
                     "record_to": f"records/{record_id}",
-                    "user_from": f"users/{user_key}"
+                    "user_from": f"users/{user_key}",
+                    "role_rank": PERMISSION_ROLE_RANK,
                 },
                 txn_id=transaction
             )
@@ -17032,13 +17484,22 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             drive_permission_query = """
             LET user_from = CONCAT('users/', @user_key)
             LET record_from = CONCAT('records/', @record_id)
+            LET rec = DOCUMENT(record_from)
+            // the user, and a source account they are linked to in the record's connector
+            LET principals = APPEND([user_from], (
+                FOR l IN @@authenticated_as
+                    FILTER l._from == user_from AND rec != null AND l.connectorId == rec.connectorId AND STARTS_WITH(l._to, "sourceAccounts/")
+                    FILTER DOCUMENT(l._to).state != 'withdrawn'      // a withdrawn SourceAccount links nobody
+                    RETURN l._to
+            ))
 
             // 1. Check direct user permissions on the record
             LET direct_permission = FIRST(
                 FOR perm IN @@permission
                     FILTER perm._to == record_from
-                    FILTER perm._from == user_from
+                    FILTER perm._from IN principals
                     FILTER perm.type == "USER"
+                    SORT NOT_NULL(@role_rank[UPPER(perm.role)], 0) DESC
                     RETURN perm.role
             )
 
@@ -17067,6 +17528,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     "user_key": user_key,
                     "@permission": CollectionNames.PERMISSION.value,
                     "@belongs_to": CollectionNames.BELONGS_TO.value,
+                    "@authenticated_as": CollectionNames.AUTHENTICATED_AS.value,
+                    "role_rank": PERMISSION_ROLE_RANK,
                 },
                 txn_id=transaction
             )
@@ -17118,12 +17581,20 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         RETURN is_sender ? "OWNER" : "WRITER"
             ) : null
 
-            // 2. Check direct permissions
+            // 2. Check direct permissions: the user's, or a source account's they are linked to in the record's connector
+            LET rec = DOCUMENT(record_from)
+            LET principals = APPEND([user_from], (
+                FOR l IN @@authenticated_as
+                    FILTER l._from == user_from AND rec != null AND l.connectorId == rec.connectorId AND STARTS_WITH(l._to, "sourceAccounts/")
+                    FILTER DOCUMENT(l._to).state != 'withdrawn'      // a withdrawn SourceAccount links nobody
+                    RETURN l._to
+            ))
             LET direct_permission = FIRST(
                 FOR perm IN @@permission
                     FILTER perm._to == record_from
-                    FILTER perm._from == user_from
+                    FILTER perm._from IN principals
                     FILTER perm.type == "USER"
+                    SORT NOT_NULL(@role_rank[UPPER(perm.role)], 0) DESC
                     RETURN perm.role
             )
 
@@ -17139,6 +17610,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     "@records": CollectionNames.RECORDS.value,
                     "@is_of_type": CollectionNames.IS_OF_TYPE.value,
                     "@permission": CollectionNames.PERMISSION.value,
+                    "@authenticated_as": CollectionNames.AUTHENTICATED_AS.value,
+                    "role_rank": PERMISSION_ROLE_RANK,
                 },
                 txn_id=transaction
             )
@@ -28626,11 +29099,26 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                     op="find_next_queued_duplicate")
             return None
 
+    async def _copy_fence_holds(self, source_doc: str, target_doc: str, fence: CopyFence, transaction: str | None) -> bool:
+        """Both records exist and hold the revisions the fence names."""
+        rows = await self.http_client.execute_aql(
+            """
+            FOR r IN [@source_doc, @target_doc]
+                LET d = DOCUMENT(r)
+                RETURN d == null ? null : (d.contentRev || "")
+            """,
+            {"source_doc": source_doc, "target_doc": target_doc},
+            txn_id=transaction,
+        )
+        return list(rows or []) == [fence.source_rev, fence.target_rev]
+
     async def copy_document_relationships(
         self,
         source_key: str,
         target_key: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        fence: CopyFence | None = None,
     ) -> bool:
         """
         Copy all relationships (edges) from source document to target document.
@@ -28640,11 +29128,17 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             source_key: Key/ID of the source document
             target_key: Key/ID of the target document
             transaction: Optional transaction ID
+            fence: a fenced copy creates only edges the target does not have and notes the document revision of each; when
+                either record is not on the fence's revision after the writes, it removes exactly those still at that revision
+                (an edge another writer created, or rewrote since, has another one and is not touched) and raises
+                ``CopyFenceError``
 
         Returns:
             True if successful, False otherwise
         """
         try:
+            if fence is not None:
+                return await self._copy_relationships_fenced(source_key, target_key, transaction, fence)
             self.logger.debug(f"🚀 Copying relationships from {source_key} to {target_key}")
 
             # mentionsEntity carries mention counts and spans. The timestamp-only
@@ -28708,10 +29202,71 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             self.logger.debug(f"✅ Successfully copied all relationships from {source_key} to {target_key}")
             return True
 
+        except CopyFenceError:
+            raise
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="copy_document_relationships")
             return False
+
+    async def _copy_relationships_fenced(
+        self, source_key: str, target_key: str, transaction: str | None, fence: CopyFence
+    ) -> bool:
+        source_doc = f"{CollectionNames.RECORDS.value}/{source_key}"
+        target_doc = f"{CollectionNames.RECORDS.value}/{target_key}"
+        edge_collections = [
+            edge for edge in RECORD_ENRICHMENT_EDGE_COLLECTIONS if edge != CollectionNames.MENTIONS_ENTITY.value
+        ]
+        stale = CopyFenceError(f"record {target_key} or its source is no longer on the revision the copy was read against")
+        if not await self._copy_fence_holds(source_doc, target_doc, fence, transaction):
+            raise stale
+        created: dict[str, list[str]] = {}   # collection -> the document revision of each edge this call created
+        try:
+            for collection in edge_collections:
+                # Insert-only, and what it returns is the document revision of each edge this call made: an edge the target has (a copy
+                # that got there first, the record's own next revision) is neither rewritten nor noted. The edge schemas allow no marker
+                # field, so the revision is the marker. It names this call's edge only while no other writer matches the same edge inside
+                # the window: an UPSERT that matches an existing edge leaves its revision as it was. The record lease the settles of
+                # a copy hold (and its own stage writes hold) is what rules that out; see docs/indexing-service.md.
+                made = await self.http_client.execute_aql(
+                    f"""
+                    FOR edge IN {collection}
+                        FILTER edge._from == @source_doc
+                        UPSERT {{ _from: @target_doc, _to: edge._to }}
+                        INSERT MERGE(
+                            {{ _from: @target_doc, _to: edge._to, createdAtTimestamp: edge.createdAtTimestamp || @now }},
+                            edge.extractedName != null ? {{ extractedName: edge.extractedName }} : {{}},
+                            edge.extractedNames != null ? {{ extractedNames: edge.extractedNames }} : {{}}
+                        )
+                        UPDATE {{}}
+                        IN {collection}
+                        RETURN OLD == null ? NEW._rev : null
+                    """,
+                    {"source_doc": source_doc, "target_doc": target_doc, "now": get_epoch_timestamp_in_ms()},
+                    txn_id=transaction,
+                )
+                created[collection] = [rev for rev in made or [] if rev]
+            if not await self._copy_fence_holds(source_doc, target_doc, fence, transaction):
+                raise stale
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await self._remove_created_edges(created, target_doc, transaction)
+            raise
+        return True
+
+    async def _remove_created_edges(self, created: dict[str, list[str]], target_doc: str, transaction: str | None) -> None:
+        """Remove the edges a copy created and nobody has written since (they still have the document revision they got when it wrote them)."""
+        for collection, revs in created.items():
+            if revs:
+                await self.http_client.execute_aql(
+                    f"""
+                    FOR e IN {collection}
+                        FILTER e._from == @target_doc AND e._rev IN @revs
+                        REMOVE e IN {collection}
+                    """,
+                    {"target_doc": target_doc, "revs": revs},
+                    txn_id=transaction,
+                )
 
     @staticmethod
     def _append_source_created_time_filters(

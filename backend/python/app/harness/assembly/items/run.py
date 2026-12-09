@@ -91,7 +91,9 @@ class SkillReader:
         # Without the review store an imported skill does not hold (``FirstPartyOnly``): never trusted on a guess.
         trust = SkillTrust(self._config()) if self._config is not None else None  # type: ignore[arg-type]
         try:
-            _ = await PinnedSkills(await self._graph(), org_id, self._agent_key, viewers=self._viewers, trust=trust).files(name, digest)  # type: ignore[arg-type]
+            # Metadata and SKILL.md only (an imported skill's files too, for its trust check): the loop reads the
+            # files when the run uses the skill.
+            _ = await PinnedSkills(await self._graph(), org_id, self._agent_key, viewers=self._viewers, trust=trust).head(name, digest)  # type: ignore[arg-type]
         except SkillBundleError:
             return False
         return True

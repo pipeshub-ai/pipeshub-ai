@@ -79,9 +79,11 @@ from app.services.resource_governor.shape_estimate import (  # noqa: F401 - Reco
     RecordNeedsMoreMemory,
     RecordShape,
 )
+from app.services.resource_governor.signals import LeaseWaitMeter
 from app.utils.error_class import log_failure
 from app.utils.loop_bridge import run_on_loop
 from app.utils.request_context import reset_admitted_in, set_admitted_in
+from app.utils.user_errors import WAITING_FOR_PARSING_CAPACITY
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -258,7 +260,7 @@ class AdmissionBacklog:
     the record that is waiting.
     """
 
-    __slots__ = ("_lock", "_totals", "_lease_waiting", "observer", "_observer_reported")
+    __slots__ = ("_lock", "_totals", "_lease_waiting", "observer", "_observer_reported", "lease_meter")
 
     def __init__(self, observer: Any = None) -> None:  # noqa: ANN401 - any object with entered/left
         self._lock = threading.Lock()
@@ -266,6 +268,8 @@ class AdmissionBacklog:
         self._lease_waiting: dict[str, int] = {}
         self.observer = observer
         self._observer_reported = False
+        # Read-only: how long records wait at the lease phase (the age of the oldest one included). Nothing here decides anything.
+        self.lease_meter = LeaseWaitMeter()
 
     def _observed(self, call: str, tier: ParseTier, phase: str, message: Any) -> None:  # noqa: ANN401
         try:
@@ -312,6 +316,7 @@ class AdmissionBacklog:
         with self._lock:
             self._totals = [0] * _SUM
             self._lease_waiting.clear()
+        self.lease_meter = LeaseWaitMeter()
 
 
 @types.coroutine
@@ -335,11 +340,16 @@ def _counted(
     try:
         yielded = next(steps)
     except StopIteration as done:
+        if token is None and phase == PHASE_LEASE:
+            backlog.lease_meter.immediate(pool)  # type: ignore[union-attr]
         return done.value
+    lease_token: int | None = None
     if token is not None:
         token.enter_gate()
     else:
         backlog.add(tier, phase, pool, message)  # type: ignore[union-attr]
+        if phase == PHASE_LEASE:
+            lease_token = backlog.lease_meter.entered(pool)  # type: ignore[union-attr]
     try:
         while True:
             try:
@@ -355,7 +365,17 @@ def _counted(
         return done.value
     finally:
         if token is None:
+            if lease_token is not None:
+                backlog.lease_meter.left(lease_token)  # type: ignore[union-attr]
             backlog.remove(tier, phase, pool, message)  # type: ignore[union-attr]
+
+
+def lease_meter_of(host: object) -> LeaseWaitMeter | None:
+    """The meter of how long this host's records wait for a cluster lease, wherever the host keeps it: on its admission backlog, or (a
+    broker with none) on the host itself. None when the host measures nothing: a missing signal, never a wait of zero."""
+    backlog = getattr(host, "admission_backlog", None)
+    meter = backlog.lease_meter if isinstance(backlog, AdmissionBacklog) else getattr(host, "lease_meter", None)
+    return meter if isinstance(meter, LeaseWaitMeter) else None
 
 
 def in_phase(
@@ -1772,6 +1792,7 @@ class ParseAdmissionTimeout(RequeueWithoutAttempt):
         super().__init__(f"no {pool} parse slot within {waited:.0f}s")
         self.pool = pool
         self.waited = waited
+        self.queued_reason = WAITING_FOR_PARSING_CAPACITY
 
 
 class BigAdmissionTimeout(ParseAdmissionTimeout):

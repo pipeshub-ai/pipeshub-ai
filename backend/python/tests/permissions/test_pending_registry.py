@@ -590,8 +590,7 @@ async def test_a_failed_registration_when_the_fence_exits_does_not_skip_the_clea
     with pytest.raises(RuntimeError, match="write failed"):
         await proc._release_skipped_content(ORG, "me", "attached")
     assert g.record_writes == [{"virtualRecordId": None}]
-    proc.indexing_pipeline.rewrite_or_delete_vector_membership.assert_awaited_once_with("attached")
-    proc.sink_orchestrator.blob_storage.delete_storage_docs_for_vrid.assert_awaited_once_with(ORG, "attached")
+    proc.indexing_pipeline.release_abandoned_virtual_record.assert_awaited_once_with(ORG, "attached")
 
 
 async def test_a_detach_that_returns_false_still_raises_and_cleans_nothing() -> None:

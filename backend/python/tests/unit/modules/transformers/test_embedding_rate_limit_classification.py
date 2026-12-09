@@ -9,9 +9,18 @@ from typing import Any
 import pytest
 
 from app.utils.aimodels import is_local_cpu_embedding_provider, rate_limit_of
+from tests.support.embed_rate_state import (
+    isolated_embed_rate_state,  # noqa: F401 - fixture
+)
 from tests.support.vectorstore_world import make_vectorstore
 
 PRIVATE = "http://10.0.0.5:4000/v1"
+
+
+@pytest.fixture(autouse=True)
+def _embed_rate_state(isolated_embed_rate_state: None) -> None:  # noqa: F811 - a fixture argument
+    """The install secret, its bound flag, the registry and the refreshers are put back after each test."""
+
 
 
 def _configuration(rate_limit: dict[str, Any] | None) -> dict[str, Any]:
@@ -26,7 +35,7 @@ def test_the_vector_store_classifies_the_active_client_with_its_configured_limit
     vs = make_vectorstore()
     vs.embedding_provider = "litellmProxy"
     vs.embedding_endpoint = PRIVATE
-    vs.embedding_rate_limit = rate_limit_of(_configuration(limit))
+    vs._embedding_entry = {"provider": "litellmProxy", "configuration": _configuration(limit)}  # the entry the limits are applied to
     assert vs._is_local_cpu_embedding() is local
 
 
@@ -69,7 +78,7 @@ async def test_the_retrieval_service_builds_its_client_again_when_a_limit_is_fir
     service.config_service.get_config = AsyncMock(side_effect=lambda *_a, **_k: ai_models)
     built: list[object] = []
 
-    async def build(_cs: object, config: dict[str, Any] | None) -> object:
+    async def build(_cs: object, config: dict[str, Any] | None, sdk_retries: int | None = None) -> object:
         built.append(object())
         return built[-1]
 

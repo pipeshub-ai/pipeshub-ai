@@ -145,6 +145,42 @@ class TestInitialisation:
         assert record is not None
         assert record.cap == 4  # halved once, in the shared ledger
 
+    def test_a_child_role_waits_for_a_held_ledger_lock_without_being_told_to(self, lane_dir: Path) -> None:
+        """The helper's default: a child started by ``start_role`` waits for the ledger lock (the library's own 20 ms budget would
+        drop its incident). The lock is held for 3 s from here; the child is not given a ``lock_budget``."""
+        import fcntl
+
+        lane_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(lane_dir / "ledger.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        release = threading.Timer(3.0, lambda: fcntl.flock(fd, fcntl.LOCK_UN))
+        release.start()
+        proc = start_role("incident", {"dir": str(lane_dir), "lanes": 8})
+        try:
+            assert proc.wait(timeout=120) == 0
+        finally:
+            release.cancel()
+            reap(proc)
+            os.close(fd)
+        record = record_on_disk(lane_dir)
+        assert record is not None
+        assert record.cap == 4
+
+    def test_a_test_can_still_give_a_child_the_short_budget(self, lane_dir: Path) -> None:
+        import fcntl
+
+        lane_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(lane_dir / "ledger.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        proc = start_role("incident", {"dir": str(lane_dir), "lanes": 8, "lock_budget": 0.02})
+        try:
+            assert proc.wait(timeout=120) == 0  # the lock is still held: the incident was dropped, not waited for
+        finally:
+            reap(proc)
+            os.close(fd)
+        record = record_on_disk(lane_dir)
+        assert record is None or record.cap == 8
+
     def test_bad_record_is_reinitialised_only_under_the_lock(
         self, make_budget: Callable[..., LaneBudget], lane_dir: Path
     ) -> None:

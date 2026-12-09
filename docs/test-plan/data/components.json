@@ -1613,6 +1613,7 @@
         "backend/python/tests/unit/harness_core/gateway/test_tool_tracing.py",
         "backend/python/tests/unit/harness_core/gateway/test_port_contracts.py",
         "backend/python/tests/unit/harness_core/gateway/test_tg05_argument_validation.py",
+        "backend/python/tests/unit/harness_core/gateway/test_g148_stock_validation.py",
         "backend/python/tests/unit/harness_core/gateway/test_tg08_rate_limited_reads.py",
         "backend/python/tests/unit/harness/gateway/**",
         "backend/nodejs/apps/tests/modules/agent-harness/r11-internal-metrics.test.ts",

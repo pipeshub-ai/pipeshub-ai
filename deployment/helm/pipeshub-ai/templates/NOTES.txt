@@ -30,6 +30,20 @@ sha256:<digest of this release, from its image-digests.txt> (and
 config.sandboxDockerImage=pipeshubai/pipeshub-sandbox:<tag>@sha256:<digest>),
 and check the signature first: cosign verify (see the release notes; SEC-D-04).
 {{- end }}
+{{- if .Values.parsing.enabled }}
+{{- $liveCap := eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "live-probes")) "true" }}
+{{- $livePath := include "pipeshub-ai.parsingLivenessPath" . }}
+{{- if and (hasPrefix "/health/live" $livePath) (not $liveCap) }}
+
+The parsing liveness probe asks {{ $livePath }}, but image.capabilities does not list live-probes: an image
+without that route answers 404 and the pod restarts in a loop. Add live-probes to image.capabilities if the
+image has it, or set parsing.healthCheck.livenessProbe.path.
+{{- else if and (eq $livePath "/health") (not $liveCap) (not .Values.parsing.healthCheck.livenessProbe.path) }}
+
+The parsing liveness probe asks the deep /health, because image.capabilities does not list live-probes.
+Add live-probes to image.capabilities for an image that has it to probe /health/live instead.
+{{- end }}
+{{- end }}
 {{- $appLiveCap := eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "live-probes")) "true" }}
 {{- $appLivePath := include "pipeshub-ai.appLivenessPath" . }}
 {{- if and (hasPrefix "/api/v1/health/live" $appLivePath) (not $appLiveCap) }}
@@ -272,6 +286,14 @@ pods can run). Set sandbox.capacity.maxTotal to override.
   --set sandbox.dind.enabled=false, or point run_code at it by clearing
   config.dockerHost and setting config.sandboxMode=broker.
 {{- end }}
+{{- end }}
+{{- $delayOverridden := false }}
+{{- range .Values.parsing.extraEnv }}{{- if and (eq .name "PARSING_DRAIN_DELAY_SECONDS") (hasKey . "value") (ne (toString .value) "") }}{{- $delayOverridden = true }}{{- end }}{{- end }}
+{{- if and .Values.parsing.enabled (not $delayOverridden) (eq (toString ((.Values.parsing.drain | default dict).delaySeconds) | replace "<nil>" "") "") (lt (int .Values.parsing.terminationGracePeriodSeconds) 55) }}
+
+  NOTE: parsing.terminationGracePeriodSeconds ({{ .Values.parsing.terminationGracePeriodSeconds }}) is too short for the 10 s stop delay that lets
+  the Service stop routing to a parsing pod before it stops accepting, so the delay was shortened to
+  {{ max 0 (sub (int .Values.parsing.terminationGracePeriodSeconds) 45) }} s. Raise the grace period to 55 s or more for the full delay.
 {{- end }}
 
 For more information, visit: https://pipeshub.com

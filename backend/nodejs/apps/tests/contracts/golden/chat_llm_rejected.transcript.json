@@ -85,6 +85,7 @@
       "messageType": "error",
       "content": "The AI model's provider rejected its API key. Ask a workspace admin to check the key in Workspace → AI Models.",
       "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
       "errorCode": "auth_error",
       "citations": [],
       "confidence": "Low",

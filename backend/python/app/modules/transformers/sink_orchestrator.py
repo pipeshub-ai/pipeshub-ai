@@ -15,7 +15,7 @@ from app.config.constants.arangodb import (
 )
 from app.connectors.services.vector_cleanup_events import build_soft_delete_events
 from app.connectors.sources.localKB.push.contract import parse_revision_id
-from app.core.org_context import spawn_in_request
+from app.core.org_context import org_of, spawn_in_request
 from app.exceptions.indexing_exceptions import IndexingError, RecordDeletedError
 from app.models.blocks import (
     BlockGroupChildren,
@@ -292,6 +292,12 @@ class SinkOrchestrator(Transformer):
         # Publishes record events (``softDeleteRecords``) for vectors a run wrote for a record trashed meanwhile; set by the
         # record event handler, which owns the producer. Without it such vectors wait for the purge's ``deleteRecord``.
         self.trash_cleanup_publisher: Callable[[list[dict[str, Any]]], Awaitable[bool]] | None = None
+        self.release_abandoned_virtual_record: Callable[[str, str], Awaitable[Any]] | None = None
+
+    def bind_release_owner(self, release: "Callable[[str, str], Awaitable[Any]]") -> None:
+        """Wire the one owner that releases an abandoned virtual record (points, stored content, mapping row), here and in the vector store."""
+        self.release_abandoned_virtual_record = release
+        self.vector_store.release_abandoned_virtual_record = release
 
     # This is not a good long-term solution and should be improved in the future.
     LIMIT_SQL_ROW_BLOCKS_TO = 10
@@ -888,7 +894,7 @@ class SinkOrchestrator(Transformer):
         if not self.entity_vector_store:
             return True
         record_key = record_doc.get("_key") or record_doc.get("id")
-        org_id = record_doc.get("orgId")
+        org_id = org_of(record_doc)
         if not record_key or not org_id:
             return True
         connector_id = record_doc.get("connectorId")
@@ -1245,8 +1251,10 @@ class SinkOrchestrator(Transformer):
                 status[EXTRACTION_DEFERRED_FIELD] = True
             else:
                 status["extractionStatus"] = ProgressStatus.QUEUED.value
-        if getattr(record, "is_vlm_ocr_processed", False) is True:
-            status["isVLMOcrProcessed"] = True
+        flag = getattr(record, "is_vlm_ocr_processed", None)
+        if isinstance(flag, bool):
+            # The parse being indexed says how it was read; an old True never outlives a re-index that read it otherwise.
+            status["isVLMOcrProcessed"] = flag
         # Update, never upsert: a record deleted mid-indexing would come back as
         # a bare node that keeps its vectors from the orphan sweep.
         swap = keep_old_copy.current_swap(record.id, record.virtual_record_id)
@@ -1481,6 +1489,7 @@ class SinkOrchestrator(Transformer):
 
     async def persist_named_entities(
         self, ctx: TransformContext, extraction, *, retry_due: int | None = None, retry_attempts: int = 0,
+        snapshot_out: dict | None = None,
     ) -> str:
         """Never raises, and never fails the document's own indexing. A failed
         write is recorded as a durable retry: the recovery pass writes the record's
@@ -1501,6 +1510,7 @@ class SinkOrchestrator(Transformer):
                 entity_vector_store=self.entity_vector_store,
                 enabled=enabled,
                 retry_due=retry_due,
+                snapshot_out=snapshot_out,
             )
         except Exception as exc:
             self.logger.warning(

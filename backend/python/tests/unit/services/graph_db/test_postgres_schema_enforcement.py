@@ -244,15 +244,15 @@ CLASSIFICATION: dict[str, str] = {
     **dict.fromkeys(["create_node_if_absent", "ensure_nodes", "stage_state_create"], "create"),
     **dict.fromkeys(["batch_upsert_nodes", "batch_upsert_records"], "upsert"),
     **dict.fromkeys(["update_node", "batch_update_nodes", "update_node_fields_if_match", "update_node_fields_if", "update_knowledge_base", "compare_and_set_record_fields",
-                     "write_attempt_start", "update_nodes_if"], "update"),
+                     "write_attempt_start", "update_nodes_if", "settle_owed_copy"], "update"),
     "update_node_if_match": "replace",
     "update_record_fields_for_ids": "update", "update_queued_duplicates_status": "targeted",
     **dict.fromkeys(["batch_update_connector_status", "compare_and_set_indexing_status", "update_indexing_status_for_record_ids",
                      "stage_state_compare_and_set", "soft_delete_records", "restore_records", "record_purge_failure", "retag_push_record",
-                     "claim_push_record", "take_back_kept_record_group", "update_kb_permission", "reset_indexing_status_for_connector",
+                     "claim_push_record", "take_back_kept_record_group", "update_kb_permission", "set_owed_due_time", "stage_state_followers_cas", "reset_indexing_status_for_connector",
                      "update_drive_sync_state", "stamp_external_org_parents", "transition_unsupported", "mark_waiting_records"], "targeted"),
     **dict.fromkeys(["batch_create_edges", "create_edges_if_absent", "batch_upsert_node_relations", "ensure_app_membership", "ensure_team_app_edge",
-                     "upsert_authenticated_as", "link_record_to_group", "batch_update_team_member_roles", "update_edge", "update_user_sync_state",
+                     "upsert_authenticated_as", "set_directory_link", "link_record_to_group", "batch_update_team_member_roles", "update_edge", "update_user_sync_state",
                      "batch_create_entity_relations", "replace_record_entity_relations"], "edge"),
     "create_named_entities_if_absent": "create", "replace_named_entity_values": "replace",
     **dict.fromkeys(["schedule_named_entity_persist_retry", "schedule_named_entity_reextract", "schedule_named_entity_reproject"], "create"),
@@ -277,13 +277,14 @@ CLASSIFICATION: dict[str, str] = {
         "delete_record_entity_relations",
         "increment_node_field", "purge_trash_kept_record_groups", "purge_trashed_records", "remove_authenticated_as", "remove_listed_authenticator_links", "remove_nodes_by_field",
         "remove_user_access_to_connector", "remove_unlinked_user_access_to_connector", "remove_grants_on_records_owned_by",
-        "remove_sync_point", "delete_sync_points_by_connector_id", "stage_states_delete_for_virtual_records", "stage_states_delete_unheld_revisions", "sweep_deleted_connector_writes",
+        "remove_sync_point", "delete_sync_points_by_connector_id", "stage_states_delete_for_virtual_records", "stage_states_delete_unheld_revisions", "sweep_deleted_connector_writes", "remove_orphan_owed_markers",
         "update_sync_point_if", "upsert_sync_point",
     ], "none"),
 }
 #: Targeted writers whose every value comes from a typed argument that no schema narrows (a count, a free string, a constant), so no caller
 #: input can be invalid; they are classified for completeness and exercised only by the valid-path matrix where that is cheap.
-TYPED_ONLY = {"update_queued_duplicates_status",   # its fields come from typed arguments and constants, validated when the copies are written
+TYPED_ONLY = {"update_queued_duplicates_status", "set_owed_due_time",   # the due time is a typed argument; the others' fields are constants or typed
+              "stage_state_followers_cas",   # its fields come from typed arguments and constants, validated when the copies are written
               "restore_records", "record_purge_failure", "retag_push_record", "claim_push_record", "take_back_kept_record_group",
               "update_kb_permission",      # its role is checked against OWNER/WRITER/READER first and its timestamps are generated
               "update_drive_sync_state",   # drives have no schema
@@ -339,6 +340,7 @@ INVALID: list[tuple[str, str, tuple, dict]] = [
     ("batch_update_team_member_roles bad", "batch_update_team_member_roles", ("t1", [{"userId": "u1", "role": "NOT_A_ROLE"}], 1), {}),
     ("update_edge bad role", "update_edge", ("users/u1", "records/r1", {"role": "NOT_A_ROLE"}, "permission"), {}),
     ("cas_record_fields bad", "compare_and_set_record_fields", (["r1"], "rev-1", {"indexingStatus": "NOT_A_STATUS"}), {}),
+    ("settle_owed_copy bad", "settle_owed_copy", ("r1", "rev-1", "classify", {"extractionStatus": "NOT_A_STATUS"}), {}),
     ("attempt_start bad enum", "write_attempt_start", ("r1", {"indexingStatus": "NOT_A_STATUS"}), {}),
     ("attempt_start unknown key", "write_attempt_start", ("r1", {"bogusKey": 1}), {}),
     # replace: full
@@ -369,6 +371,7 @@ INVALID: list[tuple[str, str, tuple, dict]] = [
     ("schedule reextract bad record id", "schedule_named_entity_reextract", (ORG, 12345), {}),
     ("schedule reproject bad record id", "schedule_named_entity_reproject", (ORG, 12345), {}),
     ("upsert_authenticated_as bad connector id", "upsert_authenticated_as", ("u1", "u2", 12345, ORG), {}),
+    ("set_directory_link bad connector id", "set_directory_link", ("u1", 12345, "a@x.io", ORG), {}),
     ("batch_create_entity_relations bad type", "batch_create_entity_relations",
      ([{"_from": "records/a1", "_to": "users/b1", "edgeType": "ASSIGNED_TO", "createdAtTimestamp": 1},
        {"_from": "records/a1", "_to": "users/b1", "edgeType": "NOT_A_TYPE", "createdAtTimestamp": 1}],), {}),
@@ -401,6 +404,7 @@ VALID: list[tuple[str, str, tuple, dict]] = [
     ("batch_update_team_member_roles", "batch_update_team_member_roles", ("t1", [{"userId": "u1", "role": "OWNER"}], 1), {}),
     ("update_edge", "update_edge", ("users/u1", "records/r1", {"role": "WRITER"}, "permission"), {}),
     ("cas_record_fields", "compare_and_set_record_fields", (["r1"], "rev-1", {"indexingStatus": "COMPLETED"}), {}),
+    ("settle_owed_copy", "settle_owed_copy", ("r1", "rev-1", "classify", {"extractionStatus": "COMPLETED"}), {}),
     ("attempt_start", "write_attempt_start", ("r1", {"indexingStatus": "IN_PROGRESS"}), {}),
     ("replace", "update_node_if_match", ("r1", "records", rec(version=2), "version", 1), {}),
     ("batch_update_connector_status", "batch_update_connector_status", ("apps", ["a1"]), {"is_active": True, "is_agent_active": False}),
@@ -427,6 +431,7 @@ VALID: list[tuple[str, str, tuple, dict]] = [
     ("ensure_app_membership", "ensure_app_membership", ("u1", "users", "c1"), {"is_external": False, "source_user_id": "src-1"}),
     ("ensure_team_app_edge", "ensure_team_app_edge", ("c1", ORG), {}),
     ("upsert_authenticated_as", "upsert_authenticated_as", ("u1", "u2", "c1", ORG), {}),
+    ("set_directory_link", "set_directory_link", ("u1", "c1", "a@x.io", ORG), {}),
     ("link_record_to_group", "link_record_to_group", ("r1", "g1"), {"inherit": True, "leaving_group_id": "g0", "browse_root": True}),
     ("create_taxonomy_node_if_absent", "create_taxonomy_node_if_absent",
      ("topics", {"id": "t1", "name": "Pricing", "normalizedName": "pricing", "orgId": ORG, "createdAtTimestamp": 1}), {}),

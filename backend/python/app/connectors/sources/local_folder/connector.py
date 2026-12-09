@@ -127,6 +127,10 @@ def external_id(rel: str) -> str:
     return unicodedata.normalize("NFC", rel)
 
 
+class HeadUnreadable(OSError):
+    """The start of a file a rule needed to read could not be read: the file is neither kept nor left out, and the sync decides it again later."""
+
+
 def _mime(name: str, ext: str | None) -> str:
     if ext is None:
         return MimeTypes.PLAIN_TEXT.value
@@ -457,10 +461,14 @@ class FolderConnector(BaseConnector):
             prev_dirs = {d for d in prev_dirs if external_id(d) in stored}
         started = get_epoch_timestamp_in_ms()
 
+        gitignored: dict[str, str] = {}  # files only a .gitignore leaves out: reported (_left_out), never indexed
         entries = await asyncio.to_thread(
-            lambda: [e for e in scan.walk(self.root, self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES, self.MAX_LINKS)
+            lambda: [e for e in scan.walk(self.root, self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES, self.MAX_LINKS,
+                                          skipped=gitignored)
                      if _ext_allowed(e.rel, sync_filters)]
         )
+        for rel, why in gitignored.items():
+            self._left_out(rel, why)
         self._repos = await asyncio.to_thread(self._find_repos, entries)
         await self._repo_groups(self._repos)
         manifest: dict[str, tuple[int, int, str]] = {}
@@ -526,7 +534,21 @@ class FolderConnector(BaseConnector):
                 await flush()
         await flush()
         for e, sha in self._in_index_order(pending):
-            rec = await asyncio.to_thread(self._file_record, e, sha, manual_only)  # it may read the file (is it generated?): not on the shared loop
+            try:
+                rec = await asyncio.to_thread(self._file_record, e, sha, manual_only)  # it may read the file (is it generated?): not on the shared loop
+            except HeadUnreadable as exc:
+                # Not decided, so not recorded as decided: the stored state stays as it was (a record it had is kept, a new file has none)
+                # and the file is classified again at the next sync, whether or not it changed.
+                failed += 1
+                unreadable.add(e.rel)
+                self.logger.warning("Folder: cannot classify %s: %s", e.rel, exc)
+                old = prev.get(e.rel)
+                if old:
+                    manifest[e.rel] = old
+                else:
+                    manifest.pop(e.rel, None)
+                    live.discard(e.rel)
+                continue
             if rec is None:
                 manifest[e.rel] = (e.mtime_ns, e.size, "")
                 live.discard(e.rel)
@@ -550,7 +572,8 @@ class FolderConnector(BaseConnector):
         # Paths that failed to read this run are kept, so a transient error never deletes.
         held = unreadable | {a for u in unreadable for a in _ancestors(u)}
         keep = live | dirs | held | set(undeleted)
-        deleted_fail += len(await self._prune_unseen(keep, stored))
+        unpruned = await self._prune_unseen(keep, stored)
+        deleted_fail += len(unpruned)
         if stored is not None:
             kept = [stored[x] for x in {external_id(r) for r in held} if x in stored]
             if kept:
@@ -562,7 +585,16 @@ class FolderConnector(BaseConnector):
             "Folder sync of %s: %d walked, %d changed, %d removed, %d unreadable, %d delete failures, %d files left out by path rules",
             self.root, len(entries), changed, len(gone) + len(gone_dirs) - deleted_fail, failed, deleted_fail, left_out,
         )
-        await self._sync_finished({r: manifest[r][1] for r in live if r in manifest}, set(manifest))
+        # A path whose record could not be retired still has it: not reported as left out until the retry removes it.
+        # Without the stored-record listing nothing was pruned and a gitignored file's old record cannot be ruled out,
+        # so gitignored files wait for a sync that could list them.
+        still_held = {external_id(x) for x in (*undeleted, *unpruned)}
+        reportable = gitignored if stored is not None else {}
+        # Likewise a file left out by any rule: unless the previous sync already knew it as left out (a row with no hash, so it has no record), its
+        # old record cannot be ruled out without the stored listing, so it is reported by the first sync that can list.
+        unlisted = set() if stored is not None else {r for r in getattr(self, "_excluded", {}) if not (r in prev and not prev[r][2])}
+        await self._sync_finished({r: manifest[r][1] for r in live if r in manifest},
+                                  {r for r in (*manifest, *reportable) if external_id(r) not in still_held and r not in unlisted})
         await self.record_sync_point.update_sync_point(self._sync_key(), {
             # A JSON string: the Neo4j store refuses a list of lists as a property.
             "files": json.dumps([[r, *v] for r, v in manifest.items()]),

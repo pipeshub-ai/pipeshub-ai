@@ -36,6 +36,7 @@ from app.services.graph_db.common.record_visibility import (
     is_live_record,
 )
 from app.services.graph_db.conditions import EQ, NOT_TRUE, ONE_OF, Cond
+from app.services.graph_db.interface.graph_db_provider import OWED_MARKER_FIELDS
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
 from app.services.vector_db.const.const import (
@@ -47,7 +48,6 @@ from app.services.vector_db.const.const import (
 from app.services.vector_db.filters import org_for_filter
 from app.services.vector_db.membership import (
     mark_scope_stale,
-    rewrite_or_delete_virtual_record,
     sync_vector_membership,
 )
 from app.services.vector_db.models import ScrollWindowExceededError, VectorChunkPayload
@@ -116,7 +116,9 @@ class SwapCommitter:
         fence = leaving_vrid(graph, record.id, swap.old_vrid, self.logger) if scope_fields_enabled() else contextlib.nullcontext()
         async with fence:
             won = await graph.update_node_fields_if(
-                record.id, _RECORDS, {"virtualRecordId": swap.new_vrid}, conditions, unset=[PENDING_VIRTUAL_RECORD_ID],
+                record.id, _RECORDS, {"virtualRecordId": swap.new_vrid}, conditions,
+                # The record leaves the revision it was owed enrichment on: its markers go in this same statement.
+                unset=[PENDING_VIRTUAL_RECORD_ID, *sorted(OWED_MARKER_FIELDS)],
             )
         if not won:
             return await self._refused(swap)
@@ -511,10 +513,12 @@ class SwapCommitter:
     async def _release_unheld(self, org_id: str, vrid: str) -> None:
         """Points, then stored content, of a copy that no record holds (each step re-reads the holders itself), under the copy's
         guard so a duplicate cannot attach to it in between."""
-        graph, vs = self.o.graph_provider, self.o.vector_store
+        release = self.o.release_abandoned_virtual_record
+        if release is None:
+            self.logger.error("No release owner is wired, so copy %s was left for the orphan sweeper", vrid)
+            return
         async with guard_virtual_record(f"swap-release:{vrid}", org_id, vrid):
-            await rewrite_or_delete_virtual_record(vs.vector_db_service, vs.collection_locator, graph, vrid, self.logger)
-            await self.o.blob_storage.delete_storage_docs_for_vrid(org_id, vrid)
+            await release(org_id, vrid)
 
     # ------------------------------------------------------------------ failure
 

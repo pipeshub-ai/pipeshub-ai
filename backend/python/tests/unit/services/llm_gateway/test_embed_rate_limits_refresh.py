@@ -20,6 +20,7 @@ from app.config.providers.in_memory_store import InMemoryKeyValueStore
 from app.edition import save_config_record
 from app.services.llm_gateway import embed_rate as er
 from app.services.llm_gateway import rate_bucket as rb
+from app.utils.encryption.encryption_service import EncryptionService
 from tests.support.eventually import until
 from tests.support.fresh_module import fresh_copy
 from tests.support.log_capture import assert_text_free, failure_line
@@ -58,6 +59,7 @@ class FlakyKV(InMemoryKeyValueStore):
 @pytest.fixture
 async def kv(monkeypatch: pytest.MonkeyPatch) -> FlakyKV:
     monkeypatch.setenv("SECRET_KEY", secrets.token_urlsafe(32))
+    monkeypatch.setattr(EncryptionService, "_instance", None)  # a cipher made from this key is dropped with it
     return FlakyKV()
 
 
@@ -269,6 +271,29 @@ async def test_an_older_read_finishing_late_does_not_put_its_limit_back() -> Non
     gates[0].set()
     await old
     assert registry.get(key) == rb.RateLimits(rpm=7)  # not 100: the older read does not overwrite the newer one
+
+
+async def test_a_replaced_refresher_finishing_late_does_not_restore_a_superseded_limit() -> None:
+    """A registered refresher reads 600 RPM and suspends; a foreground settings read then applies 60 RPM and registers a new
+    refresher. The old one resumes: its answer is older than the applied one and is dropped. Mutation: the order is private to each
+    refresher, so the old one writes 600 RPM back."""
+    registry = rb.LimitsRegistry()
+    gate = asyncio.Event()
+    started = asyncio.Event()
+
+    async def slow_reader() -> dict[str, Any]:
+        started.set()
+        await gate.wait()
+        return entry({"requestsPerMinute": 600})
+
+    key = er.apply_embedding_limits(entry({"requestsPerMinute": 600}), slow_reader, registry=registry)
+    old = asyncio.create_task(er._REFRESHERS[key]())
+    await started.wait()
+    assert er.apply_embedding_limits(entry({"requestsPerMinute": 60}), _none_reader, registry=registry) == key
+    assert registry.get(key) == rb.RateLimits(rpm=60)
+    gate.set()
+    await old
+    assert registry.get(key) == rb.RateLimits(rpm=60)
 
 
 EXPECTED_CLASS = "unavailable"

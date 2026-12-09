@@ -39,6 +39,7 @@ EXPECTED: dict[tuple[str, str], tuple[str, int]] = {
     ("services/messaging/kafka/handlers/entity.py", "<module>"): ("R", 1),                # _PARKED_WHILE_OFF: the re-queue filter and its expected value
     ("services/messaging/kafka/handlers/entity.py", "_handle_app_disabled"): ("W", 1),    # reset_indexing_status_for_connector statement
     ("services/messaging/kafka/handlers/record.py", "process_event"): ("W", 2),           # __update_document_status, and the parse-now marker (not a record reason)
+    ("modules/pipeline/followers.py", "_parked_while_connector_off"): ("R", 1),            # compares the stored reason of a twin: whether it will be indexed again
     ("modules/indexing/record_diagnostics.py", "parked_flag"): ("F", 3),
     ("modules/indexing/record_diagnostics.py", "cypher_parked_flag"): ("F", 1),
     ("services/graph_db/neo4j/neo4j_provider.py", "get_documents_paginated"): ("R", 1),
