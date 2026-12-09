@@ -35,6 +35,7 @@ export const UPLOAD_EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
   dbf: 'application/x-dbf',
   dcm: 'application/dicom',
   deb: 'application/vnd.debian.binary-package',
+  diff: 'text/plain',
   dll: 'application/x-msdownload',
   doc: 'application/msword',
   docm: 'application/vnd.ms-word.document.macroEnabled.12',
@@ -119,6 +120,7 @@ export const UPLOAD_EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
   ots: 'application/vnd.oasis.opendocument.spreadsheet-template',
   ott: 'application/vnd.oasis.opendocument.text-template',
   pages: 'application/x-iwork-pages-sffpages',
+  patch: 'text/plain',
   pdf: 'application/pdf',
   php: 'text/x-php',
   png: 'image/png',
@@ -267,4 +269,4 @@ export const CHAT_ATTACHMENT_MAX_BYTES: Readonly<Record<string, number>> = {
 };
 
 export const CONTENT_SHA256 =
-  'c4194215c379e4b3d07fc02b4042332d6b867d58acf1b4999f1f6755fcd0dfc8';
+  '6582b381d597e8c28ce9b7676e688a950e86912279a05f9e4cc0303f18d5daaa';
