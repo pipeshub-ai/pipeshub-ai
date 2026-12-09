@@ -13,6 +13,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+from tests.support.in_memory_config import InMemoryConfigService
+
 if TYPE_CHECKING:
     from types import ModuleType
 
@@ -50,14 +52,13 @@ def _request(body: dict) -> MagicMock:
     return request
 
 
-def _config_service() -> MagicMock:
-    config_service = MagicMock()
-    config_service.get_config = AsyncMock(return_value=None)
-    config_service.set_config = AsyncMock()
+def _config_service() -> InMemoryConfigService:
+    config_service = InMemoryConfigService()
+    config_service.set_config = AsyncMock(wraps=config_service.set_config)
     return config_service
 
 
-def _assert_refused(exc: pytest.ExceptionInfo[HTTPException], config_service: MagicMock) -> None:
+def _assert_refused(exc: pytest.ExceptionInfo[HTTPException], config_service: InMemoryConfigService) -> None:
     assert exc.value.status_code == 400
     assert exc.value.detail == MESSAGE
     config_service.set_config.assert_not_awaited()
