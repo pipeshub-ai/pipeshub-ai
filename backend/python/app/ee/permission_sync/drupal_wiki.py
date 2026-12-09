@@ -20,6 +20,7 @@ from app.connectors.sources.drupal_wiki.vocabulary import (
     DrupalWikiAuthError,
     DrupalWikiSyncError,
     _as_int,
+    _listing_over,
 )
 from app.models.entities import AppUser, AppUserGroup
 from app.models.permission import EntityType, Permission, PermissionType
@@ -102,7 +103,7 @@ class DrupalWikiPermissionsMixin:
             if groups_with_members:
                 await self.data_entities_processor.on_new_user_groups(groups_with_members)
                 synced += len(groups_with_members)
-            if payload.get("last", True) or not content:
+            if _listing_over(payload, "the list of groups"):
                 break
             page += 1
 

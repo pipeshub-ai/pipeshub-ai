@@ -459,6 +459,20 @@ class TestRecreateRecordsCollections:
         vdb.create_collection.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_the_rebuilt_collections_keyword_indexes_are_created_on_disk(self) -> None:
+        vdb = AsyncMock()
+        vdb.get_collection_info = AsyncMock(return_value=VectorCollectionInfo(name="records", exists=False))
+        vdb.existing_payload_indexes = AsyncMock(return_value=frozenset())
+        registry = _make_registry(vector_db_service=vdb)
+        await registry.ensure_collection(RecordContext(org_id="org-1"), embedding_size=768)
+        vdb.create_index.reset_mock()
+
+        await registry.recreate_records_collections(records_dimension=1024)
+
+        schemas = [c.kwargs["field_schema"] for c in vdb.create_index.await_args_list]
+        assert schemas and all(s.get("on_disk") is True for s in schemas if s.get("type") == "keyword")
+
+    @pytest.mark.asyncio
     async def test_noop_when_nothing_managed_and_nothing_live(self):
         registry = _make_registry(vector_db_service=_make_vdb(exists=False))
         recreated = await registry.recreate_records_collections(records_dimension=1024)

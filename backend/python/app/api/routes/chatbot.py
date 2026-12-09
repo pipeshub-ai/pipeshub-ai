@@ -8,7 +8,6 @@ from concurrent.futures.process import BrokenProcessPool
 from contextlib import aclosing
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypeVar
-from uuid import uuid4
 
 from dependency_injector.wiring import inject
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -185,6 +184,7 @@ from app.utils.llm import (
 )
 from app.utils.streaming import create_sse_event
 from app.utils.time_conversion import UserTimeZone, get_epoch_timestamp_in_ms
+from app.utils.time_ordered_id import new_time_ordered_id
 from app.utils.user_errors import EXCEL_TOO_LARGE
 from app.utils.user_lookup import (
     await_or_503,
@@ -443,6 +443,17 @@ async def _build_csv_blocks(
     return await parser.parse_to_blocks_lightweight(
         file_content, max_rows=_CHAT_ATTACHMENT_MAX_TABLE_ROWS
     )
+
+
+_FALSE_PARAM_VALUES = frozenset({"false", "0", "no", "off"})
+
+
+def send_user_info_param(request: Request) -> bool:
+    """``?sendUserInfo=`` as a bool. Query values are strings, and the prompt builders only drop the caller's
+    name, email and organisation on ``False``. Off when any value (the parameter may repeat) is a false value;
+    absent or any other value keeps the default (on)."""
+    values = request.query_params.getlist("sendUserInfo")
+    return not any(str(value).strip().lower() in _FALSE_PARAM_VALUES for value in values)
 
 
 # Dependency injection functions
@@ -1063,7 +1074,7 @@ async def _upload_chat_attachments(
     stored: list[tuple[str, str]] = []
     late_writes: list[asyncio.Task[Any]] = []
     # Chosen up front so the marker written before the first store write already names every id the upload writes.
-    planned = [(str(uuid4()), str(uuid4())) for _ in payload.attachments]
+    planned = [(new_time_ordered_id(), new_time_ordered_id()) for _ in payload.attachments]
     marker: UploadMarker | None = None
     try:
         for item, (record_id, virtual_record_id) in zip(payload.attachments, planned, strict=True):
@@ -2790,7 +2801,7 @@ async def _stream_chat_via_agent_loop(
             "userId": user_id,
             "orgId": org_id,
             "userEmail": user.get("email") or "",
-            "sendUserInfo": request.query_params.get("sendUserInfo", True),
+            "sendUserInfo": send_user_info_param(request),
             "isServiceAccount": bool(user.get("isServiceAccount")),
         }
 

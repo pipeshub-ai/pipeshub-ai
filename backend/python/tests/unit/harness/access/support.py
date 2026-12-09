@@ -9,6 +9,7 @@ control plane's pin on (the default, C4.04); the gateway listens on a free port 
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -50,6 +51,16 @@ class StackConfig:
 
     async def get_redis_config(self) -> dict[str, Any]:
         raise RuntimeError("no Redis in this stack")
+
+    # What the AI-mode resolver reads besides get_config: the change feed, which this store keeps live.
+    def add_change_listener(self, listener: object) -> None:
+        return None
+
+    def change_feed_seen_at(self) -> float:
+        return time.monotonic()
+
+    async def publish_change_heartbeat(self) -> None:
+        return None
 
 
 @dataclass

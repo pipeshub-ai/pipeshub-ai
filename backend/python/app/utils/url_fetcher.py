@@ -158,6 +158,8 @@ def _ip_is_blocked(ip: IPAddress, *, block_non_global: bool = True, allow_privat
     multicast, reserved and unspecified addresses stay blocked.
     """
     policy = {"block_non_global": block_non_global, "allow_private": allow_private}
+    if _has_zone(ip):
+        return True
     if isinstance(ip, ipaddress.IPv6Address):
         if ip.ipv4_mapped is not None:
             return _ip_is_blocked(ip.ipv4_mapped, **policy)
@@ -210,9 +212,18 @@ def literal_ip(host: str) -> IPAddress | None:
         return None
 
 
+def _has_zone(ip: IPAddress) -> bool:
+    """An IPv6 address with a zone (``fd00:ec2::254%eth0``). A zone only means something on a
+    link-local address, and the zoned form compares unequal to the plain one, so the metadata
+    list would never match it."""
+    return isinstance(ip, ipaddress.IPv6Address) and ip.scope_id is not None
+
+
 def is_never_allowed_address(ip: IPAddress) -> bool:
-    """Link-local, unspecified and cloud metadata addresses: nothing a user or admin configures may
-    reach them, whatever else a deployment allows."""
+    """Link-local, unspecified and cloud metadata addresses, and any IPv6 address with a zone:
+    nothing a user or admin configures may reach them, whatever else a deployment allows."""
+    if _has_zone(ip):
+        return True
     if isinstance(ip, ipaddress.IPv6Address):
         if ip.ipv4_mapped:
             ip = ip.ipv4_mapped

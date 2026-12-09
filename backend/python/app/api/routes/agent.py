@@ -95,6 +95,7 @@ from app.api.routes.chatbot import (
     load_entity_vector_store,
     load_system_prompts,
     resolved_turn_or_401,
+    send_user_info_param,
 )
 from app.api.routes.control_plane_directory import directory_events, owner_team_from
 from app.config.ai_models.display import model_display_name
@@ -510,7 +511,7 @@ def _get_user_context(request: Request) -> dict[str, Any]:
         "isServiceAccount": bool(user.get("isServiceAccount", False)),
         "isScopedToken": is_service_token(user),
         "principalKind": user.get("principalKind"),
-        "sendUserInfo": request.query_params.get("sendUserInfo", True),
+        "sendUserInfo": send_user_info_param(request),
     }
 
 
@@ -2569,7 +2570,8 @@ async def _live_mcp_listing(
     return listed
 
 
-@router.get("/", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ))])
+# Node also lists deleted agents here to filter archived-chat search (conversation:read).
+@router.get("/", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ, OAuthScopes.CONVERSATION_READ))])
 async def get_agents(
     request: Request,
     page: int = Query(1, ge=1, description="Page number (1-based)"),

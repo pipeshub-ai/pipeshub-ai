@@ -27,7 +27,9 @@ def _connector(*, gated: bool) -> OneDriveConnector:
     processor = MagicMock()
     processor.org_id = "org-1"
     processor.skips_permission_writes = AsyncMock(return_value=gated)
+    processor.source_accounts = MagicMock(return_value=MagicMock(ensure_loaded=AsyncMock()))
     connector = OneDriveConnector(MagicMock(), processor, MagicMock(), MagicMock(), "connector-1", "team", "creator")
+    processor.reset_mock()      # construction asks the processor for the connector's source accounts: not a read
     connector.msgraph_client = MagicMock()
     connector.client = MagicMock()
     connector.scope_reader = MagicMock()

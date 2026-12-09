@@ -6609,6 +6609,31 @@ class TestOnMessageAbandoned:
         # The broker's own account ("4 transient failures") is logged, not shown.
         assert updates["reason"] == user_errors.RETRIES_EXHAUSTED
 
+    @pytest.mark.asyncio
+    async def test_a_reason_written_for_people_is_the_one_the_record_keeps(self) -> None:
+        """A consumer that refused the record for a known cause (its memory need) gives that text; the record shows it
+        instead of the generic retries-exhausted one, which would send the user to Reindex a file that cannot fit."""
+        handler = _make_handler()
+        gp = handler.event_processor.graph_provider
+        gp.get_document = AsyncMock(
+            return_value={
+                "_key": "r1",
+                "indexingStatus": ProgressStatus.QUEUED.value,
+                "parsingStatus": ProgressStatus.NOT_STARTED.value,
+            }
+        )
+        gp.update_node = AsyncMock(return_value=True)
+        gp.write_attempt_start = attempt_start_via(gp)
+        gp.compare_and_set_indexing_status = AsyncMock(return_value=["r1"])
+
+        await handler.on_message_abandoned(
+            self._message(), reason="needs_more_memory", attempts=1, user_reason="This 190 MiB file needs about 9 GiB."
+        )
+
+        updates = gp.update_node.await_args.args[2]
+        assert updates["indexingStatus"] == ProgressStatus.FAILED.value
+        assert updates["reason"] == "This 190 MiB file needs about 9 GiB."
+
     @pytest.mark.parametrize(
         "settled_status",
         [

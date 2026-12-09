@@ -55,6 +55,8 @@ def test_a_column_added_for_an_upgrade_that_did_not_commit_is_dropped_and_a_comm
     r = run_migrate(url)
     assert r.returncode == 0, r.stdout + r.stderr          # the surface check of a committed run passes: what was added is what the snapshot names
     assert "column kg.records.hdepth: added online" in r.stdout and "index kg.records_depth_name: built in" in r.stdout, r.stdout
+    # kg_0036: its index keys on the column too, so it is built online after it; kg_0035's goes after the commit
+    assert "index kg.records_depth_updated: built in" in r.stdout and "index kg.records_depth_name: dropped (retired by a revision)" in r.stdout, r.stdout
     with connect(cluster, name) as c:
         assert _hdepth(c)
-        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'kg'").fetchone()[0] == 35
+        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'kg'").fetchone()[0] == 36

@@ -5,7 +5,7 @@ name: permission-conformance
 #
 #   oracle     scenarios, round-trip, deltas and coverage matrix; no services, every pull request.
 #   graph      the oracle against the real graph check, and the Knowledge Hub listing and its counts, on Neo4j and ArangoDB (corpus + 50 generated worlds), plus
-#              the graph-permissions integration suite, which ran in no workflow before; each shard with its own stores. Shards 1-7 run Neo4j on
+#              the graph-permissions integration suite, which ran in no workflow before; each shard with its own stores. Shards 1-7, 10 and 11 run Neo4j on
 #              the default browse (split); shards 8 and 9 run the Knowledge Hub conformance again with Neo4j on the legacy browse
 #              (KH_BROWSE_MODE=legacy, the opt-out).
 #   kh-browse-cost  what a Knowledge Hub browse costs on Neo4j, as Compose ships it: statements, batch-check ids and db hits per request
@@ -30,6 +30,7 @@ on:
       - 'backend/python/tests/integration/kh_browse_cost/**'
       - 'backend/python/tests/integration/graph_db/test_kh_split_numbered_pages_real_neo4j.py'
       - 'backend/python/tests/unit/services/permissions/**'
+      - 'backend/python/tests/support/in_memory_config.py'
       - 'backend/python/pyproject.toml'
       - 'backend/python/pytest.ini'
       - 'scripts/assert_no_skips.py'
@@ -131,7 +132,7 @@ jobs:
         # report. Shards 2 and 7 run their folder minus what the others name, so a new test file runs there.
         # scripts/test_permission_conformance_shards.py checks that every case runs exactly once; each shard checks its run against its
         # own collection, so no count is written here.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
         include:
           # The graph-permissions suite ran in no workflow before; it includes the tests that a connector list never shows another
           # organization's connectors. Two of its slowest files run here, about half of it.
@@ -177,7 +178,7 @@ jobs:
             pytest_args: -p no:logging --timeout=3000
           - shard: 7
             suite: tests.permissions
-            tests: tests/permissions --ignore=tests/permissions/test_conformance_kh.py
+            tests: tests/permissions --ignore=tests/permissions/test_conformance_kh.py --ignore=tests/permissions/test_conformance_graph.py
             pytest_args: -p no:logging --timeout=3000
             allow: test_generation_paths::test_an_edge_another_transaction_removed_and_this_write_put_back_moves_the_generation[arango]
           # The Knowledge Hub conformance again with Neo4j browsing by the legacy browse (KH_BROWSE_MODE=legacy, the opt-out from the default
@@ -199,6 +200,18 @@ jobs:
             browse_mode: legacy
             pytest_args: -p no:logging --timeout=3000
             allow: test_conformance_kh::test_an_open_apps_member_is_matched_by_the_apps_handle_not_its_key
+          # test_conformance_graph.py, out of shard 7 (which it took to 53 min of 60, then past it once the generated worlds carried access
+          # limits): its source-account worlds with a withdrawn account (about 10 min here, 20 on a slow runner), and the rest of it
+          - shard: 10
+            suite: tests.permissions
+            tests: tests/permissions/test_conformance_graph.py
+            k: withdrawn
+            pytest_args: -p no:logging --timeout=3000
+          - shard: 11
+            suite: tests.permissions
+            tests: tests/permissions/test_conformance_graph.py
+            k: not withdrawn
+            pytest_args: -p no:logging --timeout=3000
     services:
       neo4j:
         image: neo4j:5.26.0@sha256:5a015e53de1895e7eee1574ae0325cf8c4b89587222778108c594bdd45a474b5
@@ -281,6 +294,32 @@ jobs:
           args=()
           for a in "${allows[@]}"; do args+=(--allow "$a"); done
           python3 scripts/assert_no_skips.py "$RUNNER_TEMP/graph-junit.xml" --collected "$RUNNER_TEMP/graph.collected" "${args[@]}"
+
+      # The connector write-path suites again, with every connector keeping its accounts as SourceAccount nodes (PERM_SOURCE_ACCOUNTS=1,
+      # tests/support/in_memory_config.py): what anyone reads must not change. A few minutes in the shard that already runs this folder.
+      # Only the designed skips pass (the address registry's immediate hand-over, the case of the setting off): a store that could not be
+      # reached skips its cases, and that fails the step, as in the shard steps above.
+      - name: Write-path suites with the source-account writers on
+        if: ${{ matrix.shard == 2 }}
+        env:
+          KH_PERM_ARANGO_DB: kh_perm_conformance
+          PERM_SOURCE_ACCOUNTS: '1'
+        run: |
+          cd backend/python
+          sel=(tests/integration/graph_permissions/connectors -m integration)
+          python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/accounts.collected" "${sel[@]}"
+          pytest "${sel[@]}" -q --timeout=300 -rs -p no:logging --junitxml="$RUNNER_TEMP/accounts-junit.xml"
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/accounts-junit.xml" --collected "$RUNNER_TEMP/accounts.collected" \
+            --allow 'test_source_account_reuse_write_path::test_a_reread_writes_the_grant_only_for_the_account_that_holds_the_address' \
+            --allow 'test_source_account_reuse_write_path::test_a_group_lists_the_new_account_and_not_the_deleted_one' \
+            --allow 'test_source_account_writers::test_with_the_setting_off_nothing_new_is_written_and_everyone_reads_what_they_did'
+          # The licence gate's write side too: a source-account link the gate holds back, and the stale one the lift removes. Its stores
+          # are the ones above (PostgreSQL runs it in pg-runtime).
+          lic=(tests/integration/graph_db/test_licence_gate_write_real_backends.py -m integration -k 'neo4j or arango')
+          python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/licence.collected" "${lic[@]}"
+          NEO4J_IT_URI=bolt://localhost:7688 NEO4J_IT_PASSWORD=khpermpass ARANGO_IT_URL=http://localhost:8530 ARANGO_IT_PASSWORD=khpermpass \
+            pytest "${lic[@]}" -q --timeout=300 -rs -p no:logging --junitxml="$RUNNER_TEMP/licence-junit.xml"
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/licence-junit.xml" --collected "$RUNNER_TEMP/licence.collected"
 
       - name: Upload the regressions the generator filed
         if: failure()

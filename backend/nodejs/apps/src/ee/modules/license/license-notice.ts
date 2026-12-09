@@ -4,6 +4,7 @@
 // a PipesHub licence key.
 
 import {
+  licenseNow,
   licenseStatus,
   type LicenseStatusView,
   type LicenseStore,
@@ -163,8 +164,9 @@ const storedConnectors = async (
 export async function licenseNotice(
   store: LicenseStore,
   viewer: NoticeViewer,
-  now: Date = new Date(),
+  clock: Date = new Date(),
 ): Promise<LicenseNotice> {
+  const now = await licenseNow(store, clock);
   const view = await licenseStatus(store, now);
   const grace = upgradeGraceNotice(view, now);
   const graceEndsAt = keyTakesOver(view, grace)

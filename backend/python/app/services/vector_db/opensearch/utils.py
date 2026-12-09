@@ -1,5 +1,7 @@
 from typing import Any, Dict, List
 
+import numpy as np
+
 from app.services.permissions.scope_fields import SCOPE_KEYS
 from app.services.vector_db import scope_expr as sx
 from app.services.vector_db.const.const import (
@@ -257,7 +259,8 @@ class OpenSearchUtils:
             if key in point.payload:
                 doc[key] = point.payload[key]
         if point.dense_vector is not None:
-            doc["dense_embedding"] = point.dense_vector
+            vector = point.dense_vector
+            doc["dense_embedding"] = vector.tolist() if isinstance(vector, np.ndarray) else vector
         return doc
 
     @staticmethod

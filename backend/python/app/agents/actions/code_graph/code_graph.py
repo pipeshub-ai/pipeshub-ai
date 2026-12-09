@@ -151,6 +151,7 @@ _NOT_CALLS = frozenset({
 })
 
 _INCLUDE_TESTS_DESC = "Include test files and test symbols in results. False by default."
+_READ_INCLUDE_TESTS_DESC = "Not needed here: a file you name is read even if it is a test file."
 _REPO_DESC = (
     "The repository, as results show it in `repo` (e.g. `acme/shop`, or just "
     "`shop`). Only needed when one connector holds several repos and a path "
@@ -432,7 +433,7 @@ class CodeGraph:
 
     async def _anchor_path(
         self, connector_id: str, file_path: str | None, record_id: str | None,
-        repo: str | None = None,
+        repo: str | None = None, qualified_name: str | None = None,
     ) -> tuple[str | None, str | None, dict[str, Any] | None]:
         """Resolve the file a call starts from, given a path OR a `Record ID`.
 
@@ -451,6 +452,11 @@ class CodeGraph:
         if denied:
             return None, None, denied
         if not record_id:
+            if qualified_name:
+                return None, None, {"error": (
+                    "qualified_name needs file_path too: give the repo-relative `file_path` "
+                    "(or `record_id`) of the file that defines it."
+                )}
             return None, None, {"error": (
                 "Give either `file_path` (repo-relative) or `record_id` (the "
                 "`Record ID` from a knowledge-search result)."
@@ -814,7 +820,7 @@ class CodeGraph:
             ),
             ToolParameter(
                 name="include_tests", type=ParameterType.BOOLEAN, required=False,
-                default=False, description=_INCLUDE_TESTS_DESC,
+                default=False, description=_READ_INCLUDE_TESTS_DESC,
             ),
             ToolParameter(
                 name="repo", type=ParameterType.STRING, required=False, default=None,
@@ -836,7 +842,7 @@ class CodeGraph:
         include_tests: bool = False,
         repo: str | None = None,
     ) -> tuple[bool, str]:
-        path, repo, error = await self._anchor_path(connector_id, file_path, record_id, repo)
+        path, repo, error = await self._anchor_path(connector_id, file_path, record_id, repo, qualified_name)
         if error is not None:
             return self._to_output(error)
         result = await self._run(
@@ -847,7 +853,9 @@ class CodeGraph:
                 user_id=self._user_id, connector_id=connector_id,
                 blob_store=self._blob_store, file_path=path,
                 qualified_name=qualified_name, lines=lines,
-                max_lines=max_lines, include_tests=include_tests, repo=repo,
+                # The caller named this file, so a test file is read like any other;
+                # include_tests stays in the schema but only gates tools that pick files themselves.
+                max_lines=max_lines, include_tests=True, repo=repo,
             ),
             "Failed to read the code",
         )
@@ -1260,7 +1268,7 @@ class CodeGraph:
         repo: str | None = None,
         edge_types: list[str] | None = None,
     ) -> tuple[bool, str]:
-        path, repo, error = await self._anchor_path(connector_id, file_path, record_id, repo)
+        path, repo, error = await self._anchor_path(connector_id, file_path, record_id, repo, qualified_name)
         if error is not None:
             return self._to_output(error)
         result = await self._run(
@@ -1420,7 +1428,7 @@ class CodeGraph:
         *,
         repo: str | None = None,
     ) -> tuple[bool, str]:
-        path, repo, error = await self._anchor_path(connector_id, file_path, record_id, repo)
+        path, repo, error = await self._anchor_path(connector_id, file_path, record_id, repo, qualified_name)
         if error is not None:
             return self._to_output(error)
         result = await self._run(

@@ -23,6 +23,7 @@ import {
   labelContentHash,
   labelProblems,
   labelStateOf,
+  runIdOfRow,
   type LabelState,
 } from './label';
 import {
@@ -647,9 +648,8 @@ const SHARED_ANSWER = 'shared_answer';
 const isLabelledType = (row: ReaderRow): boolean =>
   typeof row.messageType === 'string' && LABELLED.has(row.messageType);
 
-/** The run that wrote a row (stamped on every row of a turn that held a lease). */
-const runOf = (row: ReaderRow): string | undefined =>
-  typeof row.runId === 'string' && row.runId !== '' ? row.runId : undefined;
+/** The run that wrote a row: stamped on it, or named by its own steps on a row saved without a lease. */
+const runOf = (row: ReaderRow): string | undefined => runIdOfRow(row);
 
 /** The card a question answers, as it was bound when sent. */
 const answeredCardOf = (row: ReaderRow): string | undefined =>
@@ -1602,8 +1602,9 @@ class Judge {
         continue;
       // Each version of the row a run asked for wrote: the current one, or one archived on a regenerate or an edit.
       const wrote: Array<{ runId: string; ver: string }> = [];
-      if (typeof row.runId === 'string' && asked.has(row.runId)) {
-        wrote.push({ runId: row.runId, ver: versionOf(row) });
+      const runId = runOf(row);
+      if (runId !== undefined && asked.has(runId)) {
+        wrote.push({ runId, ver: versionOf(row) });
       }
       for (const entry of listOf<unknown>(row.labelHistory)) {
         if (
@@ -5500,8 +5501,10 @@ const failedRowFor = (row: ReaderRow & Plain): Record<string, unknown> => ({
   reasonWithheld: true,
 });
 
-const HIDDEN_LOST = 'This answer used content you can no longer access.';
-const HIDDEN_UNCHECKED = "We couldn't confirm your access. Try again.";
+const HIDDEN_LOST =
+  "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.";
+const HIDDEN_UNCHECKED =
+  "We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.";
 
 /**
  * What a reader is told of someone else's hidden answer, by the marker's reason: one class, never which source, tool or
