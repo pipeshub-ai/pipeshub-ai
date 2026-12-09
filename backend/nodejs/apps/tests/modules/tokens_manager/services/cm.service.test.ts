@@ -909,6 +909,29 @@ describe('tokens_manager/services/cm.service', () => {
         expect(result).to.equal('http://stored-frontend:3000')
       })
 
+      it('replaces the container-port default an older release stored, and saves the fix', async () => {
+        // A copy published on 3200 that first booted before APP_PORT stored http://localhost:3000.
+        delete process.env.FRONTEND_PUBLIC_URL
+        delete process.env.OAUTH_ISSUER
+        process.env.PORT = '3000'
+        process.env.APP_PORT = '3200'
+        mockKvStore.get.resolves(JSON.stringify({ frontend: { publicEndpoint: 'http://localhost:3000' } }))
+        expect(await configService.getFrontendUrl()).to.equal('http://localhost:3200')
+        const saved = JSON.parse(mockKvStore.set.lastCall.args[1])
+        expect(saved.frontend.publicEndpoint).to.equal('http://localhost:3200')
+        expect(await configService.getOAuthIssuer()).to.equal('http://localhost:3200')
+      })
+
+      it('keeps a stored URL that is not the old container-port default', async () => {
+        delete process.env.FRONTEND_PUBLIC_URL
+        process.env.PORT = '3000'
+        process.env.APP_PORT = '3200'
+        for (const stored of ['http://localhost:3001', 'https://pipeshub.example.com']) {
+          mockKvStore.get.resolves(JSON.stringify({ frontend: { publicEndpoint: stored } }))
+          expect(await configService.getFrontendUrl()).to.equal(stored)
+        }
+      })
+
       it('falls back to the published port, not the container port, with nothing set', async () => {
         delete process.env.FRONTEND_PUBLIC_URL
         process.env.PORT = '3000'
@@ -1283,6 +1306,7 @@ describe('tokens_manager/services/cm.service', () => {
         mockKvStore.get.resolves('{}')
         delete process.env.OAUTH_ISSUER
         delete process.env.FRONTEND_PUBLIC_URL
+        delete process.env.APP_PORT
         process.env.PORT = '3001'
         await configService.initializeOAuthIssuer()
         expect(mockKvStore.set.called).to.be.true
