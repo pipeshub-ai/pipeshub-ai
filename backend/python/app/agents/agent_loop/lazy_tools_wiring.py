@@ -367,7 +367,8 @@ class PipesHubGlobalCatalogFallback:
             fix = (getattr(self._context, "toolset_misconfigurations", None) or {}).get(ts_name)
             return (
                 f"{description} — configured, but its saved settings are wrong; "
-                "tell the user an administrator must fix them"
+                "signing in again won't help; tell the user whoever set the toolset up "
+                "(its owner for a personal one, an administrator for a shared one) must fix them"
                 + (f": {fix}" if fix else ".")
             )
         return description

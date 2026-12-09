@@ -25,6 +25,7 @@ from app.agents.agent_loop.context import AgentContext
 from app.agents.agent_loop.instance_creator import ToolInstanceCreator
 from app.agents.agent_loop.tool_loader import PipesHubToolLoader
 from app.agents.tools.factories.registry import ClientFactoryRegistry
+from tests.support.log_capture import failure_line
 
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
@@ -213,7 +214,6 @@ class TestALoadFailureIsLoggedOnce:
         import logging
 
         from app.agents.tools.factories.base import ToolsetMisconfiguredError
-        from app.utils.logger import log_record_fields
 
         message = "The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net"
         caplog.set_level(logging.DEBUG)
@@ -226,12 +226,10 @@ class TestALoadFailureIsLoggedOnce:
         assert context.toolset_load_failures == {"onedrive": "misconfigured"}
         assert context.toolset_misconfigurations == {"onedrive": message}
         assert context.tool_state["toolset_misconfigurations"] is context.toolset_misconfigurations
-        (failed,) = [r for r in caplog.records if r.levelno >= logging.WARNING]
-        fields = log_record_fields(failed)
-        assert (failed.levelno, failed.exc_text, failed.exc_info) == (logging.WARNING, None, None)
-        assert (failed.getMessage(), fields["reason"], fields["error_class"]) == (
-            "toolset.load_failed", "misconfigured", "misconfigured",
-        )
+        fields = failure_line(caplog.records, "toolset.load_failed", "misconfigured", logging.WARNING, message, handler="load")
+        assert fields["reason"] == "misconfigured"
+        (failed,) = [r for r in caplog.records if r.getMessage() == "toolset.load_failed"]
+        assert failed.exc_text is None
 
     async def test_a_toolset_that_cant_be_grouped_is_logged(
         self, factories: dict[str, _RecordingFactory], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,

@@ -170,6 +170,12 @@ async def test_a_bedrock_region_may_come_from_the_server_environment() -> None:
         assert await health.health_check(_request(), "llm", config) == "checked"
 
 
+@pytest.mark.parametrize("endpoint", ["", "  ", None])
+def test_a_blank_fireworks_embedding_endpoint_is_left_to_the_stock_url(endpoint: str | None) -> None:
+    config = {"provider": "fireworks", "configuration": {"model": "nomic-ai/nomic-embed-text-v1.5", "apiKey": "k", "endpoint": endpoint}}
+    assert health._missing_field_refusal("embedding", config) is None
+
+
 async def test_a_required_field_with_a_default_is_left_to_the_default() -> None:
     config = {"provider": "litellmProxy", "configuration": {"model": "m", "apiKey": "k"}}
     with patch.object(health, "perform_llm_health_check", new_callable=AsyncMock, return_value="checked"):

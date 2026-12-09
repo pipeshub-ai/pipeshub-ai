@@ -767,7 +767,8 @@ class TestMisconfiguredToolsets:
         }
         with patch("app.modules.agents.capability_summary._get_all_tool_domains", return_value=({}, {})):
             result = build_capability_summary(state)
-        assert "Needs Administrator Setup" in result
+        assert "Needs Its Settings Fixed" in result
+        assert "its owner for a personal one, an administrator for a shared one" in result
         assert f"- jira: {self.MESSAGE}" in result
         assert "administrator" in result
         assert "Needs Authentication" not in result

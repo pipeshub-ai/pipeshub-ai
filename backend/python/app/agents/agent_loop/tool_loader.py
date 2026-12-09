@@ -457,12 +457,12 @@ class PipesHubToolLoader:
                 # instead of the toolset silently vanishing with no signal
                 # (see AgentContext.toolset_load_failures's docstring).
                 if isinstance(e, ToolsetMisconfiguredError):
-                    # Settings only an admin can fix: our own message, for the agent to pass on.
+                    # Settings whoever set the toolset up must fix: our own message, for the agent to pass on.
                     context.toolset_load_failures[ts_name] = "misconfigured"
                     context.toolset_misconfigurations[ts_name] = str(e)
                     log_failure(
                         logger, "toolset.load_failed", e, toolset=ts_name, outcome="failure", reason="misconfigured",
-                        level=logging.WARNING,
+                        level=logging.WARNING, include_error_text=False,
                     )
                     continue
                 reason = "not_authenticated" if _is_auth_error(e) else "error"

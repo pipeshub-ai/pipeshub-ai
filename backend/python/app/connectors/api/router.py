@@ -6392,7 +6392,9 @@ async def update_connector_instance_auth_config(
         auth_config_raw = _without_masked_secrets(
             _without_server_set_auth_fields(body.get(OAuthConfigKeys.AUTH, {})), secret_auth_fields
         )
-        _reject_auth_the_connector_refuses(connector_type, auth_config_raw, _auth_section(cast(object, existing_config)))
+        _reject_auth_the_connector_refuses(
+            connector_type, auth_config_raw, _auth_section(cast(object, existing_config)), instance.get("authType"),
+        )
 
         # Auto-create or update OAuth config if OAuth fields are provided and user is admin
         # This happens when admin updates connector auth with OAuth credentials directly
@@ -6907,7 +6909,10 @@ async def update_connector_instance_config(
                     new_config[section] = body[section]
 
         if auth_updated:
-            _reject_auth_the_connector_refuses(connector_type, _auth_section(cast(object, body)), _auth_section(cast(object, existing_config)))
+            _reject_auth_the_connector_refuses(
+                connector_type, _auth_section(cast(object, body)), _auth_section(cast(object, existing_config)),
+                instance.get("authType"),
+            )
         await _validate_sync_custom_fields(connector_registry, instance.get("type", ""), body.get("sync"), new_config)
         if isinstance((body.get("filters") or {}).get("sync"), dict):
             await _validate_sync_filter_selections(
@@ -10056,15 +10061,22 @@ def _auth_section(config: object) -> dict[str, Any]:
 
 
 def _auth_save_problem(
-    connector_type: str, auth: object, stored_auth: dict[str, Any] | None
+    connector_type: str, auth: object, stored_auth: dict[str, Any] | None, auth_type: object = None
 ) -> str | None:
-    """What the connector has against saving ``auth`` over ``stored_auth`` (None while creating)."""
+    """What the connector has against saving ``auth`` over ``stored_auth`` (None while creating).
+
+    ``auth_type`` is the instance's own, which an update cannot change: a request's ``authType`` must
+    not pick which checks the settings get.
+    """
     if not isinstance(auth, dict):
         return None
     connector_cls = ConnectorFactory.get_connector_class(connector_type.replace(" ", ""))
     if connector_cls is None:
         return None
-    return connector_cls.auth_save_problem({**(stored_auth or {}), **cast(dict[str, Any], auth)}, stored_auth)
+    merged = {**(stored_auth or {}), **cast(dict[str, Any], auth)}
+    if isinstance(auth_type, str) and auth_type.strip():
+        merged["authType"] = auth_type
+    return connector_cls.auth_save_problem(merged, stored_auth)
 
 
 async def _store_config_action_items(
@@ -10091,9 +10103,9 @@ async def _store_config_action_items(
 
 
 def _reject_auth_the_connector_refuses(
-    connector_type: str, auth: object, stored_auth: dict[str, Any] | None
+    connector_type: str, auth: object, stored_auth: dict[str, Any] | None, auth_type: object = None
 ) -> None:
-    problem = _auth_save_problem(connector_type, auth, stored_auth)
+    problem = _auth_save_problem(connector_type, auth, stored_auth, auth_type)
     if problem:
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=problem)
 

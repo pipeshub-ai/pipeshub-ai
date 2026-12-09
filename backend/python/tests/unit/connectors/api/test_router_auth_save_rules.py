@@ -113,6 +113,11 @@ class TestJiraCloudSiteUrl:
     def test_oauth_is_left_to_the_token_match(self) -> None:
         assert _auth_save_problem("Jira", {"authType": "OAUTH", "baseUrl": "https://jira.example.com"}, None) is None
 
+    def test_an_update_is_checked_by_the_instance_auth_type_not_the_request(self) -> None:
+        forged = {"authType": "OAUTH", "baseUrl": "https://jira.example.com"}
+        assert _auth_save_problem("Jira", forged, {"apiToken": "t"}, "API_TOKEN") == self.MESSAGE
+        assert _auth_save_problem("Jira", {"baseUrl": "https://jira.example.com"}, {}, "OAUTH") is None
+
 
 def check_request(body: dict, saved_config: dict | None = None) -> tuple[MagicMock, AsyncMock]:
     user = {"userId": "u1", "orgId": "o1", "role": "admin"}

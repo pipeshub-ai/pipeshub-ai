@@ -880,8 +880,9 @@ async def _probe_local_endpoint(config: dict, logger: Logger) -> None:
         log_failure(logger, "ai_mode.endpoint_probe_failed", exc, include_error_text=False)
 
 
-# Required in the form, but the client builder falls back to the server's environment (AWS_DEFAULT_REGION).
-_ENVIRONMENT_DEFAULTED_FIELDS = frozenset({("bedrock", "region")})
+# Required in the form, but the client builder supplies a value when it is blank: Bedrock's region
+# from the server's environment (AWS_DEFAULT_REGION), Fireworks' embedding endpoint from its stock URL.
+_ENVIRONMENT_DEFAULTED_FIELDS = frozenset({("bedrock", "region"), ("fireworks", "endpoint")})
 
 
 def _missing_field_refusal(model_type: str, config: dict) -> JSONResponse | None:

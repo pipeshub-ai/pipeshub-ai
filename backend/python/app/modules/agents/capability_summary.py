@@ -283,12 +283,13 @@ def _build_admin_setup_section(state: dict[str, Any], *, parts: list[str]) -> No
     if not misconfigured:
         return
     fixes: dict[str, Any] = state.get("toolset_misconfigurations") or {}
-    parts.append("### Needs Administrator Setup")
+    parts.append("### Needs Its Settings Fixed")
     parts.append(
         "The following toolsets are configured for this agent but their saved "
         "settings are wrong, so their tools are unavailable. Signing in again "
         "won't help. If the user's query targets one of these, tell them plainly "
-        "that an administrator must fix the toolset's settings, and what to fix:"
+        "that whoever set the toolset up must fix its settings (its owner for a "
+        "personal one, an administrator for a shared one), and what to fix:"
     )
     for name in misconfigured:
         fix = fixes.get(name)
