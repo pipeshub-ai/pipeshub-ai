@@ -64921,7 +64921,7 @@ paths:
                   type: string
                   nullable: true
                   minLength: 1
-                  maxLength: 128
+                  maxLength: 8192
                 limit:
                   type: integer
                   minimum: 1

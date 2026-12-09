@@ -2014,7 +2014,8 @@ export const CITED_RECORDS_MAX = 5000;
 export const citedRecordsSchema = z.object({
   body: z
     .object({
-      after: z.string().min(1).max(128).nullable().optional(),
+      // A page can end on a web citation, whose record id is its address: the cursor takes any stored id.
+      after: z.string().min(1).max(8192).nullable().optional(),
       limit: z.number().int().min(1).max(CITED_RECORDS_MAX).optional(),
     })
     .strict(),

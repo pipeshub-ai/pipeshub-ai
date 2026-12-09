@@ -4,8 +4,9 @@ broker redelivers; an outage of the graph never reads as a deletion."""
 
 from __future__ import annotations
 
+import logging
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -18,6 +19,7 @@ from app.exceptions.indexing_exceptions import IndexingError, ProcessingError
 from app.modules.indexing import conversation_redaction as mod
 from app.services.messaging.cleanup_lane import CLEANUP_EVENT_TYPES
 from app.services.messaging.config import IndexingEvent
+from tests.support.log_capture import assert_not_logged
 from tests.support.record_handler import make_record_handler
 from tests.unit.services.messaging.test_record_delete_guard import LIVE, ORG, REC, World
 
@@ -173,19 +175,39 @@ def test_the_events_are_chunked_cleanup_events() -> None:
     assert build_conversation_redaction_events(org_id=ORG, record_ids=[]) == []
 
 
-async def test_a_failed_publish_is_logged_never_raised() -> None:
+async def test_a_failed_publish_is_logged_without_the_broker_error_text_never_raised(caplog: pytest.LogCaptureFixture) -> None:
     published: list[dict] = []
 
     async def publish(event: dict) -> None:
         if published:
-            raise RuntimeError("broker down")
+            raise RuntimeError("broker down at kafka-7.internal:9092")
         published.append(event)
 
-    logger = MagicMock()
-    logger.error = lambda *a, **k: published.append({"logged": a[0]})
-    await publish_conversation_redaction(
-        publish, logger, org_id=ORG, record_ids=[f"r{i}" for i in range(5001)], subject="connector c1",
-    )
+    logger = logging.getLogger("test.redaction.publish")
+    with caplog.at_level(logging.ERROR, logger=logger.name):
+        await publish_conversation_redaction(
+            publish, logger, org_id=ORG, record_ids=[f"r{i}" for i in range(5001)], subject="connector c1",
+        )
 
-    assert published[0]["eventType"] == EventTypes.REDACT_CONVERSATION_RECORDS.value
-    assert "keep the text of 1 deleted record(s)" in published[1]["logged"]
+    assert [e["eventType"] for e in published] == [EventTypes.REDACT_CONVERSATION_RECORDS.value]
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert [r.getMessage() for r in errors] == ["conversation_redaction.publish_failed"]
+    assert errors[0].records == 1 and errors[0].error_type == "RuntimeError"
+    assert_not_logged(caplog.records, "kafka-7.internal", "broker down")
+
+
+async def test_a_record_delete_hands_its_shared_copy_over_before_it_redacts() -> None:
+    world = World([None])
+    order: list[str] = []
+    world.handler._hand_over_shared_copy = AsyncMock(side_effect=lambda *_a: order.append("hand_over"))
+
+    async def redact(*_a: object) -> None:
+        order.append("redact")
+        raise IndexingError("Node down")
+
+    world.handler._redact_conversations.side_effect = redact
+
+    with pytest.raises(IndexingError):
+        await world.delete()
+
+    assert order == ["hand_over", "redact"]

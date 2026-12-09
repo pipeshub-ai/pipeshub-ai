@@ -62,7 +62,8 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
   describe('a deleted record', () => {
     it("leaves the org's saved searches that list it, and nothing else", async () => {
       const a = await make(org, alice, { records: [['gone', '{"name":"salaries.pdf"}'], ['kept', '{"name":"q3.pdf"}']] });
-      const b = await make(org, bob, { records: [['gone', '{"name":"salaries.pdf"}']] });
+      // A record filed under its graph document id, as the search stores a result that carries one.
+      const b = await make(org, bob, { records: [['records/gone', '{"name":"salaries.pdf"}']] });
       const c = await make(org, alice, { records: [['kept', '{"name":"q3.pdf"}']] });
       const elsewhere = await make(fx.newId(), alice, { records: [['gone', '{"name":"salaries.pdf"}']] });
 

@@ -12,6 +12,7 @@ import {
   citedRecordsInternal,
   redactRecordsInternal,
 } from '../../../src/modules/enterprise_search/controller/es_controller';
+import { citedRecordsSchema } from '../../../src/modules/enterprise_search/validators/es_validators';
 
 /** What a deleted record leaves in the conversations of its org, and the two internal routes that act on it. */
 
@@ -78,6 +79,12 @@ describe('conversation record redaction', () => {
     expect(namesGraphRecord('vectordb|document', { recordId: 'live:drive:1' })).to.equal(false);
     expect(namesGraphRecord('vectordb|document', { recordId: '' })).to.equal(false);
     expect(namesGraphRecord('vectordb|document', null)).to.equal(false);
+  });
+
+  it("the sweep's cursor may be any stored record id, a web citation's long address included", () => {
+    const address = `https://example.test/${'a'.repeat(300)}`;
+    expect(citedRecordsSchema.safeParse({ body: { after: address, limit: 10 } }).success).to.equal(true);
+    expect(citedRecordsSchema.safeParse({ body: { after: '' } }).success).to.equal(false);
   });
 
   describe('the internal routes', () => {

@@ -334,9 +334,10 @@ def log_cleanup_publish_failure(
         return
     if event_type == EventTypes.REDACT_CONVERSATION_RECORDS.value:
         records = payload.get("recordIds") or []
+        # The broker's error text stays out: it can name hosts and payloads. The sweep redacts these records later.
         logger.error(
-            f"Failed to publish {event_type} for {subject}: {error}. "
-            f"Conversations keep the text of {len(records)} deleted record(s)"
+            "conversation_redaction.publish_failed",
+            extra={"subject": subject, "error_type": type(error).__name__, "records": len(records)},
         )
         logger.debug("Unpublished record ids for %s: %s", subject, records)
         return

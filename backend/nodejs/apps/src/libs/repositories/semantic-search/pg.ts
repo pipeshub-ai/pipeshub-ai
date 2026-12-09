@@ -466,7 +466,11 @@ export class PgSemanticSearchRepository
     orgId: string,
     recordIds: readonly string[],
   ): Promise<number> {
-    const ids = redactableRecordIds(recordIds);
+    // A search filed a record under its graph document id (`records/<id>`) or its key.
+    const ids = redactableRecordIds(recordIds).flatMap((id) => [
+      id,
+      `records/${id}`,
+    ]);
     if (!oidOf(orgId) || ids.length === 0) return 0;
     return inUnit(undefined, { write: true }, async (k) => {
       assertOrg(k, orgId);

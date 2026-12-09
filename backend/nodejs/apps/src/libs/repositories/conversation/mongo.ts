@@ -105,6 +105,40 @@ import {
 
 const DUPLICATE_KEY = 11000;
 
+/** Attempts at a row whose parts another write changed between the read and the write. */
+const REDACT_ROW_ATTEMPTS = 3;
+
+/**
+ * Writes a row's parts without their tool results, only over the parts it read: a regenerate that replaced them
+ * meanwhile is read again, never overwritten with the old answer's. Whether it changed the row.
+ */
+async function withoutToolResultsOf(
+  id: mongoose.Types.ObjectId,
+  org: mongoose.Types.ObjectId,
+  read: unknown,
+): Promise<boolean> {
+  let seen = read;
+  for (let attempt = 0; attempt < REDACT_ROW_ATTEMPTS; attempt++) {
+    const parts = partsWithoutToolResults(seen);
+    if (parts === null) return false;
+    // row-writer-exempt: a deleted record's tool results are emptied on other chats' rows, unstamped: their readers see it at their next full read
+    const written = await ChatSessionMessage.collection.updateOne(
+      { _id: id, orgId: org, parts: seen },
+      { $set: { parts, updatedAt: new Date() } },
+    );
+    if (written.modifiedCount === 1) return true;
+    const now = await ChatSessionMessage.findOne(
+      { _id: id, orgId: org },
+      { parts: 1 },
+    ).lean();
+    if (now === null) return false;
+    seen = now.parts;
+  }
+  throw new ConflictError(
+    'A conversation changed while a deleted record was being removed from it. Try again.',
+  );
+}
+
 const logger = new Logger({ service: 'conversation-repository' });
 
 const oid = (id: string): mongoose.Types.ObjectId =>
@@ -2936,25 +2970,10 @@ export class MongoConversationRepository implements ConversationRepository {
         { _id: { $in: oids(rowList.slice(i, i + REDACT_PAGE)) }, orgId: org },
         { _id: 1, parts: 1 },
       ).lean();
-      const writes = rows.flatMap((r) => {
-        const parts = partsWithoutToolResults(r.parts);
-        return parts === null
-          ? []
-          : [
-              {
-                updateOne: {
-                  filter: { _id: r._id, orgId: org },
-                  update: { $set: { parts } },
-                },
-              },
-            ];
-      });
-      if (writes.length === 0) continue;
-      // row-writer-exempt: a deleted record's tool results are emptied on other chats' rows, unstamped: their readers see it at their next full read
-      const written = await ChatSessionMessage.bulkWrite(writes, {
-        ordered: false,
-      });
-      done.messages += written.modifiedCount;
+      for (const row of rows) {
+        if (await withoutToolResultsOf(row._id, org, row.parts))
+          done.messages += 1;
+      }
     }
     // Chats from before the message rows were split out, kept until the legacy drop: their rows carry no `sourcesRead`,
     // so a chat that cites the record loses every tool result it holds.

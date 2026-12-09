@@ -272,9 +272,10 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
     recordIds: readonly string[],
   ): Promise<number> {
     // A map key cannot hold a dot or start with a dollar, so no search lists such an id.
-    const ids = redactableRecordIds(recordIds).filter(
-      (id) => !id.includes('.') && !id.startsWith('$'),
-    );
+    // A search filed a record under its graph document id (`records/<id>`) or its key.
+    const ids = redactableRecordIds(recordIds)
+      .flatMap((id) => [id, `records/${id}`])
+      .filter((id) => !id.includes('.') && !id.startsWith('$'));
     if (!mongoose.Types.ObjectId.isValid(orgId) || ids.length === 0) return 0;
     // The driver's write: the schema's map would cast the path.
     const changed = await EnterpriseSemanticSearch.collection.updateMany(

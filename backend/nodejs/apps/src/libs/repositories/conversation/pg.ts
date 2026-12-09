@@ -3836,8 +3836,9 @@ export class PgConversationRepository
       const now = new Date();
       for (let i = 0; i < rowList.length; i += REDACT_PAGE) {
         const { rows } = await k.query<{ id: string; parts: unknown }>(
+          // Locked to the end of the unit: a regenerate waits, and is never overwritten with the old answer's parts.
           `/* pipeshub:conversation.redact_row_parts */ SELECT m.id, m.parts FROM conversation.chat_messages m
-            WHERE m.org_id = $1 AND m.id = ANY($2::text[])`,
+            WHERE m.org_id = $1 AND m.id = ANY($2::text[]) FOR UPDATE`,
           [k.orgId, rowList.slice(i, i + REDACT_PAGE)],
         );
         for (const r of rows) {
