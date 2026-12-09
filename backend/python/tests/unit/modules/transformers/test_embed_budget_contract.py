@@ -448,7 +448,7 @@ def _written_points() -> tuple[Any, list[Any]]:
 async def _write(vs: Any, docs: list[Any], reservation: Any) -> None:  # noqa: ANN401
     from app.services.vector_db.collection_epoch import Fence
 
-    await vs._write_embedded_batch(docs, [None] * len(docs), [[0.1] * DIMS for _ in docs], [], reservation, "rec-1", "c", None, Fence("c", "t0"))
+    await vs._write_embedded_batch(docs, [None] * len(docs), [[0.1] * DIMS for _ in docs], [], reservation, "rec-1", "c", None, Fence("c", "t0"), None)
 
 
 async def test_the_hand_over_shrinks_the_reservation_to_exactly_what_the_points_hold() -> None:
