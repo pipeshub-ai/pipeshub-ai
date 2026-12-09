@@ -90,7 +90,7 @@ describe('License page: status', () => {
     );
     renderPage();
     expect(await screen.findByText('Active')).toBeTruthy();
-    expect(screen.getByText('Pro')).toBeTruthy();
+    expect(screen.getByText('Business')).toBeTruthy();
     expect(screen.getByText('25')).toBeTruthy();
     expect(screen.getByText('On')).toBeTruthy();
     expect(screen.queryByText('Not for production')).toBeNull();
@@ -107,7 +107,7 @@ describe('License page: status', () => {
     );
     renderPage();
     expect(await screen.findByText('Not for production')).toBeTruthy();
-    expect(screen.getByText('Development')).toBeTruthy();
+    expect(screen.getByText('Business development key')).toBeTruthy();
     expect(screen.getByText('Unlimited')).toBeTruthy();
   });
 
@@ -186,6 +186,38 @@ describe('License page: status', () => {
   });
 });
 
+describe('License page: asking sales for more time', () => {
+  for (const [status, label, ends] of [
+    ['expiring', 'Ending soon', 20],
+    ['grace', 'In grace period', -3],
+    ['expired', 'Expired', -30],
+  ] as const) {
+    it(`offers an email to sales when the key is ${status}`, async () => {
+      api.getStatus.mockResolvedValue(
+        view({
+          status,
+          license: license({ type: 'trial', endDate: iso(ends), graceEndsAt: iso(ends + 14) }),
+          permissionSync: { allowed: status !== 'expired', until: null },
+        }),
+      );
+      renderPage();
+      expect(await screen.findByText(label)).toBeTruthy();
+      const link = screen.getByRole('link', { name: 'sales@pipeshub.com' });
+      expect(link.getAttribute('href')).toBe('mailto:sales@pipeshub.com');
+      expect(link.parentElement?.textContent).toBe('Need more time? Email sales@pipeshub.com.');
+    });
+  }
+
+  it('does not offer it while the key has time left', async () => {
+    api.getStatus.mockResolvedValue(
+      view({ status: 'active', license: license(), permissionSync: { allowed: true, until: iso(303) } }),
+    );
+    renderPage();
+    expect(await screen.findByText('Active')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'sales@pipeshub.com' })).toBeNull();
+  });
+});
+
 describe('License page: a key dated ahead, and a key without permission sync', () => {
   it('pending: shows the upcoming key with its start date, and no trial or install-a-key callout', async () => {
     const upcoming = license({ licensee: 'Future Labs', seats: 40, startDate: iso(5), endDate: iso(370) });
@@ -195,7 +227,7 @@ describe('License page: a key dated ahead, and a key without permission sync', (
     renderPage();
     expect(await screen.findByText('Starts later')).toBeTruthy();
     expect(screen.getByText('Future Labs')).toBeTruthy();
-    expect(screen.getByText('Pro')).toBeTruthy();
+    expect(screen.getByText('Business')).toBeTruthy();
     expect(screen.getByText('40')).toBeTruthy();
     const starts = new Date(upcoming.startDate).toLocaleDateString('en-US', { dateStyle: 'medium' });
     expect(screen.getByText(`This key starts on ${starts}.`)).toBeTruthy();
@@ -293,6 +325,7 @@ describe('License page: installing a key', () => {
 
   it.each([
     ['HTTP_LICENSE_BAD_SIGNATURE', /signature doesn't match/],
+    ['HTTP_LICENSE_ADDRESS_REQUIRED', /doesn't name the web address/],
     ['HTTP_LICENSE_WRONG_ADDRESS', /different web address/],
     ['HTTP_LICENSE_EXPIRED', /already ended/],
   ])('words the %s refusal plainly', async (code, words) => {

@@ -56,6 +56,18 @@ while IFS= read -r capacity_line; do
 done <<< "$capacity_facts"
 unset capacity_facts capacity_line capacity_value
 
+# A Private AI mode calls no public model hub: every Python process loads its models from HF_HOME (the image or
+# the model volume) and a missing one fails with the command that fetches it (app/ai_mode/prefetch.py).
+# Cloud mode keeps download on first use.
+# Only the ends are trimmed, as the app reads it: a value with a space inside names no mode and stays offline.
+ai_mode=${PIPESHUB_AI_MODE:-}
+ai_mode=${ai_mode#"${ai_mode%%[![:space:]]*}"}
+ai_mode=${ai_mode%"${ai_mode##*[![:space:]]}"}
+if [ -n "$ai_mode" ] && [ "$ai_mode" != cloud ]; then
+    export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 OPENVINO_TELEMETRY_OPTOUT=1
+fi
+unset ai_mode
+
 # Knowledge Hub read workers (KH_READ_WORKERS, app/capacity/kh_read.py): blank picks by the container's size, 0 runs none.
 # Decided before Node starts, so Node is pointed at the read service only when there is one; until it answers, Node
 # reads from the connector service. Anything but a plain count runs none.
@@ -355,6 +367,15 @@ start_model_gateway() {
 spawn_parsing() {
     log "Starting Parsing service (port ${PARSING_PORT})..."
     cd /app/python
+    # The stop delay (not ready first, serve on, then stop) is for the parsing role, where Docling stays up until the
+    # parsing process has exited. In the full application one stop signal stops every service together, so a delay would
+    # only keep parsing up while Docling and the rest are gone: it is held at 0 there.
+    local drain_delay="${PARSING_DRAIN_DELAY_SECONDS:-0}"
+    if [ "${PIPESHUB_ROLE:-all}" != "parsing" ] && [ "$drain_delay" != "0" ]; then
+        log "PARSING_DRAIN_DELAY_SECONDS=${drain_delay} is ignored outside PIPESHUB_ROLE=parsing (every service stops together)"
+        drain_delay=0
+    fi
+    export PARSING_DRAIN_DELAY_SECONDS="$drain_delay"
     (use_own_pg_login kv; PIPESHUB_SERVICE=parsing PARSING_SERVICE_PORT=${PARSING_PORT} exec python -m app.parsing_main) &
     PARSING_PID=$!
     log "Parsing service started with PID: $PARSING_PID"

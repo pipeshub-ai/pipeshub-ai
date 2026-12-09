@@ -2219,6 +2219,8 @@ export class MongoConversationRepository implements ConversationRepository {
         $or: [
           { runId: { $in: runs } },
           { 'labelHistory.runId': { $in: runs } },
+          // A row saved without a lease names its run only in its steps (`runIdOfRow`).
+          { 'parts.runId': { $in: runs } },
         ],
       }),
     )

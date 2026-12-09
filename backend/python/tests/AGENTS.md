@@ -24,7 +24,9 @@ flowchart LR
 | Path | What it holds |
 | --- | --- |
 | `conftest.py` | Environment, the guard plugin, mocks for absent packages, autouse resets, `mock_graph_provider`, `mock_vector_db_service`, `mock_config_service`, the `stress` skip |
-| `unit/conftest.py` | Unit-only autouse fixtures (no table-model download, paid-cache writes on, config epoch) |
+| `unit/conftest.py` | Unit-only autouse fixtures (no table-model download, paid-cache writes on, config epoch, the AI mode of a mock config) |
+| `support/mock_config_ai_mode.py` | A mock configuration service reads as cloud to the AI-mode resolver; resets the AI mode's process state after each test |
+| `support/ai_mode_world.py`, `support/fake_llama.py` | A configuration service with a settable AI mode, and a fake llama.cpp (per-slot prompt cache) behind `httpx.MockTransport` |
 | `support/sys_modules_guard.py` | Fails a test or a module import that leaves `sys.modules` changed |
 | `support/fresh_module.py` | `fresh_copy(module)`: a private copy of a module, in place of `importlib.reload` |
 | `support/log_capture.py` | `assert_not_logged`, `assert_text_free`, `failure_line`, `assert_not_logged_mock` |
@@ -65,6 +67,7 @@ flowchart LR
 | `docker` | The `sandbox-live` job in `unit-test.yml` (`pytest -m docker`); skips elsewhere |
 | `stress` | Skipped unless `-m stress` or `RUN_STRESS_TESTS=1` (`conftest.py`); `stress-nightly.yml` |
 | `live_smoke` | Deselected in `python-spend-redis`; runs in `spend-nightly.yml` |
+| `latency` | An absolute wall-clock budget of a real model: the advisory `latency` job of `local-cpu-models.yml` reports it and never fails; the blocking job runs `-m "not latency"`. Check behaviour under a time budget on a fake clock in a unit test instead |
 | `arango_only`, `neo4j_only` | Collected for one graph backend only |
 | `redis_restart` | By hand; deselected in CI |
 

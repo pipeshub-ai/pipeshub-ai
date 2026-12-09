@@ -25,13 +25,14 @@ from langchain_core.language_models.chat_models import BaseChatModel
 
 from app.config.constants.ai_models import (
     AZURE_EMBEDDING_API_VERSION,
-    DEFAULT_EMBEDDING_MODEL,
     DEFAULT_REASONING_EFFORT,
     EMBEDDING_SERVER_REQUEST_TIMEOUT_SECONDS,
     OPENROUTER_BASE_URL,
     REASONING_EFFORT_VALUES,
     REMOTE_EMBEDDING_REQUEST_TIMEOUT_SECONDS,
     AzureOpenAILLM,
+    fallback_embedding_model,
+    iter_model_names,
 )
 from app.services.model_identity.transport.client_paths import (
     OPENAI_RESOURCE_CLIENTS,
@@ -49,6 +50,7 @@ from app.utils.logger import create_logger
 from app.utils.model_egress import (
     address_refusal,
     env_proxy_applies,
+    guard_botocore_client,
     guard_httpx_client,
     guarded_async_client,
     is_platform_endpoint,
@@ -72,22 +74,28 @@ _SdkModel = TypeVar("_SdkModel")
 def _decorate_chat_model(model, provider, model_name, config):  # noqa: ANN001, ANN202
     # Imported here: edition_services pulls in connector and graph code that
     # every service using this module should not have to load.
+    from app.ai_mode.guard import install_ai_mode_guards
     from app.edition_services import decorate_chat_model
     from app.services.model_identity.transport.instrument import instrument_model
 
-    # Before the edition decorators, so they wrap a model that already carries identity.
-    return decorate_chat_model(instrument_model(model, provider, config), provider, model_name, config)
+    # Before the edition decorators, so they wrap a model that already carries identity and the AI mode's guards.
+    guarded = install_ai_mode_guards(instrument_model(model, provider, config), "llm", provider, config)
+    return decorate_chat_model(guarded, provider, model_name, config)
 
 
 def _decorate_embeddings(
     embeddings: Embeddings, provider: str, model_name: str | None, config: dict[str, Any]
 ) -> Embeddings:
+    from app.ai_mode.guard import install_ai_mode_guards
     from app.edition_services import decorate_embeddings
     from app.services.model_identity.transport.instrument import instrument_model
     from app.utils.embedding_response_adapter import decode_embedding_responses
 
-    # Every OpenAI-protocol embeddings client decodes its responses off the event loop (see the adapter's docstring).
-    inner = instrument_model(decode_embedding_responses(embeddings), provider, config)
+    # Every OpenAI-protocol embeddings client decodes its responses off the event loop (see the adapter's docstring);
+    # the decoder sends through the SDK's own client, so the AI-mode guards installed on it still see every request.
+    inner = install_ai_mode_guards(
+        instrument_model(decode_embedding_responses(embeddings), provider, config), "embedding", provider, config
+    )
     configuration = config.get("configuration") or {}
     if is_local_cpu_embedding_provider(provider, configuration.get("endpoint"), rate_limit_of(configuration)):
         # Local hardware is not a provider with a rate limit: nothing to charge and nothing to wait for.
@@ -368,12 +376,17 @@ def _forwarding_configuration(configuration: Mapping[str, Any] | None) -> dict[s
     }
 
 
-def _media_client_kwargs(base_url: str | None, identity_forwarding: Mapping[str, Any] | None) -> dict[str, Any]:
+def _media_client_kwargs(
+    base_url: str | None,
+    identity_forwarding: Mapping[str, Any] | None,
+    ai_mode_entry: tuple[str, str, Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
     """HTTP arguments for an image, TTS or STT client.
 
     ``identity_forwarding`` is the connection's forwarding configuration (see
-    ``_forwarding_configuration``). A connection with no custom endpoint is only given a
-    client of its own when forwarding is on, so the default path is unchanged.
+    ``_forwarding_configuration``). ``ai_mode_entry`` (model type, provider, model entry) gives the client the AI
+    mode's request and dial guards (``app/ai_mode/guard.py``), so a request is refused once the org is in a Private
+    mode and is not local, or would go through a proxy. A connection with neither keeps the SDK's own client.
     """
     from app.services.model_identity.transport.instrument import (
         model_http_client,
@@ -382,10 +395,27 @@ def _media_client_kwargs(base_url: str | None, identity_forwarding: Mapping[str,
 
     config = {"configuration": dict(identity_forwarding or {})}
     if base_url:
-        return _endpoint_client_kwargs(base_url, config)
-    if settings_from_config(config).enabled:
-        return {"http_client": model_http_client("", config)}
-    return {}
+        kwargs = _endpoint_client_kwargs(base_url, config)
+    elif settings_from_config(config).enabled or ai_mode_entry is not None:
+        kwargs = {"http_client": model_http_client("", config)}
+    else:
+        return {}
+    if ai_mode_entry is not None:
+        from app.ai_mode.guard import guard_http_client
+
+        guard_http_client(kwargs["http_client"], *ai_mode_entry)
+    return kwargs
+
+
+def _ai_mode_http_client(ai_mode_entry: tuple[str, str, Mapping[str, Any]] | None, timeout: float) -> httpx.AsyncClient:
+    """The httpx client for a media adapter that calls its provider's REST API itself, with the AI mode's request and
+    dial guards when the factory gave it an entry (as ``_media_client_kwargs`` does for the SDK adapters)."""
+    client = httpx.AsyncClient(timeout=timeout)
+    if ai_mode_entry is not None:
+        from app.ai_mode.guard import guard_http_client
+
+        guard_http_client(client, *ai_mode_entry)
+    return client
 
 
 # Where each kind of model keeps its SDK clients; shared with identity forwarding.
@@ -498,7 +528,7 @@ def embedding_config_hash(embedding_configs: "list[dict[str, Any]] | None") -> s
     serialisable = []
     for cfg in embedding_configs:
         configuration = cfg.get("configuration") or {}
-        serialisable.append({
+        entry = {
             "provider": cfg.get("provider"),
             "isDefault": cfg.get("isDefault"),
             "isMultimodal": cfg.get("isMultimodal"),
@@ -515,7 +545,12 @@ def embedding_config_hash(embedding_configs: "list[dict[str, Any]] | None") -> s
             "project": configuration.get("project"),
             "location": configuration.get("location"),
             "identityForwarding": settings_from_config({"configuration": configuration}).fingerprint,
-        })
+        }
+        # Which guards the client carries and whether the image provider may be built in a Private mode. Added only
+        # when declared, so an entry without it hashes as before and an install does not see its config as changed.
+        if cfg.get("locality") is not None:
+            entry["locality"] = cfg["locality"]
+        serialisable.append(entry)
     return hashlib.sha256(
         json.dumps(serialisable, sort_keys=True, default=str).encode()
     ).hexdigest()[:16]
@@ -605,11 +640,9 @@ def rate_limit_of(configuration: object) -> RateLimits | None:
 
 
 def get_default_embedding_model() -> Embeddings:
-    embeddings = get_embedding_server_embeddings(DEFAULT_EMBEDDING_MODEL)
-    return _decorate_embeddings(
-        embeddings, "default", DEFAULT_EMBEDDING_MODEL,
-        {"configuration": {"model": DEFAULT_EMBEDDING_MODEL}},
-    )
+    model = fallback_embedding_model()
+    embeddings = get_embedding_server_embeddings(model)
+    return _decorate_embeddings(embeddings, "default", model, {"configuration": {"model": model}})
 
 logger = create_logger("aimodels")
 
@@ -670,10 +703,19 @@ def _create_bedrock_client(
     are used when both are set. Otherwise, including when only one is set, the
     boto3 default credential chain (env vars, ~/.aws, EC2 IAM role, ECS task role)
     is used when the caller passes ``allow_ambient``; without it the model is refused.
+
+    ``endpoint_url`` (optional) sends the ``bedrock-runtime`` client to a private endpoint instead of the regional one;
+    it must pass ``require_allowed_endpoint``, and every connection to it dials only an address that passes
+    ``model_egress`` (``guard_botocore_client``).
     """
     import boto3
 
     region = configuration.get("region") or os.environ.get("AWS_DEFAULT_REGION")
+    # Optional: a private endpoint for the runtime service (for example an interface VPC endpoint). Empty keeps the regional endpoint.
+    # The control-plane client keeps its own endpoint: it is a different service with its own address.
+    endpoint_url = (configuration.get("endpoint_url") or "").strip() if service_name == "bedrock-runtime" else ""
+    if endpoint_url:
+        require_allowed_endpoint(endpoint_url)
     aws_access_key = (configuration.get("awsAccessKeyId") or "").strip()
     aws_secret_key = (configuration.get("awsAccessSecretKey") or "").strip()
 
@@ -696,7 +738,11 @@ def _create_bedrock_client(
         )
         session = boto3.Session(region_name=region)
 
-    return session.client(service_name, config=_bedrock_client_config(sdk_retries))
+    if not endpoint_url:
+        return session.client(service_name, config=_bedrock_client_config(sdk_retries))
+    client = session.client(service_name, config=_bedrock_client_config(sdk_retries), endpoint_url=endpoint_url)
+    guard_botocore_client(client, endpoint_url)
+    return client
 
 
 _EMBEDDING_MODEL_NAME_MISSING = "Enter the embedding model's name, then try again."
@@ -812,20 +858,6 @@ def _set_openai_client_limits_kwargs(
 # token IDs would be meaningless to a non-OpenAI model even where accepted.
 def _accepts_token_array_embedding_input(base_url: str | None) -> bool:
     return is_openai_api_url(base_url)
-
-
-def iter_model_names(configuration: Mapping[str, Any] | None) -> list[str]:
-    """Split a stored ``configuration.model`` into individual names.
-
-    Older entries kept several models in one comma-separated string. New
-    entries store one name. Both shapes go through this helper.
-    """
-    if not isinstance(configuration, Mapping):
-        return []
-    raw = configuration.get("model")
-    if raw is None:
-        return []
-    return [name.strip() for name in str(raw).split(",") if name.strip()]
 
 
 def select_model_name(
@@ -1104,8 +1136,9 @@ def _get_embedding_model_impl(
 
 
     elif provider == EmbeddingProvider.DEFAULT.value:
-        # Raw client: get_embedding_model() decorates the result once.
-        return get_embedding_server_embeddings(DEFAULT_EMBEDDING_MODEL)
+        # The model the entry was saved with (the built-in service's offer at the time); raw client:
+        # get_embedding_model() decorates the result once.
+        return get_embedding_server_embeddings(model_name)
 
     elif provider == EmbeddingProvider.FIREWORKS.value:
         from langchain_fireworks import FireworksEmbeddings
@@ -2964,6 +2997,8 @@ class ImageGenerationAdapter:
     """
 
     identity_forwarding: Mapping[str, Any] | None = None
+    # (model type, provider, model entry), set by the factory: the AI mode's guards for its clients.
+    ai_mode_entry: tuple[str, str, Mapping[str, Any]] | None = None
 
     provider: str
     model: str
@@ -3026,7 +3061,7 @@ class _OpenAIImageAdapter(ImageGenerationAdapter):
             "api_key": self._api_key,
             "organization": self._organization,
         }
-        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding))
+        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding, self.ai_mode_entry))
         client = AsyncOpenAI(**client_kwargs)
 
         # The ``response_format`` parameter is **only** accepted by DALL-E
@@ -3091,7 +3126,7 @@ class _OpenAIImageAdapter(ImageGenerationAdapter):
             "api_key": self._api_key,
             "organization": self._organization,
         }
-        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding))
+        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding, self.ai_mode_entry))
         client = AsyncOpenAI(**client_kwargs)
 
         image_file = io.BytesIO(input_image)
@@ -3276,8 +3311,6 @@ class _OpenRouterImageAdapter(ImageGenerationAdapter):
     ) -> list[bytes]:
         import base64
 
-        import httpx
-
         body: Dict[str, Any] = {
             "model": self.model,
             "prompt": prompt,
@@ -3290,7 +3323,7 @@ class _OpenRouterImageAdapter(ImageGenerationAdapter):
             "Content-Type": "application/json",
         }
 
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with _ai_mode_http_client(self.ai_mode_entry, 120.0) as client:
             response = await client.post(url, headers=headers, json=body)
 
         if response.status_code >= 400:
@@ -3400,6 +3433,7 @@ def get_image_generation_model(
     configuration = vetted_model_configuration(provider, configuration, config)
     adapter = builder(configuration, model_name)
     adapter.identity_forwarding = _forwarding_configuration(configuration)
+    adapter.ai_mode_entry = ("imageGeneration", provider, config)
     return adapter
 
 
@@ -3429,6 +3463,8 @@ class TTSAdapter:
     """Thin wrapper around a TTS provider SDK that returns raw audio bytes."""
 
     identity_forwarding: Mapping[str, Any] | None = None
+    # (model type, provider, model entry), set by the factory: the AI mode's guards for its clients.
+    ai_mode_entry: tuple[str, str, Mapping[str, Any]] | None = None
     provider: str
     model: str
     default_voice: str = _OPENAI_TTS_DEFAULT_VOICE
@@ -3483,7 +3519,7 @@ class _OpenAITTSAdapter(TTSAdapter):
             "api_key": self._api_key,
             "organization": self._organization,
         }
-        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding))
+        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding, self.ai_mode_entry))
 
         client = AsyncOpenAI(**client_kwargs)
         try:
@@ -3621,8 +3657,6 @@ class _GeminiTTSAdapter(TTSAdapter):
     ) -> bytes:
         import base64
 
-        import httpx
-
         fmt = (response_format or self.default_format or "wav").lower()
         if fmt not in _GEMINI_TTS_VALID_FORMATS:
             fmt = "wav"
@@ -3648,7 +3682,7 @@ class _GeminiTTSAdapter(TTSAdapter):
         # OpenAI adapter but don't forward it.
         _ = speed
 
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with _ai_mode_http_client(self.ai_mode_entry, 120.0) as client:
             response = await client.post(url, headers=headers, json=body)
 
         if response.status_code >= 400:
@@ -3785,6 +3819,7 @@ def get_tts_model(
     configuration = vetted_model_configuration(provider, configuration, config)
     adapter = builder(configuration, model_name)
     adapter.identity_forwarding = _forwarding_configuration(configuration)
+    adapter.ai_mode_entry = ("tts", provider, config)
     return adapter
 
 
@@ -3826,6 +3861,8 @@ class STTAdapter:
     """Thin wrapper around an STT provider SDK that returns a transcript."""
 
     identity_forwarding: Mapping[str, Any] | None = None
+    # (model type, provider, model entry), set by the factory: the AI mode's guards for its clients.
+    ai_mode_entry: tuple[str, str, Mapping[str, Any]] | None = None
     provider: str
     model: str
 
@@ -3886,7 +3923,7 @@ class _OpenAISTTAdapter(STTAdapter):
             "api_key": self._api_key,
             "organization": self._organization,
         }
-        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding))
+        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding, self.ai_mode_entry))
         client = AsyncOpenAI(**client_kwargs)
         file_tuple = (
             _stt_filename_for_mime(mime, filename),
@@ -4075,8 +4112,6 @@ class _WisprFlowSTTAdapter(STTAdapter):
     ) -> str:
         import base64
 
-        import httpx
-
         wav_bytes = await _transcode_to_wispr_wav(audio)
         if len(wav_bytes) > _WISPR_MAX_WAV_BYTES:
             raise RuntimeError(
@@ -4102,7 +4137,7 @@ class _WisprFlowSTTAdapter(STTAdapter):
             "properties": properties,
         }
 
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with _ai_mode_http_client(self.ai_mode_entry, 60.0) as client:
             response = await client.post(url, headers=headers, json=body)
 
         if response.status_code >= 400:
@@ -4221,8 +4256,6 @@ class _GeminiSTTAdapter(STTAdapter):
     ) -> str:
         import base64
 
-        import httpx
-
         effective_mime = _gemini_stt_mime(mime, filename)
         prompt = _GEMINI_STT_TRANSCRIBE_PROMPT
         if language:
@@ -4250,7 +4283,7 @@ class _GeminiSTTAdapter(STTAdapter):
             "generationConfig": {"responseModalities": ["TEXT"]},
         }
 
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with _ai_mode_http_client(self.ai_mode_entry, 120.0) as client:
             response = await client.post(url, headers=headers, json=body)
 
         if response.status_code >= 400:
@@ -4364,8 +4397,6 @@ class _OpenRouterSTTAdapter(STTAdapter):
     ) -> str:
         import base64
 
-        import httpx
-
         fmt = _openrouter_stt_format(mime, filename)
         body: Dict[str, Any] = {
             "model": self.model,
@@ -4383,7 +4414,7 @@ class _OpenRouterSTTAdapter(STTAdapter):
             "Content-Type": "application/json",
         }
 
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with _ai_mode_http_client(self.ai_mode_entry, 120.0) as client:
             response = await client.post(url, headers=headers, json=body)
 
         if response.status_code >= 400:
@@ -4496,4 +4527,5 @@ def get_stt_model(
     configuration = vetted_model_configuration(provider, configuration, config)
     adapter = builder(configuration, model_name)
     adapter.identity_forwarding = _forwarding_configuration(configuration)
+    adapter.ai_mode_entry = ("stt", provider, config)
     return adapter

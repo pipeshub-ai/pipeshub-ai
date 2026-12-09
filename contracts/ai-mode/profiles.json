@@ -30,7 +30,7 @@
         "webSearchDefault": false,
         "indexing": {"classify": false, "imageDescription": false, "knowledge": false, "ner": false, "relations": false, "tableLlm": false},
         "promptProfile": "compact",
-        "retrieval": {"rerankTopN": 24, "keepMax": null, "sparseList": true},
+        "retrieval": {"rerankTopN": 16, "keepMax": null, "sparseList": true},
         "rerankerClass": "cpu_small",
         "ocrClass": "cpu",
         "reasoning": "off"

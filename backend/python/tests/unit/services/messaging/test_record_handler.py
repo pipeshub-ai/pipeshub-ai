@@ -1052,6 +1052,7 @@ class TestDeleteVectorCollectionEvent:
         sink.vector_store = MagicMock(spec=VectorStore)
         sink.vector_store.get_embedding_model_instance = AsyncMock(return_value=False)
         sink.vector_store.embedding_size = embedding_size
+        sink.vector_store.model_name = "BAAI/bge-m3"
         sink.entity_vector_store = MagicMock(reset_collection=AsyncMock(return_value=True))
         handler.event_processor.sink_orchestrator = sink
         registry = AsyncMock()
@@ -1080,7 +1081,9 @@ class TestDeleteVectorCollectionEvent:
         # The dimension comes from the live model, not the manifest: this event
         # fires precisely because the model (and so the width) changed.
         # The persisted strategy, read fresh: a rebuild is how the strategy is changed, so the collections of the old one are dropped.
-        registry.recreate_records_collections.assert_awaited_once_with(1024, current_strategy="single")
+        registry.recreate_records_collections.assert_awaited_once_with(
+            1024, current_strategy="single", embedding_model="BAAI/bge-m3",
+        )
         self.resolve_strategy.assert_awaited_once_with(handler.config_service, handler.logger)
         assert mark.await_args.args[1] == PHASE_READY
 

@@ -3,6 +3,8 @@
  * steps, liveness, sources, settings and setting values come from the catalogue; anything else
  * reads as the generic "Unavailable" with the raw id kept for support.
  */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import testI18n, { en } from '@/lib/__tests__/test-i18n';
 import contract from '@/lib/contracts/ai-mode/profiles.json';
@@ -87,7 +89,25 @@ describe('known values have words', () => {
   });
 });
 
+// The server's card reasons, as the Node API defines them (`CARD_REASONS`).
+const NODE_PREVIEW = resolve(__dirname, '..', '..', '..', '..', '..', '..', 'backend', 'nodejs', 'apps', 'src', 'modules', 'ai_mode', 'preview.ts');
+
+function serverCardReasons(): string[] {
+  const block = /export const CARD_REASONS = \{([^}]*)\}/.exec(readFileSync(NODE_PREVIEW, 'utf8'));
+  expect(block, 'CARD_REASONS in the Node AI mode module').not.toBeNull();
+  return [...block![1].matchAll(/:\s*'([A-Z_]+)'/g)].map((m) => m[1]);
+}
+
 describe('reasons the server sends', () => {
+  it('every card reason the server can send has words', () => {
+    const reasons = serverCardReasons();
+    expect(reasons).toContain('BELOW_DEPLOYMENT_FLOOR');
+    for (const reason of reasons) {
+      expect(AI_MODE_REASONS as readonly string[], reason).toContain(reason);
+      expectWorded(aiModeReasonTerm(t, reason), reason);
+    }
+  });
+
   it('knows EMBEDDING_NOT_LOCAL and not NO_LOCAL_EMBEDDING, which the server never sends', () => {
     expect(AI_MODE_REASONS).toContain('EMBEDDING_NOT_LOCAL');
     expect(AI_MODE_REASONS as readonly string[]).not.toContain('NO_LOCAL_EMBEDDING');

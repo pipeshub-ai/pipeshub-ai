@@ -76,6 +76,7 @@
       "messageType": "bot_response",
       "content": "The Q3 report is exported.",
       "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
       "citations": [],
       "confidence": "High",
       "followUpQuestions": [],

@@ -105,6 +105,7 @@ from app.modules.parsers.link_text import anchor_text_only
 from app.modules.parsers.table_titles import table_titles
 from app.modules.parsers.text_splitting import detect_language, split_into_sentences
 from app.modules.pipeline.leases import LeaseLost, RecordBusy
+from app.modules.transformers import embed_admission
 from app.modules.transformers.code_units import (
     RESIDUE_UNIT_KIND,
     _pieces,
@@ -114,6 +115,12 @@ from app.modules.transformers.code_units import (
     residue_pieces,
 )
 from app.modules.transformers.transformer import TransformContext, Transformer
+from app.modules.transformers.vector_budget import (
+    ids_extra_bytes,
+    membership_id_count,
+    point_charge,
+    sparse_extra_bytes,
+)
 from app.services.embeddings.multimodal.config import MultimodalProviderConfig
 from app.services.embeddings.multimodal.interface import ImageEmbeddingResult
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -121,7 +128,10 @@ from app.services.llm_gateway import wire
 from app.services.llm_gateway.embedding_gateway import (
     EmbeddingGateway,
     get_embedding_gateway,
+    retry_after_of,
 )
+from app.services.llm_gateway.limiter import ReservationHold
+from app.services.llm_gateway.rate_bucket import RepackNeeded
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
 from app.services.messaging.config import messaging_env
 from app.services.messaging.consumer_concurrency import RecordLeaseHeld
@@ -129,6 +139,7 @@ from app.services.messaging.error_classifier import format_exception_chain
 from app.services.messaging.precision_flip import FenceMoved, PrecisionFlip
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.resource_governor.feedback import get_default_downstream_feedback
+from app.services.spend_guard.retry_policy import RetryKind
 from app.services.vector_db.collection_epoch import POINT_EPOCH, Fence
 from app.services.vector_db.collection_locator import VirtualRecordCollectionLocator
 from app.services.vector_db.collection_pin import IMAGE_TAG, CollectionPinStore
@@ -145,7 +156,6 @@ from app.services.vector_db.membership import (
     mark_scope_stale,
     reset_membership_context,
     resolve_virtual_record_state,
-    rewrite_or_delete_virtual_record,
     scope_fields_for_state,
     scope_org_id,
     set_membership_context,
@@ -170,7 +180,6 @@ from app.utils.aimodels import (
     AMBIENT_MULTIMODAL_PROVIDERS,
     INDEXING_SDK_RETRIES,
     EmbeddingProvider,
-    RateLimits,
     _ambient_cloud_credentials_allowed,
     embedding_client_key,
     is_local_cpu_embedding_provider,
@@ -185,7 +194,7 @@ from app.utils.embedding_retry import (
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
 from app.utils.error_class import innermost_type, log_failure, mark_error
 from app.utils.image_utils import normalize_image_to_base64
-from app.utils.indexing_timing import note, stage
+from app.utils.indexing_timing import note, note_embed_started, stage
 from app.utils.llm import (
     LLMUnavailableError,
     ModelNotAllowedError,
@@ -681,14 +690,29 @@ def _plans_inline(documents: list[Document]) -> bool:
 
 
 def _plan_batches(
-    documents: list[Document], *, by_tokens: bool, max_documents: int, max_chars: int
+    documents: list[Document],
+    *,
+    by_tokens: bool,
+    max_documents: int,
+    max_chars: int,
+    cap_tokens: int | None = None,
+    cap_documents: int | None = None,
+    token_batch_documents: int = _TOKEN_BATCH_MAX_DOCUMENTS,
 ) -> list[tuple[int, list[Document]]]:
     """The embedding batches of *documents*, each point once. CPU work (an id per document, tokens): run it in a thread.
 
     *max_documents* and *max_chars* bound size batches only; token batches have their own limits
-    (``_TOKEN_BATCH_MAX_DOCUMENTS``, ``_TOKEN_BATCH_MAX_TOKENS``).
+    (``_TOKEN_BATCH_MAX_DOCUMENTS``, ``_TOKEN_BATCH_MAX_TOKENS``). Under a rate limit, *cap_tokens* and *cap_documents* (from
+    ``embed_admission.batch_caps``) bound a request to a fraction of the key's rate, and *token_batch_documents* is the document
+    bound of a token batch.
     """
     documents = _distinct_points(documents)
+    if cap_tokens is not None:
+        return _batch_documents_by_tokens(
+            documents, min(cap_documents or _TOKEN_BATCH_MAX_DOCUMENTS, token_batch_documents), min(cap_tokens, _TOKEN_BATCH_MAX_TOKENS)
+        )
+    if cap_documents is not None:
+        return _batch_documents_by_size(documents, min(max_documents, cap_documents), max_chars)
     if by_tokens:
         return _batch_documents_by_tokens(documents, _TOKEN_BATCH_MAX_DOCUMENTS, _TOKEN_BATCH_MAX_TOKENS)
     return _batch_documents_by_size(documents, max_documents, max_chars)
@@ -1346,6 +1370,8 @@ class _BatchEmbedding:
     attempt_timeout: float
     service_name: str
     gateway: EmbeddingGateway | None
+    dimension: int  # of the vectors this embedder returns: what a reservation for the batch is sized with
+    model: str | None = None  # the name the collection's manifest knows the embedder by
 
     @property
     def gate(self) -> BulkGate | None:
@@ -1677,8 +1703,10 @@ def _membership_walk_wanted(app: dict | None) -> bool:
 class VectorStore(Transformer):
     # The embedding model's input window, once known; None until then and under policy A.
     model_window: _Window | None = None
-    # The configured limits of the active client (None: no limit). A class default: a store made without ``__init__`` reads it too.
-    embedding_rate_limit: RateLimits | None = None
+    # Releases an abandoned virtual record (points, stored content, mapping row); bound by the sink orchestrator.
+    release_abandoned_virtual_record: Callable[[str, str], Awaitable[Any]] | None = None
+    # The newest settings read whose limits were applied to the registry (see ``_refresh_embedding_settings``).
+    _limits_applied_seq: int = 0
 
     def __init__(
         self,
@@ -1709,8 +1737,11 @@ class VectorStore(Transformer):
         self._embedding_read_seq = 0
         self._embedding_change_events = 0
         self._embedding_published_seq = 0
+        self._limits_applied_seq = 0
         self._embedding_checked_at = float("-inf")
         self._embedding_entry: dict[str, Any] | None = None
+        # Whether the client in use was classified local (a self-hosted server): a rate limit set or cleared on an unchanged model flips it.
+        self._embedding_is_local: bool | None = None
         listen = getattr(config_service, "add_change_listener", None)
         if callable(listen) and not inspect.iscoroutinefunction(listen):
             listen(self._on_config_change)
@@ -1726,6 +1757,7 @@ class VectorStore(Transformer):
         self.aws_secret_access_key = None
         self.allow_ambient_credentials = False
         self.base_url: str | None = None
+        self.locality: str | None = None
 
         self._capabilities = self.vector_db_service.get_capabilities()
 
@@ -2656,13 +2688,7 @@ class VectorStore(Transformer):
                 # Deletes only when no record references the VRID, behind its own
                 # confirming re-read.
                 await _require_lease("the release of an orphaned virtual record")
-                await rewrite_or_delete_virtual_record(
-                    self.vector_db_service,
-                    self.collection_locator,
-                    self.graph_provider,
-                    virtual_record_id,
-                    self.logger,
-                )
+                await self._release_abandoned(org_for_filter(), virtual_record_id)
                 return
 
             await sync_vector_membership(
@@ -2795,6 +2821,8 @@ class VectorStore(Transformer):
         if key in (config_node_constants.AI_MODELS.value, "__CLEAR_ALL__"):
             self._embedding_change_events += 1
             self._embedding_settings_dirty = True
+            # Limits take effect without waiting for a record: re-read them on the home loop, never rebuilding a client.
+            embed_admission.post_limits_refresh()
 
     async def get_embedding_model_instance(self) -> bool:
         """Initialise dense embeddings.
@@ -2848,12 +2876,18 @@ class VectorStore(Transformer):
         embedding_configs: list[dict[str, Any]] = ai_models.get("embedding") or []
         config_hash = embedding_client_key(embedding_configs)
         entry = next((c for c in embedding_configs if c.get("isDefault")), embedding_configs[0]) if embedding_configs else None
+        # On every successful read: the key's limits (and its refresher) are set here, whatever the client does next. A read that
+        # started earlier than one that has already applied its limits must not put its older ones back (reads finish in any order).
+        if seq > self._limits_applied_seq:
+            self._limits_applied_seq = seq
+            embed_admission.apply_limits(entry, self.config_service)
+        is_local = embed_admission.is_local_entry(entry)
 
         # The config is read again only on the change event (or the safety net above), so an admin-UI change takes effect from
         # the next record. Rebuilding the client is not free: it opens a fresh
         # HTTP connection pool that the previous one never gets to reuse, and
         # the dimension probe costs an extra embed round trip per record.
-        if self.dense_embeddings is not None and self._embedding_config_hash == config_hash:
+        if self.dense_embeddings is not None and self._embedding_config_hash == config_hash and self._embedding_is_local == is_local:
             # A pin saved after the client was built binds it from the next record on (MG-15).
             await require_embeddings_placement(self.config_service, entry)
             self._publish_embedding_check(entry, seq, events_seen)
@@ -2862,7 +2896,7 @@ class VectorStore(Transformer):
         async with self._embedding_model_lock:
             if seq < self._embedding_published_seq and self.dense_embeddings is not None:
                 return self.is_multimodal_embedding  # a newer read published while this one waited for the lock
-            if self.dense_embeddings is not None and self._embedding_config_hash == config_hash:
+            if self.dense_embeddings is not None and self._embedding_config_hash == config_hash and self._embedding_is_local == is_local:
                 multimodal = self.is_multimodal_embedding
             else:
                 multimodal = await self._build_embedding_model(embedding_configs, config_hash)
@@ -2884,6 +2918,7 @@ class VectorStore(Transformer):
         is_multimodal = False
         provider = None
         configuration = None
+        locality = None
 
         if not embedding_configs:
             self.logger.info(
@@ -2906,12 +2941,13 @@ class VectorStore(Transformer):
             )
             provider = config["provider"]
             configuration = config["configuration"]
+            locality = config.get("locality")
             dense_embeddings = await build_embeddings(self.config_service, config, sdk_retries=INDEXING_SDK_RETRIES)
             is_multimodal = config.get("isMultimodal")
 
         try:
             if isinstance(dense_embeddings, EmbeddingServerEmbeddings) or is_local_cpu_embedding_provider(
-                provider, (configuration or {}).get("endpoint"), rate_limit_of(configuration or {})
+                provider, (configuration or {}).get("endpoint"), rate_limit=rate_limit_of(configuration)
             ):
                 # The local embedding server is not paid and keeps its own client retry: it does not pass the gateway.
                 embedding_size = len(await dense_embeddings.aembed_query("test"))
@@ -2947,14 +2983,14 @@ class VectorStore(Transformer):
         self.embedding_endpoint = (
             configuration.get("endpoint") if configuration else None
         )
-        self.embedding_rate_limit = rate_limit_of(configuration) if configuration else None
         self.model_name = model_name
         self.region_name = (
             configuration.get("region") if configuration else None
         )
-        # Ollama / OpenAI-compatible / LM Studio multimodal providers need the
-        # configured endpoint to reach the right server.
-        self.base_url = configuration.get("endpoint") if configuration else None
+        from app.services.embeddings.multimodal.factory import configured_base_url
+
+        self.base_url = configured_base_url(provider, configuration)
+        self.locality = locality
         if provider == EmbeddingProvider.AWS_BEDROCK.value and configuration:
             self.aws_access_key_id = configuration.get("awsAccessKeyId")
             self.aws_secret_access_key = configuration.get("awsAccessSecretKey")
@@ -2963,6 +2999,7 @@ class VectorStore(Transformer):
         )
         self.is_multimodal_embedding = bool(is_multimodal)
         self._embedding_config_hash = config_hash
+        self._embedding_is_local = embed_admission.is_local_entry(config if embedding_configs else None)
         return self.is_multimodal_embedding
 
     # ------------------------------------------------------------------
@@ -2991,13 +3028,17 @@ class VectorStore(Transformer):
         # while any record, in any org, still names this VRID. A same-content
         # record on another VRID is no reason to keep them; that kept them forever.
         await _require_lease("the release of an orphaned virtual record")
-        await rewrite_or_delete_virtual_record(
-            self.vector_db_service,
-            self.collection_locator,
-            self.graph_provider,
-            virtual_record_id,
-            self.logger,
-        )
+        await self._release_abandoned(org_id, virtual_record_id)
+
+    async def _release_abandoned(self, org_id: str, virtual_record_id: str) -> None:
+        """Release a copy whose record is gone through the one release owner: points, stored content, then the mapping row."""
+        release = self.release_abandoned_virtual_record
+        if release is None:
+            self.logger.error(
+                "No release owner is wired, so virtual record %s was left for the orphan sweeper", virtual_record_id
+            )
+            return
+        await release(org_id, virtual_record_id)
 
     def _precision_guard(self) -> PrecisionGuard:
         guard = getattr(self, "_guard", None)
@@ -3111,6 +3152,7 @@ class VectorStore(Transformer):
             aws_secret_access_key=self.aws_secret_access_key,
             allow_ambient_credentials=self.allow_ambient_credentials,
             base_url=getattr(self, "base_url", None),
+            locality=getattr(self, "locality", None),
             embedding_size=self.embedding_size,
             dense_embeddings=self.dense_embeddings,
             normalize_fn=self._normalize_image_to_base64,
@@ -3187,7 +3229,12 @@ class VectorStore(Transformer):
             )
             return []
 
-        results = await provider.embed_images(image_base64s)
+        limiter = embed_admission.limiter_for(self.dense_embeddings)
+        if limiter is not None:
+            results = await embed_admission.embed_images_admitted(limiter, provider, image_base64s)
+        else:
+            note_embed_started()
+            results = await provider.embed_images(image_base64s)
         return self._build_image_points(image_chunks, results)
 
     async def _store_image_points(
@@ -3214,7 +3261,8 @@ class VectorStore(Transformer):
 
     def _is_local_cpu_embedding(self) -> bool:
         return is_local_cpu_embedding_provider(
-            self.embedding_provider, self.embedding_endpoint, self.embedding_rate_limit
+            self.embedding_provider, self.embedding_endpoint,
+            rate_limit=rate_limit_of((getattr(self, "_embedding_entry", None) or {}).get("configuration")),
         )
 
     def _batches_by_tokens(self) -> bool:
@@ -3227,6 +3275,13 @@ class VectorStore(Transformer):
         if self.embedding_provider == EmbeddingProvider.OPENAI.value:
             return _is_openai_api(self._effective_openai_endpoint())
         return True
+
+    def _documents_per_token_batch(self, max_documents: int) -> int:
+        """The most documents a batch cut by tokens (under a rate limit) may hold. On OpenAI's own API and Azure's it is the
+        client's chunk size; on another OpenAI-protocol endpoint it stays the plain count bound, because such a server may cap
+        the inputs of one request below that and a rejected request fails the record. A batch there is still cut by tokens
+        as well, so a batch of short documents is no longer than the count bound allowed before a limit was set."""
+        return _TOKEN_BATCH_MAX_DOCUMENTS if self._batches_by_tokens() else max_documents
 
     def _effective_openai_endpoint(self) -> str:
         """Where the OpenAI client actually sends requests. With no endpoint
@@ -3252,6 +3307,20 @@ class VectorStore(Transformer):
             return [None] * len(texts)
         return await embedder.embed_documents(texts, executor=_SPARSE_CPU)
 
+    @staticmethod
+    async def _close_admitted_attempt(
+        admitted: "embed_admission.Attempt", *, ok: bool, hold: ReservationHold | None,
+    ) -> None:
+        """Settle the ticket, then give the reservation to ``hold`` (success) or back to the budget (anything else)."""
+        try:
+            await admitted.settle(ok=ok)
+        finally:
+            if ok and hold is not None and admitted.reservation is not None:
+                hold.put(admitted.reservation)
+                admitted.reservation = None
+            else:
+                admitted.release()
+
     def _capture_batch_embedding(self) -> _BatchEmbedding:
         """The batch's settings as they are now. Synchronous, so a caller that captures right before awaiting the
         batch gets the same values the batch captures on entry."""
@@ -3261,6 +3330,8 @@ class VectorStore(Transformer):
             attempt_timeout=_LOCAL_EMBEDDING_BATCH_TIMEOUT_S if local else _REMOTE_EMBEDDING_BATCH_TIMEOUT_S,
             service_name=self.embedding_provider or EmbeddingProvider.DEFAULT.value,
             gateway=None if local else get_embedding_gateway(),
+            dimension=self.embedding_size or 0,
+            model=self.model_name,
         )
 
     async def _embed_once(
@@ -3273,10 +3344,12 @@ class VectorStore(Transformer):
         witness_out: list[tuple[str, bool]] | None,
         embedder: Embeddings | None = None,
         service_name: str | None = None,
+        admitted: "embed_admission.Attempt | None" = None,
     ) -> list[list[float]]:
         """One embedding request with every control a batch has: the bulk gate slot, the per-attempt timeout, the
         precision witness, the wire scope with failed-send charging, 429 backpressure and progress. It raises what
-        the provider raised; whether to send again is the caller's decision."""
+        the provider raised; whether to send again is the caller's decision. ``admitted`` is the rate-limit admission the
+        request is sent under (settling it is the caller's); without one, a limited key charges the send by the wire floor."""
         if embedder is None:
             embedder = self.dense_embeddings
         if service_name is None:
@@ -3296,6 +3369,8 @@ class VectorStore(Transformer):
                 if gate is not None
                 else contextlib.nullcontext()
             ):
+                # Admitted and through the gate: the record's lead time ends at its first request, not at a wait before it.
+                note_embed_started()
                 # Gated: the client must not sleep through its own backoff while holding the permit;
                 # the caller retries, and sleeps with the permit released.
                 if isinstance(embedder, EmbeddingServerEmbeddings):
@@ -3310,12 +3385,13 @@ class VectorStore(Transformer):
                     if gateway is not None:
                         gateway.note_success()
                     return vectors
-                vectors = await asyncio.wait_for(
-                    embedder.aembed_documents(texts, single_attempt=True)
-                    if gate is not None
-                    else embedder.aembed_documents(texts),
-                    timeout=attempt_timeout,
-                )
+                with admitted.send_scope() if admitted is not None else contextlib.nullcontext():
+                    vectors = await asyncio.wait_for(
+                        embedder.aembed_documents(texts, single_attempt=True)
+                        if gate is not None
+                        else embedder.aembed_documents(texts),
+                        timeout=attempt_timeout,
+                    )
                 if gateway is not None:
                     gateway.note_success()
                 return vectors
@@ -3333,11 +3409,15 @@ class VectorStore(Transformer):
                 get_default_downstream_feedback().report_timeout(service_name)
             raise
         except Exception as e:
-            signal_backpressure_if_rate_limited(
-                e,
-                service_name=service_name,
-                coordinator=get_default_backpressure_coordinator(),
-            )
+            if admitted is None:
+                signal_backpressure_if_rate_limited(
+                    e,
+                    service_name=service_name,
+                    coordinator=get_default_backpressure_coordinator(),
+                )
+            elif gateway is not None and gateway.retry_kind(e) is RetryKind.THROTTLE:
+                # The shared bucket owns throttling: the whole fleet pauses, not just this consumer.
+                await admitted.throttle(retry_after_of(e))
             if attempt_wire is not None:
                 wire.charge_failed_sends(attempt_wire.requests)
             raise
@@ -3363,16 +3443,29 @@ class VectorStore(Transformer):
             f"Embedding provider returned {len(vectors)} vectors for {len(texts)} texts (record {record_id}); "
             "embedding the batch one text at a time"
         )
+        # The short answer is wrong as a whole and is not used: release its rows now, in place (the caller still names this
+        # list), so they never coexist with the replacements the loop below accumulates against the batch's reservation.
+        vectors.clear()
         gate, gateway = batch.gate, batch.gateway
         batch_tuple = witnessed[-1] if witnessed else None
         recovered: list[list[float]] = []
+        # Every single request is a request to the provider's key like any other: under a rate limit it reserves, is
+        # admitted by the shared bucket and settles, so the recovery cannot send past what the key allows.
+        limiter = None if gateway is None else embed_admission.limiter_for(batch.embedder)
         for index, text in enumerate(texts):
             single_witness: list[tuple[str, bool]] = []
+            admitted: embed_admission.Attempt | None = None
+            single_ok = False
             try:
+                if limiter is not None:
+                    admitted = await embed_admission.begin_attempt(
+                        limiter, [text], dims=batch.dimension, extra_bytes=0, slept_s=0.0, progress=current_progress(), bytes_held=True,
+                    )
                 got = await self._embed_once(
                     [text], attempt_timeout=batch.attempt_timeout, gate=gate, gateway=gateway,
-                    witness_out=single_witness, embedder=batch.embedder, service_name=batch.service_name,
+                    witness_out=single_witness, embedder=batch.embedder, service_name=batch.service_name, admitted=admitted,
                 )
+                single_ok = True
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -3388,6 +3481,9 @@ class VectorStore(Transformer):
                 )
                 mark_error(failure, hide_text=True)
                 raise failure from e
+            finally:
+                if admitted is not None:
+                    await self._close_admitted_attempt(admitted, ok=single_ok, hold=None)
             if len(got) != 1:
                 raise EmbeddingError(
                     f"The embedding provider returned {len(got)} vectors for text {index} of {len(texts)}, "
@@ -3402,6 +3498,7 @@ class VectorStore(Transformer):
 
     async def _embed_documents_with_retry(
         self, texts: list[str], record_id: str, witness_out: list[tuple[str, bool]] | None = None,
+        *, hold: ReservationHold | None = None, extra_bytes: int = 0,
     ) -> List[List[float]]:
         """Dense-embed one batch, retrying transient provider failures.
 
@@ -3423,14 +3520,25 @@ class VectorStore(Transformer):
         total_chars = sum(len(text) for text in texts)
         last_error: BaseException | None = None
         progress = current_progress()
+        # With a rate limit on the key every attempt reserves, is admitted by the shared bucket, and only then sends.
+        limiter = None if gateway is None else embed_admission.limiter_for(embedder)
         slept_s = 0.0
 
         for attempt in range(1, _EMBEDDING_BATCH_MAX_ATTEMPTS + 1):
-            try:
-                return await self._embed_once(
-                    texts, attempt_timeout=attempt_timeout, gate=gate, gateway=gateway,
-                    witness_out=witness_out, embedder=embedder, service_name=service_name,
+            admitted: embed_admission.Attempt | None = None
+            if limiter is not None:
+                # Outside the attempt's try and its timeout: its exceptions are the limiter's own hand-backs, not the provider's.
+                admitted = await embed_admission.begin_attempt(
+                    limiter, texts, dims=batch.dimension, extra_bytes=extra_bytes, slept_s=slept_s, progress=progress,
                 )
+            attempt_ok = False
+            try:
+                vectors = await self._embed_once(
+                    texts, attempt_timeout=attempt_timeout, gate=gate, gateway=gateway,
+                    witness_out=witness_out, embedder=embedder, service_name=service_name, admitted=admitted,
+                )
+                attempt_ok = True
+                return vectors
             except asyncio.CancelledError:
                 raise
             except asyncio.TimeoutError as e:
@@ -3444,6 +3552,9 @@ class VectorStore(Transformer):
                 if not retriable:
                     raise
                 last_error = e
+            finally:
+                if admitted is not None:
+                    await self._close_admitted_attempt(admitted, ok=attempt_ok, hold=hold)
 
             decision = gateway.decide(attempt - 1, last_error, slept_s=slept_s) if gateway is not None and last_error is not None else None
             if decision is not None and gateway is not None and last_error is not None and not decision.retry:
@@ -3460,6 +3571,11 @@ class VectorStore(Transformer):
                 # The gateway's full-jitter wait, already capped to the call's sleep allowance: no fixed floor.
                 delay = decision.delay_s
                 slept_s += delay
+            if admitted is not None and admitted.pause_written and last_error is not None:
+                # The fleet pause is written; the next attempt's admission waits it out. Its length still counts into
+                # slept_s, so repeated throttles end in a hand-back; the time spent queued for admission does not. When the
+                # pause could not be written the local delay stays, so the retry cannot reach the provider early.
+                delay = 0.0
             # The innermost cause, not the text: the OpenAI SDK reports every transport failure as
             # "Connection error." with the httpx error that says which one as __cause__, and a
             # provider's text is its response body, which can echo the chunks.
@@ -3491,6 +3607,8 @@ class VectorStore(Transformer):
         collection_name: str,
         presence: Optional["_RecordPresence"] = None,
         fence: Fence | None = None,
+        *,
+        sparse: list[SparseVector | None] | None = None,
     ) -> None:
         """Embed a batch of LangChain Documents and upsert to the vector DB.
 
@@ -3526,40 +3644,97 @@ class VectorStore(Transformer):
             fence = await guard.capture(collection_name)
         _note_fence(fence)
 
-        with stage(
-            "embed.dense",
-            detail=f"batch of {len(texts)} texts / {sum(len(t) for t in texts)} chars",
-        ):
-            witnessed: list[tuple[str, bool]] = []
-            # One set of settings for the batch and for its recovery: a configuration change meanwhile must not mix models.
-            # The batch reads the same field before its first suspension, so this is the object it uses.
-            batch_settings = self._capture_batch_embedding()
-            dense_embeddings = await self._embed_documents_with_retry(texts, record_id, witnessed)
-            dense_embeddings = await self._recover_dense_count(
-                texts, dense_embeddings, record_id, witnessed, batch=batch_settings,
+        # Sparse vectors come first: what they weigh is part of the reservation the dense embed takes.
+        if sparse is None:
+            with stage("embed.sparse", detail=f"batch of {len(texts)} texts"):
+                sparse = await self._compute_sparse_embeddings([
+                    f"{doc.page_content}\n{doc.metadata[_SPARSE_EXTRA]}"
+                    if doc.metadata.get(_SPARSE_EXTRA) else doc.page_content
+                    for doc in documents
+                ])
+        if len(sparse) != len(documents):
+            # Our own computation, so there is nothing to re-ask: a shift here would pair vectors with the wrong chunks.
+            raise EmbeddingError(
+                f"Sparse embedding returned {len(sparse)} vectors for {len(documents)} documents (record {record_id})"
+            )
+        hold = ReservationHold()
+        try:
+            with stage(
+                "embed.dense",
+                detail=f"batch of {len(texts)} texts / {sum(len(t) for t in texts)} chars",
+            ):
+                witnessed: list[tuple[str, bool]] = []
+                # One set of settings for the batch and for its recovery: a configuration change meanwhile must not mix models.
+                # The batch reads the same field before its first suspension, so this is the object it uses.
+                batch_settings = self._capture_batch_embedding()
+                dense_embeddings = await self._embed_documents_with_retry(
+                    texts, record_id, witnessed, hold=hold,
+                    extra_bytes=sparse_extra_bytes(sparse) + ids_extra_bytes(len(texts), membership_id_count(vector_point_payload({}, ""))),
+                )
+                dense_embeddings = await self._recover_dense_count(
+                    texts, dense_embeddings, record_id, witnessed, batch=batch_settings,
+                )
+        except RepackNeeded as repack:
+            hold.release()
+            await self._embed_repacked(documents, sparse, repack, record_id, collection_name, presence, fence)
+            return
+        except BaseException:
+            hold.release()
+            raise
+        reservation = hold.take()
+        try:
+            await self._write_embedded_batch(
+                documents, sparse, dense_embeddings, witnessed, reservation, record_id, collection_name, guard, fence,
+                batch_settings.model,
+            )
+        finally:
+            if reservation is not None:
+                reservation.release()
+
+    async def _embed_repacked(
+        self,
+        documents: list[Document],
+        sparse: list[SparseVector | None],
+        repack: RepackNeeded,
+        record_id: str,
+        collection_name: str,
+        presence: Optional["_RecordPresence"],
+        fence: Fence | None,
+    ) -> None:
+        """A batch costs more than 60 s of the enforced limit: send it in parts that fit, one after the other.
+
+        Nothing is held between parts, so a part never waits on bytes the batch itself holds. Each part has its own attempts,
+        reservation (its own sparse vectors and ids) and admission wait; the parent's sparse vectors are reused."""
+        parts = embed_admission.repack_parts(
+            documents, repack.limit, repack.dimension, tokens_of=lambda d: _token_len(d.page_content),
+        )
+        for start, part in parts:
+            await self._embed_and_upsert_documents(
+                part, record_id, collection_name, presence, fence, sparse=sparse[start:start + len(part)],
             )
 
-        # The precision of this batch is compared with the index's, right before anything is written.
+    async def _write_embedded_batch(
+        self,
+        documents: list[Document],
+        sparse_embeddings: list[SparseVector | None],
+        dense_embeddings: list[list[float]],
+        witnessed: list[tuple[str, bool]],
+        reservation: Any,  # noqa: ANN401 - a Reservation or None
+        record_id: str,
+        collection_name: str,
+        guard: Any,  # noqa: ANN401 - the precision guard
+        fence: Fence,
+        model: str | None,
+    ) -> None:
+
+        # The model of this batch is compared with the collection's, and its precision with the index's, right before anything is written.
+        await self.collection_registry.check_writer_model(collection_name, model)
         batch_precision: str | None = None
         if witnessed:
             batch_precision, batch_fallback = witnessed[-1]
             await self._precision_guard().verify_batch(
                 collection_name, _bound_org(), batch_precision,
                 fallback=batch_fallback, intent=INT8_INTENT, fence=fence,
-            )
-
-        # Sparse embeddings (provider-dependent). Code adds its subtokens here only.
-        with stage("embed.sparse", detail=f"batch of {len(texts)} texts"):
-            sparse_embeddings = await self._compute_sparse_embeddings([
-                f"{doc.page_content}\n{doc.metadata[_SPARSE_EXTRA]}"
-                if doc.metadata.get(_SPARSE_EXTRA) else doc.page_content
-                for doc in documents
-            ])
-
-        if len(sparse_embeddings) != len(documents):
-            # Our own computation, so there is nothing to re-ask: a shift here would pair vectors with the wrong chunks.
-            raise EmbeddingError(
-                f"Sparse embedding returned {len(sparse_embeddings)} vectors for {len(documents)} documents (record {record_id})"
             )
 
         # Added after the id is derived from the metadata, so it never changes an id.
@@ -3581,6 +3756,10 @@ class VectorStore(Transformer):
             )
             for doc, dense, sparse in zip(documents, dense_embeddings, sparse_embeddings, strict=True)
         ]
+        if reservation is not None:
+            # The reservation covered the provider's lists in flight; what the points hold is never more, so the hand-over only
+            # shrinks. ``resize_down`` refuses a charge above the reservation: that is a size-function bug to surface, not to clamp.
+            reservation.resize_down(sum(point_charge(p) for p in points))
         with stage("vector.upsert", detail=f"{len(points)} points"):
             try:
                 await self.vector_db_service.upsert_points(
@@ -3640,10 +3819,16 @@ class VectorStore(Transformer):
             )
             return len(batch)
 
+        limiter = None if use_local_sequential else embed_admission.limiter_for(self.dense_embeddings)
+        cap_tokens, cap_documents = embed_admission.batch_caps(limiter) if limiter is not None else (None, None)
         plan_kwargs = {
             "by_tokens": not use_local_sequential and self._batches_by_tokens(),
             "max_documents": max_documents,
             "max_chars": max_chars,
+            # Under a rate limit one request is at most half a second of the key's rate (a text over it is sent alone).
+            "cap_tokens": cap_tokens,
+            "cap_documents": cap_documents,
+            "token_batch_documents": self._documents_per_token_batch(max_documents),
         }
         if _plans_inline(langchain_document_chunks):
             # A summary or a residue: a _RECORD_CPU slot can be held by another record's chunking for seconds.
@@ -3674,15 +3859,16 @@ class VectorStore(Transformer):
                         details={"error": str(e), "batch_index": idx},
                     ) from e
         else:
-            semaphore = asyncio.Semaphore(_DEFAULT_CONCURRENCY_LIMIT)
+            # 5 batches at a time per record; under a rate limit the key's window decides (see embed_admission).
+            with embed_admission.RecordSlots(limiter, _DEFAULT_CONCURRENCY_LIMIT) as slots:
 
-            async def limited(start, batch):
-                async with semaphore:
-                    return await process_batch(start, batch)
+                async def limited(start, batch):
+                    async with slots.slot():
+                        return await process_batch(start, batch)
 
-            results = await asyncio.gather(
-                *[limited(s, b) for s, b in batches], return_exceptions=True
-            )
+                results = await asyncio.gather(
+                    *[limited(s, b) for s, b in batches], return_exceptions=True
+                )
             # Only the first failure is raised; the count says how many batches went with it.
             note(failed_batches=sum(isinstance(r, Exception) for r in results) or None)
             for idx, result in enumerate(results):

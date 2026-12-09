@@ -100,7 +100,7 @@ class ScopedSkillManager:
             raise RegistryError(f"Skill {name!r} is not assigned to this agent")
         return await self._manager.activate_skill(name, session_id)
 
-    async def load_resource(self, name: str, path: str) -> str:
+    async def load_resource(self, name: str, path: str) -> str | bytes:
         from app.agent_loop_lib.core.exceptions import RegistryError
 
         if not self._visible(name):

@@ -55,6 +55,7 @@ from app.exceptions.indexing_exceptions import (
 from app.models.blocks import BlocksContainer, SemanticMetadata
 from app.models.entities import FIELDS_ONLY_RECORD_TYPES, EntityType
 from app.models.record_convert import convert_record_dict_to_record
+from app.modules.authz.chat_content_access import is_chat_content
 from app.modules.code_graph import deleted_files, edge_build_trigger
 from app.modules.code_graph import enabled as code_graph_switch
 from app.modules.code_graph.build_state import (
@@ -2049,7 +2050,9 @@ class RecordEventHandler(BaseEventService):
         registry = self.event_processor.processor.indexing_pipeline.collection_registry
         reset_strategy_cache()
         current = await resolve_persisted_strategy_name(self.config_service, self.logger)
-        recreated = await registry.recreate_records_collections(embedding_size, current_strategy=current)
+        recreated = await registry.recreate_records_collections(
+            embedding_size, current_strategy=current, embedding_model=vector_store.model_name,
+        )
         # A rebuild is also the supported way to change the strategy, and the
         # resolved one is memoised per process. Without this the collections
         # are rebuilt but every later resolution still uses the outgoing
@@ -2878,6 +2881,17 @@ class RecordEventHandler(BaseEventService):
                     event=IndexingEvent.INDEXING_COMPLETE,
                     data=PipelineEventData(record_id=record_id),
                 )
+                return
+
+            if is_chat_content(record):
+                # A chat attachment or agent artifact is read where it was made and never indexed. Its
+                # per-org connector id names no app, so a run could only fail it as a deleted connector.
+                note(outcome="skipped", reason="not_indexed")
+                self.logger.info("Record %s is chat content, which is not indexed; dropping its %s event", record_id, event_type)
+                in_trash = True
+                record = None
+                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 return
 
             if await org_deleted(self.event_processor.graph_provider, str(record.get("orgId") or ""), cached=True):

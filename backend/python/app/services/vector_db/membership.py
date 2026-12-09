@@ -1045,14 +1045,14 @@ async def rewrite_or_delete_virtual_record(
     graph_provider,
     virtual_record_id: str,
     logger,
-    release_mapping: Callable[[list[str]], Awaitable[Any]] | None = None,
+    release_mapping: Callable[[list[str]], Awaitable[Any]],
 ) -> str:
     """Delete points if no graph records remain; otherwise rewrite both arrays.
 
     Returns ``"rewritten"``, ``"deleted"``, ``"kept"`` (this org's points went, but the
     mapping stays because another org still holds points) or ``"skipped"``.
-    ``release_mapping`` replaces the plain mapping-row delete after the points
-    go, so a caller can remove the virtual record's stored content first.
+    ``release_mapping`` runs after the points go and removes the virtual record's stored
+    content, then its mapping row.
     """
     if not virtual_record_id or vector_db is None or locator is None:
         return "skipped"
@@ -1092,7 +1092,7 @@ async def _rewrite_or_delete_locked(
     graph_provider,
     virtual_record_id: str,
     logger,
-    release_mapping: Callable[[list[str]], Awaitable[Any]] | None = None,
+    release_mapping: Callable[[list[str]], Awaitable[Any]],
 ) -> str:
     # Raising on both: an empty answer here deletes this virtual record's
     # points from every managed collection, and then the mapping that is the
@@ -1166,19 +1166,5 @@ async def _rewrite_or_delete_locked(
         return "kept"
     _shared_row_kept.discard(virtual_record_id)
 
-    if release_mapping is not None:
-        await release_mapping([virtual_record_id])
-        return "deleted"
-    try:
-        await graph_provider.delete_nodes(
-            keys=[virtual_record_id],
-            collection=CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value,
-        )
-    except Exception as e:
-        if logger is not None:
-            logger.error(
-                "Failed to delete virtualRecordToDocIdMapping for %s: %s",
-                virtual_record_id,
-                e,
-            )
+    await release_mapping([virtual_record_id])
     return "deleted"

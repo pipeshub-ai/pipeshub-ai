@@ -106,6 +106,22 @@ class FeedbackWindow:
         }
 
 
+@dataclass(frozen=True)
+class PoolWait:
+    """Calls of one service that waited for a pooled connection, and for how long in all."""
+
+    count: int
+    seconds: float
+
+
+@dataclass(frozen=True)
+class FeedbackSnapshot:
+    """The downstream feedback as a reader sees it: every report since the start, and the pool waits."""
+
+    totals: FeedbackWindow
+    pool_waits: Mapping[str, PoolWait]
+
+
 class DownstreamFeedback:
     """Thread-safe accumulator of downstream symptoms since the last drain."""
 
@@ -115,27 +131,67 @@ class DownstreamFeedback:
         self._timeouts: Counter[str] = Counter()
         self._pool_exhaustions: Counter[str] = Counter()
         self._unavailable: Counter[str] = Counter()
+        # The same reports counted since the process started. ``drain`` never touches them, so a second reader can look at
+        # them without taking what the governor's sample is waiting for.
+        self._total_throttles: Counter[str] = Counter()
+        self._total_timeouts: Counter[str] = Counter()
+        self._total_pool_exhaustions: Counter[str] = Counter()
+        self._total_unavailable: Counter[str] = Counter()
+        self._pool_waits: dict[str, list[float]] = {}  # service -> [waits reported, seconds waited]
 
     def report_throttle(self, service: str) -> None:
         """The service said 429 / Retry-After: it is up, and asking for less."""
         with self._lock:
             self._throttles[service] += 1
+            self._total_throttles[service] += 1
 
     def report_timeout(self, service: str) -> None:
         """A request to the service took longer than its timeout."""
         with self._lock:
             self._timeouts[service] += 1
+            self._total_timeouts[service] += 1
 
     def report_pool_exhausted(self, service: str) -> None:
         """A client-side pool to the service (driver connections, Redis
         connections) had nothing free within its wait."""
         with self._lock:
             self._pool_exhaustions[service] += 1
+            self._total_pool_exhaustions[service] += 1
 
     def report_unavailable(self, service: str) -> None:
         """The service could not be reached, or gave up after its retries."""
         with self._lock:
             self._unavailable[service] += 1
+            self._total_unavailable[service] += 1
+
+    def report_pool_wait(self, service: str, seconds: float) -> None:
+        """A call to the service waited ``seconds`` for a connection of the client's pool before it could start. Nothing
+        reads this as a symptom yet: it is a measurement, cumulative, and a wait that is not a positive number is not counted."""
+        if not seconds > 0.0 or seconds == float("inf"):
+            return
+        with self._lock:
+            entry = self._pool_waits.setdefault(service, [0.0, 0.0])
+            entry[0] += 1
+            entry[1] += seconds
+
+    def _totals(self) -> FeedbackWindow:
+        """Everything reported since the process started (read through ``snapshot``)."""
+        with self._lock:
+            return FeedbackWindow(
+                throttles=MappingProxyType(dict(self._total_throttles)),
+                timeouts=MappingProxyType(dict(self._total_timeouts)),
+                pool_exhaustions=MappingProxyType(dict(self._total_pool_exhaustions)),
+                unavailable=MappingProxyType(dict(self._total_unavailable)),
+            )
+
+    def _pool_wait_totals(self) -> Mapping[str, PoolWait]:
+        """Per service, how many calls reported a wait for a pooled connection and the seconds they waited, since the process started."""
+        with self._lock:
+            return MappingProxyType({name: PoolWait(int(v[0]), v[1]) for name, v in self._pool_waits.items()})
+
+    def snapshot(self) -> FeedbackSnapshot:
+        """``SignalSource`` view and the one way to read the totals: everything reported and the pool waits, since the start. Unlike ``drain`` it resets nothing, so any number of readers may call it."""
+        return FeedbackSnapshot(self._totals(), self._pool_wait_totals())
 
     def drain(self) -> FeedbackWindow:
         """Return everything reported since the last drain, and reset."""
