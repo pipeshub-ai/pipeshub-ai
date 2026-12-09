@@ -40,6 +40,10 @@ class EndpointBudget:
     fetch_tokens: int | None = None
     # The most seconds a rerank may add before the first word; the passages not scored by then keep retrieval order.
     rerank_timeout_s: float | None = None
+    # One fetch_record result of a whole-record read (mode "full", or a request judged to need the whole document), in
+    # tokens, within what the prompt leaves after the system prompt, history, the request and the evidence. A turn
+    # that needs whole documents shrinks its evidence to make this room, never its history. None: fetch_tokens.
+    full_fetch_tokens: int | None = None
     # Thinking one call may do before its answer, in tokens, and only when the asker chose a reasoning effort. On top
     # of max_output_tokens, so the answer keeps its own room. None: the chosen effort's budget.
     thinking_tokens: int | None = None
@@ -56,6 +60,7 @@ class EndpointBudget:
             history_low_tokens=_min(self.history_low_tokens, other.history_low_tokens),
             first_stage_k=_min(self.first_stage_k, other.first_stage_k),
             fetch_tokens=_min(self.fetch_tokens, other.fetch_tokens, other.evidence_tokens),
+            full_fetch_tokens=_min(self.full_fetch_tokens, other.full_fetch_tokens, other.evidence_tokens),
             rerank_timeout_s=_min(self.rerank_timeout_s, other.rerank_timeout_s),
             thinking_tokens=_min(self.thinking_tokens, other.thinking_tokens),
         )
@@ -77,13 +82,18 @@ STARTING_BUDGETS: Final[dict[str, EndpointBudget]] = {
     "cpu": EndpointBudget(
         max_prompt_tokens=4_000, evidence_tokens=1_200, history_tokens=1_200, max_output_tokens=500,
         call_timeout_s=90.0, history_low_tokens=400, first_stage_k=50, fetch_tokens=600, thinking_tokens=256,
+        # A whole-record read's own size: what it shows of a long list grew from 600 to 1,800 tokens and no further
+        # (the prompt's low-water room holds about 1,600 rendered on a first turn), at about 4 s more prefill on a
+        # dedicated box (170 tokens a second).
+        full_fetch_tokens=1_800,
         # The model's first word takes about 7.8 s p95 on a dedicated box at one request and the search's other stages
         # under 0.5 s; the rerank gets at most 2.5 s, so a busy host keeps its reranked order at the cost of the 10 s.
         rerank_timeout_s=2.5,
     ),
     "gpu_small": EndpointBudget(
         max_prompt_tokens=16_000, evidence_tokens=6_000, history_tokens=4_000, max_output_tokens=1_000,
-        call_timeout_s=120.0, history_low_tokens=1_500, first_stage_k=50, fetch_tokens=3_000, thinking_tokens=1_024,
+        call_timeout_s=120.0, history_low_tokens=1_500, first_stage_k=50, fetch_tokens=3_000, full_fetch_tokens=3_000,
+        thinking_tokens=1_024,
     ),
     "gpu_large": EndpointBudget(
         max_prompt_tokens=None, evidence_tokens=None, history_tokens=None, max_output_tokens=2_000,

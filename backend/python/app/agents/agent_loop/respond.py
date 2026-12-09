@@ -412,6 +412,10 @@ class AnswerFinalizer:
         clean_output, trailer_confidence = parse_confidence_from_answer(agent_output)
         # Every text part, the saved message and the complete event are built from clean_output.
         clean_output = repair_diff_blocks(clean_output)
+        from app.agents.agent_loop.private_turn import with_partial_note
+
+        # A whole-record read cut by the mode's budget: the answer says it covers part, whatever the model wrote.
+        clean_output = with_partial_note(self._context, clean_output)
         # `agent_confidence` (from final_answer.confidence, normalized via the
         # Confidence enum → display label) takes precedence over the legacy
         # text-trailer parser when both are present.
