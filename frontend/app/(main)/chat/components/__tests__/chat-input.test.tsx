@@ -813,6 +813,24 @@ describe('ChatInput — typing and sending', () => {
     );
     expect(composer().value).toBe('Summarise my week');
   });
+  it('commits once per keystroke, so fast typing stays under React\'s nested-update limit', () => {
+    let commits = 0;
+    render(
+      <Theme>
+        <React.Profiler id="composer" onRender={() => { commits += 1; }}>
+          <ChatInput onSend={vi.fn()} />
+        </React.Profiler>
+      </Theme>,
+    );
+    const word = 'rivers and cities';
+    for (let i = 1; i <= word.length; i += 1) type(word.slice(0, i));
+    commits = 0;
+    for (let i = 1; i <= 10; i += 1) type(`${word} ${'x'.repeat(i)}`);
+
+    // A keystroke that also queued a state update the box did not need committed twice; under fast typing every
+    // commit then left work behind and React threw "Maximum update depth exceeded" (#185).
+    expect(commits).toBe(10);
+  });
 });
 
 describe('ChatInput — attachments', () => {
