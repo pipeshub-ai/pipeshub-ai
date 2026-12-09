@@ -32,6 +32,7 @@ from tests.support.eventually import until
 from tests.support.vector_db import (
     make_collection_registry as _make_collection_registry,
 )
+from tests.support.write_batch import with_write_path_defaults
 
 if TYPE_CHECKING:
     from app.modules.transformers.vectorstore import VectorStore
@@ -50,7 +51,7 @@ def _make_vectorstore(supports_sparse=False):
     from app.modules.transformers.vectorstore import VectorStore
     from app.services.vector_db.models import VectorDBCapabilities
 
-    vdb = AsyncMock()
+    vdb = with_write_path_defaults(AsyncMock())
     caps = VectorDBCapabilities(
         supports_sparse_vectors=supports_sparse,
         supports_server_side_text_search=False,
@@ -1517,7 +1518,7 @@ def _make_vectorstore_p1(supports_sparse=False):
     """Full-featured VectorStore with all async DB calls mocked."""
     from app.modules.transformers.vectorstore import VectorStore
 
-    vdb = AsyncMock()
+    vdb = with_write_path_defaults(AsyncMock())
     caps = VectorDBCapabilities(
         supports_sparse_vectors=supports_sparse,
         supports_server_side_text_search=False,

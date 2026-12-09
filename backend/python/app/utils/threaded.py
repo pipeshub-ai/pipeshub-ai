@@ -25,15 +25,28 @@ async def to_thread_settled(fn: Callable[[], _T]) -> _T:
     to its end (bounded by the SDK's own timeout), and only then is the cancellation raised, so the request is counted by the
     wire scope of the attempt and no request leaves after the hand-back.
     """
-    task = spawn_in_request(_in_thread(fn), name="image_embedding_thread")
-    # shield drops its own reader when the caller is cancelled, so a later thread failure would log "never retrieved"
-    task.add_done_callback(lambda t: t.cancelled() or t.exception())
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        if not task.done():
-            await asyncio.wait({task})
-        raise
+    return await settle_through_cancellation(spawn_in_request(_in_thread(fn), name="image_embedding_thread"))
+
+
+async def settle_through_cancellation(future: asyncio.Future[_T]) -> _T:
+    """Await ``future`` (a task, an executor job, a gather) to its end even when the caller is cancelled, once or again while it
+    waits; then raise that cancellation.
+
+    For work that cannot be stopped (a thread already running) or whose clean-up must finish first (giving back what it holds).
+    ``future`` is never cancelled from here. A second cancellation of the caller does not end the wait: a bare
+    ``except CancelledError: await ...`` would let it through while the work still runs.
+    """
+    # once the caller has gone on, nobody reads the outcome: a failure would log "never retrieved"
+    future.add_done_callback(lambda f: f.cancelled() or f.exception())
+    cancelled: asyncio.CancelledError | None = None
+    while not future.done():
+        try:
+            await asyncio.wait({future})
+        except asyncio.CancelledError as e:
+            cancelled = cancelled or e
+    if cancelled is not None:
+        raise cancelled
+    return future.result()
 
 
 async def _in_thread(fn: Callable[[], _T]) -> _T:
