@@ -8,11 +8,14 @@ only one, and an edition that keeps one per org answers its own default for an e
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import threading
 import weakref
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, TypeVar
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from app.ai_mode.resolver import AiModeResolver, ResolvedMode
 
 _lock = threading.Lock()
@@ -85,26 +88,54 @@ def last_known_private(org_id: str) -> bool | None:
     return shared_resolver(config_service).last_private(org_id) if config_service is not None else None
 
 
-def resolve_blocking(org_id: str) -> bool | None:
-    """Whether the org's mode is Private, read on the process's event loop from a thread that is not that loop's.
-    None on the loop's own thread (it cannot wait for itself) or before any model call resolved a mode. Raises
-    ``AiModeUnavailable`` when it cannot be decided."""
-    from app.ai_mode.errors import AiModeUnavailable
+_T = TypeVar("_T")
 
-    config_service = process_config_service()
+
+def blocking_loop() -> asyncio.AbstractEventLoop | None:
+    """The process's event loop, for blocking code to wait on; None on that loop's own thread (it cannot wait for
+    itself) or before any model call resolved a mode."""
     loop = _process_loop() if _process_loop is not None else None
-    if config_service is None or loop is None or loop.is_closed() or not loop.is_running():
+    if loop is None or loop.is_closed() or not loop.is_running():
         return None
     try:
         if asyncio.get_running_loop() is loop:
             return None
     except RuntimeError:
         pass
-    future = asyncio.run_coroutine_threadsafe(resolve_for_call(config_service, org_id), loop)
+    return loop
+
+
+def run_blocking(loop: asyncio.AbstractEventLoop, make: Callable[[], Awaitable[_T]]) -> _T:
+    """``make()`` awaited on ``loop``, in a copy of this thread's context (the call's org and conversation). Raises
+    ``TimeoutError`` after ``BLOCKING_RESOLVE_TIMEOUT_S``."""
+    from app.core.org_context import spawn_in_request
+
+    context = contextvars.copy_context()
+
+    async def in_context() -> _T:
+        # Request child work: spawned inside the caller's copied context, so it runs with the call's org.
+        return await context.run(spawn_in_request, make(), name="ai-mode-blocking-read")
+
+    future = asyncio.run_coroutine_threadsafe(in_context(), loop)
     try:
-        return future.result(BLOCKING_RESOLVE_TIMEOUT_S).private
-    except TimeoutError as exc:
+        return future.result(BLOCKING_RESOLVE_TIMEOUT_S)
+    except TimeoutError:
         future.cancel()
+        raise
+
+
+def resolve_blocking(org_id: str) -> bool | None:
+    """Whether the org's mode is Private, read on the process's event loop from a thread that is not that loop's.
+    None when ``blocking_loop`` has none. Raises ``AiModeUnavailable`` when it cannot be decided."""
+    from app.ai_mode.errors import AiModeUnavailable
+
+    config_service = process_config_service()
+    loop = blocking_loop()
+    if config_service is None or loop is None:
+        return None
+    try:
+        return run_blocking(loop, lambda: resolve_for_call(config_service, org_id)).private
+    except TimeoutError as exc:
         raise AiModeUnavailable("transient") from exc
 
 

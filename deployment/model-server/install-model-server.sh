@@ -75,6 +75,11 @@ group_is_only_mine() {
   return 0
 }
 
+# Whether a value can be saved in .env as written. Compose reads .env as an env file, where these characters read
+# literally unquoted; it interpolates $ and treats quotes, # and blanks specially. install.sh holds the same rule.
+ENV_STORABLE_HINT="it holds a character that cannot be saved in .env as written (only letters, digits and . _ : / ? = % + , @ [ ] - are read the same by this installer and by Compose)"
+env_value_storable() { local re='^[][A-Za-z0-9._:/?=%+,@-]*$'; [[ "$1" =~ $re ]]; }
+
 first_private_ipv4() {
   local ip
   for ip in $(hostname -I 2>/dev/null || true); do
@@ -123,6 +128,7 @@ threads="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 16)"
 models_dir="${models_dir:-./models}"
 # Compose reads a volume source that does not start with / or . as a named volume, not this directory.
 case "$models_dir" in /*|.*) ;; *) models_dir="./${models_dir}" ;; esac
+env_value_storable "$models_dir" || die "refusing --models-dir ${models_dir}: ${ENV_STORABLE_HINT}"
 
 # The server runs as its own user (10001), never a login user, whose shell could signal it. As root the key file
 # goes to that user, 0600. Otherwise it stays the installer's, 0640, and the server runs with a group that may read it:
@@ -179,9 +185,15 @@ if ! $print_only; then
   [[ -e "$PENDING" ]] && recreate=(--force-recreate)
   (cd "$here" && env "${settings[@]}" docker compose up -d ${recreate[@]+"${recreate[@]}"} "llama-${profile}") || die "docker compose up failed"
   rm -f "$PENDING"
+  # Probed where the server was published, which is 127.0.0.1 behind a TLS proxy (README, "TLS"), not the URL above.
+  published="$(cd "$here" && env "${settings[@]}" docker compose port "llama-${profile}" 8080 2>/dev/null | head -n 1)" \
+    || published=""
+  published="${published:-${bind}:${port}}"
+  probe_host="${published%:*}"; probe_host="${probe_host#[}"; probe_host="${probe_host%]}"
+  [[ "$probe_host" == *:* ]] && probe_host="[${probe_host}]"
   echo "model-server: waiting for the server to load the model"
   for _ in $(seq 1 120); do
-    if curl -fsS --max-time 5 "http://${host}:${port}/health" >/dev/null 2>&1; then ok=1; break; fi
+    if curl -fsS --max-time 5 "http://${probe_host}:${published##*:}/health" >/dev/null 2>&1; then ok=1; break; fi
     sleep 5
   done
   [[ "${ok:-}" == 1 ]] || die "the server did not answer its health check within 10 minutes (docker compose logs)"

@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.outbound_counter import outbound_attempts_on_fresh_import
+
 _DRIVER = textwrap.dedent(
     """
     import subprocess, sys
@@ -173,3 +175,54 @@ def test_allocation_failures_are_told_from_other_errors(exc: BaseException, memo
     from app.utils.process_hardening import is_memory_failure
 
     assert is_memory_failure(exc) is memory
+
+
+def test_offline_install_uses_the_price_map_litellm_ships() -> None:
+    from app.utils.process_hardening import use_bundled_litellm_price_map
+
+    for offline in ({"HF_HUB_OFFLINE": "1"}, {"TRANSFORMERS_OFFLINE": "true"}, {"HF_HUB_OFFLINE": "ON"}):
+        env = dict(offline)
+        use_bundled_litellm_price_map(env)
+        # The string "True": LiteLLM compares it to "true" and a "1" would still fetch the map.
+        assert env["LITELLM_LOCAL_MODEL_COST_MAP"] == "True", offline
+
+
+def test_connected_install_keeps_fetching_current_prices() -> None:
+    from app.utils.process_hardening import use_bundled_litellm_price_map
+
+    for connected in ({}, {"HF_HUB_OFFLINE": "0"}, {"HF_HUB_OFFLINE": ""}, {"HF_HUB_OFFLINE": "false"}):
+        env = dict(connected)
+        use_bundled_litellm_price_map(env)
+        assert "LITELLM_LOCAL_MODEL_COST_MAP" not in env, connected
+
+
+def test_operator_choice_of_price_map_wins_when_offline() -> None:
+    from app.utils.process_hardening import use_bundled_litellm_price_map
+
+    env = {"HF_HUB_OFFLINE": "1", "LITELLM_LOCAL_MODEL_COST_MAP": "False"}
+    use_bundled_litellm_price_map(env)
+    assert env["LITELLM_LOCAL_MODEL_COST_MAP"] == "False"
+
+
+def test_importing_litellm_alone_offline_still_dials_out(tmp_path: Path) -> None:
+    # Control: proves the counter sees the price-map fetch, so the zero below is not a blind guard.
+    out = outbound_attempts_on_fresh_import(tmp_path, ["import litellm"], HF_HUB_OFFLINE="1")
+    assert "raw.githubusercontent.com" in out, out
+
+
+def test_an_inherited_proxy_does_not_hide_the_host_the_counter_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://proxy.example.invalid:8080")
+    out = outbound_attempts_on_fresh_import(tmp_path, ["import litellm"], HF_HUB_OFFLINE="1")
+    assert "raw.githubusercontent.com" in out and "proxy.example.invalid" not in out, out
+
+
+def test_connected_import_of_app_then_litellm_fetches_current_prices(tmp_path: Path) -> None:
+    # A connected install is unchanged: `import app` does not switch the price map off.
+    out = outbound_attempts_on_fresh_import(tmp_path, ["import app", "import litellm"])
+    assert "raw.githubusercontent.com" in out, out
+
+
+def test_fresh_import_of_app_then_litellm_makes_no_outbound_attempt_offline(tmp_path: Path) -> None:
+    out = outbound_attempts_on_fresh_import(tmp_path, ["import app", "import litellm"], HF_HUB_OFFLINE="1")
+    assert out == "0 []", out

@@ -221,7 +221,7 @@ jobs:
       matrix:
         # Must list exactly the shards in scripts/unit_shards.py, in its order;
         # scripts/test_unit_shards.py checks this.
-        shard: [connectors-a, connectors-b, connectors-c, agents, services, modules, harness, harness-contracts, core]
+        shard: [connectors-a, connectors-ms, connectors-b, connectors-c, messaging, sharepoint, agents, services, gateway, governor, modules, harness, harness-contracts, core]
 
     steps:
       - name: Checkout code
@@ -764,12 +764,17 @@ jobs:
           SPEND_IT_REDIS_URL: redis://127.0.0.1:6379/0
           # A test that needs the real Redis fails here, never skips, if the variable goes missing.
           SPEND_IT_REQUIRE_REDIS: "1"
+          # The rate bucket script suite at full size (all fleet seeds, 2,000 differential sequences); the unit shards run a subset.
+          RATE_BUCKET_FULL: "1"
         # Four workers (the runner has four CPUs), each on its own Redis logical database (tests/support/spend_world.py
         # moves the URL's database up by the worker index), so no two workers share a keyspace. worksteal hands the
         # longest simulations out first-come, so one 1000-job case does not hold a worker while others sit idle.
         run: |
           python -m pytest -p tests.support.shard_plugin --shard="${{ matrix.shard }}/3" tests/integration/spend \
             tests/unit/services/llm_gateway/test_fleet_breaker.py \
+            tests/unit/services/llm_gateway/test_rate_bucket_script.py \
+            tests/unit/services/llm_gateway/test_rate_bucket_script_redis.py \
+            tests/unit/services/llm_gateway/test_rate_bucket_processes_redis.py \
             tests/unit/modules/pipeline/test_hold_ledger.py \
             tests/unit/modules/pipeline/test_pause_budget_simulation.py \
             tests/unit/services/messaging/test_fleet_state_startup.py \

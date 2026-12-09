@@ -556,7 +556,7 @@ async def test_a_judge_kg_cannot_decide_is_asked_of_the_check_and_the_root_is_th
     judges = {f"f{i}" for i in range(40)}
     assert any("f7" in a for a in asked) and not any(a & (judges - {"f7"}) for a in asked), asked
 
-    async def walk_all(tx, org_, sks, access) -> grant_marks.Judged:
+    async def walk_all(tx, org_, facts, sks, access) -> grant_marks.Judged:
         return grant_marks.Judged()      # no row read: every judge is the check's, as before
     monkeypatch.setattr(grant_marks, "decide_sks", walk_all)
     assert await _roots(p, org, "u1") == by_class

@@ -41,11 +41,32 @@ async def test_a_model_not_marked_local_is_refused_in_settings_words(_cpu_floor:
     assert response is not None and response.status_code == 400
     body = json.loads(response.body)
     assert body["code"] == "AI_MODE_MODEL_NOT_LOCAL"
-    # What Node relays as `error.reasonCode` (`cm_controller.ts` `throwUnlessHealthy`).
-    assert body["details"]["error_code"] == "AI_MODE_MODEL_NOT_LOCAL"
-    assert "wasn't processed" not in body["error"] and "reindex" not in body["error"]
-    assert body["error"].startswith("This model can't be used here")
-    assert "local" in body["error"]
+    # What Node's healthCheckModel reads; "not healthy" would read as an embedding change refused for stored vectors.
+    assert body["status"] != "not healthy"
+    message = body["message"]
+    assert "wasn't processed" not in message and "reindex" not in message
+    assert message.startswith("This model can't be used here")
+    assert "local" in message
+
+
+async def test_an_unreadable_mode_is_relayed_as_an_outage_not_a_refused_setting(
+    _cpu_floor: ModeConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Node relays a 503 as an outage only when its ``detail`` is a string (``unavailableBeforeCheck``). With no floor
+    and no earlier read, a failed read decides nothing."""
+    import json
+
+    from app.api.routes import health
+
+    monkeypatch.delenv("PIPESHUB_AI_MODE")
+    unreadable = ModeConfig("cpu")
+    unreadable.fail_reads = True
+    runtime.remember_config_service(unreadable)
+    unmarked = {k: v for k, v in LOCAL_LLM.items() if k != "locality"}
+    response = await health._private_mode_refusal("llm", unmarked)
+    assert response is not None and response.status_code == 503
+    body = json.loads(response.body)
+    assert isinstance(body["detail"], str) and body["detail"].startswith("This workspace's AI mode could not be read")
 
 
 async def test_a_failed_check_of_a_local_model_never_calls_a_public_address(

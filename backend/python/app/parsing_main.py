@@ -72,6 +72,11 @@ from app.services.llm_gateway.fleet_redis import bind_fleet_redis, bind_service_
 from app.services.llm_gateway.gateway import get_llm_gateway
 from app.services.llm_gateway.wire import hook_status as wire_hook_status
 from app.services.messaging.config import messaging_env
+from app.services.parsing.drain import (
+    UNWIND_JOIN_SECONDS,
+    install_drain_notice,
+    join_unwinding_parses,
+)
 from app.services.parsing.interface import ParserProvider
 from app.services.parsing.load import parse_load, render_metrics
 from app.services.parsing.providers.docling_service_parser import DoclingServiceParser
@@ -102,9 +107,11 @@ logger = logging.getLogger("parsing_main")
 PARSE_THREAD_POOL_HEADROOM = 4
 
 
-# No SIGTERM/SIGINT handler is installed here. uvicorn installs its own while it serves and drains
+# No SIGTERM/SIGINT handler is installed at import. uvicorn installs its own while it serves and drains
 # in-flight requests before it exits; this module is imported again behind uvicorn's import string
-# (``app.parsing_main:app``), so a handler set at import would be a second owner of those signals.
+# (``app.parsing_main:app``), so a handler set at import would be a second owner of those signals. The
+# lifespan startup (which runs once uvicorn has installed its handlers) only wraps them, so that a stop is also
+# recorded for the parse route (``app.services.parsing.drain``); uvicorn stays the owner of the shutdown.
 
 # Stop at load on a store setting this edition does not run.
 check_runtime_settings()
@@ -294,6 +301,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # What the imports built lives as long as the process: frozen out of the cyclic collector, so no generation-2 collection
     # walks it again (up to 700 ms each on the imported app). Frozen before anything starts, so no work in flight is kept for good.
     _ = freeze_startup_heap(HarnessLog(logging.getLogger(__name__)))
+    install_drain_notice()
     app_container = await _get_initialized_container()
     app.container = app_container  # type: ignore[attr-defined]
 
@@ -368,6 +376,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     yield
 
     app_logger.info("🔄 Parsing Service shutting down")
+    # A parse cut at the drain deadline may still be flushing its manifest through the stores closed below.
+    await join_unwinding_parses(UNWIND_JOIN_SECONDS)
     bind_fleet_redis(None)
     await fleet_registry.aclose()
     # The pool goes first: its workers hold leases and tokens of the governor's

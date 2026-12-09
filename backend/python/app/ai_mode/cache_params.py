@@ -3,9 +3,12 @@
 - **The conversation salt.** A local server reuses a slot's cached prompt for any request that starts the same way,
   and how fast it answers tells the caller how much was reused. So a request could learn whether another
   conversation began with a guessed text. llama.cpp has no salt parameter, so the salt is a line in the prompt:
-  ``<conversation id=SALT/>`` first in the first user message, which ends the shared prefix right after the static
-  part (system prompt and tools) every conversation may share. It is added on the wire only (after every callback,
-  ledger and trace has seen the request), never stored with the conversation and never logged.
+  ``<conversation id=SALT/>``. The only text conversations may share is the system prompt's stable block, which the
+  caller names (``declare_shared_prefix``) and which starts with the org's own salt line; the conversation salt goes
+  right after it, before any per-request content (the request, who asks, attachments). A call that names no stable
+  block, or whose first message does not start with it, gets the conversation salt first, so it shares nothing.
+  Salts are added on the wire only (after every callback, ledger and trace has seen the request), never stored with
+  the conversation and never logged.
 - **llama.cpp's slot and cache fields:** ``id_slot`` from the slot lease, so the server never picks a slot by prompt
   similarity, and ``cache_prompt``.
 - **The output limit**, lowered to the call's budget, never raised.
@@ -16,12 +19,14 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
+from contextvars import ContextVar
 from functools import cache
 from typing import Any, Final
 
 SALT_HEX_CHARS: Final = 32
 _SALT_LABEL: Final = b"pipeshub/ai-mode/conversation-salt/v1"
 OUTPUT_FIELDS: Final = ("max_completion_tokens", "max_tokens")
+_SHARED: ContextVar[str | None] = ContextVar("pipeshub_ai_mode_shared_prefix", default=None)
 
 
 class SaltSecretMissing(RuntimeError):
@@ -78,29 +83,64 @@ def salt_line(salt: str) -> str:
     return f"<conversation id={salt}/>\n"
 
 
-def add_salt(messages: list[Any], salt: str) -> bool:
-    """Put the salt line first in the first user message, in place. False when there is no user message to carry
-    it; the caller then must not let the server reuse a cached prompt."""
-    line = salt_line(salt)
-    for index, message in enumerate(messages):
-        if not isinstance(message, dict) or message.get("role") != "user":
-            continue
-        content = message.get("content")
-        if isinstance(content, str):
-            messages[index] = {**message, "content": line + content}
-            return True
-        if isinstance(content, list):
-            parts = list(content)
-            first_text = next(
-                (i for i, part in enumerate(parts) if isinstance(part, dict) and part.get("type") == "text"), None
-            )
-            if first_text is not None and isinstance(parts[first_text].get("text"), str):
-                parts[first_text] = {**parts[first_text], "text": line + parts[first_text]["text"]}
-            else:
-                parts.insert(0, {"type": "text", "text": line})
-            messages[index] = {**message, "content": parts}
-            return True
+def declare_shared_prefix(stable: str) -> None:
+    """Name the system prompt's stable block for the calls that follow in this context: the only text a local server
+    may share between conversations. It must hold nothing of a request or the person asking."""
+    _SHARED.set(stable or None)
+
+
+def _org_salt() -> str | None:
+    from app.ai_mode.runtime import call_org_id
+
+    org = call_org_id()
+    if not org:
+        return None
+    try:
+        key = _salt_key()
+    except SaltSecretMissing:
+        return None
+    return hmac.new(key, f"org-v1|{len(org)}:{org}".encode(), hashlib.sha256).hexdigest()[:SALT_HEX_CHARS]
+
+
+def salt_messages(messages: list[Any], salt: str) -> tuple[bool, list[Any] | None]:
+    """Add the salt lines in place. Returns whether the request is salted and, when part of it may be shared, the
+    shared prefix messages (the org's salt line and the declared stable block). The conversation salt goes right
+    after that block: in the same message when the turn's own content follows there, else first in the next message.
+    Fails closed: a request whose first message does not start with the declared stable block gets the conversation
+    salt first and shares nothing."""
+    if not messages:
+        return False, None
+    first, stable, line = messages[0], _SHARED.get(), salt_line(salt)
+    if (
+        stable and isinstance(first, dict) and first.get("role") in ("system", "developer")
+        and isinstance(first.get("content"), str) and first["content"].startswith(stable)
+    ):
+        org = _org_salt()
+        if org is not None:
+            head = {**first, "content": f"<organization id={org}/>\n" + stable}
+            rest = first["content"][len(stable):].lstrip("\n")
+            if rest:
+                messages[0] = {**first, "content": head["content"] + "\n\n" + line + rest}
+                return True, [head]
+            messages[0] = head
+            if len(messages) > 1 and _salt_at(messages, 1, line):
+                return True, [head]
+            return False, None
+    return _salt_at(messages, 0, line), None
+
+
+def _salt_at(messages: list[Any], index: int, line: str) -> bool:
+    """The salt line first in message ``index``, before any text or image it holds."""
+    message = messages[index]
+    if not isinstance(message, dict):
         return False
+    content = message.get("content")
+    if isinstance(content, str):
+        messages[index] = {**message, "content": line + content}
+        return True
+    if isinstance(content, list):
+        messages[index] = {**message, "content": [{"type": "text", "text": line}, *content]}
+        return True
     return False
 
 
@@ -127,16 +167,6 @@ def lower_ollama_output_limit(body: dict[str, Any], limit: int | None) -> None:
     body["options"] = options
 
 
-def static_prefix_messages(messages: list[Any]) -> list[Any]:
-    """The leading system (and developer) messages: the part every conversation shares."""
-    prefix: list[Any] = []
-    for message in messages:
-        if isinstance(message, dict) and message.get("role") in ("system", "developer"):
-            prefix.append(message)
-        else:
-            break
-    return prefix
-
-
 def reset_for_tests() -> None:
     _salt_key.cache_clear()
+    _SHARED.set(None)

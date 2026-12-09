@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import functools
 import hashlib
 import json
 import logging
@@ -41,7 +42,7 @@ from app.ai_mode.budget import (
 )
 from app.ai_mode.caps import CapsStore, EndpointCaps, endpoint_key
 from app.ai_mode.provider_targets import entry_is_local, target_address
-from harness_core.contracts.canonical_json import canonical_digest
+from harness_core.contracts.canonical_json import CanonicalJsonError, canonical_digest
 
 if TYPE_CHECKING:
     from app.ai_mode.contract import AiMode
@@ -51,6 +52,10 @@ logger = logging.getLogger(__name__)
 CHAT_PATH_SUFFIX: Final = "/chat/completions"
 RESPONSES_PATH_SUFFIX: Final = "/responses"
 OLLAMA_CHAT_PATH_SUFFIX: Final = "/api/chat"
+OLLAMA_UNPLANNED: Final = (
+    "Nothing was sent: in a Private AI mode a blocking call to a native Ollama model is made from a worker thread, "
+    "where its output limit can be set."
+)
 RESPONSES_REFUSED: Final = (
     "Nothing was sent: in a Private AI mode a local model is called through Chat Completions only, and this model is "
     "set up to use the Responses API."
@@ -58,6 +63,8 @@ RESPONSES_REFUSED: Final = (
 # A lease outlives its call by this much before it is taken back; without a call timeout, this long in total.
 LEASE_GRACE_S: Final = 30.0
 LEASE_TTL_WITHOUT_TIMEOUT_S: Final = 900.0
+# A call without a time limit renews its lease on every answer chunk; a server silent this long ends it first.
+STREAM_IDLE_S: Final = LEASE_TTL_WITHOUT_TIMEOUT_S - LEASE_GRACE_S
 WARM_TIMEOUT_S: Final = 120.0
 _TIMINGS_MARK: Final = b'"timings"'
 # The OpenAI SDK numbers each send of one call; 0 is the first. Its retries run in the caller's task, so they see the
@@ -126,6 +133,28 @@ def _note_fresh_reuse(prefix: _Prefix, cache_n: int) -> bool:
         prefix.boundary = cache_n
         return False
     return cache_n > prefix.boundary + SUSPECT_SLACK_TOKENS
+
+
+def _prefix_digest(template: dict[str, Any]) -> str:
+    """The canonical digest of a request's shared prefix. An integer no double holds exactly (a tool schema's int64
+    bound) is digested as a tagged string, so such a prefix still has an exact, stable digest; every other prefix's
+    digest is unchanged."""
+    try:
+        return canonical_digest(template)
+    except CanonicalJsonError:
+        return canonical_digest(_exact_ints(template))
+
+
+def _exact_ints(value: Any) -> Any:  # noqa: ANN401 - any JSON value
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and float(value) != value:
+        return {"\u0000int": str(value)}
+    if isinstance(value, dict):
+        return {k: _exact_ints(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_exact_ints(v) for v in value]
+    return value
 
 
 def suspect_endpoints() -> frozenset[str]:
@@ -229,12 +258,14 @@ def _timings_from(chunk: bytes) -> dict[str, Any] | None:
 
 class _CallStream(httpx.AsyncByteStream):
     """The answer's bytes, passed through unchanged. Ends the call at its deadline, releases the slot when the body
-    is done or abandoned, and reads the server's timings on the way."""
+    is done or abandoned, and reads the server's timings on the way. With ``renew`` (a call without a deadline), the
+    slot's lease is renewed while bytes keep coming, so it is never taken back from an open answer."""
 
-    def __init__(self, inner: Any, done: Any, deadline: float | None) -> None:  # noqa: ANN401 - httpx streams
+    def __init__(self, inner: Any, done: Any, deadline: float | None, renew: Any = None) -> None:  # noqa: ANN401
         self._inner = inner
         self._done = done
         self._deadline = deadline
+        self._renew = renew
         self._tail = b""
         self._buffered: list[bytes] = []
         self._size = 0
@@ -258,6 +289,9 @@ class _CallStream(httpx.AsyncByteStream):
             remaining = None if self._deadline is None else self._deadline - time.monotonic()
             if remaining is not None and remaining <= 0:
                 raise _timed_out()
+            if self._renew is not None:
+                self._renew()
+                remaining = STREAM_IDLE_S if remaining is None else min(remaining, STREAM_IDLE_S)
             try:
                 chunk = await asyncio.wait_for(iterator.__anext__(), remaining)
             except StopAsyncIteration:
@@ -343,7 +377,7 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         if not isinstance(body, dict):
             raise httpx.LocalProtocolError("a chat request body must be a JSON object")
         messages = list(body.get("messages") or [])
-        salted = cache_params.add_salt(messages, plan.salt)
+        salted, shared = cache_params.salt_messages(messages, plan.salt)
         body["messages"] = messages
         ollama = _is_ollama_chat_call(request)
         if ollama:
@@ -385,9 +419,7 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         elif llama:
             # Nothing to salt: the server must not reuse a cached prompt for this request.
             body["cache_prompt"] = False
-        # A thinking call renders a different system turn (the template's thinking switch): never the prefix to warm.
-        prefix_digest = self._remember_prefix(body, request.headers) if llama and salted and thinking is None else None
-
+        prefix_digest: str | None = None
         released = False
 
         def done(timings: dict[str, Any] | None) -> None:
@@ -400,6 +432,9 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
             self._observe(plan, lease, timings, started, prefix_digest)
 
         try:
+            # A thinking call renders a different system turn (the template's thinking switch): never the prefix to warm.
+            if llama and salted and shared and thinking is None:
+                prefix_digest = self._remember_prefix(body, request.headers, shared)
             remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
             response = await asyncio.wait_for(self._inner.handle_async_request(_rebuilt(request, body)), remaining)
         except (TimeoutError, httpx.ReadTimeout) as exc:
@@ -412,7 +447,10 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
             # A transport that answered with the whole body already read: nothing more will come through a stream.
             done(_timings_in_body(response.content))
             return response
-        response.stream = _CallStream(response.stream, done, deadline)
+        renew = None
+        if lease_pool is not None and lease is not None and deadline is None:
+            renew = functools.partial(lease_pool.renew, lease, LEASE_TTL_WITHOUT_TIMEOUT_S)
+        response.stream = _CallStream(response.stream, done, deadline, renew)
         return response
 
     def _observe(
@@ -467,18 +505,16 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         if cold:
             _schedule_warm(self._key, restarted=True)
 
-    def _remember_prefix(self, body: dict[str, Any], headers: httpx.Headers) -> str | None:
-        """The digest of this request's shared prefix, remembered for warm-up; None when it has none."""
-        static = cache_params.static_prefix_messages(body.get("messages") or [])
-        if not static:
-            return None
+    def _remember_prefix(self, body: dict[str, Any], headers: httpx.Headers, static: list[Any]) -> str | None:
+        """The digest of this request's shared prefix (``salt_messages``: the org's salt and the stable block),
+        remembered for warm-up."""
         template = {
             k: v for k, v in body.items()
             if k not in ("messages", "stream", "stream_options", "max_tokens", "max_completion_tokens", "id_slot",
                          "cache_prompt", "n", "logprobs", "top_logprobs")
         }
         template["messages"] = static
-        digest = canonical_digest(template)
+        digest = _prefix_digest(template)
         kept = {k: v for k, v in headers.items() if k.lower() in ("authorization", "api-key")}
         with _prefix_lock:
             current = _prefixes.get(self._key)
@@ -514,12 +550,18 @@ def _apply_thinking(body: dict[str, Any], budget: EndpointBudget, *, llama: bool
 
 class LocalRuntimeSyncTransport(httpx.BaseTransport):
     """The blocking twin, for a model called without ``await``. It acts on the mode the client's request hook decided
-    for this request (``_private_now_sync``): only a confirmed cloud sends the request untouched. Private adds the
-    conversation salt; an undecided mode adds a random one, as the async wire does. Either refuses a Responses
-    request."""
+    for this request (``_private_now_sync``): only a confirmed cloud sends the request untouched. Otherwise, from a
+    worker thread, the call is planned on the process's event loop as the async wire plans it (salt and output
+    limit; no slot lease or call deadline). Where it cannot be planned, Private adds the conversation salt and an
+    undecided mode a random one, and a native Ollama call, whose output limit is then unknown, is refused. A
+    Responses request is always refused."""
 
-    def __init__(self, inner: httpx.BaseTransport) -> None:
+    def __init__(
+        self, inner: httpx.BaseTransport, endpoint: str | None = None, entry: Mapping[str, Any] | None = None,
+    ) -> None:
         self._inner = inner
+        self._endpoint = endpoint
+        self._entry = dict(entry) if entry is not None else None
 
     def __getattr__(self, name: str) -> Any:  # noqa: ANN401 - whatever the wrapped transport holds
         return getattr(self.__dict__["_inner"], name)
@@ -527,8 +569,20 @@ class LocalRuntimeSyncTransport(httpx.BaseTransport):
     def close(self) -> None:
         self._inner.close()
 
+    def _plan(self) -> tuple[bool, CallPlan | None]:
+        """(planned, plan): ``plan_call`` run on the process's event loop; not planned on that loop's own thread."""
+        loop = runtime.blocking_loop()
+        if loop is None or self._endpoint is None:
+            return False, None
+        endpoint = self._endpoint
+        try:
+            return True, runtime.run_blocking(loop, lambda: plan_call(endpoint, self._entry))
+        except TimeoutError:
+            return False, None
+
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        chat = _is_chat_call(request)
+        ollama = _is_ollama_chat_call(request)
+        chat = _is_chat_call(request) or ollama
         if not chat and not _is_responses_call(request):
             return self._inner.handle_request(request)
         from app.ai_mode.guard import (
@@ -544,19 +598,31 @@ class LocalRuntimeSyncTransport(httpx.BaseTransport):
             return self._inner.handle_request(request)
         if not chat:
             _refuse_responses()
+        planned, plan = self._plan()
+        if planned and plan is None:
+            return self._inner.handle_request(request)  # read again on the loop: cloud now
         body = json.loads(request.read())
         if not isinstance(body, dict):
             raise httpx.LocalProtocolError("a chat request body must be a JSON object")
         messages = list(body.get("messages") or [])
-        if private is None:
+        limit = None
+        if plan is not None:
+            salt, limit = plan.salt, plan.budget.max_output_tokens
+        elif ollama:
+            raise LocalityRefused(OLLAMA_UNPLANNED)
+        elif private is None:
             salt = cache_params.random_salt()
         else:
             try:
                 salt = cache_params.call_salt()
             except cache_params.SaltSecretMissing as exc:
                 raise LocalityRefused(NO_SECRET) from exc
-        cache_params.add_salt(messages, salt)
+        cache_params.salt_messages(messages, salt)
         body["messages"] = messages
+        if ollama:
+            cache_params.lower_ollama_output_limit(body, limit)
+        else:
+            cache_params.lower_output_limit(body, limit)
         return self._inner.handle_request(_rebuilt(request, body))
 
 
@@ -685,13 +751,16 @@ def install_local_runtime(model: Any, provider: str, config: Mapping[str, Any] |
     if not isinstance(endpoint, str) or not endpoint:
         return model
     model_name = getattr(model, "model_name", None) or getattr(model, "model", None)
+    if isinstance(model_name, str) and model_name and isinstance(entry.get("configuration"), Mapping):
+        # An entry can list several models ("big,small"); the probe, its stored answer and the budget are this one's.
+        entry["configuration"] = {**entry["configuration"], "model": model_name}
     for client in iter_http_clients(model):
         if isinstance(client, httpx.AsyncClient):
             if not isinstance(client._transport, LocalRuntimeTransport):
                 client._transport = LocalRuntimeTransport(client._transport, endpoint, entry)
             client._transport.add_model(model_name if isinstance(model_name, str) else None, entry)
         elif isinstance(client, httpx.Client) and not isinstance(client._transport, LocalRuntimeSyncTransport):
-            client._transport = LocalRuntimeSyncTransport(client._transport)
+            client._transport = LocalRuntimeSyncTransport(client._transport, endpoint, entry)
     return model
 
 

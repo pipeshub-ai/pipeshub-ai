@@ -6,6 +6,22 @@ import time
 from typing import Any
 
 AI_MODELS = "/services/aiModels"
+PROXY_ENV = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy")
+
+
+def clear_proxy_env(monkeypatch: Any) -> None:  # noqa: ANN401 - pytest.MonkeyPatch
+    """An inherited proxy would get the requests meant for the transport a test swaps in: httpx picks a proxy mount
+    before the client's own transport."""
+    for name in PROXY_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+
+def without_deployment_secret(monkeypatch: Any) -> None:  # noqa: ANN401 - a pytest MonkeyPatch
+    """Remove the deployment's ``SECRET_KEY`` however it was given: by value or by file (``SECRET_KEY_FILE``)."""
+    from app.utils.encryption.secret_key_ring import FILE_SUFFIX, SECRET_KEY_ENV
+
+    monkeypatch.delenv(SECRET_KEY_ENV, raising=False)
+    monkeypatch.delenv(f"{SECRET_KEY_ENV}{FILE_SUFFIX}", raising=False)
 
 
 class ModeConfig:
@@ -16,6 +32,7 @@ class ModeConfig:
         self.listeners: list[Any] = []
         self.fail_reads = False
         self.reads = 0
+        self.read_at: dict[str, float] = {}
 
     def set_mode(self, mode: str | None) -> None:
         document = dict(self.values.get(AI_MODELS) or {})
@@ -42,7 +59,11 @@ class ModeConfig:
             if kwargs.get("raise_on_error"):
                 raise ConnectionError("store down")
             return default
+        self.read_at[key] = time.monotonic()  # nothing is cached: every read is a fresh one
         return self.values.get(key, default)
+
+    def cached_at(self, key: str) -> float | None:
+        return self.read_at.get(key)
 
     async def set_config(self, key: str, value: Any, **_: Any) -> bool:  # noqa: ANN401
         self.values[key] = value

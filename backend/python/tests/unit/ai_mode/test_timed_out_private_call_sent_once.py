@@ -11,8 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
-from collections.abc import AsyncIterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
@@ -26,6 +25,9 @@ from app.ai_mode.slots import lease_for
 from app.services.model_identity.call_context import bind_call_context
 from tests.unit.agents.adapter.test_model_timeout_real_socket import _turn_with
 from tests.unit.ai_mode.test_local_wire import ENDPOINT, ENTRY, ModeConfig, _ctx
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 KEY = "http://llm.internal:8080"
 
