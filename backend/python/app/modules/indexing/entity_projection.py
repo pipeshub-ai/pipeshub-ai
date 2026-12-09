@@ -59,8 +59,9 @@ async def project_taxonomy_nodes(
     some record of ``org_id`` reaches, and delete the points of those none
     reaches. Membership comes from the graph and replaces what a point holds.
 
-    ``before_write`` runs between the membership read and the first write;
-    it may raise to abandon the page. Returns how many nodes failed.
+    ``before_write`` runs before the first write: after the membership read,
+    and before a named-entity page's cleanup deletes. It may raise to abandon
+    the page. Returns how many nodes failed.
     """
     entity_type, level = taxonomy_entity_type(collection)
     nodes = {
@@ -69,7 +70,7 @@ async def project_taxonomy_nodes(
     }
     failed = 0
     if entity_type is EntityType.NAMED_ENTITY:
-        failed += await _delete_pointless_named_entities(store, org_id, nodes, logger)
+        failed += await _delete_pointless_named_entities(store, org_id, nodes, logger, before_write)
     if not nodes:
         return failed
     try:
@@ -158,15 +159,19 @@ async def project_taxonomy_nodes(
 
 async def _delete_pointless_named_entities(
     store: EntityVectorStore, org_id: str, nodes: dict[str, dict], logger: Logger,
+    before_write: Callable[[], Awaitable[None]] | None,
 ) -> int:
     """Take the merged, personal and non-embeddable named entities out of ``nodes``
     and delete their points by id: the row says so, so no graph read. Such a point
-    may be from an older release, or the duplicate path's. Returns how many failed."""
+    may be from an older release, or the duplicate path's. ``before_write`` runs
+    before the delete, as before any other write of the page. Returns how many failed."""
     pointless = [key for key, row in nodes.items() if not gets_vector_point(row.get("kind") or "", row.get("mergedInto"))]
     for key in pointless:
         del nodes[key]
     if not pointless:
         return 0
+    if before_write is not None:
+        await before_write()
     try:
         await store.delete_entities(org_id, EntityType.NAMED_ENTITY.value, pointless)
     except Exception as exc:

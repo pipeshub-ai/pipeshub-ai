@@ -25,6 +25,7 @@ from app.modules.indexing.entity_index_rebuild import (
     EntityIndexState,
     fingerprint_of,
 )
+from app.modules.indexing.entity_projection import project_taxonomy_nodes
 from app.utils.logger import log_record_fields
 from tests.support.entity_vector_db import recreate_lock_redis
 from tests.support.log_capture import assert_text_free
@@ -157,6 +158,26 @@ class _DeleteFails(FakeStore):
         if entity_type == "named_entity" and "n-old" in entity_ids:
             raise RuntimeError(_STORE_ERROR_TEXT)
         await super().delete_entities(org_id, entity_type, entity_ids)
+
+
+async def test_a_page_whose_lease_lapsed_deletes_no_pointless_point() -> None:
+    class _Lapsed(Exception):
+        pass
+
+    async def lapsed() -> None:
+        raise _Lapsed
+
+    graph, store = AsyncMock(), FakeStore()
+    rows = [{"_key": "n-old", "name": "Acme Holdings", "kind": "organization", "mergedInto": "n-acme"}]
+
+    with pytest.raises(_Lapsed):
+        await project_taxonomy_nodes(
+            graph=graph, store=store, org_id="org-1", collection=NAMED, rows=rows,
+            logger=logging.getLogger("entity-index-test"), before_write=lapsed,
+        )
+
+    assert store.deletes == []
+    graph.get_taxonomy_entity_membership.assert_not_awaited()
 
 
 async def test_a_failed_delete_of_pointless_rows_is_a_failure_and_the_rest_is_still_projected(caplog) -> None:
