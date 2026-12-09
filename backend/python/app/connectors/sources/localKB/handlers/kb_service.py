@@ -2077,7 +2077,7 @@ class KnowledgeBaseService:
             if (deleting := await self._refuse_if_deleting(kb_context["kb_id"])):
                 return deleting
             # A record in the trash answers like a missing one, before anything is written.
-            current_record = await self.graph_provider.get_document(record_id, "records")
+            current_record = await self.graph_provider.get_document(record_id, "records", raise_on_error=True)
             if not current_record or not is_live_record(current_record):
                 return {"success": False, "code": 404, "reason": "Record not found"}
 
@@ -3537,7 +3537,7 @@ class KnowledgeBaseService:
                 )
 
             # A record in the trash answers like a missing one, also when it is already in place.
-            moving_record = await self.graph_provider.get_document(record_id, "records")
+            moving_record = await self.graph_provider.get_document(record_id, "records", raise_on_error=True)
             if not moving_record or not is_live_record(moving_record):
                 return {
                     "success": False,
@@ -3579,7 +3579,10 @@ class KnowledgeBaseService:
                         return {"success": False, "code": 400, "reason": FOLDER_DEPTH_LIMIT_REASON}
 
             # ── 6.5. Check for destination sibling name conflicts ────────────
-            # Determine if the record is a folder or file
+            # Read the record again: a rename during the checks above changes the name the destination must not hold.
+            moving_record = await self.graph_provider.get_document(record_id, "records", raise_on_error=True)
+            if not moving_record or not is_live_record(moving_record):
+                return {"success": False, "code": 404, "reason": f"Record {record_id} not found"}
             record_name = moving_record.get("recordName", "")
             is_folder = await self.graph_provider.is_record_folder(record_id)
             

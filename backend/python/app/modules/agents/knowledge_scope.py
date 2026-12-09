@@ -24,6 +24,7 @@ filters are the caller's own selection, bounded by the caller's permissions.
 """
 from __future__ import annotations
 
+import copy
 import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -564,6 +565,63 @@ async def hide_gone_nodes(
         ks[:] = kept
 
 
+async def keep_gone_nodes(
+    graph_provider: IGraphDBProvider, incoming: dict[str, dict[str, Any]], stored_knowledge: Sequence[object], org_id: str,
+) -> None:
+    """On an agent save, put back into ``incoming`` (``_parse_knowledge_sources``' output) the saved nodes ``hide_gone_nodes``
+    left out of the answer the editor was given: a record in the trash and a record group deleted at its source. The editor
+    could not see them, so their copy does not remove them, and a node restored from the trash is still in the agent's scope.
+    A source the answer left out whole comes back as saved; a source the editor now uses whole stays whole. A record that no
+    longer exists stays out: nothing brings it back. Nodes that cannot be read are a 503: read as gone, the save would drop them."""
+    stored = [k for k in stored_knowledge or [] if isinstance(k, dict) and k.get("connectorId")]
+    source_ids = {str(k.get("connectorId")).strip() for k in stored}
+    limits = [(k, limit) for k in stored if (limit := _narrowed_to(k, source_ids))]
+    record_ids = list(dict.fromkeys(i for _, limit in limits for i in limit["records"]))
+    group_ids = list(dict.fromkeys(i for _, limit in limits for i in limit["recordGroups"]))
+    if not record_ids and not group_ids:
+        return
+    records = await read_or_503(graph_provider.get_nodes_by_field_in(
+        CollectionNames.RECORDS.value, "id", record_ids, raise_on_error=True,
+    )) if record_ids else []
+    groups = await read_or_503(graph_provider.get_nodes_by_field_in(
+        CollectionNames.RECORD_GROUPS.value, "id", group_ids, raise_on_error=True,
+    )) if group_ids else []
+    hidden = {str(r.get("id") or r.get("_key")) for r in records or [] if isinstance(r, dict) and r.get("isDeleted") is True}
+    hidden |= {str(g.get("id") or g.get("_key")) for g in groups or [] if isinstance(g, dict) and g.get("isDeletedAtSource") is True}
+    live = {str(r.get("id") or r.get("_key")) for r in records or [] if isinstance(r, dict) and r.get("isDeleted") is not True}
+    live |= {i for i in group_ids if i not in hidden}  # a group that is not found is left in, as hide_gone_nodes does
+    for k, limit in limits:
+        kept = {key: [i for i in limit[key] if i in hidden] for key in _NARROWING_KEYS}
+        if not any(kept.values()):
+            continue
+        cid = str(k["connectorId"]).strip()
+        saved: Any = k.get("filters")
+        if not (isinstance(saved, str) and saved.strip()):
+            saved = k.get("filtersParsed", saved)
+        try:
+            saved = json.loads(saved) if isinstance(saved, str) else saved
+        except ValueError:
+            saved = None
+        saved = saved if isinstance(saved, dict) else {}
+        saved_nodes = {str(n.get("id")).strip(): n for n in saved.get("nodes") or [] if isinstance(n, dict)}
+        if cid not in incoming:
+            if any(i in live for key in _NARROWING_KEYS for i in limit[key]):
+                continue  # the editor saw this source and removed it
+            incoming[cid] = {"connectorId": cid, "filters": copy.deepcopy(saved) or {key: list(ids) for key, ids in limit.items()}}
+            continue
+        filters = dict(incoming[cid].get("filters") or {})
+        if not any(filters.get(key) for key in _NARROWING_KEYS):
+            continue  # used whole: the hidden nodes are inside it
+        for key, ids in kept.items():
+            have = {str(i).strip() for i in filters.get(key) or []}
+            filters[key] = [*(filters.get(key) or []), *(i for i in ids if i not in have)]
+        if saved_nodes:
+            present = {str(n.get("id")).strip() for n in filters.get("nodes") or [] if isinstance(n, dict)}
+            filters["nodes"] = [*(filters.get("nodes") or []),
+                                *(dict(saved_nodes[i]) for key in _NARROWING_KEYS for i in kept[key] if i in saved_nodes and i not in present)]
+        incoming[cid]["filters"] = filters
+
+
 def _without_ids(filters: object, gone: set[str]) -> object:
     """``filters`` without the ``gone`` ids in its limit and saved nodes, as a JSON string when it came as one."""
     parsed = filters
@@ -577,7 +635,8 @@ def _without_ids(filters: object, gone: set[str]) -> object:
     out = dict(parsed)
     for key in (*_NARROWING_KEYS, "nodes"):
         if isinstance(out.get(key), list):
-            out[key] = [v for v in out[key] if (v.get("id") if isinstance(v, dict) else v) not in gone]
+            # Compared as read_source_limit reads them (stripped), so a padded id goes with the plain one.
+            out[key] = [v for v in out[key] if str(v.get("id") if isinstance(v, dict) else v).strip() not in gone]
     return json.dumps(out) if isinstance(filters, str) else out
 
 
@@ -606,6 +665,7 @@ __all__ = [
     "admit_caller_project_collections",
     "hide_gone_nodes",
     "hide_names_the_viewer_cannot_open",
+    "keep_gone_nodes",
     "keep_hidden_titles",
     "project_files_knowledge",
     "read_source_limit",

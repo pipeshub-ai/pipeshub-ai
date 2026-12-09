@@ -12,8 +12,9 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 
-from app.modules.agents.knowledge_scope import hide_gone_nodes
+from app.modules.agents.knowledge_scope import hide_gone_nodes, keep_gone_nodes
 from tests.support.agent_routes import AGENTS, InMemoryGraph, as_user, make_client
 
 
@@ -104,3 +105,62 @@ async def test_no_read_is_made_for_sources_used_whole() -> None:
     assert len(knowledge) == 2
     graph.get_records_by_record_ids.assert_not_awaited()
     graph.get_nodes_by_field_in.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_padded_id_is_left_out_like_the_plain_one() -> None:
+    graph = AsyncMock()
+    graph.get_records_by_record_ids.return_value = [{"id": "live"}]
+    saved = {"records": [" gone ", "live"], "nodes": [{"id": " gone "}, {"id": "live"}]}
+    knowledge = [{"connectorId": "kb", "filtersParsed": saved}]
+    await hide_gone_nodes(graph, [knowledge], "org-1", logging.getLogger("test"))
+    assert knowledge[0]["filtersParsed"] == {"records": ["live"], "nodes": [{"id": "live"}]}
+
+
+def _stored(cid: str, saved: dict[str, Any]) -> dict[str, Any]:
+    return {"connectorId": cid, "filters": json.dumps(saved), "filtersParsed": copy.deepcopy(saved)}
+
+
+def _nodes_graph() -> AsyncMock:
+    docs = {"records": [{"id": "live"}, {"id": "trashed", "isDeleted": True}],
+            "recordGroups": [{"id": "rg-live"}, {"id": "rg-gone", "isDeletedAtSource": True}]}
+    graph = AsyncMock()
+    graph.get_nodes_by_field_in.side_effect = lambda coll, _f, ids, **_k: [d for d in docs[coll] if d["id"] in ids]
+    return graph
+
+
+@pytest.mark.asyncio
+async def test_a_save_keeps_the_nodes_in_the_trash_the_editor_was_not_shown() -> None:
+    stored = [_stored("kbMixed", SAVED["kbMixed"]), _stored("slack", SAVED["slack"])]
+    incoming = {"kbMixed": {"connectorId": "kbMixed", "filters": _limit(["live"])},
+                "slack": {"connectorId": "slack", "filters": _limit([], ["rg-live", "rg-unknown"])}}
+    await keep_gone_nodes(_nodes_graph(), incoming, stored, "org-1")
+    kb, slack = incoming["kbMixed"]["filters"], incoming["slack"]["filters"]
+    assert kb["records"] == ["live", "trashed"]  # "missing" no longer exists: it stays out
+    assert [n["id"] for n in kb["nodes"]] == ["live", "trashed"] and kb["nodes"][1]["name"] == "Title trashed"
+    assert slack["recordGroups"] == ["rg-live", "rg-unknown", "rg-gone"]
+
+
+@pytest.mark.asyncio
+async def test_a_source_left_out_whole_comes_back_and_one_the_editor_removed_does_not() -> None:
+    stored = [_stored("kbAllTrashed", SAVED["kbAllTrashed"]), _stored("kbMixed", SAVED["kbMixed"])]
+    incoming: dict[str, dict[str, Any]] = {}
+    await keep_gone_nodes(_nodes_graph(), incoming, stored, "org-1")
+    assert incoming == {"kbAllTrashed": {"connectorId": "kbAllTrashed", "filters": SAVED["kbAllTrashed"]}}
+
+
+@pytest.mark.asyncio
+async def test_a_source_now_used_whole_stays_whole() -> None:
+    incoming = {"kbMixed": {"connectorId": "kbMixed", "filters": {}}}
+    await keep_gone_nodes(_nodes_graph(), incoming, [_stored("kbMixed", SAVED["kbMixed"])], "org-1")
+    assert incoming["kbMixed"]["filters"] == {}
+
+
+@pytest.mark.asyncio
+async def test_nodes_that_cannot_be_read_refuse_the_save() -> None:
+    graph = AsyncMock()
+    graph.get_nodes_by_field_in.side_effect = RuntimeError("down")
+    incoming = {"kbMixed": {"connectorId": "kbMixed", "filters": _limit(["live"])}}
+    with pytest.raises(HTTPException) as refused:
+        await keep_gone_nodes(graph, incoming, [_stored("kbMixed", SAVED["kbMixed"])], "org-1")
+    assert refused.value.status_code == 503

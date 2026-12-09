@@ -2944,7 +2944,13 @@ async def delete_record(
                 "synced from a connector, delete the item in the source app or remove the connector.",
             )
 
-        # A collection delete is permanent: the trash only holds what a connector's source deleted.
+        # A collection delete is permanent: the trash only holds what a connector's source deleted. A reader is refused
+        # before the removal of the stored file is scheduled; the provider's delete checks the role again.
+        user = await get_user_or_503(graph_provider, user_id)
+        kb_id = (has_access.get("knowledgeBase") or {}).get("id") or record.get("connectorId")
+        role = await graph_provider.get_user_kb_permission(kb_id, user.get("_key") or user.get("id"), org_id=org_id) if user and kb_id else None
+        if role not in ("OWNER", "WRITER"):
+            raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail="User lacks permission to delete records")
         await _schedule_upload_removal(graph_provider, kafka_service, logger, record_id, org_id)
 
         result = await graph_provider.delete_record(

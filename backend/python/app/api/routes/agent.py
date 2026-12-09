@@ -132,6 +132,7 @@ from app.modules.agents.knowledge_scope import (
     hide_gone_nodes,
     hide_limited_names,
     hide_names_the_viewer_cannot_open,
+    keep_gone_nodes,
     keep_hidden_titles,
     project_files_knowledge,
     resolve_agent_filters,
@@ -1625,6 +1626,8 @@ def _write_hooks(
         return await _agent_document_fields(request, services, org_key, agent_key, body, stored, user_key)
 
     async def keep_titles(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
+        # The nodes in the trash came to the editor left out (hide_gone_nodes): put them back.
+        await keep_gone_nodes(services["graph_provider"], incoming, stored_knowledge, current_org_id())
         # A source the limit refuses this editor came to them without its saved titles: keep the stored ones.
         await keep_hidden_titles(
             services["graph_provider"], incoming, stored_knowledge, _get_user_context(request)["userId"],

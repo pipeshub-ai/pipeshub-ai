@@ -51321,9 +51321,8 @@ paths:
         - Indexed content and embeddings
 
         The delete is immediate and cannot be undone; a collection has no trash.
-        A folder deleted this way goes alone: the records inside it stay live and
-        readable. `DELETE /knowledgeBase/{kbId}/folder/{folderId}` deletes a folder with its
-        contents.
+        A folder deleted this way is deleted with everything inside it, as
+        `DELETE /knowledgeBase/{kbId}/folder/{folderId}` deletes it.
       operationId: deleteRecord
       x-pipeshub-sdk: true
       security:
@@ -51404,23 +51403,10 @@ paths:
       summary: Restore a deleted record
       description: |
         Deleting from a collection is permanent, so there is nothing to restore: this
-        always answers `403`. Kept so existing clients get a clear answer.
-
-        **Required permission:** the role the delete needed. A single file needs
-        OWNER, WRITER or FILEORGANIZER on its collection; a folder or several items
-        need OWNER or WRITER.
-
-        **Names:** an item whose name another item next to it now uses comes back
-        as "name (restored)" (a file keeps its extension: "report (restored).pdf").
-
-        **Search:** restored files are indexed again, so they return to search and
-        chat once indexing finishes. `reindexPending` lists any that could not be
-        queued; reindex those by hand. A file that is back but whose indexing never
-        started is queued again when it is restored again, and the indexing service
-        queues it on its own after about an hour.
-
-        A record that is not in the trash answers 200 with nothing restored.
-        The query string and any request body are ignored.
+        always answers `403`, whatever the record. Kept so existing clients get a clear
+        answer; the `200` response below is no longer sent. A record from a connected app
+        returns at the next sync once its source has it again.
+      deprecated: true
       operationId: restoreRecord
       x-pipeshub-sdk: true
       security:
@@ -51435,7 +51421,7 @@ paths:
             type: string
       responses:
         '200':
-          description: Record restored, with everything deleted along with it
+          description: Not sent any more (see the description)
           content:
             application/json:
               schema:
@@ -51515,13 +51501,11 @@ paths:
         - Knowledge Base
       summary: Restore several deleted records
       description: |
-        Restore up to 100 records from the trash. Each id is restored as
-        `POST /knowledgeBase/record/{recordId}/restore` restores it, with everything
-        deleted along with it; ids from one delete are restored once. Every id gets its
-        own outcome in `results`, so one refusal does not hold the others back, and the
-        answer is 200 whatever the outcomes. Deleting from a collection is permanent, so
-        every id is refused with `code: 403` inside a 200. An id listed twice is answered once. Body
+        Deleting from a collection is permanent, so there is nothing to restore: every id
+        in `recordIds` is refused with `code: 403` in `results`, inside a `200`. Kept so
+        existing clients get a clear answer. An id listed twice is answered once. Body
         fields other than `recordIds` are ignored.
+      deprecated: true
       operationId: restoreRecords
       x-pipeshub-sdk: true
       security:
@@ -51598,44 +51582,10 @@ paths:
         - Knowledge Base
       summary: List a collection's recently deleted items
       description: |
-        One page of what was deleted from a collection and can still be restored,
-        newest first. Each item is what one delete removed, as a restore brings it back
-        whole: a folder deleted with its contents is one item, and so is a multi-select
-        delete (`rootCount` items selected, some named in `otherRootNames`). `itemCount`
-        says how many records it holds, the folder included.
-
-        A folder deleted with `DELETE /knowledgeBase/{kbId}/folder/{folderId}` takes its
-        contents along. A folder deleted with `DELETE /knowledgeBase/record/{recordId}`
-        goes to the trash alone (`itemCount` 1): the records inside it stay live.
-        Restore an item with `POST /knowledgeBase/record/{recordId}/restore`, using its `id`.
-
-        Deleting from a collection is permanent, so this always answers `403`. Kept so
-        existing clients get a clear answer.
-
-        **Who sees what:** the list holds what the caller may restore. OWNER and
-        WRITER see every item; FILEORGANIZER sees single files only; other roles are
-        refused. The workspace and user always come from the sign-in.
-
-        **Removed for good:** the scheduled cleanup may remove an item from
-        `removableAfterTimestamp` on (at least 14 days after it was deleted by
-        default; it runs every 14 days, so an item stays 14 to 28 days). It is
-        absent when the retention settings can't be read.
-
-        An item whose folder is also in the trash (`parentInTrash`) can only be
-        restored after that folder.
-
-        **Paging:** page through the list with `cursor`, passing each page's
-        `pagination.nextCursor` until it is null. A cursor starts the page right after
-        the last item of the page it came from, so items deleted or restored meanwhile
-        do not make a page repeat or skip any. A cursor belongs to this collection and to
-        the caller's access: one from another collection, one issued before the caller's
-        role changed what they may see, or one that does not parse is refused with `400`;
-        start again from the first page. `page` numbers still work for the first 10,000
-        items: a page that starts past them is refused with `400` (`error.code`
-        `HTTP_PAGE_BEYOND_LIMIT`). The total stops counting at 10,000 (`totalCapped`).
-
-        **Request:** query parameters other than `page`, `limit` and `cursor` are ignored. A
-        page past the last one, within the first 10,000 items, is answered `200` with no items.
+        Deleting from a collection is permanent, so a collection has no deleted items
+        to list: this always answers `403`. Kept so existing clients get a clear answer;
+        the `200` response below is no longer sent.
+      deprecated: true
       operationId: listTrash
       x-pipeshub-sdk: true
       security:
@@ -51673,7 +51623,7 @@ paths:
             maxLength: 1024
       responses:
         '200':
-          description: One page of recently deleted items
+          description: Not sent any more (see the description)
           content:
             application/json:
               schema:
