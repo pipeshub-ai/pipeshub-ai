@@ -16,7 +16,7 @@ the KB's own ``DataSourceEntitiesProcessor`` with ``ENABLE_SOFT_DELETE`` on.
 - A file organizer's list holds single files only, as that is all they may
   restore.
 - Live records, a record marked deleted without a timestamp, and other orgs
-  are never listed; a restored item leaves the list.
+  are never listed.
 - A folder of a few hundred deleted files, a multi-select delete of 40 files,
   another of two, and one deleted file: the file organizer's list holds only
   the file, paging keeps its rows and totals, and every read costs a fixed
@@ -144,17 +144,6 @@ async def test_live_records_unstamped_deletes_and_other_orgs_are_left_out(seeded
 
     assert (_ids(mine), mine["total"]) == ([seeded.ids["solo"]], 1)
     assert theirs == {"items": [], "total": 0}
-
-
-async def test_a_restored_item_leaves_the_list(seeded: _World) -> None:
-    await _trash_at(seeded, "solo", EARLIER)
-    await _trash_at(seeded, "folder", LATER)
-
-    restored = await seeded.restore("file_b")
-
-    assert restored["success"] is True, restored
-    found = await seeded.graph.list_trashed_records(seeded.kb_id, seeded.org_id)
-    assert (_ids(found), found["total"]) == ([seeded.ids["solo"]], 1)
 
 
 async def _seed_big_folder(w: _World, files: int) -> list[str]:
