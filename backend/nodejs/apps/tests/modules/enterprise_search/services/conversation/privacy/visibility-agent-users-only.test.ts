@@ -520,4 +520,88 @@ describe('a turn kept to the users of an agent (agentUsersOnly)', () => {
       expect(await includableRows(reader(ASKER), session, [idless], { deps: w.deps, keptTo: [AGENT] })).to.have.length(1)
     })
   })
+
+  describe("its asker's share of the answer", () => {
+    /** The turn, its answer shared with everyone by its asker; `consent` adds to the share. */
+    const sharedTurn = (consent: Record<string, unknown> = {}) => {
+      const t = hiddenTurn()
+      t.a.consent = { ver: t.a.labelVer, scope: 'everyone', by: ASKER, at: T1, ...consent }
+      return t
+    }
+    const verdictsOf = async (who: string, rows: Row[], w: World) =>
+      visibleRows(reader(who), session, rows, { deps: w.deps, member: true })
+
+    it("a share with everyone gives someone who can't use the agent the answer's text; its question stays absent", async () => {
+      const { q, a } = sharedTurn()
+      const w = world([q, a])
+      const verdicts = await verdictsOf(OTHER, [q, a], w)
+      expect(verdicts.get(String(a._id))).to.include({ verdict: 'visible' })
+      expect(verdicts.get(String(q._id))?.absent).to.equal(true)
+    })
+
+    it("a share kept to the agent's users gives someone who can't use the agent nothing: no text, no placeholder, no count", async () => {
+      const { q, a, card } = sharedTurn({ agents: [AGENT] })
+      const w = world([q, a, card as Row])
+      const verdicts = await verdictsOf(OTHER, [q, a, card as Row], w)
+      for (const row of [q, a, card]) {
+        expect(verdicts.get(String(row._id)), String(row.messageType)).to.include({ verdict: 'hidden', reason: 'agent', absent: true })
+      }
+      const { rows } = await readerView(reader(OTHER), session, [q, a, card], { deps: w.deps, member: true })
+      expect(withoutAbsent(rows)).to.deep.equal([])
+      expect(JSON.stringify(rows)).to.not.include('hello')
+      expect(await includableRows(reader(OTHER), session, [q, a], { deps: w.deps })).to.deep.equal([])
+    })
+
+    it("a share kept to the agent's users gives someone who can use the agent the answer", async () => {
+      const { q, a } = sharedTurn({ agents: [AGENT] })
+      const w = world([q, a])
+      const verdicts = await verdictsOf(USER, [q, a], w)
+      expect(verdicts.get(String(a._id))).to.include({ verdict: 'visible' })
+      expect(verdicts.get(String(a._id))?.absent).to.equal(undefined)
+      const { rows } = await readerView(reader(USER), session, [a], { deps: w.deps, member: true })
+      expect((rows[0] as Row).content).to.equal('It says hello.')
+    })
+
+    it("a share kept to an agent beyond the turn's covers only who can use that one too", async () => {
+      const { q, a } = sharedTurn({ agents: [AGENT, 'other-agent'] })
+      const w = world([q, a])
+      // USER can use AGENT but not the other: the share does not cover them, and the answer is the turn's again.
+      const verdicts = await verdictsOf(USER, [q, a], w)
+      expect(verdicts.get(String(a._id))?.absent).to.equal(undefined)
+      const forOther = await verdictsOf(OTHER, [q, a], w)
+      expect(forOther.get(String(a._id))?.absent).to.equal(true)
+    })
+
+    it('a share that counts on an earlier share covers only who that one holds for', async () => {
+      // The earlier answer used the agent: whoever can't use it doesn't read it whole, and nobody shared it with them.
+      const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [{ key: AGENT, kind: 'service' }], chat: [], projects: [], marks: [] }
+      const earlier = answer('Earlier.', { requestedBy: USER }, { direct })
+      const { q, a } = sharedTurn({ on: [{ row: earlier._id, ver: earlier.labelVer }] })
+      const w = world([earlier, q, a])
+      const forOther = await verdictsOf(OTHER, [q, a], w)
+      expect(forOther.get(String(a._id))).to.include({ verdict: 'hidden', absent: true })
+      const forUser = await verdictsOf(USER, [q, a], w)
+      expect(forUser.get(String(a._id))).to.include({ verdict: 'visible' })
+    })
+
+    it("with the label rule off, a share kept to the agent's users still gives someone who can't use it nothing", async () => {
+      const { q, a } = sharedTurn({ agents: [AGENT] })
+      const w = world([q, a])
+      w.deps.labelRule = async () => false
+      const view = { deps: w.deps, member: true, perRecordView: async <R extends object>(list: R[]) => list }
+      const forOther = await visibleRows(reader(OTHER), session, [q, a], view)
+      expect(forOther.get(String(a._id))?.absent).to.equal(true)
+      const plain = sharedTurn()
+      const w2 = world([plain.q, plain.a])
+      w2.deps.labelRule = async () => false
+      const forOtherPlain = await visibleRows(reader(OTHER), session, [plain.q, plain.a], { ...view, deps: w2.deps })
+      expect(forOtherPlain.get(String(plain.a._id))?.absent).to.equal(undefined)
+      // Nor one that counts on an earlier share, which this read can't hold for them.
+      const counting = sharedTurn({ on: [{ row: plain.a._id, ver: plain.a.labelVer }] })
+      const w3 = world([counting.q, counting.a])
+      w3.deps.labelRule = async () => false
+      const forOtherCounting = await visibleRows(reader(OTHER), session, [counting.q, counting.a], { ...view, deps: w3.deps })
+      expect(forOtherCounting.get(String(counting.a._id))?.absent).to.equal(true)
+    })
+  })
 })
