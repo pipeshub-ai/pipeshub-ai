@@ -314,6 +314,11 @@ class NodeJournal:
     def lease_ms(self) -> int:
         return self._lease_ms
 
+    def advertise(self, capabilities: WorkerCapabilities) -> None:
+        """What the next claims advertise: a worker's engines join once its sandbox broker answers, after its first
+        claims (Node reads the features each claim names)."""
+        self._capabilities = cast("dict[str, JsonValue]", capabilities.model_dump(mode="json", by_alias=True))
+
     async def aclose(self) -> None:
         if self._owns_client:
             await self._node.aclose()

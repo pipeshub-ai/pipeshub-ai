@@ -30,7 +30,9 @@ from app.harness.adapters.pipeshub_object_store import PipesHubBinaryObjectStore
 from app.harness.assembly.assembler import PipesHubRuntimeAssembler
 from app.harness.assembly.services import ContainerServices, HarnessServices
 from app.harness.engines.worker import (
+    PendingEngineKernel,
     carries_sign_ins,
+    engine_runs_enabled,
     engine_worker,
     plan_engines,
     references_job,
@@ -81,11 +83,13 @@ from harness_core.engines.durable.kernel import ENGINE
 from harness_core.interactions import NoWakeup
 from harness_core.logs import HarnessLog
 from harness_core.priority import PreemptRequests
+from harness_core.sandbox.ports import close_broker
 
 # Stop at load on a setting this edition does not run.
 check_runtime_settings()
 
 if TYPE_CHECKING:
+    from app.harness.engines.org_references import BackgroundJob
     from harness_core.contracts.generated.worker_capabilities import WorkerCapabilities
     from harness_core.driver import RuntimeAssembler
 
@@ -135,16 +139,21 @@ async def run_worker(
     from app.modules.indexing.replay_set import check_main_redis_eviction_policy
 
     await check_main_redis_eviction_policy(services.config_service(), logger, "agent_harness_worker")
-    # Decided before the journal client exists: its advertisement says whether this worker runs engines.
-    engine_plan = await plan_engines(run_services) if assembler is None else None
-    # Before the advertisement too: whether this worker carries a person's own sign-in needs its relay (SIGNGAP).
+    # The engine kernel joins when the sandbox broker answers (`join_engines`, below): the chat's runs never wait for
+    # it. A broker that never answered held every run for BROKER_WAIT_S at each start, and chat fell back to legacy.
+    pending = PendingEngineKernel() if assembler is None and engine_runs_enabled() else None
+    # Whether this worker carries a person's own sign-in needs its relay (SIGNGAP).
     live = await RedisLiveBus.create(services.config_service())
-    if capabilities is WORKER_CAPABILITIES:
-        capabilities = advertised(
-            engines=engine_plan is not None,
-            code=code_execution_configured(),
-            signin=carries_sign_ins(relay=live is not None),
+    advertises = capabilities is WORKER_CAPABILITIES
+
+    def advertisement(*, engines: bool) -> WorkerCapabilities:
+        return advertised(
+            engines=engines, code=code_execution_configured(), signin=carries_sign_ins(relay=live is not None)
         )
+
+    if advertises:
+        # No `executor_engine` until the engines join: Node hands this worker none before then.
+        capabilities = advertisement(engines=False)
     credentials = ConfiguredWorkerCredential(services.config_service())
     journal = NodeJournal(
         base_url=node_state_url(),
@@ -164,24 +173,6 @@ async def run_worker(
     preempt = PreemptRequests() if overcommit > 0 else None
     # G-45: the loop's own model calls take the same provider slots as engine calls at the model gateway.
     admission = await provider_admission(services.config_service(), clock)
-    engines = (
-        engine_worker(
-            engine_plan,
-            services=run_services,
-            journal=journal,
-            clock=clock,
-            objects=PipesHubBinaryObjectStore(await run_services.blob_store()),
-            interactions=wakeup,
-            renew_interval_s=renew_ms / 1000,
-            activity=live.activity_bus() if live is not None else None,
-            policies=policies,
-            signin_relay=live.signin_relay() if live is not None else None,
-            preempt=preempt,
-            admission=admission,
-        )
-        if engine_plan is not None
-        else None
-    )
     driver = driver_type(
         journal=journal,
         assembler=assembler
@@ -199,7 +190,7 @@ async def run_worker(
         interactions=wakeup,
         # Stop reaches a model call or reads in flight over Redis (UX3); without Redis, at the next step.
         cancel_wakeup=live.interaction_wakeup() if live is not None else None,
-        kernels={ENGINE: engines.kernel} if engines is not None else {},
+        kernels={ENGINE: pending} if pending is not None else {},
         preempt=preempt,
         tracer=harness_tracer("worker"),
     )
@@ -245,27 +236,65 @@ async def run_worker(
         # Before the first claim, so a fresh worker's first run (often a recovery) does not pay for it (C-17).
         await warm_up(log)
     serving = contextlib.AsyncExitStack()
-    if engines is not None:
+    jobs: list[BackgroundJob] = []
+
+    async def join_engines(pending: PendingEngineKernel) -> None:
+        """The engines, once the sandbox broker answers: the kernel, its tool gateway, then the advertisement."""
+        plan = await plan_engines(run_services)
+        if plan is None:
+            return
+        try:
+            engines = engine_worker(
+                plan,
+                services=run_services,
+                journal=journal,
+                clock=clock,
+                objects=PipesHubBinaryObjectStore(await run_services.blob_store()),
+                interactions=wakeup,
+                renew_interval_s=renew_ms / 1000,
+                activity=live.activity_bus() if live is not None else None,
+                policies=policies,
+                signin_relay=live.signin_relay() if live is not None else None,
+                preempt=preempt,
+                admission=admission,
+            )
+        except BaseException:
+            await close_broker(plan.broker)
+            raise
         # Pushed first, so its runs' shared clients close after the gateway stops serving them.
         _ = serving.push_async_callback(engines.aclose)
-        # The proxy forwards engine runs' tool calls here: up before the first claim.
+        # The proxy forwards engine runs' tool calls here: up before the first engine claim.
         await serving.enter_async_context(engines.serving())
+        # WP84-FU-3: the admins' Git hosts screen shows an unwritable or full repository cache before any clone.
+        from app.harness.repositories import publish_cache_status
+
+        await publish_cache_status(services.config_service())
+        pending.attach(engines.kernel)
+        if advertises:
+            joined = advertisement(engines=True)
+            journal.advertise(joined)
+            log_capabilities(log, joined)
+        # C20.20: the org references' background work (an extension point), beside the runs; none here.
+        fills = references_job(plan, journal, worker_id, clock)
+        if fills is not None:
+            fills.start()
+            jobs.append(fills)
+        log.info("worker.engines_joined", engines=sorted(r.version.kind for r in plan.releases))
+
+    async def joining(pending: PendingEngineKernel) -> None:
+        try:
+            await join_engines(pending)
+        except Exception as exc:
+            log.warning("worker.engines_unavailable", reason="join_failed", errorType=type(exc).__name__)
     # The Tool Gateway's request metrics leave the process as every service's do (a no-op with telemetry off).
     pusher = MetricsPusher(services.config_service(), "agent_harness_worker", logger)
     await pusher.start()
     # Everything imported and built so far lives as long as the process: no gen-2 collection walks it again (WP-77).
     _ = freeze_startup_heap(log)
-    if engine_plan is not None:
-        # WP84-FU-3: the admins' Git hosts screen shows an unwritable or full repository cache before any clone.
-        from app.harness.repositories import publish_cache_status
-
-        await publish_cache_status(services.config_service())
     claimer.start()
-    # C20.20: the org references' background work an edition supplies, beside the runs; none here.
-    fills = references_job(engine_plan, journal, worker_id, clock) if engine_plan is not None else None
-    if fills is not None:
-        fills.start()
     log_capabilities(log, capabilities)
+    # After the first claim can go out: the chat's runs start now, whatever the broker does.
+    engines_joining = spawn_detached(joining(pending)) if pending is not None else None  # pyright: ignore[reportUnknownVariableType]
     log.info(
         "worker.started",
         slots=slots,
@@ -284,7 +313,12 @@ async def run_worker(
         await stopped.wait()
     finally:
         _ = stop.cancel()
-        if fills is not None:
+        if engines_joining is not None:
+            # A broker still waited for is given up; whatever already joined closes with `serving` below.
+            _ = engines_joining.cancel()
+            with suppress(asyncio.CancelledError):
+                await engines_joining
+        for fills in jobs:
             await fills.stop()
         await claimer.stop()
         try:

@@ -96,6 +96,8 @@ class _Claimer(_Closable):
 
     opened: list[aiohttp.ClientSession]
     assemblers: list[Any]
+    # Set once the engines joined (their assembler is built): they join beside the runs once the broker answers.
+    joined: asyncio.Event
 
     def __init__(self, **_: object) -> None:
         pass
@@ -105,6 +107,7 @@ class _Claimer(_Closable):
         loop.create_task(self._serve())
 
     async def _serve(self) -> None:
+        _ = await _Claimer.joined.wait()
         # A run's sandbox code or MCP server takes the process's broker client; a run reads its inputs from storage.
         _ = await sandbox_client.process_broker_client.get()
         _ = get_shared_session()
@@ -119,6 +122,7 @@ class _Assembler(durable_module.PipesHubEngineAssembler):
     def __init__(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
         super().__init__(*args, **kwargs)
         _Claimer.assemblers.append(self)
+        _Claimer.joined.set()
 
 
 class _Driver:
@@ -152,7 +156,9 @@ def stubbed_worker(monkeypatch: pytest.MonkeyPatch) -> None:
     """``run_worker``'s outside services stubbed; the engine worker, its assembler and the clients are real."""
     container = _Container()
     _Claimer.assemblers = []
+    _Claimer.joined = asyncio.Event()
     monkeypatch.setenv("HARNESS_TOOL_GATEWAY_URL", "http://worker.invalid/harness/tool-gateway")
+    monkeypatch.setenv(engine_worker_module.ENGINE_RUNS_ENV, "true")
     monkeypatch.setattr(harness_main, "validate_env_flags", lambda: None)
     monkeypatch.setattr(harness_main, "mark_process_non_dumpable", lambda: None)
     monkeypatch.setattr(harness_main, "preload_in_background", lambda: None)
