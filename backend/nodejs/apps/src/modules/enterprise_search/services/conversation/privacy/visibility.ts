@@ -5059,7 +5059,10 @@ const CANNOT_OPEN: WidenReason = { ok: false, code: 'SHARE_NOT_WIDENABLE' };
  * any depth. The answer itself stopped before its label came is SHARE_STOPPED_UNCHECKED, not one made before the
  * checks. A question or a note behind it is none of these: one every reader of the room reads stops no share, and any
  * other (one taken out, a thread's, one that answers a card) has no reason of its own to tell. It is asked only after
- * the refusal and never makes a share: what it can't tell is SHARE_NOT_CHECKED.
+ * the refusal and never makes a share: what it can't tell is SHARE_NOT_CHECKED. With `othersOnly`, it asks only whether
+ * the answer is built on someone else's answer the asker can't pass by their own access, at any depth: they had it
+ * through a share, held now or stopped since (SHARE_BUILT_ON_SHARED), so even its text may not go further; any other
+ * reason reads as SHARE_NOT_CHECKED.
  */
 export async function whyNotWidenable(
   row: ReaderRow,
@@ -5068,10 +5071,11 @@ export async function whyNotWidenable(
     session?: ReaderSession;
     deps?: Partial<VisibilityDeps>;
     audience?: WidenAudience;
+    othersOnly?: boolean;
   } = {},
 ): Promise<WidenReason> {
   const deps: VisibilityDeps = { ...configured, ...opts.deps };
-  const { session } = opts;
+  const { session, othersOnly = false } = opts;
   const sharer = idOf(row.requestedBy);
   const orgId = idOf(row.orgId) ?? idOf(session?.orgId);
   // The previous release wrote no asker on an answer, so an answer without one was made before the checks.
@@ -5124,8 +5128,14 @@ export async function whyNotWidenable(
         ? !judge.readsOriginalOf(via)
         : consentAt(behind, at) !== undefined &&
           consentCovers(behind, at, reader));
+    // Someone else's answer they can't open themselves reached them only through a share, held now or stopped since.
+    const someoneElses =
+      othersOnly &&
+      !first &&
+      isLabelledType(behind) &&
+      idOf(behind.requestedBy) !== sharer;
     first = false;
-    if (mine && outcome !== 'pass' && sharedWithThem) {
+    if (mine && outcome !== 'pass' && (sharedWithThem || someoneElses)) {
       const by = idOf(behind.requestedBy);
       return {
         ok: false,
@@ -5133,6 +5143,7 @@ export async function whyNotWidenable(
         ...(by !== undefined && { by }),
       };
     }
+    if (othersOnly) continue;
     // A question or a note never carries a label (it is a person's words): it is no answer from before the checks, and
     // the asker can read it. The share passes one that every reader of the room reads; with any other in the way and
     // nothing else, the reason is what this can't tell (below).
