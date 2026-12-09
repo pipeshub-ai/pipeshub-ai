@@ -83,6 +83,7 @@ from app.services.resource_governor.signals import LeaseWaitMeter
 from app.utils.error_class import log_failure
 from app.utils.loop_bridge import run_on_loop
 from app.utils.request_context import reset_admitted_in, set_admitted_in
+from app.utils.user_errors import WAITING_FOR_PARSING_CAPACITY
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -1791,6 +1792,7 @@ class ParseAdmissionTimeout(RequeueWithoutAttempt):
         super().__init__(f"no {pool} parse slot within {waited:.0f}s")
         self.pool = pool
         self.waited = waited
+        self.queued_reason = WAITING_FOR_PARSING_CAPACITY
 
 
 class BigAdmissionTimeout(ParseAdmissionTimeout):

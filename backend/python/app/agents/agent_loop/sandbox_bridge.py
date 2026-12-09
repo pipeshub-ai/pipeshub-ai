@@ -85,6 +85,7 @@ from app.agent_loop_lib.tools.builtin.sandbox.coding_sandbox import (
     detect_language_mismatch,
 )
 from app.agent_loop_lib.tools.builtin.sandbox.input_staging import (
+    add_staged_skill_resources,
     set_staged_input_files_for_task,
     set_staged_workspace_files_for_task,
 )
@@ -172,7 +173,8 @@ _IMAGE_NODE_MODULES = "/home/sandbox/node_modules"
 # lists (Node): the model is told, so it neither asks to install them nor avoids them.
 IMAGE_PYTHON_PACKAGES: tuple[str, ...] = (
     "pandas", "matplotlib", "seaborn", "plotly", "kaleido", "openpyxl", "python-docx", "python-pptx",
-    "Pillow", "reportlab", "fpdf2", "cairosvg", "numpy", "scipy", "tabulate", "xlsxwriter", "jinja2",
+    "Pillow", "reportlab", "pypdfium2", "pdfplumber", "weasyprint", "fpdf2", "cairosvg", "numpy", "scipy", "tabulate",
+    "xlsxwriter", "jinja2",
 )
 IMAGE_NODE_PACKAGES: tuple[str, ...] = (
     "csv-stringify", "docx", "exceljs", "fs-extra", "json2csv", "papaparse", "pdf-lib", "pdfkit",
@@ -495,6 +497,9 @@ def register_coding_sandbox_hooks(
         CODING_SANDBOX_PATH_PATTERN, coding_sandbox_workspace_staging(context),
     )
     hooks.on(HookEvent.PRE_TOOL_USE).use(
+        CODING_SANDBOX_PATH_PATTERN, coding_sandbox_skill_staging(context),
+    )
+    hooks.on(HookEvent.PRE_TOOL_USE).use(
         CODING_SANDBOX_PATH_PATTERN, coding_sandbox_artifact_staging(context, inmemory_store=artifact_store),
     )
     hooks.on(HookEvent.POST_TOOL_USE).use(
@@ -515,6 +520,21 @@ def coding_sandbox_workspace_staging(context: "AgentContext") -> Middleware[Tool
         if files:
             note_unlabelled_workspace(context)
         set_staged_workspace_files_for_task(files)
+        await next_fn()
+
+    return _middleware
+
+
+def coding_sandbox_skill_staging(context: "AgentContext") -> Middleware[ToolCallContext]:
+    """Stage the files of every skill loaded so far in this run for exactly one tool call.
+
+    `load_skill` runs in its own task, so what it stages in its own context is gone by the time a later `run_code`
+    runs in another; the run keeps the files on `context.skill_sandbox_files` instead, and this puts them in the
+    context of the call that uploads them (as `coding_sandbox_workspace_staging` does for the workspace)."""
+
+    async def _middleware(_ctx: ToolCallContext, next_fn: Next) -> None:
+        if context.skill_sandbox_files:
+            add_staged_skill_resources(dict(context.skill_sandbox_files))
         await next_fn()
 
     return _middleware

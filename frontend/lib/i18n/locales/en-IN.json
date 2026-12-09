@@ -6278,21 +6278,30 @@
         "candidateGone": "This candidate has already been reviewed",
         "conflict": "This skill was changed elsewhere",
         "conflictDescription": "Reload the latest version, then re-apply your edits.",
-        "conflictReload": "Reload"
+        "conflictReload": "Reload",
+        "fileRefused": "{{path}} couldn't be added, so the skill wasn't created",
+        "resourceReplaced": "Replaced {{path}}",
+        "resourceRemoved": "Removed {{path}}"
       },
       "builtinReadOnly": "This is a built-in skill and cannot be edited.",
       "editorPanel": {
         "createTitle": "New skill",
         "reviewTitle": "Review & edit candidate",
-        "requiredHint": "Required: {{fields}}",
-        "bodyHint": "Write the instructions the agent will follow when using this skill. Use markdown headings, lists, and code blocks."
+        "bodyHint": "Write the instructions the agent will follow when using this skill. Use markdown headings, lists, and code blocks.",
+        "uploading": "Uploading {{percent}}%",
+        "creating": "Creating…",
+        "closeWhileSaving": "The skill is being saved. You can close this once it's done.",
+        "discardTitle": "Discard your changes?",
+        "discardBody": "Your changes to this skill aren't saved. If you close it now, they're lost.",
+        "keepEditing": "Keep editing"
       },
       "tabs": {
         "content": "Content",
         "metadata": "Metadata",
         "resources": "Resources",
         "versions": "Versions",
-        "command": "Command"
+        "command": "Command",
+        "resourcesCount": "Resources ({{count}})"
       },
       "form": {
         "name": "Name",
@@ -6314,7 +6323,10 @@
         "replacedBy": "Replaced by",
         "noReplacement": "No replacement",
         "typeNameToConfirm": "Type \"{{name}}\" to confirm",
-        "replacedBy_withName": "Replaced by {{name}}"
+        "replacedBy_withName": "Replaced by {{name}}",
+        "nameTooLong": "A name can be at most {{max}} characters long.",
+        "nameReserved": "{{name}} is the name of a built-in skill. Choose another name.",
+        "nameTaken": "There's already a skill named {{name}}. Choose another name."
       },
       "dangerZone": {
         "title": "Danger zone",
@@ -6332,7 +6344,32 @@
         "empty": "No bundled resources yet.",
         "addNew": "Add resource",
         "path": "Path",
-        "content": "Content"
+        "content": "Content",
+        "download": "Download {{path}}",
+        "remove": "Remove {{path}}",
+        "downloadError": "Couldn't download the file",
+        "replaceTitle": "Replace {{path}}?",
+        "replaceBody": "{{path}} already exists. Adding this text replaces the file that is there now.",
+        "stagedHint": "These files are saved with the skill when you create it.",
+        "addText": "Add text file",
+        "refused": "This kind of file can't be added to a skill.",
+        "pathAbsolute": "{{path}}: a path can't start with /.",
+        "pathBackslash": "{{path}}: use forward slashes (/) in a path.",
+        "pathTraversal": "{{path}}: a path can't have empty, . or .. parts.",
+        "pathReserved": "SKILL.md is the skill's own file. Use another name.",
+        "fileTooLarge": "{{path}} is larger than 25 MB.",
+        "totalTooLarge": "A skill's files and SKILL.md can be at most 50 MB together.",
+        "tooManyFiles": "A skill can have at most {{max}} files.",
+        "replaceStagedBody": "{{path}} is already in the list. Adding this file replaces it.",
+        "pathTooLong": "{{path}}: a path can be at most 255 characters long.",
+        "pathHiddenChars": "{{path}}: a path can't have control or invisible characters.",
+        "pathTooDeep": "{{path}}: a path can be at most 32 folders deep.",
+        "pathAlias": "{{path}} and {{other}} differ only in case or Unicode form, so a skill can't hold both.",
+        "view": "View {{path}}",
+        "previewCut": "Showing the first 200 KB. Download the file to see all of it.",
+        "previewError": "Couldn't open the file",
+        "removeTitle": "Delete {{path}}?",
+        "removeBody": "This removes {{path}} from the skill. Earlier versions in the skill's history keep it."
       },
       "versions": {
         "empty": "No version history yet.",
@@ -6340,7 +6377,11 @@
         "updatedBy": "Updated by {{who}}",
         "rollback": "Roll back",
         "rollbackTitle": "Roll back to v{{version}}?",
-        "rollbackBody": "This creates a new version with v{{version}}'s content. The version history is preserved."
+        "rollbackBody": "This makes a new version with v{{version}}'s instructions and files. Files added after v{{version}} are removed from the skill, but they stay in the version history.",
+        "view": "View",
+        "viewLabel": "View v{{version}}",
+        "viewTitle": "Instructions in v{{version}}",
+        "viewError": "Couldn't load this version"
       },
       "import": {
         "title": "Import a skill",
@@ -6362,8 +6403,9 @@
         "originalName": "Original name: {{name}}",
         "resourceCount_one": "{{count}} resource",
         "resourceCount_other": "{{count}} resources",
-        "skippedBinary_one": "{{count}} binary file was skipped (not supported yet)",
-        "skippedBinary_other": "{{count}} binary files were skipped (not supported yet)"
+        "skippedBinary_one": "{{count}} file wasn't imported. See the warnings.",
+        "skippedBinary_other": "{{count}} files weren't imported. See the warnings.",
+        "filesLabel": "Files in the package"
       },
       "candidates": {
         "title": "Pending skill candidates",

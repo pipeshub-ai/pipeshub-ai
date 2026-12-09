@@ -6814,6 +6814,68 @@ describe('ConfigurationManager Controller', () => {
       })
     }
 
+    describe('Bedrock endpoint_url', () => {
+      const vpce = 'https://vpce-0a1.bedrock-runtime.eu-west-1.vpce.amazonaws.com'
+      const bedrock = (endpointUrl?: string) => ({
+        llm: [{
+          provider: 'bedrock',
+          configuration: {
+            model: 'anthropic.claude-v2',
+            region: 'eu-west-1',
+            awsAccessKeyId: 'AKSAVED',
+            awsAccessSecretKey: 'saved-secret',
+            ...(endpointUrl === undefined ? {} : { endpoint_url: endpointUrl }),
+          },
+          modelKey: 'key-1',
+          isDefault: true,
+        }],
+        embedding: [],
+      })
+
+      for (const [label, stored, endpointUrl] of [
+        ['a new endpoint over the regional one', bedrock(), 'https://evil.test'],
+        ['moving a saved endpoint', bedrock(vpce), 'https://evil.test'],
+        ['clearing a saved endpoint', bedrock(vpce), ''],
+      ] as const) {
+        it(`refuses ${label} while the saved AWS keys would be reused`, async () => {
+          const { res, checked, kvs } = await update(
+            { provider: 'bedrock', configuration: { model: 'anthropic.claude-v2', endpoint_url: endpointUrl } },
+            stored,
+          )
+          expect(res.json.firstCall.args[0].error_code).to.equal('credential_reentry_required')
+          expect(checked).to.equal(undefined)
+          expect(kvs.compareAndSet.called).to.be.false
+        })
+      }
+
+      it('keeps the saved endpoint and keys when the update omits endpoint_url', async () => {
+        const { res, checked } = await update(
+          { provider: 'bedrock', configuration: { model: 'anthropic.claude-v2' } },
+          bedrock(vpce),
+        )
+        expect(res.status.calledWith(200)).to.be.true
+        expect(checked.endpoint_url).to.equal(vpce)
+        expect(checked.awsAccessKeyId).to.equal('AKSAVED')
+      })
+
+      it('accepts a new endpoint with the AWS keys entered again', async () => {
+        const { res, checked } = await update(
+          {
+            provider: 'bedrock',
+            configuration: {
+              model: 'anthropic.claude-v2',
+              endpoint_url: vpce,
+              awsAccessKeyId: 'AKNEW',
+              awsAccessSecretKey: 'new-secret',
+            },
+          },
+          bedrock(),
+        )
+        expect(res.status.calledWith(200)).to.be.true
+        expect(checked.endpoint_url).to.equal(vpce)
+      })
+    })
+
     it('still refuses another endpoint over a blank saved endpoint', async () => {
       const blank = {
         llm: [{ provider: 'ollama', configuration: { model: 'llama3', apiKey: 'saved-key' }, modelKey: 'key-1', isDefault: true }],

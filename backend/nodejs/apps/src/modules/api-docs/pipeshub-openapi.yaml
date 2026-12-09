@@ -11073,6 +11073,7 @@ components:
             isVLMOcrProcessed:
               type: boolean
               nullable: true
+              description: True when the last indexing sent the whole document to OCR (a scanned file); pages OCR could not read are named in indexingNote. False for a document read from its text layer, including one with a few pages read by OCR, after a re-index that read the text layer, and on a new record before it is first indexed. Null or absent on a record stored without the field.
             mimeType:
               type: string
               nullable: true
@@ -17902,6 +17903,7 @@ components:
         isVLMOcrProcessed:
           type: boolean
           nullable: true
+          description: True when the last indexing sent the whole document to OCR (a scanned file); pages OCR could not read are named in indexingNote. False for a document read from its text layer, including one with a few pages read by OCR, after a re-index that read the text layer, and on a new record before it is first indexed. Null or absent on a record stored without the field.
         deletedByUserId:
           type: string
           nullable: true
@@ -24969,8 +24971,8 @@ components:
 
     SkillImportPreview:
       type: object
-      description: Stateless preview of an npm/URL/upload import source — nothing is persisted until `POST /skills/import/finalize`.
-      required: [name, description, version, content, resources, warnings, skippedBinaryResources, sourceLabel]
+      description: Stateless preview of an npm/URL/upload import source — nothing is persisted until the matching `POST /skills/import/{source}/save` (or `POST /skills/import/finalize`).
+      required: [name, description, version, content, resources, files, digest, warnings, skippedBinaryResources, sourceLabel]
       properties:
         name:
           type: string
@@ -24983,8 +24985,27 @@ components:
           description: Full SKILL.md text extracted from the archive/package.
         resources:
           type: object
+          description: The text files, by path. Binary files the deployment admits are listed in `files` only.
           additionalProperties:
             type: string
+        files:
+          type: array
+          description: Every file the skill bundles besides `SKILL.md`, text and binary.
+          items:
+            type: object
+            required: [path, size, binary]
+            properties:
+              path:
+                type: string
+              size:
+                type: integer
+                description: Bytes.
+              binary:
+                type: boolean
+        digest:
+          type: string
+          description: The content digest of what was previewed (`sha256:<hex>`). Pass it to the save route so it stores this content and no other.
+          example: "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
         warnings:
           type: array
           items:
@@ -24993,7 +25014,7 @@ components:
           type: array
           items:
             type: string
-          description: Resource paths that were skipped because they are binary (text-only resources are supported today).
+          description: Resource paths that were skipped because they are binary files the deployment does not admit.
         sourceLabel:
           type: string
           example: "npm:@anthropic/skill-pdf"
@@ -25002,6 +25023,35 @@ components:
           description: What the content scanner found in the source, shown before the import (SEC-SC-04).
           items:
             $ref: '#/components/schemas/SkillFinding'
+    SkillImportResult:
+      description: The skill an import created, and its standing with the skill admission policy.
+      allOf:
+        - $ref: '#/components/schemas/SkillMetadata'
+        - type: object
+          required: [review]
+          properties:
+            review:
+              type: object
+              nullable: true
+              description: Whether agents may use the imported skill yet; `null` for first-party content, which needs no check, and when the skill was saved but its standing could not be read right then (it is decided again whenever an agent loads the skill).
+              required: [state, digest, findings]
+              properties:
+                state:
+                  type: string
+                  enum: [trusted, pending, denied, untrusted]
+                route:
+                  type: string
+                  description: How the content was admitted (when `trusted`).
+                reasonCode:
+                  type: string
+                  description: Why the content is not admitted yet (when not `trusted`), e.g. `artefact_pending_review`.
+                digest:
+                  type: string
+                  description: The content digest the standing is for (`sha256:<hex>`).
+                findings:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/SkillFinding'
     SkillVersionSummary:
       type: object
       description: One version of a skill, the live one or an archived revision. A revision is archived when the skill is overwritten.
@@ -25177,6 +25227,10 @@ components:
         region:
           type: string
           description: AWS region (Bedrock)
+        endpoint_url:
+          type: string
+          nullable: true
+          description: Private endpoint for Bedrock runtime (for example an interface VPC endpoint). On create, absent, empty or null uses the regional endpoint. On update, an omitted key keeps the saved endpoint; empty or null clears it. Changing it on update needs any saved AWS keys entered again.
         project:
           type: string
           description: GCP project ID (Vertex AI)
@@ -28326,6 +28380,27 @@ components:
               type: string
               description: The skill's current version; empty when it is unknown.
               example: "1.0.3"
+    SkillFileRefusal:
+      type: object
+      additionalProperties: false
+      description: |
+        A refusal of `POST /skills/with-files` about one of the files sent: `detail.path` names it, so a form
+        can mark that file. Every file is checked before any is stored: no skill was created and no file was
+        stored.
+      required: [detail]
+      properties:
+        detail:
+          type: object
+          additionalProperties: false
+          required: [message, path]
+          properties:
+            message:
+              type: string
+              example: "This kind of file can't be added to a skill."
+            path:
+              type: string
+              description: The path of the refused file, as sent in `paths`.
+              example: assets/template.pdf
     SkillInUseError:
       type: object
       additionalProperties: false
@@ -80391,7 +80466,7 @@ paths:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/SkillsServiceError'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -80474,7 +80549,132 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /skills/with-files:
+    post:
+      tags:
+        - Skills
+      summary: Create a custom skill with its files
+      description: |
+        Creates a new custom skill and its bundled files in one save, as `POST /skills` creates one without
+        files. `payload` is the same JSON as the body of `POST /skills`; `paths` is a JSON array that names the
+        path of each `files` part, in the order the parts are sent.
+
+        Each file is at most 25 MiB, a skill holds at most 499 files, and its files and SKILL.md are at most
+        50 MiB together. A UTF-8 file is stored as text; any other file only when the deployment admits that
+        kind of file. The whole request is at most 66 MiB.
+
+        A refusal stores nothing: a name already taken is answered (`409`) before any file is read, and a
+        refusal about one file (`400` bad path, `413` too large, `415` kind not admitted) names it in
+        `detail.path`. When storage fails part-way, no skill is created and the files already stored for it are
+        removed where storage allows; they never become part of any skill.
+      operationId: createSkillWithFiles
+      security:
+        - bearerAuth: []
+        - oauth2: [skill:write]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [payload]
+              properties:
+                payload:
+                  type: string
+                  description: The skill as JSON, a `SkillWriteRequest` with `name` set.
+                  example: '{"name":"deck-builder","description":"Builds decks from our template","body":"Use assets/template.pptx."}'
+                paths:
+                  type: string
+                  description: A JSON array of file paths, one for each `files` part, in order. Defaults to `[]`.
+                  example: '["assets/template.pptx","notes.md"]'
+                files:
+                  type: array
+                  maxItems: 500
+                  items:
+                    type: string
+                    format: binary
+            encoding:
+              payload:
+                contentType: application/json
+              paths:
+                contentType: application/json
+      responses:
+        '201':
+          description: Skill created with its files
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillMetadata'
+        '400':
+          description: |
+            `payload` is not a valid skill or has no `name`, `paths` is not a JSON array with one path per file,
+            the request has no `payload` field or sends a file under another field, a path is invalid or sent
+            twice (named in `detail.path`), or the files are over the per-skill budget or count.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/SkillsServiceError'
+                  - $ref: '#/components/schemas/SkillFileRefusal'
+        '401':
+          description: Missing, malformed or expired bearer token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "Skills are disabled for this organization (`ENABLE_SKILLS` is off), or the OAuth token lacks the `skill:write` scope."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/SkillsServiceError'
+        '409':
+          description: |
+            A skill with this name already exists, or the name is reserved for a built-in skill. Checked before
+            any file is read; nothing is stored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillsServiceError'
+        '413':
+          description: |
+            A file is over 25 MiB, more than 500 files or an unexpected field were sent, or the request is over
+            66 MiB (the standard envelope, from the gateway), or the skills service refused a file over 25 MiB
+            (named in `detail.path`).
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/SkillFileRefusal'
+        '415':
+          description: A file of a kind this deployment does not admit in skills, named in `detail.path`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillFileRefusal'
+        '429':
+          description: More than 10 skill creates with files in one minute by this user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
+        '500':
+          description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: The skills service could not be reached, or skill files can't be stored right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -80541,7 +80741,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -80688,7 +80888,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -80745,7 +80945,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -80829,7 +81029,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -80897,7 +81097,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -80911,8 +81111,8 @@ paths:
       summary: Preview an npm-sourced skill import
       description: |
         Stateless preview — resolves and downloads the npm package but persists
-        nothing. Follow with `POST /skills/import/finalize` using the returned
-        `content`/`resources` to actually create the skill.
+        nothing. Follow with `POST /skills/import/npm/save` (the same body, and the
+        returned `digest`) to create the skill.
       operationId: previewNpmSkillImport
       security:
         - bearerAuth: []
@@ -80961,7 +81161,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/SkillsValidationError'
         '429':
-          description: More than 10 skill import requests in one minute by this user (shared by the four import routes)
+          description: More than 10 skill import requests in one minute by this user (shared by the import routes)
           content:
             application/json:
               schema:
@@ -80976,7 +81176,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -81037,7 +81237,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/SkillsValidationError'
         '429':
-          description: More than 10 skill import requests in one minute by this user (shared by the four import routes)
+          description: More than 10 skill import requests in one minute by this user (shared by the import routes)
           content:
             application/json:
               schema:
@@ -81052,7 +81252,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -81063,9 +81263,9 @@ paths:
         - Skills
       summary: Preview an uploaded skill archive
       description: |
-        Accepts a zip or tar/tgz archive up to 25MB (mirrors the npm/URL archive
+        Accepts a zip or tar/tgz archive up to 50MB (mirrors the npm/URL archive
         size ceiling) in the `file` field. Stateless — nothing is persisted until
-        finalize. `sourceLabel` is `upload:<uploaded file name>`.
+        `POST /skills/import/upload/save`. `sourceLabel` is `upload:<uploaded file name>`.
       operationId: previewUploadSkillImport
       security:
         - bearerAuth: []
@@ -81112,7 +81312,7 @@ paths:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/SkillsServiceError'
         '429':
-          description: More than 10 skill import requests in one minute by this user (shared by the four import routes)
+          description: More than 10 skill import requests in one minute by this user (shared by the import routes)
           content:
             application/json:
               schema:
@@ -81127,7 +81327,296 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /skills/import/npm/save:
+    post:
+      tags:
+        - Skills
+      summary: Save an npm-sourced skill import
+      description: |
+        Repeats the preview of `POST /skills/import/npm/preview` and saves what it finds. The
+        save is refused (`409`) when the package now holds other content than the preview showed. Binary files the
+        deployment admits are saved with the text ones. The skill is recorded as imported; the response's `review`
+        says whether agents may use it yet (ADR-SEC-01).
+      operationId: saveNpmSkillImport
+      security:
+        - bearerAuth: []
+        - oauth2: [skill:write]
+      parameters:
+        - name: digest
+          in: query
+          required: true
+          description: The `digest` of the preview being saved, compared exactly. When it no longer matches what the source holds, the save is refused (`409`); without it, `400`, before the source is fetched.
+          schema:
+            type: string
+        - name: name
+          in: query
+          required: false
+          description: Kebab-case name to save the skill as; rewrites the SKILL.md `name`, e.g. to avoid a built-in skill's name.
+          schema:
+            type: string
+        - name: category
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: subcategory
+          in: query
+          required: false
+          schema:
+            type: string
+      requestBody:
+        description: The same body as the preview.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SkillNpmImportRequest'
+      responses:
+        '201':
+          description: Skill created from the imported content, with its admission `review`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillImportResult'
+        '400':
+          description: The source could not be fetched or parsed as a skill, or a parameter is invalid or missing (`digest`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillsServiceError'
+        '401':
+          description: Missing, malformed or expired bearer token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "Skills are disabled for this organization (`ENABLE_SKILLS` is off), or the OAuth token lacks the `skill:write` scope. The scope refusal comes from the gateway in the standard envelope; the others are relayed from the skills service."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/SkillsServiceError'
+        '409':
+          description: The source changed since it was previewed (`digest` no longer matches), a skill with this name already exists, or the name is reserved for a built-in skill
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillsServiceError'
+        '429':
+          description: More than 10 skill import requests in one minute by this user (shared by the import routes)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
+        '500':
+          description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /skills/import/url/save:
+    post:
+      tags:
+        - Skills
+      summary: Save a URL-sourced skill import
+      description: |
+        Repeats the preview of `POST /skills/import/url/preview` and saves what it finds. The
+        save is refused (`409`) when the URL now serves other content than the preview showed.
+      operationId: saveUrlSkillImport
+      security:
+        - bearerAuth: []
+        - oauth2: [skill:write]
+      parameters:
+        - name: digest
+          in: query
+          required: true
+          description: The `digest` of the preview being saved, compared exactly. When it no longer matches what the source holds, the save is refused (`409`); without it, `400`, before the source is fetched.
+          schema:
+            type: string
+        - name: name
+          in: query
+          required: false
+          description: Kebab-case name to save the skill as; rewrites the SKILL.md `name`, e.g. to avoid a built-in skill's name.
+          schema:
+            type: string
+        - name: category
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: subcategory
+          in: query
+          required: false
+          schema:
+            type: string
+      requestBody:
+        description: The same body as the preview.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SkillUrlImportRequest'
+      responses:
+        '201':
+          description: Skill created from the imported content, with its admission `review`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillImportResult'
+        '400':
+          description: The source could not be fetched or parsed as a skill, or a parameter is invalid or missing (`digest`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillsServiceError'
+        '401':
+          description: Missing, malformed or expired bearer token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "Skills are disabled for this organization (`ENABLE_SKILLS` is off), or the OAuth token lacks the `skill:write` scope. The scope refusal comes from the gateway in the standard envelope; the others are relayed from the skills service."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/SkillsServiceError'
+        '409':
+          description: The source changed since it was previewed (`digest` no longer matches), a skill with this name already exists, or the name is reserved for a built-in skill
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillsServiceError'
+        '429':
+          description: More than 10 skill import requests in one minute by this user (shared by the import routes)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
+        '500':
+          description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /skills/import/upload/save:
+    post:
+      tags:
+        - Skills
+      summary: Save an uploaded skill archive
+      description: |
+        Takes the same archive as `POST /skills/import/upload/preview` (up to 50MB, field `file`) and saves the
+        skill in it. The save is refused (`409`) when the archive holds other content than the
+        preview showed.
+      operationId: saveUploadSkillImport
+      security:
+        - bearerAuth: []
+        - oauth2: [skill:write]
+      parameters:
+        - name: digest
+          in: query
+          required: true
+          description: The `digest` of the preview being saved, compared exactly. When it no longer matches what the source holds, the save is refused (`409`); without it, `400`, before the source is fetched.
+          schema:
+            type: string
+        - name: name
+          in: query
+          required: false
+          description: Kebab-case name to save the skill as; rewrites the SKILL.md `name`, e.g. to avoid a built-in skill's name.
+          schema:
+            type: string
+        - name: category
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: subcategory
+          in: query
+          required: false
+          schema:
+            type: string
+      requestBody:
+        description: A zip or tar/tgz archive containing a `SKILL.md`, in the `file` field.
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: Skill created from the imported content, with its admission `review`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillImportResult'
+        '400':
+          description: The source could not be fetched or parsed as a skill, or a parameter is invalid or missing (`digest`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillsServiceError'
+        '413':
+          $ref: '#/components/responses/UploadTooLarge'
+        '401':
+          description: Missing, malformed or expired bearer token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "Skills are disabled for this organization (`ENABLE_SKILLS` is off), or the OAuth token lacks the `skill:write` scope. The scope refusal comes from the gateway in the standard envelope; the others are relayed from the skills service."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/SkillsServiceError'
+        '409':
+          description: The source changed since it was previewed (`digest` no longer matches), a skill with this name already exists, or the name is reserved for a built-in skill
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillsServiceError'
+        '429':
+          description: More than 10 skill import requests in one minute by this user (shared by the import routes)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
+        '500':
+          description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -81140,7 +81629,8 @@ paths:
       description: |
         Persists a preview from any of the three sources (npm/URL/upload) —
         the preview step already normalized all three into the same
-        `content`/`resources` shape. Rejects (409) a name reserved for a
+        `content`/`resources` shape. Text files only: the `save` routes also
+        store the binary files a deployment admits. Rejects (409) a name reserved for a
         builtin pack, and a name the caller already uses. The skill is recorded as imported whatever the package
         claims; the response's `review` (SkillTrustStanding) says whether agents
         may use it yet: only once a trusted publisher's `attestation` or an
@@ -81150,10 +81640,9 @@ paths:
         has is accepted (`201`) and overwrites that skill, which then belongs to
         the caller.
 
-        API bug: the skill is created before `resources` are written and
-        checked. A resource path that is absolute, contains `..` segments or
-        is `SKILL.md` is answered `400`, but the skill already exists (without
-        its resources), so retrying the same import gets `409`.
+        The skill and its files are written together: a resource path that is
+        absolute, contains `..` segments or is `SKILL.md` is answered `400` and
+        nothing is created, so the import can be retried.
       operationId: finalizeSkillImport
       security:
         - bearerAuth: []
@@ -81167,13 +81656,13 @@ paths:
               $ref: '#/components/schemas/SkillFinalizeImportRequest'
       responses:
         '201':
-          description: Skill created from the imported content
+          description: Skill created from the imported content, with its admission `review`
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SkillMetadata'
+                $ref: '#/components/schemas/SkillImportResult'
         '400':
-          description: Imported SKILL.md is missing a name, or failed validation. Also returned for an invalid resource path (absolute, containing `..` segments, or `SKILL.md`); in that case the skill has already been created and stays (API bug, see the operation description).
+          description: Imported SKILL.md is missing a name, or failed validation. Also returned for an invalid resource path (absolute, containing `..` segments, or `SKILL.md`); nothing is created then.
           content:
             application/json:
               schema:
@@ -81205,7 +81694,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/SkillsValidationError'
         '429':
-          description: More than 10 skill import requests in one minute by this user (shared by the four import routes)
+          description: More than 10 skill import requests in one minute by this user (shared by the import routes)
           content:
             application/json:
               schema:
@@ -81220,7 +81709,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -81287,7 +81776,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -81391,7 +81880,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -81487,7 +81976,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -81554,7 +82043,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -81659,7 +82148,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -81754,7 +82243,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -81846,7 +82335,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -81926,7 +82415,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -82001,7 +82490,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -82071,7 +82560,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -82142,7 +82631,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -82216,7 +82705,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -82308,7 +82797,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -82471,19 +82960,122 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/SkillEditConflictError'
                   - $ref: '#/components/schemas/SkillsServiceError'
+
+  /skills/{name}/resource/file:
+    put:
+      tags:
+        - Skills
+      summary: Upload a bundled resource file
+      description: |
+        Creates or overwrites one file of the skill from an upload (field `file`, up to 25MB). A UTF-8 file is
+        stored as text; any other file only when the deployment admits that kind of file (otherwise `415`).
+        Rejects (400) path traversal, absolute paths, `SKILL.md`, and a file over the per-skill (50MB) budget.
+      operationId: uploadSkillResourceFile
+      security:
+        - bearerAuth: []
+        - oauth2: [skill:write]
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: path
+          in: query
+          required: true
+          description: Path of the file inside the skill, e.g. `assets/template.pptx`.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          description: File written
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillOperationStatus'
+        '400':
+          description: Invalid path, or the file exceeds the per-skill budget
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/SkillsServiceError'
+        '401':
+          description: Missing, malformed or expired bearer token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "Skills are disabled for this organization, the skill is a built-in one (read-only), or the OAuth token lacks the `skill:write` scope."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/SkillsServiceError'
+        '404':
+          description: Skill not found, or it is another user's custom skill
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillsServiceError'
+        '409':
+          description: "The skill changed, or was deleted and created again, while the file was written (nothing was written), or one of its stored files is missing or damaged."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/SkillEditConflictError'
+                  - $ref: '#/components/schemas/SkillsServiceError'
+        '413':
+          $ref: '#/components/responses/UploadTooLarge'
+        '415':
+          description: A binary file of a kind this deployment does not admit in skills
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillsServiceError'
+        '429':
+          description: More than 10 skill import or file upload requests in one minute by this user (shared with the import routes)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
+        '500':
+          description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /skills/{name}/resource:
     get:
       tags:
         - Skills
       summary: Get a bundled resource
       description: |
-        Returns the content of a bundled resource file (e.g. `scripts/run.py`).
-
-        API bug: the skills service answers with the raw file as `text/plain`, but the
-        gateway parses that text as JSON when it can and re-sends it with `res.json`. The
-        caller therefore always gets `application/json`: a file of prose arrives as a JSON
-        string (`"# Notes\n..."`), and a file whose whole text is valid JSON arrives as that
-        value (`{"a": 1}` as an object, `123` as a number, `null` as `null`, `"x"` as `x`).
+        Returns a bundled resource file (e.g. `scripts/run.py`) as it is stored: a text file
+        as `text/plain; charset=utf-8`, a binary file (one the deployment admitted, e.g. a
+        document template) as `application/octet-stream` with `Content-Disposition: attachment`.
+        Every answer carries `X-Content-Type-Options: nosniff`.
       operationId: getSkillResource
       security:
         - bearerAuth: []
@@ -82503,22 +83095,26 @@ paths:
           description: Path relative to the skill's own root. Send it once; a repeated `path` is forwarded as `path[]` and answered 422 as missing.
       responses:
         '200':
-          description: |
-            Resource content, JSON-encoded by the gateway (see the operation description):
-            a JSON string for ordinary text, or the parsed value when the file's text is itself JSON.
-          content:
-            application/json:
+          description: The file's content, byte for byte.
+          headers:
+            X-Content-Type-Options:
               schema:
-                oneOf:
-                  - type: string
-                    nullable: true
-                  - type: number
-                  - type: boolean
-                  - type: object
-                    description: The file's own JSON object, whatever its fields.
-                    additionalProperties: true
-                  - type: array
-                    items: {}
+                type: string
+                enum: [nosniff]
+            Content-Disposition:
+              description: |
+                For a binary file, `attachment; filename="<file name>"` (RFC 6266). A name that is not plain ASCII, or holds a quote or backslash, is sent as `filename*=UTF-8''<percent-encoded name>` after an ASCII `filename` in which those characters are `_`. Absent for a text file.
+              schema:
+                type: string
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: "# Notes\n"
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
         '400':
           description: |
             The `name` path segment contains characters that are not allowed in an ID
@@ -82564,7 +83160,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -82577,8 +83173,10 @@ paths:
       description: |
         Creates or overwrites a text resource file under the skill's directory.
         Rejects (400) path traversal, absolute paths, `SKILL.md`, and payloads
-        that exceed the per-file/per-skill byte budget. Binary resources are
-        not yet supported (deferred to a blob-storage follow-up).
+        that exceed the per-file (25MB) or per-skill (50MB) byte budget. The
+        request body is JSON, so it is also bound by the 10MB JSON body limit
+        (`413` past it): a larger file, or a binary one, goes through
+        `PUT /skills/{name}/resource/file`.
       operationId: writeSkillResource
       security:
         - bearerAuth: []
@@ -82658,7 +83256,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:
@@ -82748,7 +83346,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The skills service could not be reached
+          description: The skills service could not be reached, or skill files can't be stored or read right now (`Skill files are unavailable right now. Try again shortly.`)
           content:
             application/json:
               schema:

@@ -6272,21 +6272,30 @@
         "toggleError": "Verfügbarkeit des Skills konnte nicht aktualisiert werden",
         "conflict": "Dieser Skill wurde an anderer Stelle geändert",
         "conflictDescription": "Laden Sie die neueste Version und wenden Sie Ihre Änderungen anschließend erneut an.",
-        "conflictReload": "Neu laden"
+        "conflictReload": "Neu laden",
+        "fileRefused": "{{path}} konnte nicht hinzugefügt werden, daher wurde der Skill nicht erstellt",
+        "resourceReplaced": "{{path}} ersetzt",
+        "resourceRemoved": "{{path}} entfernt"
       },
       "builtinReadOnly": "Dieser Skill ist integriert und kann nicht bearbeitet werden.",
       "editorPanel": {
         "createTitle": "Neuer Skill",
         "reviewTitle": "Vorschlag prüfen und bearbeiten",
-        "requiredHint": "Erforderlich: {{fields}}",
-        "bodyHint": "Beschreiben Sie die Anweisungen, die der Agent bei der Verwendung dieses Skills befolgen soll. Verwenden Sie Markdown-Überschriften, Listen und Codeblöcke."
+        "bodyHint": "Beschreiben Sie die Anweisungen, die der Agent bei der Verwendung dieses Skills befolgen soll. Verwenden Sie Markdown-Überschriften, Listen und Codeblöcke.",
+        "uploading": "Wird hochgeladen: {{percent}} %",
+        "creating": "Wird erstellt…",
+        "closeWhileSaving": "Der Skill wird gespeichert. Sie können dies schließen, sobald es fertig ist.",
+        "discardTitle": "Änderungen verwerfen?",
+        "discardBody": "Ihre Änderungen an diesem Skill sind nicht gespeichert. Wenn Sie ihn jetzt schließen, gehen sie verloren.",
+        "keepEditing": "Weiter bearbeiten"
       },
       "tabs": {
         "content": "Inhalt",
         "metadata": "Metadaten",
         "resources": "Ressourcen",
         "versions": "Versionen",
-        "command": "Befehl"
+        "command": "Befehl",
+        "resourcesCount": "Ressourcen ({{count}})"
       },
       "form": {
         "name": "Name",
@@ -6308,7 +6317,10 @@
         "replacedBy": "Ersetzt durch",
         "noReplacement": "Kein Ersatz",
         "typeNameToConfirm": "Geben Sie zur Bestätigung „{{name}}“ ein",
-        "replacedBy_withName": "Ersetzt durch {{name}}"
+        "replacedBy_withName": "Ersetzt durch {{name}}",
+        "nameTooLong": "Ein Name darf höchstens {{max}} Zeichen lang sein.",
+        "nameReserved": "{{name}} ist der Name eines integrierten Skills. Wählen Sie einen anderen Namen.",
+        "nameTaken": "Es gibt bereits einen Skill namens {{name}}. Wählen Sie einen anderen Namen."
       },
       "dangerZone": {
         "title": "Kritische Aktionen",
@@ -6326,7 +6338,32 @@
         "empty": "Noch keine Ressourcen enthalten.",
         "addNew": "Ressource hinzufügen",
         "path": "Pfad",
-        "content": "Inhalt"
+        "content": "Inhalt",
+        "download": "{{path}} herunterladen",
+        "remove": "{{path}} entfernen",
+        "downloadError": "Die Datei konnte nicht heruntergeladen werden",
+        "replaceTitle": "{{path}} ersetzen?",
+        "replaceBody": "{{path}} ist bereits vorhanden. Wenn Sie diesen Text hinzufügen, wird die vorhandene Datei ersetzt.",
+        "stagedHint": "Diese Dateien werden mit dem Skill gespeichert, wenn Sie ihn erstellen.",
+        "addText": "Textdatei hinzufügen",
+        "refused": "Diese Art von Datei kann einem Skill nicht hinzugefügt werden.",
+        "pathAbsolute": "{{path}}: Ein Pfad darf nicht mit / beginnen.",
+        "pathBackslash": "{{path}}: Verwenden Sie im Pfad Schrägstriche (/).",
+        "pathTraversal": "{{path}}: Ein Pfad darf keine leeren Teile und keine Teile . oder .. enthalten.",
+        "pathReserved": "SKILL.md ist die eigene Datei des Skills. Verwenden Sie einen anderen Namen.",
+        "fileTooLarge": "{{path}} ist größer als 25 MB.",
+        "totalTooLarge": "Die Dateien eines Skills und SKILL.md dürfen zusammen höchstens 50 MB groß sein.",
+        "tooManyFiles": "Ein Skill kann höchstens {{max}} Dateien haben.",
+        "replaceStagedBody": "{{path}} ist bereits in der Liste. Wenn Sie diese Datei hinzufügen, wird sie ersetzt.",
+        "pathTooLong": "{{path}}: Ein Pfad darf höchstens 255 Zeichen lang sein.",
+        "pathHiddenChars": "{{path}}: Ein Pfad darf keine Steuer- oder unsichtbaren Zeichen enthalten.",
+        "pathTooDeep": "{{path}}: Ein Pfad darf höchstens 32 Ordner tief sein.",
+        "pathAlias": "{{path}} und {{other}} unterscheiden sich nur in Groß-/Kleinschreibung oder Unicode-Form, daher kann ein Skill nicht beide enthalten.",
+        "view": "{{path}} anzeigen",
+        "previewCut": "Die ersten 200 KB werden angezeigt. Laden Sie die Datei herunter, um alles zu sehen.",
+        "previewError": "Die Datei konnte nicht geöffnet werden",
+        "removeTitle": "{{path}} löschen?",
+        "removeBody": "Dadurch wird {{path}} aus dem Skill entfernt. Frühere Versionen im Verlauf des Skills behalten die Datei."
       },
       "versions": {
         "empty": "Noch kein Versionsverlauf.",
@@ -6334,7 +6371,11 @@
         "updatedBy": "Aktualisiert von {{who}}",
         "rollback": "Zurücksetzen",
         "rollbackTitle": "Auf Version {{version}} zurücksetzen?",
-        "rollbackBody": "Dadurch wird eine neue Version mit dem Inhalt von Version {{version}} erstellt. Der Versionsverlauf bleibt erhalten."
+        "rollbackBody": "Dadurch wird eine neue Version mit den Anweisungen und Dateien von v{{version}} erstellt. Dateien, die nach v{{version}} hinzugefügt wurden, werden aus dem Skill entfernt, bleiben aber im Versionsverlauf erhalten.",
+        "view": "Anzeigen",
+        "viewLabel": "v{{version}} anzeigen",
+        "viewTitle": "Anweisungen in v{{version}}",
+        "viewError": "Diese Version konnte nicht geladen werden"
       },
       "import": {
         "title": "Skill importieren",
@@ -6353,11 +6394,12 @@
         "source": "Quelle: {{source}}",
         "resourceCount_one": "{{count}} Ressource",
         "resourceCount_other": "{{count}} Ressourcen",
-        "skippedBinary_one": "{{count}} Binärdatei wurde übersprungen (noch nicht unterstützt)",
-        "skippedBinary_other": "{{count}} Binärdateien wurden übersprungen (noch nicht unterstützt)",
         "nameHint": "Kleinbuchstaben im Kebab-Case. Ändern Sie den Namen, wenn der ursprüngliche Name bereits von einem integrierten Skill verwendet wird (z. B. pptx).",
         "nameInvalid": "Der Name darf nur Kleinbuchstaben, Zahlen und einzelne Bindestriche enthalten.",
-        "originalName": "Ursprünglicher Name: {{name}}"
+        "originalName": "Ursprünglicher Name: {{name}}",
+        "skippedBinary_one": "{{count}} Datei wurde nicht importiert. Siehe die Warnungen.",
+        "skippedBinary_other": "{{count}} Dateien wurden nicht importiert. Siehe die Warnungen.",
+        "filesLabel": "Dateien im Paket"
       },
       "candidates": {
         "title": "Ausstehende Skill-Vorschläge",

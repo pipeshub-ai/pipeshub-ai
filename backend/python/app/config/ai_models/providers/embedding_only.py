@@ -2,9 +2,14 @@
 
 from app.config.ai_models.registry import AIModelProviderBuilder
 from app.config.ai_models.types import ModelCapability
+from app.config.constants.ai_models import fallback_embedding_model
 
-from .common_fields import API_KEY, EMBEDDING_COMMON_TAIL, TRUST_REMOTE_CODE, model_field
-
+from .common_fields import (
+    API_KEY,
+    EMBEDDING_COMMON_TAIL,
+    TRUST_REMOTE_CODE,
+    model_field,
+)
 
 # ---------------------------------------------------------------------------
 # Default (System Provided) — HuggingFace
@@ -21,7 +26,7 @@ from .common_fields import API_KEY, EMBEDDING_COMMON_TAIL, TRUST_REMOTE_CODE, mo
     .with_capabilities([ModelCapability.EMBEDDING]) \
     .with_icon("/icons/ai-models/huggingface-color.svg") \
     .with_color("#FFD21E") \
-    .with_model_name("BAAI/bge-large-en-v1.5") \
+    .with_model_name(fallback_embedding_model()) \
     .build_decorator()
 class DefaultEmbeddingProvider:
     """No fields — system-provided embedding model."""

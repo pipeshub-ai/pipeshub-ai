@@ -6351,21 +6351,30 @@
         "candidateGone": "Esta candidata ya se ha revisado",
         "conflict": "Esta skill se ha modificado en otro sitio",
         "conflictDescription": "Vuelva a cargar la última versión y aplique de nuevo sus cambios.",
-        "conflictReload": "Recargar"
+        "conflictReload": "Recargar",
+        "fileRefused": "No se pudo añadir {{path}}, así que no se creó la habilidad",
+        "resourceReplaced": "Se ha reemplazado {{path}}",
+        "resourceRemoved": "Se ha eliminado {{path}}"
       },
       "builtinReadOnly": "Esta es una skill integrada y no se puede editar.",
       "editorPanel": {
         "createTitle": "Nueva Skill",
         "reviewTitle": "Revisar y editar la candidata",
-        "requiredHint": "Obligatorio: {{fields}}",
-        "bodyHint": "Escriba las instrucciones que seguirá el agente al usar esta skill. Puede usar encabezados, listas y bloques de código en markdown."
+        "bodyHint": "Escriba las instrucciones que seguirá el agente al usar esta skill. Puede usar encabezados, listas y bloques de código en markdown.",
+        "uploading": "Subiendo {{percent}} %",
+        "creating": "Creando…",
+        "closeWhileSaving": "La skill se está guardando. Podrás cerrar esto cuando termine.",
+        "discardTitle": "¿Descartar los cambios?",
+        "discardBody": "Los cambios en esta habilidad no están guardados. Si la cierras ahora, se perderán.",
+        "keepEditing": "Seguir editando"
       },
       "tabs": {
         "content": "Contenido",
         "metadata": "Metadatos",
         "resources": "Recursos",
         "versions": "Versiones",
-        "command": "Comando"
+        "command": "Comando",
+        "resourcesCount": "Recursos ({{count}})"
       },
       "form": {
         "name": "Nombre",
@@ -6387,7 +6396,10 @@
         "replacedBy": "Sustituida por",
         "noReplacement": "Sin sustituta",
         "typeNameToConfirm": "Escriba \"{{name}}\" para confirmar",
-        "replacedBy_withName": "Sustituida por {{name}}"
+        "replacedBy_withName": "Sustituida por {{name}}",
+        "nameTooLong": "Un nombre puede tener como máximo {{max}} caracteres.",
+        "nameReserved": "{{name}} es el nombre de una habilidad integrada. Elige otro nombre.",
+        "nameTaken": "Ya hay una habilidad llamada {{name}}. Elige otro nombre."
       },
       "dangerZone": {
         "title": "Zona de peligro",
@@ -6405,7 +6417,32 @@
         "empty": "Todavía no hay recursos incluidos.",
         "addNew": "Añadir recurso",
         "path": "Ruta",
-        "content": "Contenido"
+        "content": "Contenido",
+        "download": "Descargar {{path}}",
+        "remove": "Quitar {{path}}",
+        "downloadError": "No se ha podido descargar el archivo",
+        "replaceTitle": "¿Reemplazar {{path}}?",
+        "replaceBody": "{{path}} ya existe. Si añades este texto, se reemplazará el archivo que hay ahora.",
+        "stagedHint": "Estos archivos se guardan con la habilidad cuando la creas.",
+        "addText": "Añadir archivo de texto",
+        "refused": "Este tipo de archivo no se puede añadir a una habilidad.",
+        "pathAbsolute": "{{path}}: una ruta no puede empezar por /.",
+        "pathBackslash": "{{path}}: usa barras (/) en la ruta.",
+        "pathTraversal": "{{path}}: una ruta no puede tener partes vacías, «.» ni «..».",
+        "pathReserved": "SKILL.md es el archivo propio de la habilidad. Usa otro nombre.",
+        "fileTooLarge": "{{path}} ocupa más de 25 MB.",
+        "totalTooLarge": "Los archivos de una habilidad y SKILL.md pueden ocupar como máximo 50 MB en total.",
+        "tooManyFiles": "Una habilidad puede tener como máximo {{max}} archivos.",
+        "replaceStagedBody": "{{path}} ya está en la lista. Si añades este archivo, lo sustituirá.",
+        "pathTooLong": "{{path}}: una ruta puede tener como máximo 255 caracteres.",
+        "pathHiddenChars": "{{path}}: una ruta no puede tener caracteres de control ni invisibles.",
+        "pathTooDeep": "{{path}}: una ruta puede tener como máximo 32 carpetas de profundidad.",
+        "pathAlias": "{{path}} y {{other}} solo se diferencian en mayúsculas o en la forma Unicode, así que una skill no puede tener ambos.",
+        "view": "Ver {{path}}",
+        "previewCut": "Se muestran los primeros 200 KB. Descarga el archivo para verlo entero.",
+        "previewError": "No se ha podido abrir el archivo",
+        "removeTitle": "¿Eliminar {{path}}?",
+        "removeBody": "Esto quita {{path}} de la habilidad. Las versiones anteriores del historial de la habilidad lo conservan."
       },
       "versions": {
         "empty": "Todavía no hay historial de versiones.",
@@ -6413,7 +6450,11 @@
         "updatedBy": "Actualizada por {{who}}",
         "rollback": "Revertir",
         "rollbackTitle": "¿Revertir a la v{{version}}?",
-        "rollbackBody": "Esto crea una versión nueva con el contenido de la v{{version}}. El historial de versiones se conserva."
+        "rollbackBody": "Esto crea una versión nueva con las instrucciones y los archivos de la v{{version}}. Los archivos añadidos después de la v{{version}} se quitan de la habilidad, pero se conservan en el historial de versiones.",
+        "view": "Ver",
+        "viewLabel": "Ver v{{version}}",
+        "viewTitle": "Instrucciones de la v{{version}}",
+        "viewError": "No se ha podido cargar esta versión"
       },
       "import": {
         "title": "Importar una Skill",
@@ -6435,10 +6476,11 @@
         "originalName": "Nombre original: {{name}}",
         "resourceCount_one": "{{count}} recurso",
         "resourceCount_other": "{{count}} recursos",
-        "skippedBinary_one": "Se ha omitido {{count}} archivo binario (todavía no se admite)",
-        "skippedBinary_other": "Se han omitido {{count}} archivos binarios (todavía no se admiten)",
         "resourceCount_many": "{{count}} de recursos",
-        "skippedBinary_many": "Se han omitido {{count}} de archivos binarios (todavía no se admiten)"
+        "skippedBinary_one": "No se ha importado {{count}} archivo. Consulta las advertencias.",
+        "skippedBinary_many": "No se han importado {{count}} de archivos. Consulta las advertencias.",
+        "skippedBinary_other": "No se han importado {{count}} archivos. Consulta las advertencias.",
+        "filesLabel": "Archivos del paquete"
       },
       "candidates": {
         "title": "Skills candidatas pendientes",
