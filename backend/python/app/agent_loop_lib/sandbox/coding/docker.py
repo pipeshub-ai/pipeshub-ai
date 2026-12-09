@@ -130,12 +130,13 @@ __all__ = ["DockerCodingSandbox"]
 logger = logging.getLogger(__name__)
 
 _ENTRY_FILES: dict[CodingLanguage, str] = {"typescript": "main.ts", "python": "main.py"}
-# `npx tsx` (not the local sandbox's bootstrap-and-run-a-binary approach):
-# the sandbox image is expected to ship a global Node/npx/tsx toolchain, so
-# there is no per-sandbox TypeScript runtime bootstrap step here — matching
-# the existing `docker_executor.py`'s behavior exactly.
+# The image's own `tsx` (not the local sandbox's bootstrap-and-run-a-binary approach):
+# the sandbox image ships a global Node/tsx toolchain, so there is no per-sandbox
+# TypeScript runtime bootstrap step here — matching `docker_executor.py`. Not
+# `npx tsx`: npx puts the directory of `node` first on PATH, so a program that runs
+# `python3` could get another Python than a Python run does.
 _RUN_COMMANDS: dict[CodingLanguage, str] = {
-    "typescript": "npx tsx {file}",
+    "typescript": "tsx {file}",
     "python": "python3 {file}",
 }
 _LISTING_IGNORED_DIRS = {"node_modules", "deps_python", "__pycache__", ".git"}
@@ -1365,7 +1366,14 @@ class DockerCodingSandbox(CodingSandboxBackend):
             raise
 
     def _run_env(self, *, has_py_deps: bool, has_node_deps: bool) -> dict[str, str]:
-        env = {"OUTPUT_DIR": "/output", "WORKSPACE_DIR": f"/src/{WORKSPACE_DIR_NAME}"}
+        # Math libraries start one thread per host CPU, not per CPU the container may use: on a big host a numpy
+        # import (openpyxl pulls it in) in two processes passes the container's process limit and fails to start.
+        threads = str(max(1, math.ceil(self._cpu_limit)))
+        env = {
+            "OUTPUT_DIR": "/output", "WORKSPACE_DIR": f"/src/{WORKSPACE_DIR_NAME}",
+            "OMP_NUM_THREADS": threads, "OPENBLAS_NUM_THREADS": threads, "MKL_NUM_THREADS": threads,
+            "NUMEXPR_NUM_THREADS": threads,
+        }
         if has_py_deps:
             env["PYTHONPATH"] = "/deps"
         node_paths: list[str] = []
