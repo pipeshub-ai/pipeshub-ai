@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi.responses import JSONResponse
 
 from app.agents.agent_loop.protocol.agui import AGUIEventType
+from app.core.org_context import spawn_in_request
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
@@ -204,7 +205,11 @@ async def _close_within_allowance(aclose: Callable[[], Awaitable[Any]]) -> None:
     runs as a task: past the allowance it is left to finish in the background. A close
     that fails is logged, so the outcome already chosen still goes back.
     """
-    close = asyncio.ensure_future(aclose())
+    async def _close() -> None:
+        # An async generator's `aclose()` is an awaitable, not a coroutine a task can run directly.
+        await aclose()
+
+    close = spawn_in_request(_close(), name="chat.run_close")
     done, _ = await asyncio.wait({close}, timeout=DEADLINE_CLOSE_TIMEOUT_S)
     if not done:
         _PENDING_CLOSES.add(close)

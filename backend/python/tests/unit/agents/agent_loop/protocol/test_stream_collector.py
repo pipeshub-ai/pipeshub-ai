@@ -238,28 +238,49 @@ class TestRunDeadline:
         assert outcome.error is not None
         assert outcome.error["code"] == "timeout"
 
-    async def test_a_close_that_keeps_tearing_down_after_cancellation_does_not_hold_the_reply(
+    async def test_a_close_that_keeps_tearing_down_does_not_hold_the_reply(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        release_teardown = asyncio.Event()
         teardown_done = asyncio.Event()
 
-        class _CloseIgnoresCancel(_StallsAfter):
+        class _SlowClose(_StallsAfter):
             async def aclose(self) -> None:
-                try:
-                    await asyncio.Event().wait()
-                except asyncio.CancelledError:
-                    # A teardown that goes on after it is cancelled (producer and sandbox cleanup).
-                    await asyncio.sleep(0.5)
-                    teardown_done.set()
+                # A teardown that goes on even when cancelled (producer and sandbox cleanup).
+                while not release_teardown.is_set():
+                    try:
+                        await release_teardown.wait()
+                    except asyncio.CancelledError:
+                        continue
+                teardown_done.set()
 
         monkeypatch.setattr(stream_collector, "DEADLINE_CLOSE_TIMEOUT_S", 0.05)
-        stream = _CloseIgnoresCancel(_frame("STEP_STARTED", {}))
+        stream = _SlowClose(_frame("STEP_STARTED", {}))
 
-        outcome = await asyncio.wait_for(collect_stream_outcome(stream, deadline_s=0.05), timeout=0.4)
+        outcome = await asyncio.wait_for(collect_stream_outcome(stream, deadline_s=0.05), timeout=5)
 
+        # The reply came back while the teardown was still going on.
         assert outcome.error is not None
         assert outcome.error["code"] == "timeout"
         assert not teardown_done.is_set()
+        release_teardown.set()
+        await asyncio.wait_for(teardown_done.wait(), timeout=5)
+
+    async def test_an_async_generator_stream_is_closed_after_the_deadline(self) -> None:
+        closed = asyncio.Event()
+
+        async def _generator() -> AsyncIterator[str]:
+            try:
+                yield _frame("STEP_STARTED", {})
+                await asyncio.Event().wait()
+            finally:
+                closed.set()
+
+        outcome = await asyncio.wait_for(collect_stream_outcome(_generator(), deadline_s=0.05), timeout=5)
+
+        assert outcome.error is not None
+        assert outcome.error["code"] == "timeout"
+        assert closed.is_set()
 
     async def test_a_close_that_fails_after_the_deadline_keeps_the_504(self) -> None:
         class _CloseFails(_StallsAfter):
