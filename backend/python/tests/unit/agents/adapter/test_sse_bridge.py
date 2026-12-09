@@ -944,6 +944,7 @@ class TestRunAgentLoopStream:
         ):
             _ = [chunk async for chunk in run_agent_loop_stream(**self._base_kwargs(), chat_profile=profile)]
 
+        assert seen.get("org_id") == "org-1", "the run reached the factory"
         if profile.private:
             assert seen[PROFILE_STATE_KEY] is profile
         else:
