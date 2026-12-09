@@ -4854,17 +4854,20 @@
       "accessCheck": {
         "open": "Comprobar el acceso de una persona",
         "title": "Comprobar el acceso de una persona",
-        "description": "Compruebe si una persona puede leer un registro de este conector y, si no, por qué.",
+        "description": "Compruebe si una persona puede leer un elemento de este conector y, si no, por qué.",
         "personLabel": "Persona",
-        "personPlaceholder": "Elegir una persona",
+        "personPlaceholder": "Buscar por nombre o correo",
         "peopleLoading": "Cargando personas...",
+        "peopleNoMatches": "Nadie coincide con ese nombre o correo.",
+        "peopleMore": "Se muestran {{shown}} de {{total}}. Siga escribiendo un nombre o un correo para acotar la lista.",
+        "peopleMatches": "Personas que coinciden",
         "peopleFailed": "No pudimos cargar la lista de personas.",
-        "recordLabel": "Registro",
-        "recordHint": "Busque por nombre o pegue el ID de un registro. La búsqueda solo muestra registros que usted puede abrir.",
+        "recordLabel": "Elemento",
+        "recordHint": "Busque por nombre o pegue un ID de elemento. La búsqueda solo muestra elementos que puede abrir.",
         "recordSearching": "Buscando...",
-        "recordSearchFailed": "La búsqueda falló. Aún puede pegar el ID de un registro.",
-        "recordNoMatches": "Ningún registro que pueda abrir coincide. Aún puede pegar el ID de un registro.",
-        "recordMatches": "Registros encontrados",
+        "recordSearchFailed": "La búsqueda falló. Aún puede pegar un ID de elemento.",
+        "recordNoMatches": "No coincide nada que pueda abrir. Aun así puede pegar un ID de elemento.",
+        "recordMatches": "Elementos encontrados",
         "check": "Comprobar",
         "checking": "Comprobando...",
         "close": "Cerrar",
@@ -4874,20 +4877,20 @@
         "pathLabel": "Ubicación: {{path}}",
         "reference": "Referencia: {{ref}} (facilítela al soporte si el motivo parece incorrecto)",
         "verdict": {
-          "granted": "{{name}} puede ver este registro.",
-          "denied": "{{name}} no puede ver este registro."
+          "granted": "{{name}} puede ver este elemento.",
+          "denied": "{{name}} no puede ver este elemento."
         },
         "reason": {
           "granted": "Si no aparece en la búsqueda, puede que aún no esté indexado o que el conector siga sincronizando.",
           "not_linked": "{{name}} no tiene ninguna cuenta vinculada a este conector.",
           "no_grant": "Nada en {{container}} da acceso a {{name}}.",
           "restricted_container": "{{container}} está limitado a otras personas.",
-          "item_restricted": "Este registro tiene su propio límite y {{name}} no está incluido.",
-          "parent_not_readable": "{{name}} no puede abrir un elemento superior que este registro necesita.",
-          "pending_rewrite": "La carpeta de este registro se está actualizando.",
+          "item_restricted": "Este elemento tiene su propio límite y {{name}} no está incluido.",
+          "parent_not_readable": "{{name}} no puede abrir un elemento superior del que depende este elemento.",
+          "pending_rewrite": "La carpeta de este elemento se está actualizando.",
           "syncing": "El conector no ha terminado de sincronizar esta parte.",
           "scheme_unreadable": "El conector no puede leer las reglas de acceso de esta área, por lo que está oculta para todos.",
-          "deleted_at_source": "Este registro se eliminó en el origen.",
+          "deleted_at_source": "Este elemento se eliminó en el origen.",
           "unexplained": "No podemos mostrar el motivo."
         },
         "next": {
@@ -4904,11 +4907,11 @@
         },
         "errors": {
           "failed": "No pudimos comprobarlo. Inténtelo de nuevo.",
-          "notFound": "No encontramos esa persona o ese registro en este conector.",
+          "notFound": "No encontramos esa persona o ese elemento en este conector.",
           "rateLimited": "Demasiadas comprobaciones. Inténtelo de nuevo en un minuto."
         },
         "peopleRetry": "Reintentar",
-        "askedAbout": "Sobre el registro {{record}}"
+        "askedAbout": "Sobre {{record}}"
       },
       "access": {
         "title": "Acceso",
