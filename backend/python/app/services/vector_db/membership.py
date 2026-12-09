@@ -985,11 +985,11 @@ async def _sync_vector_membership_locked(
 
 
 async def _resolve_and_write_membership(
-    vector_db,
+    vector_db,  # noqa: ANN001 - as the functions around it: an IVectorDBService, a graph provider and a logger
     locator: CollectionLocator,
-    graph_provider,
+    graph_provider,  # noqa: ANN001
     virtual_record_id: str,
-    logger,
+    logger,  # noqa: ANN001
     org_id: str,
     expected: BoundMembership | None,
     written_collection: str | None,
