@@ -244,7 +244,7 @@ class TestRunDeadline:
         await asyncio.wait_for(asyncio.wait({close}), timeout=5)
         assert not stream_collector._PENDING_CLOSES
 
-    async def test_a_close_that_fails_after_its_allowance_is_logged_by_type_and_retired(
+    async def test_a_close_that_fails_after_its_allowance_is_logged_without_its_text_and_retired(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
     ) -> None:
         release_close = asyncio.Event()
@@ -267,7 +267,8 @@ class TestRunDeadline:
 
         failed = [r for r in caplog.records if r.getMessage() == "chat.run_close_failed"]
         assert len(failed) == 1
-        assert failed[0].error == "OSError"
+        assert (failed[0].error_type, failed[0].outcome, failed[0].levelno) == ("OSError", "failure", logging.WARNING)
+        assert failed[0].error_message is None
         assert "10.0.0.7" not in caplog.text
         assert not stream_collector._PENDING_CLOSES
 

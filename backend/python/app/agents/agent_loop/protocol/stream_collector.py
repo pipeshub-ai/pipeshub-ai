@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 
 from app.agents.agent_loop.protocol.agui import AGUIEventType
 from app.core.org_context import spawn_in_request
+from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
@@ -200,16 +201,14 @@ _PENDING_CLOSES: set[asyncio.Task[Any]] = set()
 
 
 def _close_finished(close: asyncio.Task[Any]) -> None:
-    """Retire a close, in time or late: a failure is logged by type, so asyncio never reports it unretrieved."""
+    """Retire a close, in time or late: a failure is logged without its text, so asyncio never reports it unretrieved."""
     _PENDING_CLOSES.discard(close)
     if close.cancelled():
         return
     error = close.exception()
     if error is not None:
-        log_event(
-            logger, "chat.run_close_failed", level=logging.WARNING,
-            error=type(error).__name__,
-        )
+        # A warning: the reply was already chosen; the text can echo what the run was sent.
+        log_failure(logger, "chat.run_close_failed", error, level=logging.WARNING, include_error_text=False)
 
 
 async def _close_within_allowance(aclose: Callable[[], Awaitable[Any]]) -> None:
