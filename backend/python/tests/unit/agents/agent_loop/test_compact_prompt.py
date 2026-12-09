@@ -168,3 +168,13 @@ class TestProjectInstructions:
         [line] = [r for r in caplog.records if r.getMessage() == "compact_prompt.project_instructions_cut"]
         assert line.kept_tokens <= PROJECT_INSTRUCTIONS_MAX_TOKENS
         assert "Falcon" not in caplog.text
+
+
+class TestResponseLanguage:
+    def test_a_workspace_language_wins_over_the_questions(self) -> None:
+        prompt = CompactPromptBuilder(None, None, "German").build(None, None, None, [], {})  # type: ignore[arg-type]
+        assert prompt.startswith(COMPACT_SYSTEM_PROMPT)
+        assert "## Response Language\nWrite every answer to the user in German" in prompt
+
+    def test_without_one_the_prompt_is_unchanged(self) -> None:
+        assert CompactPromptBuilder().build(None, None, None, [], {}) == COMPACT_SYSTEM_PROMPT  # type: ignore[arg-type]

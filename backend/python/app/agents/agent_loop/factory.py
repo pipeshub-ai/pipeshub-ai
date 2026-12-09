@@ -1138,7 +1138,9 @@ class PipesHubAgentFactory:
             tool_names = grant_profile_tools(tool_registry, chat_profile.tools, compact_schemas=chat_profile.compact)
             tool_disclosure, pinned_toolsets = "eager", []
         if chat_profile.compact:
-            prompt_builder = CompactPromptBuilder(context.custom_instructions, context.project_instructions)
+            prompt_builder = CompactPromptBuilder(
+                context.custom_instructions, context.project_instructions, context.response_language,
+            )
 
         spec = AgentSpec(
             name="pipeshub-agent",

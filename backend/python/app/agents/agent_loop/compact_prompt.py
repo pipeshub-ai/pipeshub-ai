@@ -92,9 +92,22 @@ def _within(text: str, max_tokens: int) -> str:
     return text[:low]
 
 
-def compact_system_prompt(custom_instructions: str | None) -> str:
+def compact_system_prompt(custom_instructions: str | None, response_language: str | None = None) -> str:
     """The static prefix, then the org's custom instructions (the same for every turn of the org), cut to
-    `CUSTOM_INSTRUCTIONS_MAX_TOKENS`."""
+    `CUSTOM_INSTRUCTIONS_MAX_TOKENS`, then the workspace's response language when it sets one (the org's too, so the
+    block stays the same bytes for every turn of the org)."""
+    prompt = _with_custom_instructions(custom_instructions)
+    if response_language:
+        # The standard builder's words: the workspace's language wins over the question's.
+        prompt += (
+            f"\n\n## Response Language\nWrite every answer to the user in {response_language}, whatever language the "
+            "question, the sources or the other instructions above are in. Keep names, code, quotes and "
+            "citation markers as they are. Use a different language only when the user explicitly asks for one."
+        )
+    return prompt
+
+
+def _with_custom_instructions(custom_instructions: str | None) -> str:
     text = (custom_instructions or "").strip()
     if not text:
         return COMPACT_SYSTEM_PROMPT
@@ -130,8 +143,13 @@ class CompactPromptBuilder:
     """`SystemPromptBuilder` for the compact profile: one fixed text for the org, then this chat's project
     instructions, which are not shared between conversations (the volatile block)."""
 
-    def __init__(self, custom_instructions: str | None = None, project_instructions: str | None = None) -> None:
-        self._prompt = compact_system_prompt(custom_instructions)
+    def __init__(
+        self,
+        custom_instructions: str | None = None,
+        project_instructions: str | None = None,
+        response_language: str | None = None,
+    ) -> None:
+        self._prompt = compact_system_prompt(custom_instructions, response_language)
         self._project = compact_project_section(project_instructions)
 
     def build(
