@@ -37,6 +37,7 @@ on:
       - 'scripts/unit_shard_durations.json'
       - 'deployment/docker-compose/docker-compose.yml'
       - 'deployment/docker-compose/env.template'
+      - 'deployment/docker-compose/docker-compose.parsing.yml'
       # The memory-wrapper parity test runs the wrapper and compares the Helm chart's copy of it.
       - 'deployment/neo4j/**'
       - 'deployment/docker-compose/neo4j/**'

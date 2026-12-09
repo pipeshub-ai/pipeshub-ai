@@ -98,6 +98,7 @@ def send(
     *,
     params: dict[str, str] | None = None,
     body: Any = None,
+    files: dict[str, tuple[str, bytes, str]] | None = None,
     timeout: float = 60,
 ) -> Reply:
     """One request as the holder of ``token``; the status and the start of the reply."""
@@ -108,6 +109,8 @@ def send(
         kwargs["params"] = params
     if body is not None:
         kwargs["json"] = body
+    if files is not None:
+        kwargs["files"] = files
     with requests.request(method, url, **kwargs) as resp:
         text = resp.raw.read(_BODY_LIMIT, decode_content=True).decode("utf-8", "replace")
         return Reply(resp.status_code, text)

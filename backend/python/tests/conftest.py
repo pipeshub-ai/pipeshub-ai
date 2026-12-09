@@ -767,3 +767,18 @@ def mock_blob_store():
     return MagicMock()
 
 
+
+
+@pytest.fixture(autouse=True)
+def skill_blobs() -> Iterator[object]:
+    """Skill files live in blob storage (`resource_blobs.py`); a test keeps them in memory. Ask for this fixture to
+    look at what was stored."""
+    from app.agents.agent_loop.skills.resource_blobs import (
+        configure_skill_resource_blobs,
+    )
+    from tests.support.skill_blobs import InMemorySkillResourceBlobs
+
+    blobs = InMemorySkillResourceBlobs()
+    configure_skill_resource_blobs(blobs)
+    yield blobs
+    configure_skill_resource_blobs(None)
