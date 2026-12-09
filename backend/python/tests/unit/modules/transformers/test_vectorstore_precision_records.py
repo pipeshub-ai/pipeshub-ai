@@ -29,7 +29,8 @@ ORG, VRID = "o1", "vr-1"
 class _Server(EmbeddingServerEmbeddings):
     def __init__(self, precision: str) -> None:
         self.model = "m"
-        self.aembed_documents_witnessed = AsyncMock(side_effect=lambda texts, **_k: ([[0.1, 0.2] for _ in texts], precision, False))
+        # One vector per text, as the server answers: a short answer is refused and re-embedded one text at a time.
+        self.aembed_documents_witnessed = AsyncMock(side_effect=lambda texts, **_: ([[0.1, 0.2] for _ in texts], precision, False))
 
     def bulk_gate(self):  # noqa: ANN202
         return None

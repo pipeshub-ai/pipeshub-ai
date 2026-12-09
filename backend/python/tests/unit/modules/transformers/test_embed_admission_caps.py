@@ -225,37 +225,30 @@ def test_the_key_limits_are_read_once_when_choosing_the_limiter(monkeypatch: pyt
 
 
 async def test_the_wait_the_window_learns_is_the_bucket_wait_without_the_byte_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two seconds waiting for local buffer bytes, a quarter of a second in the key's queue: the binding test reads the quarter. Mutation:
+    the sample is the whole wait (2.25 s), and a local buffer wait keeps the window from growing while the bucket admits at once."""
+    from app.services.llm_gateway.embed_window import EmbedWindow
+
     now = [100.0]
-    learned: list[float] = []
-
-    class Window:
-        clock = staticmethod(lambda: now[0])
-
-        def live_due(self) -> bool:
-            return False
-
-        def note_reserved(self, nbytes: int) -> None:
-            pass
-
-        def note_admitted(self, wait_s: float, cost: Any = None) -> None:  # noqa: ANN401
-            learned.append(wait_s)
+    window = EmbedWindow(clock=lambda: now[0], capacity=lambda: 1 << 30)
 
     class Budget:
         async def reserve(self, n: int) -> Any:  # noqa: ANN401 - the reservation stand-in
-            now[0] += 2.0  # two seconds waiting for local buffer bytes
+            now[0] += 2.0
             return type("R", (), {"release": lambda self: None})()
 
     class Bucket:
         async def admit(self, cost: Cost, *, allowance: Any) -> Ticket:  # noqa: ANN401
-            now[0] += 0.25  # a quarter of a second in the key's queue
+            now[0] += 0.25
             return Ticket(BucketKey("caps"), 1, cost, 0.0)
 
     adapter = type("A", (), {"key": BucketKey("caps"), "limits": RateLimits(rpm=60), "bucket": Bucket(), "cost": lambda self, t, e: Cost(1, 10)})()
-    monkeypatch.setattr(embed_admission, "window_for", lambda key, limits=None: Window())
+    monkeypatch.setattr(embed_admission, "window_for", lambda key, limits=None: window)
     monkeypatch.setattr(embed_admission, "vector_budget", lambda: Budget())
+    monkeypatch.setattr(window, "live_due", lambda: False)
     attempt = await embed_admission.begin_attempt(adapter, ["text"], dims=8, extra_bytes=0, slept_s=0.0)
     attempt.release()
-    assert learned == [0.25]
+    assert window._waits == [0.25]
 
 
 def test_a_refresh_that_could_not_be_posted_is_logged_as_a_classified_failure(

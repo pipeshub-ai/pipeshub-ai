@@ -94,10 +94,14 @@ class FakeGraphProvider:
         self, collection: str, filters: dict[str, Any],
         return_fields: list[str] | None = None, transaction: str | None = None, *, raise_on_error: bool = False,
     ) -> list[dict[str, Any]]:
-        return [
+        docs = [
             dict(doc) for doc in self._col(collection).values()
             if all(doc.get(k) == v for k, v in filters.items())
         ]
+        if not return_fields:
+            return docs
+        # As the providers project: the named fields only, `_key` the node's id, an absent field None.
+        return [{f: doc.get("id" if f == "_key" else f) for f in return_fields} for doc in docs]
 
     async def batch_upsert_nodes(self, nodes: list[dict[str, Any]], collection: str, transaction: str | None = None) -> bool:
         col = self._col(collection)
@@ -146,7 +150,7 @@ class FakeGraphProvider:
 
     async def update_node_fields_if_match(
         self, key: str, collection: str, updates: dict[str, Any], expected: dict[str, Any],
-        transaction: str | None = None,
+        transaction: str | None = None, *, clock_at_most: float | None = None, unset: tuple[str, ...] = (),
     ) -> bool:
         assert expected, "update_node_fields_if_match needs an expectation"
         _assert_neo4j_safe(updates, f"update_node_fields_if_match({collection})")
@@ -154,6 +158,8 @@ class FakeGraphProvider:
         if existing is None or not _holds(existing, expected):
             return False
         existing.update(updates)
+        for field in unset:
+            existing.pop(field, None)
         return True
 
     async def delete_node_if_match(
@@ -431,9 +437,9 @@ class TestNeo4jSafeEncoding:
         await store.update_skill("deploy-service", _SKILL_MD.replace("Push it.", "Push it hard."))
         assert await store.get_resource("deploy-service", "scripts/run.py") == "print('hi')"
 
-        await store.rollback("deploy-service", "1.0.0")
-        # The 1.0.0 snapshot was taken at update time — after the resource
-        # write — so rollback restores the resource along with the content.
+        await store.rollback("deploy-service", "1.0.1")
+        # Writing the file saved version 1.0.1 (a file change is a version), so rolling back to it restores the
+        # file along with the content; 1.0.0 had no file.
         assert await store.get_resource("deploy-service", "scripts/run.py") == "print('hi')"
 
     async def test_legacy_nested_resources_map_still_readable(self) -> None:
@@ -445,7 +451,9 @@ class TestNeo4jSafeEncoding:
         await store.create_skill("deploy-service", _SKILL_MD)
         # Simulate a legacy doc: inject the old map shape directly.
         doc = graph._col("agentSkills")["org-1_deploy-service"]
-        doc.pop("resourcePaths"), doc.pop("resourceContents")
+        for field in ("resourcePaths", "resourceDocIds", "resourceSizes", "resourceSha256", "resourceContentTypes",
+                      "resourceContents"):
+            doc.pop(field)
         doc["resources"] = {"scripts/old.py": "legacy content"}
 
         assert await store.get_resource("deploy-service", "scripts/old.py") == "legacy content"
@@ -497,7 +505,10 @@ class TestNeo4jSafeEncoding:
         graph = FakeGraphProvider()
         store = _store(graph)
 
-        with pytest.raises(SkillFormatError):
+        with (
+            patch("app.agent_loop_lib.modules.providers.skills.validator.MAX_RESOURCE_FILE_BYTES", 1024 * 1024),
+            pytest.raises(SkillFormatError),
+        ):
             await store.create_skill(
                 "deploy-service", _SKILL_MD,
                 resources={"assets/big.bin": "x" * (3 * 1024 * 1024)},

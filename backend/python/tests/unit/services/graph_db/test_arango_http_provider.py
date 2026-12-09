@@ -5891,6 +5891,15 @@ class TestRemoveNodesByField:
         )
         assert result == 1
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("field", ["_key", "_id", "id"])
+    async def test_a_key_field_is_refused(self, connected_provider, field) -> None:
+        with pytest.raises(ValueError, match="delete_nodes"):
+            await connected_provider.remove_nodes_by_field(
+                "virtualRecordToDocIdMapping", field, field_value="v1"
+            )
+        connected_provider.http_client.execute_aql.assert_not_awaited()
+
 
 # ===========================================================================
 # NEW TESTS: get_edges_to_node

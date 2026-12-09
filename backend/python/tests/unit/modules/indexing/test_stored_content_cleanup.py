@@ -256,20 +256,13 @@ class TestPipelineUsesTheStorageStep:
         pipeline.graph_provider.delete_nodes.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_without_the_storage_step_only_the_row_is_dropped(self):
+    async def test_without_the_storage_step_nothing_is_deleted_and_the_row_is_left_for_the_sweeper(self):
         pipeline = self._pipeline(None)
 
-        assert await pipeline._forget_virtual_record_mappings(["vr-1"]) == []
-        pipeline.graph_provider.delete_nodes.assert_awaited_once_with(keys=["vr-1"], collection=MAPPING)
+        assert await pipeline._forget_virtual_record_mappings(["vr-1", "vr-2"], org_id="org-1") == ["vr-1", "vr-2"]
 
-    @pytest.mark.asyncio
-    async def test_without_the_storage_step_the_stage_states_go_before_the_row(self) -> None:
-        pipeline = self._pipeline(None)
-
-        assert await pipeline._forget_virtual_record_mappings(["vr-1", "vr-2"], org_id="org-1") == []
-
-        pipeline.graph_provider.stage_states_delete_for_virtual_records.assert_awaited_once_with(["vr-1", "vr-2"])
-        pipeline.graph_provider.delete_nodes.assert_awaited_once_with(keys=["vr-1", "vr-2"], collection=MAPPING)
+        pipeline.graph_provider.delete_nodes.assert_not_awaited()
+        pipeline.graph_provider.stage_states_delete_for_virtual_records.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_the_storage_step_decides_whose_stage_states_go(self) -> None:
@@ -415,3 +408,48 @@ class TestStoredDocumentCleanupEvents:
         log_cleanup_publish_failure(logger, event, "KB kb-1", RuntimeError("broker down"))
 
         assert "1 uploaded file(s) stay in storage" in logger.error.call_args.args[0]
+
+
+# The stored-content cleanup is the one place a mapping row is removed for a released virtual record.
+
+
+@pytest.mark.asyncio
+async def test_the_cleanup_is_the_only_mapping_row_owner() -> None:
+    order: list[str] = []
+    cleanup, graph, blob = _cleanup(mapping_org="org-1")
+    blob.purge_virtual_record_documents = AsyncMock(side_effect=lambda *a: order.append("purge") or 1)
+    graph.stage_states_delete_for_virtual_records = AsyncMock(side_effect=lambda *a: order.append("stage_states"))
+    graph.delete_nodes = AsyncMock(side_effect=lambda **k: order.append("row") or True)
+
+    assert await cleanup.release_virtual_records(["vr-1"]) == []
+
+    assert order == ["purge", "stage_states", "row"]
+    graph.delete_nodes.assert_awaited_once_with(keys=["vr-1"], collection=MAPPING)
+    assert not hasattr(BlobStorage, "delete_storage_docs_for_vrid"), "the blob side has no row delete of its own"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_purge_keeps_the_row() -> None:
+    cleanup, graph, blob = _cleanup(purge=AsyncMock(side_effect=ConnectionError("down")))
+
+    assert await cleanup.release_virtual_records(["vr-1"]) == ["vr-1"]
+
+    graph.delete_nodes.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", [RuntimeError("graph down"), False])
+async def test_a_mapping_row_that_could_not_be_dropped_is_left_for_the_sweep(outcome) -> None:
+    cleanup, graph, blob = _cleanup()
+    if isinstance(outcome, Exception):
+        graph.delete_nodes = AsyncMock(side_effect=outcome)
+    else:
+        graph.delete_nodes = AsyncMock(return_value=outcome)
+
+    assert await cleanup.release_virtual_records(["vr-1"]) == []  # the release returns normally
+
+    assert blob.purge_virtual_record_documents.await_count == 1
+    # the sweep's next pass finds the row still there and drops it
+    graph.delete_nodes = AsyncMock(return_value=True)
+    assert await cleanup.release_virtual_records(["vr-1"]) == []
+    graph.delete_nodes.assert_awaited_once_with(keys=["vr-1"], collection=MAPPING)

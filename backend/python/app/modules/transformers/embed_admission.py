@@ -32,6 +32,7 @@ from app.services.llm_gateway.embed_window import (
 from app.services.llm_gateway.rate_bucket import AdmitAllowance, Cost, Ticket
 from app.services.spend_guard.retry_policy import MAX_TOTAL_SLEEP_S
 from app.utils.error_class import log_failure
+from app.utils.indexing_timing import note_embed_started
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Sequence
@@ -157,26 +158,30 @@ async def begin_attempt(
             holder[0].release()
             holder[0] = None
 
-    allowance = AdmitAllowance(
-        limit_s=max(0.0, MAX_TOTAL_SLEEP_S - slept_s), single=len(texts) == 1, release=give, reacquire=take,
-    )
     if progress is not None:
         progress.pause()
+    # The window's clock, not the loop's: the byte wait, the bucket wait and the total are then one measurement on one clock.
+    clock = window.clock
+    started = clock()
     try:
         await take()
+        window.note_byte_wait(clock() - started)
         if not bytes_held:
             window.note_reserved(nbytes)
-        # The wait the window learns from is the bucket's alone: a wait for local buffer bytes says nothing about the provider's rate.
-        started = window.clock()
         try:
-            ticket = await adapter.bucket.admit(cost, allowance=allowance)
+            with window.bucket_wait() as waiting:
+                allowance = AdmitAllowance(
+                    limit_s=max(0.0, MAX_TOTAL_SLEEP_S - slept_s), single=len(texts) == 1, release=give,
+                    reacquire=lambda: waiting.bytes_again(take),
+                )
+                ticket = await adapter.bucket.admit(cost, allowance=allowance)
         except BaseException:
             await give()
             raise
     finally:
         if progress is not None:
             progress.resume()
-    window.note_admitted(window.clock() - started, cost)
+    window.note_admitted(clock() - started, cost, bucket_wait_s=waiting.seconds)
     slot = _SLOT.get()
     if slot is not None:
         slot.admitted()
@@ -328,6 +333,7 @@ async def embed_images_admitted(
         ok = False
         try:
             with rate.admission_scope(ticket):
+                note_embed_started()
                 out = await provider.embed_images(part)
             ok = True
         except Exception as e:
