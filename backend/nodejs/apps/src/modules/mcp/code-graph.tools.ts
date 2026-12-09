@@ -130,9 +130,64 @@ const repoRequired = repo
   .unwrap()
   .describe('Repo `owner/name` from pipeshub_code_repos.');
 
-// "40-80", and the "[40, 80]" models often send instead: a turn lost to a
-// validation error costs more than accepting it.
-const LINE_RANGE = /^\[?\s*\d+\s*[-,]\s*\d+\s*\]?$/;
+// "40-80", one line "40", and the "[40, 80]" / "40:80" models often send
+// instead: a turn lost to a validation error costs more than accepting it.
+const LINE_RANGE = /^\[?\s*\d+\s*(?:[-,:]\s*\d+\s*)?\]?$/;
+
+/** A LINE_RANGE value as the query service's "a-b"; one line N is "N-N". */
+function normalizeLines(lines: string): string {
+  const [first, last = first] = lines.match(/\d+/g) ?? [];
+  return [first, last].join('-');
+}
+
+type CodeBlock = {
+  code?: unknown;
+  start_line?: unknown;
+  qualified_name?: unknown;
+};
+
+/**
+ * A read result as plain source with a line-number gutter, then its metadata
+ * as JSON. Code inside a JSON string reaches the model escaped (`\n`, `\"`)
+ * and unnumbered, and patches retyped from it did not apply. Undefined (so
+ * plain JSON) for a result without numbered code, such as an error or a note.
+ */
+function renderRead(data: Record<string, unknown>): string | undefined {
+  const symbol = typeof data.code === 'string';
+  const blocks = (
+    symbol ? [data] : Array.isArray(data.blocks) ? data.blocks : []
+  ) as CodeBlock[];
+  if (
+    blocks.length === 0 ||
+    !blocks.every(
+      (b) => typeof b.code === 'string' && Number.isInteger(b.start_line),
+    )
+  ) {
+    return undefined;
+  }
+  const sections = blocks.map((b) => {
+    const first = b.start_line as number;
+    // A span's text can end with the newline of its last line; that is no further line.
+    const lines = (b.code as string).replace(/\n$/, '').split('\n');
+    const last = first + lines.length - 1;
+    const width = String(last).length;
+    const name =
+      typeof b.qualified_name === 'string' ? `${b.qualified_name} ` : '';
+    const body = lines.map(
+      (line, i) => `${String(first + i).padStart(width)}\t${line}`,
+    );
+    return [`${name}lines ${String(first)}-${String(last)}:`, ...body].join(
+      '\n',
+    );
+  });
+  const meta = symbol
+    ? { ...data, code: undefined }
+    : { ...data, blocks: blocks.map((b) => ({ ...b, code: undefined })) };
+  return (
+    'Source (each line is its number, a tab, then the line as stored):\n\n' +
+    `${sections.join('\n\n')}\n\n${JSON.stringify(meta)}`
+  );
+}
 
 // A non-empty list can be incomplete too: agents took a short caller list as the whole answer.
 const COVERAGE =
@@ -169,6 +224,7 @@ async function call(
   method: HttpMethod,
   path: string,
   body?: Record<string, unknown>,
+  render?: (data: Record<string, unknown>) => string | undefined,
 ): Promise<ToolResult> {
   // AIServiceCommand adds the current request id itself.
   const headers: Record<string, string> = {
@@ -201,7 +257,12 @@ async function call(
     }
     const failed = response.statusCode >= 400 || 'error' in data;
     return {
-      content: [{ type: 'text', text: JSON.stringify(data) }],
+      content: [
+        {
+          type: 'text',
+          text: (failed ? undefined : render?.(data)) ?? JSON.stringify(data),
+        },
+      ],
       ...(failed ? { isError: true } : {}),
     };
   } catch (error: unknown) {
@@ -426,12 +487,18 @@ export function registerCodeGraphToolDefinitions(
       annotations: READ_ONLY,
     },
     async (args) =>
-      call(deps, HttpMethod.POST, '/read', {
-        ...args,
-        ...(typeof args.lines === 'string'
-          ? { lines: args.lines.match(/\d+/g)?.join('-') }
-          : {}),
-      }),
+      call(
+        deps,
+        HttpMethod.POST,
+        '/read',
+        {
+          ...args,
+          ...(typeof args.lines === 'string'
+            ? { lines: normalizeLines(args.lines) }
+            : {}),
+        },
+        renderRead,
+      ),
   );
 
   server.registerTool(
