@@ -28,7 +28,7 @@ from app.exceptions.indexing_exceptions import (
 from app.models.entities import FIELDS_ONLY_RECORD_TYPES
 from app.modules.indexing.connector_off_events import SameBytesSkipPending
 from app.services.graph_db.interface.graph_db_provider import (
-    promoted_duplicate_extraction_status,
+    copy_enrichment_fields,
 )
 from app.services.messaging.config import (
     IndexingEvent,
@@ -2595,7 +2595,7 @@ class TestAlreadyIndexed:
 
         handler.event_processor.on_event.assert_called_once()
         gp.update_queued_duplicates_status.assert_awaited_once_with(
-            "r1", ProgressStatus.COMPLETED.value, "vr1"
+            "r1", ProgressStatus.COMPLETED.value, "vr1", entities_owed=False
         )
 
 
@@ -2771,12 +2771,10 @@ class TestAlreadyIndexed:
             return True
 
         async def promote(record_id, status, vrid=None, *_a, **_k) -> int:
-            extraction = promoted_duplicate_extraction_status(status, rows[record_id])
-            if extraction is None:
-                return 0
+            fields = copy_enrichment_fields(status, rows[record_id], 0)
             queued = [r for k, r in rows.items() if k != record_id and r.get("indexingStatus") == ProgressStatus.QUEUED.value]
             for r in queued:
-                r.update(indexingStatus=status, virtualRecordId=vrid, extractionStatus=extraction)
+                r.update(indexingStatus=status, virtualRecordId=vrid, **fields)
             return len(queued)
 
         gp.get_document = AsyncMock(side_effect=get_document)
@@ -2903,12 +2901,10 @@ class TestReleasingQueuedCopies:
             if state["promotion_fails"]:
                 state["promotion_fails"] -= 1
                 return -1
-            extraction = promoted_duplicate_extraction_status(status, rows[record_id])
-            if extraction is None:
-                return 0
+            fields = copy_enrichment_fields(status, rows[record_id], 0)
             queued = [r for k, r in rows.items() if k != record_id and r.get("indexingStatus") == ProgressStatus.QUEUED.value]
             for r in queued:
-                r.update(indexingStatus=status, virtualRecordId=vrid, extractionStatus=extraction)
+                r.update(indexingStatus=status, virtualRecordId=vrid, **fields)
             return len(queued)
 
         gp.get_document = AsyncMock(side_effect=get_document)
@@ -2962,7 +2958,9 @@ class TestReleasingQueuedCopies:
         assert rows["r1"]["indexingStatus"] == ProgressStatus.COMPLETED.value, "still searchable"
         assert rows["r1"]["extractionStatus"] == ProgressStatus.FAILED.value
         assert rows["copy"]["indexingStatus"] == ProgressStatus.COMPLETED.value
-        assert rows["copy"]["extractionStatus"] == ProgressStatus.FAILED.value
+        # Searchable now; it owes the outcome the revision's follower writes (it never copies the twin's).
+        assert rows["copy"]["extractionStatus"] == ProgressStatus.NOT_STARTED.value
+        assert rows["copy"]["classifyOwed"] is True
 
     @pytest.mark.asyncio
     async def test_a_blip_on_the_last_attempts_check_never_fails_a_searchable_record(self) -> None:
@@ -4583,7 +4581,7 @@ class TestProcessEventErrors:
             events = await _collect_events(handler, EventTypes.NEW_RECORD.value, payload)
 
         gp.update_queued_duplicates_status.assert_awaited_once_with(
-            "r1", ProgressStatus.COMPLETED.value, "vr1"
+            "r1", ProgressStatus.COMPLETED.value, "vr1", entities_owed=False
         )
 
     @pytest.mark.asyncio
@@ -4625,7 +4623,7 @@ class TestProcessEventErrors:
             await _collect_events(handler, EventTypes.NEW_RECORD.value, payload)
 
         gp.update_queued_duplicates_status.assert_awaited_once_with(
-            "r1", ProgressStatus.EMPTY.value, "vr1"
+            "r1", ProgressStatus.EMPTY.value, "vr1", entities_owed=False
         )
 
     @pytest.mark.asyncio
@@ -4897,7 +4895,7 @@ class TestReconcilePromotedDuplicates:
             "indexingStatus": ProgressStatus.COMPLETED.value,
             "mimeType": "application/pdf",
         }
-        gp.get_document = AsyncMock(side_effect=[record_initial, record_final])
+        gp.get_document = AsyncMock(side_effect=[record_initial, record_final, record_final])
         gp.update_queued_duplicates_status = AsyncMock(return_value=promoted)
         handler._reconcile_promoted_duplicates = AsyncMock()
 
@@ -5063,7 +5061,7 @@ class TestReconcilePendingFlag:
     def _flag_writes(gp) -> list:
         return [
             c.args[2][DUPLICATE_RECONCILE_PENDING_FIELD]
-            for c in gp.update_node.await_args_list
+            for c in [*gp.update_node.await_args_list, *gp.update_node_fields_if_match.await_args_list]
             if DUPLICATE_RECONCILE_PENDING_FIELD in c.args[2]
         ]
 
@@ -5139,7 +5137,8 @@ class TestReconcilePendingFlag:
 
         await handler._reconcile_pending_duplicates("r1", "vr1")
 
-        gp.update_node_fields_if_match.assert_not_awaited()
+        # Only the token-fenced clear: no re-arm write (which would set the flag).
+        gp.update_node_fields_if_match.assert_awaited_once()
         assert self._flag_writes(gp) == [False]
 
     @pytest.mark.asyncio
@@ -5160,6 +5159,7 @@ class TestReconcilePendingFlag:
         handler = _make_handler()
         gp = handler.event_processor.graph_provider
         gp.update_node = AsyncMock(side_effect=RuntimeError("graph down"))
+        gp.update_node_fields_if_match = AsyncMock(side_effect=RuntimeError("graph down"))
         gp.write_attempt_start = attempt_start_via(gp)
         handler._reconcile_promoted_duplicates = AsyncMock(return_value=True)
 
@@ -7374,6 +7374,43 @@ class TestAParseSlotWaitIsHandedBack:
             with pytest.raises(Exception) as raised:
                 await _collect_events(handler, EventTypes.NEW_RECORD.value, payload)
         self._assert_handed_back(handler, raised)
+
+
+class TestReleaseTriggers:
+    """The index-end release reconciles only when something was promoted or a flag is set; no copy event does."""
+
+    @staticmethod
+    def _handler(record: dict, promoted: int) -> tuple:
+        handler = _make_handler()
+        gp = handler.event_processor.graph_provider
+        gp.get_document = AsyncMock(return_value=record)
+        gp.update_queued_duplicates_status = AsyncMock(return_value=promoted)
+        gp.get_records_by_virtual_record_id = AsyncMock(return_value=["r1", "copy"])
+        handler._reconcile_pending_duplicates = AsyncMock()
+        handler.request_code_edge_builds_for_copies = AsyncMock()
+        return handler, gp
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("extra", [{}, {"classifyOwed": True, "extractionStatus": "NOT_STARTED"}], ids=["twin", "owing-copy"])
+    async def test_nothing_promoted_and_no_flag_reconciles_nothing(self, extra: dict) -> None:
+        record = {"_key": "r1", "indexingStatus": "COMPLETED", "virtualRecordId": "vr1", **extra}
+        handler, gp = self._handler(record, promoted=0)
+
+        await handler._release_queued_copies("r1")
+
+        handler._reconcile_pending_duplicates.assert_not_awaited()
+        gp.get_records_by_virtual_record_id.assert_not_awaited()  # `_has_copies` belongs to the classify end only
+
+    @pytest.mark.asyncio
+    async def test_a_promotion_or_a_standing_flag_reconciles_once(self) -> None:
+        record = {"_key": "r1", "indexingStatus": "COMPLETED", "virtualRecordId": "vr1"}
+        handler, _ = self._handler(record, promoted=2)
+        await handler._release_queued_copies("r1")
+        handler._reconcile_pending_duplicates.assert_awaited_once_with("r1", "vr1")
+
+        handler, _ = self._handler({**record, DUPLICATE_RECONCILE_PENDING_FIELD: True}, promoted=0)
+        await handler._release_queued_copies("r1")
+        handler._reconcile_pending_duplicates.assert_awaited_once_with("r1", "vr1")
 
 
 class TestTrashCleanupPublisher:
