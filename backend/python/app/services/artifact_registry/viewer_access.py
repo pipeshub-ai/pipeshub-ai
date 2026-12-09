@@ -1,4 +1,4 @@
-"""Whether a reader who does not own an artifact may see it (SS0).
+"""Whether a reader may see an artifact (SS0): its owner always, anyone else as follows.
 
 An artifact shown in a conversation someone else owns is shown only when its
 provenance is known and the reader can read every source record in it, through
@@ -16,6 +16,7 @@ operator's PostgreSQL), stays unknown, so hidden.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections import Counter
 from typing import TYPE_CHECKING, Any, Protocol, cast
@@ -33,6 +34,9 @@ if TYPE_CHECKING:
     from .models import Actor
 
 logger = logging.getLogger(__name__)
+
+# Owner edges read at once by one `decide`: a page shows few artifacts, and only the ones it would hide are asked about.
+_OWNER_CHECKS = 8
 
 __all__ = [
     "ArtifactProvenanceSource",
@@ -92,36 +96,52 @@ class ArtifactViewerAccess:
                 statuses[aid] = "unresolved"
             else:
                 statuses[aid] = "readable" if sources <= readable else "denied"
+        # The artifact's owner (who asked the run that made it) always sees it, as `may_stream` streams it: in a chat
+        # someone else owns their own answers are read through this check too, and a file never hides from its asker.
+        owned = await self._owned(actor, [aid for aid in in_org if statuses[aid] != "readable"])
+        for aid in owned:
+            statuses[aid] = "readable"
         counts = Counter(statuses.values())
         logger.info(
-            "artifacts.viewer_access_checked requested=%d readable=%d denied=%d unresolved=%d unknownProvenance=%d",
+            "artifacts.viewer_access_checked requested=%d readable=%d denied=%d unresolved=%d unknownProvenance=%d"
+            " owner=%d",
             len(wanted),
             counts["readable"],
             counts["denied"],
             counts["unresolved"],
             len(in_org) - len(known),
+            len(owned),
         )
         return statuses
 
     async def may_stream(self, actor: Actor, artifact_id: str) -> bool:
         """The artifact's owner always; anyone else only when `decide` finds it readable."""
-        if await self._is_owner(actor, artifact_id):
+        if await self._owned(actor, [artifact_id]):
             return True
         return (await self.decide(actor, [artifact_id])).get(artifact_id) == "readable"
 
-    async def _is_owner(self, actor: Actor, artifact_id: str) -> bool:
+    async def _owned(self, actor: Actor, artifact_ids: Sequence[str]) -> list[str]:
+        """Those of `artifact_ids` the actor holds the OWNER edge on; none when the actor cannot be resolved."""
+        if not artifact_ids:
+            return []
         try:
             user_key = await AccessPolicy(self._graph).resolve_user_key(actor)
         except ArtifactNotFoundError:
-            return False
-        edge = await self._graph.get_edge(
-            from_id=user_key,
-            from_collection=CollectionNames.USERS.value,
-            to_id=artifact_id,
-            to_collection=CollectionNames.RECORDS.value,
-            collection=CollectionNames.PERMISSION.value,
-        )
-        return bool(edge) and edge.get("role") == "OWNER"
+            return []
+        gate = asyncio.Semaphore(_OWNER_CHECKS)
+
+        async def edge_to(artifact_id: str) -> dict[str, Any] | None:
+            async with gate:
+                return await self._graph.get_edge(
+                    from_id=user_key,
+                    from_collection=CollectionNames.USERS.value,
+                    to_id=artifact_id,
+                    to_collection=CollectionNames.RECORDS.value,
+                    collection=CollectionNames.PERMISSION.value,
+                )
+
+        edges = await asyncio.gather(*(edge_to(aid) for aid in artifact_ids))
+        return [aid for aid, edge in zip(artifact_ids, edges, strict=True) if edge and edge.get("role") == "OWNER"]
 
 
 def artifact_viewer_access(graph_provider: Any) -> ArtifactViewerAccess:  # noqa: ANN401 - IGraphDBProvider
