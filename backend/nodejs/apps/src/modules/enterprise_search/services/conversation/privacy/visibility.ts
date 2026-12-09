@@ -147,6 +147,13 @@ export interface RowVerdict {
    */
   basis?: 'label' | 'asker' | 'before_labels';
   /**
+   * The reader's own answer, shown to them only by that rule while its label hides it for something it was built on
+   * that they no longer reach (`parent`: a share it built on was stopped, say). Their model reads it only when they
+   * reply to it, as an answer someone else in the chat can't see (`includableRows`). Set on a verdict judged now;
+   * never stored.
+   */
+  askerOnly?: true;
+  /**
    * A question that answers a card, read by anyone but its author: the question shows, in the form its author's words
    * have, and the card's words in it do not (`withheldCardAnswer`).
    */
@@ -293,8 +300,15 @@ export interface VisibilityDeps {
     sessionIds: readonly string[],
     runIds: readonly string[],
   ): Promise<readonly ReaderRow[]>;
-  /** Whether the reader may use an agent; undefined when it cannot be said now. */
-  canUseAgent(reader: Reader, agentKey: string): Promise<boolean | undefined>;
+  /**
+   * Whether the reader may use an agent; undefined when it cannot be said now. `chats`: the chats the read happens in,
+   * when it knows them, for an answer that depends on where the agent's work is read.
+   */
+  canUseAgent(
+    reader: Reader,
+    agentKey: string,
+    chats?: ReadonlySet<string>,
+  ): Promise<boolean | undefined>;
   /** Whether the reader may read a chat; undefined when it cannot be said now. */
   canReadConversation(
     reader: Reader,
@@ -1869,7 +1883,13 @@ class Judge {
           ? this.agentUse.set(key, true)
           : this.agentUse.set(
               key,
-              await quietly(this.deps.canUseAgent(this.reader, key)),
+              await quietly(
+                this.deps.canUseAgent(
+                  this.reader,
+                  key,
+                  this.sessionIds.size > 0 ? this.sessionIds : undefined,
+                ),
+              ),
             ),
       ),
       ...[...chats].map(async (cid) =>
@@ -4022,9 +4042,11 @@ const depsFor = (reader: Reader, deps: VisibilityDeps): VisibilityDeps =>
 /**
  * The rows kept to the users of some agents (`agentUsersOnlyOf`) that `reader` can't use one of now, or can't be told:
  * not theirs at all (`absent`), whatever else was judged of them. Never a row the reader wrote or asked, nor an answer
- * its asker shared with them (`consentCovers`), whose text they are given. A row of the turn of an absent row
- * (`inReplyTo` it, in the same read: a card written before its answer, the answer, a failure) goes with it. Who may use
- * an agent is asked once per agent per read; an answer that can't be had counts as no.
+ * whose share covers them, whose text they are given. A share covers them here as `Judge.covered` says, by `judge` when
+ * the read has one: shared with them (`consentCovers`), they can use every agent it stays with, and every earlier share
+ * it counts on holds for them. Without a judge, a share that counts on an earlier one covers nobody here. A row of the
+ * turn of an absent row (`inReplyTo` it, in the same read: a card written before its answer, the answer, a failure) goes
+ * with it. Who may use an agent is asked once per agent per read; an answer that can't be had counts as no.
  */
 async function markAbsent(
   reader: Reader,
@@ -4034,33 +4056,75 @@ async function markAbsent(
   out: Map<string, RowVerdict>,
   ownerId: string | undefined,
   usable: readonly string[] = [],
+  judge?: Pick<Judge, 'covered'>,
 ): Promise<void> {
-  const sharedWith = (row: ReaderRow): boolean => {
-    const at = stored.get(idOf(row._id) ?? '') ?? row;
-    return consentCovers(at, versionOf(at), reader);
-  };
-  const own = (row: ReaderRow): boolean =>
-    rowAuthorOf(row, ownerId) === reader.userId || sharedWith(row);
-  const marked = rows.flatMap((row) => {
+  const storedOf = (row: ReaderRow): ReaderRow =>
+    stored.get(idOf(row._id) ?? '') ?? row;
+  const theirs = (row: ReaderRow): boolean =>
+    rowAuthorOf(row, ownerId) === reader.userId;
+  const candidates = rows.flatMap((row) => {
     const id = idOf(row._id);
-    if (id === undefined || own(row)) return [];
-    const keys = agentUsersOnlyOf(stored.get(id) ?? row);
-    return keys.length === 0 ? [] : [{ id, keys }];
+    if (id === undefined || theirs(row)) return [];
+    const keys = agentUsersOnlyOf(storedOf(row));
+    return keys.length === 0 ? [] : [{ id, row, keys }];
   });
-  if (marked.length === 0) return;
+  if (candidates.length === 0) return;
+  // The share a row's text may reach the reader by, as it stands without its agents: none, or the agents it stays with
+  // (undefined when what it names can't be read, so it covers nobody).
+  const shareOf = (
+    row: ReaderRow,
+  ): { agents: readonly string[] | undefined } | undefined => {
+    const at = storedOf(row);
+    const ver = versionOf(at);
+    if (!consentCovers(at, ver, reader)) return undefined;
+    const consent = consentAt(at, ver);
+    const on = consent && countedOn(consent.on);
+    if (!consent || on === undefined || on.length > 0)
+      return { agents: undefined };
+    return { agents: agentsOfShare(consent) };
+  };
   const use = new Map<string, boolean | undefined>(
     usable.map((key) => [key, true]),
   );
-  const asked = [...new Set(marked.flatMap((m) => m.keys))].filter(
-    (key) => !use.has(key),
+  const asked = [
+    ...new Set([
+      ...candidates.flatMap((m) => m.keys),
+      ...(judge
+        ? []
+        : rows.flatMap((row) =>
+            theirs(row) ? [] : (shareOf(row)?.agents ?? []),
+          )),
+    ]),
+  ].filter((key) => !use.has(key));
+  // The chats of the rows read: where their agents' work is read.
+  const chats = new Set(
+    rows.flatMap((row) => {
+      const where = idOf(row.sessionId);
+      return where === undefined ? [] : [where];
+    }),
   );
   const answers = await Promise.all(
-    asked.map((key) => deps.canUseAgent(reader, key).catch(() => undefined)),
+    asked.map((key) =>
+      deps
+        .canUseAgent(reader, key, chats.size > 0 ? chats : undefined)
+        .catch(() => undefined),
+    ),
   );
   asked.forEach((key, i) => use.set(key, answers[i]));
+  const sharedWith = (row: ReaderRow): boolean => {
+    if (judge) {
+      const at = storedOf(row);
+      return judge.covered(at, versionOf(at));
+    }
+    return shareOf(row)?.agents?.every((key) => use.get(key) === true) === true;
+  };
+  const own = (row: ReaderRow): boolean => theirs(row) || sharedWith(row);
   const absent = new Set(
-    marked
-      .filter(({ keys }) => keys.some((key) => use.get(key) !== true))
+    candidates
+      .filter(
+        ({ row, keys }) =>
+          keys.some((key) => use.get(key) !== true) && !sharedWith(row),
+      )
       .map(({ id }) => id),
   );
   if (absent.size === 0) return;
@@ -4532,6 +4596,9 @@ async function judgeRows(
             : {
                 verdict: 'visible',
                 basis: 'asker',
+                ...(verdict.reason === 'parent' && {
+                  askerOnly: true as const,
+                }),
                 validUntil: now + UNCHECKED_TTL_MS,
               };
       }
@@ -4700,6 +4767,7 @@ async function judgeRows(
     out,
     rowsOwnerId,
     opts.usableAgents,
+    judge,
   );
   await markBeforeJoin(
     reader,
@@ -7027,7 +7095,13 @@ async function replyVerdicts(
     }
     uses.set(
       agent,
-      await deps.canUseAgent(viewer, agent).catch(() => undefined),
+      await deps
+        .canUseAgent(
+          viewer,
+          agent,
+          here === undefined ? undefined : new Set([here]),
+        )
+        .catch(() => undefined),
     );
   }
   for (const [id, agent] of agentOf) {
@@ -7622,6 +7696,23 @@ export async function includableRows<R extends object>(
           row,
       )
     : { ids: new Set<string>(), runs: new Set<string>() };
+  // The sender's own answer their label no longer lets them read goes to their model only when the question replies to
+  // it, as one someone else can't see does; its card goes with it.
+  const askerOnly = (row: ReaderRow): boolean => {
+    const id = idOf(row._id);
+    return (
+      id !== undefined &&
+      id !== opts.replyTargetId &&
+      verdicts.get(id)?.askerOnly === true
+    );
+  };
+  const askerOnlyRuns = new Set(
+    kept
+      .map((m) => m as unknown as ReaderRow)
+      .filter((row) => isLabelledType(row) && askerOnly(row))
+      .map((row) => runOf(row))
+      .filter((run): run is string => run !== undefined),
+  );
   return kept.map((passed) => {
     // The row as stored, where the history filter emptied it only for sources a service agent's run read as itself.
     const m = unemptied.get(passed) ?? passed;
@@ -7649,7 +7740,11 @@ export async function includableRows<R extends object>(
     if (type === 'tool_call') {
       if (!own || verdict?.verdict !== 'visible') return blank(m);
       const run = runOf(row);
-      if (run !== undefined && leftOut.runs.has(run)) return blank(m);
+      if (
+        run !== undefined &&
+        (leftOut.runs.has(run) || askerOnlyRuns.has(run))
+      )
+        return blank(m);
       // A card from before labels, where others read the chat, goes with its turn's answer. Any other card goes: its
       // questions go to the model on its run's answer, whose seal makes that answer a parent of the new one.
       return oldCards.has(row) && !everyMemberSaw.has(row) ? blank(m) : m;
@@ -7661,6 +7756,7 @@ export async function includableRows<R extends object>(
     )
       return blank(m);
     if (id !== undefined && leftOut.ids.has(id)) return blank(m);
+    if (askerOnly(row)) return blank(m);
     if (own) {
       if (verdict.verdict !== 'visible') return blank(m);
       if (!othersReadIt || versionOf(row) !== LEGACY_LABEL_VER)

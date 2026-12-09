@@ -504,12 +504,19 @@ describe("an asker's own answer built on a copy that was taken out", () => {
     expect(JSON.stringify(carol)).to.not.include('CANARY')
   })
 
-  it("goes into its asker's own model history, and into nobody else's", async () => {
+  // What it was built on no longer reaches its asker, so their model is given it only when they reply to it, as an
+  // answer someone else can't see.
+  it("goes into its asker's own model history only when they reply to it, and into nobody else's", async () => {
     const { copy, later, w } = toldPrivately()
     takeOut(copy)
     resetVisibility()
     const [bobs] = (await includableRows(as(BOB), room, [later], { deps: w.deps })) as Array<Record<string, unknown>>
-    expect(bobs).to.include({ content: 'Bob: CANARY.' })
+    expect(JSON.stringify(bobs ?? {})).to.not.include('CANARY')
+    resetVisibility()
+    const [replied] = (await includableRows(as(BOB), room, [later], { deps: w.deps, replyTargetId: String((later as { _id: unknown })._id) })) as Array<
+      Record<string, unknown>
+    >
+    expect(replied).to.include({ content: 'Bob: CANARY.' })
     resetVisibility()
     const [carols] = (await includableRows(as(CAROL), room, [later], { deps: w.deps })) as Array<Record<string, unknown>>
     expect(JSON.stringify(carols ?? {})).to.not.include('CANARY')

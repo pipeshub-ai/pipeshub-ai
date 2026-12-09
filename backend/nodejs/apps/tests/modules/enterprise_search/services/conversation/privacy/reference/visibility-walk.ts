@@ -90,6 +90,8 @@ export interface RowVerdict {
    * last two still pass the per-record view.
    */
   basis?: 'label' | 'asker' | 'before_labels';
+  /** The reader's own answer, shown to them only by that rule while its label hides it for a parent: their model reads it only when they reply to it. */
+  askerOnly?: true;
   /** A question that answers a card the reader may not see: the question shows, the card's words in it do not. */
   cardWithheld?: true;
 }
@@ -2285,6 +2287,7 @@ async function judgeRows(
           : {
               verdict: 'visible',
               basis: 'asker',
+              ...(verdict.reason === 'parent' && { askerOnly: true as const }),
               validUntil: now + UNCHECKED_TTL_MS,
             };
       }
@@ -3452,6 +3455,18 @@ export async function includableRows<R extends object>(
       rowAuthorOf(row, ownerId) !== reader.userId
     );
   };
+  // The sender's own answer their label no longer lets them read goes only when the question replies to it; its card
+  // goes with it.
+  const askerOnly = (row: ReaderRow): boolean => {
+    const rowId = idOf(row._id);
+    return rowId !== undefined && rowId !== opts.replyTargetId && verdicts.get(rowId)?.askerOnly === true;
+  };
+  const askerOnlyRuns = new Set(
+    asRows
+      .filter((row) => isLabelledType(row) && askerOnly(row))
+      .map((row) => runOf(row))
+      .filter((run): run is string => run !== undefined),
+  );
   return rows.filter((m) => !absentCopy(m)).map((m) => {
     const row = m as unknown as ReaderRow & Plain;
     const id = idOf(row._id);
@@ -3472,6 +3487,8 @@ export async function includableRows<R extends object>(
     }
     if (type === 'tool_call') {
       if (!own || verdict?.verdict !== 'visible') return blank(m);
+      const run = runOf(row);
+      if (run !== undefined && askerOnlyRuns.has(run)) return blank(m);
       // A card from before labels, where others read the chat, goes with its turn's answer.
       return (opts.othersRead ?? othersRead(session)) && oldCards.has(row) && !everyMemberSaw.has(row)
         ? blank(m)
@@ -3483,6 +3500,8 @@ export async function includableRows<R extends object>(
       verdict.verdict === 'unchecked'
     )
       return blank(m);
+    // The sender's own answer their label no longer lets them read: only when the question replies to it.
+    if (askerOnly(row)) return blank(m);
     if (own) {
       if (verdict.verdict !== 'visible') return blank(m);
       if (!(opts.othersRead ?? othersRead(session)) || versionOf(row) !== LEGACY_LABEL_VER) return sealed(m);
