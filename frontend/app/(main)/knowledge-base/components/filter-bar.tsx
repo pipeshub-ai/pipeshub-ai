@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon, FilterDropdown, DateRangePicker, type DateFilterType } from '@/app/components/ui';
+import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { scrollEdgeFade, useScrollEdges } from '@/lib/hooks/use-scroll-edges';
 import { useKnowledgeBaseStore } from '../store';
@@ -208,7 +209,11 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
     return availableFilters.connectors.map((opt) => ({
       value: opt.id,
       label: opt.label,
-      icon: 'hub',
+      customIcon: (
+        <span aria-hidden style={{ display: 'inline-flex', flexShrink: 0 }}>
+          <ConnectorIcon type={opt.connectorType || 'generic'} size={16} />
+        </span>
+      ),
     }));
   }, [availableFilters]);
 

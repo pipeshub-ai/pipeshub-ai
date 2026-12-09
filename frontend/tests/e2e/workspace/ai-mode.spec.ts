@@ -158,7 +158,9 @@ test.describe('AI mode', () => {
     await expect(section).toBeVisible();
     const cpu = page.getByTestId('ai-mode-card-cpu');
     await expect(cpu, 'the CPU card is not available: check the embedder counts as local').toContainText('Available');
-    await expect(cpu).toContainText('Model calls are not yet restricted by the mode.');
+    await expect(cpu).toContainText('Every AI call stays on models you mark as local.');
+    // Web search is not yet defaulted by the mode: the card must not say it is.
+    await expect(cpu).not.toContainText('Web search');
 
     await cpu.getByRole('button', { name: 'Use this mode' }).click();
     const dialog = page.getByRole('dialog', { name: 'Switch to Private · CPU' });

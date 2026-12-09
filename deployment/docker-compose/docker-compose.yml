@@ -35,6 +35,8 @@
 #                    Workspace → Web search)
 #   fetch-crawl4ai — Crawl4AI page reader for JavaScript-heavy sites (then add Crawl4AI at
 #                    http://crawl4ai:11235 with CRAWL4AI_API_TOKEN as its token)
+#   local-ai      — a local chat model on llama.cpp (install.sh --ai-mode cpu; then add it as an
+#                   OpenAI-compatible model at http://local-llm:8080/v1, declared local)
 #
 # Full stack: DATA_STORE=neo4j, KV_STORE_TYPE=redis, MESSAGE_BROKER=redis (Redis
 # Streams) and COMPOSE_PROFILES=graph-neo4j,sandbox (optionally search-searxng,
@@ -221,6 +223,11 @@ services:
       - CONNECTOR_EGRESS_IPS=${CONNECTOR_EGRESS_IPS:-}
       - PIPESHUB_BLOCK_PRIVATE_ADDRESSES=${PIPESHUB_BLOCK_PRIVATE_ADDRESSES:-}
       - PIPESHUB_PRIVATE_AI_MODES=${PIPESHUB_PRIVATE_AI_MODES:-false}
+      # A Private AI mode the deployment is held to (cpu, gpu_small, gpu_large); unset: the admin's choice. install.sh
+      # --ai-mode writes it. The bundled local model server (profile local-ai) and the key the app calls it with.
+      - PIPESHUB_AI_MODE=${PIPESHUB_AI_MODE:-}
+      - PIPESHUB_LOCAL_LLM_URL=${PIPESHUB_LOCAL_LLM_URL:-}
+      - PIPESHUB_LOCAL_LLM_API_KEY=${LOCAL_LLM_API_KEY:-}
       - PIPESHUB_NEXTCLOUD_ALLOW_INSECURE_HTTP=${PIPESHUB_NEXTCLOUD_ALLOW_INSECURE_HTTP:-}
       # Browser security headers are always on (ADR-WEB-01). Origins that may frame the app, comma-separated (never the
       # sign-in pages); true to report the CSP without enforcing it while diagnosing a page; extra CSP host sources.
@@ -476,6 +483,8 @@ services:
       - PIPESHUB_CPU_OVERSUB=${PIPESHUB_CPU_OVERSUB:-}
       - RECORD_PROCESSING_TIMEOUT=${RECORD_PROCESSING_TIMEOUT:-}
       - PDF_RECORD_PROCESSING_TIMEOUT=${PDF_RECORD_PROCESSING_TIMEOUT:-}
+      # Hand-backs per record revision of a parse cut by the parsing service stopping. Empty keeps the default (3).
+      - PARSE_DRAIN_REQUEUE_LIMIT=${PARSE_DRAIN_REQUEUE_LIMIT:-}
       # The paid-result cache: stores nothing unless PAID_CACHE_WRITE is true (off by default for the release that
       # ships it); the delayed re-purge hops are published only when PAID_RESULT_REPURGE_CHAIN is true. Empty keeps defaults.
       - PAID_CACHE=${PAID_CACHE:-}
@@ -498,6 +507,8 @@ services:
       # Most characters one agent turn may stream before it is stopped as a
       # runaway. Blank keeps the built-in 1000000; 0 removes the limit.
       - PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS=${PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS:-}
+      - PIPESHUB_AGENT_MAX_TURNS=${PIPESHUB_AGENT_MAX_TURNS:-}
+      - PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH=${PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH:-}
       # true: features that trade some compute or tokens per question for
       # better answers (keyword hits merged by rank fusion, search results
       # with the most relevant record first, answer composition and
@@ -643,6 +654,7 @@ services:
       - VECTOR_SLOW_CALL_SECONDS=${VECTOR_SLOW_CALL_SECONDS:-}
       - QDRANT_OVERSAMPLING=${QDRANT_OVERSAMPLING:-}
       - QDRANT_WAL_CAPACITY_MB=${QDRANT_WAL_CAPACITY_MB:-}
+      - QDRANT_MAX_SEGMENT_SIZE_KB=${QDRANT_MAX_SEGMENT_SIZE_KB:-}
       - QDRANT_DENSE_DATATYPE=${QDRANT_DENSE_DATATYPE:-}
       - EMBED_TABLE_ROWS_PER_POINT=${EMBED_TABLE_ROWS_PER_POINT:-5}
       - EMBED_MAX_TABLE_POINTS=${EMBED_MAX_TABLE_POINTS:-200}
@@ -839,6 +851,8 @@ services:
           - harness-state
       # The optional web search and page-reading servers, through their gateway.
       web-gateway: {}
+      # The bundled local model server (profile local-ai). Internal: no route out.
+      local-ai: {}
       # The Docker API policy proxy, for SANDBOX_MODE=docker (the proxy alone is on it besides the app).
       sandbox-control: {}
 
@@ -1778,6 +1792,81 @@ services:
         limits:
           memory: ${CRAWL4AI_MEMORY_LIMIT:-4G}
           pids: 4096
+  # ---------------------------------------------------------------------------
+  # Local model server — profile: local-ai (install.sh --ai-mode cpu)
+  # llama.cpp, pinned by digest. Only the app reaches it, on an internal network, with a key. The flags keep one
+  # conversation's cached prompt from serving another: no host-RAM prompt cache and no idle-slot cache, no KV shifting
+  # (it would reuse text past the conversation salt), a KV buffer per slot, and no /slots endpoint (it shows prompts).
+  # Weights load into anonymous memory (-lm none): with mmap, memory pressure evicted them and stalled answers. It gets
+  # no swap either (memswap_limit equals the memory limit): every token reads all the weights, so one swapped page
+  # stalls the answer. This needs no --mlock and no memlock ulimit.
+  # Never add --slot-save-path, --props, -lv or --swa-full.
+  # ---------------------------------------------------------------------------
+  local-llm:
+    <<: [*hardened, *read-only-root]
+    profiles: ["local-ai"]
+    image: ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373
+    restart: always
+    # Its own user, not a login user's: a user's `pkill llama-server` cannot stop it. install.sh gives the key file
+    # to that user (as root, 0600) or makes it readable by LOCAL_LLM_GID, the installer's group (0640).
+    user: "10001:${LOCAL_LLM_GID:-10001}"
+    # A larger CPU weight than every other service (1024), so chat keeps ahead of indexing when the box is busy. It
+    # needs no capability, unlike a process priority the non-root server could not raise.
+    cpu_shares: 4096
+    # The key is required: without it any container on the network could call the server around the app's checks.
+    # llama.cpp takes every line that is not empty and does not start with # as a key, and checks none when it has
+    # none, so the file must hold such a line (a file of blank or comment lines would leave the server open).
+    entrypoint: ["/bin/sh", "-c", 'k=; while IFS= read -r l || [ -n "$$l" ]; do case "$$l" in ""|"#"*) ;; *) k=1 ;; esac; done < /run/secrets/local_llm_api_key; [ -n "$$k" ] || { echo "Run install.sh --ai-mode cpu: it writes the key file (LOCAL_LLM_API_KEY_FILE)" >&2; exit 1; }; exec /app/llama-server "$$@"', "llama-server"]
+    command:
+      - "-m"
+      - "/models/${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8080"
+      - "-c"
+      - "${LOCAL_LLM_CTX:-16384}"
+      - "-np"
+      - "${LOCAL_LLM_SLOTS:-2}"
+      - "-t"
+      - "${LOCAL_LLM_THREADS:-8}"
+      - "-tb"
+      - "${LOCAL_LLM_THREADS:-8}"
+      - "-fa"
+      - "on"
+      - "--jinja"
+      - "--reasoning"
+      - "off"
+      - "--no-kv-unified"
+      - "--cache-reuse"
+      - "0"
+      - "--cache-ram"
+      - "0"
+      - "--no-cache-idle-slots"
+      - "--no-slots"
+      - "-lm"
+      - "none"
+      - "--api-key-file"
+      - "/run/secrets/local_llm_api_key"
+    secrets: [local_llm_api_key]
+    volumes:
+      - ${LOCAL_LLM_MODELS_DIR:-./local-ai/models}:/models:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      # Loading the weights into memory takes a while on a cold host.
+      start_period: 300s
+    networks:
+      - local-ai
+    deploy:
+      resources:
+        limits:
+          memory: ${LOCAL_LLM_MEMORY_LIMIT:-12G}
+          pids: 4096
+    memswap_limit: ${LOCAL_LLM_MEMORY_LIMIT:-12G}
+
   arango:
     <<: *hardened
     profiles: ["graph-arango"]
@@ -2134,6 +2223,10 @@ networks:
   sandbox_plane:
     driver: bridge
     internal: true
+  # The app and the bundled local model server only (profile local-ai). Internal: no route out.
+  local-ai:
+    driver: bridge
+    internal: true
   # The sandbox broker and the Docker API policy proxy only (R38IDENT-FU-1).
   sandbox_docker:
     driver: bridge
@@ -2158,3 +2251,9 @@ networks:
   # the internet. The app is not on it.
   web-readers:
     driver: bridge
+
+secrets:
+  # The bundled local model server's key (profile local-ai): the 0600 file install.sh writes. A file, not an
+  # environment value: Compose cannot write a secret into a read-only service (local-llm is one).
+  local_llm_api_key:
+    file: ${LOCAL_LLM_API_KEY_FILE:-./local-ai/api-key}

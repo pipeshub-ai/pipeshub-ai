@@ -314,6 +314,8 @@ app_schema = {
             "storedContentHealFailures": {"type": ["integer", "null"]},
             "storedContentHealAttempts": {"type": ["integer", "null"]},
             "storedContentHealExhausted": {"type": ["boolean", "null"]},
+            "propSweepEpoch": {"type": ["integer", "null"]},
+            "propSweep": {"type": ["string", "null"]},
             "rootMembershipRequested": {"type": ["boolean", "null"]},
             "createdBy": {"type": ["string", "null"]},
             "updatedBy": {"type": ["string", "null"]},
@@ -366,7 +368,7 @@ app_schema = {
 
 # Raised by one with every change to ``app_schema``; applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 6
+APP_SCHEMA_GENERATION = 7
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB
@@ -1897,6 +1899,30 @@ people_schema = {
     "message": "Document does not match the people schema.",
 }
 
+# One account of a source directory (see CollectionNames.SOURCE_ACCOUNTS). The id is derived from (orgId, connectorId, sourceUserId).
+source_account_schema = {
+    "rule": {
+        "type": "object",
+        "properties": {
+            "_key": {"type": "string"},
+            "orgId": {"type": "string", "minLength": 1},
+            "connectorId": {"type": "string", "minLength": 1},
+            "sourceUserId": {"type": "string", "minLength": 1},
+            "email": {"type": ["string", "null"]},
+            "previousEmails": {"type": "array", "items": {"type": "string"}},
+            "fullName": {"type": ["string", "null"]},
+            "isGuest": {"type": "boolean"},
+            "state": {"type": "string", "enum": ["listed", "withdrawn", "unlisted"]},
+            "createdAtTimestamp": {"type": "number"},
+            "updatedAtTimestamp": {"type": "number"},
+        },
+        "required": ["orgId", "connectorId", "sourceUserId", "state", "createdAtTimestamp", "updatedAtTimestamp"],
+        "additionalProperties": False,
+    },
+    "level": "strict",
+    "message": "Document does not match the source account schema.",
+}
+
 # Knowledge Node Schema
 knowledge_schema = {
     "rule": {
@@ -2013,6 +2039,12 @@ agent_skills_schema = {
             # because Neo4j node properties only allow primitives/arrays of
             # primitives and this schema is shared by both graph backends.
             "resourcePaths": {"type": "array", "items": {"type": "string"}, "default": []},
+            # The files are blob documents (see `resource_blobs.py`); index-aligned with `resourcePaths`.
+            "resourceDocIds": {"type": "array", "items": {"type": "string"}},
+            "resourceSizes": {"type": "array", "items": {"type": "number"}},
+            "resourceSha256": {"type": "array", "items": {"type": "string"}},
+            "resourceContentTypes": {"type": "array", "items": {"type": "string"}},
+            # Inline file contents of documents written before blob storage; emptied on their next write.
             "resourceContents": {"type": "array", "items": {"type": "string"}, "default": []},
             # Legacy nested {path: content} map from before the parallel-array
             # encoding — read-tolerated so pre-existing Arango docs still
@@ -2102,6 +2134,12 @@ agent_skill_versions_schema = {
             # compatibility — no nested maps); legacy `resources` map
             # read-tolerated for pre-encoding snapshots.
             "resourcePaths": {"type": "array", "items": {"type": "string"}, "default": []},
+            # The files are blob documents (see `resource_blobs.py`); index-aligned with `resourcePaths`.
+            "resourceDocIds": {"type": "array", "items": {"type": "string"}},
+            "resourceSizes": {"type": "array", "items": {"type": "number"}},
+            "resourceSha256": {"type": "array", "items": {"type": "string"}},
+            "resourceContentTypes": {"type": "array", "items": {"type": "string"}},
+            # Inline file contents of documents written before blob storage; emptied on their next write.
             "resourceContents": {"type": "array", "items": {"type": "string"}, "default": []},
             "resources": {"type": "object"},
             "summary": {"type": "string", "default": ""},
@@ -2114,6 +2152,8 @@ agent_skill_versions_schema = {
             # write keeps the version) has a row per state, and readers take the latest.
             "stateUpdatedAtTimestamp": {"type": "number"},
             "createdAtTimestamp": {"type": "number"},
+            # The conversations the archived state came from: a deleted skill's history goes with them.
+            "sourceSessionIds": {"type": "array", "items": {"type": "string"}},
         },
         "required": ["orgId", "skillKey", "name", "version", "content", "createdAtTimestamp"],
         "additionalProperties": False,
@@ -2124,7 +2164,7 @@ agent_skill_versions_schema = {
 
 # Raised by one with every change to ``agent_skills_schema`` or ``agent_skill_versions_schema``; applied as
 # ``RECORD_SCHEMA_GENERATION`` is, so an older start that put its schema back is repaired by a newer process's poll.
-AGENT_SKILLS_SCHEMA_GENERATION = 1
+AGENT_SKILLS_SCHEMA_GENERATION = 2
 agent_skills_schema["rule"]["$comment"] = f"pipeshub-agent-skills-schema gen={AGENT_SKILLS_SCHEMA_GENERATION}"
 agent_skill_versions_schema["rule"]["$comment"] = (
     f"pipeshub-agent-skill-versions-schema gen={AGENT_SKILLS_SCHEMA_GENERATION}"

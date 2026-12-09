@@ -46,6 +46,8 @@ class _Config:
     """Answers every key with one document (the secrets the auth check reads and the Node endpoint); no session ended."""
 
     async def get_config(self, key: str, **kwargs: object) -> object:
+        if key == auth_module.REPLAY_STATE_KEY:
+            return {"state": "done", "at": 1, "instance": "node-1"}  # Node's records are complete: its answers may be reused
         if key.startswith(auth_module.SESSION_ENDED_PREFIX):
             return None
         return {"jwtSecret": JWT_SECRET, "scopedJwtSecret": SCOPED_SECRET, "nodejs": {"endpoint": NODE}}

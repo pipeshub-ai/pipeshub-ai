@@ -5,9 +5,11 @@ import asyncio
 import hashlib
 import ipaddress
 import json
+import math
 import os
 import re
 import socket
+from dataclasses import dataclass
 from enum import Enum
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any, Dict, Mapping, TypeVar
@@ -47,6 +49,7 @@ from app.utils.logger import create_logger
 from app.utils.model_egress import (
     address_refusal,
     env_proxy_applies,
+    guard_botocore_client,
     guard_httpx_client,
     guarded_async_client,
     is_platform_endpoint,
@@ -70,24 +73,39 @@ _SdkModel = TypeVar("_SdkModel")
 def _decorate_chat_model(model, provider, model_name, config):  # noqa: ANN001, ANN202
     # Imported here: edition_services pulls in connector and graph code that
     # every service using this module should not have to load.
+    from app.ai_mode.guard import install_ai_mode_guards
     from app.edition_services import decorate_chat_model
     from app.services.model_identity.transport.instrument import instrument_model
 
-    # Before the edition decorators, so they wrap a model that already carries identity.
-    return decorate_chat_model(instrument_model(model, provider, config), provider, model_name, config)
+    # Before the edition decorators, so they wrap a model that already carries identity and the AI mode's guards.
+    guarded = install_ai_mode_guards(instrument_model(model, provider, config), "llm", provider, config)
+    return decorate_chat_model(guarded, provider, model_name, config)
 
 
 def _decorate_embeddings(
     embeddings: Embeddings, provider: str, model_name: str | None, config: dict[str, Any]
 ) -> Embeddings:
+    from app.ai_mode.guard import install_ai_mode_guards
     from app.edition_services import decorate_embeddings
     from app.services.model_identity.transport.instrument import instrument_model
     from app.utils.embedding_response_adapter import decode_embedding_responses
 
-    # Every OpenAI-protocol embeddings client decodes its responses off the event loop (see the adapter's docstring).
-    return decorate_embeddings(
-        instrument_model(decode_embedding_responses(embeddings), provider, config), provider, model_name, config
+    # Every OpenAI-protocol embeddings client decodes its responses off the event loop (see the adapter's docstring);
+    # the decoder sends through the SDK's own client, so the AI-mode guards installed on it still see every request.
+    inner = install_ai_mode_guards(
+        instrument_model(decode_embedding_responses(embeddings), provider, config), "embedding", provider, config
     )
+    configuration = config.get("configuration") or {}
+    if is_local_cpu_embedding_provider(provider, configuration.get("endpoint"), rate_limit_of(configuration)):
+        # Local hardware is not a provider with a rate limit: nothing to charge and nothing to wait for.
+        return decorate_embeddings(inner, provider, model_name, config)
+    # Every remote client charges what it sends to its provider key (a pass-through while no limit is configured).
+    from app.services.llm_gateway.embed_rate import attach, mark_rate_adapter
+
+    limited = attach(inner, provider, config, model_name)
+    outer = decorate_embeddings(limited, provider, model_name, config)
+    mark_rate_adapter(outer, limited)
+    return outer
 
 def coerce_message_content_to_text(content: Any) -> str:
     """Normalize a LangChain message ``content`` value to plain text.
@@ -357,12 +375,17 @@ def _forwarding_configuration(configuration: Mapping[str, Any] | None) -> dict[s
     }
 
 
-def _media_client_kwargs(base_url: str | None, identity_forwarding: Mapping[str, Any] | None) -> dict[str, Any]:
+def _media_client_kwargs(
+    base_url: str | None,
+    identity_forwarding: Mapping[str, Any] | None,
+    ai_mode_entry: tuple[str, str, Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
     """HTTP arguments for an image, TTS or STT client.
 
     ``identity_forwarding`` is the connection's forwarding configuration (see
-    ``_forwarding_configuration``). A connection with no custom endpoint is only given a
-    client of its own when forwarding is on, so the default path is unchanged.
+    ``_forwarding_configuration``). ``ai_mode_entry`` (model type, provider, model entry) gives the client the AI
+    mode's request and dial guards (``app/ai_mode/guard.py``), so a request is refused once the org is in a Private
+    mode and is not local, or would go through a proxy. A connection with neither keeps the SDK's own client.
     """
     from app.services.model_identity.transport.instrument import (
         model_http_client,
@@ -371,10 +394,16 @@ def _media_client_kwargs(base_url: str | None, identity_forwarding: Mapping[str,
 
     config = {"configuration": dict(identity_forwarding or {})}
     if base_url:
-        return _endpoint_client_kwargs(base_url, config)
-    if settings_from_config(config).enabled:
-        return {"http_client": model_http_client("", config)}
-    return {}
+        kwargs = _endpoint_client_kwargs(base_url, config)
+    elif settings_from_config(config).enabled or ai_mode_entry is not None:
+        kwargs = {"http_client": model_http_client("", config)}
+    else:
+        return {}
+    if ai_mode_entry is not None:
+        from app.ai_mode.guard import guard_http_client
+
+        guard_http_client(kwargs["http_client"], *ai_mode_entry)
+    return kwargs
 
 
 # Where each kind of model keeps its SDK clients; shared with identity forwarding.
@@ -393,7 +422,7 @@ def _guard_clients(model: _SdkModel, sdk_clients: tuple[str, ...], endpoint: str
 
 
 def is_local_cpu_embedding_provider(
-    provider: str | None, endpoint: str | None = None
+    provider: str | None, endpoint: str | None = None, rate_limit: "RateLimits | None" = None
 ) -> bool:
     """Whether *provider* embeds on hardware this deployment shares.
 
@@ -404,9 +433,14 @@ def is_local_cpu_embedding_provider(
 
     ``None`` counts as local: an unconfigured deployment falls back to
     ``get_default_embedding_model()``.
+
+    A ``rate_limit`` (the model's configured limits) means the admin treats the endpoint as a
+    rate-limited provider, so a self-hostable provider with one is not local whatever its address.
     """
     if provider is None or provider in LOCAL_CPU_EMBEDDING_PROVIDERS:
         return True
+    if rate_limit is not None:
+        return False
     return (
         provider in SELF_HOSTABLE_EMBEDDING_PROVIDERS
         and _is_locally_served_endpoint(endpoint)
@@ -482,7 +516,7 @@ def embedding_config_hash(embedding_configs: "list[dict[str, Any]] | None") -> s
     serialisable = []
     for cfg in embedding_configs:
         configuration = cfg.get("configuration") or {}
-        serialisable.append({
+        entry = {
             "provider": cfg.get("provider"),
             "isDefault": cfg.get("isDefault"),
             "isMultimodal": cfg.get("isMultimodal"),
@@ -499,10 +533,98 @@ def embedding_config_hash(embedding_configs: "list[dict[str, Any]] | None") -> s
             "project": configuration.get("project"),
             "location": configuration.get("location"),
             "identityForwarding": settings_from_config({"configuration": configuration}).fingerprint,
-        })
+        }
+        # Which guards the client carries and whether the image provider may be built in a Private mode. Added only
+        # when declared, so an entry without it hashes as before and an install does not see its config as changed.
+        if cfg.get("locality") is not None:
+            entry["locality"] = cfg["locality"]
+        serialisable.append(entry)
     return hashlib.sha256(
         json.dumps(serialisable, sort_keys=True, default=str).encode()
     ).hexdigest()[:16]
+
+
+def embedding_client_key(embedding_configs: "list[dict[str, Any]] | None") -> str:
+    """The cache key of a built embedding client: ``embedding_config_hash`` plus whether the selected entry has a rate limit.
+
+    A configured limit decides whether the client is wrapped to charge a bucket and whether a private endpoint counts as
+    local, so a client cached before a limit was set must be built again. The limit's value is not part of the key (it is
+    applied to the registry without a rebuild), and an entry with no limit keeps the plain hash it always had.
+    """
+    key = embedding_config_hash(embedding_configs)
+    if not embedding_configs:
+        return key
+    entry = next((c for c in embedding_configs if c.get("isDefault", False)), embedding_configs[0])
+    return f"{key}:limited" if rate_limit_of(entry.get("configuration")) is not None else key
+
+
+# The provider's own per-minute limits for an embedding model, from
+# ``configuration.rateLimit``: ``{"requestsPerMinute": int, "tokensPerMinute": int}``,
+# either one null or left out. The admin API validates the same shape (whole numbers from
+# 1 to 10**9, no other keys); this reader holds to it again because the stored value is
+# also whatever an older, looser API let through.
+RATE_LIMIT_MAX = 10**9
+_RATE_LIMIT_KEYS = {"requestsPerMinute": "rpm", "tokensPerMinute": "tpm"}
+
+
+@dataclass(frozen=True)
+class RateLimits:
+    """The provider's limits on one dimension each; ``None`` means no limit of that kind."""
+
+    rpm: int | None
+    tpm: int | None
+
+
+def _rate_limit_number(value: object) -> int:
+    """A whole number from 1 to ``RATE_LIMIT_MAX``, or ``ValueError``. A float counts when it is
+    finite and integral (JSON has one number type, so ``3000.0`` is 3000); a bool never does."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("not a number")
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            raise ValueError("not a whole number")
+        value = int(value)
+    if not 1 <= value <= RATE_LIMIT_MAX:
+        raise ValueError("out of range")
+    return value
+
+
+def rate_limit_of(configuration: object) -> RateLimits | None:
+    """The limits stored on a model's ``configuration``, or ``None`` for no limit.
+
+    Absent, ``None``, ``{}`` and every key null all mean no limit. A value that is not an object,
+    or a key that is not a whole number in range, makes the whole value ``None`` with one warning
+    (never "unlimited at a guessed number", and never an exception). An unknown key is ignored,
+    with a warning, so a short ``rpm`` / ``tpm`` typo reads as no limit rather than as a limit.
+    The warning names the key, never the value.
+    """
+    if not isinstance(configuration, Mapping):
+        return None
+    raw = configuration.get("rateLimit")
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        logger.warning("Ignoring configuration.rateLimit: it is not an object")
+        return None
+    unknown = sorted(str(key) for key in raw if key not in _RATE_LIMIT_KEYS)
+    if unknown:
+        logger.warning(
+            "Ignoring unknown configuration.rateLimit key(s): %s", ", ".join(unknown)
+        )
+    parsed: dict[str, int | None] = {}
+    for key, name in _RATE_LIMIT_KEYS.items():
+        value = raw.get(key)
+        if value is None:
+            parsed[name] = None
+            continue
+        try:
+            parsed[name] = _rate_limit_number(value)
+        except ValueError as error:
+            logger.warning("Ignoring configuration.rateLimit: %s is %s", key, error)
+            return None
+    if parsed["rpm"] is None and parsed["tpm"] is None:
+        return None
+    return RateLimits(rpm=parsed["rpm"], tpm=parsed["tpm"])
 
 
 def get_default_embedding_model() -> Embeddings:
@@ -571,10 +693,19 @@ def _create_bedrock_client(
     are used when both are set. Otherwise, including when only one is set, the
     boto3 default credential chain (env vars, ~/.aws, EC2 IAM role, ECS task role)
     is used when the caller passes ``allow_ambient``; without it the model is refused.
+
+    ``endpoint_url`` (optional) sends the ``bedrock-runtime`` client to a private endpoint instead of the regional one;
+    it must pass ``require_allowed_endpoint``, and every connection to it dials only an address that passes
+    ``model_egress`` (``guard_botocore_client``).
     """
     import boto3
 
     region = configuration.get("region") or os.environ.get("AWS_DEFAULT_REGION")
+    # Optional: a private endpoint for the runtime service (for example an interface VPC endpoint). Empty keeps the regional endpoint.
+    # The control-plane client keeps its own endpoint: it is a different service with its own address.
+    endpoint_url = (configuration.get("endpoint_url") or "").strip() if service_name == "bedrock-runtime" else ""
+    if endpoint_url:
+        require_allowed_endpoint(endpoint_url)
     aws_access_key = (configuration.get("awsAccessKeyId") or "").strip()
     aws_secret_key = (configuration.get("awsAccessSecretKey") or "").strip()
 
@@ -597,7 +728,11 @@ def _create_bedrock_client(
         )
         session = boto3.Session(region_name=region)
 
-    return session.client(service_name, config=_bedrock_client_config(sdk_retries))
+    if not endpoint_url:
+        return session.client(service_name, config=_bedrock_client_config(sdk_retries))
+    client = session.client(service_name, config=_bedrock_client_config(sdk_retries), endpoint_url=endpoint_url)
+    guard_botocore_client(client, endpoint_url)
+    return client
 
 
 _EMBEDDING_MODEL_NAME_MISSING = "Enter the embedding model's name, then try again."
@@ -682,6 +817,7 @@ def _set_openai_client_limits_kwargs(
     kwargs: Dict[str, Any],
     provider: str | None = None,
     endpoint: str | None = None,
+    rate_limit: "RateLimits | None" = None,
 ) -> None:
     """Bound one HTTP attempt and disable the SDK's own retry loop.
 
@@ -696,7 +832,7 @@ def _set_openai_client_limits_kwargs(
     slower per request than hosted APIs, so they get the same generous timeout
     the local embedding server uses.
     """
-    if is_local_cpu_embedding_provider(provider, endpoint):
+    if is_local_cpu_embedding_provider(provider, endpoint, rate_limit):
         kwargs["timeout"] = EMBEDDING_SERVER_REQUEST_TIMEOUT_SECONDS
     else:
         kwargs["timeout"] = REMOTE_EMBEDDING_REQUEST_TIMEOUT_SECONDS
@@ -1129,7 +1265,7 @@ def _get_embedding_model_impl(
             check_embedding_ctx_length=_accepts_token_array_embedding_input(base_url),
         )
         _set_embedding_dimensions_kwarg(compat_kwargs, dimensions)
-        _set_openai_client_limits_kwargs(compat_kwargs, provider, base_url)
+        _set_openai_client_limits_kwargs(compat_kwargs, provider, base_url, rate_limit_of(configuration))
         return _guard_clients(OpenAIEmbeddings(**compat_kwargs), _OPENAI_RESOURCE_CLIENTS, configuration.get("endpoint"))
 
     elif provider == EmbeddingProvider.OPENROUTER.value:
@@ -1155,7 +1291,7 @@ def _get_embedding_model_impl(
             check_embedding_ctx_length=False,
         )
         _set_embedding_dimensions_kwarg(lms_emb_kwargs, dimensions)
-        _set_openai_client_limits_kwargs(lms_emb_kwargs, provider, configuration["endpoint"])
+        _set_openai_client_limits_kwargs(lms_emb_kwargs, provider, configuration["endpoint"], rate_limit_of(configuration))
         return _guard_clients(OpenAIEmbeddings(**lms_emb_kwargs), _OPENAI_RESOURCE_CLIENTS, configuration.get("endpoint"))
 
     elif provider == EmbeddingProvider.LITELLM_PROXY.value:
@@ -1168,7 +1304,7 @@ def _get_embedding_model_impl(
             check_embedding_ctx_length=False,
         )
         _set_embedding_dimensions_kwarg(llp_emb_kwargs, dimensions)
-        _set_openai_client_limits_kwargs(llp_emb_kwargs, provider, configuration["endpoint"])
+        _set_openai_client_limits_kwargs(llp_emb_kwargs, provider, configuration["endpoint"], rate_limit_of(configuration))
         return _guard_clients(OpenAIEmbeddings(**llp_emb_kwargs), _OPENAI_RESOURCE_CLIENTS, configuration.get("endpoint"))
 
     elif provider == EmbeddingProvider.TOGETHER.value:
@@ -2864,6 +3000,8 @@ class ImageGenerationAdapter:
     """
 
     identity_forwarding: Mapping[str, Any] | None = None
+    # (model type, provider, model entry), set by the factory: the AI mode's guards for its clients.
+    ai_mode_entry: tuple[str, str, Mapping[str, Any]] | None = None
 
     provider: str
     model: str
@@ -2926,7 +3064,7 @@ class _OpenAIImageAdapter(ImageGenerationAdapter):
             "api_key": self._api_key,
             "organization": self._organization,
         }
-        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding))
+        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding, self.ai_mode_entry))
         client = AsyncOpenAI(**client_kwargs)
 
         # The ``response_format`` parameter is **only** accepted by DALL-E
@@ -2991,7 +3129,7 @@ class _OpenAIImageAdapter(ImageGenerationAdapter):
             "api_key": self._api_key,
             "organization": self._organization,
         }
-        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding))
+        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding, self.ai_mode_entry))
         client = AsyncOpenAI(**client_kwargs)
 
         image_file = io.BytesIO(input_image)
@@ -3300,6 +3438,7 @@ def get_image_generation_model(
     configuration = vetted_model_configuration(provider, configuration, config)
     adapter = builder(configuration, model_name)
     adapter.identity_forwarding = _forwarding_configuration(configuration)
+    adapter.ai_mode_entry = ("imageGeneration", provider, config)
     return adapter
 
 
@@ -3329,6 +3468,8 @@ class TTSAdapter:
     """Thin wrapper around a TTS provider SDK that returns raw audio bytes."""
 
     identity_forwarding: Mapping[str, Any] | None = None
+    # (model type, provider, model entry), set by the factory: the AI mode's guards for its clients.
+    ai_mode_entry: tuple[str, str, Mapping[str, Any]] | None = None
     provider: str
     model: str
     default_voice: str = _OPENAI_TTS_DEFAULT_VOICE
@@ -3383,7 +3524,7 @@ class _OpenAITTSAdapter(TTSAdapter):
             "api_key": self._api_key,
             "organization": self._organization,
         }
-        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding))
+        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding, self.ai_mode_entry))
 
         client = AsyncOpenAI(**client_kwargs)
         try:
@@ -3685,6 +3826,7 @@ def get_tts_model(
     configuration = vetted_model_configuration(provider, configuration, config)
     adapter = builder(configuration, model_name)
     adapter.identity_forwarding = _forwarding_configuration(configuration)
+    adapter.ai_mode_entry = ("tts", provider, config)
     return adapter
 
 
@@ -3726,6 +3868,8 @@ class STTAdapter:
     """Thin wrapper around an STT provider SDK that returns a transcript."""
 
     identity_forwarding: Mapping[str, Any] | None = None
+    # (model type, provider, model entry), set by the factory: the AI mode's guards for its clients.
+    ai_mode_entry: tuple[str, str, Mapping[str, Any]] | None = None
     provider: str
     model: str
 
@@ -3786,7 +3930,7 @@ class _OpenAISTTAdapter(STTAdapter):
             "api_key": self._api_key,
             "organization": self._organization,
         }
-        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding))
+        client_kwargs.update(_media_client_kwargs(self._base_url, self.identity_forwarding, self.ai_mode_entry))
         client = AsyncOpenAI(**client_kwargs)
         file_tuple = (
             _stt_filename_for_mime(mime, filename),
@@ -4396,4 +4540,5 @@ def get_stt_model(
     configuration = vetted_model_configuration(provider, configuration, config)
     adapter = builder(configuration, model_name)
     adapter.identity_forwarding = _forwarding_configuration(configuration)
+    adapter.ai_mode_entry = ("stt", provider, config)
     return adapter

@@ -30,6 +30,8 @@ _after_response: list[str] = []
 
 class _ConfigService:
     async def get_config(self, key, **kwargs) -> dict[str, str]:
+        if key == auth_module.REPLAY_STATE_KEY:  # Node's session-end records are complete: its answers may be reused
+            return {"state": "done", "at": 1, "instance": "node-1"}
         return {"jwtSecret": JWT_SECRET, "scopedJwtSecret": SCOPED_SECRET}
 
 
