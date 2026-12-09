@@ -155,11 +155,12 @@ async def begin_attempt(
 
     if progress is not None:
         progress.pause()
-    loop = asyncio.get_running_loop()
-    started = loop.time()
+    # The window's clock, not the loop's: the byte wait, the bucket wait and the total are then one measurement on one clock.
+    clock = window.clock
+    started = clock()
     try:
         await take()
-        window.note_byte_wait(loop.time() - started)
+        window.note_byte_wait(clock() - started)
         if not bytes_held:
             window.note_reserved(nbytes)
         try:
@@ -175,7 +176,7 @@ async def begin_attempt(
     finally:
         if progress is not None:
             progress.resume()
-    window.note_admitted(loop.time() - started, cost, bucket_wait_s=waiting.seconds)
+    window.note_admitted(clock() - started, cost, bucket_wait_s=waiting.seconds)
     slot = _SLOT.get()
     if slot is not None:
         slot.admitted()

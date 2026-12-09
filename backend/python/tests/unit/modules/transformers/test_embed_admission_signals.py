@@ -1,4 +1,7 @@
-"""``begin_attempt`` tells the key's window how long a batch waited for bytes and for the bucket, and how many batches are at the bucket."""
+"""``begin_attempt`` tells the key's window how long a batch waited for bytes and for the bucket, and how many batches are at the bucket.
+
+Every wait here runs on a clock the test owns: the fakes advance it by the wait they stand for and yield, so a pause of the test
+process (a loaded CI worker) adds nothing to any measured wait."""
 from __future__ import annotations
 
 import asyncio
@@ -14,25 +17,46 @@ from app.services.llm_gateway.rate_bucket import BucketKey, Cost, RateLimits, Ti
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+KEY = "signals-key"
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
 
 class FakeBudget:
-    def __init__(self, delay: float) -> None:
+    """The byte budget: each reservation waits ``delay`` seconds of the test's clock. ``reserving`` is set while one is in progress."""
+
+    def __init__(self, clock: Clock, delay: float) -> None:
+        self.clock = clock
         self.delay = delay
+        self.reserving = asyncio.Event()
+        self.reservations = 0
 
     async def reserve(self, nbytes: int) -> object:
-        await asyncio.sleep(self.delay)
+        self.reservations += 1
+        self.reserving.set()
+        await asyncio.sleep(0)
+        self.clock.now += self.delay
+        self.reserving.clear()
         return SimpleNamespace(release=lambda: None)
 
 
 class FakeBucket:
-    def __init__(self, delay: float, window: ew.EmbedWindow) -> None:
+    def __init__(self, clock: Clock, delay: float, window: ew.EmbedWindow) -> None:
+        self.clock = clock
         self.delay = delay
         self.window = window
         self.seen_waiting: list[int] = []
 
     async def admit(self, cost: Cost, *, allowance: object = None) -> object:
         self.seen_waiting.append(self.window.snapshot().waiting_batches)
-        await asyncio.sleep(self.delay)
+        await asyncio.sleep(0)
+        self.clock.now += self.delay
         return object()
 
     async def members(self) -> tuple[int, int]:
@@ -40,9 +64,7 @@ class FakeBucket:
 
 
 def _adapter(bucket: FakeBucket) -> SimpleNamespace:
-    return SimpleNamespace(
-        key="signals-key", limits=RateLimits(tpm=100_000), bucket=bucket, cost=lambda texts, exact: Cost(1, 10),
-    )
+    return SimpleNamespace(key=KEY, limits=RateLimits(tpm=100_000), bucket=bucket, cost=lambda texts, exact: Cost(1, 10))
 
 
 @pytest.fixture(autouse=True)
@@ -52,31 +74,36 @@ def _clean() -> Iterator[None]:
     ew.reset_windows_for_tests()
 
 
-async def _attempt(byte_delay: float, bucket_delay: float) -> ew.Headroom:
-    window = ew.window_for("signals-key", lambda: RateLimits(tpm=100_000))
-    bucket = FakeBucket(bucket_delay, window)
-    import app.modules.transformers.embed_admission as module
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    clock = Clock()
+    limits = RateLimits(tpm=100_000)
+    monkeypatch.setitem(ew._WINDOWS, KEY, ew.EmbedWindow(clock=clock, capacity=lambda: 1 << 30, limits=lambda: limits))
+    return clock
 
-    original = module.vector_budget
-    module.vector_budget = lambda: FakeBudget(byte_delay)  # type: ignore[assignment]
-    try:
-        await ea.begin_attempt(_adapter(bucket), ["a text"], dims=8, extra_bytes=0, slept_s=0.0)
-    finally:
-        module.vector_budget = original
+
+async def _attempt(monkeypatch: pytest.MonkeyPatch, bucket: FakeBucket, budget: FakeBudget) -> ew.Headroom:
+    monkeypatch.setattr(ea, "vector_budget", lambda: budget)
+    await ea.begin_attempt(_adapter(bucket), ["a text"], dims=8, extra_bytes=0, slept_s=0.0)
+    return bucket.window.snapshot()
+
+
+async def test_byte_wait_and_bucket_wait_are_measured_apart(monkeypatch: pytest.MonkeyPatch, clock: Clock) -> None:
+    window = ew.window_for(KEY)
+    bucket = FakeBucket(clock, 0.0, window)
+    h = await _attempt(monkeypatch, bucket, FakeBudget(clock, 0.12))
     assert bucket.seen_waiting == [1]  # the batch counted as waiting at the bucket while it was in its queue
-    return window.snapshot()
-
-
-async def test_byte_wait_and_bucket_wait_are_measured_apart() -> None:
-    h = await _attempt(byte_delay=0.12, bucket_delay=0.0)
-    assert h.byte_wait_s >= 0.1 and h.bucket_wait_s < 0.05
+    assert h.byte_wait_s == pytest.approx(0.12) and h.bucket_wait_s == 0.0
     assert h.zero_wait_admissions == 1  # waited for bytes only: granted with no bucket wait
     assert h.waiting_batches == 0
 
 
-async def test_a_bucket_wait_is_not_a_zero_wait_admission() -> None:
-    h = await _attempt(byte_delay=0.0, bucket_delay=0.12)
-    assert h.bucket_wait_s >= 0.1 and h.byte_wait_s < 0.05
+async def test_a_bucket_wait_is_not_a_zero_wait_admission(monkeypatch: pytest.MonkeyPatch, clock: Clock) -> None:
+    window = ew.window_for(KEY)
+    bucket = FakeBucket(clock, 0.12, window)
+    h = await _attempt(monkeypatch, bucket, FakeBudget(clock, 0.0))
+    assert bucket.seen_waiting == [1]
+    assert h.bucket_wait_s == pytest.approx(0.12) and h.byte_wait_s == 0.0
     assert h.admissions == 1 and h.zero_wait_admissions == 0
 
 
@@ -86,35 +113,30 @@ async def test_a_bucket_wait_is_not_a_zero_wait_admission() -> None:
 class PausingBucket(FakeBucket):
     """A bucket that, as a provider's pause does, gives the batch's bytes back and has it take them again before it admits."""
 
-    def __init__(self, window: ew.EmbedWindow) -> None:
-        super().__init__(0.0, window)
+    def __init__(self, clock: Clock, window: ew.EmbedWindow, budget: FakeBudget) -> None:
+        super().__init__(clock, 0.0, window)
+        self.budget = budget
         self.waiting_while_reacquiring: list[int] = []
 
     async def admit(self, cost: Cost, *, allowance: object = None) -> object:
         await allowance.release()  # type: ignore[union-attr]
-        reacquire = allowance.reacquire  # type: ignore[union-attr]
-
-        async def observed() -> None:
-            self.waiting_while_reacquiring.append(self.window.snapshot().waiting_batches)
-
-        await asyncio.gather(reacquire(), observed())
+        reacquiring = asyncio.ensure_future(allowance.reacquire())  # type: ignore[union-attr]
+        await self.budget.reserving.wait()
+        self.waiting_while_reacquiring.append(self.window.snapshot().waiting_batches)
+        await reacquiring
         return object()
 
 
-async def test_bytes_taken_back_during_a_pause_are_a_byte_wait_not_a_bucket_wait() -> None:
-    window = ew.window_for("signals-key", lambda: RateLimits(tpm=100_000))
-    bucket = PausingBucket(window)
-    import app.modules.transformers.embed_admission as module
-
-    original = module.vector_budget
-    module.vector_budget = lambda: FakeBudget(0.12)  # type: ignore[assignment]
-    try:
-        await ea.begin_attempt(_adapter(bucket), ["a text"], dims=8, extra_bytes=0, slept_s=0.0)
-    finally:
-        module.vector_budget = original
-    h = window.snapshot()
-    assert h.byte_waits == 2 and h.byte_wait_s >= 0.2  # the first reservation and the one taken back are both measured
-    assert h.bucket_wait_s < 0.05  # the bucket itself granted at once
+async def test_bytes_taken_back_during_a_pause_are_a_byte_wait_not_a_bucket_wait(
+    monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    window = ew.window_for(KEY)
+    budget = FakeBudget(clock, 0.12)
+    bucket = PausingBucket(clock, window, budget)
+    h = await _attempt(monkeypatch, bucket, budget)
+    assert budget.reservations == 2
+    assert h.byte_waits == 2 and h.byte_wait_s == pytest.approx(0.24)  # the first reservation and the one taken back
+    assert h.bucket_wait_s == 0.0  # the bucket itself granted at once
     assert h.zero_wait_admissions == 1
     assert bucket.waiting_while_reacquiring == [0]  # a batch waiting for bytes is not at the bucket
     assert h.waiting_batches == 0
