@@ -1191,17 +1191,17 @@ export function ResourcesTab({
     try {
       const text = await SkillsApi.getResource(skillName, path);
       setViewing((v) => (v?.path === path ? { path, text } : v));
-    } catch {
+    } catch (error) {
       setViewing(null);
-      toast.error(t('workspace.skills.resources.previewError'));
+      toastApiFailure(error, t('workspace.skills.resources.previewError'));
     }
   }, [skillName, t]);
 
   const handleDownload = useCallback(async (path: string) => {
     try {
       saveBlob(await SkillsApi.downloadResource(skillName, path), path);
-    } catch {
-      toast.error(t('workspace.skills.resources.downloadError'));
+    } catch (error) {
+      toastApiFailure(error, t('workspace.skills.resources.downloadError'));
     }
   }, [skillName, t]);
 
@@ -1489,9 +1489,9 @@ function VersionsTab({
     try {
       const { body } = await SkillsApi.getVersion(skillName, version);
       setViewing((v) => (v?.version === version ? { version, body: body ?? '' } : v));
-    } catch {
+    } catch (error) {
       setViewing(null);
-      toast.error(t('workspace.skills.versions.viewError'));
+      toastApiFailure(error, t('workspace.skills.versions.viewError'));
     }
   }, [skillName, t]);
 

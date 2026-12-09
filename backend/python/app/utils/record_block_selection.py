@@ -29,6 +29,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from app.utils.render_budget import RenderBudget
 
 logger = logging.getLogger(__name__)
@@ -235,6 +237,9 @@ async def select_relevant_blocks(
     reserve: int = 0,
     hit_limit: int = DEFAULT_HIT_LIMIT,
     neighbour_span: int = NEIGHBOUR_SPAN,
+    first: Sequence[int] = (),
+    opening_share: float = OPENING_SHARE,
+    headings_after_hits: bool = False,
 ) -> set[int] | None:
     """Block indices worth rendering for `query`, or None to fall back.
 
@@ -267,6 +272,9 @@ async def select_relevant_blocks(
     hits = _hits_from_search(
         response, virtual_record_id, (record.get("block_containers") or {}).get("blocks", []),
     )
+    # Blocks the caller already knows matter (the passages shown this turn) rank ahead of the search's hits.
+    known = set(available)
+    hits = [*dict.fromkeys(i for i in first if i in known), *(i for i in hits if i not in set(first))]
     if not hits:
         logger.debug("No ranked blocks for %s; falling back to a positional window", virtual_record_id)
         return None
@@ -280,7 +288,7 @@ async def select_relevant_blocks(
     # `reserve` is what the render spends outside the blocks (header, hints).
     room = max(0, budget.chars_remaining - reserve)
     selected, spent = _opening_blocks(
-        available, by_index, room=min(int(room * OPENING_SHARE), OPENING_MAX_CHARS),
+        available, by_index, room=min(int(room * opening_share), OPENING_MAX_CHARS),
     )
 
     # Admit whole neighbourhoods, best first, until the next one would not fit.
@@ -303,6 +311,19 @@ async def select_relevant_blocks(
         # render what it can rather than returning an empty record.
         return None
 
+    headings: set[int] = set()
+    if headings_after_hits:
+        # The headings that fit next, so the model sees how the record is laid out around what it reads. They are
+        # kept apart until the end: the growth below widens what matched, never the headings.
+        for index in available:
+            block = by_index.get(index, {})
+            if index in selected or not _is_heading(block):
+                continue
+            cost = _render_cost(block) + (0 if {index - 1, index + 1} & selected else GAP_MARKER_CHARS)
+            if spent + cost <= room:
+                headings.add(index)
+                spent += cost
+
     # Relevance decides what comes *first*, not how much comes at all. The
     # ranking returns a fixed number of hits, so without this the render was
     # capped at roughly `hit_limit × (2·span + 1)` blocks however much room
@@ -313,7 +334,15 @@ async def select_relevant_blocks(
     # goes to the passages around what matched rather than to an arbitrary
     # slice elsewhere.
     spent = _grow_selection(selected, available, by_index, room=room, spent=spent)
-    return selected
+    return selected | headings
+
+
+def _is_heading(block: dict[str, Any]) -> bool:
+    """A heading as records store it: its own type or sub-type, or a text block written as a markdown heading."""
+    if "heading" in (block.get("type"), block.get("sub_type")):
+        return True
+    data = block.get("data")
+    return block.get("type") == "text" and isinstance(data, str) and data.lstrip().startswith("#")
 
 
 def _opening_blocks(

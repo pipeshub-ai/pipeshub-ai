@@ -20,7 +20,7 @@ import logging
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import jwt
@@ -46,6 +46,10 @@ from tests.support.agent_routes import (
     as_user,
     make_client,
 )
+from tests.support.ai_mode_config import cloud_mode
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 FIXTURE = (
     Path(__file__).resolve().parents[5]
@@ -372,3 +376,10 @@ def test_a_signed_token_with_a_malformed_act_claim_is_not_authenticated(
         "/run", headers=_signed(NOT_MINTED["act without a subject"]["claims"])
     )
     assert response.status_code == 401
+
+
+@pytest.fixture(autouse=True)
+def _cloud_mode() -> Iterator[None]:
+    """These tests are about the route, not AI modes: the org reads as cloud (`tests/support/ai_mode_config`)."""
+    with cloud_mode():
+        yield
