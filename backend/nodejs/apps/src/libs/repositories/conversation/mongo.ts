@@ -2956,6 +2956,38 @@ export class MongoConversationRepository implements ConversationRepository {
       });
       done.messages += written.modifiedCount;
     }
+    // Chats from before the message rows were split out, kept until the legacy drop: their rows carry no `sourcesRead`,
+    // so a chat that cites the record loses every tool result it holds.
+    for (const legacy of [Conversation, AgentConversation] as const) {
+      for (let i = 0; i < cited.length; i += REDACT_PAGE) {
+        const docs = await (legacy as typeof Conversation).collection
+          .find(
+            {
+              orgId: org,
+              'messages.citations.citationId': {
+                $in: cited.slice(i, i + REDACT_PAGE),
+              },
+            },
+            { projection: { _id: 1, 'messages.parts': 1 } },
+          )
+          .toArray();
+        for (const doc of docs) {
+          const messages = (doc.messages ?? []) as Array<{ parts?: unknown }>;
+          const set: Record<string, unknown> = {};
+          messages.forEach((m, at) => {
+            const parts = partsWithoutToolResults(m.parts);
+            if (parts !== null) set[`messages.${String(at)}.parts`] = parts;
+          });
+          if (Object.keys(set).length === 0) continue;
+          // The driver's write: these documents are frozen, and no row writer stamps them.
+          await (legacy as typeof Conversation).collection.updateOne(
+            { _id: doc._id },
+            { $set: set },
+          );
+          done.messages += Object.keys(set).length;
+        }
+      }
+    }
     // The citations last: an unredacted one is how a later pass finds what a stopped call left.
     for (let i = 0; i < cited.length; i += REDACT_PAGE) {
       const docs = await Citation.find(

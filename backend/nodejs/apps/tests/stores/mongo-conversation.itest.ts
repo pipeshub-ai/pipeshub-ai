@@ -313,4 +313,37 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     const cited = await mongoose.connection.collection('citations').find({ 'metadata.orgId': org, 'metadata.recordId': { $gt: 'a' } }).sort({ 'metadata.recordId': 1 }).explain('queryPlanner');
     expect(JSON.stringify(cited)).to.not.include('COLLSCAN');
   });
+
+  it("a legacy chat not dropped yet that cites a deleted record loses every tool result it holds; one that does not is left", async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId();
+    const SECRET = 'Carol earns 185000';
+    const [cit] = await repo.createCitations([{
+      content: SECRET, chunkIndex: 1, citationType: 'vectordb|document',
+      metadata: { orgId: org.toHexString(), recordId: 'gone', mimeType: 'm', recordName: 'n', origin: 'UPLOAD' },
+    }]);
+    const tool = (text: string) => ({ type: 'tool_call', toolName: 'search', resultPreview: text, resultView: { rows: [[text]] } });
+    const legacyChat = (citing: boolean) => ({
+      orgId: org,
+      messages: [
+        { messageType: 'user_query', content: 'q' },
+        { messageType: 'bot_response', content: 'the answer', parts: [tool(SECRET), { type: 'text', content: 'the answer' }], ...(citing ? { citations: [{ citationId: new mongoose.Types.ObjectId(cit!._id) }] } : {}) },
+        { messageType: 'bot_response', content: 'older', parts: [tool(SECRET)] },
+      ],
+    });
+    const chat = await Conversation.collection.insertOne(legacyChat(true));
+    const agentChat = await AgentConversation.collection.insertOne({ ...legacyChat(true), isMigrated: true });
+    const other = await Conversation.collection.insertOne(legacyChat(false));
+
+    expect(await repo.redactRecordText(org.toHexString(), ['gone'])).to.deep.equal({ citations: 1, messages: 4 });
+
+    for (const [model, id] of [[Conversation, chat.insertedId], [AgentConversation, agentChat.insertedId]] as const) {
+      const raw = await (model as typeof Conversation).collection.findOne({ _id: id });
+      expect(JSON.stringify(raw)).to.not.include('185000');
+      expect(raw!.messages[1].parts).to.deep.equal([{ type: 'tool_call', toolName: 'search' }, { type: 'text', content: 'the answer' }]);
+    }
+    expect(JSON.stringify(await Conversation.collection.findOne({ _id: other.insertedId }))).to.include('185000');
+    expect(await repo.redactRecordText(org.toHexString(), ['gone'])).to.deep.equal({ citations: 0, messages: 0 });
+  });
 });
+
