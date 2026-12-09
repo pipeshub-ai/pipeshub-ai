@@ -2989,6 +2989,7 @@ ROWS
   check_exact "an unreadable rerank setting counts as the default 4" "$(embedder_threads 64 16 many)" "44"
   check_exact "an explicit EMBEDDING_SERVER_THREADS is kept" "$(embedder_threads 64 16 2 8)" "8"
   check_exact "an unreadable model server thread count reserves every core (the embedder keeps 2)" "$(embedder_threads 64 lots)" "2"
+  check_exact "a model server thread count with a leading zero is read as decimal" "$(embedder_threads 64 08 2>&1)" "52"
   # .env was sourced with `set -a`, so its empty settings are exported, and Compose prefers them to --env-file's: the
   # resolved values must reach this launch's environment, not only .env.
   launched="$(

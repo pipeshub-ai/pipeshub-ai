@@ -686,3 +686,34 @@ async def test_a_batch_of_the_model_an_empty_collection_was_relabelled_from_leav
     with pytest.raises(Exception):  # noqa: B017 - refused before the write, or removed after it: either way it fails
         await store.index_documents(_blocks("b1"), ORG, "rec-1", VRID)
     assert db.points == [], "no vector of the old model under a manifest that names the new one"
+
+
+@pytest.mark.asyncio
+async def test_a_batch_of_the_new_model_written_while_an_empty_collection_is_relabelled_keeps_its_points() -> None:
+    """A writer of the model the collection is relabelled for may finish inside the relabel: its points survive the sweep."""
+    from app.services.vector_db.strategy import RecordContext
+    from tests.unit.services.vector_db.test_collection_registry import _make_registry
+
+    db = _FakeDb()
+    store = _store(db, FP32)
+    _with_epoch(store, db)
+    store.model_name = M3
+    registry = _make_registry(vector_db_service=db, config_service=store._guard._pins._config)
+    store.collection_registry = registry
+    await registry._record_in_manifest(RECORDS, RecordContext(org_id=ORG, embedding_model=LARGE), 4)
+
+    manifest = registry._manifest_store
+    record = manifest.record
+    pending = [True]
+
+    async def record_then_write(entry) -> None:  # the writer checks, writes and confirms right after the new model is named
+        await record(entry)
+        if pending and entry.embedding_model == M3:
+            pending.clear()
+            await store.index_documents(_blocks("b1"), ORG, "rec-1", VRID)
+
+    manifest.record = record_then_write
+    await registry._record_in_manifest(RECORDS, RecordContext(org_id=ORG, embedding_model=M3), 4)
+    assert not pending and db.points
+    await store._guard.sweep_dead(RECORDS, ORG)
+    assert db.points, "the new model's completed batch was swept with the old model's epoch"

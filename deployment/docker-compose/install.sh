@@ -996,7 +996,7 @@ cpu_embedder_for_new_install() { # args: env_existed(true|false; anything else c
   # An unreadable model server size reserves every core, so the embedder never oversubscribes it.
   [[ "$llm" =~ ^[0-9]+$ ]] || llm="$2"
   # Indexing must not slow a chat turn: the model server's threads and the reranker's are left free.
-  left=$(( $2 - llm - rerank ))
+  left=$(( $2 - 10#$llm - rerank ))  # 10#: a leading zero ("08") is not octal
   ai_mode_set_env EMBEDDING_SERVER_THREADS "${EMBEDDING_SERVER_THREADS:-$(( left > 2 ? left : 2 ))}"
 }
 
