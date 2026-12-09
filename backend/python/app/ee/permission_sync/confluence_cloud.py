@@ -126,7 +126,7 @@ class ConfluenceCloudPermissionsMixin:
             self._group_name_to_external_id = None
             self._group_read_complete = False
             self._pending_inactive_ids = set()
-            self._pending_active_emails = set()
+            self._pending_active_emails = {}
             if await self._copies_no_source_access():
                 return
             every_member_list_read = True
@@ -220,6 +220,8 @@ class ConfluenceCloudPermissionsMixin:
             # Members resolve only to users linked to the connector, so a reactivated
             # account has to be linked again before its groups are saved.
             await self._restore_reactivated_users()
+            # Group members carry emails where the user search hides them.
+            await self._link_moved_addresses()
 
             for group_data, member_emails, member_account_ids in read_groups:
                 group_name = group_data.get("name")
@@ -1470,7 +1472,9 @@ class ConfluenceCloudPermissionsMixin:
                             self._pending_inactive_ids.add(account_id)
                         continue
                     if email:
-                        self._pending_active_emails.add(email.lower())
+                        accounts = self._pending_active_emails.setdefault(email.lower(), set())
+                        if account_id:
+                            accounts.add(account_id)
                         member_emails.append(email)
                     elif account_id:
                         member_account_ids.append(account_id)
