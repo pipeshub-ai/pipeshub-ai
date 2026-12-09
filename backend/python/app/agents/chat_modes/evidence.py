@@ -224,7 +224,9 @@ def accept_turn_citations(
     of ``passages`` that holds several blocks then points at the block its claim came from. Returns the text and the
     counts kept and removed."""
     ref_to_url = mapper.ref_to_url
-    urls = set(ref_to_url.values())
+    passages = list(passages)
+    # The blocks a passage of several blocks shows are cited by their own links too, as the passage's ref is.
+    urls = set(ref_to_url.values()) | {url for passage in passages for url, _ in passage.blocks}
     kept_links: list[str] = []
     kept = removed = 0
 

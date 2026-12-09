@@ -87,6 +87,19 @@ class TestCitationsInAnAnswer:
         text, kept, _ = accept_turn_citations(f"See [1]({_url('rec-1', 3)}).", mapper)
         assert text == f"See [1]({_url('rec-1', 3)})." and kept == 1
 
+    def test_a_direct_link_to_a_shown_child_block_is_kept_and_an_unshown_one_is_not(self) -> None:
+        from app.agents.chat_modes.evidence import ShownPassage
+
+        mapper = CitationRefMapper()
+        ref = mapper.get_or_create_ref(_url("rec-t", 4))
+        # A two-row passage: one ref, two blocks shown.
+        passage = ShownPassage(ref, "Tides", "Berth 7: 4.2 m\nBerth 9: 3.1 m", 20,
+                               blocks=((_url("rec-t", 4), "Berth 7: 4.2 m"), (_url("rec-t", 5), "Berth 9: 3.1 m")))
+        text, kept, _ = accept_turn_citations(f"Berth 9 is 3.1 m [1]({_url('rec-t', 5)}).", mapper, [passage])
+        assert f"({_url('rec-t', 5)})" in text and kept == 1
+        text, kept, _ = accept_turn_citations(f"Berth 12 is 2 m [1]({_url('rec-t', 6)}).", mapper, [passage])
+        assert _url("rec-t", 6) not in text and kept == 0
+
     @pytest.mark.parametrize("target", [
         "ref7",                                         # an id this turn did not show
         "rec-sla-0002",                                 # a raw record id (Gemma's habit)
