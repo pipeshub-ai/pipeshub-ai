@@ -33,10 +33,18 @@ const SIGNING_SECRETS_CAS_MAX_RETRIES = 5;
 export const randomKeyGenerator = (): string =>
   randomBytes(SIGNING_SECRET_BYTES).toString('hex');
 
+/**
+ * The address a browser on this machine reaches the app at when no public URL
+ * is set. APP_PORT is the host port Docker publishes the app on, which differs
+ * from PORT (the port inside the container) when a second copy runs on 3200.
+ */
+export const localPublicOrigin = (): string =>
+  `http://localhost:${process.env.APP_PORT || process.env.PORT || 3000}`;
+
 export const resolveFrontendPublicUrl = (storedEndpoint = ''): string =>
   normalizeUrl(process.env.FRONTEND_PUBLIC_URL!) ||
   normalizeUrl(storedEndpoint) ||
-  `http://localhost:${process.env.PORT ?? 3000}`;
+  localPublicOrigin();
 
 export interface KafkaConfig {
   brokers: string[];
@@ -826,7 +834,7 @@ export class ConfigService {
     const frontendUrl = await this.getFrontendUrl();
 
     if (frontendUrl.includes('localhost')) {
-      return `http://localhost:${process.env.PORT ?? 3000}`;
+      return localPublicOrigin();
     }
 
     return frontendUrl;
