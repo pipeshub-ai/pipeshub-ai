@@ -209,7 +209,7 @@ class _StallsAfter(_Stream):
 
 
 class TestRunDeadline:
-    """The non-streaming routes answer before Node's fetch gives up waiting for headers."""
+    """The non-streaming routes' own bound on a run, a backstop behind the caller's deadline."""
 
     async def test_a_run_that_stalls_ends_at_the_deadline_as_a_504(self) -> None:
         stream = _StallsAfter(_frame("STEP_STARTED", {}))
@@ -226,9 +226,11 @@ class TestRunDeadline:
     async def test_a_stream_whose_cleanup_stalls_does_not_hold_the_reply_past_the_deadline(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        release_close = asyncio.Event()
+
         class _CloseStalls(_StallsAfter):
             async def aclose(self) -> None:
-                await asyncio.Event().wait()
+                await release_close.wait()
 
         monkeypatch.setattr(stream_collector, "DEADLINE_CLOSE_TIMEOUT_S", 0.05)
         stream = _CloseStalls(_frame("STEP_STARTED", {}))
@@ -237,6 +239,37 @@ class TestRunDeadline:
 
         assert outcome.error is not None
         assert outcome.error["code"] == "timeout"
+        (close,) = stream_collector._PENDING_CLOSES
+        release_close.set()
+        await asyncio.wait_for(asyncio.wait({close}), timeout=5)
+        assert not stream_collector._PENDING_CLOSES
+
+    async def test_a_close_that_fails_after_its_allowance_is_logged_by_type_and_retired(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        release_close = asyncio.Event()
+
+        class _LateCloseFails(_StallsAfter):
+            async def aclose(self) -> None:
+                await release_close.wait()
+                raise OSError("connection reset by 10.0.0.7")
+
+        monkeypatch.setattr(stream_collector, "DEADLINE_CLOSE_TIMEOUT_S", 0.05)
+        stream = _LateCloseFails(_frame("STEP_STARTED", {}))
+
+        with caplog.at_level(logging.WARNING, logger="app.agents.agent_loop.protocol.stream_collector"):
+            outcome = await asyncio.wait_for(collect_stream_outcome(stream, deadline_s=0.05), timeout=5)
+            assert outcome.error is not None
+            assert outcome.error["code"] == "timeout"
+            (close,) = stream_collector._PENDING_CLOSES
+            release_close.set()
+            await asyncio.wait_for(asyncio.wait({close}), timeout=5)
+
+        failed = [r for r in caplog.records if r.getMessage() == "chat.run_close_failed"]
+        assert len(failed) == 1
+        assert failed[0].error == "OSError"
+        assert "10.0.0.7" not in caplog.text
+        assert not stream_collector._PENDING_CLOSES
 
     async def test_a_close_that_keeps_tearing_down_does_not_hold_the_reply(
         self, monkeypatch: pytest.MonkeyPatch,
@@ -263,8 +296,11 @@ class TestRunDeadline:
         assert outcome.error is not None
         assert outcome.error["code"] == "timeout"
         assert not teardown_done.is_set()
+        (close,) = stream_collector._PENDING_CLOSES
         release_teardown.set()
-        await asyncio.wait_for(teardown_done.wait(), timeout=5)
+        await asyncio.wait_for(asyncio.wait({close}), timeout=5)
+        assert teardown_done.is_set()
+        assert not stream_collector._PENDING_CLOSES
 
     async def test_an_async_generator_stream_is_closed_after_the_deadline(self) -> None:
         closed = asyncio.Event()
@@ -339,8 +375,8 @@ class TestRunDeadline:
         with pytest.raises(TimeoutError, match="inner"):
             await collect_stream_outcome(_Raises(), deadline_s=60)
 
-    def test_the_route_deadline_ends_the_run_before_nodes_header_timeout(self) -> None:
-        # undici's default headersTimeout, which Node's non-streaming chat call runs under.
+    def test_the_backstop_deadline_stays_under_the_header_timeout_a_fetch_caller_runs_under(self) -> None:
+        # undici's default headersTimeout; Node's own, shorter deadline normally ends the call first.
         node_headers_timeout_s = 300
         assert 0 < NON_STREAMING_RUN_DEADLINE_S <= node_headers_timeout_s - 20
 

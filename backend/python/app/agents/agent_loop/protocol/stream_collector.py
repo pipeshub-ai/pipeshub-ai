@@ -29,9 +29,10 @@ _ERROR_EVENTS = frozenset({"error", AGUIEventType.RUN_ERROR.value})
 NO_RESPONSE_MESSAGE = "The assistant did not produce a response. Please try again."
 CLIENT_DISCONNECTED_MESSAGE = "The request was cancelled before the answer finished."
 RUN_DEADLINE_MESSAGE = "The answer took too long and was stopped. Please send your message again."
-# Node calls these routes with fetch, whose default headersTimeout (300 s) drops
-# a reply whose headers have not arrived. A run still going by then would end
-# as an unexplained 500 there and keep running here; stopping it first sends a 504.
+# A backstop: Node's non-streaming call gives up first (its own deadline, 90 s by
+# default) and the run stops as a disconnect. This bound holds when the caller
+# does not: a raised Node deadline, or a client that never aborts. It stays under
+# fetch's default headersTimeout (300 s), past which a reply is dropped unexplained.
 NON_STREAMING_RUN_DEADLINE_S = 270.0
 # Past the deadline the stream's cleanup gets this long: a cleanup that stalls
 # must not hold the reply the deadline exists to send.
@@ -198,6 +199,19 @@ def _kept_event(frame: SSEFrame, keep: frozenset[str]) -> dict[str, Any] | None:
 _PENDING_CLOSES: set[asyncio.Task[Any]] = set()
 
 
+def _close_finished(close: asyncio.Task[Any]) -> None:
+    """Retire a close, in time or late: a failure is logged by type, so asyncio never reports it unretrieved."""
+    _PENDING_CLOSES.discard(close)
+    if close.cancelled():
+        return
+    error = close.exception()
+    if error is not None:
+        log_event(
+            logger, "chat.run_close_failed", level=logging.WARNING,
+            error=type(error).__name__,
+        )
+
+
 async def _close_within_allowance(aclose: Callable[[], Awaitable[Any]]) -> None:
     """Close the stream after the deadline without letting its cleanup hold the reply.
 
@@ -213,17 +227,13 @@ async def _close_within_allowance(aclose: Callable[[], Awaitable[Any]]) -> None:
     done, _ = await asyncio.wait({close}, timeout=DEADLINE_CLOSE_TIMEOUT_S)
     if not done:
         _PENDING_CLOSES.add(close)
-        close.add_done_callback(_PENDING_CLOSES.discard)
+        close.add_done_callback(_close_finished)
         log_event(
             logger, "chat.run_close_timeout", level=logging.WARNING,
             close_timeout_s=DEADLINE_CLOSE_TIMEOUT_S,
         )
         return
-    if not close.cancelled() and close.exception() is not None:
-        log_event(
-            logger, "chat.run_close_failed", level=logging.WARNING,
-            error=type(close.exception()).__name__,
-        )
+    _close_finished(close)
 
 
 async def collect_stream_outcome(
