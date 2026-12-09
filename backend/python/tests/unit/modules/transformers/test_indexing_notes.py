@@ -46,7 +46,7 @@ async def test_concurrent_batches_note_how_many_failed() -> None:
     vs._batches_by_tokens = MagicMock(return_value=False)
     calls = 0
 
-    async def embed(batch, *_args) -> None:
+    async def embed(batch, *_args, **_kwargs) -> None:
         nonlocal calls
         calls += 1
         if calls != 1:
@@ -89,7 +89,7 @@ async def test_a_sequential_batch_failure_notes_one_failed_batch(error: Exceptio
     vs._batches_by_tokens = MagicMock(return_value=False)
     calls = 0
 
-    async def embed(batch, *_args) -> None:
+    async def embed(batch, *_args, **_kwargs) -> None:
         nonlocal calls
         calls += 1
         if calls == 2:
