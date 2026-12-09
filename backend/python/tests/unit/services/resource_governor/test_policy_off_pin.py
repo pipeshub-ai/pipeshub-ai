@@ -135,6 +135,7 @@ EDITED = {
         "ResourceGovernor.run", "ResourceGovernor._run_record_ticks", "ResourceGovernor.record_tick", "ResourceGovernor.record_mode",
         "ResourceGovernor.watch_lease_wait", "ResourceGovernor._apply_record_policy", "ResourceGovernor._publish_policy",
         "ResourceGovernor._record_stats", "ResourceGovernor._warm_start", "ResourceGovernor.gate",
+        "ResourceGovernor._record_active",  # whether the record tick answers throttles; false without record_sources, so the shared ramp keeps them
         "ResourceGovernor.try_acquire_heavy_parse_slots", "ResourceGovernor.heavy_working_set",
         # PIPESHUB_CAPACITY_PROFILE=auto only: __init__ (inputs and the container link), _sample_once (one step on the shared limits), stats (one extra key). Flag off: the branches are not taken.
         "ResourceGovernor._policy_working_set", "ResourceGovernor._measured_base_applies",
