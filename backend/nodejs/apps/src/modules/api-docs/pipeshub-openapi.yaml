@@ -6689,8 +6689,9 @@ components:
                 `refresh_token_invalid`), or null. Set only while `isAuthenticated` is false; the
                 server then needs a reconnect, and `toolsErrorCode` is `auth_expired`. A refused
                 refresh sets `toolsErrorCode` to `auth_expired` before the sign-out, too, and so does
-                an API token or header the server refused (HTTP 401), until a Refresh of its tools works or it is
-                replaced. A chat call that works does not clear it.
+                an API token or header the server refused (HTTP 401), until a live read of its tools works (a
+                Refresh, or the server's tools read when none are cached) or it is replaced. This listing and a chat
+                call that works do not clear it.
             tools:
               type: array
               items:
