@@ -41,6 +41,8 @@ import {
 import { testCipher } from './support/data-protection';
 import { ActivityJournal, activityScenario } from './support/activity-journal';
 import { pinWith } from './support/execution-store-contract/run-policy';
+import { SharedCitationService } from '../../../src/modules/agent-harness/application/shared-citations';
+import { InMemoryRecordReadAccess } from '../../../src/modules/agent-harness/adapters/in-memory-record-access';
 
 const ORG = 'org-ux5';
 const SESSION = 'ses-ux5';
@@ -123,7 +125,9 @@ interface World {
   close: () => Promise<void>;
 }
 
-async function start(options: { bus?: boolean; journal?: ActivityJournal; status?: HarnessRun['status'] } = {}): Promise<World> {
+async function start(
+  options: { bus?: boolean; journal?: ActivityJournal; status?: HarnessRun['status']; citations?: SharedCitationService } = {},
+): Promise<World> {
   const journal = options.journal ?? activityScenario(new ActivityJournal(RUN_ID, SESSION, ORG));
   const run = {
     runId: RUN_ID,
@@ -169,6 +173,7 @@ async function start(options: { bus?: boolean; journal?: ActivityJournal; status
     bus: options.bus === false ? null : bus,
     setting: { enabled: () => Promise.resolve(panel.on) },
     content: new RunContentService(executions, cipher, blobs),
+    ...(options.citations !== undefined ? { citations: options.citations } : {}),
   });
   const container = new Container();
   container.bind('AuthMiddleware').toConstantValue({
@@ -449,5 +454,34 @@ describe('agent-harness activity panel routes over HTTP (UX5)', () => {
     expect((await world.get(step('bad%20id'), 'owner')).status, 'a malformed id').to.equal(400);
     world.panel.on = false;
     expect((await world.get(step('c-send'), 'owner')).status, 'the panel is off').to.equal(404);
+  });
+
+  it("an opened step shows its result only while the owner can still read every record its call read", async () => {
+    const journal = activityScenario(new ActivityJournal(RUN_ID, SESSION, ORG));
+    journal.add('x.pipeshub.tool.result_presented', {
+      callId: 'c-send',
+      status: 'completed',
+      content: 'Carol earns 185000',
+      resultSummary: 'Salary of Carol',
+    });
+    journal.add('x.pipeshub.citations.recorded', {
+      callId: 'c-send',
+      toolRecords: [{ metadata: { recordId: 'rec-pay', recordName: 'salaries.xlsx', origin: 'CONNECTOR', connector: 'DRIVE' } }],
+    });
+    const records = new InMemoryRecordReadAccess().grant('Bearer owner', 'rec-pay');
+    world = await start({ journal, citations: new SharedCitationService(records) });
+    const opened = async (): Promise<Record<string, unknown>> =>
+      ((await (await world.get(step('c-send'), 'owner')).json()) as { step: Record<string, unknown> }).step;
+
+    expect(await opened()).to.deep.include({ resultPreview: 'Carol earns 185000', resultSummary: 'Salary of Carol' });
+    expect(records.queries.at(-1)).to.deep.equal({ authorization: 'Bearer owner', sources: [{ kind: 'indexed', recordId: 'rec-pay' }] });
+
+    records.revoke('Bearer owner', 'rec-pay');
+    const lost = await opened();
+    expect(lost).to.include({ toolCallId: 'c-send' });
+    for (const field of ['resultPreview', 'resultSummary', 'resultView']) expect(lost, field).to.not.have.property(field);
+
+    records.grant('Bearer owner', 'rec-pay').failWith = 'unavailable';
+    expect(JSON.stringify(await opened()), 'a check that cannot be made withholds').to.not.include('185000');
   });
 });

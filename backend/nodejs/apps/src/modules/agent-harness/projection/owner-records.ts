@@ -1,0 +1,188 @@
+/**
+ * What a run's owner reads of the records its tools read, once the run has ended (C-6 applied to the owner): a
+ * conversation read hides an answer whose record its reader can no longer read, so a replay of the run's stream, and an
+ * opened step, must not hand back that record's text either. A citation of such a record keeps its place and nothing
+ * else, and a tool call that read one shows no result. A check that cannot be made hides them too. The owner's own live
+ * items stay theirs, as on a conversation read.
+ *
+ * What each call read is what it added to the run's citation state (`x.pipeshub.citations.recorded`, by `callId`):
+ * the journal names every record a tool returned there (PA-8). A call that added nothing read no record.
+ */
+import { CitationAccess, placeholder } from './citation-access';
+import {
+  CheckedSource,
+  citationSource,
+  isChecked,
+  LIVE_RECORD_ID_PREFIX,
+} from './citation-source';
+import { AGUI, AguiFrame } from './frames';
+
+const CITATIONS_EVENT = 'x.pipeshub.citations.recorded';
+const RESULT_FIELDS = ['resultPreview', 'resultSummary', 'resultView'];
+const ID_KEYS = ['recordId', 'record_id', 'id', '_key'];
+
+type Json = Record<string, unknown>;
+type RunEvent = { type: string; runId?: string; data?: unknown };
+
+const isObject = (value: unknown): value is Json =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/** One item of the citation state as a citation, its record id where `sourcesRead` finds it (`sources-read.ts`). */
+function asCitation(value: unknown): Json | null {
+  // A record the search could not fetch is held as null: nothing of it reached the model.
+  if (value === null || value === undefined) return null;
+  if (!isObject(value)) return { metadata: {} };
+  const meta = isObject(value['metadata']) ? value['metadata'] : value;
+  const id = ID_KEYS.map((key) => meta[key]).find(
+    (v): v is string => typeof v === 'string' && v !== '',
+  );
+  return { metadata: id === undefined ? meta : { ...meta, recordId: id } };
+}
+
+/** What one `x.pipeshub.citations.recorded` added, as citations. */
+function itemsOf(data: Json): Json[] {
+  const items: unknown[] = isObject(data['records'])
+    ? Object.values(data['records'])
+    : [];
+  for (const field of ['toolRecords', 'finalResults']) {
+    const list = data[field];
+    if (Array.isArray(list)) items.push(...(list as unknown[]));
+  }
+  const known = data['knownRecordIds'];
+  if (Array.isArray(known))
+    items.push(...(known as unknown[]).map((recordId) => ({ recordId })));
+  return items.flatMap((item): Json[] => {
+    const citation = asCitation(item);
+    return citation === null ? [] : [citation];
+  });
+}
+
+const isLive = (citation: unknown): boolean => {
+  const source = citationSource(citation);
+  if (source.kind === 'live') return true;
+  const meta = isObject(citation) ? citation['metadata'] : undefined;
+  const id = isObject(meta) ? meta['recordId'] : undefined;
+  return typeof id === 'string' && id.startsWith(LIVE_RECORD_ID_PREFIX);
+};
+
+/** The checked sources among `citations`, the owner's own live items left out. */
+export function ownerSources(citations: readonly unknown[]): CheckedSource[] {
+  return citations.flatMap((citation) => {
+    if (isLive(citation)) return [];
+    const source = citationSource(citation);
+    return isChecked(source) ? [source] : [];
+  });
+}
+
+/** Adds what `events` of `runId` show each call read to `calls` (by call id); the citations added. */
+export function addCallRecords(
+  calls: Map<string, unknown[]>,
+  events: readonly RunEvent[],
+  runId: string,
+): unknown[] {
+  const added: unknown[] = [];
+  for (const event of events) {
+    if (event.type !== CITATIONS_EVENT || event.runId !== runId) continue;
+    if (!isObject(event.data)) continue;
+    const callId = event.data['callId'];
+    if (typeof callId !== 'string') continue;
+    const items = itemsOf(event.data);
+    calls.set(callId, [...(calls.get(callId) ?? []), ...items]);
+    added.push(...items);
+  }
+  return added;
+}
+
+export class OwnerRecords {
+  constructor(
+    private readonly access: CitationAccess,
+    /** What each call read, by call id: read live, so calls added after the check are judged too. */
+    private readonly calls: ReadonlyMap<string, readonly unknown[]>,
+  ) {}
+
+  private hidden(citation: unknown): boolean {
+    return !isLive(citation) && this.access.reason(citation) !== undefined;
+  }
+
+  /** Whether the call read a record the owner may not read now (or nothing could confirm they may). */
+  withheld(callId: unknown): boolean {
+    const items =
+      typeof callId === 'string' ? this.calls.get(callId) : undefined;
+    return items !== undefined && items.some((item) => this.hidden(item));
+  }
+
+  /** Finalizer-shaped citations, each hidden one reduced to its place. */
+  citations(citations: unknown): unknown {
+    if (!Array.isArray(citations)) return citations;
+    return (citations as unknown[]).map((citation) =>
+      this.hidden(citation) ? placeholder(citation) : citation,
+    );
+  }
+
+  /** The parts without the results of withheld calls or hidden citations, sub-agents' included. */
+  private parts(parts: unknown): unknown {
+    if (!Array.isArray(parts)) return parts;
+    return (parts as unknown[]).map((part) => {
+      if (!isObject(part)) return part;
+      const kept: Json = this.withheld(part['toolCallId'])
+        ? Object.fromEntries(
+            Object.entries(part).filter(
+              ([key]) => !RESULT_FIELDS.includes(key),
+            ),
+          )
+        : { ...part };
+      if ('citations' in part)
+        kept['citations'] = this.citations(part['citations']);
+      if ('parts' in part) kept['parts'] = this.parts(part['parts']);
+      return kept;
+    });
+  }
+
+  /** The owner's frame with what they can no longer read left out. */
+  frame(frame: AguiFrame): AguiFrame {
+    switch (frame.type) {
+      case AGUI.TOOL_CALL_RESULT: {
+        if (!this.withheld(frame['toolCallId'])) return frame;
+        const { resultView: _view, ...kept } = frame;
+        return { ...kept, content: '', resultSummary: null };
+      }
+      case AGUI.STATE_DELTA: {
+        if (!Array.isArray(frame['delta'])) return frame;
+        return {
+          ...frame,
+          delta: (frame['delta'] as Json[]).map((op) =>
+            op['path'] === '/citations'
+              ? { ...op, value: this.citations(op['value']) }
+              : op,
+          ),
+        };
+      }
+      case AGUI.STATE_SNAPSHOT: {
+        const snapshot = frame['snapshot'];
+        if (!isObject(snapshot) || snapshot['final'] !== true) return frame;
+        return {
+          ...frame,
+          snapshot: {
+            ...snapshot,
+            ...('citations' in snapshot
+              ? { citations: this.citations(snapshot['citations']) }
+              : {}),
+            ...('parts' in snapshot
+              ? { parts: this.parts(snapshot['parts']) }
+              : {}),
+          },
+        };
+      }
+      default:
+        return frame;
+    }
+  }
+
+  /** A step's detail without its result when its call read what the owner may no longer read. */
+  step<T extends object>(callId: string, detail: T): T {
+    if (!this.withheld(callId)) return detail;
+    return Object.fromEntries(
+      Object.entries(detail).filter(([key]) => !RESULT_FIELDS.includes(key)),
+    ) as T;
+  }
+}

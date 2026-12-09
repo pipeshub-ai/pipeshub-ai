@@ -55,6 +55,14 @@ export class RunActivityController {
         viewerScope(req, this.kind),
         req.params['runId'] as string,
         req.params['toolCallId'] as string,
+        {
+          ...(req.headers.authorization !== undefined
+            ? { authorization: req.headers.authorization }
+            : {}),
+          ...(req.context?.requestId !== undefined
+            ? { requestId: req.context.requestId }
+            : {}),
+        },
       );
       // The owner's own result: never kept by a shared cache.
       res

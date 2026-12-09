@@ -1094,7 +1094,7 @@ Built, owner HL. `backend/python/app/harness/artifacts/`, `harness_core/artifact
 **Behaviours.**
 1. B1 Artifacts are published through `publish_intent` → `published` → `presented` with lifecycle draft/final/discarded; one card per artifact, updated in place; a discarded draft is never a card.
 2. B2 Provenance: a viewer sees an engine artifact only if they can read every source it was built from; no recorded provenance → hidden (C-8).
-3. B3 Shared viewers get a placeholder naming nothing for hidden artifacts and denied citations; checks are batched with the viewer's credential and fail closed; the owner is never checked.
+3. B3 Shared viewers get a placeholder naming nothing for hidden artifacts and denied citations; checks are batched with the viewer's credential and fail closed; the owner of a run still going is not checked; the owner of an ended run is checked with their own credential, its live reads aside (`projection/owner-records.ts`).
 4. B4 Citations journal their sources once; survive a crash and reclaim; live citations resolve through an indexed copy or are hidden.
 5. B5 Fork (continue privately) copies artifacts by version; erasure removes them; both are retried with the same key.
 6. B6 Another org's run or another conversation's artifact is refused.

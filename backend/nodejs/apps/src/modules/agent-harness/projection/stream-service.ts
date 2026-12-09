@@ -1,7 +1,7 @@
 import { FrameVersion, servesOutcomeFrames } from './frame-version';
 import { CostPush } from './cost-push';
 import type { RunSpendReader } from '../application/run-spend';
-import { HarnessRun } from '../domain/execution';
+import { HarnessRun, TERMINAL_RUN_STATUSES } from '../domain/execution';
 import { dependencyHealth } from '../ops/dependency-health';
 import { JournalEvent } from '../domain/journal';
 import { JournalService } from '../application/journal-service';
@@ -11,7 +11,10 @@ import {
   runLogFields,
   silentHarnessLogger,
 } from '../application/harness-log';
-import { SharedCitationService } from '../application/shared-citations';
+import {
+  CitationViewer,
+  SharedCitationService,
+} from '../application/shared-citations';
 import { SharedArtifactService } from '../application/shared-artifacts';
 import {
   ConversationReader,
@@ -41,6 +44,7 @@ import {
   sourceKey,
 } from './citation-source';
 import { ChildInteractions, StateFrame } from './child-interactions';
+import { addCallRecords, OwnerRecords, ownerSources } from './owner-records';
 import { planReplay, ReplayOptions } from './replay';
 import { RunProjector } from './run-projector';
 import { type AnswerAccess, AUDIENCE_VIEWS } from './audiences';
@@ -246,6 +250,14 @@ class RunStream implements StreamHandle {
   private artifacts = ArtifactAccess.hideAll();
   /** Artifacts already decided for this subscription, so each is asked about once. */
   private readonly decidedArtifacts = new Set<string>();
+  /**
+   * The owner's access to what an ended run's tools read, re-checked when the stream reads the journal (C-6 for the
+   * owner): null while the run is still going, whose tools just read it with the owner's permission.
+   */
+  private owner: OwnerRecords | null = null;
+  /** What each of the run's calls read, by call id, and the sources the owner's access was decided on. */
+  private readonly ownerCalls = new Map<string, unknown[]>();
+  private readonly ownerSources = new Map<string, CheckedSource>();
   /** A shared view's access to the answer, decided with the finished conversation. */
   private answer: AnswerAccess = 'undecided';
   /** The finished conversation, as the watcher may read it. */
@@ -360,9 +372,62 @@ class RunStream implements StreamHandle {
 
   /** A shared view's access to what `events` cite and present is decided before any of them is projected. */
   private async decided(events: JournalEvent[]): Promise<JournalEvent[]> {
+    await this.decideOwnerRecords(events);
     await this.decideCitations(events);
     await this.decideArtifacts(events);
     return events;
+  }
+
+  /**
+   * The owner of a run that had ended when the stream opened reads it as a conversation read shows it: what its tools
+   * read is checked again with their own credential, before any frame is projected, and again whenever a read brings
+   * a source not checked yet. A check that cannot be made hides every record (fail closed).
+   */
+  private async decideOwnerRecords(
+    events: readonly JournalEvent[],
+  ): Promise<void> {
+    const run = this.request.run;
+    if (!this.ownerChecked()) return;
+    const read = addCallRecords(this.ownerCalls, events, run.runId);
+    for (const event of events) {
+      if (event.runId !== run.runId) continue;
+      const cited = event.data?.['citations'];
+      if (Array.isArray(cited)) read.push(...(cited as unknown[]));
+    }
+    let fresh = false;
+    for (const source of ownerSources(read)) {
+      if (this.ownerSources.has(sourceKey(source))) continue;
+      this.ownerSources.set(sourceKey(source), source);
+      fresh = true;
+    }
+    if (this.owner !== null && !fresh) return;
+    const access = await this.deps.sharedCitations.decide(
+      this.ownerViewer(),
+      this.ownerSources.values(),
+    );
+    this.owner = new OwnerRecords(access, this.ownerCalls);
+  }
+
+  /** The owner reads a run that had ended when the stream opened: what its tools read is checked again. */
+  private ownerChecked(): boolean {
+    return (
+      this.request.audience === 'owner' &&
+      TERMINAL_RUN_STATUSES.has(this.request.run.status)
+    );
+  }
+
+  private ownerViewer(): CitationViewer {
+    const run = this.request.run;
+    return {
+      authorization: this.request.authorization,
+      orgId: run.orgId,
+      sessionId: run.sessionId,
+      runId: run.runId,
+      ...(this.request.requestId !== undefined
+        ? { requestId: this.request.requestId }
+        : {}),
+      surface: 'stream',
+    };
   }
 
   /**
@@ -426,8 +491,24 @@ class RunStream implements StreamHandle {
           : 'shown';
   }
 
-  /** `conversation` as whoever watches this stream may read it: another person's turns are re-checked for them. */
+  /**
+   * `conversation` as whoever watches this stream may read it: another person's turns are re-checked for them, and
+   * the owner of an ended run gets no citation they can no longer read, whatever the view left (fail closed).
+   */
   private async visible(
+    conversation: Record<string, unknown> | null,
+  ): Promise<Record<string, unknown> | null> {
+    const seen = await this.visibleTo(conversation);
+    if (seen === null || !this.ownerChecked()) return seen;
+    const messages = seen['messages'];
+    const access = await this.deps.sharedCitations.decide(
+      this.ownerViewer(),
+      messageSources(messages),
+    );
+    return { ...seen, messages: access.messages(messages) };
+  }
+
+  private async visibleTo(
     conversation: Record<string, unknown> | null,
   ): Promise<Record<string, unknown> | null> {
     if (conversation === null) return null;
@@ -637,6 +718,7 @@ class RunStream implements StreamHandle {
           ? { queuedAt: new Date(run.createdAt).toISOString() }
           : {}),
         citations: () => this.citations ?? CitationAccess.denyRecords(),
+        owner: () => this.owner,
         artifacts: () => this.artifacts,
         answer: () => this.answer,
       },

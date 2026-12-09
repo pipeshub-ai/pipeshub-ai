@@ -1,3 +1,10 @@
+import { SharedCitationService } from './shared-citations';
+import { CitationAccess } from '../projection/citation-access';
+import {
+  addCallRecords,
+  OwnerRecords,
+  ownerSources,
+} from '../projection/owner-records';
 import type { PipeshubCommandFinishedEvent } from '../contracts/generated/ext/pipeshub/events/x-pipeshub-command-finished';
 import {
   ActivityPanelDisabledError,
@@ -58,6 +65,8 @@ export interface RunActivityDependencies {
   bus: LiveBus<ActivityFrame> | null;
   setting: ActivityPanelSetting;
   content: Pick<RunContentService, 'read'>;
+  /** Decides the owner's access to what an opened step's call read; absent: every record is hidden. */
+  citations?: Pick<SharedCitationService, 'decide'>;
   logger?: HarnessLogger;
   heartbeatMs?: number;
 }
@@ -120,6 +129,7 @@ export class RunActivityService {
     scope: SessionExecutionScope,
     runId: string,
     toolCallId: string,
+    viewer: { authorization?: string; requestId?: string } = {},
   ): Promise<ActivityStepDetail> {
     const run = await this.authorize(scope, runId);
     const events = await readRunEvents(
@@ -130,7 +140,29 @@ export class RunActivityService {
     );
     const detail = stepDetail(foldTimeline(events, runId), toolCallId);
     if (detail === null) throw new HarnessNotFoundError();
-    return detail;
+    // The result is shown only while the owner can still read every record the call read, as a conversation read
+    // judges its answers; a check that cannot be made withholds it.
+    const calls = new Map<string, unknown[]>();
+    addCallRecords(calls, events, runId);
+    const read = calls.get(toolCallId);
+    if (read === undefined) return detail;
+    const access =
+      this.deps.citations === undefined
+        ? CitationAccess.denyRecords(true)
+        : await this.deps.citations.decide(
+            {
+              authorization: viewer.authorization,
+              orgId: run.orgId,
+              sessionId: run.sessionId,
+              runId,
+              ...(viewer.requestId !== undefined
+                ? { requestId: viewer.requestId }
+                : {}),
+              surface: 'stream',
+            },
+            ownerSources(read),
+          );
+    return new OwnerRecords(access, calls).step(toolCallId, detail);
   }
 
   /** A finished command's full, redacted output; not found when it has none. */
