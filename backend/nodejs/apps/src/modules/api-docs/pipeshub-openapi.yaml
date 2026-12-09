@@ -51948,8 +51948,9 @@ paths:
             requests, the original is returned unchanged.
             Every access check runs first, and the file is read from its source as for the original. Such an answer
             is `application/pdf` with no `ETag` and is never answered in parts. Leave it out to get
-            the original file (downloads). `true` and `false` are the only values; anything else, or
-            sending it more than once, is refused with `400`.
+            the original file (downloads). With `convertTo` it is ignored: leave `convertTo` out to get the
+            layer. `true` and `false` are the only values; anything else, or sending it more than once, is refused
+            with `400`.
           schema:
             type: boolean
       responses:
