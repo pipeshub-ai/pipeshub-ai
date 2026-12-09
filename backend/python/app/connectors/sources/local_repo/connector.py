@@ -116,13 +116,13 @@ class LocalRepoConnector(FolderConnector):
         return root
 
     def _root_identity(self) -> str:
-        # The repository, not the generation: every commit is a new generation, and a changed identity would re-index every file.
-        # The selection version is part of it: a change to what becomes a record (code_rule.SELECTION_VERSION) resets the manifest once, so rows
-        # cached as "left out" or with the old mime are decided again; without it a file the new rule keeps would stay out of an existing repository.
-        # Other linguist rules are another tree, though: they change which unchanged files have records, which only a re-read finds.
+        # The repository, not the generation: every commit is a new generation, and a changed identity would re-read every file. Two things are
+        # part of it because they change which unchanged files have records, which only a re-read finds: the selection version (a change to
+        # what becomes a record, ``code_rule.SELECTION_VERSION``, resets the manifest once, so rows cached as "left out" or with the old mime are
+        # decided again), and the linguist rules (another tree).
         digest = code_rule.rules_digest(self._linguist)
-        identity = f"{self._repo_dir}#selection{code_rule.SELECTION_VERSION}"
-        return f"{identity}#linguist={digest}" if digest else identity
+        base = f"{self._repo_dir}#selection{code_rule.SELECTION_VERSION}"
+        return f"{base}#linguist={digest}" if digest else base
 
     # The walk names files in their stored form (``scan.safe_name``: a literal "%" is "%25"); the rules, like the commit, judge the real path.
     def _left_out_by_path(self, rel: str) -> str | None:

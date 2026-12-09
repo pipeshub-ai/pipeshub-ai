@@ -117,10 +117,11 @@ def decide(rel: str, head: Callable[[], bytes | None], linguist: LinguistExclusi
     if linguist.excludes(rel):
         return False, role, "gitattributes"
     if ok or linguist.forces_in(rel):
-        # A generator's header decides for any name: left to the indexer the file would end "not supported", uncounted by `status`.
-        # Under dist/, build/ and the like a minified script is output too (it would end "not supported", uncounted); a long line elsewhere is source.
-        # A path only the unset mark brings in (gen/, third_party/) is also judged by its body, as the name rules judge a look-alike: minified is generated.
-        header_only = not (in_tracked_output_dir(rel) and _minifiable(name)) if ok else False
+        # A generator's header decides for any name: left to the indexer the file would end "not supported", uncounted by `status`. Under dist/,
+        # build/ and the like a minified script is output too (it would end "not supported", uncounted); a long line elsewhere is source. A path
+        # only the unset mark brings in (gen/, third_party/) is also judged by its body, as the name rules judge a look-alike: minified is generated.
+        # A file the path rules admitted is not judged by a read that failed (``unreadable=False``): it keeps its stored state.
+        header_only = ok and not (in_tracked_output_dir(rel) and _minifiable(name))
         if _generated(head, header_only=header_only, unreadable=False if ok else None):
             return False, role, "generated"
         return True, FileRole.SOURCE if role is FileRole.GENERATED else role, None

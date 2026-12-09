@@ -590,8 +590,11 @@ class FolderConnector(BaseConnector):
         # so gitignored files wait for a sync that could list them.
         still_held = {external_id(x) for x in (*undeleted, *unpruned)}
         reportable = gitignored if stored is not None else {}
+        # Likewise a file left out by any rule: unless the previous sync already knew it as left out (a row with no hash, so it has no record), its
+        # old record cannot be ruled out without the stored listing, so it is reported by the first sync that can list.
+        unlisted = set() if stored is not None else {r for r in getattr(self, "_excluded", {}) if not (r in prev and not prev[r][2])}
         await self._sync_finished({r: manifest[r][1] for r in live if r in manifest},
-                                  {r for r in (*manifest, *reportable) if external_id(r) not in still_held})
+                                  {r for r in (*manifest, *reportable) if external_id(r) not in still_held and r not in unlisted})
         await self.record_sync_point.update_sync_point(self._sync_key(), {
             # A JSON string: the Neo4j store refuses a list of lists as a property.
             "files": json.dumps([[r, *v] for r, v in manifest.items()]),
