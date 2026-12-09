@@ -193,7 +193,7 @@ spec:
             failureThreshold: {{ .Values.parsing.healthCheck.readinessProbe.failureThreshold }}
           livenessProbe:
             httpGet:
-              path: /health
+              path: {{ include "pipeshub-ai.parsingLivenessPath" . }}
               port: parsing
             periodSeconds: {{ .Values.parsing.healthCheck.livenessProbe.periodSeconds }}
             timeoutSeconds: {{ .Values.parsing.healthCheck.livenessProbe.timeoutSeconds }}
