@@ -874,7 +874,7 @@ def test_the_depths_revision_adds_its_columns_trigger_writers_and_index_and_its_
         triggers = c.execute("SELECT count(*) FROM pg_trigger WHERE (tgfoid = to_regprocedure('kg.depth_stale()') OR tgname = 'kg_projection_depth_restore') "
                              "AND NOT tgisinternal").fetchone()[0]
         exempt = c.execute("SELECT count(*) FROM kernel.trigger_exemptions WHERE proc::text = 'kg.depth_stale()'").fetchone()[0]
-        index = c.execute("SELECT to_regclass('kg.records_depth_name') IS NOT NULL").fetchone()[0]
+        index = c.execute("SELECT to_regclass('kg.records_depth_pending') IS NOT NULL").fetchone()[0]
         return cols, procs, triggers, exempt, index, c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0]
     r = run_migrate(url)
     assert r.returncode == 0, r.stdout
@@ -884,9 +884,40 @@ def test_the_depths_revision_adds_its_columns_trigger_writers_and_index_and_its_
     assert r.returncode == 0, r.stdout
     with connect(cluster, name) as c:
         assert state(c) == (0, 0, 0, 0, False, 39)
+        assert c.execute("SELECT to_regclass('kg.records_depth_name') IS NULL AND to_regclass('kg.records_depth_updated') IS NULL").fetchone()[0]
         assert [tuple(x) for x in c.execute("SELECT rule, object FROM kernel.rls_violations")] == []
         assert c.execute("SELECT count(*) FROM kernel.pin_violations").fetchone()[0] == 0
     r = run_migrate(url)
     assert r.returncode == 0, r.stdout
     with connect(cluster, name) as c:
         assert state(c) == (2, 5, 7, 1, True, 42)
+
+
+def _indexes(c) -> tuple[bool, bool]:
+    """Whether kg.records_depth_name and kg.records_depth_updated are there and valid."""
+    def valid(index: str) -> bool:
+        return c.execute("SELECT coalesce((SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(%s)), false)", (index,)).fetchone()[0]
+    return valid("kg.records_depth_name"), valid("kg.records_depth_updated")
+
+
+def test_the_default_order_depth_index_is_built_online_the_name_one_retired_after_the_commit_and_the_downgrade_restores_it(db):
+    """kg_0036: from kg_0035, records_depth_updated is built before the upgrade's transaction and records_depth_name is dropped after its commit; down to kg_0035
+    the name index is back and the new one gone, with a clean catalog; up again, the same as the first time."""
+    cluster, name = db
+    url = cluster.url(name, "pipeshub_migrate")
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    with connect(cluster, name) as c:
+        assert _indexes(c) == (False, True)
+    r = run_migrate(url, "downgrade", "kg_0035", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    assert r.returncode == 0, r.stdout
+    with connect(cluster, name) as c:
+        assert _indexes(c) == (True, False)
+        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'kg'").fetchone()[0] == 35
+        assert [tuple(x) for x in c.execute("SELECT rule, object FROM kernel.rls_violations")] == []
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    assert "index kg.records_depth_updated: built in" in r.stdout and "index kg.records_depth_name: dropped (retired by a revision)" in r.stdout, r.stdout
+    with connect(cluster, name) as c:
+        assert _indexes(c) == (False, True)
+        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'kg'").fetchone()[0] == 36

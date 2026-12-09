@@ -706,6 +706,9 @@ def record_insert_doc(doc: dict[str, Any]) -> dict[str, Any]:
 # schema rejects fields it does not list, so the endpoint leaves these out.
 # `deletedByUserId` predates the trash and is documented, so it stays in.
 INTERNAL_RECORD_FIELDS = frozenset({
+    "waitingMarker",         # the waiting marker the ArangoDB provider keeps on a record (WAITING_MARKER_FIELD)
+    "deferralPending",      # the stranded sweep's seeks are keyed on these two: a wait that is pending, an upload it may re-send
+    "strandRepublish",
     "incarnationId",
     "deletedAtTimestamp",
     "deleteSource",
@@ -788,6 +791,27 @@ TRASHED_EXTERNAL_ID_PREFIX = "trashed:"
 # file still NOT_STARTED it means the re-index its lost vectors need was never
 # taken up, which a retried restore and the stranded sweep both act on.
 RESTORED_AT_FIELD = "restoredAtTimestamp"
+
+# ArangoDB has no partial index, so the sweep's due seek there is an index whose leading fields are equalities on org, connector, status and this flag: true while a record waits
+# (QUEUED or NOT_STARTED), null otherwise. The seek then orders on the record's own queue time (queuedAtTimestamp). It is derived from the status by the provider on every write that
+# carries one, never by a caller. A flag and not a copy of the queue time: a copy would have to follow every write of the time.
+WAITING_MARKER_FIELD = "waitingMarker"
+
+
+def waiting_marked(collection: str, fields: dict[str, Any]) -> dict[str, Any]:
+    """``fields`` with the waiting marker of a record write that carries ``indexingStatus``: true for a status the stranded sweep reads, ``None`` for any other. Other
+    collections and writes without a status are returned as given."""
+    status = fields.get("indexingStatus")
+    if collection != "records" or not isinstance(status, str):
+        return fields
+    if status not in ("QUEUED", "NOT_STARTED"):         # the statuses of WAITING_RECORD_STATUSES (the interface module imports this one)
+        return {**fields, WAITING_MARKER_FIELD: None}
+    return {**fields, WAITING_MARKER_FIELD: True}
+
+
+# True on an upload the stranded sweep may re-send (a restored file, a pushed record): the sweep's seek of such uploads is keyed on it, so an upload
+# that cannot be re-sent is never read. Written by the two writers that make an upload eligible (a restore, a push) and by the backfill.
+STRAND_REPUBLISH_FIELD = "strandRepublish"
 
 
 def restore_items(

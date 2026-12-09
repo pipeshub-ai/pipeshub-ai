@@ -603,11 +603,7 @@
    "label"
   ],
   "get_documents_paginated": [
-   "\" AND \".join(where_clauses)",
-   "\", \".join( [f\"n.{field}\" for field in filters] + [\"n.id ASC\"] )",
-   "label",
-   "order_cypher",
-   "where_cypher"
+   "\" AND \".join(where_clauses)"
   ],
   "get_edge": [
    "from_label",

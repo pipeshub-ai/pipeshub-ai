@@ -83,6 +83,7 @@
       "files": [
         "deployment/docker-compose/integration/docker-compose.integration.arango.yml",
         "deployment/docker-compose/integration/docker-compose.integration.bookstack-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.drupal-wiki-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.github-teams-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.gitlab-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.linear-sim.yml",
@@ -90,7 +91,9 @@
         "deployment/docker-compose/integration/docker-compose.integration.salesforce-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.servicenow-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.sharepoint-sim.yml",
-        "deployment/docker-compose/integration/docker-compose.integration.zammad-sim.yml"
+        "deployment/docker-compose/integration/docker-compose.integration.zammad-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.zoom-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.zendesk-sim.yml"
       ],
       "localDigest": null,
       "note": "Built and tagged by PipesHub releases or locally; pin the release digest when the release pipeline signs images (SEC-SC-01)."
@@ -157,7 +160,7 @@
       "note": "Built and tagged by PipesHub releases or locally; pin the release digest when the release pipeline signs images (SEC-SC-01)."
     },
     {
-      "ref": "pipeshubai/postgres:18-3",
+      "ref": "pipeshubai/postgres:18-4",
       "category": "first-party",
       "files": [
         "deployment/docker-compose/docker-compose.postgres-backup.yml",

@@ -88,6 +88,7 @@ import { createCodingEnginePreferences } from '../../../libs/repositories/agent-
 import {
   AiModelsConfiguredLlms,
   PlatformLabsStages,
+  StoredAiModePolicy,
 } from '../../agent-harness/adapters/configuration/platform-pin-sources';
 import { RedisRunWakeup } from '../../agent-harness/adapters/redis/redis-run-wakeup';
 import { RedisEngineSignInRelay } from '../../agent-harness/adapters/redis/redis-engine-signin-relay';
@@ -399,6 +400,7 @@ export class EnterpriseSearchAgentContainer {
         pin: {
           models: new AiModelsConfiguredLlms(orgSettings),
           stages: new PlatformLabsStages(orgSettings),
+          aiMode: new StoredAiModePolicy(orgSettings),
         },
         capabilityProbes:
           redis !== null ? [new LiveBusCapabilityProbe(redis)] : [],

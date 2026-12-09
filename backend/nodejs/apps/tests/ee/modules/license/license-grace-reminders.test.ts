@@ -247,7 +247,8 @@ describe('license grace reminders: admins mailed at 14, 7, 3 and 1 days', () => 
         false,
       ],
       [
-        { endDate: new Date(UPGRADED.getTime() + DAY_MS).toISOString() },
+        // A short grace of its own, so the key and its grace are over by the reminder.
+        { endDate: new Date(UPGRADED.getTime() + DAY_MS).toISOString(), graceDays: 3 },
         'ended',
         new Date(UPGRADED.getTime() + DAY_MS).toISOString(),
         false,

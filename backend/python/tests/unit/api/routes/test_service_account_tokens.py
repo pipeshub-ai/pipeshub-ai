@@ -300,6 +300,8 @@ JWT_SECRET = "session-secret-for-tests"
 
 class _ConfigService:
     async def get_config(self, key: str, **_: Any) -> dict[str, str]:  # noqa: ANN401
+        if key == auth_module.REPLAY_STATE_KEY:  # Node's session-end records are complete: its answers may be reused
+            return {"state": "done", "at": 1, "instance": "node-1"}
         return {"jwtSecret": JWT_SECRET, "scopedJwtSecret": "scoped-secret-for-tests"}
 
 

@@ -97,11 +97,11 @@ class IssueReconciler:
         external_group_id: str,
         refresh: Callable[[list[GhObject]], Awaitable[bool]],
         since_ms: int | None = None,
-    ) -> int | None:
+    ) -> tuple[int, int] | None:
         """Remove stored tickets that left ``repo`` and ``refresh`` the ones the listing
         missed (changed after ``since_ms``, the start of the sync window, if any); return
-        GitHub's issue count, or None when the answer was not definite (nothing was
-        removed then)."""
+        GitHub's issue count and highest issue number, or None when the answer was not
+        definite (nothing was removed then)."""
         owner, name = repo.owner.login, repo.name
         numbers = await self._source_numbers(owner, name)
         if numbers is None:
@@ -128,15 +128,17 @@ class IssueReconciler:
             self._logger.info(
                 "Removed %s issue(s) deleted from or transferred out of %s", len(gone), repo.full_name
             )
-        return len(numbers)
+        return len(numbers), max(numbers, default=0)
 
-    async def remove_all(self, repo: GhObject, external_group_id: str) -> None:
-        """Remove every stored ticket of ``repo``: its issues are turned off, so GitHub
-        hides them all (and shows them again when they are turned back on)."""
-        stored = await self._stored_tickets(repo.id, external_group_id)
+    async def remove_all(self, repo: GhObject, external_group_id: str, kind: str = "issues") -> None:
+        """Remove every stored ticket of ``repo``: its issues (or, with ``kind="pull"``, its
+        pull requests) are turned off, so GitHub hides them all (and shows them again when
+        they are turned back on)."""
+        stored = await self._stored_tickets(repo.id, external_group_id, kind)
         if stored:
             await self._remover.remove_records(list(stored.values()))
-            self._logger.info("Issues are turned off for %s; removed %s issue(s)", repo.full_name, len(stored))
+            self._logger.info("%s are turned off for %s; removed %s record(s)",
+                              "Pull requests" if kind == "pull" else "Issues", repo.full_name, len(stored))
 
     async def _refresh(
         self, owner: str, name: str, numbers: list[int],
@@ -184,8 +186,9 @@ class IssueReconciler:
                 return None
             cursor = page.get("endCursor")
 
-    async def _stored_tickets(self, repo_id: int, external_group_id: str) -> dict[int, Record]:
-        prefix = f"{repo_id}/issues/"
+    async def _stored_tickets(self, repo_id: int, external_group_id: str, kind: str = "issues") -> dict[int, Record]:
+        prefix = f"{repo_id}/{kind}/"
+        record_type = (RecordType.PULL_REQUEST if kind == "pull" else RecordType.TICKET).value
         out: dict[int, Record] = {}
         after: str | None = None
         while True:
@@ -194,7 +197,7 @@ class IssueReconciler:
             )
             for record in page:
                 external_id = str(record.external_record_id or "")
-                if (record.record_type == RecordType.TICKET.value and external_id.startswith(prefix)
+                if (record.record_type == record_type and external_id.startswith(prefix)
                         and external_id[len(prefix):].isdigit()):
                     out[int(external_id[len(prefix):])] = record
             if len(page) < _STORED_PAGE:

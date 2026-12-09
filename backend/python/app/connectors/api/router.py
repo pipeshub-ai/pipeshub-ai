@@ -262,7 +262,7 @@ from app.services.featureflag.platform_settings import (
     is_soft_delete_enabled,
     read_platform_feature_flag,
 )
-from app.services.graph_db.common.utils import api_record
+from app.services.graph_db.common.utils import api_record, org_id_from_app_edge
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging import record_titles
@@ -1130,7 +1130,10 @@ def _published_record_details(record_id: str, doc: dict | None) -> dict:
     record = {key: value for key, value in api_record(doc).items() if key not in ("_key", "_id", "_rev")}
     record["id"] = doc.get("_key") or doc.get("id") or record_id
     return {
-        "record": {**record, "fileRecord": None, "mailRecord": None, "ticketRecord": None},
+        "record": {
+            **dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **record,
+            "fileRecord": None, "mailRecord": None, "ticketRecord": None,
+        },
         "knowledgeBase": None,
         "folder": None,
         "metadata": None,
@@ -2389,7 +2392,15 @@ async def _refuse_connector_state_for_open(graph_provider: IGraphDBProvider, doc
     refuse_connector_state(connector_instance)
 
 
-@router.get("/api/v1/records/{record_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ))])
+# Required and nullable in GetRecordByIdResponseSchema. Neo4j stores no null property, so a
+# record without a value (a ticket's size) comes back without the key and the SDKs reject the 200.
+RECORD_FIELDS_ANSWERED_AS_NULL = (
+    "isVLMOcrProcessed", "mimeType", "sizeInBytes", "webUrl", "fileRecord", "mailRecord", "ticketRecord",
+)
+
+
+# Node's record update (kb:write) reads the record here first.
+@router.get("/api/v1/records/{record_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ, OAuthScopes.KB_WRITE))])
 @inject
 async def get_record_by_id(
     record_id: str,
@@ -2435,7 +2446,7 @@ async def get_record_by_id(
         if isinstance(record, dict):
             if isinstance(served, int):
                 record = await _record_as_of(graph_provider, record, served)
-            has_access["record"] = api_record(record)
+            has_access["record"] = {**dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **api_record(record)}
         has_access["stageStates"] = await _stage_states_of(graph_provider, record)
         return has_access
     except HTTPException:
@@ -4205,10 +4216,18 @@ async def _connector_schedule_state(
         return {"connectorId": connector_id, "unreadable": True}
     if not doc:
         return {"connectorId": connector_id, "missing": True}
+    org_id = _app_org(doc, None)
+    if not org_id:
+        # A legacy app has its org only on its org-app edge; the first org is the last resort.
+        try:
+            org_id = await org_id_from_app_edge(graph_provider, connector_id, raise_on_error=True)
+        except Exception as e:
+            log_failure(logger, "connector.route.failed", e, include_error_text=False, op="schedule_state_org", connector_id=connector_id)
+            return {"connectorId": connector_id, "unreadable": True}
     item: dict[str, Any] = {
         "connectorId": connector_id,
         "type": doc.get("type"),
-        "orgId": _app_org(doc, fallback_org_id),
+        "orgId": org_id or fallback_org_id,
         "ownerUserId": doc.get("createdBy"),
         "isActive": bool(doc.get("isActive")),
         "deleting": doc.get("status") == APP_STATUS_DELETING,
@@ -4275,11 +4294,19 @@ async def _active_connectors_of_every_org(
         for connector_id, (doc, read_by) in no_org.items():
             try:
                 stored = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+                # As the lookup by id: a legacy app's org is on its org-app edge before the first org.
+                edge_org = None if _app_org(stored, None) else await org_id_from_app_edge(
+                    graph_provider, connector_id, raise_on_error=True,
+                )
             except Exception as exc:
                 logger.warning("connector schedule listing: lookup of %s failed error=%s", connector_id, type(exc).__name__)
                 failed += [read_by] if read_by not in failed else []
                 continue
-            org_id = _app_org(stored, visited[0] if visited and visited[0] not in failed else None)
+            if edge_org:
+                # Only a live org read in this pass gets a schedule; a failed one waits for the next listing.
+                org_id = edge_org if edge_org in visited and edge_org not in failed else None
+            else:
+                org_id = _app_org(stored, visited[0] if visited and visited[0] not in failed else None)
             if org_id:
                 found.setdefault((connector_id, org_id), candidate(doc, connector_id, org_id))
     return [found[k] for k in sorted(found)], failed
@@ -4512,7 +4539,8 @@ async def get_connector_instances(
         ) from e
 
 
-@router.get("/api/v1/connectors/active", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_WRITE))])
+# Node's resync (connector:write) checks the connector is active here.
+@router.get("/api/v1/connectors/active", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_WRITE, OAuthScopes.CONNECTOR_WRITE))])
 async def get_active_connector_instances(request: Request) -> dict[str, Any]:
     """
     Get all active connector instances.
@@ -5835,7 +5863,16 @@ async def create_connector_instance(
         ) from e
 
 
-@router.get("/api/v1/connectors/{connector_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_WRITE))])
+# Node looks the connector up here before crawl-schedule, toggle and resync actions, under those routes' scopes.
+@router.get("/api/v1/connectors/{connector_id}", dependencies=[Depends(require_scopes(
+    OAuthScopes.CONNECTOR_READ,
+    OAuthScopes.KB_WRITE,
+    OAuthScopes.CONNECTOR_WRITE,
+    OAuthScopes.CONNECTOR_SYNC,
+    OAuthScopes.CRAWL_READ,
+    OAuthScopes.CRAWL_WRITE,
+    OAuthScopes.CRAWL_DELETE,
+))])
 async def get_connector_instance(
     connector_id: str,
     request: Request
@@ -5974,7 +6011,7 @@ async def get_connector_instance_config(
             )
 
         # The config carries the owner's credentials, so being able to see a personal
-        # connector (as a share recipient can, in the enterprise edition) is not enough to read it.
+        # connector (as a share recipient can, where connectors are shared) is not enough to read it.
         if instance.get("scope") == ConnectorScope.PERSONAL.value and instance.get("createdBy") != user_id:
             logger.warning(f"Config read refused for personal connector {connector_id}: caller is not its creator")
             raise HTTPException(

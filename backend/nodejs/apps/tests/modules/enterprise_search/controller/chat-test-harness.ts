@@ -1123,6 +1123,7 @@ type Reply =
   | { kind: 'json'; status: number; body: unknown; headers?: Record<string, string> }
   | { kind: 'reject'; error: Error }
   | { kind: 'fn'; build: (call: RecordedCall) => { status: number; body: unknown } }
+  | { kind: 'stall' }
 
 /**
  * The Python AI service, reached through the global `fetch` the controller's
@@ -1155,6 +1156,11 @@ export class FakeAIBackend {
         return Promise.resolve(
           new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }),
         )
+      }
+      if (registered?.reply.kind === 'stall') {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason as Error))
+        })
       }
       const isStream = /\/stream(\?|$)/.test(url)
       if (isStream && this.stallStreamOpen) {
@@ -1192,6 +1198,11 @@ export class FakeAIBackend {
   /** Answer matching requests by looking at each one (for example, by who is asking). */
   replyWith(path: RegExp, build: (call: RecordedCall) => { status: number; body: unknown }): void {
     this.replies.push({ path, reply: { kind: 'fn', build } })
+  }
+
+  /** Requests whose URL matches `path` never get an answer; only their signal ends them, with its reason, as fetch does. */
+  stall(path: RegExp): void {
+    this.replies.push({ path, reply: { kind: 'stall' } })
   }
 
   /** Forget every registered reply, so the next turn of a multi-turn test can answer differently. */

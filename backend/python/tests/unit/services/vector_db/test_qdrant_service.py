@@ -35,6 +35,7 @@ from qdrant_client.http.models import (
 )
 
 from app.services.vector_db.qdrant.qdrant import QdrantService, _pending_storage_patches
+from tests.support.qdrant_writes import completed_client
 from app.services.vector_db.qdrant.config import QdrantConfig
 from app.services.vector_db.models import (
     CollectionConfig,
@@ -74,7 +75,7 @@ def service(qdrant_config):
 
 @pytest.fixture
 def connected_service(service):
-    service.client = AsyncMock()
+    service.client = completed_client()
     return service
 
 
@@ -392,19 +393,42 @@ class TestCreateCollection:
         assert wal.wal_capacity_mb == expected
 
     @pytest.mark.asyncio
-    async def test_create_collection_runs_one_optimization_at_a_time(self, connected_service) -> None:
+    async def test_create_collection_runs_one_optimization_at_a_time(self, connected_service, monkeypatch) -> None:
+        monkeypatch.delenv("QDRANT_MAX_SEGMENT_SIZE_KB", raising=False)
         await connected_service.create_collection()
         optimizers = connected_service.client.create_collection.call_args[1]["optimizers_config"]
         assert optimizers.max_optimization_threads == 1
-        # Nothing else in the optimizer config moves: the segment target stays, the rest is the server's.
-        assert optimizers.model_dump(exclude_none=True) == {"default_segment_number": 8, "max_optimization_threads": 1}
+        # Nothing else in the optimizer config moves: the segment target and cap, the rest is the server's.
+        assert optimizers.model_dump(exclude_none=True) == {
+            "default_segment_number": 8, "max_optimization_threads": 1, "max_segment_size": 300_000,
+        }
 
     @pytest.mark.asyncio
-    async def test_a_new_collection_needs_no_optimizer_reconcile(self, connected_service) -> None:
+    async def test_create_collection_caps_segments_as_the_operator_sets(self, connected_service, monkeypatch) -> None:
+        monkeypatch.setenv("QDRANT_MAX_SEGMENT_SIZE_KB", "1000000")
+        await connected_service.create_collection()
+        assert connected_service.client.create_collection.call_args[1]["optimizers_config"].max_segment_size == 1_000_000
+
+    @pytest.mark.asyncio
+    async def test_create_collection_leaves_the_cap_to_qdrant_at_zero(self, connected_service, monkeypatch) -> None:
+        monkeypatch.setenv("QDRANT_MAX_SEGMENT_SIZE_KB", "0")
+        await connected_service.create_collection()
+        assert connected_service.client.create_collection.call_args[1]["optimizers_config"].max_segment_size is None
+
+    @pytest.mark.asyncio
+    async def test_an_unusable_cap_falls_back_to_the_default(self, connected_service, monkeypatch) -> None:
+        monkeypatch.setenv("QDRANT_MAX_SEGMENT_SIZE_KB", "lots")
+        await connected_service.create_collection()
+        assert connected_service.client.create_collection.call_args[1]["optimizers_config"].max_segment_size == 300_000
+
+    @pytest.mark.asyncio
+    async def test_a_new_collection_needs_no_optimizer_reconcile(self, connected_service, monkeypatch) -> None:
+        monkeypatch.delenv("QDRANT_MAX_SEGMENT_SIZE_KB", raising=False)
         await connected_service.create_collection()
         optimizers = connected_service.client.create_collection.call_args[1]["optimizers_config"]
         info = SimpleNamespace(config=SimpleNamespace(optimizer_config=optimizers, params=None))
-        assert "optimizers.max_optimization_threads" not in [p.field for p in _pending_storage_patches(info, CollectionConfig())]
+        fields = [p.field for p in _pending_storage_patches(info, CollectionConfig())]
+        assert "optimizers.max_optimization_threads" not in fields and "optimizers.max_segment_size" not in fields
 
     @pytest.mark.asyncio
     async def test_create_collection_not_connected(self, service):
@@ -919,7 +943,6 @@ class TestDeletePointsEmptyFilterGuard:
     @pytest.mark.asyncio
     async def test_non_empty_filter_does_not_raise(self, connected_service):
         """delete_points with a non-empty filter must proceed normally."""
-        connected_service.client.delete = AsyncMock()
         filter_expr = FilterExpression(
             must=[GenericFieldCondition(key="metadata.orgId", value="o1"), GenericFieldCondition(key="metadata.virtualRecordId", value="vr-1")]
         )

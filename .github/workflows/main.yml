@@ -283,6 +283,7 @@ jobs:
           CHANGED_FILES=$(git diff --name-only "$MERGE_BASE" -- \
             'deployment/docker-compose/**' \
             'deployment/neo4j/**' \
+            'deployment/model-server/**' \
             'install.sh' \
             'deployment/native/lib.sh' \
             'deployment/docker-entrypoint.sh' \
@@ -325,7 +326,11 @@ jobs:
         run: |
           docker run --rm --network none -v "$PWD:/w:ro" -w /w \
             bash:3.2@sha256:2556c2da19c32c1614d318645c73a7bf64d38be21cf69e98e3ca51f053983719 \
-            bash -c 'for f in install.sh deployment/docker-compose/install.sh deployment/native/lib.sh deployment/docker-compose/tests/*.sh; do bash -n "$f" || { echo "bash 3.2 cannot parse $f" >&2; exit 1; }; done'
+            bash -c 'for f in install.sh deployment/docker-compose/install.sh deployment/native/lib.sh deployment/docker-compose/tests/*.sh deployment/model-server/*.sh deployment/docker-compose/scripts/local-ai-model.sh; do bash -n "$f" || { echo "bash 3.2 cannot parse $f" >&2; exit 1; }; done'
+
+      - name: Model server package tests
+        if: steps.changes.outputs.changed == 'true'
+        run: bash deployment/docker-compose/tests/model_server_test.sh
 
       - name: Installer sandbox-plane tests
         if: steps.changes.outputs.changed == 'true'

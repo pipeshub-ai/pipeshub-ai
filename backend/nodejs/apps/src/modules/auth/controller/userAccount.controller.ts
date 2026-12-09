@@ -2561,7 +2561,9 @@ export class UserAccountController {
           'email_taken',
         );
       }
-      const user = await getUserRepository().changeEmail(userId, email);
+      const user = await getUserRepository().changeEmail(userId, email, {
+        onlyLive: true,
+      });
       if (!user) {
         throw new NotFoundError('User not found');
       }
