@@ -9,6 +9,7 @@ import { AgentNotFound } from './components/agent-not-found';
 import { useDemoDataActive, useDemoDataStatus } from '@/app/(main)/workspace/connectors/demo-data/use-demo-data';
 import { DemoDataRemovalNotice } from '@/app/(main)/workspace/connectors/demo-data/components';
 import { AgentChatHeader, chatSlots, chatExtension } from '@/config';
+import { agentChatOnMainPage, pageAgentOf } from './page-agent';
 import { ChatTitleBar } from './components/chat-title-bar';
 import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
 import { getAgentSidebarRowMenuAccess } from './sidebar/agent-sidebar-row-access';
@@ -332,6 +333,8 @@ function ChatContent() {
   /** Prefer slot scope so history/share stay correct if URL query is missing agentId. */
   const historyAndShareAgentId =
     (activeSlotThreadAgentId?.trim() || null) ?? agentId;
+  /** The open chat is its agent's, but shows on the main chat page: no agent header over it. */
+  const agentChatOnMain = useChatStore((s) => Boolean(historyAndShareAgentId) && agentChatOnMainPage(s, activeSlotConvId ?? conversationId));
 
   // ── Render-reason tracking ──────────────────────────────────────
   debugLog.tick('[chat] [ChatContent]');
@@ -379,8 +382,8 @@ function ChatContent() {
         typeof window !== 'undefined'
           ? new URLSearchParams(window.location.search)
           : null;
-      const rawAgentInUrl = urlParams?.get('agentId');
-      const agentIdInUrl = rawAgentInUrl?.trim() ? rawAgentInUrl : null;
+      // New chat stays on the agent's page, not when the chat open is an agent's that shows on the main chat page.
+      const agentIdInUrl = pageAgentOf(store, urlParams?.get('agentId'), urlParams?.get('conversationId'));
       const rawProjectInUrl = urlParams?.get('projectId');
       const projectIdInUrl = !agentIdInUrl && rawProjectInUrl?.trim() ? rawProjectInUrl : null;
 
@@ -1606,7 +1609,7 @@ function ChatContent() {
       {/* The list runs under the top bar: the chat's title on its left, and the fade the transcript dissolves into. */}
       {listUnderBar && <ChatTitleBar />}
 
-      {historyAndShareAgentId && (
+      {historyAndShareAgentId && !agentChatOnMain && (
         <AgentChatHeader
           agentId={historyAndShareAgentId}
           displayName={agentContextDisplayName}
