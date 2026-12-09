@@ -13,8 +13,19 @@ from app.services.llm_gateway.limiter import ByteBudget, WireSlots
 from app.services.vector_db.models import VectorPoint, WireCosts
 
 KEY = PrecisionKey(None, None, False)
-GRPC = WireCosts(per_point=192, dense_per_dim=4, sparse_per_nnz=9, payload_factor=1.25, per_key=0, text_escaped=False, per_flush=0,
-                 built_per_point=2048, built_per_dim=8.0, built_payload_factor=3.0)
+def _grpc_costs() -> WireCosts:
+    """The coefficients the Qdrant service gives a gRPC client, so a change to them is exercised here too."""
+    from app.services.vector_db.qdrant.config import QdrantConfig
+    from app.services.vector_db.qdrant.qdrant import QdrantService
+
+    svc = QdrantService(QdrantConfig(host="localhost", port=9, grpc_port=9))
+    svc._client_kwargs = {"prefer_grpc": True}
+    costs = svc.wire_costs()
+    assert costs.built_per_point > 0, "not the gRPC coefficients"
+    return costs
+
+
+GRPC = _grpc_costs()
 CAP = 64 * 1024 * 1024
 GATE = CAP // 4
 

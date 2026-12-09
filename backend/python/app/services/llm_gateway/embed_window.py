@@ -26,13 +26,14 @@ import math
 import threading
 import time
 import weakref
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.services.llm_gateway.limiter import CrossLoopSemaphore
 from app.utils.env_utils import env_int
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Awaitable, Callable, Iterator
 
 #: The most batches one process keeps in flight per key, whatever the rate and memory allow. A provider that answers in 4 s and
 #: is sent ~700-token batches needs about 75 of them in flight to use 1M tokens a minute.
@@ -64,6 +65,68 @@ SUPPLY_WARM_UP_S = 20.0
 
 #: Process counters and gauges (``embed_rate_*``), read by an exporter and by the tests.
 GAUGES: dict[str, float] = {}
+
+
+#: A bucket admission that took less than this is read as granted without a wait (the store's own round trip is not a wait).
+ZERO_WAIT_S = 0.05
+
+
+@dataclass(frozen=True)
+class Headroom:
+    """What one key's window has seen, as numbers nothing resets.
+
+    ``share``: this process's admitted rate as a share of what the key's limit lets it send, the larger of the token share and the
+    request share; None when the key has no limit or nothing was admitted yet. The ``*_wait_s`` and ``*_waits`` fields, ``admissions``
+    and ``zero_wait_admissions`` are cumulative since the window was built, so two readers see the same totals and a reader takes
+    differences. ``waiting_batches`` is how many batches are at the bucket right now. ``wait_s`` is the three waits added: the slot of
+    the window, the byte budget and the bucket (a reader that wants only one of them has it separately).
+    """
+
+    share: float | None
+    tpm_share: float | None
+    rpm_share: float | None
+    slot_wait_s: float
+    slot_waits: int
+    byte_wait_s: float
+    byte_waits: int
+    bucket_wait_s: float
+    bucket_waits: int
+    waiting_batches: int
+    admissions: int
+    zero_wait_admissions: int
+    window: int
+    in_use: int
+
+    @property
+    def wait_s(self) -> float:
+        return self.slot_wait_s + self.byte_wait_s + self.bucket_wait_s
+
+
+class BucketWait:
+    """One batch's stay in the key's queue (``EmbedWindow.bucket_wait``). ``seconds``, set when it leaves, is the time spent at the
+    bucket, without the time spent waiting for bytes again."""
+
+    def __init__(self, window: EmbedWindow) -> None:
+        self._window = window
+        self.away_s = 0.0
+        self.seconds = 0.0
+
+    async def bytes_again(self, take: Callable[[], Awaitable[None]]) -> None:
+        """Run ``take``, the batch's byte reservation made again after a pause released it, as a byte wait: the batch is not at the
+        bucket meanwhile."""
+        window = self._window
+        started = window.clock()
+        with window._lock:
+            window._waiting_batches -= 1
+        try:
+            await take()
+        finally:
+            waited = max(0.0, window.clock() - started)
+            self.away_s += waited
+            with window._lock:
+                window._waiting_batches += 1
+                window._byte_wait_s += waited
+                window._byte_waits += 1
 
 
 class RecordGate:
@@ -136,6 +199,16 @@ class EmbedWindow:
         self._supply_logged_at = float("-inf")
         self._idle = 0  # consecutive intervals with nothing admitted and nothing in flight
         self.hand_backs_at_cap = 0
+        # Read-only accumulators for ``headroom()``: nothing here is cleared and nothing in the window's own rules reads it.
+        self._slot_wait_s = 0.0
+        self._slot_waits = 0
+        self._byte_wait_s = 0.0
+        self._byte_waits = 0
+        self._bucket_wait_s = 0.0
+        self._bucket_waits = 0
+        self._waiting_batches = 0
+        self._admissions_total = 0
+        self._zero_wait_total = 0
 
     # -- the numbers --
 
@@ -170,6 +243,43 @@ class EmbedWindow:
             if self._w >= cap:
                 return "bytes" if self._cap_bytes < self._max else "window"
             return "rate"
+
+    def snapshot(self) -> Headroom:
+        """``SignalSource`` view of the key for a controller that watches it (see ``Headroom``). It takes the window's lock for a copy and changes nothing."""
+        with self._lock:
+            tpm_share, rpm_share = self._shares_locked()
+            shares = [x for x in (tpm_share, rpm_share) if x is not None]
+            return Headroom(
+                share=max(shares) if shares else None, tpm_share=tpm_share, rpm_share=rpm_share,
+                slot_wait_s=self._slot_wait_s, slot_waits=self._slot_waits,
+                byte_wait_s=self._byte_wait_s, byte_waits=self._byte_waits,
+                bucket_wait_s=self._bucket_wait_s, bucket_waits=self._bucket_waits,
+                waiting_batches=self._waiting_batches, admissions=self._admissions_total,
+                zero_wait_admissions=self._zero_wait_total, window=self._w, in_use=self._in_use,
+            )
+
+    @contextlib.contextmanager
+    def bucket_wait(self) -> Iterator[BucketWait]:
+        """Around a batch's wait in the key's queue: it counts as waiting there, and the time it spent there is added up when it leaves.
+        Time the batch spends taking its bytes back during a provider's pause (``BucketWait.bytes_again``) is a byte wait, not a bucket one."""
+        waiting = BucketWait(self)
+        started = self.clock()
+        with self._lock:
+            self._waiting_batches += 1
+        try:
+            yield waiting
+        finally:
+            waiting.seconds = max(0.0, self.clock() - started - waiting.away_s)
+            with self._lock:
+                self._waiting_batches -= 1
+                self._bucket_wait_s += waiting.seconds
+                self._bucket_waits += 1
+
+    def note_byte_wait(self, seconds: float) -> None:
+        """A batch waited ``seconds`` for the byte budget before it could ask for an admission."""
+        with self._lock:
+            self._byte_wait_s += max(0.0, seconds)
+            self._byte_waits += 1
 
     @property
     def in_use(self) -> int:
@@ -223,6 +333,7 @@ class EmbedWindow:
     async def slot(self, gate: RecordGate):  # noqa: ANN201 - an async context manager of a Slot
         """Take the record's place, then the process's, for one batch; hand both back when it is done."""
         self._tick()
+        asked = self.clock()
         await gate.sem.acquire()
         try:
             await self._sem.acquire()
@@ -233,6 +344,8 @@ class EmbedWindow:
         with self._lock:
             self._account_occupancy_locked()
             self._note_active_locked()
+            self._slot_wait_s += max(0.0, self.clock() - asked)
+            self._slot_waits += 1
             self._in_use += 1
             if self._in_use >= self._w:
                 self._saturated = True
@@ -251,20 +364,26 @@ class EmbedWindow:
             gate.sem.release()
             self._tick()
 
-    def note_admitted(self, wait_s: float, cost: Any = None) -> None:  # noqa: ANN401 - a rate_bucket.Cost
-        """A batch of this process was admitted after waiting ``wait_s`` for the bucket; ``cost`` is what it was charged."""
+    def note_admitted(self, wait_s: float, cost: Any = None, *, bucket_wait_s: float | None = None) -> None:  # noqa: ANN401 - a rate_bucket.Cost
+        """A batch of this process was admitted after waiting ``wait_s`` (byte budget and bucket together) for the bucket; ``cost`` is what it
+        was charged. ``bucket_wait_s``: the part of it spent in the bucket's queue, when the caller measured it; it alone decides whether the
+        admission counts as granted without a wait (``wait_s`` when not given)."""
         with self._lock:
             self._admits += 1
             self._note_active_locked()
+            self._admissions_total += 1
+            if (wait_s if bucket_wait_s is None else bucket_wait_s) < ZERO_WAIT_S:
+                self._zero_wait_total += 1
             if cost is not None:
-                self._admit_tokens += float(max(0, cost.tokens))
                 self._admit_requests += float(max(1, cost.requests))
+                self._admit_tokens += float(max(0, cost.tokens))
                 n = float(max(1, cost.requests))
                 t = float(max(0, cost.tokens))
                 self._batch_requests = n if self._batch_requests <= 0 else 0.9 * self._batch_requests + 0.1 * n
                 self._batch_tokens = t if self._batch_tokens <= 0 else 0.9 * self._batch_tokens + 0.1 * t
             if len(self._waits) < _MAX_WAIT_SAMPLES:
-                self._waits.append(max(0.0, wait_s))
+                # The binding test reads the bucket's own wait: a wait for local buffer bytes says nothing about the provider's rate.
+                self._waits.append(max(0.0, wait_s if bucket_wait_s is None else bucket_wait_s))
 
     def _note_active_locked(self) -> None:
         """Work is seen now. With nothing in flight and nothing seen since the last recompute, a new stretch of work starts here:
@@ -301,16 +420,24 @@ class EmbedWindow:
         """Recompute now if a second has passed (tests and the admission path call it; slots call it themselves)."""
         self._tick()
 
-    def _share_of_limit_locked(self) -> float | None:
-        """This process's admitted rate as a share of what the key's limit allows it to send, None when unknown."""
+    def _share_locked(self, rate: float, per_minute: int | None) -> float | None:
+        """The one formula for a share: this process's admitted ``rate`` (a second) over what ``per_minute`` allows it at the target
+        share, times the processes of the fleet. None when there is no such limit or nothing was admitted yet (no rate to read)."""
+        if not per_minute or self._admissions_total == 0:
+            return None
+        return self._live * rate / (TARGET_SHARE * per_minute / 60.0)
+
+    def _shares_locked(self) -> tuple[float | None, float | None]:
+        """``(token share, request share)`` of the key's limit; each None when that limit is not set."""
         limits = self._limits() if self._limits is not None else None
         if limits is None:
-            return None
-        shares = []
-        if limits.tpm:
-            shares.append(self._live * self._tok_rate / (TARGET_SHARE * limits.tpm / 60.0))
-        if limits.rpm:
-            shares.append(self._live * self._req_rate / (TARGET_SHARE * limits.rpm / 60.0))
+            return None, None
+        return self._share_locked(self._tok_rate, limits.tpm), self._share_locked(self._req_rate, limits.rpm)
+
+    def _share_of_limit_locked(self) -> float | None:
+        """This process's admitted rate as a share of what the key's limit allows it to send (the larger of the token and the request
+        share), None when unknown."""
+        shares = [share for share in self._shares_locked() if share is not None]
         return max(shares) if shares else None
 
     def _note_supply_locked(self, now: float, p50: float) -> None:

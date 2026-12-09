@@ -26,6 +26,13 @@ export interface IdentityPort extends CredentialRepository {
     after: string | null,
     includeDeleted: boolean,
   ): Promise<string | null>;
+  /**
+   * The organisations whose session-end records are rewritten at start-up: every one that is not removed, and every one removed at or
+   * after `since` (`removedAt` is when; null for one that is not removed). Ids and times only.
+   */
+  orgsForSessionEnds(
+    since: Date,
+  ): Promise<Array<{ orgId: string; removedAt: Date | null }>>;
   /** Records an attempt before the person is known to an organisation. */
   recordPreOrgActivity(entry: PreOrgActivity): Promise<void>;
 }

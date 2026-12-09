@@ -163,7 +163,6 @@ from app.services.vector_db.membership import (
     mark_scope_stale,
     reset_membership_context,
     resolve_virtual_record_state,
-    rewrite_or_delete_virtual_record,
     scope_fields_for_state,
     scope_org_id,
     set_membership_context,
@@ -206,7 +205,7 @@ from app.utils.embedding_retry import (
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
 from app.utils.error_class import innermost_type, log_failure, mark_error
 from app.utils.image_utils import normalize_image_to_base64
-from app.utils.indexing_timing import note, stage
+from app.utils.indexing_timing import note, note_embed_started, stage
 from app.utils.llm import (
     LLMUnavailableError,
     ModelNotAllowedError,
@@ -1762,6 +1761,8 @@ def _membership_walk_wanted(app: dict | None) -> bool:
 class VectorStore(Transformer):
     # The embedding model's input window, once known; None until then and under policy A.
     model_window: _Window | None = None
+    # Releases an abandoned virtual record (points, stored content, mapping row); bound by the sink orchestrator.
+    release_abandoned_virtual_record: Callable[[str, str], Awaitable[Any]] | None = None
     # The newest settings read whose limits were applied to the registry (see ``_refresh_embedding_settings``).
     _limits_applied_seq: int = 0
 
@@ -2570,7 +2571,7 @@ class VectorStore(Transformer):
         async with _bump_unless_fresh(virtual_record_id):
             tokens = await self._bind_membership(virtual_record_id, org_id=org_id)
             try:
-                await self._write_and_verify(documents, record_id, collection_name)
+                missing = await self._write_and_verify(documents, record_id, collection_name)
                 stale = await self._drop_superseded_units(
                     documents, groups, await stored_now(), record_id, virtual_record_id, org_id, context, collection_name,
                 ) if stored_now else set()
@@ -2579,6 +2580,12 @@ class VectorStore(Transformer):
             # What changed in the membership while the units were embedded is applied now, as for the other points.
             await self._resync_membership_after_write(virtual_record_id, record_id)
         await self._check_for_leaks(collection_name, org_id, virtual_record_id)
+        if missing:
+            # This write holds no lease, so nothing is sent again: the backfill counts the record failed, not as written.
+            raise IndexingError(
+                f"Class units of record {record_id} are incomplete: {len(missing)} of {len(documents)} are missing",
+                details={"record_id": record_id},
+            )
         return sum(d.metadata["blockId"] not in stale for d in documents)
 
     async def _drop_superseded_units(
@@ -2763,13 +2770,7 @@ class VectorStore(Transformer):
                 # Deletes only when no record references the VRID, behind its own
                 # confirming re-read.
                 await _require_lease("the release of an orphaned virtual record")
-                await rewrite_or_delete_virtual_record(
-                    self.vector_db_service,
-                    self.collection_locator,
-                    self.graph_provider,
-                    virtual_record_id,
-                    self.logger,
-                )
+                await self._release_abandoned(org_for_filter(), virtual_record_id)
                 return
 
             expected = self._resync_expectation(virtual_record_id, coverage)
@@ -3096,9 +3097,9 @@ class VectorStore(Transformer):
         self.region_name = (
             configuration.get("region") if configuration else None
         )
-        # Ollama / OpenAI-compatible / LM Studio multimodal providers need the
-        # configured endpoint to reach the right server.
-        self.base_url = configuration.get("endpoint") if configuration else None
+        from app.services.embeddings.multimodal.factory import configured_base_url
+
+        self.base_url = configured_base_url(provider, configuration)
         self.locality = locality
         if provider == EmbeddingProvider.AWS_BEDROCK.value and configuration:
             self.aws_access_key_id = configuration.get("awsAccessKeyId")
@@ -3137,13 +3138,17 @@ class VectorStore(Transformer):
         # while any record, in any org, still names this VRID. A same-content
         # record on another VRID is no reason to keep them; that kept them forever.
         await _require_lease("the release of an orphaned virtual record")
-        await rewrite_or_delete_virtual_record(
-            self.vector_db_service,
-            self.collection_locator,
-            self.graph_provider,
-            virtual_record_id,
-            self.logger,
-        )
+        await self._release_abandoned(org_id, virtual_record_id)
+
+    async def _release_abandoned(self, org_id: str, virtual_record_id: str) -> None:
+        """Release a copy whose record is gone through the one release owner: points, stored content, then the mapping row."""
+        release = self.release_abandoned_virtual_record
+        if release is None:
+            self.logger.error(
+                "No release owner is wired, so virtual record %s was left for the orphan sweeper", virtual_record_id
+            )
+            return
+        await release(org_id, virtual_record_id)
 
     def _precision_guard(self) -> PrecisionGuard:
         guard = getattr(self, "_guard", None)
@@ -3338,6 +3343,7 @@ class VectorStore(Transformer):
         if limiter is not None:
             results = await embed_admission.embed_images_admitted(limiter, provider, image_base64s)
         else:
+            note_embed_started()
             results = await provider.embed_images(image_base64s)
         return self._build_image_points(image_chunks, results)
 
@@ -3472,6 +3478,8 @@ class VectorStore(Transformer):
                 if gate is not None
                 else contextlib.nullcontext()
             ):
+                # Admitted and through the gate: the record's lead time ends at its first request, not at a wait before it.
+                note_embed_started()
                 # Gated: the client must not sleep through its own backoff while holding the permit;
                 # the caller retries, and sleeps with the permit released.
                 if isinstance(embedder, EmbeddingServerEmbeddings):
@@ -3632,7 +3640,8 @@ class VectorStore(Transformer):
                 admitted = await embed_admission.begin_attempt(
                     limiter, texts, dims=batch.dimension, extra_bytes=extra_bytes, slept_s=slept_s, progress=progress,
                 )
-                slept_s += admitted.paused_s  # the provider's pause this admission waited out is spent from the call's allowance
+                if admitted is not None:  # the provider's pause this admission waited out is spent from the call's allowance
+                    slept_s += admitted.paused_s
             attempt_ok = False
             try:
                 vectors = await self._embed_once(
@@ -4033,23 +4042,25 @@ class VectorStore(Transformer):
         *,
         record: "Record | None" = None,
         verify: bool = True,
-    ) -> None:
-        """Write ``documents`` and, once every flush is acknowledged, require every point they name to be there.
+    ) -> set[str]:
+        """Write ``documents`` and, once every flush is acknowledged, require every point they name to be there; returns the ids
+        still missing when a write without the lease could not complete them (see ``_verify_complete``), else an empty set.
 
         Only the documents with text to embed are written and expected: a batch drops the others, so expecting them would wait for
         points that are never written (see ``_embeddable_documents``)."""
         documents = _embeddable_documents(documents)
         if not documents:
-            return
+            return set()
         if fence is None:
             presence = _RecordPresence(self.graph_provider, record_id, max_age_s=_RECORD_PRESENCE_MAX_AGE_S)
             if not await self._still_present(presence, record_id):
-                return
+                return set()
             fence = await self._precision_guard().capture(collection_name)
-        wanted = {deterministic_point_id(d.metadata, d.page_content, fence): d for d in documents}
+        wanted = {deterministic_point_id(d.metadata, d.page_content, fence): d for d in documents} if verify else {}
         await self._process_document_chunks(documents, record_id, collection_name, fence)
-        if verify:
-            await self._verify_complete(wanted, record_id, collection_name, fence, record)
+        if not verify:
+            return set()
+        return await self._verify_complete(wanted, record_id, collection_name, fence, record)
 
     async def _read_ids_strong(self, collection_name: str, ids: list[str]) -> set[str]:
         """The ids the store has, read at its strongest consistency; when that read fails for any reason, once at the default one."""
@@ -4058,7 +4069,7 @@ class VectorStore(Transformer):
                 return await self._existing_ids(collection_name, ids)
         except Exception as e:
             VECTOR_WRITE_VERIFY_DEGRADED.inc()
-            self.logger.warning("vector_write.verify_degraded", extra={"error_class": type(e).__name__})
+            log_failure(self.logger, "vector_write.verify_degraded", e, level=logging.WARNING, include_error_text=False)
         return await self._existing_ids(collection_name, ids)
 
     async def _poll_until_stored(self, collection_name: str, ids: list[str]) -> set[str]:
@@ -4090,22 +4101,23 @@ class VectorStore(Transformer):
         record: "Record | None",
         *,
         strict: bool = False,
-    ) -> None:
+    ) -> set[str]:
         """Every wanted point is in the store, or the record does not complete.
 
         Polls for a short while (a replica may still be catching up), then, when this run holds the virtual record's lease, writes
-        exactly the missing documents again. A run without the lease only reports what is missing, and with ``strict`` (the end of a
-        resumed run, which always failed on a missing point) raises.
+        exactly the missing documents again. A run without the lease only reports what is missing: it returns those ids (the caller
+        decides what an incomplete write means for it), and with ``strict`` (the end of a resumed run, which always failed on a
+        missing point) raises. Otherwise returns an empty set.
         """
         if not wanted:
-            return
+            return set()
         ids = list(wanted)
         missing = await self._poll_until_stored(collection_name, ids)
         if not missing:
-            return
+            return set()
         presence = _RecordPresence(self.graph_provider, record_id, max_age_s=0.0)
         if not await presence.check():
-            return  # the record is gone (or its org): the write path writes nothing more for it
+            return set()  # the record is gone (or its org): the write path writes nothing more for it
         if record is None or _HELD_LEASE.get() is None:
             VECTOR_WRITE_VERIFY_MISSING.inc("unowned", value=float(len(missing)))
             self.logger.warning("vector_write.verify_missing_unowned", extra={"missing": len(missing), "wanted": len(wanted)})
@@ -4114,19 +4126,19 @@ class VectorStore(Transformer):
                     f"Embedding of record {record_id} is incomplete: {len(missing)} of {len(wanted)} points are missing",
                     details={"record_id": record_id},
                 )
-            return
+            return missing
         VECTOR_WRITE_VERIFY_MISSING.inc("after_poll", value=float(len(missing)))
         if await self._run_superseded(record, own_pending=True):
-            return
+            return set()
         await _require_lease("the completion re-send")
         resend = [wanted[i] for i in ids if i in missing]
         await self._process_document_chunks(resend, record_id, collection_name, fence)
         VECTOR_WRITE_RESENT_POINTS.inc(value=float(len(resend)))
         still = await self._poll_until_stored(collection_name, ids)
         if not still:
-            return
+            return set()
         if not await presence.check():
-            return
+            return set()
         VECTOR_WRITE_VERIFY_MISSING.inc("after_resend", value=float(len(still)))
         raise IndexingError(
             f"Embedding of record {record_id} is incomplete: {len(still)} of {len(wanted)} points are missing after a re-send",

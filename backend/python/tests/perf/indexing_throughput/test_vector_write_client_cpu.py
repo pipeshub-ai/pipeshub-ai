@@ -34,15 +34,19 @@ from app.services.vector_db.qdrant.config import QdrantConfig
 from app.services.vector_db.qdrant.qdrant import QdrantService
 from tests.perf.indexing_throughput.w1_ab import PAIRS, decide
 
-pytestmark = pytest.mark.asyncio
+# Twelve timed arms per cell (six pairs), each bracketed by full collections: up to about 30 s on a laptop and about twice
+# that on a hosted runner, above the 30 s default meant for unit tests. Six cells at this bound still fit the job's 20 minutes.
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
 
 POINTS = {384: 36_000, 1536: 12_000, 3072: 12_000}  # the 384-d cell is cheap per point, so it gets three times the points: a total of about 0.6 s CPU
 BATCH = 50
 PER_RECORD = 5
 #: dimensions -> the most CPU the writer may use relative to the per-batch path
-# At 384 dimensions the payload, not the vector, dominates, so the two paths cost about the same (measured 0.92-1.02 over six runs); the
-# double conversion this gate exists for costs 1.36-1.55 there, so 1.10 still catches it with room for runner noise.
-CEILING = {384: 1.10, 1536: 0.90, 3072: 0.90}
+# The paired rule passes a cell only when the writer is below its ceiling by more than two standard errors, so a ceiling sits
+# between what the writer costs and the regression this gate exists for (the double conversion: 1.37x at 384-d, 1.44x at 1536-d).
+# Measured over six pairs: about 1.0 at 384-d, where the payload rather than the vector dominates, and 0.80-0.87 at 1536-d and
+# 0.65-0.75 at 3072-d. Ceilings closer to those (1.10 and 0.90) left the cell to runner noise.
+CEILING = {384: 1.20, 1536: 1.00, 3072: 1.00}
 _ACK = qgrpc.UpdateResult(operation_id=1, status=qgrpc.UpdateStatus.Completed)
 
 

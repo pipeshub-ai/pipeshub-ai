@@ -93,7 +93,8 @@ def _docs(*texts: str) -> list[Document]:
 
 
 def _points(vs: Any) -> list[Any]:  # noqa: ANN401
-    return vs.vector_db_service.upsert_points.await_args.kwargs["points"]
+    """Every point written, in order, over all of the writer's flushes."""
+    return [p for call in vs.vector_db_service.upsert_points.await_args_list for p in call.kwargs["points"]]
 
 
 async def test_a_dropped_vector_is_recovered_text_by_text() -> None:

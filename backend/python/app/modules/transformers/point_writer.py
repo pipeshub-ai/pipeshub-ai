@@ -44,7 +44,8 @@ from app.telemetry.modules.vector_write_metrics import (
     VECTOR_WRITE_FLUSHES,
     VECTOR_WRITE_POINTS,
 )
-from app.utils.error_class import failure_reason
+from app.utils.error_class import log_failure
+from app.utils.threaded import settle_through_cancellation
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine, Sequence
@@ -180,16 +181,17 @@ class PointWriter:
             pending.append(self._linger)
         for task in pending:
             task.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
-        self._linger = None
-        self._tasks.clear()
-        for flush in self._flushes:
-            for r in flush.reservations:
-                r.release()  # idempotent: a flush that ended has released its own
-        self._flushes.clear()
-        self._drop_buffered()
-        self._in_flight = 0
+        try:
+            await settle_through_cancellation(asyncio.gather(*pending, return_exceptions=True))
+        finally:
+            self._linger = None
+            self._tasks.clear()
+            for flush in self._flushes:
+                for r in flush.reservations:
+                    r.release()  # idempotent: a flush that ended has released its own
+            self._flushes.clear()
+            self._drop_buffered()
+            self._in_flight = 0
 
     @property
     def failed(self) -> bool:
@@ -233,6 +235,9 @@ class PointWriter:
                 self._space.clear()
                 await self._space.wait()
                 self._raise_failure()
+            # A flush may have failed while this push waited for its reservation: its buffered tail was dropped then, and a chunk
+            # added now would never be flushed, holding bytes another batch of the record may be waiting for.
+            self._raise_failure()
             self._chunks.append(_Chunk(list(points), list(docs), sizes, charges, owned, key))
             owned = None
             self._buffered += len(points)
@@ -292,14 +297,16 @@ class PointWriter:
             else:
                 if chunk.reservation is not None:
                     reservations.append(chunk.reservation.split(sum(chunk.charges[:k])))
+                taken = chunk.points[:k]
                 chunk.points, chunk.docs, chunk.sizes, chunk.charges = (
                     chunk.points[k:], chunk.docs[k:], chunk.sizes[k:], chunk.charges[k:],
                 )
-                for p in chunk.points:
+                for p in (*taken, *chunk.points):
                     row = p.dense_vector
                     if isinstance(row, np.ndarray) and row.base is not None:
-                        # The rows of a batch are views of one matrix: the points that stay would keep all of it alive after the
-                        # flush that takes the others released their bytes, so they get a row of their own.
+                        # The rows of a batch are views of one matrix and each half is charged for its own rows only: whichever
+                        # half kept views would hold all of the matrix after the other half gave its bytes back, so both halves
+                        # get rows of their own.
                         p.dense_vector = row.copy()
             left -= k
         self._buffered -= count
@@ -412,15 +419,16 @@ class PointWriter:
             outcome = "failed"
             if self._failure is None:
                 # Without its traceback: the frames of the failed call hold the built messages, and the failure stays until the writer goes.
+                # Not logged here: the next push or drain raises it (naming the flush) and the record's handler logs it once.
                 self._failure, self._failure_index = exc.with_traceback(None), flush.index
                 self._drop_buffered()  # nothing more is written for this record: its buffered tail's bytes go back now
-            logger.warning(
-                "vector_write.flush_failed",
-                extra={
-                    "flush_index": flush.index, "points": len(flush.points), "failure": failure_reason(exc),
-                    "seconds": round(time.monotonic() - started, 3) if started is not None else None,
-                },
-            )
+            else:
+                # Only the first failure reaches the record; a later one ends here.
+                log_failure(
+                    logger, "vector_write.flush_failed", exc, level=logging.DEBUG, include_error_text=False,
+                    flush_index=flush.index, points=len(flush.points),
+                    seconds=round(time.monotonic() - started, 3) if started is not None else None,
+                )
         finally:
             for r in flush.reservations:
                 r.release()

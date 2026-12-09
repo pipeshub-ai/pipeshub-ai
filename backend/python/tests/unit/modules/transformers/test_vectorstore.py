@@ -387,6 +387,35 @@ class TestGetEmbeddingModelInstanceConfig:
         assert vs.base_url == "http://localhost:11434"
 
     @pytest.mark.asyncio
+    async def test_captures_bedrock_private_runtime_endpoint(self) -> None:
+        """Bedrock image embeddings go to the model's ``endpoint_url`` (an interface VPC endpoint), not the regional
+        host: a deployment that can reach only the private endpoint would otherwise lose every image."""
+        vs = _make_vectorstore()
+        vpce = "https://vpce-0a1.bedrock-runtime.eu-west-1.vpce.amazonaws.com"
+        vs.config_service.get_config = AsyncMock(return_value={"embedding": [{
+            "provider": "bedrock",
+            "configuration": {
+                "endpoint_url": vpce,
+                "region": "eu-west-1",
+                "awsAccessKeyId": "AK",
+                "awsAccessSecretKey": "SK",
+                "model": "amazon.titan-embed-image-v1",
+            },
+            "isDefault": True,
+            "isMultimodal": True,
+        }]})
+        vs._initialize_collection = AsyncMock()
+        mock_embed = MagicMock()
+        mock_embed.aembed_query = AsyncMock(return_value=[0.1] * 1024)
+        mock_embed.model_name = "amazon.titan-embed-image-v1"
+
+        with patch("app.utils.llm.get_embedding_model", return_value=mock_embed):
+            await vs.get_embedding_model_instance()
+
+        assert vs.base_url == vpce
+        assert vs._multimodal_provider_config().base_url == vpce
+
+    @pytest.mark.asyncio
     async def test_embed_query_failure_raises(self):
         """Raises IndexingError when embed_query fails."""
         from app.exceptions.indexing_exceptions import IndexingError
@@ -522,9 +551,8 @@ class TestCleanupOrphanedEmbeddings:
             return_value=[{"id": "rec-dup", "md5Checksum": "abc123"}]
         )
 
-        with patch(
-            "app.modules.transformers.vectorstore.rewrite_or_delete_virtual_record",
-            new_callable=AsyncMock,
+        with patch.object(
+            vs, "release_abandoned_virtual_record", new_callable=AsyncMock, create=True,
         ) as release:
             await vs._cleanup_orphaned_embeddings_if_needed(
                 "rec-1", "vr-1", "org-1", MagicMock(md5_hash="abc123")
@@ -532,7 +560,7 @@ class TestCleanupOrphanedEmbeddings:
 
         vs.graph_provider.find_duplicate_records.assert_not_called()
         release.assert_awaited_once()
-        assert release.await_args.args[3] == "vr-1"
+        assert release.await_args.args == ("org-1", "vr-1")
 
     @pytest.mark.asyncio
     async def test_missing_record_without_duplicates_deletes_embeddings(self):
@@ -558,9 +586,8 @@ class TestCleanupOrphanedEmbeddings:
             md5_hash="abc123",
         )
 
-        with patch(
-            "app.modules.transformers.vectorstore.rewrite_or_delete_virtual_record",
-            new_callable=AsyncMock,
+        with patch.object(
+            vs, "release_abandoned_virtual_record", new_callable=AsyncMock, create=True,
         ) as release:
             await vs._cleanup_orphaned_embeddings_if_needed(
                 "rec-1", "vr-1", "org-1", record
@@ -569,10 +596,7 @@ class TestCleanupOrphanedEmbeddings:
         # Never a raw delete: the graph decides whether any record still names the VRID.
         vs.delete_embeddings.assert_not_awaited()
         release.assert_awaited_once()
-        # Second arg is the locator, not a fixed collection name: the VRID's
-        # collections are derived from its graph records.
-        assert release.await_args.args[1] is vs.collection_locator
-        assert release.await_args.args[3] == "vr-1"
+        assert release.await_args.args == ("org-1", "vr-1")
 
     @pytest.mark.asyncio
     async def test_missing_record_without_md5_releases_virtual_record(self):
@@ -581,9 +605,8 @@ class TestCleanupOrphanedEmbeddings:
         vs.graph_provider.get_document = AsyncMock(return_value=None)
         vs.delete_embeddings = AsyncMock()
 
-        with patch(
-            "app.modules.transformers.vectorstore.rewrite_or_delete_virtual_record",
-            new_callable=AsyncMock,
+        with patch.object(
+            vs, "release_abandoned_virtual_record", new_callable=AsyncMock, create=True,
         ) as release:
             await vs._cleanup_orphaned_embeddings_if_needed(
                 "rec-1", "vr-1", "org-1"

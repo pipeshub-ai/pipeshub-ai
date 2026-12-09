@@ -706,14 +706,18 @@ async def test_the_built_messages_are_gone_before_the_wire_gate_is_given_back(ga
             refs.append(weakref.ref(built))
             return built
 
-    async def on_ack(pts) -> None:
-        alive.append(refs[0]() is None)  # at the acknowledgement the built messages are already freed
+    give = wire._give
 
+    def give_spy(n: int) -> None:
+        alive.append(refs[0]() is None)  # observed as the gate gets its bytes back: another flush may take them right after
+        give(n)
+
+    wire._give = give_spy  # type: ignore[method-assign]
     store = Builds(write_s=0.0)
-    async with writer(store, gates, on_ack=on_ack) as w:
+    async with writer(store, gates) as w:
         await push(w, budget, points(5))
         await w.drain()
-    assert alive == [True], f"the built messages were still referenced at the acknowledgement: {alive}"
+    assert alive == [True], f"the built messages were still referenced when the wire gate got its bytes back: {alive}"
 
 
 async def test_the_rows_left_behind_by_a_split_push_do_not_keep_the_matrix_alive(gates) -> None:
@@ -724,9 +728,77 @@ async def test_the_rows_left_behind_by_a_split_push_do_not_keep_the_matrix_alive
     async with writer(store, gates, batch_points=10, inflight=2) as w:
         await w.push(pts, [None] * 25, await budget.reserve(charge(pts)), KEY)
         assert w._chunks and all(p.dense_vector.base is None for p in w._chunks[0].points), "the points that stay hold rows of their own"
-        assert all(p.dense_vector.base is matrix or p.dense_vector.base is matrix.base for p in store.calls[0]["points"]) if store.calls else True
         await w.drain()
+    sent = [p for c in store.calls for p in c["points"]]
+    assert [len(c["points"]) for c in store.calls] == [10, 10, 5]
+    # Each half is charged for its own rows only, so neither may keep the 25-row matrix alive: the sent ones have rows of their own too.
+    assert all(p.dense_vector.base is None for p in sent), "a flush of a split push still views the whole matrix"
     assert budget.held == 0
+
+
+async def test_a_push_that_waited_for_bytes_while_a_flush_failed_raises_and_gives_its_bytes_back(gates) -> None:
+    pts_a, pts_b = points(10), points(10, 10)
+    budget = ByteBudget(charge(pts_a) + charge(pts_b) // 2)  # b's bytes come only once a's flush gives its own back
+    wire = gates[1]
+    release = asyncio.Event()
+    store = FakeStore(fail_on={1})
+    real_upsert = store.upsert_points
+
+    async def held_then_failed(**kw) -> None:
+        await release.wait()
+        await real_upsert(**kw)
+
+    store.upsert_points = held_then_failed
+    async with PointWriter(store, "col", dims=DIMS, budget=budget, wire=wire, batch_points=10, linger_s=30.0) as w:
+        await w.push(pts_a, [None] * 10, await budget.reserve(charge(pts_a)), KEY)  # a full batch: its flush starts and waits
+        pushing = asyncio.ensure_future(w.push(pts_b, [None] * 10, None, KEY))  # reserves its own bytes and waits for them
+        assert await until(lambda: budget.waiting > 0)
+        release.set()  # a's flush fails and gives its bytes back: b's reservation is granted after the failure
+        with pytest.raises(VectorStoreError):
+            await pushing
+        assert w._chunks == [] and budget.held == 0, "the push after the failure buffered points no flush will ever write"
+        with pytest.raises(VectorStoreError):
+            await w.drain()
+    assert store.sizes == [10]
+
+
+async def _turns(n: int = 10) -> None:
+    for _ in range(n):
+        await asyncio.sleep(0)
+
+
+async def test_an_exit_cancelled_again_while_it_waits_for_a_flush_still_gives_back_the_buffered_bytes(gates) -> None:
+    budget, _ = gates
+    entered, finish = asyncio.Event(), asyncio.Event()
+    store = FakeStore()
+
+    async def slow_to_stop(**kw) -> None:
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await finish.wait()  # as a build on a thread: the flush ends only once the work under it has
+            raise
+
+    store.upsert_points = slow_to_stop
+
+    async def record() -> None:
+        async with writer(store, gates, batch_points=10) as w:
+            await push(w, budget, points(10))  # a full batch: its flush starts
+            await push(w, budget, points(3, 10))  # a partial tail stays buffered
+            await asyncio.Event().wait()
+
+    task = asyncio.ensure_future(record())
+    await entered.wait()
+    task.cancel()
+    await _turns()
+    task.cancel()  # a second cancellation while the exit waits for the flush
+    await _turns()
+    assert not task.done(), "the second cancellation ended the exit before its flush did"
+    finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert budget.held == 0, "the buffered tail's bytes were not given back"
 
 
 async def test_a_failed_flush_does_not_keep_its_built_messages_reachable_through_the_stored_failure(gates) -> None:
@@ -754,3 +826,16 @@ async def test_a_failed_flush_does_not_keep_its_built_messages_reachable_through
             await w.drain()
         gc.collect()
         assert refs and refs[0]() is None, "the stored failure's traceback keeps the built messages alive"
+
+
+async def test_a_failed_flush_is_left_to_the_record_to_log_and_names_its_flush(gates, caplog: pytest.LogCaptureFixture) -> None:
+    import logging
+
+    store = FakeStore(fail_on={1})
+    with caplog.at_level(logging.DEBUG, logger=pw.logger.name):
+        async with writer(store, gates) as w:
+            await push(w, gates[0], points(5))
+            with pytest.raises(VectorStoreError) as raised:
+                await w.drain()
+    assert raised.value.details["flush_index"] == 1
+    assert [r.getMessage() for r in caplog.records if r.name == pw.logger.name] == [], "the writer logged a failure it raises"

@@ -199,3 +199,41 @@ async def test_a_throttled_input_request_is_raised_not_answered_by_a_burst_of_fa
             await provider.embed_images(["aW1hZ2U=", "aW1hZ2U="])
 
     client.post.assert_awaited_once()  # no one-image `messages` requests behind the 429
+
+
+@pytest.mark.asyncio
+async def test_a_throttled_batch_cancels_the_other_batches_before_the_429_goes_on() -> None:
+    import asyncio
+
+    import httpx
+
+    provider = OpenAICompatMultimodalProvider(base_url="http://embedding.test/v1", api_key="k", model_name="m")
+    request = httpx.Request("POST", "http://embedding.test/v1/embeddings")
+    throttled = httpx.HTTPStatusError("429", request=request, response=httpx.Response(429, request=request))
+    other_started, other_cancelled = asyncio.Event(), asyncio.Event()
+
+    calls = []
+
+    async def post(*_args: object, **_kwargs: object) -> object:
+        calls.append(1)
+        if len(calls) == 1:  # the first batch is answered 429 once the other is sending
+            await other_started.wait()
+            return _response({}, raises=throttled)
+        other_started.set()
+        try:
+            await asyncio.Event().wait()  # the second batch's request is still in flight
+        except asyncio.CancelledError:
+            other_cancelled.set()
+            raise
+
+    client = AsyncMock()
+    client.post.side_effect = post
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=False)
+    images = [f"aW1hZ2U{i}" for i in range(32)]  # two batches of 16
+
+    with patch("app.services.embeddings.multimodal.openai_compat_provider.guarded_async_client", return_value=client):
+        with pytest.raises(httpx.HTTPStatusError):
+            await asyncio.wait_for(provider.embed_images(images), 10)
+
+    assert other_cancelled.is_set(), "the other batch was left sending after the 429 went on"

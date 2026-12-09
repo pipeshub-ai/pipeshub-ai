@@ -108,26 +108,49 @@ describe('enterprise_search/validators/es_validators', () => {
       expect(result.success).to.be.true
     })
 
-    it('should accept optional recordIds', () => {
+    it('accepts record ids, which are UUIDs', () => {
       const data = {
         body: {
           query: 'test',
-          recordIds: ['507f1f77bcf86cd799439011'],
+          recordIds: ['9c65ca7d-feef-4612-910c-d8acf2e9fcc6'],
         },
       }
       const result = enterpriseSearchCreateSchema.safeParse(data)
       expect(result.success).to.be.true
+      expect(result.data?.body.recordIds).to.deep.equal(['9c65ca7d-feef-4612-910c-d8acf2e9fcc6'])
     })
 
-    it('should reject invalid recordId format', () => {
-      const data = {
-        body: {
-          query: 'test',
-          recordIds: ['invalid-id'],
-        },
+    it('rejects a recordId that is not a record id', () => {
+      for (const id of ['invalid-id', '507f1f77bcf86cd799439011']) {
+        const result = enterpriseSearchCreateSchema.safeParse({ body: { query: 'test', recordIds: [id] } })
+        expect(result.success, id).to.be.false
       }
-      const result = enterpriseSearchCreateSchema.safeParse(data)
-      expect(result.success).to.be.false
+    })
+
+    it('keeps recordIds on a follow-up message', () => {
+      const result = addMessageParamsSchema.safeParse({
+        params: { conversationId: '507f1f77bcf86cd799439011' },
+        body: { query: 'test', recordIds: ['9c65ca7d-feef-4612-910c-d8acf2e9fcc6'] },
+      })
+      expect(result.success).to.be.true
+      expect(result.data?.body.recordIds).to.deep.equal(['9c65ca7d-feef-4612-910c-d8acf2e9fcc6'])
+    })
+
+    it('caps recordIds and filters at 200 selected ids together, on every turn route', () => {
+      const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+      const ids = (from: number, count: number) => Array.from({ length: count }, (_, i) => uuid(from + i))
+      const params = { conversationId: '507f1f77bcf86cd799439011' }
+      const over = { query: 'q', chatMode: 'internal_search', recordIds: ids(0, 200), filters: { records: [uuid(500)] } }
+      const exactly = { query: 'q', chatMode: 'internal_search', recordIds: ids(0, 200), filters: { records: [uuid(0)] } }
+
+      for (const [name, parse] of [
+        ['create', (body: object) => enterpriseSearchCreateSchema.safeParse({ body })],
+        ['add message', (body: object) => addMessageParamsSchema.safeParse({ params, body })],
+        ['add message stream', (body: object) => addMessageStreamParamsSchema.safeParse({ params, body })],
+      ] as const) {
+        expect(parse(over).success, name).to.be.false
+        expect(parse(exactly).success, name).to.be.true
+      }
     })
 
     it('should accept attachments and optional chatMode', () => {
@@ -3066,6 +3089,17 @@ describe('enterprise_search/validators/es_validators', () => {
       expect(result.success).to.be.true
       if (result.success) {
         expect(result.data.body.models).to.be.undefined
+      }
+    })
+
+    it('leaves sharing and the service-account flag out of a description-only update', () => {
+      const result = updateAgentSchema.safeParse({
+        params: { agentKey: 'my-agent' },
+        body: { description: 'New description' },
+      })
+      expect(result.success).to.be.true
+      if (result.success) {
+        expect(result.data.body).to.not.have.any.keys('shareWithOrg', 'isServiceAccount')
       }
     })
 

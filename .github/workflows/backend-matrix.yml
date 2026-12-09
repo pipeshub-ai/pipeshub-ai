@@ -74,6 +74,8 @@ on:
       - 'backend/python/app/connectors/core/base/data_processor/**'
       - 'backend/python/app/connectors/core/base/data_store/**'
       - 'backend/python/app/modules/transformers/**'
+      # Every model call the indexing path makes resolves the AI mode first (test_multimodal_indexing.py runs it).
+      - 'backend/python/app/ai_mode/**'
       # The paid-result cache: its retention, erasure and isolation tests run against the real storage service.
       - 'backend/python/app/services/paid_cache/**'
       # The re-purge tests bind the org context the handlers run under.
@@ -219,6 +221,8 @@ on:
       - 'backend/python/tests/unit/connectors/sources/test_connector_workflow_integration.py'
       - 'backend/python/tests/unit/modules/entity_resolution/conftest.py'
       - 'backend/python/tests/unit/modules/indexing/test_entity_index_rebuild.py'
+      - 'backend/python/tests/unit/modules/indexing/sweep_world.py'
+      - 'backend/python/tests/unit/modules/record_metadata/projection_world.py'
       - 'backend/python/tests/unit/agent_loop_lib/sandbox/live_fakes.py'
       - 'backend/python/tests/unit/modules/pipeline/fakes.py'
       - 'backend/python/tests/unit/modules/transformers/test_entity_vectorstore_delete.py'

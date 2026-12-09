@@ -505,7 +505,8 @@ class _Writes:
 
     def __init__(self, bucket: RateBucket) -> None:
         self._b = bucket
-        self._settle = [0.0, 0.0, False, -1]  # delta_r, delta_t, ok, epoch of an ok settle
+        self._settle = [0.0, 0.0, False, -1]  # delta_r, delta_t, ok, epoch of an ok settle: the corrections upward only
+        self._settle_down = [0.0, 0.0]  # the corrections downward, kept apart: the store converts the two at different rates
         self._unsent: tuple[float, float, int] | None = None  # the one refund that may rewind, with its ticket's seq (batched stores)
         self._debit: dict[str, list[float]] = {"index": [0.0, 0.0], "query": [0.0, 0.0]}
         self._timer: asyncio.TimerHandle | None = None
@@ -556,9 +557,11 @@ class _Writes:
 
     def _settle_now(self, delta_r: float, delta_t: float, *, ok: bool, epoch: int) -> None:
         if self._b.engine.batch_writes:
-            s = self._settle
-            s[0] += delta_r
-            s[1] += delta_t
+            s, down = self._settle, self._settle_down
+            # A correction upward is converted at the lowest limit recorded and one downward at no more than the settler's own,
+            # so the two are not netted before they reach the store: a net of zero would drop the difference in their time.
+            (down if delta_r < 0 else s)[0] += delta_r
+            (down if delta_t < 0 else s)[1] += delta_t
             if ok:
                 s[2], s[3] = True, max(int(s[3]), epoch)
             self._arm()
@@ -599,11 +602,15 @@ class _Writes:
     async def flush(self) -> None:
         self._timer = None
         s, self._settle = self._settle, [0.0, 0.0, False, -1]
+        down, self._settle_down = self._settle_down, [0.0, 0.0]
         unsent, self._unsent = self._unsent, None
         if unsent is not None:
             await self._send("SETTLE", cost_r=unsent[0], cost_t=unsent[1], ok=0, epoch=-1, seq=unsent[2])
-        if s[0] or s[1] or s[2]:
+        if s[0] or s[1] or (s[2] and not (down[0] or down[1])):
             await self._send("SETTLE", cost_r=s[0], cost_t=s[1], ok=int(bool(s[2])), epoch=int(s[3]) if s[2] else -1)
+            s[2] = False  # the ok settle went with this call
+        if down[0] or down[1] or s[2]:
+            await self._send("SETTLE", cost_r=down[0], cost_t=down[1], ok=int(bool(s[2])), epoch=int(s[3]) if s[2] else -1)
         for kind, d in list(self._debit.items()):
             if d[0] or d[1]:
                 self._debit[kind] = [0.0, 0.0]
@@ -735,6 +742,7 @@ class Admitter:
 
     async def _park(self, w: _Waiter, park: _Park, home: asyncio.AbstractEventLoop, left: float) -> None:
         """Wait out a pause, a mismatch or a store outage, but never past the admission deadline (``left`` seconds)."""
+        parked_at = self._clock()
         if w.allowance.release is not None:
             await w.allowance.release()
         if park.kind == "mismatch":
@@ -765,7 +773,13 @@ class Admitter:
                 elif park.kind == "pause":
                     w.allowance.paused_s += self._clock() - t0  # the caller's: it counts across its retries
         if w.allowance.reacquire is not None:
-            await w.allowance.reacquire()
+            # The deadline covers taking the reservation back too: another record may hold the byte budget past it.
+            remaining = left - (self._clock() - parked_at)
+            try:
+                await asyncio.wait_for(w.allowance.reacquire(), max(0.0, remaining))
+            except TimeoutError:
+                METRICS["embed_rate_admit_wait_capped_total"] += 1
+                raise EmbeddingRateLimited("embedding admission wait exceeded", retry_after=_RETRY_AFTER_S) from None
 
     # -- the home loop's side --
 

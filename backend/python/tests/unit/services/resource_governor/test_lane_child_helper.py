@@ -31,7 +31,10 @@ def test_what_a_child_said_after_it_printed_is_shown_when_it_is_reaped(capsys: p
     )
     proc.errors = errors  # type: ignore[attr-defined]
     assert first_line_text(proc) == "ready"
-    reap(proc)
+    try:
+        proc.wait(timeout=10)  # it exits after it has written: reaping sooner could kill it first
+    finally:
+        reap(proc)
     assert "late traceback" in capsys.readouterr().err
 
 
