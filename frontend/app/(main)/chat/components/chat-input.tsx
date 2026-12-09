@@ -827,6 +827,11 @@ export function ChatInput({
     attachmentCount: uploadedFiles.filter((f) => f.status !== 'error').length,
     files: { list: uploadedFiles, set: setUploadedFiles },
   });
+  // A chat a build always runs on the classic chat shows no "New agent harness" switch, as a project chat doesn't.
+  const menuCapabilities = useMemo(
+    () => (composerInput.classicOnly ? { ...plusMenuCapabilities, harness: undefined } : plusMenuCapabilities),
+    [composerInput.classicOnly, plusMenuCapabilities],
+  );
   // A text given back fills only an empty box: a draft restored in the same commit (`useComposerDraft`) stays.
   const fillEmptyComposer = useCallback((text: string) => setMessage((current) => current || text), []);
   useQueuedSendComposer(boxSlotId, message, fillEmptyComposer);
@@ -3466,7 +3471,7 @@ export function ChatInput({
                 onAttachFiles={toggleUploadArea}
                 // Agent chats have no search toggle, so the + is the first control and takes the pull.
                 triggerStyle={{ ...touchTarget(touch), ...(isAgentChat ? { marginLeft: firstToolbarControlPull } : null) }}
-                {...plusMenuCapabilities}
+                {...menuCapabilities}
                 repository={repositoryMenuEntry}
                 gates={gatesMenuEntry}
               />
@@ -4036,7 +4041,7 @@ export function ChatInput({
       open={isMobilePlusMenuOpen}
       onOpenChange={setIsMobilePlusMenuOpen}
       onAttachFiles={toggleUploadArea}
-      {...plusMenuCapabilities}
+      {...menuCapabilities}
       repository={repositoryMenuEntry}
       gates={gatesMenuEntry}
     />

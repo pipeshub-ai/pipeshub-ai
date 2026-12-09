@@ -2782,6 +2782,20 @@ describe('CTL-7: the "New agent harness" switch in the + menu', () => {
     expect(screen.queryByTestId('harness-switch-hint')).toBeNull();
   });
 
+  it('is absent where a build says the chat always runs on the classic chat', () => {
+    useFeatureFlagsStore.setState({ agentHarness: ON });
+    const plain = chatSlots.useComposerInput;
+    const input = vi.spyOn(chatSlots, 'useComposerInput').mockImplementation((opts) => ({ ...plain(opts), classicOnly: true }));
+    try {
+      renderInput();
+      openPlusMenu();
+      expect(screen.getByText('Attach files')).toBeTruthy();
+      expect(harnessSwitch()).toBeNull();
+    } finally {
+      input.mockRestore();
+    }
+  });
+
   for (const answer of ['killSwitch', 'infraNotReady'] as const) {
     it(`${answer} + Labs on: stays, off and disabled, and says new runs are paused (ADR-OPS-08)`, () => {
       useFeatureFlagsStore.setState({ agentHarness: HARNESS_ORG_ANSWERS[answer] });
