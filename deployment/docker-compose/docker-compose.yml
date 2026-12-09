@@ -261,6 +261,9 @@ services:
 
       # Public endpoints
       - FRONTEND_PUBLIC_URL=${FRONTEND_PUBLIC_URL:-}
+      # The host port published below: the OAuth issuer and MCP resource a local install advertises use it, not the
+      # container's own port, so a copy on another port still sends sign-ins to itself.
+      - APP_PORT=${APP_PORT:-3000}
       - INTERNAL_ROUTES_PUBLIC_ACCESS=${INTERNAL_ROUTES_PUBLIC_ACCESS:-log}
       - INTERNAL_ROUTES_TRUSTED_CIDRS=${INTERNAL_ROUTES_TRUSTED_CIDRS:-}
 
