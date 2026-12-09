@@ -321,6 +321,21 @@ class TestTokenBudget:
         assert evidence_tokens_of(chosen.units, records) <= 400
 
     @pytest.mark.asyncio
+    async def test_a_long_list_over_the_budget_keeps_the_matched_item_and_its_neighbours_in_order(self) -> None:
+        records = {"a": _record("a", blocks=40)}
+        items = [_unit("a", i, f"item {i} " + "tides " * 60, 0.9) for i in range(40)]
+        group = {**_unit("a", 0, "", 0.9), "block_type": GroupType.LIST.value, "content": ("", items),
+                 "hit_block_scores": {39: 0.9}}
+        chosen = await select_evidence([group], readable={"a": {}}, records=records, plan=_plan(evidence_tokens=600))
+
+        assert len(chosen.units) == 1
+        _, kept = chosen.units[0]["content"]
+        indices = [child["block_index"] for child in kept]
+        assert 39 in indices and 0 < len(indices) < len(items)
+        assert indices == list(range(40 - len(indices), 40)), "the nearest items, in document order"
+        assert evidence_tokens_of(chosen.units, records) <= 600
+
+    @pytest.mark.asyncio
     async def test_a_large_passage_does_not_push_out_the_smaller_ones_after_it(self) -> None:
         records = {v: _record(v) for v in "abc"}
         access = dict.fromkeys(records, {})
@@ -409,6 +424,32 @@ class TestBuilder:
         assert knowledge.selection is not None
         assert knowledge.selection.units == knowledge.ranked
         assert knowledge.selection.counts["kept"] == len(knowledge.ranked)
+
+
+    @pytest.mark.asyncio
+    async def test_a_header_of_related_records_over_the_budget_is_trimmed_before_the_only_hit(self) -> None:
+        records = {"a": _record("a")}
+        units = [_unit("a", 1, "the tides follow the moon", 0.9)]
+        related = [{"record_id": f"rel-{i}", "record_name": f"Related record {i} " + "name " * 20, "labels": ["CHILD"]}
+                   for i in range(50)]
+        links = {"mentioned_in": [{"record_id": f"m-{i}", "record_name": f"Mention {i}"} for i in range(5)]}
+
+        async def relate(records_map, *args, **kwargs) -> None:
+            records_map["a"]["node_relations"] = related
+            records_map["a"]["address_links"] = links
+
+        flatten, graph, _fk, links_patch = self._patches(units, records)
+        with flatten, graph, links_patch, patch(
+            f"{_BUILDER}.enrich_virtual_record_id_to_result_with_fk_children", side_effect=relate,
+        ):
+            knowledge = await KnowledgeContextBuilder(
+                blob_store=object(), graph_provider=None, org_id="o1", user_id="u1",
+            ).build([], {"a": {}}, is_multimodal_llm=False, include_fk_children=True, evidence=_plan(evidence_tokens=1_200))
+
+        assert [u["content"] for u in knowledge.ranked] == ["the tides follow the moon"]
+        shown = knowledge.virtual_record_id_to_result
+        assert not shown["a"]["node_relations"] and not shown["a"]["address_links"]
+        assert evidence_tokens_of(knowledge.ranked, shown) <= 1_200
 
 
 class TestNothingRelevant:

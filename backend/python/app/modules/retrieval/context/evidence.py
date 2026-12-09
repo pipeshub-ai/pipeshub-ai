@@ -34,6 +34,7 @@ from app.modules.reranker.interface import RerankerLoading
 from app.modules.reranker.local_model import MAX_RERANK_DOCUMENTS
 from app.modules.retrieval.context.ranking import rank_units
 from app.modules.retrieval.context.renderer import render_knowledge
+from app.modules.retrieval.context.targeted import _child_order
 from app.modules.retrieval.context.units import unit_children
 from app.utils.chat_helpers import CitationRefMapper, is_base64_image
 
@@ -230,8 +231,8 @@ def _within_budget(units: list[Unit], records: dict[str, Any], budget: int) -> l
 
 def _trimmed_to(unit: Unit, records: dict[str, Any], room: int) -> Unit | None:
     """``unit`` shortened to fit ``room``, its shape and citation metadata kept: a text's tail is cut; a table or
-    group keeps the rows that fit, else its summary (or, with none, its first child's text) is cut. None when
-    nothing useful fits."""
+    group keeps the rows that fit, the matched ones first, else its summary (or, with none, its best child's text)
+    is cut. None when nothing useful fits."""
 
     def longest(size: int, make: Callable[[int], Unit]) -> int:
         low, high = 0, size
@@ -250,13 +251,19 @@ def _trimmed_to(unit: Unit, records: dict[str, Any], room: int) -> Unit | None:
     if not (isinstance(content, tuple) and len(content) == 2 and isinstance(content[0], str)):
         return None
     summary, children = content[0], [child for child in content[1] or () if isinstance(child, dict)]
-    rows = longest(len(children), lambda n: {**unit, "content": (summary, children[:n])})
+    # The items the search matched first, then the nearest to them; the ones kept are shown in document order.
+    order = _child_order(unit, children, lambda _index: False)
+
+    def rows_of(n: int) -> list[dict[str, Any]]:
+        return [children[i] for i in sorted(order[:n])]
+
+    rows = longest(len(children), lambda n: {**unit, "content": (summary, rows_of(n))})
     if rows:
-        return {**unit, "content": (summary, children[:rows])}
+        return {**unit, "content": (summary, rows_of(rows))}
     if summary:
         length = longest(len(summary), lambda n: {**unit, "content": (summary[:n], [])})
         return {**unit, "content": (summary[:length], [])} if length else None
-    first = children[0] if children else {}
+    first = children[order[0]] if children else {}
     text = first.get("content")
     if not isinstance(text, str) or not text:
         return None
@@ -267,7 +274,13 @@ def _trimmed_to(unit: Unit, records: dict[str, Any], room: int) -> Unit | None:
 def fit_to_budget(selection: SelectedEvidence, records: dict[str, Any], budget: int) -> list[Unit]:
     """Cut ``selection``'s units again to ``budget``, after enrichment added related tables and record headers,
     and keep its counts true to what is returned."""
-    selection.units = _within_budget(selection.units, records, budget)
+    units = _within_budget(selection.units, records, budget)
+    best = records.get(selection.units[0].get("virtual_record_id")) if selection.units and not units else None
+    if best and (best.get("node_relations") or best.get("address_links")):
+        # The related records a header lists are optional, the passage is not: they go before it does.
+        records[selection.units[0].get("virtual_record_id")] = {**best, "node_relations": [], "address_links": None}
+        units = _within_budget(selection.units, records, budget)
+    selection.units = units
     selection.counts["kept"] = len(selection.units)
     return selection.units
 
