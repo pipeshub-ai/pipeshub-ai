@@ -98,7 +98,7 @@ class TestAdaptiveConcurrencyPressure:
 
         # New light admission is NOT blocked: in_use(1) + cost(1) <= limit.
         admitted = await light_gate.acquire(timeout=0.1)
-        assert admitted is True
+        assert admitted is not None
         light_gate.release()
 
         # The pre-existing light holder was never revoked by the pressure

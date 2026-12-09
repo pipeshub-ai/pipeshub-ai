@@ -1003,6 +1003,8 @@ async def _execute_search(
         failed_sources = 0
         # Set when a search that answered could not reach part of the index.
         search_incomplete: str | None = None
+        # How a Private mode reranks and cuts these results; set by the searches, None elsewhere.
+        evidence_plan: Any = None
 
         async def _search_one(
             fg: dict[str, list[str]],
@@ -1011,12 +1013,13 @@ async def _execute_search(
             bounds: dict[str, int] | None,
             limit: int,
         ) -> dict[str, Any] | None:
+            nonlocal evidence_plan
             filter_groups_for_call: dict[str, Any] = merge_filter_groups(fg, entity_fg)
             if strict_scope:
                 filter_groups_for_call[STRICT_SCOPE_FILTER_KEY] = True
             if request_entity_filters:
                 filter_groups_for_call["entityFilters"] = request_entity_filters
-            return await retrieval_service.search_with_filters(
+            result = await retrieval_service.search_with_filters(
                 queries=[query],
                 org_id=org_id,
                 user_id=user_id,
@@ -1026,7 +1029,11 @@ async def _execute_search(
                 virtual_record_ids_from_tool=vrids,
                 caller_user_id=caller_user_id_of(state.get("user_info")),
                 **({"code_vector_scope": scope} if (scope := state.get("code_vector_scope")) else {}),
+                evidence_for=query,
             )
+            if isinstance(result, dict) and result.get("evidencePlan") is not None:
+                evidence_plan = result["evidencePlan"]
+            return result
 
         async def _attempt(
             entity_fg: dict[str, list[str]],
@@ -1240,6 +1247,7 @@ async def _execute_search(
             is_multimodal_llm=is_multimodal_llm,
             # A fan-out already gave each source its own limit.
             max_units=None if per_source_fan_out else adjusted_limit,
+            evidence=evidence_plan,
         )
         virtual_record_id_to_result = knowledge.virtual_record_id_to_result
         # Before the merge adds grep-only records to the map.

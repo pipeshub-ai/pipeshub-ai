@@ -777,7 +777,7 @@ async def _endpoint_refusal(config: dict) -> JSONResponse | None:
     if not isinstance(configuration, dict):
         return None  # the health check that follows reports the malformed config
     try:
-        for field in ("endpoint", "baseUrl"):
+        for field in ("endpoint", "baseUrl", "endpoint_url"):
             await require_public_endpoint(configuration.get(field))
     except ValueError as e:
         return _config_error(str(e), config, configuration.get("model", ""))
@@ -835,6 +835,8 @@ async def _private_mode_refusal(model_type: str, config: dict) -> JSONResponse |
                 "message": _settings_wording(refused),
                 "error": _settings_wording(refused),
                 "code": "AI_MODE_MODEL_NOT_LOCAL",
+                # Where Node reads a check's machine code (`details.error_code`), relayed as `error.reasonCode`.
+                "details": {"error_code": "AI_MODE_MODEL_NOT_LOCAL"},
                 "timestamp": get_epoch_timestamp_in_ms(),
             },
         )
@@ -1328,7 +1330,7 @@ async def handle_model_change(
 
     if existing_vector_size != 0:
         try:
-            await recreate_collection(retrieval_service, embedding_size, logger)
+            await recreate_collection(retrieval_service, embedding_size, logger, embedding_model=new_model_name)
         except Exception as e:
             # Reporting success would let the caller save (or delete) the model.
             # The rebuild drops each collection before creating it, so the empty
@@ -1343,7 +1345,7 @@ async def handle_model_change(
                 "vector_store_rebuild_failed",
             ) from e
 
-async def recreate_collection(retrieval_service, embedding_size, logger) -> None:
+async def recreate_collection(retrieval_service, embedding_size, logger, *, embedding_model: str | None = None) -> None:
     """Rebuild every managed records collection for the new embedding dimension.
 
     Routed through CollectionRegistry so each rebuilt collection gets the same
@@ -1356,7 +1358,7 @@ async def recreate_collection(retrieval_service, embedding_size, logger) -> None
     """
     registry = retrieval_service.collection_registry
     try:
-        recreated = await registry.recreate_records_collections(embedding_size)
+        recreated = await registry.recreate_records_collections(embedding_size, embedding_model=embedding_model)
         if not recreated:
             # Nothing managed yet. There is no collection to rebuild, and
             # creating one here would have to invent a context — which under a
@@ -2003,7 +2005,10 @@ async def _probe_image_embedding(
     quietly missing from the index.
     """
     from app.services.embeddings.multimodal.config import MultimodalProviderConfig
-    from app.services.embeddings.multimodal.factory import MultimodalEmbeddingFactory
+    from app.services.embeddings.multimodal.factory import (
+        MultimodalEmbeddingFactory,
+        configured_base_url,
+    )
     from app.utils.aimodels import (
         AMBIENT_MULTIMODAL_PROVIDERS,
         _ambient_cloud_credentials_allowed,
@@ -2017,7 +2022,7 @@ async def _probe_image_embedding(
                 provider=provider,
                 model_name=model_name,
                 api_key=configuration.get("apiKey"),
-                base_url=configuration.get("endpoint") or configuration.get("baseUrl"),
+                base_url=configured_base_url(provider, configuration),
                 locality=embedding_config.get("locality"),
                 region_name=configuration.get("region"),
                 aws_access_key_id=configuration.get("awsAccessKeyId"),

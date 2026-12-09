@@ -9257,18 +9257,22 @@ class DataSourceEntitiesProcessor:
             )
 
     @retry_on_deadlock()
-    async def remove_user_access_to_connector(self, connector_id: str, user_email: str) -> int:
+    async def remove_user_access_to_connector(
+        self, connector_id: str, user_email: str, *, also: Iterable[str] = (),
+    ) -> int:
         """Take away everything the user was granted directly on this connector's content and groups, for a
-        person the source no longer lets in. Returns how many grants were removed (0 for an unknown user)."""
+        person the source no longer lets in, and from the users ``also`` names (graph node ids): other PipesHub
+        users with the address, which a grant naming it may have reached. Returns how many grants were removed."""
         if await self.skips_permission_writes(connector_id):
             return 0
-        async with self.data_store_provider.transaction() as tx_store:
+        removed = 0
+        # Dropped even when a later removal fails: one that committed on its own (Neo4j without explicit
+        # transactions) has already taken access away.
+        async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
             user = await tx_store.get_user_by_email(user_email, raise_on_error=True, org_id=self.org_id)
-            if not user:
-                return 0
-            removed = await tx_store.remove_user_access_to_connector(connector_id, user.id)
-        if removed:
-            await self._access_changed([connector_id])
+            targets = [user.id] if user else []
+            for user_id in [*targets, *sorted(set(also) - set(targets))]:
+                removed += await tx_store.remove_user_access_to_connector(connector_id, user_id)
         return removed
 
     @retry_on_deadlock()

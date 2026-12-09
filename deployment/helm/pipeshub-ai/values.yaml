@@ -1614,6 +1614,9 @@ parsing:
       timeoutSeconds: 5
       failureThreshold: 3
     livenessProbe:
+      # Empty: /health/live when image.capabilities lists live-probes (the image answers it without taking any lock),
+      # otherwise the deep /health. A value set here is used as it is.
+      path: ""
       periodSeconds: 20
       timeoutSeconds: 10
       failureThreshold: 6
