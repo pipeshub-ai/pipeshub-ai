@@ -490,12 +490,14 @@ async def get_run_cancellation_registry(request: Request) -> RunCancellationRegi
 async def _selected_model_key(
     config_service: ConfigurationService, model_key: str | None, model_name: str | None,
 ) -> str | None:
-    """The key of the model this turn runs, for its budget: a request may name the model only by ``modelName``,
-    which ``get_model_config`` selects. None reads as the default model."""
-    if model_key is not None or not model_name:
-        return model_key
-    selected, _ = await get_model_config(config_service, None, model_name)
-    return selected.get("modelKey") if isinstance(selected, dict) else None
+    """The key of the model this turn runs, for its budget: the entry `get_llm_for_chat` builds, with the same
+    selection and fallbacks (a key, else a name, else the default; an unmatched one falls back to the first entry).
+    None when no model is configured, which the build refuses."""
+    selected, _ = await get_model_config(config_service, model_key, model_name)
+    if isinstance(selected, list):
+        selected = selected[0] if selected else None
+    key = selected.get("modelKey") if isinstance(selected, dict) else None
+    return key if isinstance(key, str) and key else None
 
 
 def _without_disabled_search(policy: ChatModePolicy, raw_caps: object) -> ChatModePolicy:
