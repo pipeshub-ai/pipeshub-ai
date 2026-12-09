@@ -331,7 +331,7 @@ CONNECTOR_SHARDS = {
     "connectors-3": ("notion", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres", "salesforce"),
     "connectors-4": ("google_drive_individual", "gitlab", "azure_blob", "rss", "github_teams", "linear", "servicenow_sim"),
     "connectors-5": ("google_drive_workspace", "s3", "github_teams_sim"),
-    "connectors-6": ("linear_sim", "drupal_wiki_sim", "zoom_sim", "zendesk_sim"),
+    "connectors-6": ("linear_sim", "drupal_wiki_sim", "zoom_sim", "zendesk_sim", "jira_dc_sim"),
 }
 # The shards a pull request can run, in the workflow's order. Each one waits for
 # an approval and then takes about three hours, so these rules save the most.
@@ -493,6 +493,7 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "zammad": ("zammad", "zammad_sim"),
     "github_teams": ("github_teams", "github_teams_sim"),
     "gitlab": ("gitlab", "gitlab_sim"),
+    "jira_data_center": ("jira_dc_sim",),
     "linear": ("linear", "linear_sim"),
     "zendesk": ("zendesk", "zendesk_sim"),
     "zoom": ("zoom_sim",),
