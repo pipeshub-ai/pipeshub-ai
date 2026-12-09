@@ -232,6 +232,14 @@ from app.services.graph_db.common.team_grant_role import (
     TEAM_GRANT_ROLES,
     cypher_team_grant_role,
 )
+from app.services.graph_db.common.transaction_timeout import (
+    accepts_timeout,
+    close_unscheduled,
+    deadline_after_timeout,
+    is_neo4j_transaction_timeout,
+    remaining_timeout,
+    run_with_read_timeout,
+)
 from app.services.graph_db.common.utils import (
     AGENT_ENGINE_FIELDS,
     AGENT_ENVIRONMENT_FIELD,
@@ -1421,9 +1429,30 @@ def _virtual_id_map(rows: list[dict[str, Any]]) -> dict[str, str]:
 class _TransientContainers(Exception):
     """Carries a query_failed result out of the turn memo so it is not kept."""
 
-    def __init__(self, result: AccessibleContainers) -> None:
+    def __init__(
+        self,
+        result: AccessibleContainers,
+        *,
+        timed_out: bool = False,
+        deadline: float | None = None,
+    ) -> None:
         super().__init__("accessible containers query failed")
         self.result = result
+        self.timed_out = timed_out
+        self.deadline = deadline
+
+
+def _is_access_timeout_error(error: BaseException) -> bool:
+    """Return True when ``error`` (or its cause chain) is ``TimeoutError`` or a
+    Neo4j server transaction-expiry error (``TransactionTimedOut*``)."""
+    seen: set[int] = set()
+    cause: BaseException | None = error
+    while cause is not None and id(cause) not in seen:
+        if isinstance(cause, TimeoutError) or is_neo4j_transaction_timeout(cause):
+            return True
+        seen.add(id(cause))
+        cause = cause.__cause__ or cause.__context__
+    return False
 
 
 def _cypher_expectations(expected: dict[str, Any], parameters: dict[str, Any], node: str = "n") -> list[str]:
@@ -8007,18 +8036,23 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         *,
         raise_on_error: bool = False,
         org_id: str | None = None,
+        timeout: float | None = None,
     ) -> dict | None:
         """Get user by user ID; with ``org_id``, only a user of that organisation.
         Memoized for the current chat turn (see `app.utils.turn_memo`): a turn
         looked the same user up about twenty times. Each caller gets its own
-        copy, so one caller's edits stay its own."""
+        copy, so one caller's edits stay its own. Timed reads use
+        ``memo_timeout_isolated`` so a shorter deadline never constrains another
+        caller while completed results are still shared."""
         if org_id == "":
             return None  # an empty organisation matches no user
-        from app.utils.turn_memo import memo
+        from app.utils.turn_memo import memo_timeout_isolated
 
         try:
-            user = await memo(
-                ("user_by_user_id", user_id, org_id), lambda: self._get_user_by_user_id(user_id, org_id)
+            user = await memo_timeout_isolated(
+                ("user_by_user_id", user_id, org_id),
+                timeout,
+                lambda rem: self._get_user_by_user_id(user_id, org_id, timeout=rem),
             )
         except Exception as e:
             if raise_on_error:  # raised before logging: the caller that handles it logs it once
@@ -8027,7 +8061,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             return None
         return copy.deepcopy(user)
 
-    async def _get_user_by_user_id(self, user_id: str, org_id: str | None = None) -> dict | None:
+    async def _get_user_by_user_id(
+        self,
+        user_id: str,
+        org_id: str | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> dict | None:
         scoped = org_id is not None
         org_filter = f"WHERE {cypher_user_in_org('u', '$org_id')}" if scoped else ""
         query = f"""
@@ -8036,11 +8076,23 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         RETURN u {{.*}} AS u
         LIMIT 1
         """
-        results = await self.client.execute_query(
-            query,
-            parameters={"user_id": user_id, **({"org_id": org_id} if scoped else {})},
-            plain=True,
-        )
+        if timeout is None:
+            results = await self.client.execute_query(
+                query,
+                parameters={"user_id": user_id, **({"org_id": org_id} if scoped else {})},
+                plain=True,
+            )
+        else:
+            deadline_after_timeout(timeout)
+            results = await run_with_read_timeout(
+                self.client.execute_query(
+                    query,
+                    parameters={"user_id": user_id, **({"org_id": org_id} if scoped else {})},
+                    plain=True,
+                    timeout=timeout,
+                ),
+                timeout,
+            )
         if results:
             return self._neo4j_to_arango_node(results[0]["u"], CollectionNames.USERS.value, in_place=True)
         return None
@@ -10129,10 +10181,20 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if marked < batch_size:
                 return total
 
-    async def _asking_user(self, user_id: str, org_id: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
+    async def _asking_user(
+        self,
+        user_id: str,
+        org_id: str,
+        *,
+        raise_on_error: bool = False,
+        timeout: float | None = None,
+    ) -> dict[str, Any] | None:
         """The user node a virtual-record-id read is for, in ``org_id``: a person in two orgs has one user node in
         each. Extension point: a subclass may resolve it otherwise."""
-        return await self.get_user_by_user_id(user_id, raise_on_error=raise_on_error, org_id=org_id)
+        timeout_kw = {"timeout": timeout} if timeout is not None else {}
+        return await self.get_user_by_user_id(
+            user_id, raise_on_error=raise_on_error, org_id=org_id, **timeout_kw,
+        )
 
     def _user_anchor(self, var: str) -> str:
         """The match a virtual-record-id query anchors on the asking user (``$userId``) in the request org
@@ -10177,6 +10239,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         *,
         raise_on_error: bool = False,
         with_dates: bool = False,
+        timeout: float | None = None,
     ) -> dict[str, str] | list[DatedRow]:
         """
         Get a mapping of virtualRecordId -> recordId for a specific connector with all permission paths.
@@ -10285,12 +10348,20 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 f"collect(CASE WHEN d > 0 THEN [elementId(r), ({matches}), d, {carried}] END) AS inner"
             )
 
+            deadline = deadline_after_timeout(timeout)
+
+            def _limit_kw() -> dict[str, float]:
+                rem = remaining_timeout(deadline)
+                return {"timeout": rem} if rem is not None else {}
+
             async def read(query: str, bound: dict[str, object]) -> Read:
                 try:
                     # A refusal for memory is an answer the walk expects (it reads the same children in smaller statements):
                     # logged at debug, not as a failed query.
                     with expecting("Neo.TransientError.General.MemoryPoolOutOfMemoryError"):
-                        result = await self.client.execute_query(query, parameters={**parameters, **bound}, plain=True)
+                        result = await self.client.execute_query(
+                            query, parameters={**parameters, **bound}, plain=True, **_limit_kw(),
+                        )
                 except Exception as refused:
                     if "MemoryPoolOutOfMemoryError" in str(refused) or "MemoryLimitExceeded" in str(refused):
                         raise StatementTooLarge from refused
@@ -10320,12 +10391,18 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     {"ids": list(ids), "after": after, "page": page},
                 )
 
-            seed_rows = await self.client.execute_query(seed_query, parameters=parameters, plain=True)
-            seeds = (seed_rows[0].get("seeds") if seed_rows else None) or []
-            found = await walk_inheritance(
-                seeds, read_nodes, read_children, depth=ACCESS_WALK_MAX_DEPTH,
-                bounds=await self._walk_bounds() if seeds else self._enumeration_bounds,
-            )
+            async def _collect() -> list[tuple[Any, ...]]:
+                seed_rows = await self.client.execute_query(
+                    seed_query, parameters=parameters, plain=True, **_limit_kw(),
+                )
+                seeds = (seed_rows[0].get("seeds") if seed_rows else None) or []
+                return await walk_inheritance(
+                    seeds, read_nodes, read_children, depth=ACCESS_WALK_MAX_DEPTH,
+                    bounds=await self._walk_bounds() if seeds else self._enumeration_bounds,
+                )
+
+            rem = remaining_timeout(deadline)
+            found = await run_with_read_timeout(_collect(), rem)
 
             # Execute query
             if with_dates:
@@ -10360,6 +10437,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         *,
         raise_on_error: bool = False,
         with_dates: bool = False,
+        timeout: float | None = None,
     ) -> dict[str, str] | list[DatedRow]:
         """
         Get a mapping of virtualRecordId -> recordId from Knowledge Bases (RecordGroups).
@@ -10451,11 +10529,21 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             """
 
             parameters.update(metadata_parameters)
+            deadline = deadline_after_timeout(timeout)
+            rem = remaining_timeout(deadline)
+            limit_kw = {"timeout": rem} if rem is not None else {}
 
             # Execute query
             if with_dates:
-                return _dated_rows(await self.client.execute_query(query, parameters=parameters))
-            results = await self.client.execute_query(query, parameters=parameters, plain=True)
+                rows = await run_with_read_timeout(
+                    self.client.execute_query(query, parameters=parameters, **limit_kw),
+                    rem,
+                )
+                return _dated_rows(rows)
+            results = await run_with_read_timeout(
+                self.client.execute_query(query, parameters=parameters, plain=True, **limit_kw),
+                rem,
+            )
 
             # Build virtualRecordId -> recordId map (first seen wins for dedup)
             virtual_id_to_record_id = _virtual_id_map(results)
@@ -10474,7 +10562,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             return {}
 
     async def _get_accessible_kb_ids(
-        self, user_id: str, org_id: str, *, include_hidden: bool = False
+        self, user_id: str, org_id: str, *, include_hidden: bool = False, timeout: float | None = None,
     ) -> list[str]:
         """KB App ids this user (their node in ``org_id``: a person in two orgs has one in each) can reach, directly
         or through a team.
@@ -10522,8 +10610,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         RETURN DISTINCT kbId AS kbId
         """.replace("__KB_EDGE_OK__", _kb_edge_role_ok("kbp")).replace("__ANCHOR__", anchor).replace(
             "__KB_OF_ORG__", cypher_app_in_org("kb", "$orgId")).replace("__TEAM_OF_ORG__", cypher_team_of_org("team", "$orgId"))
-        results = await self.client.execute_query(
-            query, parameters={"userId": user_id, "orgId": org_id, "includeHidden": include_hidden}
+        deadline = deadline_after_timeout(timeout)
+        rem = remaining_timeout(deadline)
+        limit_kw = {"timeout": rem} if rem is not None else {}
+        results = await run_with_read_timeout(
+            self.client.execute_query(
+                query, parameters={"userId": user_id, "orgId": org_id, "includeHidden": include_hidden},
+                **limit_kw,
+            ),
+            rem,
         )
         return [r.get("kbId") for r in results if r.get("kbId")]
 
@@ -10534,6 +10629,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         source_ids: list[str] | None = None,
         transaction: str | None = None,
         exclude_app_ids: frozenset[str] = frozenset(),
+        *,
+        timeout: float | None = None,
     ) -> dict[str, Any] | None:
         """See :meth:`IGraphDBProvider.get_entity_access_context`.
 
@@ -10695,17 +10792,25 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "__KB_EDGE_OK__", _kb_edge_role_ok("kbp")).replace("__LIMIT_ADMITS__", _cypher_limit_admits("app", "u")).replace(
             "__APP_OF_ORG__", cypher_app_in_org("app", "$org_id")).replace(
             "__TEAM_APP_IN_ORG__", cypher_app_in_org("app", "$org_id"))
-        rows = await self.client.execute_query(
-            query,
-            parameters={
-                "user_id": user_id,
-                "org_id": org_id,
-                "source_ids": source_ids or [],
-                "exclude_app_ids": sorted(exclude_app_ids),
-                "kb_type": Connectors.KNOWLEDGE_BASE.value,
-                "app_level": PermissionModel.APP_LEVEL.value,
-            },
-            txn_id=transaction,
+        deadline = deadline_after_timeout(timeout)
+        rem = remaining_timeout(deadline)
+        limit_kw = {"timeout": rem} if rem is not None else {}
+        rows = await run_with_read_timeout(
+            self.client.execute_query(
+                query,
+                parameters={
+                    "user_id": user_id,
+                    "org_id": org_id,
+                    "source_ids": source_ids or [],
+                    "exclude_app_ids": sorted(exclude_app_ids),
+                    "kb_type": Connectors.KNOWLEDGE_BASE.value,
+                    "app_level": PermissionModel.APP_LEVEL.value,
+                },
+                txn_id=transaction,
+                **limit_kw,
+            ),
+            rem,
+            detach=transaction is None,
         )
         if not rows:
             return None
@@ -10716,7 +10821,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "record_group_ids": [str(rg_id) for rg_id in row.get("record_group_ids") or [] if rg_id],
         }
 
-    async def _get_kb_virtual_ids_for_kb(self, kb_id: str) -> dict[str, str]:
+    async def _get_kb_virtual_ids_for_kb(self, kb_id: str, *, timeout: float | None = None) -> dict[str, str]:
         """Every completed upload in one KB, independent of user.
 
         Same record predicates as `_get_kb_virtual_ids` — a record only becomes
@@ -10732,19 +10837,26 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         WITH DISTINCT r.virtualRecordId AS virtualId, r.id AS recordId
         RETURN collect([virtualId, recordId]) AS pairs
         """
-        results = await self.client.execute_query(
-            query,
-            parameters={
-                "kbId": kb_id,
-                "completedStatus": ProgressStatus.COMPLETED.value,
-                "uploadOrigin": OriginTypes.UPLOAD.value,
-            },
-            plain=True,
+        deadline = deadline_after_timeout(timeout)
+        rem = remaining_timeout(deadline)
+        limit_kw = {"timeout": rem} if rem is not None else {}
+        results = await run_with_read_timeout(
+            self.client.execute_query(
+                query,
+                parameters={
+                    "kbId": kb_id,
+                    "completedStatus": ProgressStatus.COMPLETED.value,
+                    "uploadOrigin": OriginTypes.UPLOAD.value,
+                },
+                plain=True,
+                **limit_kw,
+            ),
+            rem,
         )
 
         return _virtual_id_map(results)
 
-    async def _get_all_virtual_ids_for_connector(self, connector_id: str) -> dict[str, str]:
+    async def _get_all_virtual_ids_for_connector(self, connector_id: str, *, timeout: float | None = None) -> dict[str, str]:
         """Every completed record of an app-level-permission connector.
 
         These connectors have no per-record ACLs — reaching the connector means
@@ -10761,13 +10873,20 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         WITH DISTINCT r.virtualRecordId AS virtualId, r.id AS recordId
         RETURN collect([virtualId, recordId]) AS pairs
         """
-        results = await self.client.execute_query(
-            query,
-            parameters={
-                "connectorId": connector_id,
-                "completedStatus": ProgressStatus.COMPLETED.value,
-            },
-            plain=True,
+        deadline = deadline_after_timeout(timeout)
+        rem = remaining_timeout(deadline)
+        limit_kw = {"timeout": rem} if rem is not None else {}
+        results = await run_with_read_timeout(
+            self.client.execute_query(
+                query,
+                parameters={
+                    "connectorId": connector_id,
+                    "completedStatus": ProgressStatus.COMPLETED.value,
+                },
+                plain=True,
+                **limit_kw,
+            ),
+            rem,
         )
 
         return _virtual_id_map(results)
@@ -10780,18 +10899,24 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         permission_model: str | None,
         *,
         raise_on_error: bool = False,
+        timeout: float | None = None,
     ) -> dict[str, str]:
         """One connector's map, through the cache appropriate to its ACL model.
 
         Only valid for an unfiltered request: the cached maps carry no metadata
         filter or time range, so the caller must have ruled both out.
         """
+        deadline = deadline_after_timeout(timeout)
+
+        def _rem_kw() -> dict[str, float]:
+            return {"timeout": remaining_timeout(deadline)} if deadline is not None else {}
+
         try:
             if permission_model == PermissionModel.APP_LEVEL.value:
                 return await self.accessible_records_cache.get_or_compute_app_connector(
                     org_id,
                     connector_id,
-                    lambda: self._get_all_virtual_ids_for_connector(connector_id),
+                    lambda: self._get_all_virtual_ids_for_connector(connector_id, **_rem_kw()),
                 )
             return await self.accessible_records_cache.get_or_compute_user_connector(
                 org_id,
@@ -10801,14 +10926,21 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # loader returns, so a swallowed failure would be kept as "this
                 # user can reach nothing here" until the entry expires.
                 lambda: self._get_virtual_ids_for_connector(
-                    user_id, org_id, connector_id, None, raise_on_error=True
+                    user_id, org_id, connector_id, None, raise_on_error=True, **_rem_kw(),
                 ),
             )
         except Exception as e:
+            if timeout is not None and (isinstance(e, TimeoutError) or time.monotonic() >= deadline):
+                if raise_on_error:
+                    raise
+                error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                        op="_get_connector_virtual_ids_cached", connector_id=connector_id)
+                return {}
             error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
                                     op="_get_connector_virtual_ids_cached", step="cache_lookup", connector_id=connector_id)
+            fallback_kw = {"timeout": remaining_timeout(deadline)} if deadline is not None else {}
             return await self._get_virtual_ids_for_connector(
-                user_id, org_id, connector_id, None, raise_on_error=raise_on_error
+                user_id, org_id, connector_id, None, raise_on_error=raise_on_error, **fallback_kw,
             )
 
     async def _get_kb_virtual_ids_cached(
@@ -10818,6 +10950,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         kb_ids: list[str] | None,
         *,
         raise_on_error: bool = False,
+        timeout: float | None = None,
     ) -> dict[str, str]:
         """KB half of the accessible map: live access check, cached contents.
 
@@ -10828,9 +10961,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         permission-query problem degrades to today's behaviour instead of
         narrowing what the user can search.
         """
+        deadline = deadline_after_timeout(timeout)
         try:
+            kb_kw = {"timeout": remaining_timeout(deadline)} if deadline is not None else {}
             accessible = await self._get_accessible_kb_ids(
-                user_id, org_id, include_hidden=bool(kb_ids)
+                user_id, org_id, include_hidden=bool(kb_ids), **kb_kw,
             )
             accessible_set = set(accessible)
             targets = [kb for kb in kb_ids if kb in accessible_set] if kb_ids else accessible
@@ -10841,7 +10976,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             maps = await asyncio.gather(
                 *[
                     self.accessible_records_cache.get_or_compute_kb(
-                        org_id, kb_id, lambda kb_id=kb_id: self._get_kb_virtual_ids_for_kb(kb_id)
+                        org_id, kb_id,
+                        lambda kb_id=kb_id: self._get_kb_virtual_ids_for_kb(
+                            kb_id, **({"timeout": remaining_timeout(deadline)} if deadline is not None else {}),
+                        ),
                     )
                     for kb_id in targets
                 ],
@@ -10859,10 +10997,17 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                         merged[vid] = rid
             return merged
         except Exception as e:
+            if timeout is not None and (isinstance(e, TimeoutError) or time.monotonic() >= deadline):
+                if raise_on_error:
+                    raise
+                error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                        op="_get_kb_virtual_ids_cached")
+                return {}
             error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
                                     op="_get_kb_virtual_ids_cached", step="cache_lookup")
+            fallback_kw = {"timeout": remaining_timeout(deadline)} if deadline is not None else {}
             return await self._get_kb_virtual_ids(
-                user_id, org_id, kb_ids, None, raise_on_error=raise_on_error
+                user_id, org_id, kb_ids, None, raise_on_error=raise_on_error, **fallback_kw,
             )
 
     async def get_accessible_connector_types(
@@ -10970,6 +11115,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         org_id: str,
         filters: dict[str, list[str]] | None = None,
         time_range: dict[str, int] | None = None,
+        *,
+        timeout: float | None = None,
     ) -> AccessibleContainers:
         """Containers this user may search. See the interface for the contract.
 
@@ -10989,16 +11136,63 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             json.dumps(filters, sort_keys=True, default=str),
             json.dumps(time_range, sort_keys=True, default=str),
         )
-        async def compute() -> AccessibleContainers:
-            found = await self._get_accessible_containers(user_id, org_id, filters, time_range)
-            if found.fallback_reason == "query_failed":
-                raise _TransientContainers(found)  # memo keeps no failure: retried next ask
-            return found
-
         try:
-            return await memo(key, compute)
-        except _TransientContainers as e:
-            return e.result
+            deadline = deadline_after_timeout(timeout)
+
+            ran_own = False
+
+            async def compute() -> AccessibleContainers:
+                nonlocal ran_own
+                ran_own = True
+                try:
+                    compute_budget = remaining_timeout(deadline) if deadline is not None else None
+                except TimeoutError as exc:
+                    raise _TransientContainers(
+                        AccessibleContainers(fallback_reason="query_failed"),
+                        timed_out=True,
+                        deadline=deadline,
+                    ) from exc
+                timeout_kw = {"timeout": compute_budget} if compute_budget is not None else {}
+                timed_out: list[bool] = []
+                found = await self._get_accessible_containers(
+                    user_id, org_id, filters, time_range, _timed_out=timed_out, **timeout_kw,
+                )
+                if found.fallback_reason == "query_failed":
+                    # memo keeps no failure: retried next ask or by longer-budget waiters
+                    raise _TransientContainers(found, timed_out=bool(timed_out), deadline=deadline)
+                return found
+
+            while True:
+                if deadline is None:
+                    try:
+                        return await memo(key, compute)
+                    except _TransientContainers as e:
+                        if not ran_own and e.timed_out and e.deadline is not None:
+                            continue
+                        if isinstance(e.__cause__, TimeoutError):
+                            raise e.__cause__ from None
+                        return e.result
+                rem = remaining_timeout(deadline)
+                try:
+                    return await asyncio.wait_for(memo(key, compute), timeout=rem)
+                except _TransientContainers as e:
+                    _ = remaining_timeout(deadline)
+                    if (
+                        not ran_own
+                        and e.timed_out
+                        and e.deadline is not None
+                        and deadline > e.deadline
+                    ):
+                        continue
+                    if isinstance(e.__cause__, TimeoutError):
+                        raise e.__cause__ from None
+                    return e.result
+        except TimeoutError as exc:
+            error_class.log_failure(
+                self.logger, "graph.provider.failed", exc, include_error_text=False,
+                op="get_accessible_containers",
+            )
+            return AccessibleContainers(fallback_reason="query_failed")
 
     async def _get_accessible_containers(
         self,
@@ -11006,6 +11200,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         org_id: str,
         filters: dict[str, list[str]] | None,
         time_range: dict[str, int] | None,
+        *,
+        timeout: float | None = None,
+        _timed_out: list[bool] | None = None,
     ) -> AccessibleContainers:
         unsupported = _unsupported_container_filters(filters, time_range)
         if unsupported:
@@ -11021,30 +11218,47 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         if not user_id or not self.client:
             return AccessibleContainers(fallback_reason="no_user_or_client")
         try:
-            # A failed lookup raises into query_failed below, which the turn memo does not keep.
-            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
-            user_key = (user or {}).get("id") or (user or {}).get("_key")
-            if not user_key:
-                return AccessibleContainers(fallback_reason="user_not_found")
-            access = await self.get_knowledge_hub_access_context_v2(user_key, org_id)
-            # Unscoped, a project's hidden Collection stays out of search, as on
-            # the record-id path; a scoped request reaches one only by naming it.
-            apps = await self.client.execute_query(
-                """
-                MATCH (a:App) WHERE a.id IN $app_ids AND __APP_OF_ORG__
-                  AND ($scope_ids IS NULL OR a.id IN $scope_ids)
-                  AND (NOT coalesce(a.isHidden, false) OR $scope_ids IS NOT NULL)
-                RETURN a.id AS id,
-                       coalesce(a.vectorMembershipBackfilled, false)
-                       AND NOT coalesce(a.vectorMembershipBackfillExhausted, false) AS ready
-                """.replace("__APP_OF_ORG__", cypher_app_in_org("a", "$org_id")),
-                parameters={
-                    "app_ids": list(access["gated_app_ids"]),
-                    "org_id": org_id,
-                    "scope_ids": sorted(scope_set) if scope_set is not None else None,
-                },
-            )
+            deadline = deadline_after_timeout(timeout)
+
+            async def _fetch() -> AccessibleContainers | list[dict[str, Any]]:
+                # A failed lookup raises into query_failed below, which the turn memo does not keep.
+                user = await self.get_user_by_user_id(
+                    user_id, raise_on_error=True, org_id=org_id,
+                    **({"timeout": remaining_timeout(deadline)} if deadline is not None else {}),
+                )
+                user_key = (user or {}).get("id") or (user or {}).get("_key")
+                if not user_key:
+                    return AccessibleContainers(fallback_reason="user_not_found")
+                access = await self.get_knowledge_hub_access_context_v2(
+                    user_key, org_id,
+                    **({"timeout": remaining_timeout(deadline)} if deadline is not None else {}),
+                )
+                # Unscoped, a project's hidden Collection stays out of search, as on
+                # the record-id path; a scoped request reaches one only by naming it.
+                return await self.client.execute_query(
+                    """
+                    MATCH (a:App) WHERE a.id IN $app_ids AND __APP_OF_ORG__
+                      AND ($scope_ids IS NULL OR a.id IN $scope_ids)
+                      AND (NOT coalesce(a.isHidden, false) OR $scope_ids IS NOT NULL)
+                    RETURN a.id AS id,
+                           coalesce(a.vectorMembershipBackfilled, false)
+                           AND NOT coalesce(a.vectorMembershipBackfillExhausted, false) AS ready
+                    """.replace("__APP_OF_ORG__", cypher_app_in_org("a", "$org_id")),
+                    parameters={
+                        "app_ids": list(access["gated_app_ids"]),
+                        "org_id": org_id,
+                        "scope_ids": sorted(scope_set) if scope_set is not None else None,
+                    },
+                    **({"timeout": remaining_timeout(deadline)} if deadline is not None else {}),
+                )
+
+            rem = remaining_timeout(deadline)
+            apps = await run_with_read_timeout(_fetch(), rem)
+            if isinstance(apps, AccessibleContainers):
+                return apps
         except Exception as exc:
+            if _is_access_timeout_error(exc) and _timed_out is not None:
+                _timed_out.append(True)
             error_class.log_failure(self.logger, "graph.provider.failed", exc, include_error_text=False,
                                     op="_get_accessible_containers")
             return AccessibleContainers(fallback_reason="query_failed")
@@ -11067,6 +11281,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         *,
         raise_on_error: bool = False,
         exclude_app_ids: frozenset[str] = frozenset(),
+        timeout: float | None = None,
     ) -> dict[str, str]:
         """
         Get a mapping of virtualRecordId -> recordId for all records accessible to a user.
@@ -11104,14 +11319,25 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         )
 
         try:
+            deadline = deadline_after_timeout(timeout)
+
             # Step 1: Get user and accessible apps (with type information)
-            user = await self._asking_user(user_id, org_id, raise_on_error=raise_on_error)
+            user_rem = remaining_timeout(deadline)
+            user_kw = {"timeout": user_rem} if user_rem is not None and accepts_timeout(self._asking_user) else {}
+            user = await run_with_read_timeout(
+                self._asking_user(user_id, org_id, raise_on_error=raise_on_error, **user_kw),
+                user_rem,
+            )
+            _ = remaining_timeout(deadline)
             if not user:
                 self.logger.warning(f"User not found for userId: {user_id}")
                 return {}
 
             user_key = user.get('id') or user.get('_key')
-            user_app_docs = await self.get_gated_apps(user_key, org_id)
+            user_app_docs = await self.get_gated_apps(
+                user_key, org_id,
+                **({"timeout": remaining_timeout(deadline)} if deadline is not None else {}),
+            )
 
             # Build ID list and type map to distinguish KB apps from regular connectors
             user_apps_ids = []
@@ -11183,11 +11409,19 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # over the timeline's span, shared by all its searches (dated_scope).
             shared = scope_for(time_range) if not use_cache else None
 
+            def _rem_kw() -> dict[str, float]:
+                rem = remaining_timeout(deadline)
+                return {"timeout": rem} if rem is not None else {}
+
+            def _scope_kw() -> dict[str, float]:
+                rem = shared.remaining() if shared is not None else None
+                return {"timeout": rem} if rem is not None else {}
+
             def connector_task(connector_id: str) -> "Awaitable[dict[str, str]]":
                 if use_cache:
                     return self._get_connector_virtual_ids_cached(
                         user_id, org_id, connector_id, app_permission_map.get(connector_id),
-                        raise_on_error=raise_on_error,
+                        raise_on_error=raise_on_error, **_rem_kw(),
                     )
                 if shared is not None:
                     return read_within(
@@ -11195,19 +11429,20 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                         ("connector", user_id, org_id, connector_id, frozen_filters(metadata_filters)),
                         lambda: self._get_virtual_ids_for_connector(
                             user_id, org_id, connector_id, metadata_filters, time_range=shared.span,
-                            raise_on_error=True, with_dates=True,
+                            raise_on_error=True, with_dates=True, **_scope_kw(),
                         ),
                         time_range, raise_on_error=raise_on_error, logger=self.logger,
+                        timeout=remaining_timeout(deadline),
                     )
                 return self._get_virtual_ids_for_connector(
                     user_id, org_id, connector_id, metadata_filters, time_range=time_range,
-                    raise_on_error=raise_on_error,
+                    raise_on_error=raise_on_error, **_rem_kw(),
                 )
 
             def kb_task(kb_filter: list[str] | None) -> "Awaitable[dict[str, str]]":
                 if use_cache:
                     return self._get_kb_virtual_ids_cached(
-                        user_id, org_id, kb_filter, raise_on_error=raise_on_error
+                        user_id, org_id, kb_filter, raise_on_error=raise_on_error, **_rem_kw(),
                     )
                 if shared is not None:
                     return read_within(
@@ -11215,57 +11450,66 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                         ("kb", user_id, org_id, tuple(kb_filter or ()), frozen_filters(metadata_filters)),
                         lambda: self._get_kb_virtual_ids(
                             user_id, org_id, kb_filter, metadata_filters, time_range=shared.span,
-                            raise_on_error=True, with_dates=True,
+                            raise_on_error=True, with_dates=True, **_scope_kw(),
                         ),
                         time_range, raise_on_error=raise_on_error, logger=self.logger,
+                        timeout=remaining_timeout(deadline),
                     )
                 return self._get_kb_virtual_ids(
                     user_id, org_id, kb_filter, metadata_filters, time_range=time_range,
-                    raise_on_error=raise_on_error,
+                    raise_on_error=raise_on_error, **_rem_kw(),
                 )
 
             # Step 3: Determine tasks
             tasks = []
+            try:
+                if scope is None:
+                    self.logger.info("🔍 No scope - querying all connectors and KBs")
+                    tasks.extend(connector_task(cid) for cid in connector_app_ids_set)
+                    tasks.append(kb_task(None))
+                else:
+                    # Scope order, so a virtualRecordId shared by two scoped apps
+                    # resolves to the one named first.
+                    connectors_to_query = [cid for cid in scope if cid in connector_app_ids_set]
+                    tasks.extend(connector_task(cid) for cid in connectors_to_query)
+                    # Every other id may be a Collection. The KB query matches only
+                    # KB apps the user holds a permission on, so connector ids, ids
+                    # the user cannot reach and NO_KB_SELECTED add nothing.
+                    # An id that arrived under `kb` is always offered to it, even
+                    # when it looks like one of the user's connectors: the caller
+                    # named it as a Collection, and only this query can confirm
+                    # that (app types can be missing or unreadable).
+                    kb_key_ids = {
+                        v for v in (filters.get("kb") or [])
+                        if isinstance(v, str) and v
+                    }
+                    remaining = [
+                        cid for cid in scope
+                        if cid not in connector_app_ids_set or cid in kb_key_ids
+                    ]
+                    if remaining:
+                        tasks.append(kb_task(remaining))
+                    self.logger.info(
+                        "🔍 Scoped - querying %d connectors, %d candidate KB ids",
+                        len(connectors_to_query),
+                        len(remaining),
+                    )
 
-            if scope is None:
-                self.logger.info("🔍 No scope - querying all connectors and KBs")
-                tasks.extend(connector_task(cid) for cid in connector_app_ids_set)
-                tasks.append(kb_task(None))
-            else:
-                # Scope order, so a virtualRecordId shared by two scoped apps
-                # resolves to the one named first.
-                connectors_to_query = [cid for cid in scope if cid in connector_app_ids_set]
-                tasks.extend(connector_task(cid) for cid in connectors_to_query)
-                # Every other id may be a Collection. The KB query matches only
-                # KB apps the user holds a permission on, so connector ids, ids
-                # the user cannot reach and NO_KB_SELECTED add nothing.
-                # An id that arrived under `kb` is always offered to it, even
-                # when it looks like one of the user's connectors: the caller
-                # named it as a Collection, and only this query can confirm
-                # that (app types can be missing or unreadable).
-                kb_key_ids = {
-                    v for v in (filters.get("kb") or [])
-                    if isinstance(v, str) and v
-                }
-                remaining = [
-                    cid for cid in scope
-                    if cid not in connector_app_ids_set or cid in kb_key_ids
-                ]
-                if remaining:
-                    tasks.append(kb_task(remaining))
-                self.logger.info(
-                    "🔍 Scoped - querying %d connectors, %d candidate KB ids",
-                    len(connectors_to_query),
-                    len(remaining),
-                )
+                # Step 5: Execute all tasks in parallel
+                if not tasks:
+                    self.logger.warning("No tasks to execute")
+                    return {}
 
-            # Step 5: Execute all tasks in parallel
-            if not tasks:
-                self.logger.warning("No tasks to execute")
-                return {}
+                gather_timeout = remaining_timeout(deadline)
+            except BaseException:
+                close_unscheduled(tasks)
+                raise
 
             self.logger.debug(f"Executing {len(tasks)} parallel queries...")
-            results = await asyncio.gather(*tasks, return_exceptions=True)
+            results = await run_with_read_timeout(
+                asyncio.gather(*tasks, return_exceptions=True),
+                gather_timeout,
+            )
             failed = next((r for r in results if isinstance(r, Exception)), None)
             if raise_on_error and failed is not None:
                 # One source whose permissions could not be read makes the map
@@ -22799,7 +23043,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         """
 
     async def get_gated_apps(
-        self, user_key: str, org_id: str, transaction: str | None = None,
+        self, user_key: str, org_id: str, transaction: str | None = None, *, timeout: float | None = None,
     ) -> list[dict]:
         """The App nodes of ``org_id`` this user passes the connector gate for."""
         query = f"""
@@ -22809,8 +23053,16 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         MATCH (app:App {{id: appId}})
         RETURN DISTINCT app
         """
-        results = await self.client.execute_query(
-            query, parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction,
+        deadline = deadline_after_timeout(timeout)
+        rem = remaining_timeout(deadline)
+        limit_kw = {"timeout": rem} if rem is not None else {}
+        results = await run_with_read_timeout(
+            self.client.execute_query(
+                query, parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction,
+                **limit_kw,
+            ),
+            rem,
+            detach=transaction is None,
         )
         return [
             self._neo4j_to_arango_node(dict(r["app"]), CollectionNames.APPS.value)
@@ -22835,6 +23087,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         org_id: str,
         *,
         transaction: str | None = None,
+        timeout: float | None = None,
     ) -> dict[str, list[str]]:
         """Who the user is for the v2 queries: their grantees and the Apps they
         reach (``grantee_ids`` and ``gated_app_ids``, as ``_kh_gate_cypher``
@@ -22846,10 +23099,17 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         {self._kh_gate_cypher()}
         RETURN granteeIds AS grantees, gatedApps
         """
+        deadline = deadline_after_timeout(timeout)
+        rem = remaining_timeout(deadline)
+        limit_kw = {"timeout": rem} if rem is not None else {}
         try:
-            results = await self.client.execute_query(
-                query, parameters={"user_key": user_key, "org_id": org_id},
-                txn_id=transaction, plain=True,
+            results = await run_with_read_timeout(
+                self.client.execute_query(
+                    query, parameters={"user_key": user_key, "org_id": org_id},
+                    txn_id=transaction, plain=True, **limit_kw,
+                ),
+                rem,
+                detach=transaction is None,
             )
         except Exception:
             raise
@@ -22871,11 +23131,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         turn asked for the same answer about six times."""
         if transaction is not None:
             return await self._get_knowledge_hub_access_v3(user_key, org_id, transaction=transaction, timeout=timeout)
-        from app.utils.turn_memo import memo
+        from app.utils.turn_memo import memo_timeout_isolated
 
-        return await memo(
+        return await memo_timeout_isolated(
             ("kh_access_v3", user_key, org_id),
-            lambda: self._get_knowledge_hub_access_v3(user_key, org_id, timeout=timeout),
+            timeout,
+            lambda rem: self._get_knowledge_hub_access_v3(user_key, org_id, timeout=rem),
         )
 
     async def _get_knowledge_hub_access_v3(
@@ -22941,12 +23202,18 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "kh v3 access query:\n%s\nparams=%s",
             query, {"user_key": user_key, "org_id": org_id},
         )
+        deadline_after_timeout(timeout)
+        limit_kw = {"timeout": timeout} if timeout is not None else {}
         try:
-            rows = await self.client.execute_query(
-                query,
-                parameters={"user_key": user_key, "org_id": org_id},
-                txn_id=transaction, plain=True,
-                **({"timeout": timeout} if timeout is not None else {}),
+            rows = await run_with_read_timeout(
+                self.client.execute_query(
+                    query,
+                    parameters={"user_key": user_key, "org_id": org_id},
+                    txn_id=transaction, plain=True,
+                    **limit_kw,
+                ),
+                timeout,
+                detach=transaction is None,
             )
         except Exception:
             raise
@@ -23302,15 +23569,17 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     async def _kh_run(
         self, query: str, parameters: dict[str, Any], txn_id: str | None, *, timeout: float | None = None,
     ) -> list[dict]:
+        call_deadline = deadline_after_timeout(timeout)
         if txn_id is not None:
             # Inside a transaction the statement shares that transaction's session and limit.
-            return await self.client.execute_query(
+            coro = self.client.execute_query(
                 query, parameters=parameters, txn_id=txn_id, plain=True,
                 **({"timeout": timeout} if timeout is not None else {}),
             )
+            return await run_with_read_timeout(coro, timeout, detach=False)
         if self._kh_time_left(None) == 0:
             raise KnowledgeHubListingBusy(timed_out=True)
-        await self._kh_server_restarted(timeout)
+        await self._kh_server_restarted(remaining_timeout(call_deadline))
         planning, planned = self._kh_plans()
         # Neo4j keys a cached plan on the text and on the type of each parameter (a null sort key is another plan).
         types = sorted((k, type(v).__name__) for k, v in parameters.items())
@@ -23318,35 +23587,88 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         self._kh_seen(key, query, parameters)
         # A caller's own limit (the access check's) bounds its wait for a plan and every statement it runs, the
         # planning included: that check answers, or fails closed, within its limit.
-        limit = self._KH_QUERY_TIMEOUT_S if timeout is None else timeout
         # One wait budget per request, even when a failed planner hands the planning on.
-        deadline = time.monotonic() + (self._KH_PLAN_WAIT_S if timeout is None else timeout)
+        plan_deadline = (
+            call_deadline
+            if call_deadline is not None
+            else time.monotonic() + self._KH_PLAN_WAIT_S
+        )
         # shortcut: a text is trusted as planned until the server restarts (`_kh_server_restarted`); a plan Neo4j evicts
         # from a running server is planned again by every request at once (bounded by the query timeout).
         text = self._kh_text(query)
         while key not in planned:
             task = planning.get(key)
             if task is None or task.done():
+                if call_deadline is None:
+                    # A listing's background planner keeps its own full limit so the plan finishes caching for retries.
+                    task = spawn_in_request(
+                        self.client.execute_query(
+                            text, parameters=parameters, plain=True, timeout=self._KH_QUERY_TIMEOUT_S,
+                        ),
+                        name="kh-plan",
+                    )
+                    planning[key] = task
+                    task.add_done_callback(lambda t, key=key: self._kh_planned(key, t))
+                    return await self._kh_timed(self._kh_until_deadline(asyncio.shield(task)))
+                stmt_limit = remaining_timeout(call_deadline)
+                server_timeout = self._kh_time_left(stmt_limit)
                 task = spawn_in_request(
-                    self.client.execute_query(text, parameters=parameters, plain=True, timeout=limit),
+                    run_with_read_timeout(
+                        self.client.execute_query(
+                            text, parameters=parameters, plain=True, timeout=server_timeout,
+                        ),
+                        server_timeout,
+                    ),
                     name="kh-plan",
                 )
                 planning[key] = task
                 task.add_done_callback(lambda t, key=key: self._kh_planned(key, t))
-                # The planner's own request waits for it until its deadline: giving up sooner would free nothing, since the
-                # planning runs on, and past the deadline nobody reads the answer.
-                return await self._kh_timed(self._kh_until_deadline(asyncio.shield(task)))
+                return await self._kh_timed(self._kh_until_deadline(
+                    asyncio.wait_for(asyncio.shield(task), timeout=remaining_timeout(call_deadline))
+                ))
             try:
-                await asyncio.wait_for(asyncio.shield(task), self._kh_time_left(max(deadline - time.monotonic(), 0)))
-            except TimeoutError:
-                raise KnowledgeHubListingBusy(timed_out=self._kh_time_left(None) == 0) from None
+                wait_s = (
+                    remaining_timeout(call_deadline)
+                    if call_deadline is not None
+                    else max(plan_deadline - time.monotonic(), 0)
+                )
+                await asyncio.wait_for(asyncio.shield(task), self._kh_time_left(wait_s))
+            except TimeoutError as exc:
+                # If a timed planner task itself expired while this waiter still has budget, retry planning.
+                planner_timed_out = (
+                    task.done()
+                    and not task.cancelled()
+                    and isinstance(task.exception(), TimeoutError)
+                )
+                waiter_has_time = (
+                    call_deadline > time.monotonic()
+                    if call_deadline is not None
+                    else plan_deadline > time.monotonic() and self._kh_time_left(None) != 0
+                )
+                if planner_timed_out and waiter_has_time:
+                    continue
+                raise KnowledgeHubListingBusy(
+                    timed_out=call_deadline is not None or self._kh_time_left(None) == 0,
+                ) from exc
             except Exception:
                 # The planner's own request reports its failure; this one plans the statement itself.
                 continue
         # The client may wait for a pooled connection and retry a lost one with the limit it was given: the request is
         # answered at its deadline whichever it is doing, and a statement already sent ends at that limit on the server.
+        if call_deadline is not None:
+            rem = remaining_timeout(call_deadline)
+            return await self._kh_timed(self._kh_until_deadline(
+                run_with_read_timeout(
+                    self.client.execute_query(
+                        text, parameters=parameters, plain=True, timeout=self._kh_time_left(rem),
+                    ),
+                    rem,
+                )
+            ))
         return await self._kh_timed(self._kh_until_deadline(
-            self.client.execute_query(text, parameters=parameters, plain=True, timeout=self._kh_time_left(limit))
+            self.client.execute_query(
+                text, parameters=parameters, plain=True, timeout=self._kh_time_left(self._KH_QUERY_TIMEOUT_S),
+            )
         ))
 
     # A listing statement keeps its cached plan whatever the counts have done since (`replan=skip`): the plan is the
@@ -23887,7 +24209,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         record_ids: list[str],
         exact_record_ids: list[str],
         limit: int,
+        timeout: float | None = None,
     ) -> dict[str, list[dict[str, Any]]]:
+        deadline = deadline_after_timeout(timeout)
         hierarchy = "IN ['PARENT_CHILD', 'ATTACHMENT']"
         groups: list[dict[str, Any]] = []
         records: list[dict[str, Any]] = []
@@ -23904,6 +24228,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 RETURN g.id AS id, g.connectorId AS connectorId
                 """,
                 parameters={"group_ids": group_ids, "org_id": org_id, "limit": limit + 1},
+                timeout=remaining_timeout(deadline),
             )
         if record_ids or exact_record_ids:
             records = await self._kh_query(
@@ -23929,6 +24254,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     "record_ids": record_ids, "exact_record_ids": exact_record_ids,
                     "org_id": org_id, "limit": limit + 1,
                 },
+                timeout=remaining_timeout(deadline),
             )
         return {"groups": [dict(g) for g in groups or []], "records": [dict(r) for r in records or []]}
 
@@ -24321,11 +24647,16 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         vrids = list(dict.fromkeys(v for v in virtual_record_ids if v))
         if not ids and not vrids:
             return []
-        # Passed only when set, as `check_access` passes it: a caller written before the limit still answers the rest.
-        limit: dict[str, float] = {"timeout": timeout} if timeout is not None else {}
+        # One shared deadline bounds the entire check (grants read + parent fast-path + row query).
+        deadline = deadline_after_timeout(timeout)
+
+        def _limit_kw() -> dict[str, float]:
+            rem = remaining_timeout(deadline)
+            return {"timeout": rem} if rem is not None else {}
+
         if access is None:
             access = await self.get_knowledge_hub_access_v3(
-                user_key=user_key, org_id=org_id, transaction=transaction, **limit,
+                user_key=user_key, org_id=org_id, transaction=transaction, **_limit_kw(),
             )
         # Each target is decided by walking UP from it: one parent per step in a
         # tree, so the cost follows depth, never the fan-out of a large group.
@@ -24484,14 +24815,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             """
             if probe:
                 by_parent = self._kh_grants_by_probe(by_parent)
-            rows = await self._kh_query(by_parent, parameters={"kh_ids": ids, "org_id": org_id, **grants}, txn_id=transaction, **limit)
+            rows = await self._kh_query(by_parent, parameters={"kh_ids": ids, "org_id": org_id, **grants}, txn_id=transaction, **_limit_kw())
             admitted = (rows or [{}])[0].get("items") or []
             done = {r["id"] for r in admitted}
             ids = [i for i in ids if i not in done]
             if not ids and not vrids:
                 return admitted
         parameters = {"kh_ids": ids, "kh_vrids": vrids, "org_id": org_id, "granteeIds": access["grantee_ids"], **grants}
-        rows = await self._kh_query(query, parameters=parameters, txn_id=transaction, **limit)
+        rows = await self._kh_query(query, parameters=parameters, txn_id=transaction, **_limit_kw())
         return admitted + ((rows or [{}])[0].get("items") or [])
 
     async def _kh_v3_app_seeds(

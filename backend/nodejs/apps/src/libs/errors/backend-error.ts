@@ -451,15 +451,23 @@ export const handleBackendError = (
     ? { reasonCode: refusal.reasonCode }
     : undefined;
   // What a 4xx answer carries besides its sentence: the fields a form marks,
-  // and the refusal's other fields.
+  // the refusal's other fields, and any reader-safe 404 gap note (e.g., when
+  // optional title matching could not finish on a search that found no hits).
   const fieldErrors = validationFieldErrors(data?.detail);
   const details = relayedDetails(data?.detail);
+  const searchIncomplete =
+    statusCode === 404 &&
+    typeof data?.searchIncomplete === 'string' &&
+    data.searchIncomplete.trim().length > 0
+      ? data.searchIncomplete.trim()
+      : undefined;
   const refused: ErrorMetadata | undefined =
-    coded || fieldErrors || details
+    coded || fieldErrors || details || searchIncomplete !== undefined
       ? {
           ...coded,
           ...(fieldErrors && { fieldErrors }),
           ...(details && { relayedDetails: details }),
+          ...(searchIncomplete !== undefined && { searchIncomplete }),
         }
       : undefined;
 

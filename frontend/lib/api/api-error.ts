@@ -53,6 +53,8 @@ interface ApiErrorResponse {
   status?: string;
   /** Why a search found nothing: codes the client words (see AccessNotice). */
   accessNotices?: unknown;
+  /** Reader-safe note on a 404 search when part of the index or optional title lookup did not finish. */
+  searchIncomplete?: unknown;
   /** Python backend error responses (e.g., KB service permission errors). */
   reason?: string;
   /** Node error middleware: the reference to quote when asking for help. */
@@ -273,6 +275,10 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
 
       case 404: {
         const bodyStatus = typeof data?.status === 'string' ? data.status : undefined;
+        const searchIncomplete =
+          typeof data?.searchIncomplete === 'string' && data.searchIncomplete.trim().length > 0
+            ? data.searchIncomplete.trim()
+            : undefined;
         const baseDetails =
           bodyDetails && typeof bodyDetails === 'object' ? { ...bodyDetails } : {};
         return {
@@ -280,11 +286,12 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
           message: message || i18n.t('apiError.notFound'),
           statusCode: status,
           details:
-            bodyStatus || data?.accessNotices
+            bodyStatus || data?.accessNotices || searchIncomplete
               ? {
                   ...baseDetails,
                   ...(bodyStatus ? { apiStatus: bodyStatus } : {}),
                   ...(data?.accessNotices ? { accessNotices: data.accessNotices } : {}),
+                  ...(searchIncomplete ? { searchIncomplete } : {}),
                 }
               : bodyDetails,
           originalError: error,
@@ -670,8 +677,11 @@ export function isSearchNoAccessibleDocumentsNotFound(error: unknown): boolean {
   if (!isProcessedError(error) || error.type !== ErrorType.NOT_FOUND) return false;
   const apiStatus = error.details?.apiStatus;
   if (apiStatus === SEARCH_ACCESSIBLE_RECORDS_NOT_FOUND_STATUS) return true;
-  // The server says why nothing was found as notice codes, with no status of its own.
+  // The server says why nothing was found as notice codes or a gap note, with no status of its own.
   if (Array.isArray(error.details?.accessNotices)) return true;
+  if (typeof error.details?.searchIncomplete === 'string' && error.details.searchIncomplete.trim().length > 0) {
+    return true;
+  }
   return (error.message || '').includes(SEARCH_NO_ACCESSIBLE_DOCUMENTS_FRAGMENT);
 }
 

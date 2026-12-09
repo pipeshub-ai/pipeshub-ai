@@ -996,4 +996,30 @@ describe('handleBackendError: a Python refusal reaches the reader as words', () 
       expect(metadataOf(result)).to.not.have.property('fieldErrors')
     })
   })
+
+  describe('404 searchIncomplete gap note', () => {
+    it('preserves a non-empty reader-safe searchIncomplete note on 404', () => {
+      const note = 'Title matching could not finish in time; results may be incomplete.'
+      const result = handleBackendError(
+        { statusCode: 404, data: { message: 'No documents found', searchIncomplete: note } },
+        'Search',
+      )
+      expect(result).to.be.instanceOf(NotFoundError)
+      expect(metadataOf(result).searchIncomplete).to.equal(note)
+    })
+
+    it('drops searchIncomplete on non-404 and blank strings', () => {
+      const from500 = handleBackendError(
+        { statusCode: 500, data: { message: 'boom', searchIncomplete: 'gap' } },
+        'Search',
+      )
+      expect(metadataOf(from500)).to.not.have.property('searchIncomplete')
+
+      const fromBlank = handleBackendError(
+        { statusCode: 404, data: { message: 'none', searchIncomplete: '   ' } },
+        'Search',
+      )
+      expect(metadataOf(fromBlank)).to.not.have.property('searchIncomplete')
+    })
+  })
 })

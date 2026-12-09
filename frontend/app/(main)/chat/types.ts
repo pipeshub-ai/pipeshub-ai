@@ -2409,5 +2409,7 @@ export interface SearchResponse {
     /** The search store answered with less than its full search (e.g. it was busy). */
     searchDegraded?: boolean;
     accessNotices?: unknown;
+    /** Reader-safe note when part of the index or optional title matching did not finish. */
+    searchIncomplete?: string;
   };
 }

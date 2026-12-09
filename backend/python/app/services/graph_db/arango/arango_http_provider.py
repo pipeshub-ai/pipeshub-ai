@@ -266,6 +266,12 @@ from app.services.graph_db.common.team_grant_role import (
     TEAM_GRANT_ROLES,
     aql_team_grant_role,
 )
+from app.services.graph_db.common.transaction_timeout import (
+    close_unscheduled,
+    deadline_after_timeout,
+    remaining_timeout,
+    run_with_read_timeout,
+)
 from app.services.graph_db.common.trash_rules import live_held_records
 from app.services.graph_db.common.uncalled_scan import Candidate, find_uncalled
 from app.services.graph_db.common.utils import (
@@ -6005,9 +6011,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             Optional[List[Dict]]: Query results
         """
         try:
+            deadline = deadline_after_timeout(timeout_seconds)
             return await self.http_client.execute_aql(
                 query, bind_vars, txn_id=transaction,
-                **({"max_runtime": timeout_seconds} if timeout_seconds is not None else {}),
+                **_kh_check_limits(remaining_timeout(deadline)),
             )
         except Exception:
             raise
@@ -9966,6 +9973,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         *,
         raise_on_error: bool = False,
         org_id: str | None = None,
+        timeout: float | None = None,
     ) -> dict | None:
         """
         Get user by user ID; with ``org_id``, only the user's own node in that organisation (``aql_user_in_org``):
@@ -9984,10 +9992,16 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     {org_filter}
                     RETURN user
             """
-            result = await self.http_client.execute_aql(
-                query,
-                bind_vars={"user_id": user_id, **({"org_id": org_id} if scoped else {})}
-            )
+            bind_vars = {"user_id": user_id, **({"org_id": org_id} if scoped else {})}
+            if timeout is None:
+                result = await self.http_client.execute_aql(query, bind_vars=bind_vars)
+            else:
+                deadline = deadline_after_timeout(timeout)
+                rem = remaining_timeout(deadline)
+                result = await run_with_read_timeout(
+                    self.http_client.execute_aql(query, bind_vars=bind_vars, **_kh_check_limits(rem)),
+                    rem,
+                )
             return result[0] if result else None
         except Exception as e:
             if raise_on_error:  # raised before logging: the caller that handles it logs it once
@@ -10254,20 +10268,39 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             return []
 
     async def _get_user_app_ids(
-        self, user_id: str, org_id: str | None = None, *, raise_on_error: bool = False
+        self,
+        user_id: str,
+        org_id: str | None = None,
+        *,
+        raise_on_error: bool = False,
+        timeout: float | None = None,
     ) -> list[str]:
-        
         try:
-            user = await self.get_user_by_user_id(user_id, raise_on_error=raise_on_error, org_id=org_id)
+            deadline = deadline_after_timeout(timeout)
+            user_rem = remaining_timeout(deadline)
+            user = await run_with_read_timeout(
+                self.get_user_by_user_id(
+                    user_id,
+                    raise_on_error=raise_on_error,
+                    org_id=org_id,
+                    timeout=user_rem,
+                ),
+                user_rem,
+            )
             if not user:
                 return []
             user_key = user.get("_key") or user.get("id")
             if not user_key:
                 return []
-            apps = (
-                await self.get_gated_apps(user_key, org_id) if org_id
-                else await self.get_user_apps(user_key, raise_on_error=raise_on_error)
-            )
+            if org_id:
+                rem_kw = {"timeout": remaining_timeout(deadline)} if deadline is not None else {}
+                apps = await self.get_gated_apps(user_key, org_id, **rem_kw)
+            else:
+                apps_rem = remaining_timeout(deadline)
+                apps = await run_with_read_timeout(
+                    self.get_user_apps(user_key, raise_on_error=raise_on_error),
+                    apps_rem,
+                )
             return [a.get("_key") or a.get("id") for a in apps if a and (a.get("_key") or a.get("id"))]
         except Exception as e:
             if raise_on_error:  # raised before logging: the caller that handles it logs it once
@@ -22270,6 +22303,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         org_id: str,
         *,
         transaction: str | None = None,
+        timeout: float | None = None,
     ) -> dict[str, list[str]]:
         """Grantees and gated Apps, from the one gate (``_kh_gate_aql``), as
         ``Neo4jProvider.get_knowledge_hub_access_context_v2``."""
@@ -22282,10 +22316,17 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         {self._kh_gate_aql()}
         RETURN {{grantees: kh_grantees[* RETURN PARSE_IDENTIFIER(CURRENT).key], gatedApps: kh_gated_apps}}
         """
+        deadline = deadline_after_timeout(timeout)
+        rem = remaining_timeout(deadline)
         try:
-            result = await self.http_client.execute_aql(
-                query, bind_vars={"user_key": user_key, "org_id": org_id},
-                txn_id=transaction,
+            result = await run_with_read_timeout(
+                self.http_client.execute_aql(
+                    query, bind_vars={"user_key": user_key, "org_id": org_id},
+                    txn_id=transaction,
+                    **_kh_check_limits(rem),
+                ),
+                rem,
+                detach=transaction is None,
             )
         except Exception:
             raise
@@ -22379,7 +22420,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         }
 
     async def get_gated_apps(
-        self, user_key: str, org_id: str, transaction: str | None = None,
+        self, user_key: str, org_id: str, transaction: str | None = None, *, timeout: float | None = None,
     ) -> list[dict]:
         """The App documents of ``org_id`` this user passes the connector gate for."""
         if not user_key or not org_id:
@@ -22391,8 +22432,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         FOR k IN kh_gated_apps
             RETURN DOCUMENT("{CollectionNames.APPS.value}", k)
         """
-        results = await self.http_client.execute_aql(
-            query, bind_vars={"user_key": user_key, "org_id": org_id}, txn_id=transaction,
+        deadline = deadline_after_timeout(timeout)
+        rem = remaining_timeout(deadline)
+        results = await run_with_read_timeout(
+            self.http_client.execute_aql(
+                query, bind_vars={"user_key": user_key, "org_id": org_id}, txn_id=transaction,
+                **_kh_check_limits(rem),
+            ),
+            rem,
+            detach=transaction is None,
         )
         return [a for a in results or [] if a]
 
@@ -22412,8 +22460,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         if not org_id or (not ids and not vrids):
             # AQL compares null equal to null: never match nodes against no org.
             return []
+        deadline = deadline_after_timeout(timeout)
         if access is None:
-            access = await self.get_knowledge_hub_access_v3(user_key, org_id, transaction=transaction, timeout=timeout)
+            access = await self.get_knowledge_hub_access_v3(
+                user_key, org_id, transaction=transaction, timeout=remaining_timeout(deadline),
+            )
         bind = {
             "org_id": org_id,
             "gated_app_ids": access["gated_app_ids"],
@@ -22422,10 +22473,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         rows = await self._kh_v3_check_stage(
             "targets",
             {**bind, "kh_ids": ids, "kh_vrids": vrids, "grantee_ids": access["grantee_ids"], "user_key": user_key},
-            transaction, timeout=timeout,
+            transaction, timeout=remaining_timeout(deadline),
         )
         admitted = await self._kh_v3_admitted_by_walks(
-            [r["id"] for r in rows if r["walk"]], bind, transaction, timeout=timeout,
+            [r["id"] for r in rows if r["walk"]], bind, transaction, timeout=remaining_timeout(deadline),
         )
         return [
             {
@@ -22448,19 +22499,26 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         ones before it left undecided: from the App, the declared scope, then
         below a seed."""
         # Requests on one stream transaction must not run concurrently, so a check inside one takes the staged path.
+        deadline = deadline_after_timeout(timeout)
         if transaction is None and 0 < len(ids) <= self._KH_CHECK_CONCURRENT_MAX:
-            return await self._kh_v3_admitted_by_walks_at_once(ids, bind, transaction, timeout=timeout)
+            return await self._kh_v3_admitted_by_walks_at_once(
+                ids, bind, transaction, timeout=remaining_timeout(deadline),
+            )
         admitted: set[str] = set()
         pending = ids
         for arm in ("from_app", "declared"):
             if not pending:
                 return admitted
-            passed = set(await self._kh_v3_check_stage(arm, {**bind, "kh_ids": pending}, transaction, timeout=timeout))
+            passed = set(await self._kh_v3_check_stage(
+                arm, {**bind, "kh_ids": pending}, transaction, timeout=remaining_timeout(deadline),
+            ))
             admitted |= passed
             pending = [i for i in pending if i not in passed]
         if not pending:
             return admitted
-        pairs = await self._kh_v3_check_stage("seeds", {**bind, "kh_ids": pending}, transaction, timeout=timeout)
+        pairs = await self._kh_v3_check_stage(
+            "seeds", {**bind, "kh_ids": pending}, transaction, timeout=remaining_timeout(deadline),
+        )
         seeds = sorted({pair["seed"] for pair in pairs})
         if not seeds:
             return admitted
@@ -22470,12 +22528,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         # seed dropped here for its org would open everything below it.
         seed_bind = {k: v for k, v in bind.items() if k != "org_id"}
         taken = set(await self._kh_v3_check_stage(
-            "seed_from_app", {**seed_bind, "kh_ids": seeds}, transaction, timeout=timeout,
+            "seed_from_app", {**seed_bind, "kh_ids": seeds}, transaction, timeout=remaining_timeout(deadline),
         ))
         rest = [seed for seed in seeds if seed not in taken]
         if rest:
             taken |= set(await self._kh_v3_check_stage(
-                "seed_declared", {**seed_bind, "kh_ids": rest}, transaction, timeout=timeout,
+                "seed_declared", {**seed_bind, "kh_ids": rest}, transaction, timeout=remaining_timeout(deadline),
             ))
         return admitted | {pair["node"] for pair in pairs if pair["seed"] not in taken}
 
@@ -22487,8 +22545,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         self, ids: list[str], bind: dict[str, Any], transaction: str | None, *, timeout: float | None = None,
     ) -> set[str]:
         """``_kh_v3_admitted_by_walks`` in two rounds instead of up to five: the same arms and the same answer."""
+        deadline = deadline_after_timeout(timeout)
+        first_rem = remaining_timeout(deadline)
         passed_app, passed_declared, pairs = await asyncio.gather(*(
-            self._kh_v3_check_stage(arm, {**bind, "kh_ids": ids}, transaction, timeout=timeout)
+            self._kh_v3_check_stage(arm, {**bind, "kh_ids": ids}, transaction, timeout=first_rem)
             for arm in ("from_app", "declared", "seeds")))
         admitted = set(passed_app) | set(passed_declared)
         pairs = [pair for pair in pairs if pair["node"] not in admitted]
@@ -22496,8 +22556,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         if not seeds:
             return admitted
         seed_bind = {k: v for k, v in bind.items() if k != "org_id"}
+        second_rem = remaining_timeout(deadline)
         taken_app, taken_declared = await asyncio.gather(*(
-            self._kh_v3_check_stage(arm, {**seed_bind, "kh_ids": seeds}, transaction, timeout=timeout)
+            self._kh_v3_check_stage(arm, {**seed_bind, "kh_ids": seeds}, transaction, timeout=second_rem)
             for arm in ("seed_from_app", "seed_declared")))
         taken = set(taken_app) | set(taken_declared)
         return admitted | {pair["node"] for pair in pairs if pair["seed"] not in taken}
@@ -23329,7 +23390,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         record_ids: list[str],
         exact_record_ids: list[str],
         limit: int,
+        timeout: float | None = None,
     ) -> dict[str, list[dict[str, Any]]]:
+        deadline = deadline_after_timeout(timeout)
         if not org_id:
             # AQL compares null equal to null: never match nodes against no org.
             return {"groups": [], "records": []}
@@ -23377,6 +23440,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 RETURN {{rows: kh_rows, truncated: LENGTH(kh_raw) >= @scan AND LENGTH(kh_rows) < @limit}}
                 """,
                 bind_vars={**bind, "group_ids": group_ids},
+                **_kh_check_limits(remaining_timeout(deadline)),
             ) or [{}]
             groups = found[0].get("rows") or []
             truncated = bool(found[0].get("truncated"))
@@ -23409,6 +23473,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 RETURN {{rows: kh_rows, truncated: LENGTH(kh_under) >= @scan AND LENGTH(kh_rows) < @limit}}
                 """,
                 bind_vars={**bind, "record_ids": record_ids, "exact_record_ids": exact_record_ids},
+                **_kh_check_limits(remaining_timeout(deadline)),
             ) or [{}]
             records = found[0].get("rows") or []
             truncated = truncated or bool(found[0].get("truncated"))
@@ -29016,6 +29081,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         *,
         raise_on_error: bool = False,
         with_dates: bool = False,
+        timeout: float | None = None,
     ) -> dict[str, str] | list[DatedRow]:
         """
         Get a mapping of virtualRecordId -> recordId for a specific connector covering all permission paths.
@@ -29212,7 +29278,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             """
 
             query_start = time.time()
-            results = await self.execute_query(query, bind_vars=bind_vars)
+            deadline = deadline_after_timeout(timeout)
+            rem = remaining_timeout(deadline)
+            limit_kw = {"timeout_seconds": rem} if rem is not None else {}
+            results = await run_with_read_timeout(
+                self.execute_query(query, bind_vars=bind_vars, **limit_kw),
+                rem,
+            )
             if with_dates:
                 return _dated_rows(results)
             elapsed = time.time() - query_start
@@ -29244,6 +29316,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         *,
         raise_on_error: bool = False,
         with_dates: bool = False,
+        timeout: float | None = None,
     ) -> dict[str, str] | list[DatedRow]:
         """
         Get a mapping of virtualRecordId -> recordId from Knowledge Bases (RecordGroups).
@@ -29415,7 +29488,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             """
 
             query_start = time.time()
-            results = await self.execute_query(query, bind_vars=bind_vars)
+            deadline = deadline_after_timeout(timeout)
+            rem = remaining_timeout(deadline)
+            limit_kw = {"timeout_seconds": rem} if rem is not None else {}
+            results = await run_with_read_timeout(
+                self.execute_query(query, bind_vars=bind_vars, **limit_kw),
+                rem,
+            )
             if with_dates:
                 return _dated_rows(results)
             elapsed = time.time() - query_start
@@ -29542,6 +29621,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         org_id: str,
         filters: dict[str, list[str]] | None = None,
         time_range: dict[str, int] | None = None,
+        *,
+        timeout: float | None = None,
     ) -> AccessibleContainers:
         """Containers this user may search. See the interface for the contract.
 
@@ -29563,31 +29644,45 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         if not user_id or not org_id or not self.http_client:
             return AccessibleContainers(fallback_reason="no_user_or_client")
         try:
-            user = await self.get_user_by_user_id(user_id, org_id=org_id)
-            user_key = (user or {}).get("_key") or (user or {}).get("id")
-            if not user_key:
-                return AccessibleContainers(fallback_reason="user_not_found")
-            access = await self.get_knowledge_hub_access_context_v2(user_key, org_id)
-            # Unscoped, a project's hidden Collection stays out of search, as on
-            # the record-id path; a scoped request reaches one only by naming it.
-            apps = await self.http_client.execute_aql(
-                f"""
-                FOR a IN {CollectionNames.APPS.value}
-                    FILTER a._key IN @app_ids AND {aql_app_in_org("a", "@org_id")}
-                    FILTER @scope_ids == null OR a._key IN @scope_ids
-                    FILTER a.isHidden != true OR @scope_ids != null
-                    RETURN {{
-                        id: a._key,
-                        ready: a.vectorMembershipBackfilled == true
-                            AND a.vectorMembershipBackfillExhausted != true
-                    }}
-                """,
-                bind_vars={
-                    "app_ids": list(access["gated_app_ids"]),
-                    "org_id": org_id,
-                    "scope_ids": sorted(scope_set) if scope_set is not None else None,
-                },
-            ) or []
+            deadline = deadline_after_timeout(timeout)
+
+            async def _fetch() -> AccessibleContainers | list[dict[str, Any]]:
+                user = await self.get_user_by_user_id(
+                    user_id, org_id=org_id, timeout=remaining_timeout(deadline),
+                )
+                user_key = (user or {}).get("_key") or (user or {}).get("id")
+                if not user_key:
+                    return AccessibleContainers(fallback_reason="user_not_found")
+                access = await self.get_knowledge_hub_access_context_v2(
+                    user_key, org_id,
+                    **({"timeout": remaining_timeout(deadline)} if deadline is not None else {}),
+                )
+                # Unscoped, a project's hidden Collection stays out of search, as on
+                # the record-id path; a scoped request reaches one only by naming it.
+                return await self.http_client.execute_aql(
+                    f"""
+                    FOR a IN {CollectionNames.APPS.value}
+                        FILTER a._key IN @app_ids AND {aql_app_in_org("a", "@org_id")}
+                        FILTER @scope_ids == null OR a._key IN @scope_ids
+                        FILTER a.isHidden != true OR @scope_ids != null
+                        RETURN {{
+                            id: a._key,
+                            ready: a.vectorMembershipBackfilled == true
+                                AND a.vectorMembershipBackfillExhausted != true
+                        }}
+                    """,
+                    bind_vars={
+                        "app_ids": list(access["gated_app_ids"]),
+                        "org_id": org_id,
+                        "scope_ids": sorted(scope_set) if scope_set is not None else None,
+                    },
+                    **_kh_check_limits(remaining_timeout(deadline)),
+                ) or []
+
+            rem = remaining_timeout(deadline)
+            apps = await run_with_read_timeout(_fetch(), rem)
+            if isinstance(apps, AccessibleContainers):
+                return apps
         except Exception as exc:
             error_class.log_failure(self.logger, "graph.provider.failed", exc, include_error_text=False,
                                     op="get_accessible_containers")
@@ -29611,6 +29706,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         *,
         raise_on_error: bool = False,
         exclude_app_ids: frozenset[str] = frozenset(),
+        timeout: float | None = None,
     ) -> dict[str, str]:
         """
         Get a mapping of virtualRecordId -> recordId for all records accessible to a user.
@@ -29648,7 +29744,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         start_time = time.time()
 
         try:
-            user_apps_ids = await self._get_user_app_ids(user_id, org_id, raise_on_error=raise_on_error)
+            deadline = deadline_after_timeout(timeout)
+            user_apps_ids = await self._get_user_app_ids(
+                user_id, org_id, raise_on_error=raise_on_error,
+                **({"timeout": remaining_timeout(deadline)} if deadline is not None else {}),
+            )
             if exclude_app_ids:
                 user_apps_ids = [aid for aid in user_apps_ids if aid not in exclude_app_ids]
 
@@ -29684,15 +29784,22 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     RETURN app._key
                 """
                 try:
-                    kb_app_keys = await self.http_client.execute_aql(
-                        type_query,
-                        bind_vars={
-                            "app_ids": list(user_apps_ids),
-                            "kb_type": Connectors.KNOWLEDGE_BASE.value,
-                            "@apps": CollectionNames.APPS.value,
-                        },
+                    rem = remaining_timeout(deadline)
+                    kb_app_keys = await run_with_read_timeout(
+                        self.http_client.execute_aql(
+                            type_query,
+                            bind_vars={
+                                "app_ids": list(user_apps_ids),
+                                "kb_type": Connectors.KNOWLEDGE_BASE.value,
+                                "@apps": CollectionNames.APPS.value,
+                            },
+                            **_kh_check_limits(rem),
+                        ),
+                        rem,
                     )
                     kb_app_ids = set(kb_app_keys or [])
+                except TimeoutError:
+                    raise
                 except Exception as e:
                     kb_types_known = False
                     error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
@@ -29712,6 +29819,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # over the timeline's span, shared by all its searches (dated_scope).
             shared = scope_for(time_range)
 
+            def _rem_kw() -> dict[str, float]:
+                rem = remaining_timeout(deadline)
+                return {"timeout": rem} if rem is not None else {}
+
+            def _scope_kw() -> dict[str, float]:
+                rem = shared.remaining() if shared is not None else None
+                return {"timeout": rem} if rem is not None else {}
+
             def connector_task(connector_id: str) -> "Awaitable[dict[str, str]]":
                 if shared is not None:
                     return read_within(
@@ -29719,13 +29834,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         ("connector", user_id, org_id, connector_id, frozen_filters(metadata_filters)),
                         lambda: self._get_virtual_ids_for_connector(
                             user_id, org_id, connector_id, metadata_filters, time_range=shared.span,
-                            raise_on_error=True, with_dates=True,
+                            raise_on_error=True, with_dates=True, **_scope_kw(),
                         ),
                         time_range, raise_on_error=raise_on_error, logger=self.logger,
+                        timeout=remaining_timeout(deadline),
                     )
                 return self._get_virtual_ids_for_connector(
                     user_id, org_id, connector_id, metadata_filters, time_range=time_range,
-                    raise_on_error=raise_on_error,
+                    raise_on_error=raise_on_error, **_rem_kw(),
                 )
 
             def kb_task(kb_filter: list[str] | None) -> "Awaitable[dict[str, str]]":
@@ -29735,50 +29851,60 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         ("kb", user_id, org_id, tuple(kb_filter or ()), frozen_filters(metadata_filters)),
                         lambda: self._get_kb_virtual_ids(
                             user_id, org_id, kb_filter, metadata_filters, time_range=shared.span,
-                            raise_on_error=True, with_dates=True,
+                            raise_on_error=True, with_dates=True, **_scope_kw(),
                         ),
                         time_range, raise_on_error=raise_on_error, logger=self.logger,
+                        timeout=remaining_timeout(deadline),
                     )
                 return self._get_kb_virtual_ids(
                     user_id, org_id, kb_filter, metadata_filters, time_range=time_range,
-                    raise_on_error=raise_on_error,
+                    raise_on_error=raise_on_error, **_rem_kw(),
                 )
 
-            if scope is None:
-                tasks.extend(connector_task(cid) for cid in connector_app_ids)
-                tasks.append(kb_task(None))
-            else:
-                # Scope order, so a virtualRecordId shared by two scoped apps
-                # resolves to the one named first.
-                connector_set = set(connector_app_ids)
-                connectors_to_query = [cid for cid in scope if cid in connector_set]
-                tasks.extend(connector_task(cid) for cid in connectors_to_query)
-                # Every other id may be a Collection; the KB query matches only
-                # KB apps the user holds a permission on. When app types could
-                # not be read, a KB may have been queried as a connector above,
-                # so it is offered to the KB query as well.
-                # An id that arrived under `kb` is always offered to the KB
-                # query, even when it looks like one of the user's connectors:
-                # the caller named it as a Collection, and only that query can
-                # confirm it (app types can be missing or unreadable).
-                kb_key_ids = {
-                    v for v in (filters.get("kb") or [])
-                    if isinstance(v, str) and v
-                }
-                remaining = [
-                    cid for cid in scope
-                    if cid not in connector_set
-                    or cid in kb_key_ids
-                    or not kb_types_known
-                ]
-                if remaining:
-                    tasks.append(kb_task(remaining))
+            try:
+                if scope is None:
+                    tasks.extend(connector_task(cid) for cid in connector_app_ids)
+                    tasks.append(kb_task(None))
+                else:
+                    # Scope order, so a virtualRecordId shared by two scoped apps
+                    # resolves to the one named first.
+                    connector_set = set(connector_app_ids)
+                    connectors_to_query = [cid for cid in scope if cid in connector_set]
+                    tasks.extend(connector_task(cid) for cid in connectors_to_query)
+                    # Every other id may be a Collection; the KB query matches only
+                    # KB apps the user holds a permission on. When app types could
+                    # not be read, a KB may have been queried as a connector above,
+                    # so it is offered to the KB query as well.
+                    # An id that arrived under `kb` is always offered to the KB
+                    # query, even when it looks like one of the user's connectors:
+                    # the caller named it as a Collection, and only that query can
+                    # confirm it (app types can be missing or unreadable).
+                    kb_key_ids = {
+                        v for v in (filters.get("kb") or [])
+                        if isinstance(v, str) and v
+                    }
+                    remaining = [
+                        cid for cid in scope
+                        if cid not in connector_set
+                        or cid in kb_key_ids
+                        or not kb_types_known
+                    ]
+                    if remaining:
+                        tasks.append(kb_task(remaining))
 
-            if not tasks:
-                self.logger.warning(f"No queries to execute for user {user_id} with filters {filters}")
-                return {}
+                if not tasks:
+                    self.logger.warning(f"No queries to execute for user {user_id} with filters {filters}")
+                    return {}
 
-            results = await asyncio.gather(*tasks, return_exceptions=True)
+                gather_timeout = remaining_timeout(deadline)
+            except BaseException:
+                close_unscheduled(tasks)
+                raise
+
+            results = await run_with_read_timeout(
+                asyncio.gather(*tasks, return_exceptions=True),
+                gather_timeout,
+            )
             failed = next((r for r in results if isinstance(r, Exception)), None)
             if raise_on_error and failed is not None:
                 # One source whose permissions could not be read makes the map
@@ -29817,6 +29943,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         source_ids: list[str] | None = None,
         transaction: str | None = None,
         exclude_app_ids: frozenset[str] = frozenset(),
+        *,
+        timeout: float | None = None,
     ) -> dict[str, Any] | None:
         """See :meth:`IGraphDBProvider.get_entity_access_context`.
 
@@ -30019,18 +30147,26 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             record_group_ids: UNIQUE(APPEND(seed_rgs[*]._key, inherited_rg_keys))
         }}
         """
-        rows = await self.execute_query(
-            query,
-            bind_vars={
-                "user_id": user_id,
-                "org_id": org_id,
-                "source_ids": source_ids or [],
-                "exclude_app_ids": sorted(exclude_app_ids),
-                "kb_type": Connectors.KNOWLEDGE_BASE.value,
-                "app_level": PermissionModel.APP_LEVEL.value,
-                "inherit_max_depth": CONTAINER_INHERIT_MAX_DEPTH,
-            },
-            transaction=transaction,
+        deadline = deadline_after_timeout(timeout)
+        rem = remaining_timeout(deadline)
+        limit_kw = {"timeout_seconds": rem} if rem is not None else {}
+        rows = await run_with_read_timeout(
+            self.execute_query(
+                query,
+                bind_vars={
+                    "user_id": user_id,
+                    "org_id": org_id,
+                    "source_ids": source_ids or [],
+                    "exclude_app_ids": sorted(exclude_app_ids),
+                    "kb_type": Connectors.KNOWLEDGE_BASE.value,
+                    "app_level": PermissionModel.APP_LEVEL.value,
+                    "inherit_max_depth": CONTAINER_INHERIT_MAX_DEPTH,
+                },
+                transaction=transaction,
+                **limit_kw,
+            ),
+            rem,
+            detach=transaction is None,
         )
         return rows[0] if rows else None
 

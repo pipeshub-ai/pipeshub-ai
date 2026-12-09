@@ -111,8 +111,11 @@ _LITERAL = re.compile(r"[\[ ](\d+)")
 SORTS_OFF = """/* pipeshub:kg.read_sorts_off */ WITH s AS MATERIALIZED (SELECT current_setting('enable_sort') AS was) SELECT was, set_config('enable_sort', 'off', true) FROM s"""
 SORTS_BACK = "/* pipeshub:kg.read_sorts_back */ SELECT set_config('enable_sort', $1, true)"
 # JIT is off as well: the planner's estimate of a seek per asked id passes jit_above_cost at about 9,500 ids (a CHUNK), and compiling the statement then costs more than reading it.
-PROFILE = """/* pipeshub:kg.read_profile */ SELECT set_config('enable_bitmapscan', 'off', true), set_config('enable_sort', 'off', true), set_config('lock_timeout', '200ms', true),
-    set_config('statement_timeout', '2s', true), set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_custom_plan', true)"""
+# Statement timeout is capped at 2s without raising a shorter active unit limit (e.g. an access-check deadline).
+PROFILE = """/* pipeshub:kg.read_profile */ WITH cur AS (SELECT NULLIF(setting::bigint, 0) AS ms FROM pg_settings WHERE name = 'statement_timeout')
+    SELECT set_config('enable_bitmapscan', 'off', true), set_config('enable_sort', 'off', true), set_config('lock_timeout', '200ms', true),
+    set_config('statement_timeout', COALESCE(LEAST((SELECT ms FROM cur), 2000), 2000)::text || 'ms', true),
+    set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_custom_plan', true)"""
 
 
 def enabled() -> bool:

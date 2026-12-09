@@ -25,6 +25,12 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.models.source_dates import DATED_ONLY_TIME_RANGE_KEY, upload_times_undated
+from app.services.graph_db.common.transaction_timeout import (
+    deadline_after_timeout,
+    remaining_timeout,
+)
+from app.utils import error_class
+from app.utils.request_deadline import seconds_left
 
 if TYPE_CHECKING:
     import logging
@@ -94,7 +100,12 @@ class DatedScope:
     """The span the shared walks are read for, and the walks read so far."""
 
     span: dict[str, Any]
+    deadline: float | None = None
     _reads: dict[Hashable, asyncio.Task] = field(default_factory=dict)
+
+    def remaining(self) -> float | None:
+        """Remaining seconds on the scope-owned deadline, if any."""
+        return remaining_timeout(self.deadline) if self.deadline is not None else None
 
     def covers(self, time_range: Mapping[str, Any] | None) -> bool:
         """Whether every record ``time_range`` admits is one the span admits:
@@ -115,12 +126,18 @@ class DatedScope:
     async def rows(self, key: Hashable, load: Callable[[], Awaitable[list[DatedRow]]]) -> list[DatedRow]:
         """The span's walk for ``key``, read once however many searches ask.
 
-        A failed walk is not kept, so a later search asks the graph again.
+        A failed walk is evicted immediately on completion, so a later search asks the graph again.
         """
         task = self._reads.get(key)
-        if task is None:
+        if task is None or (task.done() and (task.cancelled() or task.exception() is not None)):
             task = asyncio.ensure_future(load())
             self._reads[key] = task
+
+            def _evict_failed(done_task: asyncio.Task[Any]) -> None:
+                if (done_task.cancelled() or done_task.exception() is not None) and self._reads.get(key) is done_task:
+                    del self._reads[key]
+
+            task.add_done_callback(_evict_failed)
         try:
             # Shielded: one search giving up must not cancel the walk the
             # others are waiting on.
@@ -138,7 +155,7 @@ class DatedScope:
         nobody. A finished walk's error is read here, so asyncio doesn't report
         it as never retrieved.
         """
-        for task in self._reads.values():
+        for task in list(self._reads.values()):
             if not task.done():
                 task.cancel()
             elif not task.cancelled():
@@ -150,14 +167,15 @@ _scope: ContextVar[DatedScope | None] = ContextVar("dated_permission_scope", def
 
 
 @contextmanager
-def shared_dated_scope(span: Mapping[str, Any]) -> Iterator[DatedScope]:
+def shared_dated_scope(span: Mapping[str, Any], *, timeout: float | None = None) -> Iterator[DatedScope]:
     """Share one permission walk among the dated searches started inside.
 
     ``span`` is a time range (the providers' keys) that holds every search
     the block runs; an empty span holds any dated range. Tasks started inside
     the block, as ``asyncio.gather`` starts them, share the scope.
     """
-    scope = DatedScope(dict(span))
+    scope_timeout = timeout if timeout is not None else seconds_left()
+    scope = DatedScope(dict(span), deadline=deadline_after_timeout(scope_timeout))
     token = _scope.set(scope)
     try:
         yield scope
@@ -185,6 +203,7 @@ async def read_within(
     *,
     raise_on_error: bool,
     logger: logging.Logger,
+    timeout: float | None = None,
 ) -> dict[str, str]:
     """``time_range``'s records from the span's shared walk for ``key``.
 
@@ -192,10 +211,22 @@ async def read_within(
     and otherwise log it and return no records.
     """
     try:
-        rows = await scope.rows(key, load)
+        if timeout is None:
+            rows = await scope.rows(key, load)
+        elif timeout <= 0.0:
+            raise TimeoutError("Dated permission read timed out")
+        else:
+            rows = await asyncio.wait_for(scope.rows(key, load), timeout=timeout)
     except Exception as exc:
         if raise_on_error:
             raise
-        logger.error("Shared dated permission read %s failed: %s", key, exc)
+        error_class.log_failure(
+            logger,
+            "graph.provider.failed",
+            exc,
+            include_error_text=False,
+            op="dated_scope",
+            step="read_within",
+        )
         return {}
     return virtual_ids_in_range(rows, time_range)

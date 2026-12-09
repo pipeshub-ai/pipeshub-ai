@@ -338,8 +338,10 @@ class PgBase:
             cause = cause.__cause__ or cause.__context__
         return False
 
-    async def _one(self, sql: str, *args: Any, transaction: str | None = None) -> dict | None:  # noqa: ANN401
-        r = await self._q(lambda tx: tx.fetchrow(sql, *args), transaction)
+    async def _one(
+        self, sql: str, *args: Any, transaction: str | None = None, timeout_ms: int | None = None,  # noqa: ANN401
+    ) -> dict | None:
+        r = await self._q(lambda tx: tx.fetchrow(sql, *args), transaction, timeout_ms=timeout_ms)
         return _doc(r["doc"]) if r else None
 
     @staticmethod

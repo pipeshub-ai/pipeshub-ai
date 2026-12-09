@@ -57,6 +57,27 @@ class TestLoadEntityVectorStore:
         assert await load_entity_vector_store(container, MagicMock(), "org-1") is None
 
     @pytest.mark.asyncio
+    async def test_strict_mode_propagates_probe_and_provider_failures_but_keeps_absence_quiet(self) -> None:
+        absent_container = MagicMock(spec=[])
+        assert await load_entity_vector_store(absent_container, MagicMock(), "org-1", strict=True) is None
+
+        no_store_container = MagicMock(entity_vector_store=AsyncMock(return_value=None))
+        assert await load_entity_vector_store(no_store_container, MagicMock(), "org-1", strict=True) is None
+
+        no_coll_container = MagicMock(entity_vector_store=AsyncMock(return_value=_store(collection=False)))
+        assert await load_entity_vector_store(no_coll_container, MagicMock(), "org-1", strict=True) is None
+
+        failing_provider = MagicMock(entity_vector_store=AsyncMock(side_effect=RuntimeError("vector db down")))
+        with pytest.raises(RuntimeError, match="vector db down"):
+            await load_entity_vector_store(failing_provider, MagicMock(), "org-1", strict=True)
+
+        bad_probe_store = _store()
+        bad_probe_store.collection_exists = AsyncMock(side_effect=RuntimeError("probe failed"))
+        failing_probe = MagicMock(entity_vector_store=AsyncMock(return_value=bad_probe_store))
+        with pytest.raises(RuntimeError, match="probe failed"):
+            await load_entity_vector_store(failing_probe, MagicMock(), "org-1", strict=True)
+
+    @pytest.mark.asyncio
     async def test_get_services_does_not_touch_the_vector_db(self, monkeypatch) -> None:
         """Fifteen agent routes share get_services; only chat needs the store,
         and loading it is a vector-DB round trip."""

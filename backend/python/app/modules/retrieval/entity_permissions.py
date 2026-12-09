@@ -46,6 +46,11 @@ from app.modules.transformers.entity_vectorstore import (
     EntitySearchPass,
 )
 from app.services.graph_db.common.record_visibility import is_searchable_record
+from app.services.graph_db.common.transaction_timeout import (
+    accepts_timeout,
+    deadline_after_timeout,
+    remaining_timeout,
+)
 from app.services.graph_db.common.utils import (
     PERSON_EDGES_FROM_USER,
     PERSON_EDGES_TO_USER,
@@ -53,6 +58,7 @@ from app.services.graph_db.common.utils import (
     PermittedEntityRows,
 )
 from app.services.graph_db.taxonomy import taxonomy_links
+from app.utils.request_deadline import await_bounded
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Coroutine, Iterable, Mapping
@@ -277,6 +283,7 @@ async def get_entity_access_context(
     strict: bool = False,
     exclude_app_ids: Iterable[str] | None = None,
     filters: Mapping[str, Any] | None = None,
+    timeout: float | None = None,
 ) -> EntityAccessContext:
     """Resolve (or reuse for this request) the apps and record groups the
     user can reach, narrowed to the agent's configured sources.
@@ -320,9 +327,31 @@ async def get_entity_access_context(
             row_scopes=(SelectionScope(),) if limited else (),
         )
     else:
-        context = await _load_access_context(graph_provider, org_id, user_id, scope, excluded)
-        if limited:
-            context = replace(context, row_scopes=await _row_scopes(graph_provider, context, filters))
+        try:
+            deadline = deadline_after_timeout(timeout)
+
+            async def _resolve() -> EntityAccessContext:
+                rem = remaining_timeout(deadline)
+                ctx = await _load_access_context(
+                    graph_provider, org_id, user_id, scope, excluded, timeout=rem,
+                )
+                if limited:
+                    ctx = replace(
+                        ctx,
+                        row_scopes=await _row_scopes(
+                            graph_provider, ctx, filters, timeout=remaining_timeout(deadline),
+                        ),
+                    )
+                return ctx
+
+            rem = remaining_timeout(deadline)
+            # The caller's wait is bounded on its own (it does not wait on cancellation cleanup); the provider still gets
+            # ``rem`` inside ``_resolve`` so the database read is bounded independently.
+            context = await await_bounded(
+                _resolve(), rem, timeout_message="Could not resolve the user's entity access in time",
+            )
+        except TimeoutError as exc:
+            raise EntityAccessError("Could not resolve the user's entity access in time") from exc
 
     if state is not None:
         if not isinstance(cache, dict):
@@ -338,11 +367,19 @@ async def _load_access_context(
     user_id: str,
     scope: tuple[str, ...],
     excluded: frozenset[str],
+    *,
+    timeout: float | None = None,
 ) -> EntityAccessContext:
+    timeout_kw = (
+        {"timeout": timeout}
+        if timeout is not None and accepts_timeout(graph_provider.get_entity_access_context)
+        else {}
+    )
     try:
-        raw = await graph_provider.get_entity_access_context(
-            user_id, org_id, list(scope) or None, exclude_app_ids=excluded,
+        coro = graph_provider.get_entity_access_context(
+            user_id, org_id, list(scope) or None, exclude_app_ids=excluded, **timeout_kw,
         )
+        raw = await asyncio.wait_for(coro, timeout=timeout) if timeout is not None else await coro
     except Exception as exc:
         raise EntityAccessError("Could not resolve the user's entity access") from exc
     if not raw:
@@ -381,10 +418,17 @@ async def _load_access_context(
 
 
 async def _row_scopes(
-    graph_provider: "IGraphDBProvider", context: EntityAccessContext, filters: Mapping[str, Any] | None,
+    graph_provider: "IGraphDBProvider",
+    context: EntityAccessContext,
+    filters: Mapping[str, Any] | None,
+    *,
+    timeout: float | None = None,
 ) -> tuple[RowScope, ...]:
     try:
-        _, scopes = await resolve_request_scopes(graph_provider, context.user_key, context.org_id, filters)
+        timeout_kw = {"timeout": timeout} if timeout is not None and accepts_timeout(resolve_request_scopes) else {}
+        _, scopes = await resolve_request_scopes(
+            graph_provider, context.user_key, context.org_id, filters, **timeout_kw,
+        )
     except PermissionVerificationUnavailableError as exc:
         raise EntityAccessError("Could not resolve the conversation's selected sources") from exc
     if not scopes:

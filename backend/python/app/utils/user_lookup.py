@@ -15,9 +15,15 @@ from app.config.constants.service import (
     config_node_constants,
 )
 from app.core import org_context
+from app.services.graph_db.common.transaction_timeout import (
+    accepts_timeout,
+    deadline_after_timeout,
+    remaining_timeout,
+)
 from app.utils import error_class
 from app.utils.jwt import mint_service_token
 from app.utils.logger import create_logger
+from app.utils.request_deadline import await_bounded
 from app.utils.user_messages import DATABASE_UNREACHABLE
 
 if TYPE_CHECKING:
@@ -57,7 +63,12 @@ def user_lookup_scope(org_id: str | None) -> dict[str, str]:
 
 
 async def get_caller_user(
-    graph_provider: IGraphDBProvider, user_id: str | None, *, raise_on_error: bool = False, org_id: str | None = None
+    graph_provider: IGraphDBProvider,
+    user_id: str | None,
+    *,
+    raise_on_error: bool = False,
+    org_id: str | None = None,
+    timeout: float | None = None,
 ) -> dict[str, Any] | None:
     """The user's graph record, read once more after the caller's own record is written when it is missing.
 
@@ -65,13 +76,32 @@ async def get_caller_user(
     the request's verified token names, in that token's org, is written, from their live identity record; anyone
     else, a service or job, or an account that is deleted or disabled, stays None.
 
-    ``org_id``, when the caller knows its organisation, binds both reads to it.
+    ``org_id``, when the caller knows its organisation, binds both reads to it. ``timeout``, when given, bounds the
+    whole sequence (read, optional ensure, reread) against one monotonic deadline and forwards the remaining time to
+    provider and ensurer calls that accept ``timeout``.
     """
+    deadline = deadline_after_timeout(timeout)
     # Passed only when asked for, so each call site keeps the call it made before.
-    read = {"raise_on_error": True} if raise_on_error else {}
+    read: dict[str, Any] = {"raise_on_error": True} if raise_on_error else {}
     if org_id is not None:
         read.update(org_id=org_id)
-    user = await graph_provider.get_user_by_user_id(user_id, **read)
+    supports_timeout = accepts_timeout(graph_provider.get_user_by_user_id)
+
+    async def _read_user() -> dict[str, Any] | None:
+        if deadline is None:
+            return await graph_provider.get_user_by_user_id(user_id, **read)
+        rem = remaining_timeout(deadline)
+        kw = {**read, "timeout": rem} if supports_timeout else read
+        found = await await_bounded(
+            graph_provider.get_user_by_user_id(user_id, **kw),
+            rem,
+            timeout_message="Caller user lookup timed out",
+        )
+        # Enforce expiry even if the provider returned just as or after the deadline passed.
+        remaining_timeout(deadline)
+        return found
+
+    user = await _read_user()
     if user or not user_id:
         return user
     ctx = org_context.peek()
@@ -79,15 +109,28 @@ async def get_caller_user(
     if ensure is None or ctx is None or ctx.kind != "user" or not ctx.org_id or ctx.user_id != user_id:
         return user
     # Read again whatever it answered: another writer of this user (the event, another worker) may have won the write.
-    await ensure(ctx.org_id, user_id)
-    return await graph_provider.get_user_by_user_id(user_id, **read)
+    rem = remaining_timeout(deadline)
+    if rem is not None:
+        ensure_coro = (
+            ensure(ctx.org_id, user_id, timeout=rem)
+            if accepts_timeout(ensure)
+            else ensure(ctx.org_id, user_id)
+        )
+        await await_bounded(
+            ensure_coro,
+            rem,
+            timeout_message="Caller user ensure timed out",
+        )
+    else:
+        await ensure(ctx.org_id, user_id)
+    return await _read_user()
 
 
 def connectors_user_node_ensurer(config_service: ConfigurationService) -> Callable[[str, str], Awaitable[bool]]:
     """The query service's ensurer: asks the connectors service, which registers the user's private knowledge base
     connector along with the user, to write them. The service token names exactly that user and org."""
 
-    async def ensure(org_id: str, user_id: str) -> bool:
+    async def ensure(org_id: str, user_id: str, *, timeout: float | None = None) -> bool:
         try:
             secret = ((await config_service.get_config(config_node_constants.SECRET_KEYS.value)) or {}).get(
                 "scopedJwtSecret"
@@ -99,7 +142,8 @@ def connectors_user_node_ensurer(config_service: ConfigurationService) -> Callab
             )
             endpoints = (await config_service.get_config(config_node_constants.ENDPOINTS.value)) or {}
             base = (endpoints.get("connectors") or {}).get("endpoint") or DefaultEndpoints.CONNECTOR_ENDPOINT.value
-            async with httpx.AsyncClient(timeout=_ENSURE_TIMEOUT_SECONDS) as client:
+            http_timeout = _ENSURE_TIMEOUT_SECONDS if timeout is None else min(_ENSURE_TIMEOUT_SECONDS, max(0.0, timeout))
+            async with httpx.AsyncClient(timeout=http_timeout) as client:
                 response = await client.post(
                     f"{base.rstrip('/')}{USER_NODE_ENSURE_PATH}", headers={"Authorization": f"Bearer {token}"}
                 )

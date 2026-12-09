@@ -12,9 +12,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 from app.services.graph_db import dated_scope as ds
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
@@ -319,3 +323,143 @@ async def test_closing_the_scope_cancels_a_walk_nobody_waits_for() -> None:
     await asyncio.sleep(0)
     assert walk.cancelled()
     assert scope._reads == {}
+
+
+@pytest.mark.asyncio
+async def test_failed_shared_walk_is_evicted_when_waiters_already_left() -> None:
+    from tests.support.settle import settle
+
+    scope = ds.DatedScope(dict(SPAN))
+    started = asyncio.Event()
+    release_failure = asyncio.Event()
+    calls = 0
+
+    async def flaky_walk() -> list[DatedRow]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            started.set()
+            await release_failure.wait()
+            raise RuntimeError("late graph failure")
+        return ROWS
+
+    read_task = asyncio.create_task(ds.read_within(
+        scope, "k", flaky_walk, PERIODS[0], raise_on_error=True, logger=logging.getLogger(), timeout=0.05,
+    ))
+    await settle(started.wait())
+    walk = scope._reads["k"]
+    assert not walk.done()
+
+    await settle(asyncio.wait({read_task}))
+    assert read_task.done()
+    with pytest.raises(TimeoutError):
+        read_task.result()
+    assert not walk.done()
+
+    release_failure.set()
+    await settle(asyncio.wait({walk}))
+    assert walk.done()
+    with pytest.raises(RuntimeError, match="late graph failure"):
+        walk.result()
+    assert "k" not in scope._reads
+
+    assert await settle(ds.read_within(
+        scope, "k", flaky_walk, PERIODS[0], raise_on_error=True, logger=logging.getLogger(),
+    )) == {"v1": "r1"}
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make", [_neo4j, _arango], ids=["neo4j", "arango"])
+async def test_shared_walk_ignores_first_search_private_timeout_and_bounds_each_waiter(make) -> None:
+    from tests.support.settle import settle
+
+    provider = make()
+    kb_rows = [DatedRow("kv2", "kr2", created=50 * DAY)]
+    started = asyncio.Event()
+    release = asyncio.Event()
+    walk_kwargs: list[dict[str, object]] = []
+
+    async def gated_connector_walk(*_args: object, **kwargs: object) -> list[DatedRow]:
+        walk_kwargs.append(dict(kwargs))
+        started.set()
+        await release.wait()
+        return ROWS
+
+    async def gated_kb_walk(*_args: object, **kwargs: object) -> list[DatedRow]:
+        walk_kwargs.append(dict(kwargs))
+        await release.wait()
+        return kb_rows
+
+    provider._get_virtual_ids_for_connector = AsyncMock(side_effect=gated_connector_walk)  # type: ignore[method-assign]
+    provider._get_kb_virtual_ids = AsyncMock(side_effect=gated_kb_walk)  # type: ignore[method-assign]
+
+    with shared_dated_scope(SPAN) as scope:
+        long_joined = asyncio.Event()
+        orig_rows = scope.rows
+
+        async def _spy_rows(key: object, load: Callable[[], Awaitable[list[DatedRow]]]) -> list[DatedRow]:
+            existing = scope._reads.get(key)
+            if existing is not None and not existing.done():
+                long_joined.set()
+            return await orig_rows(key, load)
+
+        scope.rows = _spy_rows  # type: ignore[method-assign]
+
+        short_search = asyncio.create_task(provider.get_accessible_virtual_record_ids(
+            "user-1", "org-1", time_range=PERIODS[0], raise_on_error=True, timeout=0.05,
+        ))
+        await settle(started.wait())
+
+        long_search = asyncio.create_task(provider.get_accessible_virtual_record_ids(
+            "user-1", "org-1", time_range=PERIODS[1], raise_on_error=True, timeout=5.0,
+        ))
+        await settle(long_joined.wait())
+
+        await settle(asyncio.wait({short_search}))
+        assert short_search.done()
+        with pytest.raises(TimeoutError):
+            short_search.result()
+
+        assert not long_search.done()
+        assert all("timeout" not in kw for kw in walk_kwargs)
+        release.set()
+        assert await settle(long_search) == {"v2": "r2", "kv2": "kr2"}
+        assert provider._get_virtual_ids_for_connector.await_count == 1
+        assert provider._get_kb_virtual_ids.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("make_err", "expected_class", "expected_level"), [
+    # Uses shared graph_read_errors sentinels (host, Cypher query, graph key, record content).
+    *__import__("tests.support.graph_read_errors", fromlist=["CASES"]).CASES,
+])
+async def test_read_within_soft_failure_logs_without_cache_key_or_error_text(
+    caplog: pytest.LogCaptureFixture,
+    make_err,
+    expected_class: str,
+    expected_level: int,
+) -> None:
+    from tests.support import graph_read_errors
+    from tests.support.log_capture import assert_text_free, failure_line
+
+    secret_key = ("connector", "alice@example.com", "org-secret-1", "conn-secret", ())
+
+    async def failing_walk() -> list[DatedRow]:
+        raise make_err()
+
+    logger = logging.getLogger("test.dated_scope.soft_fail")
+    with caplog.at_level(logging.DEBUG, logger=logger.name), shared_dated_scope(SPAN) as scope:
+        got = await ds.read_within(
+            scope, secret_key, failing_walk, PERIODS[0], raise_on_error=False, logger=logger,
+        )
+
+    assert got == {}
+    failure_line(caplog.records, "graph.provider.failed", expected_class, expected_level, *graph_read_errors.SENTINELS)
+    assert_text_free(
+        caplog.records,
+        *graph_read_errors.SENTINELS,
+        "alice@example.com",
+        "org-secret-1",
+        "conn-secret",
+    )

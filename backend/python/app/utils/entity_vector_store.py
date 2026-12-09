@@ -11,15 +11,17 @@ from typing import Any
 
 
 async def load_entity_vector_store(
-    container: Any, logger_: Any, org_id: str | None,  # noqa: ANN401
+    container: Any, logger_: Any, org_id: str | None, *, strict: bool = False,  # noqa: ANN401
 ) -> Any | None:  # noqa: ANN401
     """The entity store backing the knowledge-graph entity tools, or None.
 
     None hides the tools and their prompt paragraph: when the provider is
     missing or fails, and when *org_id*'s entities collection does not
     exist yet, so a deployment with nothing indexed does not pay for tools
-    that can only come back empty. Never raises; chat must not fail over an
-    optional dependency.
+    that can only come back empty. Never raises by default so chat does not
+    fail over an optional dependency; when ``strict=True``, provider and
+    collection-probe failures propagate while an absent store or absent
+    collection still returns None.
     """
     provider = getattr(container, "entity_vector_store", None)
     if provider is None:
@@ -32,6 +34,8 @@ async def load_entity_vector_store(
             return None
         return store
     except Exception as exc:
+        if strict:
+            raise
         logger_.warning("entity_vector_store unavailable: %s", exc)
         return None
 

@@ -100,6 +100,11 @@ class TestMergeChunkResponses:
         a = _answer([_hit("p1", 0.5, "r1")], accessNotices=["n1"])
         b = _answer([_hit("p2", 0.4, "r2")], accessNotices=["n1", "n2"])
         assert merge_chunk_responses([a, b], 10)["accessNotices"] == ["n1", "n2"]
+        d1 = {"code": "connector_syncing", "connectorId": "c1"}
+        d2 = {"code": "connector_syncing", "connectorId": "c2"}
+        c = _answer([_hit("p1", 0.5, "r1")], accessNotices=[d1])
+        d = _answer([_hit("p2", 0.4, "r2")], accessNotices=[dict(d1), d2])
+        assert merge_chunk_responses([c, d], 10)["accessNotices"] == [d1, d2]
 
     def test_the_inputs_are_not_changed(self) -> None:
         a = _answer([_hit("p1", 0.5, "r1")])
@@ -134,6 +139,10 @@ class TestJoinFlags:
         assert out["searchIncomplete"] is True and out["narrowingIncomplete"] is True
         assert out["accessNotices"] == ["n2", "n1"]
         assert out["searchResults"] == final["searchResults"]
+        d1 = {"code": "connector_syncing", "connectorId": "c1"}
+        d2 = {"code": "connector_syncing", "connectorId": "c2"}
+        dict_out = join_flags(_answer([_hit("p1", 0.5, "r1")], accessNotices=[d2]), _answer([], accessNotices=[d1, dict(d2)]))
+        assert dict_out["accessNotices"] == [d2, d1]
 
     def test_its_own_flags_win_and_the_inputs_are_not_changed(self) -> None:
         final = _answer([], searchIncomplete="mine")

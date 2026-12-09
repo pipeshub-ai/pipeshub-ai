@@ -25,9 +25,25 @@ def _is_nothing_found(response: Any) -> bool:  # noqa: ANN401
     return isinstance(response, dict) and response.get("status") in _NOTHING_FOUND
 
 
+def _dedupe_notices(notices: Sequence[Any]) -> list[Any]:
+    """Deduplicate string or dict access notices while preserving order."""
+    deduped: list[Any] = []
+    for notice in notices:
+        if notice not in deduped:
+            deduped.append(notice)
+    return deduped
+
+
 def _point(hit: dict[str, Any]) -> Any:  # noqa: ANN401
     meta = hit.get("metadata") or {}
     return meta.get("point_id") or (meta.get("virtualRecordId"), hit.get("content"))
+
+
+def _merged_narrowing_reason(responses: Sequence[dict[str, Any]], *, incomplete: bool = False) -> str | None:
+    """Return 'cutoff' if any chunk was cut short, else 'coarser' if any carried coarser narrowing."""
+    if incomplete or any(r.get("narrowingIncompleteReason") == "cutoff" for r in responses):
+        return "cutoff"
+    return next((r["narrowingIncompleteReason"] for r in responses if r.get("narrowingIncompleteReason")), None)
 
 
 def merge_chunk_responses(responses: Sequence[dict[str, Any]], limit: int, *, incomplete: bool = False) -> dict[str, Any]:
@@ -43,6 +59,8 @@ def merge_chunk_responses(responses: Sequence[dict[str, Any]], limit: int, *, in
                 out[flag] = value
         if incomplete:
             out["narrowingIncomplete"] = True
+        if reason := _merged_narrowing_reason(responses, incomplete=incomplete):
+            out["narrowingIncompleteReason"] = reason
         return out
     seen: set[Any] = set()
     hits: list[dict[str, Any]] = []
@@ -79,9 +97,11 @@ def merge_chunk_responses(responses: Sequence[dict[str, Any]], limit: int, *, in
             out[flag] = value
     if incomplete:
         out["narrowingIncomplete"] = True
+    if reason := _merged_narrowing_reason(responses, incomplete=incomplete):
+        out["narrowingIncompleteReason"] = reason
     notices = [n for r in wins for n in (r.get("accessNotices") or [])]
     if notices:
-        out["accessNotices"] = list(dict.fromkeys(n if isinstance(n, str) else repr(n) for n in notices)) if all(isinstance(n, str) for n in notices) else notices
+        out["accessNotices"] = _dedupe_notices(notices)
     return out
 
 
@@ -103,7 +123,9 @@ def join_flags(final: dict[str, Any], earlier: dict[str, Any]) -> dict[str, Any]
     for flag in _FLAGS:
         if earlier.get(flag) and not out.get(flag):
             out[flag] = earlier[flag]
+    if reason := _merged_narrowing_reason((out, earlier)):
+        out["narrowingIncompleteReason"] = reason
     notices = [*(out.get("accessNotices") or []), *(earlier.get("accessNotices") or [])]
     if notices:
-        out["accessNotices"] = notices if not all(isinstance(n, str) for n in notices) else list(dict.fromkeys(notices))
+        out["accessNotices"] = _dedupe_notices(notices)
     return out

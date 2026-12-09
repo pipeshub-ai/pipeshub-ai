@@ -193,4 +193,12 @@ describe('the error body matches the published spec', () => {
     )
     expect(rejected).to.deep.equal([])
   })
+
+  it('declares top-level searchIncomplete as a string on ErrorResponse', () => {
+    const spec = yaml.load(readFileSync(SPEC, 'utf8')) as {
+      components?: { schemas?: { ErrorResponse?: ErrorSchema } }
+    }
+    const envelope = spec.components?.schemas?.ErrorResponse
+    expect(envelope?.properties?.searchIncomplete?.type).to.equal('string')
+  })
 })

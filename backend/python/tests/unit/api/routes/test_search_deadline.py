@@ -146,3 +146,112 @@ def test_the_timed_out_sentence_is_one_node_passes_on() -> None:
 
     allowlist = Path(__file__).resolve().parents[5] / "nodejs/apps/src/libs/errors/reader-friendly.ts"
     assert SEARCH_TIMED_OUT_MESSAGE in allowlist.read_text(encoding="utf-8")
+
+
+async def test_slow_access_budget_returns_permission_unavailable_before_route_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+    mock_config_service: MagicMock,
+    mock_vector_db_service: MagicMock,
+    mock_graph_provider: MagicMock,
+    mock_blob_store: MagicMock,
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from app.api.routes import search as search_route
+    from app.modules.retrieval import retrieval_service as retrieval_mod
+    from app.modules.retrieval.retrieval_service import RetrievalService
+    from tests.support.settle import settle
+
+    monkeypatch.setenv("SEARCH_DEADLINE_SECONDS", "15.0")
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "5.0")
+    retrieval_mod._user_cache.clear()
+
+    req = MagicMock()
+    req.state.user = {"userId": "u1", "orgId": "o1"}
+    logger = MagicMock()
+    req.app.container.logger.return_value = logger
+    req.app.container.config_service.return_value = mock_config_service
+
+    never = asyncio.Event()
+    access_blocked = asyncio.Event()
+    access_cancelled = asyncio.Event()
+
+    async def blocked_containers(*_args: object, **_kwargs: object) -> object:
+        access_blocked.set()
+        try:
+            await never.wait()
+        except asyncio.CancelledError:
+            access_cancelled.set()
+            raise
+        raise AssertionError("unreachable")
+
+    mock_graph_provider.get_user_by_user_id = AsyncMock(return_value={"_key": "uk1", "email": "u1@example.com"})
+    mock_graph_provider.get_accessible_containers = AsyncMock(side_effect=blocked_containers)
+
+    with patch("app.modules.retrieval.retrieval_service.SparseEmbedder"):
+        registry = MagicMock()
+        registry.strategy_name = "single"
+        registry.resolve_for_query = AsyncMock(return_value=["records"])
+        retrieval = RetrievalService(
+            logger=logger,
+            config_service=mock_config_service,
+            collection_registry=registry,
+            vector_db_service=mock_vector_db_service,
+            graph_provider=mock_graph_provider,
+            blob_store=mock_blob_store,
+        )
+
+    real_wait = asyncio.wait
+    timed_out_once = False
+    observed_access_timeout: float | None = None
+
+    async def _wait_until_access_blocked(
+        fs: set[asyncio.Task[object]],
+        *,
+        timeout: float | None = None,
+        return_when: str = asyncio.FIRST_COMPLETED,
+    ) -> tuple[set[asyncio.Task[object]], set[asyncio.Task[object]]]:
+        nonlocal timed_out_once, observed_access_timeout
+        if not timed_out_once and timeout is not None:
+            gate = asyncio.create_task(access_blocked.wait())
+            try:
+                done, _ = await real_wait({*fs, gate}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                if not gate.done():
+                    gate.cancel()
+            if gate in done and not (done & set(fs)):
+                assert 0 < timeout <= 5.0
+                observed_access_timeout = timeout
+                timed_out_once = True
+                return set(), set(fs)
+            return done & set(fs), set(fs) - done
+        return await real_wait(fs, timeout=timeout, return_when=return_when)
+
+    try:
+        with (
+            patch.object(search_route, "_unindexed_matches", AsyncMock(return_value=[])),
+            patch.object(asyncio, "wait", side_effect=_wait_until_access_blocked),
+        ):
+            response = await settle(search_route.search(
+                request=req,
+                body=search_route.SearchQuery(query="how to roll back", rewriteQuery=False, limit=10),
+                retrieval_service=retrieval,
+                graph_provider=mock_graph_provider,
+            ))
+        assert access_blocked.is_set()
+        assert timed_out_once is True
+        assert observed_access_timeout is not None and 0 < observed_access_timeout <= 5.0
+        assert response.status_code == 503
+        payload = json.loads(response.body)
+        assert payload["status"] == "permission_check_unavailable"
+        timing = _timing_line(logger)
+        assert "access=" in timing
+        assert mock_vector_db_service.query_nearest_points.await_count == 0
+    finally:
+        never.set()
+        pending = list(retrieval_mod._BACKGROUND_ACCESS_TASKS)
+        if pending:
+            await settle(asyncio.gather(*pending, return_exceptions=True))
+        retrieval_mod._user_cache.clear()
+    assert access_cancelled.is_set()
+    assert retrieval_mod._BACKGROUND_ACCESS_TASKS == set()

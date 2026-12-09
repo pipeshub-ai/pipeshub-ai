@@ -37,6 +37,12 @@ from app.services.graph_db.common.record_visibility import (
     is_live_record,
     is_searchable_record,
 )
+from app.services.graph_db.common.transaction_timeout import (
+    accepts_timeout,
+    deadline_after_timeout,
+    remaining_timeout,
+    run_with_read_timeout,
+)
 from app.services.graph_db.conditions import Cond, EdgeSpec
 from app.services.graph_db.push_claim import PushClaim, PushExpect, PushSet
 from app.services.graph_db.taxonomy import MAX_TAXONOMY_ALIASES
@@ -44,6 +50,7 @@ from app.utils import error_class
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
 from app.utils.kh_breadcrumbs import browse_scope
 from app.utils.kh_chain_tops import place_chain_tops
+from app.utils.request_deadline import await_bounded
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 _T = TypeVar("_T")
@@ -4207,6 +4214,7 @@ class IGraphDBProvider(ABC):
         *,
         raise_on_error: bool = False,
         org_id: str | None = None,
+        timeout: float | None = None,
     ) -> dict | None:
         """
         Get a user by their internal user ID.
@@ -4217,6 +4225,8 @@ class IGraphDBProvider(ABC):
                 lookup returns None, the same as a user that does not exist.
             org_id: when given, only a user of this organisation matches;
                 an empty string matches no user.
+            timeout: optional seconds limit for the read. None keeps the
+                backend's own limits.
 
         Returns:
             Optional[Dict]: User data if found, None otherwise
@@ -5772,6 +5782,7 @@ class IGraphDBProvider(ABC):
         *,
         raise_on_error: bool = False,
         exclude_app_ids: frozenset[str] = frozenset(),
+        timeout: float | None = None,
     ) -> dict[str, str]:
         """
         Get a mapping of virtualRecordId -> recordId for all records accessible to a user.
@@ -5803,6 +5814,7 @@ class IGraphDBProvider(ABC):
                 user who can reach nothing both return {}.
             exclude_app_ids: apps to leave out even where the user has access,
                 e.g. the Acme Corp demo for someone who switched it off.
+            timeout: optional read timeout in seconds. None keeps the store's own limits.
 
         Returns:
             Dict[str, str]: Mapping of virtualRecordId -> recordId
@@ -5815,6 +5827,8 @@ class IGraphDBProvider(ABC):
         org_id: str,
         filters: dict[str, list[str]] | None = None,
         time_range: dict[str, int] | None = None,
+        *,
+        timeout: float | None = None,
     ) -> AccessibleContainers:
         """The containers a user may search, as an alternative to enumerating records.
 
@@ -5909,6 +5923,8 @@ class IGraphDBProvider(ABC):
         source_ids: list[str] | None = None,
         transaction: str | None = None,
         exclude_app_ids: frozenset[str] = frozenset(),
+        *,
+        timeout: float | None = None,
     ) -> dict[str, Any] | None:
         """
         The apps and record groups a user can reach, for permission-scoping
@@ -7888,6 +7904,7 @@ class IGraphDBProvider(ABC):
         org_id: str,
         *,
         transaction: str | None = None,
+        timeout: float | None = None,
     ) -> dict[str, list[str]]:
         """``{"grantee_ids": [...], "gated_app_ids": [...]}`` for one request.
 
@@ -8827,11 +8844,11 @@ class IGraphDBProvider(ABC):
             access: ``get_knowledge_hub_access_v3`` for this user, when the caller
                 already holds it; computed otherwise.
             transaction: Optional transaction ID.
-            timeout: Seconds each statement of the check (the user's grants
-                and the rows) may run, on the server and in the client's wait
-                for it; ``ACCESS_CHECK_READ_TIMEOUT_SECONDS`` behind a read.
-                None keeps the backend's own limits. Inside an explicit
-                transaction the transaction's own limit applies.
+            timeout: Total seconds budget for the check (the user's grants and
+                the rows), on the server and in the client's wait for it;
+                ``ACCESS_CHECK_READ_TIMEOUT_SECONDS`` behind a read. None keeps
+                the backend's own limits. Inside an explicit transaction the
+                transaction's own limit applies.
 
         Raises:
             PermissionVerificationUnavailableError: the graph could not answer.
@@ -8849,14 +8866,36 @@ class IGraphDBProvider(ABC):
         if not (asked_nodes or asked_vrids) or (not user_key and access is None):
             return AccessCheck()
         try:
-            rows = await self._kh_v3_accessible_rows(
+            deadline = deadline_after_timeout(timeout)
+            supports_timeout = accepts_timeout(self._kh_v3_accessible_rows)
+            use_client_wait = timeout is not None and (not supports_timeout or transaction is None)
+            rows_rem = remaining_timeout(deadline) if use_client_wait else None
+            timeout_kw = {"timeout": timeout} if timeout is not None and supports_timeout else {}
+            rows_coro = self._kh_v3_accessible_rows(
                 user_key, org_id, list(asked_nodes), list(asked_vrids),
                 access=access, transaction=transaction,
-                # Passed only when set, so a backend written before the limit still answers the rest.
-                **({"timeout": timeout} if timeout is not None else {}),
+                # Passed only when set and supported, so a backend written before the limit still answers the rest.
+                **timeout_kw,
             )
+            if use_client_wait:
+                if transaction is None:
+                    rows = await await_bounded(rows_coro, rows_rem, timeout_message="Access check timed out")
+                else:
+                    rows = await asyncio.wait_for(rows_coro, timeout=rows_rem)
+            else:
+                rows = await rows_coro
             # Inside the same guard: an edition's ancestor read that fails is a check that could not answer.
-            rows = await with_ancestors(self, org_id, rows, scopes)
+            # Inside an explicit transaction the transaction's own limit applies, so do not reject a
+            # successful row read against the caller's timer (including when no ancestor scope is needed).
+            if use_client_wait:
+                anc_rem = remaining_timeout(deadline)
+                anc_coro = with_ancestors(self, org_id, rows, scopes)
+                if transaction is None:
+                    rows = await await_bounded(anc_coro, anc_rem, timeout_message="Access check timed out")
+                else:
+                    rows = await asyncio.wait_for(anc_coro, timeout=anc_rem)
+            else:
+                rows = await with_ancestors(self, org_id, rows, scopes)
         except NotImplementedError:
             raise
         except Exception as exc:
@@ -9026,6 +9065,7 @@ class IGraphDBProvider(ABC):
         record_ids: list[str],
         exact_record_ids: list[str],
         limit: int,
+        timeout: float | None = None,
     ) -> dict[str, list[dict[str, Any]]]:
         """What a selection below app level covers, read from the hierarchy alone.
 
@@ -9042,6 +9082,8 @@ class IGraphDBProvider(ABC):
         at most ``limit + 1`` entries, so the caller can tell a selection that
         is over the limit from one that is at it. ``truncated`` is true when the
         walk stopped before it could tell (the caller treats that as over).
+        ``timeout``, when set, bounds the backend hierarchy queries in seconds;
+        None keeps each backend's own limit.
         """
         raise NotImplementedError
 
@@ -9675,7 +9717,12 @@ class IGraphDBProvider(ABC):
         return list(access["by_connector"].get(connector_id) or [])
 
     async def get_gated_apps(
-        self, user_key: str, org_id: str, transaction: str | None = None,
+        self,
+        user_key: str,
+        org_id: str,
+        transaction: str | None = None,
+        *,
+        timeout: float | None = None,
     ) -> list[dict]:
         """The App documents of ``org_id`` this user passes the connector gate for."""
         raise NotImplementedError
@@ -9741,6 +9788,7 @@ class IGraphDBProvider(ABC):
         scope_connector_ids: frozenset[str] | None = None,
         scopes: Iterable[RowScope] = (),
         transaction: str | None = None,
+        timeout: float | None = None,
     ) -> dict[str, str]:
         """``{virtualRecordId: recordId}`` for the retrieved virtual record ids the
         user may read, by the batch access check (``check_access``). The record
@@ -9755,6 +9803,7 @@ class IGraphDBProvider(ABC):
             virtual_record_ids: Virtual record ids returned by a search.
             user_id: The ``userId`` field value, not the graph key.
             org_id: Tenant boundary.
+            timeout: Optional seconds limit forwarded to user lookup and ``check_access``.
 
         Returns:
             The readable subset. Empty means every id was denied.
@@ -9767,16 +9816,36 @@ class IGraphDBProvider(ABC):
         if not asked:
             return {}
         try:
-            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
+            deadline = deadline_after_timeout(timeout)
+            user_rem = remaining_timeout(deadline)
+            user_timeout_kw: dict[str, Any] = (
+                {"timeout": user_rem}
+                if user_rem is not None and accepts_timeout(self.get_user_by_user_id)
+                else {}
+            )
+            user = await run_with_read_timeout(
+                self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id, **user_timeout_kw),
+                user_rem,
+            )
+            rem = remaining_timeout(deadline)
+            user_key = (user or {}).get("id") or (user or {}).get("_key")
+            if not user_key:
+                return {}
         except Exception as exc:
             raise PermissionVerificationUnavailableError() from exc
-        user_key = (user or {}).get("id") or (user or {}).get("_key")
-        if not user_key:
-            return {}
-        check = await self.check_access(
-            user_key, org_id, virtual_record_ids=asked, indexed_only=True,
-            connector_ids=scope_connector_ids, scopes=scopes, transaction=transaction,
+        check_kw: dict[str, Any] = (
+            {"timeout": rem}
+            if rem is not None and accepts_timeout(self.check_access)
+            else {}
         )
+        try:
+            check = await self.check_access(
+                user_key, org_id, virtual_record_ids=asked, indexed_only=True,
+                connector_ids=scope_connector_ids, scopes=scopes, transaction=transaction,
+                **check_kw,
+            )
+        except TimeoutError as exc:
+            raise PermissionVerificationUnavailableError() from exc
         return dict(check.records_by_vrid)
 
     async def filter_nodes_with_permission_role(

@@ -20,7 +20,10 @@ from app.core.db.errors import ConnectionLost
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.retrieval.retrieval_service import RetrievalService
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
-from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.services.graph_db.interface.graph_db_provider import (
+    AccessCheck,
+    IGraphDBProvider,
+)
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from app.utils import chat_helpers
@@ -270,3 +273,71 @@ async def test_permission_role_filter_warning_does_not_carry_the_driver_text(bac
     provider = _provider(backend, rows_error=DriverError(SENTINEL))
     assert await provider.filter_nodes_with_permission_role([{"id": "n1"}], "ukey", "org-1") == set()
     assert _rendered(provider.logger.warning.call_args) == f"filter_nodes_with_permission_role: access check failed: {FIXED}"
+
+
+def _vrid_filter_provider(*, user=None, user_fn=None) -> tuple[Neo4jProvider, dict[str, object]]:
+    """Build a bare ``Neo4jProvider`` exercising ``IGraphDBProvider.filter_accessible_virtual_record_ids``."""
+    provider = Neo4jProvider.__new__(Neo4jProvider)
+    state: dict[str, object] = {"user_calls": 0, "check_calls": []}
+
+    async def get_user_by_user_id(user_id: str, raise_on_error: bool = False, org_id: str | None = None):  # noqa: ANN202
+        state["user_calls"] = int(state["user_calls"]) + 1  # type: ignore[arg-type]
+        if user_fn is not None:
+            return await user_fn(user_id, raise_on_error=raise_on_error, org_id=org_id)
+        return user if user is not None else {"_key": "uk1", "id": "uk1"}
+
+    async def check_access(user_key: str, org_id: str, **kwargs: object) -> AccessCheck:
+        calls = state["check_calls"]
+        assert isinstance(calls, list)
+        calls.append({"user_key": user_key, "org_id": org_id, **kwargs})
+        return AccessCheck(node_ids=frozenset({"rec1"}), records_by_vrid={"vr1": "rec1"})
+
+    provider.get_user_by_user_id = get_user_by_user_id
+    provider.check_access = check_access
+    return provider, state
+
+
+@pytest.mark.asyncio
+async def test_filter_accessible_virtual_record_ids_timeout_contract(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.graph_db.common import transaction_timeout as tt_mod
+
+    # Empty virtual record IDs return {} immediately even with zero timeout.
+    empty_provider, empty_state = _vrid_filter_provider()
+    assert await empty_provider.filter_accessible_virtual_record_ids([], "u1", "org-1", timeout=0.0) == {}
+    assert await empty_provider.filter_accessible_virtual_record_ids([""], "u1", "org-1", timeout=0.0) == {}
+    assert empty_state["user_calls"] == 0
+
+    # Zero timeout fails closed with PermissionVerificationUnavailableError preserving TimeoutError cause.
+    zero_provider, zero_state = _vrid_filter_provider()
+    with pytest.raises(PermissionVerificationUnavailableError) as zero_err:
+        await zero_provider.filter_accessible_virtual_record_ids(["vr1"], "u1", "org-1", timeout=0.0)
+    assert isinstance(zero_err.value.__cause__, TimeoutError)
+    assert zero_state["user_calls"] == 0
+    assert zero_state["check_calls"] == []
+
+    # Exhaustion during user lookup maps remaining-budget TimeoutError to PermissionVerificationUnavailableError.
+    clock = [100.0]
+    monkeypatch.setattr(tt_mod, "_monotonic", lambda: clock[0])
+
+    async def slow_user(*_args: object, **_kwargs: object) -> dict[str, str]:
+        clock[0] += 2.0
+        return {"_key": "uk1", "id": "uk1"}
+
+    exhausted_provider, exhausted_state = _vrid_filter_provider(user_fn=slow_user)
+    with pytest.raises(PermissionVerificationUnavailableError) as after_user_err:
+        await exhausted_provider.filter_accessible_virtual_record_ids(["vr1"], "u1", "org-1", timeout=1.0)
+    assert isinstance(after_user_err.value.__cause__, TimeoutError)
+    assert exhausted_state["check_calls"] == []
+
+    # Normal success forwards remaining positive timeout and scope to check_access.
+    clock[0] = 100.0
+    ok_provider, ok_state = _vrid_filter_provider(user_fn=slow_user)
+    res = await ok_provider.filter_accessible_virtual_record_ids(
+        ["vr1", "vr1"], "u1", "org-1", scope_connector_ids=frozenset({"app1"}), timeout=5.0,
+    )
+    assert res == {"vr1": "rec1"}
+    calls = ok_state["check_calls"]
+    assert isinstance(calls, list) and len(calls) == 1
+    assert calls[0]["timeout"] == pytest.approx(3.0)
+    assert calls[0]["connector_ids"] == frozenset({"app1"})
+    assert calls[0]["virtual_record_ids"] == ["vr1"]

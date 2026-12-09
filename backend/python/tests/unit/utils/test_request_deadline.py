@@ -69,3 +69,31 @@ def test_the_knowledge_hub_deadline_setting(monkeypatch: pytest.MonkeyPatch, raw
     else:
         monkeypatch.setenv("KNOWLEDGE_HUB_DEADLINE_SECONDS", raw)
     assert knowledge_hub_deadline_seconds() == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, 15.0),
+        ("", 15.0),
+        ("10", 10.0),
+        ("2.5", 2.5),
+        ("0", None),
+        ("-3", None),
+        ("soon", 15.0),
+        ("nan", 15.0),
+        ("inf", 15.0),
+        ("-inf", 15.0),
+    ],
+)
+def test_the_search_access_deadline_setting(
+    monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: float | None,
+) -> None:
+    from app.utils.request_deadline import search_access_deadline_seconds
+
+    if raw is None:
+        monkeypatch.delenv("SEARCH_ACCESS_DEADLINE_SECONDS", raising=False)
+    else:
+        monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", raw)
+
+    assert search_access_deadline_seconds() == expected

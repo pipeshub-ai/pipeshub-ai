@@ -17,7 +17,7 @@ from collections.abc import (
 )
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, ParamSpec, TypeVar
 
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
@@ -37,6 +37,7 @@ from app.config.constants.arangodb import (
     RecordTypes,
 )
 from app.config.constants.service import config_node_constants
+from app.core.db.errors import DbTimeout
 from app.core.org_context import spawn_in_request
 from app.edition import EXTRA_REQUEST_FILTER_KEYS
 from app.exceptions.fastapi_responses import Status
@@ -101,6 +102,14 @@ from app.modules.retrieval.source_diversity import (
     record_source,
 )
 from app.modules.transformers.blob_storage import BlobStorage
+from app.services.graph_db.arango.arango_http_client import (
+    ArangoQueryError,
+    describe_arango_error,
+)
+from app.services.graph_db.common.transaction_timeout import (
+    accepts_timeout,
+    is_neo4j_transaction_timeout,
+)
 from app.services.graph_db.interface.graph_db_provider import (
     ALLOWED_FILTER_KEYS,
     CONTAINER_SCOPE_FILTER_KEYS,
@@ -166,7 +175,14 @@ from app.utils.llm import (
     require_embeddings_placement,
 )
 from app.utils.query_instruction import instruct_query
+from app.utils.request_deadline import (
+    await_bounded,
+    search_access_deadline_seconds,
+    seconds_left,
+    track_detached_task,
+)
 from app.utils.stage_timer import nested_spans, span, spanned
+from app.utils.turn_memo import optional_turn_lookups
 from app.utils.user_lookup import get_caller_user
 from harness_core.knowledge.publications import (
     Publication,
@@ -178,6 +194,273 @@ from harness_core.knowledge.publications import (
 _user_cache: dict[tuple[str, str], tuple] = {}  # {(user_id, org_id): (user_data, timestamp)}
 USER_CACHE_TTL = 300  # 5 minutes
 MAX_USER_CACHE_SIZE = 1000  # Max number of users to keep in cache
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+_T = TypeVar("_T")
+
+# Maximum share of the outer request deadline access checks may claim before
+# failing fast so vector search and response formatting keep their budget.
+_ACCESS_DEADLINE_SHARE = 0.4
+# Share of the initial access budget given to a remembered record-ID lookup so
+# a slow/failing remembered scope leaves time for strict container recovery.
+_REMEMBERED_SCOPE_BUDGET_SHARE = 0.5
+# Minimum seconds still offered to post-vector hit verification even when scope
+# resolution used nearly all of the access budget (scaled for tiny budgets).
+_POST_VECTOR_CHECK_MIN_SECONDS = 2.0
+# Reserve before the request deadline when running post-vector hit checks.
+_RESPONSE_RESERVE_SECONDS = 1.0
+# Small bounded allowance for optional access-status notices so slow notice
+# reads never starve required hit verification or delay the response.
+_NOTICE_LOOKUP_TIMEOUT_SECONDS = 2.0
+# Minimum buffer left at the end of a narrowing pass for response finalization
+# so blocked notice lookups cancel before the pass timeout races the answer.
+_NOTICE_FINALIZE_RESERVE_SECONDS = 0.15
+
+
+@dataclass
+class _AccessBudget:
+    """Per-search wall-time budget shared by permission resolution and hit verification."""
+
+    total: float | None
+    deadline: float | None
+    cap_deadline: float | None = None
+    timed_out: bool = False
+    completed_answer: dict[str, Any] | None = None
+    post_vector_remaining: float | None = None
+
+    @classmethod
+    def from_request(cls, *, cap_seconds: float | None = None) -> "_AccessBudget":
+        configured = search_access_deadline_seconds()
+        now = time.monotonic()
+        cap_deadline = None if cap_seconds is None else now + max(0.0, cap_seconds)
+        if configured is None:
+            return cls(total=None, deadline=None, cap_deadline=cap_deadline)
+        outer = seconds_left()
+        effective_left = (
+            outer
+            if cap_seconds is None
+            else (cap_seconds if outer is None else min(outer, cap_seconds))
+        )
+        total = (
+            configured
+            if effective_left is None
+            else min(configured, max(0.0, effective_left * _ACCESS_DEADLINE_SHARE))
+        )
+        return cls(total=total, deadline=now + total, cap_deadline=cap_deadline)
+
+    def remaining_cap(self) -> float | None:
+        return None if self.cap_deadline is None else max(0.0, self.cap_deadline - time.monotonic())
+
+    def _bound_by_deadlines(self, left: float, *, with_reserve: bool = False) -> float:
+        now = time.monotonic()
+        if (req_left := seconds_left()) is not None:
+            reserve = min(_RESPONSE_RESERVE_SECONDS, max(0.0, req_left) * 0.25) if with_reserve else 0.0
+            left = min(left, max(0.0, req_left - reserve))
+        if self.cap_deadline is not None:
+            cap_left = self.cap_deadline - now
+            reserve = min(_RESPONSE_RESERVE_SECONDS, max(0.0, cap_left) * 0.25) if with_reserve else 0.0
+            left = min(left, max(0.0, cap_left - reserve))
+        return max(0.0, left)
+
+    def pre_vector_timeout(self) -> float | None:
+        if self.deadline is None:
+            return None
+        return self._bound_by_deadlines(max(0.0, self.deadline - time.monotonic()))
+
+    def post_vector_timeout(self) -> float | None:
+        if self.deadline is None or self.total is None:
+            return None
+        if self.post_vector_remaining is None:
+            floor = min(_POST_VECTOR_CHECK_MIN_SECONDS, self.total * 0.25)
+            # One shared post-vector permission-check allowance for the search:
+            # whatever remains of the primary access deadline, or one bounded floor
+            # once that deadline is spent. Time spent awaiting vector retries is not
+            # charged here; request and narrowing deadlines remain enforced below.
+            self.post_vector_remaining = max(max(0.0, self.deadline - time.monotonic()), floor)
+        return self._bound_by_deadlines(max(0.0, self.post_vector_remaining), with_reserve=True)
+
+    def spend_post_vector(self, elapsed: float) -> None:
+        if self.post_vector_remaining is not None and elapsed > 0.0:
+            self.post_vector_remaining = max(0.0, self.post_vector_remaining - elapsed)
+
+    def fallback_timeout(self) -> tuple[float | None, bool]:
+        """Return ``(allowance, bounded)`` for a ``query_failed`` record-id fallback.
+
+        When the local access deadline is enabled, uses ``pre_vector_timeout()``.
+        When disabled, derives a finite allowance from remaining request/pass deadlines
+        (minus response reserve), or returns ``(None, False)`` if no finite deadline exists.
+        """
+        if self.deadline is not None:
+            return self.pre_vector_timeout(), True
+        bounds: list[float] = []
+        if (req_left := seconds_left()) is not None:
+            reserve = min(_RESPONSE_RESERVE_SECONDS, max(0.0, req_left) * 0.25)
+            bounds.append(max(0.0, req_left - reserve))
+        if (cap_left := self.remaining_cap()) is not None:
+            reserve = min(_RESPONSE_RESERVE_SECONDS, max(0.0, cap_left) * 0.25)
+            bounds.append(max(0.0, cap_left - reserve))
+        if not bounds:
+            return None, False
+        return max(0.0, min(bounds)), True
+
+
+_ACCESS_BUDGET: contextvars.ContextVar[_AccessBudget | None] = contextvars.ContextVar(
+    "retrieval_access_budget", default=None,
+)
+_NOTICE_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "retrieval_notice_deadline", default=None,
+)
+_DEFER_UNAVAILABLE_NOTICE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "retrieval_defer_unavailable_notice", default=False,
+)
+
+
+def _mark_access_budget_timed_out(exc: BaseException | None = None) -> None:
+    """Record a pass-local access budget timeout without conflating non-timeout failures."""
+    if (budget := _ACCESS_BUDGET.get()) is None:
+        return
+    if exc is None or _caused_by_timeout(exc):
+        budget.timed_out = True
+
+
+def _caused_by_timeout(exc: BaseException) -> bool:
+    """Whether ``exc`` or anything in its ``__cause__`` chain is a wait or statement timeout.
+
+    A store's statement timeout reaches here wrapped more than once (``PermissionVerificationUnavailableError`` from a
+    provider error from ``DbTimeout``, Arango ``ArangoQueryError`` timeout, or Neo4j ``TransactionTimedOut*``), so the
+    whole chain is read; a chain that loops back on itself stops at the repeat."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if (
+            isinstance(current, (TimeoutError, DbTimeout))
+            or (isinstance(current, ArangoQueryError) and describe_arango_error(current)[1] == "timeout")
+            or is_neo4j_transaction_timeout(current)
+        ):
+            return True
+        seen.add(id(current))
+        current = current.__cause__
+    return False
+
+
+@contextmanager
+def _access_budget_scope(*, fresh: bool = False, cap_seconds: float | None = None) -> Iterator[_AccessBudget | None]:
+    """Bind one ``_AccessBudget`` for the current search if none is already open."""
+    if not fresh and (existing := _ACCESS_BUDGET.get()) is not None:
+        yield existing
+        return
+    budget = _AccessBudget.from_request(cap_seconds=cap_seconds)
+    token = _ACCESS_BUDGET.set(budget)
+    try:
+        yield budget
+    finally:
+        _ACCESS_BUDGET.reset(token)
+
+
+def _with_access_budget(fn: Callable[_P, Awaitable[_R]]) -> Callable[_P, Awaitable[_R]]:
+    """Bind one ``_AccessBudget`` for ``fn`` without changing its qualified log function name."""
+
+    @functools.wraps(fn)
+    async def wrapped(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with _access_budget_scope():
+            return await fn(*args, **kwargs)
+
+    return wrapped
+
+
+@contextmanager
+def _access_timeout_as_unavailable(*, charge_post_vector: bool = False) -> Iterator[None]:
+    """Map an access-wait ``TimeoutError`` to ``PermissionVerificationUnavailableError``."""
+    started = time.monotonic() if charge_post_vector else 0.0
+    try:
+        yield
+    except TimeoutError as exc:
+        _mark_access_budget_timed_out()
+        raise PermissionVerificationUnavailableError("Permission verification timed out") from exc
+    except PermissionVerificationUnavailableError as exc:
+        _mark_access_budget_timed_out(exc)
+        raise
+    finally:
+        if charge_post_vector and (budget := _ACCESS_BUDGET.get()) is not None:
+            budget.spend_post_vector(time.monotonic() - started)
+
+
+def _require_post_vector_access(
+    asked: Collection[str],
+    target: Any,  # noqa: ANN401
+    *,
+    via: search_trace.Via = "check",
+    form: search_trace.Form = "vrid",
+    nodes: Iterable[str] = (),
+) -> tuple[dict[str, float], dict[str, float]]:
+    """Return ``(provider_timeout_kw, watch_timeout_kw)`` or fail closed when exhausted."""
+    budget = _ACCESS_BUDGET.get()
+    if budget is None:
+        return {}, {}
+    limit = budget.post_vector_timeout()
+    if limit is None:
+        return {}, {}
+    if limit <= 0.0:
+        _mark_access_budget_timed_out()
+        if asked:
+            search_trace.note_access_check(
+                asked, (), unavailable=True, via=via, form=form, nodes=nodes, issued=False,
+            )
+        raise PermissionVerificationUnavailableError("Permission verification budget exhausted")
+    provider_kw = {"timeout": limit} if accepts_timeout(target) else {}
+    return provider_kw, {"timeout": limit}
+
+
+async def _run_access_call(
+    call: Callable[[dict[str, float]], Awaitable[_T]],
+    target: Any = None,  # noqa: ANN401
+    *,
+    post_vector: bool = False,
+    budget_share: float | None = None,
+) -> _T:
+    """Await ``call(timeout_kw)`` within the active access budget, failing closed on timeout."""
+    budget = _ACCESS_BUDGET.get()
+    if budget is None:
+        return await call({})
+    limit = budget.post_vector_timeout() if post_vector else budget.pre_vector_timeout()
+    if limit is None:
+        return await call({})
+    if limit <= 0.0:
+        _mark_access_budget_timed_out()
+        raise PermissionVerificationUnavailableError("Permission verification budget exhausted")
+    if budget_share is not None:
+        limit = min(limit, limit * budget_share)
+    timeout_kw = {"timeout": limit} if target is None or accepts_timeout(target) else {}
+    with _access_timeout_as_unavailable(charge_post_vector=post_vector):
+        return await await_bounded(
+            call(timeout_kw),
+            limit,
+            timeout_message="Permission verification timed out",
+            task_pool=_BACKGROUND_ACCESS_TASKS,
+        )
+
+
+def _notice_timeout() -> float:
+    """Separate bounded allowance for optional access-status notices, independent of SEARCH_ACCESS_DEADLINE_SECONDS."""
+    now = time.monotonic()
+    bounds: list[float] = []
+    if (notice_deadline := _NOTICE_DEADLINE.get()) is not None:
+        bounds.append(max(0.0, notice_deadline - now))
+    if (req_left := seconds_left()) is not None:
+        reserve = min(_RESPONSE_RESERVE_SECONDS, max(0.0, req_left) * 0.25)
+        bounds.append(max(0.0, req_left - reserve))
+    budget = _ACCESS_BUDGET.get()
+    if budget is not None and (cap_left := budget.remaining_cap()) is not None:
+        reserve = min(_RESPONSE_RESERVE_SECONDS, max(_NOTICE_FINALIZE_RESERVE_SECONDS, cap_left * 0.25))
+        bounds.append(max(0.0, cap_left - reserve))
+    if bounds:
+        return max(0.0, min(_NOTICE_LOOKUP_TIMEOUT_SECONDS, *bounds))
+    return _NOTICE_LOOKUP_TIMEOUT_SECONDS
+
+
+_BACKGROUND_ACCESS_TASKS: set[asyncio.Task[Any]] = set()
+_BACKGROUND_NOTICE_TASKS: set[asyncio.Task[Any]] = set()
 
 
 if TYPE_CHECKING:
@@ -203,9 +486,10 @@ _NARROWING_REQUEST_SECONDS = 30.0
 class _ChunkSink(dict):
     """Receives the edition's chunked narrowing from the first run (``sink["narrowing"] = plan``) and says so, so the caller can put that run under the deadline."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, deadline: float | None = None) -> None:
         super().__init__()
         self.chunked = asyncio.Event()
+        self.deadline = deadline
 
     def __setitem__(self, key: Any, value: Any) -> None:  # noqa: ANN401
         super().__setitem__(key, value)
@@ -473,6 +757,9 @@ SEARCH_DEGRADED_MESSAGE = (
 # this service does not know).
 SEARCH_PARTIAL_MESSAGE = (
     "Part of this search could not run in full, so this search may have missed documents."
+)
+SEARCH_NARROWING_CUTOFF_MESSAGE = (
+    "This search did not finish before its time limit, so it may have missed documents."
 )
 _OUT_OF_TIME_REASONS = frozenset({"timeout", "admission", "overload"})
 # Flagged but complete: with the bit index off pgvector reads exactly (or the index with a deeper rerank), and misses nothing a full search finds.
@@ -1036,79 +1323,161 @@ class RetrievalService:
         An edition's narrowing whose ids do not fit one query (``VectorNarrowing.chunks``) makes this run the search once per chunk, inside one deadline
         (``NARROWING_REQUEST_SECONDS``), and merge the answers; each chunk is a full search under the same permission filter."""
         started = time.monotonic()
-        sink = _ChunkSink()
+        deadline = started + _NARROWING_REQUEST_SECONDS
+        sink = _ChunkSink(deadline=deadline)
         args = (queries, user_id, org_id, filter_groups, limit, virtual_record_ids_from_tool)
         opts = {"knowledge_search": knowledge_search, "time_range": time_range, "caller_user_id": caller_user_id,
                 "code_vector_scope": code_vector_scope,
                 # Only when set, so a search without it makes the calls it always made.
                 **({"evidence_for": evidence_for} if evidence_for else {})}
-        deadline = started + _NARROWING_REQUEST_SECONDS
         # The first chunk runs inside the same deadline as the others, but only once the narrowing is known to be chunked (the sink says so):
         # a search without chunks keeps its own timing.
         first_run = spawn_in_request(self._search_with_filters_once(*args, **opts, _chunk_sink=sink), name="narrowing-first-chunk")
         chunked = spawn_in_request(sink.chunked.wait(), name="narrowing-chunked")
+        timed_out_first = False
         try:
             await asyncio.wait({first_run, chunked}, return_when=asyncio.FIRST_COMPLETED)
             if not first_run.done():
-                await asyncio.wait({first_run}, timeout=max(deadline - time.monotonic(), 0.0))
+                first_remaining = max(deadline - time.monotonic(), 0.0)
+                if first_remaining > 0.0:
+                    await asyncio.wait({first_run}, timeout=first_remaining)
+                if not first_run.done():
+                    timed_out_first = True
         finally:
             chunked.cancel()
             if not first_run.done():
                 first_run.cancel()
-                await asyncio.gather(first_run, return_exceptions=True)
-        if first_run.cancelled():
-            # The first chunk did not finish inside the deadline: the search was cut, not empty, and the answer says so.
-            return {**self._create_empty_response(
-                "The search did not finish in time. Please try again.", Status.EMPTY_RESPONSE,
-            ), "narrowingIncomplete": True}
-        first = first_run.result()
+                if timed_out_first:
+                    track_detached_task(first_run)
+                else:
+                    await asyncio.gather(first_run, return_exceptions=True)
+        if timed_out_first or first_run.cancelled():
+            completed = sink.get("completed_answer")
+            if completed is not None and sink.get("narrowing") is not None:
+                first = completed
+            else:
+                # The first chunk did not finish inside the deadline: the search was cut, not empty, and the answer says so.
+                return {**self._create_empty_response(
+                    "The search did not finish in time. Please try again.", Status.EMPTY_RESPONSE,
+                ), "narrowingIncomplete": True, "narrowingIncompleteReason": "cutoff"}
+        else:
+            first = first_run.result()
         plan = sink.get("narrowing")
         if plan is None:
             return first
+
+        def _pass_remaining() -> float:
+            left = deadline - time.monotonic()
+            if (req_left := seconds_left()) is not None:
+                # Leave a small reserve before the request deadline so verified hits can be merged and returned.
+                reserve = min(_RESPONSE_RESERVE_SECONDS, max(0.0, req_left) * 0.25)
+                left = min(left, max(0.0, req_left - reserve))
+            return left
+
+        def _has_verified_hits(responses: list[dict[str, Any]]) -> bool:
+            return any(
+                r.get("status") == Status.SUCCESS.value and bool(r.get("searchResults"))
+                for r in responses
+            )
+
+        def _finish_narrowing(selected: dict[str, Any], *, cutoff: bool = False) -> dict[str, Any]:
+            if selected.get("status") == Status.PERMISSION_CHECK_UNAVAILABLE.value:
+                degraded_notice.note_access([{"code": "check_unavailable"}])
+                return selected
+            if not cutoff:
+                return selected
+            existing = selected.get("searchIncomplete")
+            note = (
+                f"{existing} {SEARCH_NARROWING_CUTOFF_MESSAGE}"
+                if isinstance(existing, str) and existing and SEARCH_NARROWING_CUTOFF_MESSAGE not in existing
+                else (existing if isinstance(existing, str) and existing else SEARCH_NARROWING_CUTOFF_MESSAGE)
+            )
+            return {
+                **selected,
+                "narrowingIncomplete": True,
+                "narrowingIncompleteReason": "cutoff",
+                "searchIncomplete": note,
+            }
+
+        async def _run_pass(narrowing_arg: VectorNarrowing, pass_budget: float) -> tuple[dict[str, Any], bool]:
+            # Each later chunk/fusion pass gets a fresh access budget bounded by the remaining narrowing and request time.
+            # Defer publishing check_unavailable to the shared chat turn until the outer narrowing loop selects the answer.
+            defer_token = _DEFER_UNAVAILABLE_NOTICE.set(True)
+            try:
+                with _access_budget_scope(fresh=True, cap_seconds=pass_budget) as budget:
+                    try:
+                        answer = await await_bounded(
+                            self._search_with_filters_once(*args, **opts, _narrowing=narrowing_arg),
+                            pass_budget,
+                            timeout_message="Narrowing pass timed out",
+                        )
+                        return answer, bool(budget is not None and budget.timed_out)
+                    except TimeoutError:
+                        if budget is not None and budget.completed_answer is not None:
+                            return budget.completed_answer, False
+                        raise
+            finally:
+                _DEFER_UNAVAILABLE_NOTICE.reset(defer_token)
+
         size = DEFAULT_SEARCH_LIMIT if limit is None else limit
         answers = [first]
         cut = False
         rest = plan.alternatives[1:] if plan.alternatives else [dataclasses.replace(plan, values=chunk, chunks=[]) for chunk in plan.chunks[1:]]
         for narrowing in rest:
-            remaining = deadline - time.monotonic()
+            remaining = _pass_remaining()
             if remaining <= 0:
                 cut = True
                 break
             try:
-                answers.append(await asyncio.wait_for(
-                    self._search_with_filters_once(*args, **opts, _narrowing=narrowing), timeout=remaining,
-                ))
-            except asyncio.TimeoutError:
+                answer, budget_timed_out = await _run_pass(narrowing, remaining)
+            except TimeoutError:
                 cut = True                              # one slow chunk is bounded by what is left of the deadline
                 break
+            if (
+                answer.get("status") == Status.PERMISSION_CHECK_UNAVAILABLE.value
+                and budget_timed_out
+                and _has_verified_hits(answers)
+            ):
+                cut = True
+                break
+            answers.append(answer)
         # The first stage's depth, as each run widened its own limit to it: the reranker is to see every readable passage found.
         evidence = next((a["evidencePlan"] for a in answers if a.get("evidencePlan") is not None), None)
         if evidence is not None:
             size = max(size, evidence.search_limit)
         merged = merge_chunk_responses(answers, size, incomplete=cut)
+        if cut:
+            return _finish_narrowing(merged, cutoff=True)
         candidates = candidate_virtual_ids(answers, _NARROWING_FUSE_CANDIDATES)
         # Only a record-level narrowing can be fused by the records the chunks found; any other key would lose its own condition. Alternatives are fused too:
         # each of their keys is a field every point of a virtual record carries alike (see VectorNarrowing.alternatives), so the points of the records they
         # found all meet the alternative that found them.
         if candidates is None or (plan.key != "virtualRecordId" and not plan.alternatives) or merged.get("status") != Status.SUCCESS.value:
-            return merged
+            return _finish_narrowing(merged)
         # The chunks' scores do not compare when the fusion is rank based: the records they found are searched ONCE together, so the dense and the sparse ranks are
         # fused over all of them in one query (the one-query answer).
-        remaining = deadline - time.monotonic()
+        remaining = _pass_remaining()
         if remaining <= 0:
-            return {**merged, "narrowingIncomplete": True}
+            return _finish_narrowing(merged, cutoff=True)
         try:
-            final = await asyncio.wait_for(
-                self._search_with_filters_once(
-                    *args, **opts, _narrowing=dataclasses.replace(plan, key="virtualRecordId", values=candidates, chunks=[], alternatives=[]),
-                ), timeout=remaining,
+            final, final_timed_out = await _run_pass(
+                dataclasses.replace(plan, key="virtualRecordId", values=candidates, chunks=[], alternatives=[]),
+                remaining,
             )
-        except asyncio.TimeoutError:
-            return {**merged, "narrowingIncomplete": True}
+        except TimeoutError:
+            return _finish_narrowing(merged, cutoff=True)
+        if (
+            final.get("status") == Status.PERMISSION_CHECK_UNAVAILABLE.value
+            and final_timed_out
+            and _has_verified_hits([merged])
+        ):
+            return _finish_narrowing(merged, cutoff=True)
         if final.get("status") != Status.SUCCESS.value:
-            return join_flags(merged, final) if final.get("status") in (Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value) else final
-        return join_flags(final, merged)
+            selected = join_flags(merged, final) if final.get("status") in (Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value) else final
+            return _finish_narrowing(selected)
+        return _finish_narrowing(join_flags(final, merged))
 
+    @_with_access_budget
     async def _search_with_filters_once(
         self,
         queries: list[str],
@@ -1124,10 +1493,9 @@ class RetrievalService:
         code_vector_scope: str | None = None,
         evidence_for: str | None = None,
         _narrowing: VectorNarrowing | None = None,
-        _chunk_sink: dict[str, Any] | None = None,
+        _chunk_sink: _ChunkSink | None = None,
     ) -> dict[str, Any]:
         """One search; ``_narrowing`` stands in for the edition's, and ``_chunk_sink`` receives a chunked narrowing (this run takes its first chunk)."""
-
         try:
             # Get accessible records
             if not self.graph_provider:
@@ -1207,6 +1575,8 @@ class RetrievalService:
                         # the scope and try that once.
                         narrow_access_memo.forget(memo_key)
                         remembered = False
+                        if (budget := _ACCESS_BUDGET.get()) is not None:
+                            budget.timed_out = False
                         log_failure(self.logger, "search.remembered_scope_unreadable", exc, include_error_text=False)
                         containers, accessible_virtual_id_to_record_id, user = (
                             await self._resolve_search_scope(user_id, org_id, filters, time_range)
@@ -1226,23 +1596,56 @@ class RetrievalService:
                             await self._resolve_search_scope(user_id, org_id, filters, time_range)
                         )
             except PermissionVerificationUnavailableError as exc:
+                _mark_access_budget_timed_out(exc)
                 log_failure(self.logger, "search.access_unreadable", exc, include_error_text=False)
                 return self._create_empty_response(
                     PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE
                 )
             use_containers = containers is not None
             search_trace.note_path("container" if use_containers else "record_id", memo=remembered)
-            # The connectors this search reached, on either path: what a notice may be about.
-            notice_apps = await self._notice_apps(
-                await self._notice_app_ids(containers, user, org_id, filters), user_id, org_id
-            )
+            # Optional access notices are resolved lazily so they neither consume
+            # the permission-check budget nor run before required hit verification.
+            notice_apps_cache: list[dict[str, Any]] | None = None
 
-            def nothing_found(message: str, status: Status = Status.ACCESSIBLE_RECORDS_NOT_FOUND) -> dict[str, Any]:
-                response = self._create_empty_response(message, status)
-                if notices := access_status.notices(notice_apps, empty=True):
+            async def _get_notice_apps() -> list[dict[str, Any]]:
+                nonlocal notice_apps_cache
+                if notice_apps_cache is None:
+                    budget = _notice_timeout()
+                    if budget is not None and budget <= 0.0:
+                        notice_apps_cache = []
+                        return notice_apps_cache
+                    token = _NOTICE_DEADLINE.set(None if budget is None else time.monotonic() + budget)
+                    try:
+                        notice_apps_cache = await self._notice_apps(
+                            await self._notice_app_ids(containers, user, org_id, filters), user_id, org_id
+                        )
+                    finally:
+                        _NOTICE_DEADLINE.reset(token)
+                return notice_apps_cache
+
+            async def _with_optional_notices(
+                response: dict[str, Any],
+                *,
+                target_plan: _QueryPlan | None = None,
+                is_empty: bool = False,
+            ) -> dict[str, Any]:
+                if (active_budget := _ACCESS_BUDGET.get()) is not None:
+                    active_budget.completed_answer = response
+                if _chunk_sink is not None and _chunk_sink.get("narrowing") is not None:
+                    _chunk_sink["completed_answer"] = response
+                notice_apps = await _get_notice_apps()
+                notices = access_status.notices(notice_apps, empty=is_empty)
+                if target_plan is not None:
+                    target_plan.access_apps = notice_apps
+                    target_plan.access_notices = notices
+                if notices:
                     degraded_notice.note_access(notices)
                     response["accessNotices"] = notices
                 return response
+
+            async def nothing_found(message: str, status: Status = Status.ACCESSIBLE_RECORDS_NOT_FOUND) -> dict[str, Any]:
+                response = self._create_empty_response(message, status)
+                return await _with_optional_notices(response, is_empty=True)
 
             # Under container scoping the accessible map is not built up front —
             # it is the *output* of adjudicating what the search returned. So
@@ -1253,11 +1656,13 @@ class RetrievalService:
             # fault. The container leg states the same condition, so it matches.
             if use_containers:
                 if containers.is_empty:
+                    response = await nothing_found(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE)
                     self.logger.warning(f"No accessible containers for user {user_id} and org {org_id}")
-                    return nothing_found(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE)
+                    return response
             elif not accessible_virtual_id_to_record_id:
+                response = await nothing_found(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE)
                 self.logger.warning(f"No accessible documents found for user {user_id} and org {org_id}")
-                return nothing_found(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE)
+                return response
 
             # The entity filter runs inside the permission scope: what it matches in
             # records this user cannot read must change neither the answer nor "too broad".
@@ -1273,15 +1678,12 @@ class RetrievalService:
                     entity_filtered = True
                     virtual_record_ids_from_tool = _narrow_virtual_ids(virtual_record_ids_from_tool, entity_vids)
                     if not virtual_record_ids_from_tool:
-                        return nothing_found(ENTITY_FILTER_NO_MATCH_MESSAGE, Status.EMPTY_RESPONSE)
+                        return await nothing_found(ENTITY_FILTER_NO_MATCH_MESSAGE, Status.EMPTY_RESPONSE)
 
             plan = _QueryPlan()
             plan.fill_after_check = evidence_plan is not None
-            plan.access_apps = notice_apps
-            plan.access_notices = access_status.notices(notice_apps)
-            degraded_notice.note_access(plan.access_notices)
 
-            def empty(message: str, status: Status) -> dict[str, Any]:
+            async def empty(message: str, status: Status) -> dict[str, Any]:
                 if entity_filtered and status in (Status.EMPTY_RESPONSE, Status.ACCESSIBLE_RECORDS_NOT_FOUND):
                     message, status = ENTITY_FILTER_NO_MATCH_MESSAGE, Status.EMPTY_RESPONSE
                 response = self._create_empty_response(message, status)
@@ -1295,12 +1697,9 @@ class RetrievalService:
                     response["searchDegraded"] = True
                 if plan.narrowing_incomplete:
                     response["narrowingIncomplete"] = True
+                    response["narrowingIncompleteReason"] = "coarser"
                 # Nothing found: a syncing connector is now worth saying, whatever its history.
-                notices = access_status.notices(plan.access_apps, empty=True)
-                if notices:
-                    degraded_notice.note_access(notices)
-                    response["accessNotices"] = notices
-                return response
+                return await _with_optional_notices(response, target_plan=plan, is_empty=True)
 
             # Graph key for KH permission_role checks (Location trails).
             user_key = (user.get("_key") or user.get("id")) if user else None
@@ -1325,6 +1724,16 @@ class RetrievalService:
                     if narrowing is not None and (narrowing.chunks or narrowing.alternatives):
                         if _chunk_sink is not None:
                             _chunk_sink["narrowing"] = narrowing
+                            # Once chunking is known, cap this pass's optional notices against the narrowing deadline.
+                            if (
+                                _chunk_sink.deadline is not None
+                                and (active_budget := _ACCESS_BUDGET.get()) is not None
+                            ):
+                                active_budget.cap_deadline = (
+                                    _chunk_sink.deadline
+                                    if active_budget.cap_deadline is None
+                                    else min(active_budget.cap_deadline, _chunk_sink.deadline)
+                                )
                         # The whole narrowing's flag marks the first answer (every answer's flag reaches the merged one); it is not folded into the first
                         # alternative, whose own condition must stay as it is: an incomplete condition that names nothing is not applied at all.
                         whole_incomplete = narrowing.incomplete
@@ -1332,7 +1741,7 @@ class RetrievalService:
                 plan.narrowing_incomplete = bool(narrowing is not None and (narrowing.incomplete or whole_incomplete))
                 if narrowing is not None and not narrowing.incomplete and not narrowing.values:
                     # What the edition narrows to names nothing: no vector query, and the answer of a search that matched nothing.
-                    return empty(
+                    return await empty(
                         "No relevant documents found for your search query. Try using different keywords or broader search terms.",
                         Status.EMPTY_RESPONSE,
                     )
@@ -1341,7 +1750,7 @@ class RetrievalService:
                 code_vector_scope=code_vector_scope,
             )
             if permission_filter is None:
-                return empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
+                return await empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
             filter, scope_virtual_ids = permission_filter
             if use_containers and self._planner is not None and self.vector_db_service.supports_scope_filter:
                 plan.scope_filter, plan.served_exact = await self._planner.plan_exact(org_id, user_key)
@@ -1406,6 +1815,7 @@ class RetrievalService:
                             # Nothing was admitted to keep: report the failure as
                             # the record-id path would, never as "no match".
                             if isinstance(exc, PermissionVerificationUnavailableError):
+                                _mark_access_budget_timed_out(exc)
                                 log_failure(self.logger, "search.access_unreadable", exc, include_error_text=False)
                                 return self._create_empty_response(
                                     PERMISSION_CHECK_UNAVAILABLE_MESSAGE,
@@ -1416,6 +1826,9 @@ class RetrievalService:
                         replacement = None
                         plan.failed_collections, plan.collections_searched = kept_failed, kept_searched
                         plan.degraded, plan.degraded_reasons = kept_partial
+                        if isinstance(exc, PermissionVerificationUnavailableError) or _caused_by_timeout(exc):
+                            plan.degraded = True
+                            plan.degraded_reasons.add("permission_check_incomplete")
                     if replacement is None:
                         search_results, accessible_virtual_id_to_record_id = adjudicated
                     elif replacement.empty_scope:
@@ -1424,7 +1837,7 @@ class RetrievalService:
                         # org-wide search. What the access check admitted stands.
                         plan.degraded, plan.degraded_reasons = kept_partial
                         if not search_results:
-                            return empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
+                            return await empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
                     elif not replacement.results:
                         # The record list over-admits (RESTRICTED pages, a revoked
                         # grant still cached), so its search can be denied
@@ -1485,6 +1898,7 @@ class RetrievalService:
                     if plan.fill_after_check:
                         search_results = search_results[:limit]
                 except Exception as exc:
+                    _mark_access_budget_timed_out(exc)
                     log_failure(self.logger, "search.hit_check_failed", exc, include_error_text=False)
                     return self._create_empty_response(
                         "Could not verify document permissions right now. "
@@ -1494,7 +1908,7 @@ class RetrievalService:
 
             if not search_results:
                 self.logger.debug("No search results found")
-                return empty("No relevant documents found for your search query. Try using different keywords or broader search terms.", Status.EMPTY_RESPONSE)
+                return await empty("No relevant documents found for your search query. Try using different keywords or broader search terms.", Status.EMPTY_RESPONSE)
 
             plain_points: set[Any] = set()
             if diversity is not None:
@@ -1553,7 +1967,7 @@ class RetrievalService:
             self.logger.debug(f"Vector DB returned {len(returned_virtual_record_ids)} unique virtualRecordIds")
 
             if not returned_virtual_record_ids:
-                return empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
+                return await empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
 
             # Resolve only the permission-verified recordIds for the returned virtual IDs.
             # This prevents cross-connector leakage: if multiple connectors share the same
@@ -1572,7 +1986,7 @@ class RetrievalService:
 
             if not fetched_records:
                 self.logger.error("Failed to fetch records by record IDs")
-                return empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
+                return await empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
 
             # Resolve the viewer's email here, before the maps below start sharing
             # these dicts: `virtual_to_record_map` reaches the citation builders via
@@ -1620,7 +2034,7 @@ class RetrievalService:
             unique_record_ids = {r.get("_key") for r in virtual_to_record_map.values() if r}
 
             if not unique_record_ids:
-                return empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
+                return await empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
             self.logger.info(f"Unique record IDs count: {len(unique_record_ids)}")
 
             file_record_ids_to_fetch = []
@@ -1792,23 +2206,35 @@ class RetrievalService:
                     if not rids:
                         return {}
 
-                    # A connected app's limit trims the trail to what it shares;
-                    # past it, the trail names nothing rather than everything.
-                    try:
-                        limit_scope = await connection_bound_scope(
-                            self.graph_provider, user_key or "", org_id, filter_groups,
-                        )
-                    except Exception as limit_exc:
-                        self.logger.warning("fetch_locations: limit unresolved — %s", limit_exc)
+                    limit = _notice_timeout()
+                    if limit <= 0.0:
                         return {}
 
-                    result = await resolve_ancestor_locations(
-                        rids,
-                        graph_provider=self.graph_provider,
-                        org_id=org_id,
-                        user_key=user_key or "",
-                        record_docs=record_id_to_record_map,
-                        connection_limit=limit_scope,
+                    async def _resolve() -> dict[str, str]:
+                        # A connected app's limit trims the trail to what it shares;
+                        # past it, the trail names nothing rather than everything.
+                        try:
+                            limit_scope = await connection_bound_scope(
+                                self.graph_provider, user_key or "", org_id, filter_groups,
+                            )
+                        except Exception as limit_exc:
+                            self.logger.warning("fetch_locations: limit unresolved — %s", limit_exc)
+                            return {}
+
+                        return await resolve_ancestor_locations(
+                            rids,
+                            graph_provider=self.graph_provider,
+                            org_id=org_id,
+                            user_key=user_key or "",
+                            record_docs=record_id_to_record_map,
+                            connection_limit=limit_scope,
+                        )
+
+                    result = await await_bounded(
+                        _resolve(),
+                        limit,
+                        timeout_message="Location enrichment timed out",
+                        task_pool=_BACKGROUND_NOTICE_TASKS,
                     )
                     self.logger.debug(
                         "fetch_locations: %d/%d trails resolved",
@@ -1816,6 +2242,9 @@ class RetrievalService:
                         len(rids),
                     )
                     return result
+                except TimeoutError as loc_exc:
+                    log_failure(self.logger, "search.location_timed_out", loc_exc, include_error_text=False)
+                    return {}
                 except Exception as loc_exc:
                     self.logger.warning("fetch_locations: skipped — %s", loc_exc, exc_info=True)
                     return {}
@@ -1995,9 +2424,7 @@ class RetrievalService:
                     response_data["searchDegraded"] = True
                 if plan.narrowing_incomplete:
                     response_data["narrowingIncomplete"] = True
-                if plan.access_notices:
-                    response_data["accessNotices"] = plan.access_notices
-
+                    response_data["narrowingIncompleteReason"] = "coarser"
                 # Add KB filtering info to response if KB filtering was applied
                 if kb_ids:
                     response_data["appliedFilters"] = {
@@ -2006,9 +2433,9 @@ class RetrievalService:
                     }
 
                 classify_on_first_use_later(response_data, org_id, self.config_service, self.logger)
-                return response_data
+                return await _with_optional_notices(response_data, target_plan=plan)
             else:
-                return empty("No relevant documents found for your search query. Try using different keywords or broader search terms.", Status.EMPTY_RESPONSE)
+                return await empty("No relevant documents found for your search query. Try using different keywords or broader search terms.", Status.EMPTY_RESPONSE)
         except VectorSearchUnavailableError as exc:
             self.logger.error("Filtered search could not reach the vector store: %s", exc)
             return self._create_empty_response(
@@ -2020,9 +2447,9 @@ class RetrievalService:
         except VectorDBEmptyError:
             self.logger.error("VectorDBEmptyError")
             return self._create_empty_response(
-                    "No records indexed yet. Please upload documents or enable connectors to index content",
-                    Status.VECTOR_DB_EMPTY,
-                )
+                "No records indexed yet. Please upload documents or enable connectors to index content",
+                Status.VECTOR_DB_EMPTY,
+            )
         except ValueError as e:
             self.logger.error("Filtered search failed with a ValueError: %s", e, exc_info=True)
             return self._create_empty_response("Unexpected server error during search.", Status.ERROR)
@@ -2072,9 +2499,13 @@ class RetrievalService:
                 "publications.caller_unresolved orgId=%s choice=empty_scope", org_id
             )
             return _PublicationScope({}, {})
+        excluded = await _run_access_call(
+            lambda _: self._excluded_demo_apps(audience_user, org_id),
+            target=self._excluded_demo_apps,
+        )
         caller_own = await self._get_accessible_virtual_ids_task(
             audience_user, org_id, filters, self.graph_provider, time_range=time_range,
-            exclude_app_ids=await self._excluded_demo_apps(audience_user, org_id),
+            exclude_app_ids=excluded,
         )
         return _PublicationScope(published, caller_own)
 
@@ -2088,7 +2519,10 @@ class RetrievalService:
     ) -> tuple[dict[str, str], dict[str, Any] | None, dict[str, Publication]]:
         """The record-id path with the union (or the caller's bound) applied: exact, so the vector filter is
         built from exactly what the principal may see."""
-        excluded = await self._excluded_demo_apps(user_id, org_id)
+        excluded = await _run_access_call(
+            lambda _: self._excluded_demo_apps(user_id, org_id),
+            target=self._excluded_demo_apps,
+        )
         own, user = await asyncio.gather(
             self._get_accessible_virtual_ids_task(
                 user_id, org_id, filters, self.graph_provider, time_range=time_range,
@@ -2207,15 +2641,20 @@ class RetrievalService:
             match = await resolver.match(org_id, raw)
             if match.error == TOO_BROAD_MESSAGE:
                 if accessible is None:
+                    excluded = await _run_access_call(
+                        lambda _: self._excluded_demo_apps(user_id, org_id),
+                        target=self._excluded_demo_apps,
+                    )
                     accessible = await self._get_accessible_virtual_ids_task(
                         user_id, org_id, filters, self.graph_provider, time_range=time_range,
-                        exclude_app_ids=await self._excluded_demo_apps(user_id, org_id),
+                        exclude_app_ids=excluded,
                     )
                 match = await resolver.match(org_id, raw, within=list(dict.fromkeys(accessible.values())))
         except EntityFilterUnavailableError as exc:
             log_failure(self.logger, "search.entity_filter_unavailable", exc, include_error_text=False)
             return None, self._create_empty_response(ENTITY_FILTER_UNAVAILABLE_MESSAGE, Status.ERROR)
         except PermissionVerificationUnavailableError as exc:
+            _mark_access_budget_timed_out(exc)
             log_failure(self.logger, "search.access_unreadable", exc, include_error_text=False)
             return None, self._create_empty_response(PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE)
         if match.error:
@@ -2238,27 +2677,33 @@ class RetrievalService:
         record must lie in (the selection, and an agent's or project's
         allow-list), or the response to return when there is nothing to search.
         """
-        user = await self._get_user_cached(user_id, org_id)
-        user_key = (user.get("_key") or user.get("id")) if user else None
-        if not user_key:
-            return self._create_empty_response(
-                PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE
-            )
         requested = {key: filters.get(key) for key in CONTAINER_SCOPE_FILTER_KEYS}
         requested.update(scope_request)
         try:
-            selection, scopes = await resolve_request_scopes(
-                self.graph_provider, user_key, org_id, requested,
-            )
-            if selection is not None:
-                if selection.is_empty:
-                    return self._create_empty_response(SELECTION_EMPTY_MESSAGE, Status.SELECTION_EMPTY)
-                await require_membership_ready(self.graph_provider, selection)
+            with span("access"):
+                user = await self._get_user_cached(user_id, org_id)
+                user_key = (user.get("_key") or user.get("id")) if user else None
+                if not user_key:
+                    return self._create_empty_response(
+                        PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE
+                    )
+                selection, scopes = await _run_access_call(
+                    lambda kw: resolve_request_scopes(self.graph_provider, user_key, org_id, requested, **kw),
+                    target=resolve_request_scopes,
+                )
+                if selection is not None:
+                    if selection.is_empty:
+                        return self._create_empty_response(SELECTION_EMPTY_MESSAGE, Status.SELECTION_EMPTY)
+                    await _run_access_call(
+                        lambda _: require_membership_ready(self.graph_provider, selection),
+                        target=require_membership_ready,
+                    )
         except SelectionTooLargeError:
             return self._create_empty_response(SELECTION_TOO_LARGE_MESSAGE, Status.SELECTION_TOO_LARGE)
         except SelectionNotReadyError:
             return self._create_empty_response(SELECTION_NOT_READY_MESSAGE, Status.SELECTION_NOT_READY)
         except PermissionVerificationUnavailableError as exc:
+            _mark_access_budget_timed_out(exc)
             log_failure(self.logger, "search.selection_unreadable", exc, include_error_text=False)
             return self._create_empty_response(
                 PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE
@@ -2283,14 +2728,18 @@ class RetrievalService:
         (an unbacklogged connector, a filter too large). The two are never both
         authoritative.
         """
-        excluded = await self._excluded_demo_apps(user_id, org_id)
+        excluded = await _run_access_call(
+            lambda _: self._excluded_demo_apps(user_id, org_id),
+            target=self._excluded_demo_apps,
+        )
 
         # Built on demand, never eagerly: an un-awaited coroutine is a
         # RuntimeWarning on every search, and the ON path does not want one.
-        def _legacy():
+        def _legacy(*, budget_share: float | None = None):
             return self._get_accessible_virtual_ids_task(
                 user_id, org_id, filters, self.graph_provider, time_range=time_range,
                 exclude_app_ids=excluded,
+                budget_share=budget_share,
             )
 
         # Before the access reads, not beside them: for a brand-new caller this lookup is what writes their graph
@@ -2302,7 +2751,8 @@ class RetrievalService:
         # not serve (``narrow_access_memo``): the record-id path is the exact
         # one, so preferring it never widens what a search may return.
         if excluded or prefer_record_ids:
-            return None, await _legacy(), user
+            share = None if excluded else _REMEMBERED_SCOPE_BUDGET_SHARE
+            return None, await _legacy(budget_share=share), user
 
         # Recognised locally, without asking the graph: no container expresses a
         # date range or a per-record metadata term, so those keep the record-id
@@ -2311,7 +2761,46 @@ class RetrievalService:
         if _unsupported_container_filters(filters, time_range):
             return None, await _legacy(), user
 
-        containers = await self.graph_provider.get_accessible_containers(user_id, org_id, filters, time_range)
+        containers = await _run_access_call(
+            lambda kw: self.graph_provider.get_accessible_containers(user_id, org_id, filters, time_range, **kw),
+            target=self.graph_provider.get_accessible_containers,
+        )
+        if containers.fallback_reason == "query_failed":
+            budget = _ACCESS_BUDGET.get()
+            if budget is None:
+                req_left = seconds_left()
+                if req_left is None:
+                    rem, bounded = None, False
+                else:
+                    reserve = min(_RESPONSE_RESERVE_SECONDS, max(0.0, req_left) * 0.25)
+                    rem, bounded = max(0.0, req_left - reserve), True
+            else:
+                rem, bounded = budget.fallback_timeout()
+            if not bounded:
+                raise PermissionVerificationUnavailableError("Container access verification query failed")
+            if rem is None or rem <= 0.0:
+                if budget is not None:
+                    budget.timed_out = True
+                raise PermissionVerificationUnavailableError("Container access verification query failed")
+            self.logger.warning(
+                "container filter failed (query_failed); falling back to bounded record ids for user=%s org=%s",
+                user_id,
+                org_id,
+            )
+            if budget is not None and budget.deadline is not None:
+                return None, await _legacy(), user
+            fallback_budget = _AccessBudget(
+                total=rem,
+                deadline=time.monotonic() + rem,
+                cap_deadline=budget.cap_deadline if budget is not None else None,
+            )
+            token = _ACCESS_BUDGET.set(fallback_budget)
+            try:
+                return None, await _legacy(), user
+            finally:
+                if budget is not None and fallback_budget.timed_out:
+                    budget.timed_out = True
+                _ACCESS_BUDGET.reset(token)
         if containers.fallback_reason:
             # A data-readiness condition, not a rollout switch: an app whose
             # vector membership arrays were never built cannot be filtered by
@@ -2576,6 +3065,7 @@ class RetrievalService:
         plan.scope_filter = None      # the enumerated ids are this path's filter
         enumerated = await self._get_accessible_virtual_ids_task(
             user_id, org_id, filters, self.graph_provider, time_range=time_range,
+            post_vector=True,
         )
         if not enumerated:
             return _RecordIdSearch(empty_scope=True)
@@ -2734,14 +3224,23 @@ class RetrievalService:
                 break
 
             try:
-                accessible = (await search_trace.watch_check(self.graph_provider.check_access(
-                    user_key or "",
-                    org_id,
-                    virtual_record_ids=returned_vids,
-                    indexed_only=True,
-                    connector_ids=scope_connector_ids,
-                    scopes=scopes,
-                ), returned_vids)).records_by_vrid
+                with span("access"), _access_timeout_as_unavailable(charge_post_vector=True):
+                    provider_kw, watch_kw = _require_post_vector_access(
+                        returned_vids, self.graph_provider.check_access,
+                    )
+                    accessible = (await search_trace.watch_check(
+                        self.graph_provider.check_access(
+                            user_key or "",
+                            org_id,
+                            virtual_record_ids=returned_vids,
+                            indexed_only=True,
+                            connector_ids=scope_connector_ids,
+                            scopes=scopes,
+                            **provider_kw,
+                        ),
+                        returned_vids,
+                        **watch_kw,
+                    )).records_by_vrid
             except PermissionVerificationUnavailableError as exc:
                 # The caller turns this into a 503 rather than telling a user
                 # with a full workspace that nothing matched.
@@ -2777,6 +3276,12 @@ class RetrievalService:
                 best_shadow = None if attempt_degraded else (asked, returned_vids, accessible)
 
             if attempt_degraded:
+                # Preserve an earlier attempt only when it already has verified hits; otherwise surface
+                # permission-verification unavailability instead of turning a failed retry into an empty answer.
+                if best_surviving <= 0:
+                    best_degraded = True
+                else:
+                    best_partial = (True, {*best_partial[1], "permission_check_incomplete"})
                 # Retrying would hammer a graph that has just failed to answer.
                 break
 
@@ -2888,129 +3393,148 @@ class RetrievalService:
         if not queries:
             return LexicalSearchResult.nothing(0)
         requests_legs = await self._lexical_legs(queries)
-        filters = _graph_filters(filter_groups)
-        # A selection below app level and an allow-list hold this search as
-        # they hold search_with_filters.
-        scope_request = {
-            key: values for key, values in (filter_groups or {}).items() if key in _SELECTION_REQUEST_KEYS
-        }
-        selection: SelectionScope | None = None
-        scopes: list[SelectionScope] = []
-        if scope_request:
-            resolved = await self._resolve_selection(user_id, org_id, filters, scope_request)
-            if isinstance(resolved, dict):
-                if resolved.get("status") == Status.PERMISSION_CHECK_UNAVAILABLE.value:
-                    raise PermissionVerificationUnavailableError(resolved.get("message") or "")
+        with _access_budget_scope():
+            filters = _graph_filters(filter_groups)
+            # A selection below app level and an allow-list hold this search as
+            # they hold search_with_filters.
+            scope_request = {
+                key: values for key, values in (filter_groups or {}).items() if key in _SELECTION_REQUEST_KEYS
+            }
+            selection: SelectionScope | None = None
+            scopes: list[SelectionScope] = []
+            if scope_request:
+                resolved = await self._resolve_selection(user_id, org_id, filters, scope_request)
+                if isinstance(resolved, dict):
+                    if resolved.get("status") == Status.PERMISSION_CHECK_UNAVAILABLE.value:
+                        raise PermissionVerificationUnavailableError(resolved.get("message") or "")
+                    return LexicalSearchResult.nothing(len(queries))
+                selection, scopes = resolved
+                if selection is not None:
+                    filters = {k: v for k, v in filters.items() if k not in CONTAINER_SCOPE_FILTER_KEYS}
+                    filters["apps"] = sorted(selection.connector_ids)
+            containers, accessible, user = await self._resolve_search_scope(user_id, org_id, filters, None)
+            search_trace.note_path("container" if containers is not None else "record_id")
+            if (containers is not None and containers.is_empty) or (containers is None and not accessible):
                 return LexicalSearchResult.nothing(len(queries))
-            selection, scopes = resolved
-            if selection is not None:
-                filters = {k: v for k, v in filters.items() if k not in CONTAINER_SCOPE_FILTER_KEYS}
-                filters["apps"] = sorted(selection.connector_ids)
-        containers, accessible, user = await self._resolve_search_scope(user_id, org_id, filters, None)
-        search_trace.note_path("container" if containers is not None else "record_id")
-        if (containers is not None and containers.is_empty) or (containers is None and not accessible):
-            return LexicalSearchResult.nothing(len(queries))
-        permission_filter = await self._permission_filter(
-            org_id, containers, accessible, virtual_record_ids, selection,
-        )
-        if permission_filter is None:
-            return LexicalSearchResult.nothing(len(queries))
-        vector_filter, _scope = permission_filter
+            permission_filter = await self._permission_filter(
+                org_id, containers, accessible, virtual_record_ids, selection,
+            )
+            if permission_filter is None:
+                return LexicalSearchResult.nothing(len(queries))
+            vector_filter, _scope = permission_filter
 
-        # A request with neither leg would be a filter-only query: arbitrary chunks.
-        sent = [i for i, (sparse, text) in enumerate(requests_legs) if sparse is not None or text is not None]
-        requests = [
-            HybridSearchRequest(
-                dense_query=None,
-                sparse_query=requests_legs[i][0],
-                text_query=requests_legs[i][1],
-                filter=vector_filter,
-                limit=limit,
-                fusion_method=FusionMethod.RRF,
-            )
-            for i in sent
-        ]
-        batches: list[list] = [[] for _ in queries]
-        capped = [False] * len(queries)
-        failed_collections = searched_collections = 0
-        degraded: list[str] = []
-        if requests:
-            collections = await self._resolve_search_collections(org_id, user_id)
-            search_trace.note_path(collections=collections)
-            per_collection, failed_collections = await self._lexical_fan_out(
-                collections, requests, limit, degraded=degraded,
-            )
-            searched_collections = len(per_collection) + failed_collections
-            for j, i in enumerate(sent):
-                # Judged per collection: merging dedupes chunks across them, and
-                # a merged list shorter than the limit can hide one that was full.
-                capped[i] = any(len(results[j]) >= limit for _name, results in per_collection)
-                batches[i] = merge_collection_results(
-                    [CollectionResults(collection_name=name, results=results[j]) for name, results in per_collection],
-                    limit,
-                    self._result_merger,
+            # A request with neither leg would be a filter-only query: arbitrary chunks.
+            sent = [i for i, (sparse, text) in enumerate(requests_legs) if sparse is not None or text is not None]
+            requests = [
+                HybridSearchRequest(
+                    dense_query=None,
+                    sparse_query=requests_legs[i][0],
+                    text_query=requests_legs[i][1],
+                    filter=vector_filter,
+                    limit=limit,
+                    fusion_method=FusionMethod.RRF,
+                )
+                for i in sent
+            ]
+            batches: list[list] = [[] for _ in queries]
+            capped = [False] * len(queries)
+            failed_collections = searched_collections = 0
+            degraded: list[str] = []
+            if requests:
+                collections = await self._resolve_search_collections(org_id, user_id)
+                search_trace.note_path(collections=collections)
+                per_collection, failed_collections = await self._lexical_fan_out(
+                    collections, requests, limit, degraded=degraded,
+                )
+                searched_collections = len(per_collection) + failed_collections
+                for j, i in enumerate(sent):
+                    # Judged per collection: merging dedupes chunks across them, and
+                    # a merged list shorter than the limit can hide one that was full.
+                    capped[i] = any(len(results[j]) >= limit for _name, results in per_collection)
+                    batches[i] = merge_collection_results(
+                        [CollectionResults(collection_name=name, results=results[j]) for name, results in per_collection],
+                        limit,
+                        self._result_merger,
+                    )
+
+            returned = {
+                vid
+                for batch in batches
+                for point in batch
+                if (vid := (point.payload.get("metadata") or {}).get("virtualRecordId"))
+            }
+            user_key = ((user or {}).get("_key") or (user or {}).get("id")) or ""
+            if containers is not None and returned and scopes:
+                with span("access"), _access_timeout_as_unavailable(charge_post_vector=True):
+                    provider_kw, watch_kw = _require_post_vector_access(
+                        returned, self.graph_provider.check_access,
+                    )
+                    check = await search_trace.watch_check(
+                        self.graph_provider.check_access(
+                            user_key, org_id, virtual_record_ids=returned, indexed_only=True,
+                            connector_ids=(
+                                frozenset(containers.scope_connector_ids)
+                                if containers.scope_connector_ids is not None else None
+                            ),
+                            scopes=scopes,
+                            **provider_kw,
+                        ),
+                        returned,
+                        **watch_kw,
+                    )
+                accessible = dict(check.records_by_vrid)
+                search_trace.note_access_check(returned, accessible)
+            elif containers is not None:
+                accessible = {}
+                if returned:
+                    with span("access"), _access_timeout_as_unavailable(charge_post_vector=True):
+                        provider_kw, watch_kw = _require_post_vector_access(
+                            returned, self.graph_provider.filter_accessible_virtual_record_ids,
+                        )
+                        accessible = (
+                            await search_trace.watch_check(
+                                self.graph_provider.filter_accessible_virtual_record_ids(
+                                    list(returned),
+                                    user_id,
+                                    org_id,
+                                    trusted_app_ids=containers.app_ids_trusted,
+                                    trusted_group_ids=containers.record_group_ids_trusted,
+                                    scope_connector_ids=containers.scope_connector_ids,
+                                    **provider_kw,
+                                ),
+                                returned,
+                                **watch_kw,
+                            )
+                        ) or {}
+                    search_trace.note_access_check(returned, accessible)
+            else:
+                # The enumerated map does not apply the access rules: every hit is
+                # checked, as search_with_filters checks its hits.
+                accessible = await self._keep_permitted_hits(
+                    [{"metadata": {"virtualRecordId": vid}} for vid in returned], accessible, user_key, org_id,
+                    scope_connector_ids=requested_scope_ids(filters), scopes=scopes,
                 )
 
-        returned = {
-            vid
-            for batch in batches
-            for point in batch
-            if (vid := (point.payload.get("metadata") or {}).get("virtualRecordId"))
-        }
-        user_key = ((user or {}).get("_key") or (user or {}).get("id")) or ""
-        if containers is not None and returned and scopes:
-            check = await search_trace.watch_check(self.graph_provider.check_access(
-                user_key, org_id, virtual_record_ids=returned, indexed_only=True,
-                connector_ids=(
-                    frozenset(containers.scope_connector_ids)
-                    if containers.scope_connector_ids is not None else None
-                ),
-                scopes=scopes,
-            ), returned)
-            accessible = dict(check.records_by_vrid)
-            search_trace.note_access_check(returned, accessible)
-        elif containers is not None:
-            accessible = {}
-            if returned:
-                accessible = (
-                    await search_trace.watch_check(self.graph_provider.filter_accessible_virtual_record_ids(
-                        list(returned),
-                        user_id,
-                        org_id,
-                        trusted_app_ids=containers.app_ids_trusted,
-                        trusted_group_ids=containers.record_group_ids_trusted,
-                        scope_connector_ids=containers.scope_connector_ids,
-                    ), returned)
-                ) or {}
-                search_trace.note_access_check(returned, accessible)
-        else:
-            # The enumerated map does not apply the access rules: every hit is
-            # checked, as search_with_filters checks its hits.
-            accessible = await self._keep_permitted_hits(
-                [{"metadata": {"virtualRecordId": vid}} for vid in returned], accessible, user_key, org_id,
-                scope_connector_ids=requested_scope_ids(filters), scopes=scopes,
+            hits: list[list[LexicalHit]] = []
+            for batch in batches:
+                admitted: list[LexicalHit] = []
+                for point in batch:
+                    vid = (point.payload.get("metadata") or {}).get("virtualRecordId")
+                    if vid in accessible:
+                        admitted.append(LexicalHit(
+                            virtual_record_id=vid,
+                            text=point.payload.get("page_content") or "",
+                            score=float(point.score or 0.0),
+                        ))
+                hits.append(admitted)
+            return LexicalSearchResult(
+                hits=hits,
+                capped=capped,
+                empty_query=[sparse is None and text is None for sparse, text in requests_legs],
+                failed_collections=failed_collections,
+                searched_collections=searched_collections,
+                degraded=bool(degraded),
             )
-
-        hits: list[list[LexicalHit]] = []
-        for batch in batches:
-            admitted: list[LexicalHit] = []
-            for point in batch:
-                vid = (point.payload.get("metadata") or {}).get("virtualRecordId")
-                if vid in accessible:
-                    admitted.append(LexicalHit(
-                        virtual_record_id=vid,
-                        text=point.payload.get("page_content") or "",
-                        score=float(point.score or 0.0),
-                    ))
-            hits.append(admitted)
-        return LexicalSearchResult(
-            hits=hits,
-            capped=capped,
-            empty_query=[sparse is None and text is None for sparse, text in requests_legs],
-            failed_collections=failed_collections,
-            searched_collections=searched_collections,
-            degraded=bool(degraded),
-        )
 
     async def _lexical_fan_out(
         self, collections: list[str], requests: list[HybridSearchRequest], limit: int,
@@ -3084,18 +3608,33 @@ class RetrievalService:
         if scopes:
             # The enumerated record may lie outside the selection, and asking
             # for it by id would keep it: cite only what the scopes admit.
-            check = await search_trace.watch_check(self.graph_provider.check_access(
-                user_key or "", org_id, virtual_record_ids=hits.keys(), indexed_only=True,
-                connector_ids=connector_ids, scopes=scopes,
-            ), hits)
+            with _access_timeout_as_unavailable(charge_post_vector=True):
+                provider_kw, watch_kw = _require_post_vector_access(
+                    hits, self.graph_provider.check_access,
+                )
+                check = await search_trace.watch_check(
+                    self.graph_provider.check_access(
+                        user_key or "", org_id, virtual_record_ids=hits.keys(), indexed_only=True,
+                        connector_ids=connector_ids, scopes=scopes, **provider_kw,
+                    ),
+                    hits,
+                    **watch_kw,
+                )
             permitted = {vrid: check.records_by_vrid[vrid] for vrid in hits if vrid in check.records_by_vrid}
             search_trace.note_access_check(hits, permitted)
             return permitted
-        check = await search_trace.watch_check(self.graph_provider.check_access(
-            user_key or "", org_id, node_ids=hits.values(),
-            virtual_record_ids=hits.keys(), indexed_only=True,
-            connector_ids=connector_ids,
-        ), hits, form="node", nodes=hits.values())
+        with _access_timeout_as_unavailable(charge_post_vector=True):
+            provider_kw, watch_kw = _require_post_vector_access(
+                hits, self.graph_provider.check_access, form="node", nodes=hits.values(),
+            )
+            check = await search_trace.watch_check(
+                self.graph_provider.check_access(
+                    user_key or "", org_id, node_ids=hits.values(),
+                    virtual_record_ids=hits.keys(), indexed_only=True,
+                    connector_ids=connector_ids, **provider_kw,
+                ),
+                hits, form="node", nodes=hits.values(), **watch_kw,
+            )
         # A placeholder is in node_ids so navigate can open it. It is not a
         # citation: a stub has no content, and a real copy of the same virtual
         # record id is the one to name.
@@ -3127,10 +3666,16 @@ class RetrievalService:
             if hits:
                 search_trace.note_access_check(hits, hits, via="publication")
             return hits
-        inside = await search_trace.watch_check(
-            within_scopes_by_place(self.graph_provider, org_id, scopes, [enumerated[v] for v in hits]),
-            hits, via="publication",
-        )
+        with _access_timeout_as_unavailable(charge_post_vector=True):
+            provider_kw, watch_kw = _require_post_vector_access(
+                hits, within_scopes_by_place, via="publication",
+            )
+            inside = await search_trace.watch_check(
+                within_scopes_by_place(
+                    self.graph_provider, org_id, scopes, [enumerated[v] for v in hits], **provider_kw,
+                ),
+                hits, via="publication", **watch_kw,
+            )
         admitted = {vrid: pub for vrid, pub in hits.items() if enumerated[vrid] in inside}
         search_trace.note_access_check(hits, admitted, via="publication")
         return admitted
@@ -3142,29 +3687,40 @@ class RetrievalService:
         access too, by the same one access check: the creator's clearance never opens a record to its caller."""
         if not permitted:
             return permitted
-        caller = (
-            await search_trace.watch_check(
-                self._get_user_cached(caller_user_id, org_id), permitted, via="caller", form="node", nodes=permitted.values(),
-                issued=False,
+        with span("access"):
+            caller = (
+                await search_trace.watch_check(
+                    self._get_user_cached(caller_user_id, org_id, post_vector=True),
+                    permitted, via="caller", form="node", nodes=permitted.values(),
+                    issued=False,
+                )
+                if caller_user_id else None
             )
-            if caller_user_id else None
-        )
-        caller_key = (caller.get("_key") or caller.get("id")) if caller else None
-        if not caller_key:
-            # No graph user to ask about: nothing is sent, and the caller is denied everything.
-            search_trace.note_access_check(
-                permitted, (), via="caller", form="node", nodes=permitted.values(), issued=False,
-            )
-            return {}
-        check = await search_trace.watch_check(self.graph_provider.check_access(
-            caller_key, org_id, node_ids=permitted.values(), virtual_record_ids=permitted.keys(), indexed_only=True,
-        ), permitted, via="caller", form="node", nodes=permitted.values())
-        kept = {
-            vrid: rid for vrid, rid in permitted.items()
-            if rid in check.node_ids or vrid in check.records_by_vrid
-        }
-        search_trace.note_access_check(permitted, kept, via="caller", form="node", nodes=permitted.values())
-        return kept
+            caller_key = (caller.get("_key") or caller.get("id")) if caller else None
+            if not caller_key:
+                # No graph user to ask about: nothing is sent, and the caller is denied everything.
+                search_trace.note_access_check(
+                    permitted, (), via="caller", form="node", nodes=permitted.values(), issued=False,
+                )
+                return {}
+            with _access_timeout_as_unavailable(charge_post_vector=True):
+                provider_kw, watch_kw = _require_post_vector_access(
+                    permitted, self.graph_provider.check_access,
+                    via="caller", form="node", nodes=permitted.values(),
+                )
+                check = await search_trace.watch_check(
+                    self.graph_provider.check_access(
+                        caller_key, org_id, node_ids=permitted.values(), virtual_record_ids=permitted.keys(), indexed_only=True,
+                        **provider_kw,
+                    ),
+                    permitted, via="caller", form="node", nodes=permitted.values(), **watch_kw,
+                )
+            kept = {
+                vrid: rid for vrid, rid in permitted.items()
+                if rid in check.node_ids or vrid in check.records_by_vrid
+            }
+            search_trace.note_access_check(permitted, kept, via="caller", form="node", nodes=permitted.values())
+            return kept
 
     async def _get_accessible_virtual_ids_task(
         self,
@@ -3174,6 +3730,9 @@ class RetrievalService:
         graph_provider: IGraphDBProvider,
         time_range: dict[str, int] | None = None,
         exclude_app_ids: frozenset[str] = frozenset(),
+        *,
+        post_vector: bool = False,
+        budget_share: float | None = None,
     ) -> dict[str, str]:
         """
         Separate task for getting accessible virtualRecordId -> recordId mapping (optimized version).
@@ -3186,9 +3745,14 @@ class RetrievalService:
         as "no documents are available", the wrong thing to tell this user.
         """
         try:
-            return await graph_provider.get_accessible_virtual_record_ids(
-                user_id=user_id, org_id=org_id, filters=filters, time_range=time_range,
-                raise_on_error=True, exclude_app_ids=exclude_app_ids,
+            return await _run_access_call(
+                lambda kw: graph_provider.get_accessible_virtual_record_ids(
+                    user_id=user_id, org_id=org_id, filters=filters, time_range=time_range,
+                    raise_on_error=True, exclude_app_ids=exclude_app_ids, **kw,
+                ),
+                target=graph_provider.get_accessible_virtual_record_ids,
+                post_vector=post_vector,
+                budget_share=budget_share,
             )
         except PermissionVerificationUnavailableError:
             raise
@@ -3208,8 +3772,22 @@ class RetrievalService:
         user_key = (user.get("_key") or user.get("id")) if user else None
         if not user_key:
             return frozenset()
+        limit = _notice_timeout()
+        if limit is not None and limit <= 0.0:
+            return frozenset()
         try:
-            gated = frozenset((await self.graph_provider.get_knowledge_hub_access_v3(user_key, org_id)).get("gated_app_ids") or ())
+            if limit is None:
+                res = await self.graph_provider.get_knowledge_hub_access_v3(user_key, org_id)
+            else:
+                kw = {"timeout": limit} if accepts_timeout(self.graph_provider.get_knowledge_hub_access_v3) else {}
+                with optional_turn_lookups():
+                    res = await await_bounded(
+                        self.graph_provider.get_knowledge_hub_access_v3(user_key, org_id, **kw),
+                        limit,
+                        timeout_message="Notice lookup timed out",
+                        task_pool=_BACKGROUND_NOTICE_TASKS,
+                    )
+            gated = frozenset((res or {}).get("gated_app_ids") or ())
         except Exception as exc:
             log_failure(self.logger, "search.notice_gate_failed", exc, include_error_text=False)
             return frozenset()
@@ -3219,15 +3797,36 @@ class RetrievalService:
     async def _notice_apps(self, app_ids: Iterable[str], user_id: str, org_id: str) -> list[dict[str, Any]]:
         """The documents of the connectors a notice may be about: the ones this person is gated into, minus the demo apps they switched off. A run
         that searches several times reads each connector once (`degraded_notice.app_memo`)."""
-        ids = frozenset(app_ids) - await self._excluded_demo_apps(user_id, org_id)
-        memo = degraded_notice.app_memo()
-        need = sorted(i for i in ids if memo is None or i not in memo)
-        fetched = await access_status.read_apps(self.graph_provider, need) if need else []
-        if memo is None:
-            return fetched
-        memo.update(dict.fromkeys(need))
-        memo.update({str(a.get("id") or a.get("_key")): a for a in fetched})
-        return [a for i in sorted(ids) if (a := memo.get(i)) is not None]
+        raw_ids = frozenset(app_ids)
+        if not raw_ids:
+            return []
+        limit = _notice_timeout()
+        if limit is not None and limit <= 0.0:
+            return []
+
+        async def _load() -> list[dict[str, Any]]:
+            ids = raw_ids - await self._excluded_demo_apps(user_id, org_id)
+            memo = degraded_notice.app_memo()
+            need = sorted(i for i in ids if memo is None or i not in memo)
+            fetched = await access_status.read_apps(self.graph_provider, need) if need else []
+            if memo is None:
+                return fetched
+            memo.update(dict.fromkeys(need))
+            memo.update({str(a.get("id") or a.get("_key")): a for a in fetched})
+            return [a for i in sorted(ids) if (a := memo.get(i)) is not None]
+
+        if limit is None:
+            return await _load()
+        try:
+            return await await_bounded(
+                _load(),
+                limit,
+                timeout_message="Notice apps lookup timed out",
+                task_pool=_BACKGROUND_NOTICE_TASKS,
+            )
+        except TimeoutError as exc:
+            log_failure(self.logger, "search.notice_apps_timed_out", exc, include_error_text=False)
+            return []
 
     async def _excluded_demo_apps(self, user_id: str, org_id: str) -> frozenset[str]:
         """The Acme Corp demo connectors this person has switched off, if any."""
@@ -3235,12 +3834,14 @@ class RetrievalService:
             return await excluded_demo_connector_ids(
                 self.graph_provider, self.config_service, org_id, user_id
             )
+        except TimeoutError:
+            raise
         except Exception as exc:
             # Unreadable setting: search as before rather than fail the search.
             log_failure(self.logger, "search.demo_setting_failed", exc, include_error_text=False)
             return frozenset()
 
-    async def _get_user_cached(self, user_id: str, org_id: str) -> dict[str, Any] | None:
+    async def _get_user_cached(self, user_id: str, org_id: str, *, post_vector: bool = False) -> dict[str, Any] | None:
         """
         OPTIMIZATION: Get user data with caching to avoid repeated DB calls.
         Cache expires after USER_CACHE_TTL seconds (default 5 minutes).
@@ -3261,7 +3862,13 @@ class RetrievalService:
         # Cache miss - fetch from database
         self.logger.debug(f"User cache miss for user_id: {user_id}")
         try:
-            user_data = await get_caller_user(self.graph_provider, user_id, raise_on_error=True, org_id=org_id)
+            user_data = await _run_access_call(
+                lambda kw: get_caller_user(self.graph_provider, user_id, raise_on_error=True, org_id=org_id, **kw),
+                target=get_caller_user,
+                post_vector=post_vector,
+            )
+        except PermissionVerificationUnavailableError:
+            raise
         except Exception as exc:
             raise PermissionVerificationUnavailableError() from exc
         if user_data is None:
@@ -3294,10 +3901,17 @@ class RetrievalService:
             return None
         if not user_id or not self.graph_provider:
             return None
+        limit = _notice_timeout()
+        if limit <= 0.0:
+            return None
         try:
-            names = await self.graph_provider.get_accessible_connector_types(
-                user_id, org_id
-            )
+            with optional_turn_lookups():
+                names = await await_bounded(
+                    self.graph_provider.get_accessible_connector_types(user_id, org_id),
+                    limit,
+                    timeout_message="Accessible connector types lookup timed out",
+                    task_pool=_BACKGROUND_NOTICE_TASKS,
+                )
         except Exception as exc:
             log_failure(self.logger, "search.connector_types_unreadable", exc, include_error_text=False)
             return None
@@ -3640,7 +4254,7 @@ class RetrievalService:
         }
 
         status_code = status_code_mapping.get(status, 500)  # Default to 500 for unknown status
-        if status is Status.PERMISSION_CHECK_UNAVAILABLE:
+        if status is Status.PERMISSION_CHECK_UNAVAILABLE and not _DEFER_UNAVAILABLE_NOTICE.get():
             # A chat run that hit this says so on its final answer too, like the other notices.
             degraded_notice.note_access([{"code": "check_unavailable"}])
 

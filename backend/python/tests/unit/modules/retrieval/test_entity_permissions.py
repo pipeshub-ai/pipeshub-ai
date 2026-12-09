@@ -2075,7 +2075,7 @@ async def test_a_person_listing_keeps_a_member_and_an_outsider_of_one_id_apart()
 
 
 def test_every_graph_provider_takes_the_grants_read_timeout() -> None:
-    """A search reads the grants with ``timeout=``: a provider that refused it would fail every entity search."""
+    """Permission-check methods expose ``timeout=`` across all graph providers."""
     import inspect
 
     from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
@@ -2083,5 +2083,122 @@ def test_every_graph_provider_takes_the_grants_read_timeout() -> None:
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
     from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
-    for provider in (IGraphDBProvider, Neo4jProvider, ArangoHTTPProvider, PostgresGraphProvider):
-        assert "timeout" in inspect.signature(provider.get_knowledge_hub_access_v3).parameters, provider.__name__
+    for method_name in (
+        "get_knowledge_hub_access_v3",
+        "get_knowledge_hub_access_context_v2",
+        "get_entity_access_context",
+        "get_accessible_containers",
+        "get_accessible_virtual_record_ids",
+        "get_gated_apps",
+        "check_access",
+    ):
+        for provider in (IGraphDBProvider, Neo4jProvider, ArangoHTTPProvider, PostgresGraphProvider):
+            method = getattr(provider, method_name)
+            assert "timeout" in inspect.signature(method).parameters, (
+                f"{provider.__name__}.{method_name}"
+            )
+
+
+@pytest.mark.asyncio
+async def test_get_entity_access_context_forwards_timeout_and_wraps_timeout_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.graph_db.common import transaction_timeout as tx_timeout_mod
+
+    seen: list[float | None] = []
+    now = [100.0]
+    clock_reads = 0
+
+    def _controlled_monotonic() -> float:
+        nonlocal clock_reads
+        clock_reads += 1
+        # Advance the deadline clock by 0.75s between deadline creation and _load_access_context.
+        if clock_reads == 3:
+            now[0] += 0.75
+        return now[0]
+
+    async def fast_context(
+        user_id: str,
+        org_id: str,
+        source_ids: list[str] | None = None,
+        *,
+        exclude_app_ids: list[str] | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, object]:
+        seen.append(timeout)
+        return {
+            "user_key": "ukey",
+            "apps": [{"id": "kb-1", "name": "KB", "type": "KB", "permissionModel": None}],
+            "record_group_ids": [],
+        }
+
+    graph = MagicMock()
+    graph.get_entity_access_context = AsyncMock(side_effect=fast_context)
+    with monkeypatch.context() as mp:
+        mp.setattr(tx_timeout_mod, "_monotonic", _controlled_monotonic)
+        ctx = await get_entity_access_context({}, graph, org_id=ORG, user_id=USER, timeout=4.5)
+    assert ctx.user_key == "ukey"
+    assert seen == [pytest.approx(3.75)]
+
+    started = asyncio.Event()
+    blocked = asyncio.Event()
+    cancelled = asyncio.Event()
+    allow_cleanup = asyncio.Event()
+
+    async def slow_context(
+        user_id: str,
+        org_id: str,
+        source_ids: list[str] | None = None,
+        *,
+        exclude_app_ids: list[str] | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, object]:
+        started.set()
+        try:
+            await blocked.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            await allow_cleanup.wait()
+            raise
+        raise AssertionError("slow_context should not complete without cancellation")
+
+    from unittest.mock import patch
+
+    from app.utils import request_deadline as deadline_mod
+    from tests.support.settle import settle
+
+    real_wait = asyncio.wait
+    recorded_timeouts: list[float] = []
+
+    async def _expire_outer_once_started(
+        fs: set[asyncio.Task[object]],
+        *,
+        timeout: float | None = None,
+        return_when: str = asyncio.FIRST_COMPLETED,
+    ) -> tuple[set[asyncio.Task[object]], set[asyncio.Task[object]]]:
+        if timeout is not None and timeout <= 5.0:
+            await started.wait()
+            recorded_timeouts.append(timeout)
+            return set(), set(fs)
+        return await real_wait(fs, timeout=timeout, return_when=return_when)
+
+    graph.get_entity_access_context = AsyncMock(side_effect=slow_context)
+    try:
+        with patch.object(asyncio, "wait", side_effect=_expire_outer_once_started):
+            with pytest.raises(EntityAccessError) as exc_info:
+                await settle(get_entity_access_context({}, graph, org_id=ORG, user_id=USER, timeout=5.0))
+        assert started.is_set()
+        assert recorded_timeouts and all(0.0 < t <= 5.0 for t in recorded_timeouts)
+        assert isinstance(exc_info.value.__cause__, TimeoutError)
+        await settle(cancelled.wait())
+        # Cleanup is still blocked when EntityAccessError is raised, proving outer await_bounded
+        # timed out without waiting for the provider's inner wait_for / cancellation cleanup.
+        assert not allow_cleanup.is_set()
+        assert deadline_mod._DETACHED_TIMED_OUT_TASKS
+    finally:
+        allow_cleanup.set()
+        blocked.set()
+        pending = list(deadline_mod._DETACHED_TIMED_OUT_TASKS)
+        if pending:
+            await settle(asyncio.gather(*pending, return_exceptions=True))
+    assert deadline_mod._DETACHED_TIMED_OUT_TASKS == set()

@@ -26,6 +26,12 @@ from app.core.org_context import (
 )
 from app.models.entities import AppRole, AppUser, AppUserGroup, Person, User
 from app.schema.node_validator import SchemaValidationError
+from app.services.graph_db.common.transaction_timeout import (
+    deadline_after_timeout,
+    remaining_timeout,
+    run_with_read_timeout,
+    timeout_to_ms,
+)
 from app.services.graph_db.common.utils import (
     agent_update_document,
     decode_agent_json_fields,
@@ -171,8 +177,11 @@ class IdentityMixin(PgBase):
         if not IdentityMixin._mine(org_id):
             raise OrgMismatch("the org argument differs from the ambient org")
 
-    async def _id_rows(self, sql: str, args: list[Any], transaction: str | None, *, write: bool = False) -> list:
-        return await self._q(lambda tx: tx.fetch(sql, *args), transaction, write=write)
+    async def _id_rows(
+        self, sql: str, args: list[Any], transaction: str | None, *, write: bool = False, timeout_ms: int | None = None,
+    ) -> list:
+        limit = {"timeout_ms": timeout_ms} if timeout_ms is not None else {}
+        return await self._q(lambda tx: tx.fetch(sql, *args), transaction, write=write, **limit)
 
     async def _principals_by_email(self, colls: list[str], emails: list[str], transaction: str | None) -> list | None:
         """The vetted read of graph_0006: ``(coll, node_id, doc)`` of the users, groups and persons (as ``colls`` names them) whose lower-cased email is one of
@@ -233,18 +242,29 @@ class IdentityMixin(PgBase):
     # ---- users and orgs ------------------------------------------------------------------------------------------
     @org_optional
     @_soft(None, flag=True)
-    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False,
-                                  org_id: str | None = None) -> dict | None:
+    async def get_user_by_user_id(
+        self, user_id: str, *, raise_on_error: bool = False,
+        org_id: str | None = None, timeout: float | None = None,
+    ) -> dict | None:
         if org_id == "" or not self._mine(org_id):      # an empty org matches no user, as on the other stores
             return None
         org = current_org_id()
+        deadline = deadline_after_timeout(timeout)
+        rem = remaining_timeout(deadline)
+        limit_kw = {"timeout_ms": timeout_to_ms(rem)} if rem is not None else {}
         # Only the user's own row in this org (its orgId names it, graph_0031): another org's user gets nothing here, as on the other stores.
         if isinstance(user_id, str) and 0 < len(user_id) <= 200:      # the vetted read of graph_0004
-            d = await self._one("/* pipeshub:graph.user_by_user_id */ SELECT node_id, doc FROM graph.user_by_user_id($1)", user_id)
+            read = self._one(
+                "/* pipeshub:graph.user_by_user_id */ SELECT node_id, doc FROM graph.user_by_user_id($1)",
+                user_id, **limit_kw,
+            )
         else:
-            d = await self._one("/* pipeshub:graph.get_user_by_user_id */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'users' AND doc->>'userId' = $2"
-                                " AND doc->>'orgId' = $1 LIMIT 1",
-                                org, user_id)
+            read = self._one(
+                "/* pipeshub:graph.get_user_by_user_id */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'users' AND doc->>'userId' = $2"
+                " AND doc->>'orgId' = $1 LIMIT 1",
+                org, user_id, **limit_kw,
+            )
+        d = await run_with_read_timeout(read, rem)
         return _arango(d, "users") if d else None
 
     @_soft(None, flag=True)
@@ -909,13 +929,23 @@ class IdentityMixin(PgBase):
         return removed, failed
 
     # ---- apps and connector instances ----------------------------------------------------------------------------
-    async def get_user_apps(self, user_id: str, transaction: str | None = None) -> list:
+    async def get_user_apps(
+        self, user_id: str, transaction: str | None = None, *, timeout: float | None = None,
+    ) -> list:
         """The apps this user passes the connector gate for (the access check's gate, in the user's own org)."""
         org = current_org_id()
-        gated = (await self.get_knowledge_hub_access_context_v2(user_id, org, transaction=transaction))["gated_app_ids"]      # the gate alone: no grant is read
+        deadline = deadline_after_timeout(timeout)
+        gate_kw = {"timeout": remaining_timeout(deadline)} if deadline is not None else {}
+        gated = (await self.get_knowledge_hub_access_context_v2(user_id, org, transaction=transaction, **gate_kw))["gated_app_ids"]      # the gate alone: no grant is read
         if not gated:
             return []
-        rows = await self._id_rows("/* pipeshub:graph.get_user_apps */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = ANY($2::text[])", [org, gated], transaction)
+        rem = remaining_timeout(deadline)
+        rows_kw = {"timeout_ms": timeout_to_ms(rem)} if rem is not None else {}
+        rows = await run_with_read_timeout(
+            self._id_rows("/* pipeshub:graph.get_user_apps */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = ANY($2::text[])", [org, gated], transaction, **rows_kw),
+            rem,
+            detach=transaction is None,
+        )
         return [_arango(_doc(r["doc"]), "apps") for r in rows]
 
     # ---- connector instances -------------------------------------------------------------------------------------

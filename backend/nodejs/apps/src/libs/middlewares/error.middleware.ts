@@ -118,11 +118,20 @@ function multipartError(error: Error): HttpError | null {
     : null;
 }
 
-const omitAccessNotices = (
+const omitTopLevelMetadata = (
   metadata: ErrorMetadata | undefined,
 ): ErrorMetadata | undefined => {
-  if (!metadata || !('accessNotices' in metadata)) return metadata;
-  const { accessNotices: _sent, ...rest } = metadata;
+  if (
+    !metadata ||
+    (!('accessNotices' in metadata) && !('searchIncomplete' in metadata))
+  ) {
+    return metadata;
+  }
+  const {
+    accessNotices: _sentNotices,
+    searchIncomplete: _sentIncomplete,
+    ...rest
+  } = metadata;
   return rest;
 };
 
@@ -352,11 +361,12 @@ export class ErrorMiddleware {
         ...(details && !isInternalPlumbing && { details }),
         // Only include metadata in development, and never for a failure whose
         // details describe our internals.
-        // The access notices are sent at the top level; left out here, the sanitizer would meet the same array twice and
-        // answer "[Circular]" for the second copy.
+        // Top-level fields (`accessNotices`, `searchIncomplete`) are sent at the
+        // envelope root; leaving them here would duplicate them (and for arrays
+        // make the sanitizer answer "[Circular]" for the second copy).
         ...(isDevelopment &&
           !isInternalPlumbing && {
-            metadata: omitAccessNotices(error.metadata),
+            metadata: omitTopLevelMetadata(error.metadata),
           }),
         // Stack traces should NEVER be exposed to clients, even in development
         // They are logged server-side only for debugging
@@ -365,6 +375,12 @@ export class ErrorMiddleware {
       ...(Array.isArray(error.metadata?.accessNotices) && {
         accessNotices: error.metadata.accessNotices,
       }),
+      // Reader-safe gap note carried on a 404 search answer when optional lookup work could not finish.
+      ...(!isInternalPlumbing &&
+        typeof error.metadata?.searchIncomplete === 'string' &&
+        error.metadata.searchIncomplete.trim().length > 0 && {
+          searchIncomplete: error.metadata.searchIncomplete.trim(),
+        }),
     };
 
     const retryAfter = error.metadata?.retryAfter;
