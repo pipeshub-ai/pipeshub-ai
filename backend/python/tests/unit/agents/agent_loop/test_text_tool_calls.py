@@ -55,6 +55,17 @@ class TestParsing:
         assert parse_text_call(text) is None
 
 
+class TestParsingEdges:
+    def test_a_quoted_value_keeps_its_own_colons(self) -> None:
+        assert parse_text_call('call:knowledgegraph__search{query:"alpha, status: beta"}') == (
+            "knowledgegraph__search", {"query": "alpha, status: beta"},
+        )
+
+    @pytest.mark.parametrize("text", ["knowledgegraph__search(query={[]})", "knowledgegraph__search(query={{}: 1})"])
+    def test_a_literal_that_cannot_be_built_stays_text(self, text: str) -> None:
+        assert parse_text_call(text) is None
+
+
 class TestAdmission:
     def test_an_offered_valid_call_is_admitted(self) -> None:
         call, refused = admit('{"name": "knowledgegraph__search", "arguments": {"query": "snapshots"}}',
@@ -138,7 +149,9 @@ class TestTransport:
 
     @pytest.mark.parametrize(("text", "released"), [
         ("```\nsnapshot_interval = 14\n", True),  # an answer that opened with a code block
+        ("```\nCall knowledgegraph__search with the term to find it.\n", True),  # a sample naming a tool
         ('{"name": "knowledgegraph__search", "argu', False),  # a call cut off: never answer text
+        ('```json\n{"name": "knowledgegraph__se', False),  # a fenced call cut off
     ])
     async def test_held_text_on_a_failed_reply_is_released_only_when_it_is_no_call(
         self, text: str, released: bool,

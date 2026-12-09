@@ -48,11 +48,13 @@ _TAGS_RE: Final = re.compile(
 _CALL_PREFIX_RE: Final = re.compile(r"^call:\s*([A-Za-z_][\w.-]*)\s*(\{.*\})$", re.DOTALL)
 _PY_CALL_RE: Final = re.compile(r"^([A-Za-z_][\w.-]*)\s*\((.*)\)$", re.DOTALL)
 _BARE_KEY_RE: Final = re.compile(r'([{,]\s*)([A-Za-z_]\w*)\s*:')
+_JSON_STRING_RE: Final = re.compile(r'"(?:\\.|[^"\\])*"')
 _GEMMA_QUOTE: Final = '<|"|>'
 # What a reply that may be a call starts with; others stream as they come.
 _MAYBE_CALL_STARTS: Final = ("{", "```", "<tool_call", "<|tool_call", "call:")
 _HOLD_MAX_CHARS: Final = 4_000
-_NAMED_WITHIN_CHARS: Final = 200
+_JSON_DECIDES_AT: Final = 12
+_FENCE_OPEN_RE: Final = re.compile(r"^```[\w-]*[ \t]*\n?")
 _RECORD_ID_ARGS: Final = ("record_ids", "record_id")
 _JSON_TYPES: Final = {
     "string": str, "integer": int, "number": (int, float), "boolean": bool, "array": list, "object": dict,
@@ -88,13 +90,25 @@ def _json_call(body: str) -> tuple[str, dict[str, Any]] | None:
     return name, args
 
 
+def _quote_bare_keys(raw: str) -> str:
+    """``raw`` with each bare object key quoted, outside string values only: a query's own ``, status:`` stays."""
+    out: list[str] = []
+    last = 0
+    for string in _JSON_STRING_RE.finditer(raw):
+        out.append(_BARE_KEY_RE.sub(r'\1"\2":', raw[last:string.start()]))
+        out.append(string.group(0))
+        last = string.end()
+    out.append(_BARE_KEY_RE.sub(r'\1"\2":', raw[last:]))
+    return "".join(out)
+
+
 def _template_call(body: str) -> tuple[str, dict[str, Any]] | None:
     match = _CALL_PREFIX_RE.match(body)
     if not match:
         return None
     raw = match.group(2).replace(_GEMMA_QUOTE, '"')
     try:
-        args = json.loads(_BARE_KEY_RE.sub(r'\1"\2":', raw))
+        args = json.loads(_quote_bare_keys(raw))
     except ValueError:
         return None
     return (match.group(1), args) if isinstance(args, dict) else None
@@ -112,7 +126,8 @@ def _python_call(body: str) -> tuple[str, dict[str, Any]] | None:
         return None
     try:
         args = {kw.arg: ast.literal_eval(kw.value) for kw in node.keywords if kw.arg}
-    except ValueError:
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        # Not a literal, or one that cannot be built (a set of lists): the reply stays text.
         return None
     if len(args) != len(node.keywords):
         return None
@@ -178,6 +193,23 @@ def admit(
     if _seen_in(text, messages):
         return None, "text_from_input"
     return ToolCall(id=f"text_call_{abs(hash(text)) % 10**10}", name=name, arguments=args), None
+
+
+_CALL_OPENERS: Final = ("<tool_call", "<|tool_call", "call:")
+_JSON_CALL_RE: Final = re.compile(r'\{\s*"(?:name|tool|function)"\s*:')
+
+
+def _call_shaped(text: str, tools: list[ToolSchema] | None) -> bool:
+    """Whether ``text`` (stripped) reads as the start of a call, by its syntax: a call tag, a JSON object that opens
+    with its tool's name, or an offered tool's name followed by its arguments, inside a code fence or not. A code
+    sample or an explanation that only mentions a tool is not."""
+    body = _FENCE_OPEN_RE.sub("", text, count=1).lstrip()
+    if body.startswith(_CALL_OPENERS):
+        return True
+    if body.startswith("{"):
+        # Too short to tell is still a possible call.
+        return len(body) < _JSON_DECIDES_AT or bool(_JSON_CALL_RE.match(body))
+    return any(body.startswith(t.name) and body[len(t.name):len(t.name) + 1] in ("", "(", "{") for t in tools or ())
 
 
 class TextToolCallTransport(LLMTransport):
@@ -279,8 +311,7 @@ class TextToolCallTransport(LLMTransport):
                     # Past the hold limit only a call that names an offered tool near its start is still held: an
                     # answer that opens with a code block is not held to its end.
                     still_possible = not stripped or maybe_call and (
-                        len(text) <= _HOLD_MAX_CHARS
-                        or any(t.name in stripped[:_NAMED_WITHIN_CHARS] for t in tools or ())
+                        len(text) <= _HOLD_MAX_CHARS or _call_shaped(stripped, tools)
                     )
                     if not still_possible:
                         holding = False
@@ -300,9 +331,9 @@ class TextToolCallTransport(LLMTransport):
                     return
                 yield event
         except Exception:
-            # A reply that failed mid-way (a timeout): held text that names no offered tool is the start of an
+            # A reply that failed mid-way (a timeout): held text that is not shaped as a call is the start of an
             # answer, which the cut-off handling saves; a call's text never is. Cancellation is not caught here.
-            if held and not any(t.name in text.lstrip()[:_NAMED_WITHIN_CHARS] for t in tools or ()):
+            if held and not _call_shaped(text.lstrip(), tools):
                 for pending in held:
                     yield pending
             raise
