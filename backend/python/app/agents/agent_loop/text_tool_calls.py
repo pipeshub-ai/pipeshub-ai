@@ -72,7 +72,8 @@ def _unwrap(text: str) -> str:
 def _json_call(body: str) -> tuple[str, dict[str, Any]] | None:
     try:
         value = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
+        # RecursionError: JSON nested deeper than the decoder goes is no call, only text.
         return None
     if not isinstance(value, dict):
         return None
@@ -81,7 +82,7 @@ def _json_call(body: str) -> tuple[str, dict[str, Any]] | None:
     if isinstance(args, str):
         try:
             args = json.loads(args)
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
     extra = set(value) - {"name", "tool", "function", "arguments", "parameters", "args", "type", "id"}
     if not isinstance(name, str) or not isinstance(args, dict) or extra:
@@ -108,7 +109,7 @@ def _template_call(body: str) -> tuple[str, dict[str, Any]] | None:
     raw = match.group(2).replace(_GEMMA_QUOTE, '"')
     try:
         args = json.loads(_quote_bare_keys(raw))
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return (match.group(1), args) if isinstance(args, dict) else None
 

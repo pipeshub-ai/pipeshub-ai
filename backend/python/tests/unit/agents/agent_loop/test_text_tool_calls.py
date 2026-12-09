@@ -65,6 +65,19 @@ class TestParsingEdges:
     def test_a_literal_that_cannot_be_built_stays_text(self, text: str) -> None:
         assert parse_text_call(text) is None
 
+    @pytest.mark.parametrize("text", [
+        "[" * 5_000 + "]" * 5_000,
+        '{"name": "knowledgegraph__search", "arguments": ' + "[" * 5_000 + "]" * 5_000 + "}",
+    ])
+    def test_json_nested_past_the_decoders_depth_stays_text(self, text: str) -> None:
+        assert parse_text_call(text) is None
+
+    async def test_a_deeply_nested_reply_streams_as_the_answer_it_is(self) -> None:
+        text = "[" * 5_000 + "]" * 5_000
+        events = await _stream(text)
+        assert "".join(e.delta for e in events if isinstance(e, TextDeltaEvent)) == text
+        assert not events[-1].response.message.tool_calls
+
 
 class TestAdmission:
     def test_an_offered_valid_call_is_admitted(self) -> None:
