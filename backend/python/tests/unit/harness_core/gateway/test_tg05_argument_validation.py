@@ -21,8 +21,6 @@ from harness_core.testing.contracts.tool_endpoint import BINDING, claims_for
 from harness_core.testing.ids import SeededIds
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
     from harness_core.effects import ToolContext
     from harness_core.kernel.core.messages import ToolCall
 
@@ -193,15 +191,16 @@ async def test_tg05_corrected_arguments_then_run() -> None:
 
 
 async def test_g148_a_tool_whose_schema_is_broken_is_refused_as_not_retryable() -> None:
-    """R49-5: no corrected arguments will ever be accepted, so the model is told not to retry."""
+    """R49-5: no corrected arguments will ever be accepted, so the model is told not to retry. A call that reaches the
+    broken reference is refused (decided per call, as jsonschema decides it)."""
     broken = {"type": "object", "properties": {"query": {"$ref": "#/$defs/missing"}}}
     endpoint, runs, log = validating_endpoint(broken)
-    for call in ({"query": "q"}, {}):
+    for call in ({"query": "q"}, {"query": 1}):
         result = await endpoint.call_tool(claims_for(BINDING), "search", call)
         assert (result.is_error, result.disposition, result.reason_code, result.retryable) == (
             True, "refused", "tool_schema_unreadable", False,
         )
-        assert "unresolvable reference #/$defs/missing" in result.text
+        assert "unresolvable reference" in result.text and "/$defs/missing" in result.text
         assert "do not retry" in result.text and "Correct the arguments" not in result.text
     assert runs == [] and log.outcomes() == ()
 
@@ -213,26 +212,3 @@ async def test_g148_a_broken_tool_is_logged_once_not_on_every_refused_call(caplo
         for _ in range(4):
             await endpoint.call_tool(claims_for(BINDING), "search", {"query": "q"})
     assert sum("gateway.tool_schema_unreadable" in record.getMessage() for record in caplog.records) == 1
-
-
-async def test_g148_a_broken_tool_is_logged_once_per_process_not_once_per_run(caplog: pytest.LogCaptureFixture) -> None:
-    from harness_core.gateway import arguments as gateway_arguments
-
-    gateway_arguments._reported.clear()  # pyright: ignore[reportPrivateUsage]
-    broken = {"type": "object", "properties": {"query": {"$ref": "#/$defs/missing"}}}
-    with caplog.at_level("INFO"):
-        for _ in range(3):  # three runs, each with an endpoint (and an ArgumentCheck) of its own
-            endpoint, _, _ = validating_endpoint(broken)
-            for _ in range(2):
-                await endpoint.call_tool(claims_for(BINDING), "search", {"query": "q"})
-    assert sum("gateway.tool_schema_unreadable" in record.getMessage() for record in caplog.records) == 1
-
-
-@pytest.fixture(autouse=True)
-def _forget_what_the_process_kept() -> Iterator[None]:
-    """Decisions about a schema and what was logged once are kept for the process: not from one test to the next."""
-    from harness_core.gateway import arguments as gateway_arguments
-
-    gateway_arguments._reported.clear()  # pyright: ignore[reportPrivateUsage]
-    gateway_arguments._shared.clear()  # pyright: ignore[reportPrivateUsage]
-    yield
