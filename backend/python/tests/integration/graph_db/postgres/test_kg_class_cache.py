@@ -415,7 +415,7 @@ async def test_a_page_that_waits_for_a_warm_up_keeps_the_index_the_warm_up_had_n
     for key in ((org, -1), (org, -2)):
         assert kg_read.CLASSES_KEPT.keep(key, epoch, kg_read.OverBound(n=10**6, clauses=100))
     monkeypatch.setattr(kg_read, "CLASS_CACHE_MAX", 200 + size - 1)
-    joined = asyncio.Event()
+    joined, registered = asyncio.Event(), asyncio.Event()
     real = kg_read.literals
 
     class _Flights(dict):
@@ -425,7 +425,8 @@ async def test_a_page_that_waits_for_a_warm_up_keeps_the_index_the_warm_up_had_n
                 joined.set()
             return got
 
-    async def held(*a, **kw) -> dict:      # the warm-up's read waits until the page waits for it
+    async def held(*a, **kw) -> dict:      # the warm-up's read (it builds: its flight is registered) waits until the page waits for it
+        registered.set()
         await asyncio.wait_for(joined.wait(), 30)
         return await real(*a, **kw)
     monkeypatch.setattr(kg_read, "_BUILDING", _Flights())
@@ -435,7 +436,10 @@ async def test_a_page_that_waits_for_a_warm_up_keeps_the_index_the_warm_up_had_n
         with ctx(org):
             return await p.kh_warm_classes()
     with statements(monkeypatch) as seen:
-        _, got = await asyncio.gather(warm(), _first_page(p, org, "u1"))
+        warming = asyncio.ensure_future(warm())
+        await asyncio.wait_for(registered.wait(), 30)      # the warm-up is the builder before the page starts
+        got = await _first_page(p, org, "u1")
+        await warming
     assert seen["kg.listing_classes"] == 1, dict(seen)
     monkeypatch.setattr(kg_read, "literals", real)
     assert got == await _live(p, org, "u1", monkeypatch)
