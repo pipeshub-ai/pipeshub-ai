@@ -1079,52 +1079,6 @@ jobs:
           echo "GOOGLE_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.google-sim.yml" >> "$GITHUB_ENV"
           grep -Ev '^\s*(#|$)' integration-tests/connectors/google_drive_workspace_sim.env >> "$GITHUB_ENV"
 
-      - name: Check out the Local FS desktop agent
-        if: env.NEEDS_LOCAL_FS_SIM == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: pipeshub-ai/connectors-simulator
-          ref: ${{ env.CONNSIM_LOCALFS_REF }}
-          token: ${{ secrets.CONNSIM_REPO_TOKEN }}
-          path: connectors-simulator-localfs
-          persist-credentials: false
-
-      # The Playwright step sets up Node only when it runs; the agent needs Node either way.
-      - name: Set up Node.js for the Local FS desktop agent
-        if: env.NEEDS_LOCAL_FS_SIM == 'true'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24'
-
-      # The agent takes ts-node from the Node backend and chokidar and socket.io-client from the frontend.
-      # A dispatch job has the frontend's already, from the Playwright step. It never starts Electron.
-      - name: Use the Local FS desktop agent
-        if: env.NEEDS_LOCAL_FS_SIM == 'true'
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
-        run: |
-          (cd backend/nodejs/apps && npm ci --ignore-scripts --no-audit --no-fund)
-          [ -d frontend/node_modules ] || (cd frontend && npm ci --ignore-scripts --no-audit --no-fund)
-          echo "LOCAL_FS_DESKTOP_AGENT=$GITHUB_WORKSPACE/connectors-simulator-localfs/harness/local_fs/node/desktop_agent.ts" >> "$GITHUB_ENV"
-
-      - name: Check out the BookStack simulator
-        if: env.NEEDS_BOOKSTACK_SIM == 'true'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          repository: pipeshub-ai/connectors-simulator
-          ref: ${{ env.CONNSIM_BOOKSTACK_REF }}
-          token: ${{ secrets.CONNSIM_REPO_TOKEN }}
-          path: connectors-simulator-bookstack
-          persist-credentials: false
-
-      # No dataset: each test loads its own instance.
-      - name: Use the BookStack simulator
-        if: env.NEEDS_BOOKSTACK_SIM == 'true'
-        run: |
-          docker build -q -t "$BOOKSTACK_SIM_IMAGE" connectors-simulator-bookstack
-          echo "BOOKSTACK_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.bookstack-sim.yml" >> "$GITHUB_ENV"
-          grep -Ev '^\s*(#|$)' integration-tests/connectors/bookstack_sim.env >> "$GITHUB_ENV"
-
       - name: Check out the Slack simulator
         if: env.NEEDS_SLACK_SIM == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -1144,60 +1098,6 @@ jobs:
           echo "SLACK_SIM_TLS_DIR=$RUNNER_TEMP/slack-sim-tls" >> "$GITHUB_ENV"
           echo "SLACK_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.slack-sim.yml" >> "$GITHUB_ENV"
           grep -Ev '^\s*(#|$)' integration-tests/connectors/slack_sim.env >> "$GITHUB_ENV"
-
-      - name: Check out the Salesforce simulator
-        if: env.NEEDS_SALESFORCE_SIM == 'true'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          repository: pipeshub-ai/connectors-simulator
-          ref: ${{ env.CONNSIM_SALESFORCE_REF }}
-          token: ${{ secrets.CONNSIM_REPO_TOKEN }}
-          path: connectors-simulator-salesforce
-          persist-credentials: false
-
-      # No dataset: the suite loads its own org.
-      - name: Use the Salesforce simulator
-        if: env.NEEDS_SALESFORCE_SIM == 'true'
-        run: |
-          docker build -q -t "$SALESFORCE_SIM_IMAGE" connectors-simulator-salesforce
-          echo "SALESFORCE_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.salesforce-sim.yml" >> "$GITHUB_ENV"
-          grep -Ev '^\s*(#|$)' integration-tests/connectors/salesforce_sim.env >> "$GITHUB_ENV"
-
-      - name: Check out the ServiceNow simulator
-        if: env.NEEDS_SERVICENOW_SIM == 'true'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          repository: pipeshub-ai/connectors-simulator
-          ref: ${{ env.CONNSIM_SERVICENOW_REF }}
-          token: ${{ secrets.CONNSIM_REPO_TOKEN }}
-          path: connectors-simulator-servicenow
-          persist-credentials: false
-
-      # No dataset: the simulator generates its instance.
-      - name: Use the ServiceNow simulator
-        if: env.NEEDS_SERVICENOW_SIM == 'true'
-        run: |
-          docker build -q -t "$SERVICENOW_SIM_IMAGE" connectors-simulator-servicenow
-          echo "SERVICENOW_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.servicenow-sim.yml" >> "$GITHUB_ENV"
-          grep -Ev '^\s*(#|$)' integration-tests/connectors/servicenow_sim.env >> "$GITHUB_ENV"
-
-      - name: Check out the Zammad simulator
-        if: env.NEEDS_ZAMMAD_SIM == 'true'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          repository: pipeshub-ai/connectors-simulator
-          ref: ${{ env.CONNSIM_ZAMMAD_REF }}
-          token: ${{ secrets.CONNSIM_REPO_TOKEN }}
-          path: connectors-simulator-zammad
-          persist-credentials: false
-
-      # No dataset: each test loads its own installation.
-      - name: Use the Zammad simulator
-        if: env.NEEDS_ZAMMAD_SIM == 'true'
-        run: |
-          docker build -q -t "$ZAMMAD_SIM_IMAGE" connectors-simulator-zammad
-          echo "ZAMMAD_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.zammad-sim.yml" >> "$GITHUB_ENV"
-          grep -Ev '^\s*(#|$)' integration-tests/connectors/zammad_sim.env >> "$GITHUB_ENV"
 
       - name: Check out the Box simulator
         if: env.NEEDS_BOX_SIM == 'true'
