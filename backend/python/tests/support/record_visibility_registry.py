@@ -138,6 +138,9 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "get_records_by_record_type": (Rule.ALL, _SYNC_LOOKUP),
     "get_existing_record_keys": (Rule.ALL, "upsert pre-check by key"),
     "page_records_for_vector_membership_backfill": (Rule.ALL, "backfill walks every stored record"),
+    "count_records_by_indexing_status": (
+        Rule.ALL, "the gauge counts every record from the status index alone; an isDeleted filter would read every record",
+    ),
     "get_virtual_record_ids_for_record_ids": (Rule.ALL, _BY_KEY),
     "get_virtual_record_holders": (
         Rule.ALL,

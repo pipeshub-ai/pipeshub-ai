@@ -12,3 +12,7 @@ def exporter_from_env(
 
 def publish_counters_at_exit(service: str, metrics: Callable[[], dict[str, list[list[Any]]]]) -> bool:
     return False
+
+
+def set_record_status_counts(counts: Mapping[str, int] | None) -> None:
+    return None
