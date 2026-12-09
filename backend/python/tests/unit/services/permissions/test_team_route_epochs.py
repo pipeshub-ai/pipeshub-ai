@@ -99,7 +99,7 @@ async def test_a_new_team_moves_the_epoch_of_its_creator_and_every_member(monkey
 def _team_graph(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     graph = MagicMock()
     graph.delete_all_team_permissions = AsyncMock(return_value=True)
-    graph.delete_nodes = AsyncMock(return_value=True)
+    graph.delete_nodes_and_edges = AsyncMock(return_value=True)
     monkeypatch.setattr(routes, "get_services", AsyncMock(return_value={"graph_provider": graph, "logger": MagicMock()}))
     return graph
 
@@ -118,7 +118,7 @@ async def test_a_deleted_team_moves_the_epoch_of_every_member_it_had(monkeypatch
     await _call(routes.delete_team, _request({}), "team-1")
 
     assert _people(notified) == {"ana", "bo"}
-    graph.delete_nodes.assert_awaited_once()
+    graph.delete_nodes_and_edges.assert_awaited_once()
 
 
 async def test_a_team_whose_members_cannot_be_read_is_not_deleted(monkeypatch, notified) -> None:
@@ -136,4 +136,4 @@ async def test_a_team_whose_members_cannot_be_read_is_not_deleted(monkeypatch, n
 
     assert err.value.status_code == 500
     graph.delete_all_team_permissions.assert_not_awaited()
-    graph.delete_nodes.assert_not_awaited()
+    graph.delete_nodes_and_edges.assert_not_awaited()

@@ -4,8 +4,8 @@ import sinon from 'sinon'
 import { Types } from 'mongoose'
 import { DefaultConversationGuards } from '../../../../../src/modules/enterprise_search/services/conversation/http/default-conversation-guards'
 import { conversationContextOf } from '../../../../../src/modules/enterprise_search/services/conversation/http/conversation-context'
-import { ChatSession } from '../../../../../src/modules/enterprise_search/schema/chat.session.schema'
-import { Project } from '../../../../../src/modules/projects/schema/project.schema'
+import { setConversationRepository, type ConversationRepository } from '../../../../../src/libs/repositories/conversation'
+import { setProjectRepository, type ProjectRepository } from '../../../../../src/libs/repositories/project'
 
 /**
  * A team member of a project reaches the chats shared to that project, as a direct member does (#4785).
@@ -18,7 +18,12 @@ const MEMBER = new Types.ObjectId()
 const PROJECT = new Types.ObjectId()
 const TEAM = 'team-graph-id-1'
 
-const leanOf = <T>(value: T) => ({ select: () => ({ lean: () => Promise.resolve(value) }) })
+/** The repositories the guard reads, as plain rows with string ids. */
+function stores(chat: Record<string, unknown>, project?: Record<string, unknown>): void {
+  const plain = (v: Record<string, unknown>) => JSON.parse(JSON.stringify(v)) as Record<string, unknown>
+  setConversationRepository({ findLive: sinon.stub().resolves(plain(chat)) } as unknown as ConversationRepository)
+  setProjectRepository({ getLive: sinon.stub().resolves(project ? plain(project) : null) } as unknown as ProjectRepository)
+}
 
 function guards(teamIds: string[]) {
   const accessibleProjectIds = sinon.stub().resolves([String(PROJECT)])
@@ -51,7 +56,11 @@ async function run(handler: (req: never, res: never, next: never) => unknown, re
 }
 
 describe('default guards: project access through a team', () => {
-  afterEach(() => sinon.restore())
+  afterEach(() => {
+    sinon.restore()
+    setConversationRepository()
+    setProjectRepository()
+  })
 
   it('a list asks for the projects the caller reaches through their teams', async () => {
     const { g, accessibleProjectIds, teamIdsOf } = guards([TEAM])
@@ -80,8 +89,7 @@ describe('default guards: project access through a team', () => {
   }
 
   it('a team member of the project opens a chat shared to it', async () => {
-    sinon.stub(ChatSession, 'findOne').returns(leanOf(projectChat) as never)
-    sinon.stub(Project, 'findOne').returns({ lean: () => Promise.resolve(teamProject) } as never)
+    stores(projectChat, teamProject)
     const { g } = guards([TEAM])
     const req = request({ conversationId: String(projectChat._id) })
     expect(await run(g.authorize('read', 'chat') as never, req)).to.equal(undefined)
@@ -89,15 +97,14 @@ describe('default guards: project access through a team', () => {
   })
 
   it('without the team, the same caller gets a 404', async () => {
-    sinon.stub(ChatSession, 'findOne').returns(leanOf(projectChat) as never)
-    sinon.stub(Project, 'findOne').returns({ lean: () => Promise.resolve(teamProject) } as never)
+    stores(projectChat, teamProject)
     const { g } = guards([])
     const error = await run(g.authorize('read', 'chat') as never, request({ conversationId: String(projectChat._id) }))
     expect((error as { statusCode?: number }).statusCode).to.equal(404)
   })
 
   it('does not look up teams for a chat that is not shared to a project', async () => {
-    sinon.stub(ChatSession, 'findOne').returns(leanOf({ ...projectChat, projectId: undefined, projectVisibility: undefined, userId: MEMBER }) as never)
+    stores({ ...projectChat, projectId: undefined, projectVisibility: undefined, userId: MEMBER })
     const { g, teamIdsOf } = guards([TEAM])
     expect(await run(g.authorize('read', 'chat') as never, request({ conversationId: String(projectChat._id) }))).to.equal(undefined)
     expect(teamIdsOf.called).to.equal(false)

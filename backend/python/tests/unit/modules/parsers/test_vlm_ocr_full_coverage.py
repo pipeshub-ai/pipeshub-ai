@@ -49,7 +49,7 @@ class TestCreateLLMFromConfig:
         ) as mock_get:
             result = asyncio.run(strategy._create_llm_from_config(llm_config))
             # Should use first model name from the comma-separated list
-            mock_get.assert_awaited_once_with(strategy.config, "openai", llm_config, "gpt-4o", sdk_retries=0)
+            mock_get.assert_awaited_once_with(strategy.config, "openai", llm_config, "gpt-4o", reasoning_effort="low", sdk_retries=0)
 
         assert strategy.llm_config is llm_config
 
@@ -70,7 +70,7 @@ class TestCreateLLMFromConfig:
             return_value=MagicMock(),
         ) as mock_get:
             asyncio.run(strategy._create_llm_from_config(llm_config))
-            mock_get.assert_awaited_once_with(strategy.config, "anthropic", llm_config, "claude-3-opus", sdk_retries=0)
+            mock_get.assert_awaited_once_with(strategy.config, "anthropic", llm_config, "claude-3-opus", reasoning_effort="low", sdk_retries=0)
 
     def test_create_llm_with_no_model_string(self):
         """Creates LLM from config when model string is absent."""
@@ -89,7 +89,7 @@ class TestCreateLLMFromConfig:
             return_value=MagicMock(),
         ) as mock_get:
             asyncio.run(strategy._create_llm_from_config(llm_config))
-            mock_get.assert_awaited_once_with(strategy.config, "openai", llm_config, None, sdk_retries=0)
+            mock_get.assert_awaited_once_with(strategy.config, "openai", llm_config, None, reasoning_effort="low", sdk_retries=0)
 
     def test_create_llm_with_empty_model_string(self):
         """Creates LLM from config when model string is empty."""
@@ -109,7 +109,7 @@ class TestCreateLLMFromConfig:
         ) as mock_get:
             asyncio.run(strategy._create_llm_from_config(llm_config))
             # Empty string is falsy, so model_name should be None
-            mock_get.assert_awaited_once_with(strategy.config, "openai", llm_config, None, sdk_retries=0)
+            mock_get.assert_awaited_once_with(strategy.config, "openai", llm_config, None, reasoning_effort="low", sdk_retries=0)
 
     def test_create_llm_with_no_configuration_key(self):
         """Creates LLM from config when configuration key is missing entirely."""
@@ -127,7 +127,7 @@ class TestCreateLLMFromConfig:
             return_value=MagicMock(),
         ) as mock_get:
             asyncio.run(strategy._create_llm_from_config(llm_config))
-            mock_get.assert_awaited_once_with(strategy.config, "openai", llm_config, None, sdk_retries=0)
+            mock_get.assert_awaited_once_with(strategy.config, "openai", llm_config, None, reasoning_effort="low", sdk_retries=0)
 
     def test_create_llm_model_string_with_whitespace_entries(self):
         """Model string with empty entries after splitting filters them out."""
@@ -146,7 +146,7 @@ class TestCreateLLMFromConfig:
             return_value=MagicMock(),
         ) as mock_get:
             asyncio.run(strategy._create_llm_from_config(llm_config))
-            mock_get.assert_awaited_once_with(strategy.config, "openai", llm_config, "gpt-4o", sdk_retries=0)
+            mock_get.assert_awaited_once_with(strategy.config, "openai", llm_config, "gpt-4o", reasoning_effort="low", sdk_retries=0)
 
 
 # ============================================================================

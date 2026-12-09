@@ -1,4 +1,4 @@
-import { apiClient } from '@/lib/api';
+import { apiClient, isProcessedError } from '@/lib/api';
 import type {
   CommandShare,
   CommandShareTargets,
@@ -62,8 +62,10 @@ export const SkillsApi = {
       }
       headers['If-Match'] = token;
     }
+    // A concurrent edit is answered by the editor's own "reload" toast, not the generic one.
     const { data } = await apiClient.put(`${BASE_URL}/${encodeURIComponent(name)}`, payload, {
       headers,
+      suppressErrorToast: isSkillConflictError,
     });
     return data;
   },
@@ -93,7 +95,11 @@ export const SkillsApi = {
   },
 
   async deleteSkill(name: string, detach = false): Promise<void> {
-    await apiClient.delete(`${BASE_URL}/${encodeURIComponent(name)}`, { params: { detach } });
+    // A refusal because the skill is in use is told by the delete dialog, which names who uses it.
+    await apiClient.delete(`${BASE_URL}/${encodeURIComponent(name)}`, {
+      params: { detach },
+      suppressErrorToast: (error) => skillInUseOf(error) !== null,
+    });
   },
 
   // ── Version history ──
@@ -226,13 +232,43 @@ export const SkillsApi = {
   },
 };
 
-/** PUT /skills/:name 409 whose body carries `currentUpdatedAt` — a concurrent edit, not a name clash. */
+const record = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+/**
+ * The other fields of a skills 409 (`currentUpdatedAt`, `usedByAgents`, ...). Node sends them as the envelope's
+ * `error.details` (read into `ProcessedError.details`); a server that still passes the skills service's body
+ * through sends them inside its `detail` object. Empty for any other failure.
+ */
+function conflictFields(error: unknown): Record<string, unknown> {
+  if (!isProcessedError(error) || error.statusCode !== 409) return {};
+  const body = (error.originalError as { response?: { data?: unknown } } | undefined)?.response?.data;
+  return { ...record(record(body).detail), ...(error.details ?? {}) };
+}
+
+/** PUT /skills/:name 409 that carries `currentUpdatedAt`: a concurrent edit, not a name clash. */
 export function isSkillConflictError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const response = (error as { response?: { status?: number; data?: { detail?: unknown } } }).response;
-  if (response?.status !== 409) return false;
-  const detail = response.data?.detail;
-  return Boolean(detail && typeof detail === 'object' && detail !== null && 'currentUpdatedAt' in detail);
+  return 'currentUpdatedAt' in conflictFields(error);
+}
+
+const strings = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+
+const count = (value: unknown): number => (typeof value === 'number' && value > 0 ? value : 0);
+
+/** DELETE /skills/:name 409 refused because agents or other skills still use the skill: who uses it; else null. */
+export function skillInUseOf(error: unknown): SkillUsage | null {
+  const fields = conflictFields(error);
+  if (!('usedByAgents' in fields) && !('requiredBySkills' in fields)) return null;
+  const agents = (Array.isArray(fields.usedByAgents) ? fields.usedByAgents : []).map(record);
+  const named = agents.filter((a) => typeof a.name === 'string' && a.name);
+  // An agent without a name is counted, never shown by its id.
+  return {
+    usedByAgents: named.map((a) => ({ id: String(a.id ?? ''), name: String(a.name) })),
+    requiredBySkills: strings(fields.requiredBySkills),
+    otherAgentCount: count(fields.otherAgentCount) + agents.length - named.length,
+    otherSkillCount: count(fields.otherSkillCount),
+  };
 }
 
 /** A candidate action answered 404: the candidate is no longer pending (another reviewer handled it). */

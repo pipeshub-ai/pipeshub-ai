@@ -181,6 +181,9 @@ except Exception as e:
   `auth_expired` is a user's or a connector's grant that expired or was revoked. The first decisive exception in the chain wins,
   outermost first (`__cause__`, else `__context__` unless `from None`). OAuth error codes are read before the HTTP status, our
   own `HTTPException` 5xx counts as `internal`, and our programming errors (`KeyError`, `TypeError`, …) stop the walk. It never raises.
+  A broker or store driver's own connection or timeout error (aiokafka, redis-py, asyncpg; none of them is a builtin
+  `ConnectionError`) is `unavailable` or `timeout`, so `retry_later` accepts it. A refused Redis password or ACL stays `internal`, even when
+  raised while reconnecting (redis-py derives some of those from its `ConnectionError`).
   Domain codes (`ParseErrorCode`, `MCPFailureReason`) go in their own field (`code=`, `reason=`).
 - **Levels** (`level_for(error_class)`): `internal` and `misconfigured` → ERROR, `cancelled` → INFO, every other class → WARNING.
 - `log_failure(logger, event, exc, /, *, level=None, error_class=None, include_error_text=True, **fields)` adds `error_class` (an
@@ -216,6 +219,7 @@ the auth middleware bound.
 | Event | Level | Fields |
 | --- | --- | --- |
 | `http.request.end` | INFO; DEBUG for a `/health*` answer below 400; INFO for a 4xx (WARNING for `reason=org_mismatch`); WARNING for a 5xx answered without an exception; an unhandled exception: ERROR with its stack (`internal`); an `HTTPException` of 500 or more that was raised: its class's level; WARNING at most, with no second stack, for an exception already logged; INFO with `error_class=cancelled reason=client_disconnect` when the client left before the answer was complete (see "When the client leaves" below) | `method`, `route`, `status`, `duration_ms`, `client_ip`, `outcome`, `error_class` (4xx, 5xx), `reason`, and for an exception the `log_failure` fields plus `cause_type` |
+| `auth.unexpected_error` | ERROR (`internal`) | the `log_failure` fields without `error_message`; the stack with each exception as `Type: <message omitted>`. Written by the auth gate's catch-alls (`auth.py`), which answer the 500 `auth_error` |
 
 - `route` is the template (`/api/v1/kb/{kb_id}`), the same one `MetricsMiddleware` uses (`app/utils/route_template.py`); a request
   refused before routing gets the route it would have reached. `unmatched` when no route matches. The raw path and the query
@@ -223,22 +227,48 @@ the auth middleware bound.
 - `status` is what the client received (for a client that left before the answer, what the route answered), and the level
   follows it: an `HTTPException(500)` an edition handler answers with 402
   is an INFO 4xx line. An unhandled exception before anything was sent is answered here with 500
-  `{"detail": "Internal server error"}` (the same body in all three services) and the connection stays open. A stream that fails
+  `{"detail": "Internal server error"}` (the same body in all three services) and the connection stays open; for a
+  GET, HEAD or OPTIONS whose exception is an outage, 503 + `Retry-After: 5` (see below). A stream that fails
   midway keeps the status already sent, with `outcome=failure`; the exception is re-raised, so uvicorn closes the connection.
 - **An exception is logged once, here.** A route raises (`raise HTTPException(500, …) from e`); it does not log and re-raise. An
-  exception nobody handled is `internal`, whatever its class (a leaked `ConnectionError` is our bug: the client got a 500). A
+  exception nobody handled is `internal` at ERROR with its stack, whatever its class (a leaked `ConnectionError` is our
+  bug: its route has no catch-all). A
   raised `HTTPException` with nothing in its chain is classified by its status (500 `internal`, 503 `unavailable`, 504 `timeout`),
   one raised `from` a failure by that failure. A request whose exception was already logged (lower down, or behind another
   request that failed with the same object) still gets its own line, WARNING at most, without the stack.
+- **A raised 500 whose cause is an outage is answered 503.** When a route's catch-all raises `HTTPException(500, …)` from (or
+  while handling) a failure `error_class.retry_later` accepts (a store or service that could not answer: `unavailable` or
+  `timeout`), the hand-over answers 503 with `Retry-After: 5` (a header the route set wins) and the route's own `detail`. The
+  line keeps the route's exception and its hints: `status=503`, the cause's class, WARNING, and no `error_message` (the route's exception
+  is stamped `hide_text`). A bug stays a 500: the walk stops at our own error types, and a group counts only when every member
+  is an outage. `CommitOutcomeUnknown` stays a 500 too, anywhere in the chain or a group, since the write may have landed (logged
+  `unavailable`). So does a 500 the route raised with `retry_safe = False`, for a write it knows partly landed (a connector
+  create that left its connector behind); its line keeps the cause's class. A group of outages logs
+  `unavailable`. Any other status, a 500 with no cause
+  and a 500 raised `from None` are answered as raised. A handler registered before `install_request_logging` gets the 503,
+  with the route's 500 as its `__cause__`. An exception nobody handled is answered 503 + `Retry-After: 5` (body `SOMETHING_WENT_WRONG`) only for a GET, HEAD
+  or OPTIONS whose exception is an outage (the same test, `CommitOutcomeUnknown` included): a read can be sent again, as
+  Node's own retry policy resends only these methods. Its line stays `internal` at ERROR with its stack, `status=503`.
+  Any other method keeps the 500, since a write may have partly landed: its route needs a catch-all.
 - The client-facing `detail` is not a field. It appears only inside a 5xx line's `error_message` (the exception's text), redacted.
 - The 503 that `app/utils/user_lookup.py` answers for a failed user, org, document or record read stamps its cause
   `hide_text`, so that line has no `error_message`: a driver's text can quote what was sent.
 - **Auth refusals** in `app/api/middlewares/auth.py` and `admin_gate.py` raise `AuthRejected` (an `HTTPException`; the client
   gets the same status, detail and headers), whose `reason` this line carries: `missing_header`, `bad_scheme`, `missing_token`,
+  `repeated_header` (a credential header sent more than once),
   `no_scopes`, `expired`, `invalid_token`, `scope_not_accepted`, `missing_org`, `session_ended`, `token_revoked`, `unconfirmed`
   (503: Node could not confirm the session), `unauthenticated`, `service_token_not_allowed`, `service_token_required`,
-  `insufficient_scope`, `org_mismatch`, `not_admin`, `auth_error`, `auth_config` (500). A refusal is INFO because an expired
+  `insufficient_scope`, `org_mismatch`, `not_admin`, `auth_error` and `auth_config` (both 500). A refusal is INFO because an expired
   session is routine; `org_mismatch` (a service token naming another org) is WARNING. Alert on `reason`, not on the level.
+  A store or service the check needs that could not answer (`error_class.retry_later`) is not a refusal: the gate answers the
+  user-lookup 503 (`Retry-After: 5`, no `reason`, class `unavailable` or `timeout`, no `error_message`); a secret that
+  cannot be read for another reason is `auth_config` (500), logged without the store's text (its cause is stamped
+  `hide_text`). `auth_error` is an exception the gate did not expect (a bug, or a secret of the wrong shape): the check did
+  not finish, so it answers 500 "Internal server error" with no `WWW-Authenticate`, never a 401 that would tell the client
+  to drop a token that is fine. It is logged once where it is caught, as `auth.unexpected_error` (ERROR, `internal`, no
+  `error_message`, the stack without messages), and the request's line is WARNING (`internal`, `cause_type`, no stack).
+  What a client sends never reaches it: a non-ASCII `Authorization` header is `bad_scheme`, and a forwarded header value
+  outside ASCII is not sent on to Node.
 - Code that turns a failure into a response itself (the auth middleware's 401, a route that answers a 200 after a dependency
   failed) hands it over with `mark_request_failure(request, exc=None, /, *, error_class=None, reason=None,
   include_error_text=True)`. The line then logs it as a failure whatever the status: a 2xx or 3xx and a 5xx at the class's
@@ -304,7 +334,8 @@ the auth middleware bound.
   `error.metadata.errors` as `field`, `code` and `message`, never the issue's `value`; the route's `params` are on the line
   as on every `http.request.error`. A key the caller made up (an unknown field, a record key) is named, and a few rules quote
   an enum-like value the caller sent in `message` (a duplicate model id), as the 400 body does.
-  `POST /oauth2/token` answers its own refusals (see the OAuth provider below).
+  The OAuth endpoints (`/oauth2/token`, `/revoke`, `/introspect`, `/register`, `/device_authorization`) answer their own
+  schema refusals (see the OAuth provider below).
 - Node: `params` on `http.request.error` names the route's params: an id as sent (letters, digits, `._:-`, at most
   128), any other value (an email, a name, a file path) as `[not an id]`. A path param bound to a request field is
   bound only when it fits: an id field (`connector_id`, `kb_id`, …) takes an id, `connector_type` a name (letters,
@@ -326,6 +357,11 @@ the auth middleware bound.
   org edge is put back when the graph answers. Where it did not (ArangoDB removes a connector's edges before its node), the
   instance is missing from the connector list but still holds its name: `DELETE /api/v1/connectors/<connector_id>` with the
   logged id starts its removal. The request's failure is on its own line.
+  The same event, without `step`, is a connector or OAuth app route's catch-all (`op=create`, `auth_config`, `filters_sync`,
+  `config`, `rename`, `toggle`, `oauth_app_create`, `oauth_app_update`, `oauth_app_delete`, with `connector_id` or
+  `connector_type`/`config_id`): `unavailable` (or `timeout` for a store that timed out) at WARNING for a store outage, and
+  the request answers 503, except an `op=config` save that signs the connector out or tried to write an OAuth app, which answers
+  500 (a retry would skip the sign-out); `internal` at ERROR for a bug; never the store's error text.
 
 ## Connector sync runs
 
@@ -339,6 +375,7 @@ consumer's or the boot job's OrgContext. So every line of a run, the connector's
 | `sync_run.start` | INFO | `sync_type` (`full`, `incremental`) |
 | `sync_run.end` | INFO; WARNING for `partial` or a lost lease; a failure at its class's level | `sync_type`, `duration_ms`, `outcome`, `reason`, `full_sync_cut_short=true` when the next sync runs in full, the run's counts and `backoff_wait_ms` (below); on failure the `log_failure` fields |
 | `sync_run.refused` | INFO | `reason` (the admission) |
+| `sync_run.superseded` | WARNING | `outcome=failure`: the run's heartbeat found the connector no longer its own (another run started, or another process marked this one failed after it showed no progress for the stale window). The run stops and writes no status |
 | `sync_run.start_failed` | the failure's level | the `log_failure` fields |
 | `sync_step.failed` | ERROR, WARNING for an optional step | `step` (`status_write`, `idle_write`, `drain`, `unlink`, …), the `log_failure` fields |
 
@@ -469,7 +506,7 @@ or the one minted for an envelope without one), binds its org and notes `record_
 
 | Event | Level | Fields |
 | --- | --- | --- |
-| `index.end` | see below | `outcome` (`success`, `skipped`, `failure`), `disposition` (`ack`, `retry`, `dead_letter`), `reason`, `attempt`, `tier`, `duration_ms`, `record_id`, `event_type`; timings `wait_slot_ms`, `held_ms`, `pre_parse_ms`, `parse_wait_ms`, `parse_ms`, `post_parse_ms`, `stages` (busy time per step, largest first, steps under 50 ms left out), `slow_steps`; what was learned on the way: `extension`, `mime_type` (as the file-type registry knows them, else `unknown`: never the text of a name or a MIME parameter), `size_bytes`, `blocks`, `chunks`, `failed_batches`, `page` (an OCR page), `block_group` (the block group a failure was in), `duplicate_of` (the shared virtual record id; absent while the twin is still being indexed), `timeout_s`, `phase` (`enrichment`, `after_indexing_complete`), `code` (a hand-back's type), `pool` (the slot a parse-slot wait ran out on), and for a stage job `stage`, `job`, `stage_outcome` (`completed`, `retry`, `paused`, `failed`), `stage_attempt` and, for a superseded run, `owner_attempt` (the attempt that owns the state now), and for a state a newer release owns, `foreign_status` (the status it wrote); for an exception, the `log_failure` fields and `cause_type` |
+| `index.end` | see below | `outcome` (`success`, `skipped`, `failure`), `disposition` (`ack`, `retry`, `dead_letter`), `reason`, `attempt`, `tier`, `duration_ms`, `record_id`, `event_type`; timings `wait_slot_ms`, `held_ms`, `pre_parse_ms`, `parse_wait_ms`, `parse_ms`, `post_parse_ms`, `stages` (busy time per step, largest first, steps under 50 ms left out), `slow_steps`, graph totals (when the record made a graph call) `graph_calls`, `graph_ms`, `graph_server_ms`, `graph_pool_ms`, `graph_loop_late_ms`, `graph_client_ms`, `record_reads` (milliseconds to 0.01; `GRAPH_CALL_METRICS=off` omits them); what was learned on the way: `extension`, `mime_type` (as the file-type registry knows them, else `unknown`: never the text of a name or a MIME parameter), `size_bytes`, `blocks`, `chunks`, `failed_batches`, `page` (an OCR page), `block_group` (the block group a failure was in), `duplicate_of` (the shared virtual record id; absent while the twin is still being indexed), `timeout_s`, `phase` (`enrichment`, `after_indexing_complete`), `code` (a hand-back's type), `pool` (the slot a parse-slot wait ran out on), and for a stage job `stage`, `job`, `stage_outcome` (`completed`, `retry`, `paused`, `failed`), `stage_attempt` and, for a superseded run, `owner_attempt` (the attempt that owns the state now), and for a state a newer release owns, `foreign_status` (the status it wrote); for an exception, the `log_failure` fields and `cause_type` |
 
 Levels and outcome:
 - `ack`: `success`, or `skipped` when the handler noted a skip (`reason`: `duplicate`, `already_indexed`, `replayed` (an exact
@@ -482,6 +519,9 @@ Levels and outcome:
   owns its state), `superseded` (another run took the state over; the run's result was not recorded). INFO.
 - Handed back without an attempt counted: `skipped`, `retry`; `reason=requeued` is WARNING (waiting on capacity), or the level the
   hand-back asks for (a paused stage job that wakes into the same outage is DEBUG), `contended` INFO.
+- Put back in line until its source's rate limit resets (a content fetch answered 429 with `Retry-After`): `skipped`, `ack`,
+  `reason=rate_limited`, INFO; DEBUG for a record of a connector its source paused, which is not fetched at all (the pause itself
+  is one INFO line when it starts, and one with the count once the worker next sees it has ended).
 - A failure that will be retried: `failure`, `retry`, at WARNING, or ERROR for `internal`/`misconfigured`.
 - Dead-lettered: `reason=terminal` (the content: a corrupt, password-protected or unsupported file) at the class's level, WARNING for
   a user's file; `attempts_exhausted`, `backstop` (handed back too many times) and `unfinished_attempts` (a crash loop) are ERROR:
@@ -545,6 +585,8 @@ Other lines on the path, each once:
 | --- | --- | --- |
 | `index.slow_step` | WARNING | a step ran past `INDEXING_SLOW_STEP_SECONDS`; `step`, `duration_ms`, `threshold_ms`, `detail`, `record_id`; at most three per step per record |
 | `index.parse_fallback` | its class's level: WARNING; ERROR for `misconfigured` (an API mismatch between indexing and Docling, or a refused service token) | Docling could not parse the PDF or could not be asked, and the PdfPlumber path runs next. `parser=docling`, `reason` (Docling's `errorCode` in lower case such as `parse_failed`, `parse_timeout`; `invalid_input`, `too_large`, `unreadable`; `unavailable`), `status` (Docling's HTTP status, when it answered), and the `log_failure` fields without `error_message`. `unavailable` also covers a 5xx or a 429 without `Retry-After` that outlived the retries and a connection lost mid-answer (Docling answers a file it cannot parse with a 422 and its code, never a 5xx); `error_class` then says which. Only a client-side request error (ours, such as a wrong URL scheme) has no `reason` |
+| `service.health_check_failed` | its class's level: WARNING for an outage (refused, dropped or timed out), ERROR for our bug | a BaseServiceClient's recovery probe (Docling, parsing, extraction) failed while its breaker was open; `upstream` (the service name), no text (httpx's can quote the URL) |
+| `service.call_failed` | WARNING (`unavailable`) for a connection dropped mid-answer (`ReadError`, `RemoteProtocolError`); ERROR (`internal`) for any other request error the client does not retry (a wrong URL scheme, a header httpx refuses) | a BaseServiceClient call failed without a retry or a breaker count; `upstream`, `operation`, `error_type`, no text. The caller's own line (`index.parse_fallback`) keeps its level |
 | `index.download_fallback` | WARNING | the signed-URL download failed; the connector stream is tried next (no text: it can carry the URL) |
 | `index.requeue_failed` | WARNING | the re-queue of a failed or handed-back record failed; it stays pending (no text) |
 | `index.ack_failed` | WARNING | Redis: the replacement was sent, but the original's ack failed; it stays pending and is deduped when redelivered (no text) |
@@ -604,7 +646,7 @@ the calls are dispatched, bind their own call's `tool` and `tool_call_id`.
 | Event | Level | Fields |
 | --- | --- | --- |
 | `tool_call.end` | success and skipped INFO; failure at `level_for(error_class)`, WARNING when unclassified; parked for approval DEBUG | `kind` (builtin, mcp, openapi, sub_agent), `outcome`, `deny_reason` (on `reason=denied`: rule, default_rule, unattended, rules_unavailable, approval_busy, approval_not_saved, consecutive_failures, middleware_error), `reason` (exception, tool_error, bad_args, malformed_args, unknown_tool, denied, declined, expired, unavailable, duplicate, awaiting_approval, blocked, server_error, stopped, cancelled_before_execution), `error_class`, `error_type`, `status`, `mcp_reason`, `duration_ms` (the run, without an approval wait) |
-| `tool.blocked` | WARNING, once per streak | `tool_path`, `consecutive_failures` |
+| `tool.blocked` | WARNING, once per streak | `tool_path`, `consecutive_failures`, `kind` (`failures`: the calls kept failing, the tool is blocked; `outage`: its service was unavailable, the tool is paused) |
 | `mcp.connect.end` | success DEBUG, failure INFO | `mcp_server_id`, `transport`, `mode`, `protocol_version`, `outcome`, `error_class`, `mcp_reason`, `status`, `error_type`, `cause_type` (the innermost cause's type), `duration_ms` |
 | `mcp.retry` | WARNING; `reason=renegotiate` INFO | `mcp_server_id`, `op` (connect, list, call), `reason` (token_refresh, resend, relist, renegotiate), `error_type` |
 | `mcp.discover.end` | a failure at its class's level, INFO for a sign-in failure with `source=listing`; skipped (`reason=no_attached_tools`, `listing_deadline`) WARNING | `mcp_server_id`, `outcome`, `error_class`, `mcp_reason`, `error_type`, `source` (turn, listing), `reason` (when skipped), `duration_ms` |
@@ -650,7 +692,7 @@ the calls are dispatched, bind their own call's `tool` and `tool_call_id`.
   at ERROR, `reason=schema_rejected`, counted too.
   `agent.route.failed` (`log_failure`, no text) is a step the route goes on without: `op=attach_mcp_server` (`mcp_server_id`; the
   create answers `partial_success`), `cleanup` (`collection`, `nodes`; tidy-up after a failed save), `rollback`, `enrich_models`,
-  `size_knowledge_limit`, `remove_mcp_credentials`, `cancel_refresh`. `agent.skill.skipped` (INFO, `reason` unknown, not_owned or
+  `size_knowledge_limit`, `remove_mcp_credentials`, `cancel_refresh`, and in the readiness check `read_action_owner` (`instance_id`; the action then reads as `unknown`). `agent.skill.skipped` (INFO, `reason` unknown, not_owned or
   inactive, `skill`) is a skill a save named but could not link; `agent.model.unknown` (DEBUG, `model_key`) and
   `agent.model.default_effort_ignored` (INFO, `model_key`, `error_type`) are read-time notes. `agent.audit` (INFO, `action=create`,
   `agent_id`, `created_via` `ui` or `chat`, and for an agent drafted from a chat `source_conversation_id`) records a created agent;
@@ -741,7 +783,11 @@ are not written: the handler above logs it once. An answer that does not fit the
 | `skill_index.embed_failed` | `log_failure` policy | `step` (`skill`, `bulk`, `query`), `count`, `total`; keyword search is used |
 | `entity_index.upsert_failed` | `log_failure` policy | `batch_start`, `count` |
 | `search.failed` | `log_failure` policy | the search's catch-all (a refused query embedding lands here) |
+| `parse.drain_answered` | WARNING for a parse cut at the deadline, INFO for one refused because the service was already stopping | the parsing service answered `/api/v1/parse` with the marked 503 (`X-Parsing-Draining: 1`, code `PARSE_DRAINING`) because it is stopping; `outcome` (`drained`, `refused_while_stopping`), `answer_seconds` (`PARSING_DRAIN_ANSWER_SECONDS`, on a cut parse). The indexing service sends the file again once and spends no attempt for it |
 | `parse.failed` | `log_failure` policy | `provider`, `parse_ms`; the parsing service's catch-all. An error VLM OCR already logged (no page read) keeps this line at its level, without a second stack |
+| `docling.parse_failed` | `log_failure` policy, no text; WARNING with `reason=abandoned` for a conversion that failed after its caller left | the Docling service's `/parse-pdf` catch-all. No record name and no error text: Docling's errors quote the file and the document. A lane wait answered 429 is not a failure line |
+| `docling.health_check_failed` | `log_failure` policy | `DoclingService.health_check` raised (docling_main's `/health` then answers unhealthy) |
+| `docling.start_failed` | `log_failure` policy, with the masked text | DoclingService could not start (docling_main's lifespan); uvicorn then prints its own startup-failure traceback and the process exits |
 | `title_lookup.failed` | `log_failure` policy | the lookup of records by name beside a search (route and knowledge-graph tool); the search answers without it |
 
 ## Credential refresh
@@ -753,7 +799,7 @@ refresh of one credential reads the same everywhere:
 | --- | --- | --- |
 | `credential_refresh.scheduled` | INFO when the refresh time is new, DEBUG when a scan re-arms the same one | `next_refresh_at` (UTC), `delay_s` |
 | `credential_refresh.start` | DEBUG | |
-| `credential_refresh.end` | INFO on success; a failure at its class's level | `outcome`, `reason` (`adopted`, `superseded`, `invalid_grant`, `config_missing`, `no_access_token`, `malformed_token`, `save_failed`, `recursion`; MCP also `no_credential`, `invalid_token_record`, `no_refresh_token`, `no_token_url`, `credential_removed`, `lock_contention`, `url_blocked`, `host_unresolved`), `duration_ms`, and on failure `error_class`, `error_type`, `error_message`, `http_status`, `oauth_error`. Toolsets add `oauth_app` (`linked` to an admin OAuth app, or `unlinked`: a fact, not a warning; it is normal for a personal instance) |
+| `credential_refresh.end` | INFO on success; a failure at its class's level | `outcome`, `reason` (`adopted`, `superseded`, `invalid_grant`, `config_missing`, `no_access_token`, `malformed_token`, `save_failed`, `recursion`, `lock_contention`, `lock_lost`, `credential_removed`; MCP also `no_credential`, `invalid_token_record`, `no_refresh_token`, `no_token_url`, `url_blocked`, `host_unresolved`), `duration_ms`, and on failure `error_class`, `error_type`, `error_message`, `http_status`, `oauth_error`. Toolsets add `oauth_app` (`linked` to an admin OAuth app, or `unlinked`: a fact, not a warning; it is normal for a personal instance) |
 | `credential_refresh.check_failed` | the failure's level; DEBUG when the attempt's `end` already logged it | as a failed `end` |
 | `credential_refresh.strike` | INFO | `strike` (`2/3`), `counted` (false: the rejected token was already rotated; MCP adds `reason`: `rotated`, `within_window`, `not_saved`), the cause's `error_class` and `oauth_error` |
 | `credential_refresh.deauthenticated` | WARNING | `reason` (`refresh_token_invalid`; MCP also `oauth_client_rejected`), `strikes`, `app_disabled_event` (connectors: `sent`, `direct_write`) |
@@ -777,6 +823,12 @@ or `scheduled`, and `on_demand` only on the `scheduled` line written when a sign
 
 Every MCP refresh, whoever starts it (the background service, the refresh route, tool listing or discovery, an agent's 401), goes
 through `app/agents/mcp/token_refresh.py`, which writes its `end`; `duration_ms` includes waiting for another process's refresh lock.
+Connector, toolset and API-action refreshes take the same kind of lock, shared by every process (`app/utils/cluster_refresh_lock.py`):
+a refresh that waited for it re-reads the stored token and ends `adopted` when another process already renewed it, `superseded`
+when a sign-in stored newer credentials meanwhile, `lock_contention` when the lock stayed taken, `lock_lost` when it expired
+before the new token was stored (nothing is stored), and `credential_removed` when the credential was removed meanwhile
+(it is not written back). A token request times out after 20 s, a third of the lock's 60 s TTL. An API-action
+renewal writes no `credential_refresh` lines: a lock it could not get, or lost, reaches the caller as an error on the tool call.
 A refusal that says the sign-in can't be renewed (a dead grant, or the provider refusing our client) is a strike on the
 credential record, whichever path saw it, at most one per 5 minutes; the third signs it out with `deauthReason`, and a
 success clears the count. A refused request shape (`invalid_request`, `invalid_scope`, `unsupported_grant_type`) is no
@@ -851,7 +903,8 @@ which every Postgres graph provider runs through) write one record per call that
   included: its `exc_info` is None and its `exc_text` holds the stack, and a filter reads the exception with
   `error_class.record_exception(record)`. A message that embeds the error's text is not covered: `traceback.format_exc()`
   (log with `exc_info=True` instead), `%s` of the error, and asyncio's "Task exception was never retrieved", whose message holds
-  the task's `repr` with the exception's text.
+  the task's `repr` with the exception's text. So a provider never copies the cause's text into the message of the error it
+  raises `from` it (`GraphQueryError(f"...: {e}")`): a caller's `f"... {err}"` would print it.
 - **A PostgreSQL connection the pool could not open writes no record**: no statement exists yet. Its error is stamped text-hidden
   all the same. An outage is `ConnectionLost("cannot connect")`, class `unavailable`: an OS error, a connection exception
   (08xxx, PgBouncer's own refusals included, even a permanent one such as its auth misconfiguration), a shutdown or start-up
@@ -1122,7 +1175,10 @@ their own HTTP clients.
   nothing; a 5xx it maps carries `{ status }` as its cause, so an upstream 500 is `upstream_5xx` (WARNING) on the request's
   lines too, and is answered 502 (501 stays 501; 503 and 504 stay transient). A 4xx it passes on keeps its status and the
   service's words in its message (405/406 and the hop's own 407/411/414/417/421/426/431 are our wiring: a 500
-  `internal`; a 408 is a 504 `timeout`). A 5xx's own detail
+  `internal`; a 408 is a 504 `timeout`), except a 401 or 403 to a call made with a credential Node minted
+  (`{ credential: 'service' }`): that is a 502 with `serverFailureMessage`, the upstream status as its cause, classed
+  `misconfigured` (ERROR) on the request's lines. The call's own `upstream.call.end` still says `status=401` or `403` with
+  `auth_expired` or `forbidden`: the transport cannot know whose credential it was. A 5xx's own detail
   stays in the service's log. A service command keeps the status of an error answer whose body is not JSON (a proxy's HTML
   page), so it is classed by that status, not as our `internal` parse failure.
   A controller that passes a failure to `next` does not log it itself (see "Connector proxy (Node)").
@@ -1138,7 +1194,8 @@ their own HTTP clients.
 - **Destination.** `upstreamFetch` (and so every service command) sends only to a registered PipesHub service
   (`checkUpstreamUrl`): an `http:`/`https:` URL without credentials, on a registered origin and under its base path by whole
   segments. A command checks in `buildUrl`, before its retry loop. A refused URL is never sent and writes no
-  `upstream.call.end`; the request's `http.request.error` reports it once (500, `internal`), without the URL. A redirect is
+  `upstream.call.end`; the request's `http.request.error` reports it once (500, `internal`), without the URL; the reason
+  (`Blocked request: …`) is the error's `cause.reason`, and the client gets a fixed sentence. A redirect is
   followed only to a URL that passes the same check. The registry is `registerAppUpstreams` in `loadAppConfig`; a reload adds
   its bases and keeps the earlier ones, so a container built before it still reaches its service. Calls on an axios instance
   are not checked; a third-party call uses axios or an SDK.
@@ -1170,20 +1227,41 @@ run. Each says why it failed on the request's lines:
   connection dropped after the answer started, else the class, with `network_code` (`UND_ERR_SOCKET`, `ECONNREFUSED`). A failure our own API
   answered (a 404, a 500) adds no line: that request logged it, and it carries this request's id, because these calls go
   through `upstreamFetch` with `injectRequestHeaders` and so also write `upstream.call.end`.
-- **The skills proxy** passes the skills service's answer through as it came. A 5xx there marks the access line `upstream_5xx`,
-  as its `upstream.call.end` says, not `internal`.
+- **The skills export** (`GET /skills/:name/export`) passes the skills service's text answer through as it came. A 5xx there
+  marks the access line `upstream_5xx`, as its `upstream.call.end` says, not `internal`. The other skills routes pass an error
+  answer to the error middleware (`handleBackendError`), which logs it.
 - **The desktop proxy** answers a desktop that is offline (409), slow (504) or refusing (502) itself; the access line's class
   comes from that status.
-- **The OAuth provider** (`/oauth2/token`, `/device_authorization`, `/revoke`, `/introspect`, the `/authorize` redirect, and
-  the OIDC bearer check) answers in RFC 6749 shape (`modules/oauth_provider/utils/oauth-failure.ts`). A refusal (an OAuth
+- **The storage settings save** (`POST /api/v1/configurationManager/storageConfig`) answers a save the S3 settings check
+  refuses itself: 400 with the error middleware's `code` (`HTTP_BAD_REQUEST`), message and `requestId` but no `metadata` (in
+  development the middleware's answer also carried `metadata.s3HealthCheck`), because the message quotes the vendor's text
+  (the IAM user, the bucket, the object path) for the admin's dialog and the middleware would log it. It marks the access
+  line `bad_request`. The check's WARNING lines record which operation failed, with the vendor's status and code when the
+  failure has them; the admin's 400 carries the full reason (see "Storage (Node)").
+- **The AI mode change** (`PUT /configurationManager/ai-mode`) refuses a request through the error middleware before its
+  stream starts; after that, a failure is the stream's last `error` event, inside a 200. A model the health check refuses is
+  one WARNING `ai_model.health_check.failed` with `model_type` and `provider` (and `error_class` when the check could not
+  run), never the provider's text, and marks the access line `bad_request` (or that class). A 503 the AI service sent before
+  the check ran is the same WARNING with `error_class`, marks the access line with that class, and ends the stream with the
+  relayed 503 (`unavailableBeforeCheck`), not as a refused model. A document another write changed
+  since the preview marks it `conflict`, with no line of its own. A save that failed, and did not land when the document is
+  read again, is one `ai_mode.save.failed` at `levelFor(error_class)` with the error, and marks the access line with that class.
+  A save that landed although the call failed has its audit line written when the job records it again; when that fails
+  too, one ERROR `ai_mode.save.unaudited` with `error_class` (`conflict` when the settings changed again in between).
+  A saved change whose reload event the broker refused is the ERROR `broker.event.publish_failed`, marks the access line
+  `unavailable`, and ends the stream with `AI_MODE_PUBLISH_FAILED`.
+- **The OAuth provider** (`/oauth2/token`, `/device_authorization`, `/revoke`, `/introspect`, `/register`, the `/authorize`
+  redirect, and the OIDC bearer check) answers in RFC 6749 shape (`modules/oauth_provider/utils/oauth-failure.ts`). A refusal (an OAuth
   error, or a deliberate `BadRequestError`, `NotFoundError`, `UnauthorizedError` or `ForbiddenError`) keeps its 4xx and its
   RFC code: a dead, rotated or unknown refresh token is `invalid_grant`. It writes one DEBUG `oauth.request.refused` with
-  `code` (a `/token` request its schema refuses adds `errors`, each issue's `field` and `code`, never a value), and a wrong
-  client credential marks the access line `bad_request`. Anything else is ours, whatever its status (a
+  `code` (a request its schema refuses adds `errors`, each issue's `field` and `code`, never a value), and a wrong
+  client credential marks the access line `bad_request`. A rate-limited call to one of these endpoints is `429
+  temporarily_unavailable` with Retry-After and the limiter's `Rate limit exceeded` line. Anything else is ours, whatever its status (a
   stored secret that no longer decrypts, a lock timeout's 409, a driver error): one `oauth.request.failed` at
   `levelFor(classifyRequestError(error, 500))` with the error, the access line marked with that class, and the answer
-  `500 server_error` (`/revoke` and the bearer check: `503 temporarily_unavailable`, so the client keeps the token and
-  retries; `/authorize`: a `server_error` redirect; `/introspect`: `active: false`, as before) with a fixed description.
+  `500 server_error` (`/revoke`, `/introspect` and the bearer check: `503 temporarily_unavailable`, so the client keeps
+  the token and retries; a `ServiceUnavailableError`, such as an identity being restored, also `503`, with its own sentence; `/authorize`: a
+  `server_error` redirect) with a fixed description.
   `server_error` is never a refusal's code. A change that succeeds (an OAuth app, a personal access token, a code or token
   grant, an agent registration) is written by the service that made the write, never also by the controller (an OAuth
   client's controller adds only its `config.oauth_client.*` audit line); a step the change runs keeps its own line
@@ -1265,10 +1343,17 @@ error middleware's `http.request.error` is the one failure line, at its class's 
 Node wraps keeps what caused it as the error's `cause`: the AI model registry unreachable (503), a container reload that
 failed, unreadable Slack bot settings (a `JSON.parse` failure reads `response was not valid JSON`, never the stored text).
 
+- **A save that lost every compare-and-set attempt.** The Slack bot, custom system prompt, web search settings and AI models
+  saves answer 409 (`CompareAndSetExhaustedError`), but the `http.request.error` line is ERROR `conflict`, not WARNING: real
+  contention rarely wins every attempt, a stuck store does. The error's metadata has `setting` (`slack_bot`, `system_prompt`,
+  `web_search`, `ai_models`) and `attempts`, never a value.
+
 - **AI model health check.** A model the AI service's health check refuses, when it is added or updated, is answered with the
   reason for the admin's dialog and one WARNING `ai_model.health_check.failed` with `status` (the check's), `model_type` and
   `provider` in its metadata; never the provider's text, which can quote part of the key. A bulk save whose check fails with
   a 5xx is a 500 whose cause is `{ status }`, never the check's body.
+- **S3 storage check.** A storage save the S3 settings check refuses is answered 400 by the route itself, with each failed
+  check's reason for the admin's dialog; the check's WARNING lines are the failure's record (see "Storage (Node)").
 - **Embedding model download.** A progress stream that loses the embedding server is one WARNING
   (`Lost connection to embedding server`); the stream tells the browser.
 - **Events.** The config event producers write DEBUG `broker.event.published` with `event_type` and `topic`, and ERROR
@@ -1309,8 +1394,11 @@ DEBUG `mail.send.retry` (`attempt`, `error_class`, `smtp_code`, `next_retry_ms`)
   the recipients and the reply; that is product text, not a log line.
 - **The direct route** (`POST /api/v1/mail/emails/sendEmail`) writes no line of its own: the request's `http.request.error` is
   the one line. A failure the server caused carries a text-free `{ status }` cause, so it is `upstream_5xx`, `unavailable` or
-  `timeout` (WARNING) while the client still gets the same 500; our own failures (an unknown template, our sender refused,
-  email turned off) stay `internal` (ERROR). A refused login or an unreachable server is answered 502 and is `upstream_5xx`.
+  `timeout` (WARNING), and the client gets that status: 502 (a refused message or a server error), 503 (a temporary refusal
+  or a lost connection) or 504 (the deadline passed). Our own failures (an unknown template, our sender refused) stay a 500
+  `internal` (ERROR). A refused login or an unreachable server is answered 502 with the admin sentence and is `upstream_5xx`.
+  SMTP not set up, or email turned off, is stopped before the send with a 400 `smtp_not_configured`; only email turned off
+  while a send is already under way still ends `internal`.
 - The notification consumer logs a skipped or failed message with its `type` and `size_bytes`, never its value (a
   `mail.deliveryFailed` notification quotes the recipients). Producers log each publish at DEBUG (`broker.event.published`,
   `event_type`, `topic`).
@@ -1325,14 +1413,25 @@ misconfigured bucket and a throttle read differently. A read the vendor fails st
 vendor's status and code in the error's `metadata`. The vendor's text is never logged: it can quote the bucket, the object
 path and the file name. The providers (`storage/providers/*.ts`) read the status and code through `vendorFailure`
 (`storage/providers/vendor-failure.ts`) and hand the text to the error as `vendorText`, never its metadata; a local read's
-disk failure is wrapped the same way. Only the S3 settings check reads `vendorText`, for the admin's dialog; its WARNING lines
-still carry it.
+disk failure is wrapped the same way. Only the S3 settings check reads `vendorText`, for the admin's dialog; its lines never
+carry it.
 
 - Each upload, update, read, copy, rename and removal is DEBUG, with the object path and never its URL.
 - The S3 settings check (run when an admin saves the storage settings) writes one INFO `S3 health check completed` with each
-  check's result; a failed check is WARNING (the admin's settings), a passed one DEBUG.
+  check's `capability` and `passed`; a passed check is DEBUG, and a failed one WARNING (the admin's settings) with `status` and
+  `code` when the failure has them (the vendor's for an S3 call, the HTTP status for the signed GET), never its text. A save
+  the check refuses is answered 400 by `createStorageConfig` itself, its message quoting the vendor for the admin's dialog,
+  so it has no `http.request.error` line; the access line is `bad_request`.
 - A document whose blob moved but whose record did not is ERROR (`moveTree: blob relocated but the record update failed`): it
   needs a human. Ids go in fields (`document_id`, `connector_id`), never in the message.
+- `POST /internal/move-tree` onto its own path (body strings arrive trimmed, so a path ending in a space can equal its
+  stored twin) answers 200 `{moved: 0}` and touches nothing. A local move whose files are at neither path is a 404
+  `not_found` whose metadata holds no path.
+- The indexing writer's relocation of a stored copy (`blob_storage.py`, `_relocate_stored_copy`) writes `blob.relocate.end`
+  (INFO `success`; DEBUG `skipped` with `reason=nothing_at_source` when move-tree finds nothing at the source, a 404
+  included: the document was just written and reads go through its stored URL) or, when the storage service cannot be
+  reached or answers another error, WARNING `blob.relocate.failed` (`log_failure`, no error text) and the copy stays where
+  its row says. Both carry `virtual_record_id`, `record_id` and `document_id`, never a path: paths hold record names.
 
 ## Connector proxy (Node)
 
@@ -1348,7 +1447,7 @@ After a sync toggle or a sync-settings save, the schedule is brought in line in 
 
 | Case | Level | `outcome` | `reason` | Other fields |
 | --- | --- | --- | --- | --- |
-| one read of the connector's settings failed | DEBUG (its call line already warned); ERROR for a 2xx without the settings or our own bug | `failure` | `non_2xx`, `no_envelope`, `no_type`, `request_failed` | `status`, `error` |
+| one read of the connector's settings (by id, with a service token) failed | DEBUG (its call line or the service already logged it); ERROR for a 2xx without the connector, one of another org, or our own bug | `failure` | `non_2xx`, `not_readable`, `no_envelope`, `other_org`, `no_type`, `request_failed` | `status`, `error` |
 | every read failed (3 tries); the hourly repair applies the settings | WARNING | `failure` | `snapshot_failed` | `attempt` |
 | every read failed, and recording the change for the hourly repair failed too | ERROR `Could not record a schedule change for the hourly repair` (with `error`), before the WARNING above | | | |
 
@@ -1400,7 +1499,9 @@ WARNING. Neither line logs the error's message for a parse failure: it would quo
 Both formats redact: the whole text line (message, fields, traceback; in Node, the message, metadata and traceback, not the
 typed fields such as `route`), and in JSON every string value. Credentials (bearer and basic tokens, JWTs, known key shapes, URL
 passwords and query secrets, private keys, this process's secret env values, and `name=value` pairs whose name is a credential)
-are replaced by `[REDACTED]`. In Node, the text a `JSON.parse` error quotes (`Unexpected token 'x', "…" is not valid JSON`) is
+are replaced by `[REDACTED]`. A URL whose host a browser and a lenient parser read differently (a `/`, `?` or `#` in the user info, a port that is
+not a number, a `%` in the host, a `\` in the authority) is replaced whole by `<redacted-url>` in both runtimes, whatever its case of scheme or
+quoting; ordinary URLs (`https://host/p?email=a@b.com`, `medium.com/@alice`, `localhost:8080`) are unchanged. In Node, the text a `JSON.parse` error quotes (`Unexpected token 'x', "…" is not valid JSON`) is
 `[REDACTED]`, offending character included, in the message, the metadata and a traceback: it is the start of what failed to
 parse, which may be a stored setting or a request body. In text (the message, a traceback, the text format's field list, and any
 JSON string value that holds such pairs), a pair value that only describes the credential is kept: a bare
@@ -1481,7 +1582,7 @@ with `TS_MODULE=backend/nodejs/apps/node_modules/typescript python3 -m unittest 
   `mcp_server_id`, `toolset_id`, `job`, `template_id`, `workload`, `target_user_id`, `source_user_id`, `duration_ms`, `status`, `error_class`,
   `error_type`, `outcome`, `method`, `route`, `client_ip`, `reason`, `topic`, `message_id`, `event_type`, `disposition`. Node
   audit lines also have `actor`, `target`, `group_id` and `auth_method`. Python also has `ctx_kind`, `ctx_source`, `target_org_id` (the org a cross-org job acted on, outside its bound context), `error_message`
-  and `cause_type`; Node's `error` is an object (`error.message`). Node also has `smtp_code` and `email_template_type` (on `mail.send.end`), `upstream` and `network_code` (on
+  and `cause_type`, plus `upstream` (on `service.health_check_failed` and `service.call_failed`) and `operation` (on `service.call_failed`); Node's `error` is an object (`error.message`). Node also has `smtp_code` and `email_template_type` (on `mail.send.end`), `upstream` and `network_code` (on
   `upstream.call.end`), and `code`, `events`, `bytes`, `ttfb_ms` and `frame` (on `chat_stream.*`). A Node name that is not a
   typed field (`target_user_id` and `admitted` on the connector explain line; `files`, `succeeded` and `failed` on
   `kb.upload.batch.end`) is kept in the JSON `metadata`, not the ` | k=v`

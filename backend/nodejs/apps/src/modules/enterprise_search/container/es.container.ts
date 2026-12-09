@@ -88,6 +88,7 @@ import { createCodingEnginePreferences } from '../../../libs/repositories/agent-
 import {
   AiModelsConfiguredLlms,
   PlatformLabsStages,
+  StoredAiModePolicy,
 } from '../../agent-harness/adapters/configuration/platform-pin-sources';
 import { RedisRunWakeup } from '../../agent-harness/adapters/redis/redis-run-wakeup';
 import { RedisEngineSignInRelay } from '../../agent-harness/adapters/redis/redis-engine-signin-relay';
@@ -113,6 +114,10 @@ import { LiveBusCapabilityProbe } from '../../agent-harness/adapters/redis/live-
 import { createConversationReader } from '../../../libs/repositories/agent-harness/conversation-reader';
 import { createSessionRoles } from '../../../libs/repositories/agent-harness/session-roles';
 import { createConversationEraser } from '../../../libs/repositories/agent-harness/conversation-eraser';
+import {
+  defaultPurgeSteps,
+  withConversationLeftovers,
+} from '../lifecycle/janitor-tasks';
 import { HarnessAgentDeletionLookup } from '../adapters/harness-agent-deletions';
 import { HarnessArtifactEraser } from '../adapters/harness-artifact-eraser';
 import { createAttachmentCarriers } from '../../../libs/repositories/agent-harness/attachment-carriers';
@@ -137,7 +142,7 @@ import { MongoUserDirectory } from '../../user_management/services/user-director
 import { CONVERSATION_TYPES } from '../services/conversation/conversation.types';
 import { IConversationGuards } from '../services/conversation/http/conversation-guards';
 import { DefaultConversationGuards } from '../services/conversation/http/default-conversation-guards';
-import { MongoConversationHistory } from '../services/conversation/persistence/message-history';
+import { RepositoryConversationHistory } from '../services/conversation/persistence/message-history';
 import { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
 import { configureVisibility } from '../services/conversation/privacy/visibility';
 
@@ -227,7 +232,7 @@ export class EnterpriseSearchAgentContainer {
       container
         .bind<ConversationTurnDeps>(CONVERSATION_TYPES.ConversationTurnDeps)
         .toConstantValue({
-          feed: new MongoConversationHistory(),
+          feed: new RepositoryConversationHistory(),
           users: new MongoUserDirectory(),
           appConfig,
         });
@@ -395,6 +400,7 @@ export class EnterpriseSearchAgentContainer {
         pin: {
           models: new AiModelsConfiguredLlms(orgSettings),
           stages: new PlatformLabsStages(orgSettings),
+          aiMode: new StoredAiModePolicy(orgSettings),
         },
         capabilityProbes:
           redis !== null ? [new LiveBusCapabilityProbe(redis)] : [],
@@ -447,7 +453,15 @@ export class EnterpriseSearchAgentContainer {
           ),
         },
         erasure: {
-          conversations: createConversationEraser(queryServiceEraser),
+          conversations: withConversationLeftovers(
+            createConversationEraser(queryServiceEraser),
+            defaultPurgeSteps(() => ({
+              aiBackend: appConfig.aiBackend,
+              jwtSecret: appConfig.jwtSecret,
+              scopedJwtSecret: appConfig.scopedJwtSecret,
+              storageEndpoint: appConfig.storage.endpoint,
+            })),
+          ),
           artifacts: queryServiceEraser,
           traces: queryServiceEraser,
           liveBus: liveStreams,

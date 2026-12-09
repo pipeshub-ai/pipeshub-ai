@@ -12,7 +12,8 @@ import type { KnowledgeHubNode, NodeType } from '@/app/(main)/knowledge-base/typ
 import { KbNodeNameIcon } from '@/app/(main)/knowledge-base/utils/kb-node-name-icon';
 import { useChatStore } from '@/chat/store';
 import type { ChatKnowledgeFilters, CollectionMeta } from '@/chat/types';
-import { BELOW_APP_KEYS, checkStateOf, selectedIds, toggleNode } from '@/chat/utils/tree-selection';
+import { BELOW_APP_KEYS, bucketFor, checkStateOf, selectedIds, toggleNode } from '@/chat/utils/tree-selection';
+import { useRecordPickLockOf } from '@/chat/utils/record-pick-lock-of';
 import { CollectionLeadingIcon } from './collection-row';
 import { onSessionEnd } from '@/lib/api/session-cache';
 
@@ -98,7 +99,12 @@ export function useNodeSelection(
 
   // Until a search result's place is known, a ticked node above it would not
   // show it as included, so ticking it could select it twice.
-  const locked = readOnly || state === 'inherited' || Boolean(node.placeUnknown);
+  const pickLock = useRecordPickLockOf();
+  // Files and folders are picked as records; a build's own filter may not combine with that. A pick already made stays removable.
+  // A folder with a pick under it (partly selected) is locked too: ticking it would swap that pick for a new one on the folder.
+  const pickLocked =
+    pickLock !== null && bucketFor(node.nodeType) === 'records' && (state === 'unchecked' || state === 'indeterminate');
+  const locked = readOnly || state === 'inherited' || Boolean(node.placeUnknown) || pickLocked;
   const toggle = useCallback(() => {
     if (locked) return;
     remember();
@@ -108,6 +114,8 @@ export function useNodeSelection(
   return {
     state,
     locked,
+    /** Why a file or folder cannot be picked now, when that is the reason it is locked. */
+    pickLockReason: pickLocked ? pickLock : null,
     toggle,
     /** Name of the selected ancestor that includes this node, when it is locked. */
     includedByName: includedById ? (metaCache[includedById]?.name ?? '') : '',
@@ -125,7 +133,7 @@ export function NodeCheckbox({
   selection: ReturnType<typeof useNodeSelection>;
 }) {
   const { t } = useTranslation();
-  const { state, locked, toggle, includedByName } = selection;
+  const { state, locked, toggle, includedByName, pickLockReason } = selection;
   const checkbox = (
     <span style={{ display: 'flex', alignItems: 'center', flexShrink: 0, lineHeight: 0 }}>
       <Checkbox
@@ -139,6 +147,7 @@ export function NodeCheckbox({
       />
     </span>
   );
+  if (pickLockReason) return <Tooltip content={pickLockReason}>{checkbox}</Tooltip>;
   if (state !== 'inherited' || !includedByName) return checkbox;
   return <Tooltip content={t('chat.treeIncludedWith', { name: includedByName })}>{checkbox}</Tooltip>;
 }

@@ -160,9 +160,12 @@ The worker's `NodeMemorySource.forget` calls it with the interaction id and dige
   as the viewer through `MemoriesApi.get`, never its id), no conversation grant or "Don't ask again" on the card. The
   step's words come from a `forgetMemory` built-in in `tool-display.json`. Every string in all ten locales.
 - **End to end.** The journey runner's `memory.forget` feature (`memory_forget_turn` in `deployment/e2e/journeys.py`,
-  alone in its group, on `assistant.agent` and `agent.quick`): `remember` keeps a fact; `forget_memory` on it is asked
-  on a card, Deny keeps it, Allow removes it from the Memories page, and the same fact said again waits for review.
-  The other loop paths are tracked as gap MEM04-FU-1 in the journey registry.
+  alone in its group): `remember` keeps a fact; `forget_memory` on it is asked on a card, Deny keeps it, Allow
+  removes it from the Memories page, and the same fact said again waits for review. It runs on every path whose turn
+  the person starts in the web app: the loop paths, the assistant's search modes, deep mode and the job paths
+  (MEM04-FU-1, MEM04-FU-2). On a job path the coder agent calls `forget_memory` before it hands off, and each forget
+  turn must still run its job on the path's engine. The gate runs it on the opencode and Codex jobs; the Claude Code
+  and ACP jobs run it in the full tier, since the forget is the parent's, the same code for every engine.
 
 ## Deviations
 
@@ -178,12 +181,20 @@ The worker's `NodeMemorySource.forget` calls it with the interaction id and dige
   delete is also conditional on the content it read (`MemoryStore.delete(…, {content})`), for every delete path.
 - **The end-to-end case** runs in the journey runner (`memory.forget`), not as a Playwright harness spec: the runner
   drives the decisions through the same routes the chat uses and reads the person's memories back, which is what the
-  case asserts. Its other loop paths are gap MEM04-FU-1.
+  case asserts.
+
+- **Deep mode's coordinator holds it** (MEM04-FU-2). D4 offers the tool to the run the person is in, but deep mode's
+  coordinator, the model the person talks to, was offered only its coordination tools and its sub-agents never
+  `forget_memory`, so a deep turn could not forget (the 2026-11-30 lane run: no card, the memory kept). The
+  coordinator now holds it beside its coordination tools and the person's question, where its run offers it
+  (`COORDINATOR_MEMORY_TOOLS`, `app/agents/agent_loop/loops/orchestrator.py`); it is never a domain a plan hands to a
+  sub-agent, nor in the pool a sub-agent with no tools of its own is given (`sub_agent_pool`).
 
 ## Owner amendments
 
 - 2026-11-30: the owner asked for the design ("start the forget tool design"), then for it to be built in one PR with
   the ADR ("go ahead and build it in one PR").
+- 2026-12-02: deep mode forgets too ("go ahead and build the deep mode forget fix").
 
 ## Status
 

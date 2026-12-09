@@ -6,7 +6,18 @@ operational knowledge about real-world GitHub REST/Search API limits. Do not
 change them without reading those comments first.
 """
 
+from enum import Enum
+
 from app.config import file_types
+
+
+class ReindexSkip(Enum):
+    """A reindex check's answer for a record that must not be re-queued this round."""
+
+    SKIP = "skip"
+
+
+REINDEX_SKIP = ReindexSkip.SKIP
 
 # ---------------------------------------------------------------------------
 # Rate limiting
@@ -93,17 +104,7 @@ CODE_FILE_MAX_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB
 PR_PAGE_SIZE = 100
 ISSUE_PAGE_SIZE = 100
 
-# A changed file GitHub returns without a diff (too large to show) has its
-# contents inlined into the PR's blocks payload instead, held in memory while
-# the container is serialised, so cap what gets inlined.
-PR_FILE_INLINE_CONTENT_MAX_BYTES = 256 * 1024
-
-# Each inlined file costs one Contents API call, every time the PR is indexed. A PR
-# of 300 binary or too-large files would cost ~300 calls per update, so ~16 updates
-# of one such PR spend a whole hourly budget. Past this many, nothing more is inlined.
-PR_FILE_INLINE_MAX_FILES = 30
-
-# Diff and inlined file text kept per pull request. Parsing turns diff text into
+# Diff text kept per pull request. Parsing turns diff text into
 # blocks whose stored JSON is about ten times its size, and storage refuses a
 # record over 100 MB, so a PR whose diff deletes or re-adds the whole repository
 # (GitHub lists up to 3,000 files) failed outright. Past this, a file's change is
@@ -177,6 +178,7 @@ _AUTH_ERROR_MARKERS: tuple[str, ...] = (
 HTTP_UNAUTHORIZED = 401
 HTTP_NOT_FOUND = 404
 HTTP_TOO_MANY_REQUESTS = 429
+HTTP_SERVER_ERROR = 500
 
 # Transient statuses worth retrying. 403 is excluded: it is a genuine
 # permission denial by the time it gets here, because the data source reports

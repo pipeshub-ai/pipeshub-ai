@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { FormField, FormFieldTextArea, FormFieldTextField, WorkspaceRightPanel } from '../../components';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { ServiceAccountsApi } from '../api';
 
 const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -76,12 +77,7 @@ export function CreateServiceAccountPanel({
       onCreated?.();
       onOpenChange(false);
     } catch (err: unknown) {
-      addToast({
-        variant: 'error',
-        title: t('workspace.serviceAccounts.create.errorTitle'),
-        description: err instanceof Error ? err.message : undefined,
-        duration: 5000,
-      });
+      toastApiFailure(err, t('workspace.serviceAccounts.create.errorTitle'));
     } finally {
       setIsSubmitting(false);
     }

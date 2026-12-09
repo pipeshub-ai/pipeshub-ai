@@ -37,3 +37,13 @@ if (typeof document !== 'undefined') {
   style.textContent = '.rt-BaseTabListTriggerInnerHidden { visibility: hidden; }';
   document.head.appendChild(style);
 }
+
+// A Radix Themes Select (the Labs language picker) mounts a scroll area that observes its size; jsdom has no
+// ResizeObserver, so every test that renders such a page would otherwise polyfill it on its own.
+if (typeof globalThis.ResizeObserver === 'undefined') {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+}

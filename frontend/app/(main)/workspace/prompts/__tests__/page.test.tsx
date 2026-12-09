@@ -1,10 +1,12 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, cleanup, waitFor } from '@testing-library/react';
+import { render, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 
 const replace = vi.fn();
 const getSystemPrompts = vi.fn();
+const saveSystemPrompts = vi.fn();
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace, push: vi.fn() }) }));
 vi.mock('@/app/components/ui/service-gate', () => ({
@@ -15,12 +17,14 @@ vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null })
 vi.mock('../api', () => ({
   PromptsApi: {
     getSystemPrompts: (...args: unknown[]) => getSystemPrompts(...args),
-    saveSystemPrompts: vi.fn(),
+    saveSystemPrompts: (...args: unknown[]) => saveSystemPrompts(...args),
   },
 }));
 
 import PromptsPage from '../page';
 import { useUserStore } from '@/lib/store/user-store';
+import { useToastStore } from '@/lib/store/toast-store';
+import { refusal } from '../../__tests__/refusal';
 
 function signInAs(isAdmin: boolean) {
   useUserStore.setState({
@@ -76,5 +80,59 @@ describe('Prompts page access', () => {
 
     await waitFor(() => expect(getSystemPrompts).toHaveBeenCalledTimes(1));
     expect(replace).not.toHaveBeenCalled();
+  });
+});
+
+describe('Prompts page save', () => {
+  it("says why a save was refused, and still offers Try again", async () => {
+    signInAs(true);
+    useToastStore.getState().clearAll();
+    saveSystemPrompts.mockRejectedValue(
+      refusal(
+        409,
+        'Someone else changed the custom system prompt at the same time, so your change was not saved. Reload the page and save again.',
+      ),
+    );
+    render(
+      <Theme>
+        <PromptsPage />
+      </Theme>,
+    );
+    await waitFor(() => expect(getSystemPrompts).toHaveBeenCalledTimes(1));
+    fireEvent.change((await screen.findAllByRole('textbox'))[0], { target: { value: 'Answer briefly.' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+
+    await waitFor(() => {
+      const shown = useToastStore.getState().toasts.filter((t) => !t.isExiting);
+      expect(shown).toHaveLength(1);
+      expect(shown[0]).toMatchObject({
+        variant: 'error',
+        title: 'Failed to save prompt',
+        description:
+          'Someone else changed the custom system prompt at the same time, so your change was not saved. Reload the page and save again. Reference: req-e9e',
+        action: { label: 'Try again' },
+      });
+    });
+  });
+});
+
+describe('Prompts page load failure', () => {
+  it('shows an error with Retry instead of empty editors, and loads on retry', async () => {
+    signInAs(true);
+    getSystemPrompts.mockRejectedValueOnce(new Error('boom'));
+    getSystemPrompts.mockResolvedValue({
+      customSystemPrompt: '',
+      customSystemPromptWebSearch: '',
+      customSystemPromptAgent: 'saved agent text',
+    });
+    render(<PromptsPage />);
+
+    expect(await screen.findByText("Couldn't load the saved prompts")).toBeTruthy();
+    expect(screen.queryByRole('textbox')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+    expect(await screen.findByDisplayValue('saved agent text')).toBeTruthy();
+    expect(screen.queryByText("Couldn't load the saved prompts")).toBeNull();
   });
 });

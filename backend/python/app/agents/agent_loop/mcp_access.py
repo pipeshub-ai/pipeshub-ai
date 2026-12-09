@@ -14,7 +14,7 @@ lives only in the session that uses it.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.agents.agent_loop.mcp_liveness import mcp_liveness
@@ -54,6 +54,9 @@ class ResolvedMCPServer:
     # The run's credential reference, re-resolved before each call (MCPFIX F4); None for a raw record.
     credential_ref: dict[str, Any] | None = None
     namespace: str | None = None  # tool namespace the route assigned over a wider set (assistant); None = the loader picks
+    # SENSITIVE: the records a refresh replaced this request. A call still running sent one of them,
+    # and its error text is masked with them too.
+    replaced_auth: list[dict[str, Any]] = field(default_factory=list)
 
 
 class MCPAccessResolver:

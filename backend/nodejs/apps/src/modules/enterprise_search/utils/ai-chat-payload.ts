@@ -96,6 +96,21 @@ export const assignKeywordSearchBudgetToPayload = (
   }
 };
 
+/**
+ * Forward `codeVectorScope` (`units` | `summary`) to every chat mode: `summary`
+ * searches a code file by its record summary alone. Omitted when absent or
+ * unknown, so Python searches every point as before.
+ */
+export const assignCodeVectorScopeToPayload = (
+  payload: Record<string, unknown>,
+  body: Record<string, unknown>,
+): void => {
+  const scope = body.codeVectorScope;
+  if (scope === 'units' || scope === 'summary') {
+    payload.codeVectorScope = scope;
+  }
+};
+
 /** Which AI-backend chat a turn is for: the assistant, or one saved agent. */
 export type ChatTarget =
   { kind: 'assistant' } | { kind: 'agent'; agentKey: string };
@@ -105,7 +120,7 @@ export interface AiChatTurnContext {
   previousConversations: unknown[];
   /** What `previousConversations` read (FG2): today's loop decides its flow guard from it; absent is unknown. */
   historyLabel?: TurnLabel;
-  /** Set on the turn that creates the conversation; follow-ups drop `recordIds`. */
+  /** Set on the turn that creates the conversation. */
   isNewConversation: boolean;
   project?: ProjectDto;
   /** Fields the turn extension adds to the payload. */
@@ -121,6 +136,21 @@ export interface AiChatRequest {
 }
 
 const nullable = (value: unknown): unknown => value || null;
+
+/** `recordIds` limits the turn the way `filters.records` does: the AI backend reads only the filter. */
+export const filtersWithRecordIds = (
+  body: Record<string, unknown>,
+): Record<string, unknown> => {
+  const filters = (body.filters as Record<string, unknown> | undefined) || {};
+  const recordIds: unknown[] = Array.isArray(body.recordIds)
+    ? body.recordIds
+    : [];
+  if (recordIds.length === 0) return filters;
+  const records: unknown[] = Array.isArray(filters.records)
+    ? filters.records
+    : [];
+  return { ...filters, records: [...new Set([...records, ...recordIds])] };
+};
 
 /** The card a follow-up answers; the AI backend ignores it until it reads it. */
 const resumeOf = (
@@ -164,8 +194,7 @@ export const buildAiChatRequest = (
     ...(context.historyLabel !== undefined
       ? { historyLabel: context.historyLabel }
       : {}),
-    ...(context.isNewConversation ? { recordIds: body.recordIds || [] } : {}),
-    filters: body.filters || {},
+    filters: filtersWithRecordIds(body),
     attachments: body.attachments || [],
     modelKey: nullable(body.modelKey),
     modelName: nullable(body.modelName),
@@ -180,6 +209,7 @@ export const buildAiChatRequest = (
   };
   assignRetrievalContextToPayload(payload, body);
   assignKeywordSearchBudgetToPayload(payload, body);
+  assignCodeVectorScopeToPayload(payload, body);
 
   let path: string;
   if (target.kind === 'agent') {

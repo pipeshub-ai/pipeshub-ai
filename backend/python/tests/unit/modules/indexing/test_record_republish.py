@@ -73,6 +73,32 @@ def test_pushed_records_are_eligible() -> None:
     assert is_parked_duplicate(_row(version=2, virtualRecordId="vr", md5Checksum="abc"))
 
 
+@pytest.mark.parametrize("refresh", [True, False], ids=["refresh paid outputs", "keep paid outputs"])
+@pytest.mark.parametrize("record_type", ["FILE", "WEBPAGE"])
+async def test_forced_reindex_event_shape(refresh: bool, record_type: str) -> None:
+    from unittest.mock import AsyncMock
+
+    from app.config.constants.arangodb import CollectionNames
+    from app.modules.indexing.record_republish import forced_reindex_event
+
+    record = {"_key": "r1", "recordType": record_type, "orgId": "o"}
+    graph = AsyncMock()
+    graph.get_document = AsyncMock(return_value={"_key": "r1", "extension": "pdf"})
+    graph._create_reindex_event_payload = AsyncMock(return_value={"recordId": "r1", "orgId": "o"})
+
+    event = await forced_reindex_event(graph, record, refresh_paid_outputs=refresh)
+
+    assert event["eventType"] == EventTypes.NEW_RECORD.value
+    assert isinstance(event["timestamp"], int)
+    assert event["payload"] == {"recordId": "r1", "orgId": "o", "forceReindex": True, "refreshPaidOutputs": refresh}
+    if record_type == "FILE":
+        graph.get_document.assert_awaited_once_with("r1", CollectionNames.FILES.value, raise_on_error=True)
+        assert graph._create_reindex_event_payload.await_args.args == (record, {"_key": "r1", "extension": "pdf"})
+    else:
+        graph.get_document.assert_not_awaited()
+        assert graph._create_reindex_event_payload.await_args.args == (record, None)
+
+
 def test_the_predicate_without_the_pushed_rule_finds_none(monkeypatch) -> None:
     """Negative control: with the pushed rule off, no pushed row is eligible (the behaviour before P3-08)."""
     from app.modules.indexing import record_republish
@@ -80,3 +106,17 @@ def test_the_predicate_without_the_pushed_rule_finds_none(monkeypatch) -> None:
     monkeypatch.setattr(record_republish, "is_pushed_revision", lambda value: False)
     for row in (_row(version=0), _row(version=2, virtualRecordId="vr")):
         assert record_republish.republish_eligible(row, "NOT_STARTED") == (False, False)
+
+
+def test_an_upload_put_back_in_line_after_its_attempt_began_is_eligible() -> None:
+    """A copy parked behind an md5 twin whose content then changed (a new version) is matched by the twin's completion no
+    more, and only the stranded sweep can release it. A new upload that never ran still waits on its file."""
+    from app.modules.indexing.record_republish import republish_eligible
+
+    parked = {"origin": "UPLOAD", "md5Checksum": "m", "indexingAttempts": 1, "isDeleted": False}
+    assert republish_eligible(parked, "QUEUED") == (True, False)
+    assert republish_eligible({**parked, "indexingAttempts": 0}, "QUEUED") == (False, False)
+    assert republish_eligible({k: v for k, v in parked.items() if k != "indexingAttempts"}, "QUEUED") == (False, False)
+    assert republish_eligible({**parked, "indexingAttempts": True}, "QUEUED") == (False, False)
+    assert republish_eligible({**parked, "isDeleted": True}, "QUEUED") == (False, False)
+    assert republish_eligible(parked, "NOT_STARTED") == (False, False)

@@ -10,12 +10,17 @@ Covers:
 """
 
 import asyncio
+import threading
+from collections.abc import AsyncIterator, Coroutine
+from concurrent.futures import Future, ThreadPoolExecutor
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import openai
 import pytest
 
 from app.exceptions.indexing_exceptions import (
+    DocumentProcessingError,
     EmbeddingError,
     IndexingError,
     VectorStoreError,
@@ -23,9 +28,13 @@ from app.exceptions.indexing_exceptions import (
 from app.services.vector_db.collection_locator import (
     VirtualRecordCollectionLocator,
 )
+from tests.support.eventually import until
 from tests.support.vector_db import (
     make_collection_registry as _make_collection_registry,
 )
+
+if TYPE_CHECKING:
+    from app.modules.transformers.vectorstore import VectorStore
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1213,6 +1222,141 @@ class TestIndexDocumentsExceptions:
             )
 
 
+_VS = "app.modules.transformers.vectorstore"
+
+
+class _CountingPool(ThreadPoolExecutor):
+    """A one-thread executor that counts its submits."""
+
+    def __init__(self) -> None:
+        super().__init__(max_workers=1)
+        self.submitted = 0
+
+    def submit(self, fn, /, *args, **kwargs) -> Future:
+        self.submitted += 1
+        return super().submit(fn, *args, **kwargs)
+
+
+class _Split:
+    """Stands in for `_process_text_blocks`: records that it ran, and runs until `hold` is set when given one."""
+
+    def __init__(self, hold: threading.Event | None = None) -> None:
+        self.ran = threading.Event()
+        self._hold = hold
+
+    def __call__(self, *_args, **_kwargs) -> list:
+        self.ran.set()
+        if self._hold is not None:
+            self._hold.wait(10)
+        return []
+
+
+class TestTextProcessingTimeout:
+    """The text split's timeout counts its run time, not the wait for a thread in the shared record executor."""
+
+    BUDGET = 0.2
+
+    @pytest.fixture
+    async def busy_pool(self, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[_CountingPool, threading.Event]]:
+        """The record executor's only thread is held until `free` is set; the split queues behind it."""
+        pool = _CountingPool()
+        monkeypatch.setattr(f"{_VS}._RECORD_CPU", pool)
+        free = threading.Event()
+        pool.submit(free.wait, 10)
+        yield pool, free
+        free.set()
+        pool.shutdown(wait=False, cancel_futures=True)
+
+    @staticmethod
+    def _index(vs: "VectorStore") -> Coroutine[object, object, object]:
+        from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat
+
+        block = Block(type=BlockType.TEXT, format=DataFormat.MARKDOWN, data="A short healthy paragraph.", index=0)
+        return vs.index_documents(BlocksContainer(blocks=[block], block_groups=[]), "org-1", "rec-1", "vr-1")
+
+    @staticmethod
+    def _vs() -> "VectorStore":
+        vs = _make_vectorstore()
+        vs.get_embedding_model_instance = AsyncMock(return_value=False)
+        vs._ensure_collection = AsyncMock(return_value="records")
+        vs._cleanup_orphaned_embeddings_if_needed = AsyncMock()
+        return vs
+
+    async def _queued_past_budget(self, pool: _CountingPool, split: _Split) -> asyncio.Future:
+        """Start indexing, wait until the split is queued behind the held thread, then let the budget pass."""
+        task = asyncio.ensure_future(self._index(self._vs()))
+        assert await until(lambda: pool.submitted == 2)
+        assert not split.ran.is_set()
+        await asyncio.wait({task}, timeout=self.BUDGET * 3)
+        return task
+
+    async def test_time_queued_for_a_thread_does_not_fail_a_healthy_record(self, busy_pool) -> None:
+        pool, free = busy_pool
+        split = _Split()
+        with patch(f"{_VS}._TEXT_PROCESSING_TIMEOUT_S", self.BUDGET), patch(f"{_VS}._process_text_blocks", split):
+            task = await self._queued_past_budget(pool, split)
+            assert not task.done()  # still waiting for a thread, not failed
+
+            free.set()
+            await task
+        assert split.ran.is_set()
+
+    async def test_queue_wait_never_gives_the_record_up_as_terminal(self, busy_pool) -> None:
+        from app.services.messaging.error_classifier import (
+            MessageErrorClassifier,
+            MessageErrorType,
+        )
+
+        pool, free = busy_pool
+        split = _Split()
+        with patch(f"{_VS}._TEXT_PROCESSING_TIMEOUT_S", self.BUDGET), patch(f"{_VS}._process_text_blocks", split):
+            task = await self._queued_past_budget(pool, split)
+            free.set()
+            try:
+                await task
+                verdict = None
+            except DocumentProcessingError as exc:
+                verdict = MessageErrorClassifier.classify_by_exception(exc)
+        assert verdict != MessageErrorType.TERMINAL
+
+    async def test_a_split_that_runs_past_the_budget_still_times_out(self) -> None:
+        release = threading.Event()
+        split = _Split(hold=release)
+        try:
+            with patch(f"{_VS}._TEXT_PROCESSING_TIMEOUT_S", self.BUDGET), patch(f"{_VS}._process_text_blocks", split):
+                with pytest.raises(DocumentProcessingError, match="Text processing timed out"):
+                    await asyncio.wait_for(self._index(self._vs()), timeout=10)
+        finally:
+            release.set()
+        assert split.ran.is_set()
+
+    async def test_a_queued_split_that_then_runs_past_the_budget_still_times_out(self, busy_pool) -> None:
+        pool, free = busy_pool
+        release = threading.Event()
+        split = _Split(hold=release)
+        try:
+            with patch(f"{_VS}._TEXT_PROCESSING_TIMEOUT_S", self.BUDGET), patch(f"{_VS}._process_text_blocks", split):
+                task = await self._queued_past_budget(pool, split)
+                free.set()
+                with pytest.raises(DocumentProcessingError, match="Text processing timed out"):
+                    await asyncio.wait_for(task, timeout=10)
+        finally:
+            release.set()
+
+    async def test_a_record_cancelled_while_its_split_is_queued_drops_the_split(self, busy_pool) -> None:
+        pool, free = busy_pool
+        split = _Split()
+        with patch(f"{_VS}._TEXT_PROCESSING_TIMEOUT_S", 60), patch(f"{_VS}._process_text_blocks", split):
+            task = asyncio.ensure_future(self._index(self._vs()))
+            assert await until(lambda: pool.submitted == 2)  # queued before the cancel
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            free.set()
+            await asyncio.wrap_future(pool.submit(lambda: None))  # everything queued before this has run or was dropped
+        assert not split.ran.is_set()
+
+
 # ===================================================================
 # _create_embeddings unexpected exception (line 908-909)
 # ===================================================================
@@ -1361,7 +1505,8 @@ def _make_vectorstore_p1(supports_sparse=False):
 
     # Dense embeddings pre-configured
     dense = MagicMock()
-    dense.aembed_documents = AsyncMock(return_value=[[0.1] * 1024])
+    # One vector per text, as a provider answers: a short answer is now refused (re-embedded one text at a time).
+    dense.aembed_documents = AsyncMock(side_effect=lambda texts, **_: [[0.1] * 1024 for _ in texts])
     dense.aembed_query = AsyncMock(return_value=[0.1] * 1024)
     vs.dense_embeddings = dense
     vs.embedding_provider = None
@@ -1524,9 +1669,8 @@ class TestOrphanCleanup:
 
         containers = _make_blocks_container(blocks=[], block_groups=[])
 
-        with patch(
-            "app.modules.transformers.vectorstore.rewrite_or_delete_virtual_record",
-            new_callable=AsyncMock,
+        with patch.object(
+            vs, "release_abandoned_virtual_record", new_callable=AsyncMock, create=True,
         ) as release:
             await vs.index_documents(
                 block_containers=containers,

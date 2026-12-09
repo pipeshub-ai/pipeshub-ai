@@ -87,7 +87,8 @@ image:
   # (docker image inspect <image> --format '{{ index .Config.Labels "ai.pipeshub.capabilities" }}').
   # The default is this chart's own image. Set "none" for an image older than the
   # label: the chart then renders what the upstream chart did for it (SECRET_KEY as
-  # a variable, docker code execution, the agent harness off).
+  # a variable, docker code execution, the agent harness off). `live-probes` (the app's /api/v1/health/live route)
+  # is not in the default: the liveness probe stays on /api/v1/health until you add it.
   capabilities: "sandbox-broker,secret-key-file,agent-harness"
 
 imagePullSecrets: []
@@ -192,6 +193,13 @@ telemetry:
   # services' default, on; false turns all telemetry code off.
   collection:
     enabled: ""
+
+# Data explorer (DATA_EXPLORER_ENABLED): an org admin's read-only, time-boxed view of
+# the org's raw stored data at /data-explorer. Off by default; see docs/data-explorer.md.
+dataExplorer:
+  enabled: false
+  # Longest explorer session in minutes (DATA_EXPLORER_SESSION_MAX_MINUTES, at most 480).
+  sessionMaxMinutes: 120
 
 # Express `trust proxy` (TRUST_PROXY): how many proxies in front of the app
 # may set X-Forwarded-For, or a comma-separated list of their CIDRs. Empty
@@ -397,6 +405,12 @@ healthCheck:
   
   # Liveness probe configuration
   livenessProbe:
+    # Where the liveness probe asks. Empty picks the path from image.capabilities: /api/v1/health/live (answers from
+    # the process alone, no store or service call) when the list has `live-probes`, else /api/v1/health. The deep route
+    # also probes the connectors service (up to 4.5 s), which can push a busy pod's answer past timeoutSeconds and get
+    # it restarted. An image without the live route answers it 404, so name it here only when every image you run
+    # has it. Readiness and the startup probe stay on /api/v1/health.
+    path: null
     initialDelaySeconds: 120
     periodSeconds: 15
     timeoutSeconds: 5
@@ -451,6 +465,8 @@ autoscaling:
   #         value: 2  # Or add max 2 pods at a time
   #         periodSeconds: 60
 
+# Also holds the mirrors of pushed local repositories (/data/pipeshub/local-repos).
+# With persistence off they live in the pod's emptyDir and are lost on restart.
 persistence:
   enabled: true
   storageClass: "" # Fill (uses global.storageClass if not set)
@@ -492,6 +508,10 @@ config:
   # pod; per-process budgets divide by the count (app/utils/worker_scaling.py).
   # Blank by default, matching compose: unset means "let the service decide".
   queryUvicornWorkers: ""
+  # Seconds a connector may show "syncing" with no progress before the app marks the run failed (and owes a resync). A
+  # running sync records progress every minute, so this only catches a sync whose pod died. With more than one app pod,
+  # every pod checks every 5 minutes, so the repair lands within 5 minutes after this window; values below 300 count as 300.
+  connectorSyncStaleAfterSec: 1800
   # Query-service runtime tuning. Defaults reproduce current behaviour.
   # agentTransport: "langchain" (default) or "direct"
   agentTransport: "langchain"
@@ -504,6 +524,11 @@ config:
   # arguments together) before it is stopped as a runaway. "" keeps the
   # built-in 1000000; 0 removes the limit.
   agentMaxTurnOutputChars: ""
+  # Model turns one agent chat may take before it answers (deep research has its
+  # own cap). "" keeps the built-in 15 and 30; at most 200. Classic chat only:
+  # a run on the agent harness keeps its policy's budgets.maxTurns.
+  agentMaxTurns: ""
+  agentMaxTurnsDeepResearch: ""
   # true: features that trade some compute or tokens per question for better
   # answers (keyword hits merged by rank fusion, search results with the
   # most relevant record first, search hits fused deeper and cut by record,
@@ -660,6 +685,14 @@ config:
   indexingSpoolDir: ""  # (a folder in the data directory) where a large download is written while it arrives; a local disk, not nfs/cifs/tmpfs
   indexingSpoolThresholdBytes: ""  # (16777216) bodies at or above this size are spooled to disk
   indexingSpoolBudgetBytes: ""  # (smaller of 25 % of free space and 8 GiB) most spool bytes held at once
+  # GitHub code sync over git smart HTTP (per-file REST is the fallback). The cache of fetched repositories and its scratch
+  # indexes need a persistent directory: they default to folders of the data volume (persistence.enabled, mounted at
+  # /data/pipeshub); without persistence they are in the pod's writable layer and a large first sync can get the pod evicted,
+  # so set githubFullSyncContentSource to "api" then.
+  githubFullSyncContentSource: "auto"  # auto: git when cheaper, REST on any failure; api: git off
+  connectorCacheDir: "/data/pipeshub/connector-cache"  # the repositories' cache (private source code: keep it on the data volume)
+  connectorScratchDir: "/data/pipeshub/connector-scratch"  # per-sync scratch indexes
+  connectorCacheMaxBytes: ""  # (the volume's free space) the most bytes the cache may use
   embeddingServerMaxConcurrency: ""  # (derived) bundled embedding server encode slots
   embeddingServerQueryReservedSlots: ""  # (1) encode slots kept for search queries
   embeddingBatchConcurrency: ""  # (derived) embedding requests in flight per batch
@@ -678,6 +711,9 @@ config:
   # Per-event-loop connection-pool bound. redis-py otherwise defaults to
   # effectively unbounded, so a closed connection is replaced by a new connect.
   indexingConcurrencyRedisMaxConnections: 32
+  # Indexing's drain on stop. The process monitor waits max(40, this + 20) s before it stops Node (up to 20 s more), so
+  # keep max(40, shutdownTaskTimeout + 20) + 20, plus a margin for the rest of shutdown, within
+  # terminationGracePeriodSeconds (240: 280 of 300).
   shutdownTaskTimeout: 240
   staleIndexingRecoveryStartupGraceSeconds: 330
   staleIndexingRecoveryIntervalSeconds: 60
@@ -695,6 +731,11 @@ config:
   # and cloud metadata addresses are refused either way; OLLAMA_API_URL stays allowed.
   # Model traffic sent through HTTP(S)_PROXY is not address-checked: filter it on the proxy.
   blockPrivateAddresses: ""
+  # Private AI modes (Settings → AI Models → Mode): lets an admin choose a Private mode, which saves
+  # the mode and its settings and moves model defaults and roles to models marked local after a health
+  # check; in a Private mode every model call stays on models marked local. Off by default; a mode
+  # already saved stays saved either way.
+  privateAiModes: false
   # "true" lets the Nextcloud connector use an http:// server URL; its app password is sent with
   # every request, so leave empty (https only) unless the network is trusted.
   nextcloudAllowInsecureHttp: ""
@@ -725,6 +766,13 @@ config:
 # The worker is a separate process supervised inside each app pod and uses the
 # same broker abstraction as indexing, so Kafka and Redis Streams have identical
 # semantics. Leases, relay timing and the worker group are code constants.
+# Knowledge Hub read workers: processes in each app pod that serve Knowledge Hub browsing and listing on an internal port
+# (8089), beside the connector service, which keeps serving the same routes. Blank picks by the pod's limits: 2 when the
+# graph is PostgreSQL and the pod has at least 4 CPUs and 12Gi (the limits above give 2), else 0. 0 runs none; at most 8.
+# Each worker is a few hundred MB and opens up to 6 PostgreSQL connections as the connector login.
+khRead:
+  workers: ""
+
 agentHarness:
   # The agent harness (Beta) and its switch (ADR-OPS-06, amended 2026-11-20), on
   # by default: the relay, worker and gateways run idle until an org admin turns
@@ -1249,6 +1297,17 @@ vectorDb:
   searchConcurrency: ""    # VECTOR_SEARCH_CONCURRENCY
   slowCallSeconds: ""      # VECTOR_SLOW_CALL_SECONDS
   qdrantOversampling: ""   # QDRANT_OVERSAMPLING
+  # QDRANT_WAL_CAPACITY_MB: WAL segment size of each collection PipesHub creates (code default 32; entities takes
+  # the smaller of this and 8). It replaces qdrant.env.QDRANT__STORAGE__WAL__WAL_CAPACITY_MB for those collections;
+  # existing ones keep their size.
+  qdrantWalCapacityMb: ""
+  # QDRANT_MAX_SEGMENT_SIZE_KB: largest segment Qdrant's optimizer may build in each collection PipesHub creates, in KB
+  # of vector data (code default 300000; 0 leaves it to Qdrant for new collections). The storage reconcile moves existing
+  # collections to it (to 300000 when empty); 0 stops reconcile from setting a cap but does not remove an existing one.
+  qdrantMaxSegmentSizeKb: ""
+  # QDRANT_DENSE_DATATYPE: float16 (code default) or float32, the datatype of the dense vectors of each collection
+  # PipesHub creates. Qdrant fixes it at creation: existing collections keep theirs.
+  qdrantDenseDatatype: ""
 
 zookeeper:
   replicaCount: 3  # Minimum odd number for ZK quorum — 2 nodes cannot elect a leader
@@ -1397,7 +1456,7 @@ qdrant:
     QDRANT__STORAGE__PERFORMANCE__IO_URING: "auto"
     QDRANT__STORAGE__OPTIMIZERS__DEFAULT_SEGMENT_NUMBER: "8"
     QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD: "10000"  # KB, not points: memory-map any segment over 10 MB
-    QDRANT__STORAGE__WAL__WAL_CAPACITY_MB: "256"
+    QDRANT__STORAGE__WAL__WAL_CAPACITY_MB: "32"
     QDRANT__CLUSTER__CONSENSUS__MAX_MESSAGE_QUEUE_SIZE: "1000"
   # Empty follows `hardened` (pipeshub-ai.qdrantPodSecurityContext): hardened
   # runs the -unprivileged image as uid 1000 (SEC-D-10), non-root from the start,
@@ -1466,15 +1525,20 @@ neo4j:
       - ALL
   nodeSelector: {}
   tolerations: []
-  # The heap (half of resources.limits.memory, starting at an eighth) and page
-  # cache (a quarter) are derived from the limit: 4g heap and 2g page cache at
-  # 8Gi. Set NEO4J_server_memory_heap_max__size, ..._heap_initial__size or
-  # ..._pagecache_size here to choose one yourself.
+  # The heap, page cache, direct memory and transaction memory are derived from
+  # resources.limits.memory when the pod starts (files/neo4j-memory-entrypoint.sh):
+  # the limit is required, at least 3977Mi, and a pod without one is refused. Set
+  # NEO4J_server_memory_heap_max__size, ..._heap_initial__size, ..._pagecache_size
+  # or a -XX:MaxDirectMemorySize in NEO4J_server_jvm_additional here to choose one
+  # yourself (JAVA_OPTS is refused: it replaces every JVM option, the derived heap
+  # included); what you leave out is derived from what remains.
   env:
     NEO4J_PLUGINS: '["apoc"]'
     NEO4J_dbms_security_procedures_unrestricted: "apoc.*"
     # A cached plan outlives index-statistics drift this long: the knowledge hub statements take minutes to plan again.
     NEO4J_dbms_cypher_min__replan__interval: "30m"
+    # Transaction logs are read only to recover after a crash: keep two files, not the default of days of them.
+    NEO4J_db_tx__log_rotation_retention__policy: "2 files"
 
 # Parsing in its own pods (off by default; the chart then renders exactly as
 # without this block). When enabled, a Deployment and ClusterIP Service named
@@ -1512,6 +1576,20 @@ parsing:
       memory: 8Gi
   # A parse in flight when a pod is stopped gets this long to finish.
   terminationGracePeriodSeconds: 120
+  # How a pod hands off at shutdown, in this order. The Service keeps routing to a pod for a few seconds after it is told to
+  # stop, so: (1) /health/ready answers 503 and the pod serves as usual for delaySeconds; (2) then it stops accepting and
+  # the requests in flight get up to inflightSeconds, within which (3) a parse still running after answerSeconds is
+  # answered "stopping, send it again" (the caller sends it to another pod); (4) the join of cut parses (20 s) and
+  # Docling's stop (10 s) follow. Whole seconds. Empty inflightSeconds = terminationGracePeriodSeconds - delaySeconds - 30;
+  # empty answerSeconds = inflightSeconds - 10. The chart refuses a grace period that cannot hold the sequence; an
+  # extraEnv entry with one of the PARSING_DRAIN_* names replaces the value and is the one checked. delaySeconds: 0
+  # stops at once, with no in-flight bound and the answer window the grace period less 20 s, as before.
+  # An empty delaySeconds is "not set": 10, or less (down to 0) when the grace period is too short to hold the sequence, so a
+  # release that does not set it always renders (NOTES says when it was shortened). Values you set are refused when they do not fit.
+  drain:
+    delaySeconds: ""
+    inflightSeconds: ""
+    answerSeconds: ""
   # Dedicated node pool: select and tolerate its taint here.
   nodeSelector: {}
   tolerations: []

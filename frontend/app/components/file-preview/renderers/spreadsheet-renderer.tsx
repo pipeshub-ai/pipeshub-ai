@@ -356,6 +356,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
       } catch (err) {
         if (!cancelled) {
           console.error('Error loading spreadsheet:', err);
+          // eslint-disable-next-line api-errors/no-error-message-fallback -- native fetch of the file URL and local parsing; the caught value is an Error this code or the parser threw, not an API failure
           dispatch({ type: 'SET_ERROR', error: err instanceof Error ? err.message : 'Failed to load spreadsheet' });
         }
       }

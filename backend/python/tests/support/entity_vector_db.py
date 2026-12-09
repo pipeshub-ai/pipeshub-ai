@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 import fakeredis.aioredis
 
-from app.services.vector_db.filters import ScopeFilterUnsupported
+from app.services.vector_db.filters import ScopeFilterUnsupported, split_metadata_keys
 from app.services.vector_db.models import (
     CollectionConfig,
     HybridSearchRequest,
@@ -141,6 +141,10 @@ class FakeEntityVectorDB:
     async def create_index(self, collection_name: str, field_name: str, field_schema: dict) -> None:
         self._require(collection_name)
 
+    async def existing_payload_indexes(self, collection_name: str, fields: dict) -> None:
+        """Cannot tell, as a provider without a schema read answers: every index is created."""
+        self._require(collection_name)
+
     async def filter_collection(
         self, must: dict[str, Any] | None = None, should: dict[str, Any] | None = None, **_: object,
     ) -> dict[str, dict[str, Any]]:
@@ -197,7 +201,9 @@ class FakeEntityVectorDB:
         self._require(collection_name)
         for point_id in ids:
             if point_id in self.points:
-                self.points[point_id].payload.update(copy.deepcopy(payload))
+                top, nested = split_metadata_keys(copy.deepcopy(payload))
+                self.points[point_id].payload.update(top)
+                self.points[point_id].payload.setdefault("metadata", {}).update(nested)
 
     async def query_nearest_points(
         self, collection_name: str, requests: list[HybridSearchRequest],

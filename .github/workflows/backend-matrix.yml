@@ -49,6 +49,19 @@ on:
       - 'backend/python/app/services/messaging/**'
       - 'backend/python/app/services/vector_db/**'
       - 'backend/python/app/services/graph_db/**'
+      # The graph call metrics every graph client reports to (tests/integration/graph_db/test_graph_call_metrics_real_backends.py).
+      - 'backend/python/app/utils/graph_call_metrics.py'
+      - 'backend/python/app/utils/indexing_timing.py'
+      - 'backend/python/app/utils/loop_bridge.py'
+      - 'backend/python/app/utils/db_query_log.py'
+      # The start-up backfill of a code path's scope runs against each graph store (tests/integration/graph_db/*code_path_scope*).
+      - 'backend/python/app/migrations/code_path_scope_migration.py'
+      - 'backend/python/app/core/org_jobs.py'
+      # The startup removal of the creator-to-admin link, and the connectors whose credentials act as an admin account: their real-store tests.
+      - 'backend/python/app/migrations/workspace_admin_link_migration.py'
+      - 'backend/python/app/connectors/sources/google/gmail/team/**'
+      - 'backend/python/app/connectors/sources/google/drive/team/**'
+      - 'backend/python/app/connectors/sources/dropbox/**'
       # The record schema and the validator Neo4j and PostgreSQL write through.
       - 'backend/python/app/schema/**'
       # Skills: the graph_db skill-candidate tests drive the skill store and its routes.
@@ -61,6 +74,8 @@ on:
       - 'backend/python/app/connectors/core/base/data_processor/**'
       - 'backend/python/app/connectors/core/base/data_store/**'
       - 'backend/python/app/modules/transformers/**'
+      # Every model call the indexing path makes resolves the AI mode first (test_multimodal_indexing.py runs it).
+      - 'backend/python/app/ai_mode/**'
       # The paid-result cache: its retention, erasure and isolation tests run against the real storage service.
       - 'backend/python/app/services/paid_cache/**'
       # The re-purge tests bind the org context the handlers run under.
@@ -112,6 +127,13 @@ on:
       # Where real-graph tests live.
       - 'backend/python/tests/integration/*.py'
       - 'backend/python/tests/integration/graph_db/**'
+      # The cleanup contract (tests/cleanup_contract) and the cleanup code it reaches outside services/graph_db and vector_db.
+      - 'backend/python/tests/cleanup_contract/**'
+      - 'backend/python/app/connectors/services/trash_purge.py'
+      - 'backend/python/app/connectors/services/ungranted_records.py'
+      - 'backend/python/app/connectors/core/sync/full_sync_delete.py'
+      - 'backend/python/app/services/janitor/**'
+      - 'backend/python/app/services/principal_lifecycle/**'
       # Where every suite above finds its backend, and the contracts the
       # harness's graph suites share.
       - 'backend/python/tests/support/it_backends.py'
@@ -162,6 +184,13 @@ on:
       - 'backend/python/app/connectors/sources/github/**'
       - 'backend/python/app/sources/external/github/**'
       - 'backend/python/app/sources/client/github/**'
+      # Its git mode (content_cache, the spawn chain, the stored-row read shared with the processor) and the stored-row equality
+      # test on every graph store (tests/integration/graph_db/test_stored_row_equality.py).
+      - 'backend/python/app/connectors/core/base/content_cache/**'
+      - 'backend/python/app/connectors/core/base/data_processor/data_source_entities_processor.py'
+      - 'backend/python/app/connectors/services/event_service.py'
+      - 'backend/python/app/connectors/sources/local_repo/store.py'
+      - 'backend/python/harness_core/repos/**'
       # The GitLab connector end to end against a simulated GitLab
       # (tests/integration/gitlab_simulated): any change to the connector or its clients.
       - 'backend/python/tests/integration/gitlab_simulated/**'
@@ -172,18 +201,26 @@ on:
       - 'backend/python/app/modules/parsers/code_parser/**'
       - 'backend/python/app/connectors/core/base/sync_point/**'
       - 'backend/python/app/connectors/core/registry/filters.py'
+      # The base connector decides the creator's token view and link the GitLab suite checks
+      # (test_gitlab_sim_authenticator.py).
+      - 'backend/python/app/connectors/core/base/connector/connector_service.py'
+      - 'backend/python/app/connectors/core/base/connector/source_user_listing.py'
+      - 'backend/python/app/connectors/core/base/connector/listed_authenticators.py'
       # Helpers outside tests/integration that the suites import.
       - 'backend/python/tests/conftest.py'
       - 'backend/python/tests/support/**'
       - 'backend/python/tests/unit/attempt_start.py'
       - 'backend/python/tests/unit/agents/adapter/conftest.py'
       - 'backend/python/tests/unit/agents/adapter/support/scripted_transport.py'
+      - 'backend/python/tests/unit/agents/actions/knowledge_graph/policy_fakes.py'
       - 'backend/python/tests/unit/connectors/sources/localKB/push/bodies.py'
       - 'backend/python/tests/unit/connectors/sources/localKB/push/fake_storage.py'
       - 'backend/python/tests/unit/connectors/sources/localKB/push/image_harness.py'
       - 'backend/python/tests/unit/connectors/sources/test_connector_workflow_integration.py'
       - 'backend/python/tests/unit/modules/entity_resolution/conftest.py'
       - 'backend/python/tests/unit/modules/indexing/test_entity_index_rebuild.py'
+      - 'backend/python/tests/unit/modules/indexing/sweep_world.py'
+      - 'backend/python/tests/unit/modules/record_metadata/projection_world.py'
       - 'backend/python/tests/unit/agent_loop_lib/sandbox/live_fakes.py'
       - 'backend/python/tests/unit/modules/pipeline/fakes.py'
       - 'backend/python/tests/unit/modules/transformers/test_entity_vectorstore_delete.py'
@@ -206,7 +243,15 @@ on:
       - 'backend/python/tests/permissions/rewrite_kit.py'
       - 'backend/python/tests/permissions/kh_layer.py'
       - 'backend/python/tests/permissions/kh_worlds.py'
+      - 'backend/python/tests/permissions/linked_readers.py'
       - 'backend/python/tests/permissions/kh_stub_worlds.py'
+      - 'backend/python/tests/permissions/limit_reach.py'
+      - 'backend/python/tests/permissions/test_access_limit_flip.py'
+      - 'backend/python/tests/permissions/test_access_limit_reach.py'
+      - 'backend/python/tests/permissions/conftest.py'
+      - 'backend/python/tests/permissions/layers.py'
+      - 'backend/python/tests/permissions/test_connector_gate_by_org.py'
+      - 'backend/python/tests/unit/services/cache/test_accessible_records_cache.py'
       - 'backend/python/tests/permissions/scenarios/**'
       - 'backend/python/tests/harness_replay/search.py'
       - 'backend/python/tests/harness_replay/world.py'
@@ -235,6 +280,7 @@ on:
       - 'deployment/docker-compose/integration/docker-compose.integration.graph-db.yml'
       - 'deployment/docker-compose/integration/docker-compose.integration.kv.yml'
       - 'scripts/pr_changes.py'
+      - 'scripts/extra-connector-roots.txt'
       - '.github/actions/pr-changes/**'
       - '.github/workflows/backend-matrix.yml'
   schedule:
@@ -437,6 +483,9 @@ jobs:
       KAFKA_IT_BOOTSTRAP: localhost:29192
       ETCD_IT_URL: http://localhost:2389
       QDRANT_HOST: localhost
+      # The vector suite's names: REST is the host port mapped to 6333, gRPC the one mapped to 6334 (see the compose file).
+      QDRANT_PORT: '6343'
+      QDRANT_GRPC_PORT: '6334'
       OPENSEARCH_HOST: localhost
       REDIS_VECTOR_HOST: localhost
 

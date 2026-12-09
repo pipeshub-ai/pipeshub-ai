@@ -110,6 +110,85 @@ class TestCreate:
         assert not graph.calls_to("begin_transaction")
 
 
+class TestKnowledgeMustExist:
+    """Every agent's knowledge connectorIds are checked to exist in the caller's org, not only a
+    service agent's: an unknown id would be stored and then resolve to nothing on every turn."""
+
+    def test_create_refuses_an_unknown_connector_id(self, client, graph) -> None:
+        response = client.post("/api/v1/agent/create", headers=as_user("alice"), json={
+            "name": "Mine", "knowledge": _knowledge("drive-alice", "no-such-source"),
+        })
+        assert response.status_code == 400
+        assert "Knowledge source(s) not found: no-such-source" in response.json()["detail"]
+        assert not graph.calls_to("begin_transaction")
+
+    def test_create_refuses_a_connector_id_from_another_org(self, client, graph) -> None:
+        response = client.post("/api/v1/agent/create", headers=as_user("alice"), json={
+            "name": "Mine", "knowledge": _knowledge("drive-org2"),
+        })
+        assert response.status_code == 400
+        assert "Knowledge source(s) not found: drive-org2" in response.json()["detail"]
+        assert not graph.calls_to("begin_transaction")
+
+    def test_create_accepts_the_callers_own_sources(self, client) -> None:
+        response = client.post("/api/v1/agent/create", headers=as_user("alice"), json={
+            "name": "Mine", "knowledge": _knowledge("drive-alice", "kb-1"),
+        })
+        assert response.status_code == 200
+
+    def test_create_accepts_a_disabled_connector_and_a_team_source(self, client, graph) -> None:
+        # A disabled connector still exists (it can be turned back on); only a missing one is refused.
+        graph.add_node("apps", {"_key": "drive-off", "name": "off", "type": "DRIVE", "scope": "team", "orgId": "org-1",
+                                "createdBy": "u-alice", "isActive": False})
+        response = client.post("/api/v1/agent/create", headers=as_user("alice"), json={
+            "name": "Mine", "knowledge": _knowledge("drive-off", "drive-team"),
+        })
+        assert response.status_code == 200
+
+    def test_update_refuses_an_unknown_connector_id(self, client, graph) -> None:
+        response = client.put("/api/v1/agent/private", headers=as_user("alice"), json={
+            "knowledge": _knowledge("no-such-source"),
+        })
+        assert response.status_code == 400
+        assert "Knowledge source(s) not found: no-such-source" in response.json()["detail"]
+        assert not graph.calls_to("update_agent")
+
+    def test_update_accepts_a_real_source(self, client) -> None:
+        response = client.put("/api/v1/agent/private", headers=as_user("alice"), json={
+            "knowledge": _knowledge("drive-alice"),
+        })
+        assert response.status_code == 200
+
+    def test_update_keeps_a_source_already_on_the_agent_that_has_since_gone(self, client, graph) -> None:
+        # Only the sources a save adds are checked: the builder resends every source, so an agent whose
+        # source has since gone stays editable (and the source can be removed).
+        _attach(graph, "private", "gone-source")
+        response = client.put("/api/v1/agent/private", headers=as_user("alice"), json={
+            "name": "Renamed", "knowledge": _knowledge("gone-source", "drive-alice"),
+        })
+        assert response.status_code == 200
+
+    def test_update_refuses_an_unknown_source_added_beside_one_already_on_the_agent(self, client, graph) -> None:
+        _attach(graph, "private", "gone-source")
+        response = client.put("/api/v1/agent/private", headers=as_user("alice"), json={
+            "knowledge": _knowledge("gone-source", "no-such-source"),
+        })
+        assert response.status_code == 400
+        detail = response.json()["detail"]
+        assert "Knowledge source(s) not found: no-such-source." in detail
+        assert "gone-source" not in detail
+        assert not graph.calls_to("update_agent")
+
+    def test_a_failed_lookup_refuses_the_save(self, client, graph) -> None:
+        graph.fail("get_org_apps")
+        response = client.post("/api/v1/agent/create", headers=as_user("alice"), json={
+            "name": "Mine", "knowledge": _knowledge("drive-alice"),
+        })
+        assert response.status_code == 503
+        assert "couldn't be checked" in response.json()["detail"]
+        assert not graph.calls_to("begin_transaction")
+
+
 class TestUpdate:
     def test_adding_a_personal_source_is_refused(self, client, graph) -> None:
         response = client.put("/api/v1/agent/sa", headers=as_user("alice"), json={"knowledge": _knowledge("drive-alice")})

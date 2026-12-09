@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import useSWR from 'swr';
+import { isProcessedError } from '@/lib/api/api-error';
+import { describeFailure } from '@/lib/api/error-description';
 import { SWR_POLICY } from '@/lib/api/swr-cache';
 import { PERSON_JOBS_KEY, PERSON_JOBS_PAGE } from '@/lib/harness-jobs/swr-keys';
 import type { PersonRuns } from '@/lib/contracts/harness/generated/ext/pipeshub/api/person-runs';
@@ -14,6 +16,8 @@ export interface PersonJobs {
   loading: boolean;
   /** The first read failed and nothing is shown. */
   failed: boolean;
+  /** Why it failed, in the server's words when they were written for a reader, with its reference; else empty. */
+  failedReason: string;
   hasMore: boolean;
   loadingMore: boolean;
   loadMore: () => void;
@@ -58,6 +62,7 @@ export function usePersonJobs(): PersonJobs {
     runs,
     loading: isLoading && !data,
     failed: Boolean(error) && !data,
+    failedReason: !data && isProcessedError(error) ? describeFailure(error) : '',
     hasMore: Boolean(cursor),
     loadingMore,
     loadMore,

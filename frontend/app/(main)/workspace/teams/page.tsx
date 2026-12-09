@@ -7,6 +7,8 @@ import { Flex, Text, Badge } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore } from '@/config';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { useNewestRequest } from '@/lib/hooks/use-newest-request';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { formatDate } from '@/lib/utils/formatters';
@@ -128,7 +130,7 @@ function TeamsPageContent() {
       setTeams(result.teams, result.totalCount);
     } catch (err: unknown) {
       if (isStale()) return;
-      const message = err instanceof Error ? err.message : 'Failed to load teams';
+      const message = getUserFacingErrorMessage(err, 'Failed to load teams');
       setError(message);
     } finally {
       if (!isStale()) setLoading(false);
@@ -483,12 +485,8 @@ function TeamsPageContent() {
       });
       setTeamPendingDelete(null);
       fetchTeams();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.teams.actions.deleteError', 'Failed to delete team'),
-        duration: 5000,
-      });
+    } catch (error) {
+      toastApiFailure(error, t('workspace.teams.actions.deleteError', 'Failed to delete team'));
     } finally {
       setIsDeletingTeam(false);
     }

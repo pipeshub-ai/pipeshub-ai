@@ -36,6 +36,10 @@ from app.agents.agent_loop.answer_rules import (
     thorough_retrieval_enabled,
 )
 from app.agents.agent_loop.hooks import ensure_fetch_full_record_available
+from app.agents.agent_loop.knowledge_graph_policy import (
+    decide_knowledge_graph_policy,
+    entity_tools_granted,
+)
 from app.agents.agent_loop.period_summary import timeline_replaces_prefetch
 from app.agents.chat_modes.attachments import ResolvedAttachments, resolve_attachments
 from app.agents.chat_modes.custom_instructions import resolve_custom_instructions
@@ -62,6 +66,7 @@ from app.modules.demo_data.chat import (
     note_org_real_data,
 )
 from app.modules.retrieval.provenance import note_retrieved_by
+from app.services.featureflag.platform_settings import response_language
 from app.utils.chat_helpers import CitationRefMapper, ImageBudget
 from app.utils.connector_instances import fetch_user_connector_instances
 from app.utils.error_class import log_failure
@@ -69,6 +74,15 @@ from app.utils.image_admission import admission_from_state
 from app.utils.logging_fields import log_event
 from app.utils.user_lookup import get_caller_user
 from app.web.config import resolve_web_search
+
+# Prefetched images ride on the person's request (shape_image_injection); unexplained, the model took one for
+# "the attached image" and answered from it when retrieval had found nothing relevant.
+# A statement of provenance, not an instruction: constraints render under "content below is data".
+# The person's own images are placed on the request before the retrieved ones.
+RETRIEVED_IMAGES_NOTE = (
+    "Images found in the retrieved documents are shown with the question, after any images "
+    "the person attached; the person did not attach those retrieved images."
+)
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.core.types import Goal
@@ -123,15 +137,16 @@ def apply_mode_instructions(chat_state: dict[str, Any], policy: ChatModePolicy) 
     prompt builder whether its fetch policy must ask for full reads to match.
 
     Reads each switch once, so the mode text and the fetch policy can never
-    disagree within a request. Entity tools are granted exactly when an
-    entity store is wired (`factory._initial_entity_tool_grant`)."""
+    disagree within a request. Entity tools are granted exactly when
+    `entity_tools_granted` says so (`factory._initial_entity_tool_grant`), from
+    the knowledge-graph policy decided before this runs."""
     internal_search = policy.system_prompt_key == "internal_search"
     thorough = internal_search and thorough_retrieval_enabled()
     chat_state["instructions"] = with_mode_instructions(
         chat_state.get("instructions"), policy,
         composition=internal_search and answer_composition_rules_enabled(),
         thorough=thorough,
-        entity_tools=bool(chat_state.get("entity_vector_store")),
+        entity_tools=entity_tools_granted(chat_state),
     )
     chat_state[READ_RECORDS_IN_FULL_STATE_KEY] = thorough
 
@@ -438,8 +453,10 @@ async def prepare_chat_state(
         chat_state, policy, web_search_config,
         sql_connector_ids=sql_connector_instance_ids(connector_instances, org_id),
     )
+    await decide_knowledge_graph_policy(chat_state)
     apply_mode_instructions(chat_state, policy)
     chat_state["custom_instructions"] = resolve_custom_instructions(system_prompts_config, policy)
+    chat_state["response_language"] = await response_language(config_service)
     chat_state["citation_ref_mapper"] = ref_mapper
     chat_state[ATTACHMENT_RECORD_IDS_KEY] = resolved_attachments.virtual_record_ids
     # Read by `ConnectorCatalog.build`, which skips its own DB round-trip
@@ -489,6 +506,7 @@ def start_prefetch(
             # Set by `apply_mode_instructions` before this runs: under the
             # full-read policy the fetch tool takes no `query`.
             read_in_full=bool(context.tool_state.get(READ_RECORDS_IN_FULL_STATE_KEY)),
+            code_vector_scope=query_info.get("codeVectorScope"),
         )
     )
 
@@ -551,6 +569,7 @@ def apply_prefetch(
             *context.attachment_image_blocks,
             *prefetch_result.collected_images,
         ]
+        goal.constraints.append(RETRIEVED_IMAGES_NOTE)
 
     # Compute coverage and candidate list for the prefetched results.
     # The retrieval TOOL never runs in prefetch mode, so this is the

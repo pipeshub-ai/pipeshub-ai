@@ -28,6 +28,18 @@ AUTHORIZE = "https://acme.zendesk.com/oauth/authorizations/new"
 TOKEN = "https://acme.zendesk.com/oauth/tokens"
 
 
+@pytest.fixture(autouse=True)
+def _refresh_lock_stays_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The config mocks here keep no lock key, so the shared refresh lock would read as lost before every save. The lock
+    itself is tested in tests/unit/utils/test_cluster_refresh_lock.py and test_refresh_persist_guards.py."""
+    from app.utils.cluster_refresh_lock import HeldLock
+
+    async def held(_self: HeldLock) -> bool:
+        return True
+
+    monkeypatch.setattr(HeldLock, "held", held)
+
+
 def _auth(**overrides: object) -> dict[str, Any]:
     return {
         "subdomain": "acme",
@@ -75,6 +87,8 @@ class TestSignInAndCallback:
 
 async def test_refresh_goes_to_the_subdomain() -> None:
     config_service = MagicMock()
+    config_service.create_config_if_absent = AsyncMock(return_value=True)  # the shared refresh lock, free
+    config_service.delete_config = AsyncMock(return_value=True)
     config_service.get_config = AsyncMock(return_value={"auth": _auth(), "credentials": {"refresh_token": "rt"}})
     service = TokenRefreshService(config_service, MagicMock(), None)
     service._persist_refreshed_credentials = AsyncMock()
@@ -117,8 +131,14 @@ class TestSaving:
     def test_accepted(self, settings: dict[str, str]) -> None:
         check_oauth_url_settings("Zendesk", settings)
 
-    def test_other_connectors_are_untouched(self) -> None:
-        check_oauth_url_settings("Jira", {"tokenUrl": "http://evil.example"})
+    def test_a_rule_less_connector_still_gets_the_destination_guard(self) -> None:
+        # Jira has no Zendesk-style rule, but an OAuth app's destination URLs are still held
+        # to a public https host, so the client secret cannot be sent off-site or inside.
+        with pytest.raises(ValueError):
+            check_oauth_url_settings("Jira", {"tokenUrl": "http://evil.example"})
+        with pytest.raises(ValueError):
+            check_oauth_url_settings("Jira", {"authorizeUrl": "https://169.254.169.254/oauth/authorize"})
+        check_oauth_url_settings("Jira", {"tokenUrl": "https://auth.atlassian.com/oauth/token"})
 
     async def test_saving_credentials_with_an_http_token_url_is_refused(self) -> None:
         config_service = AsyncMock()

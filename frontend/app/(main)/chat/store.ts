@@ -37,6 +37,7 @@ import type { AgentSidebarRowMenuAccess } from './sidebar/agent-sidebar-row-acce
 import type { ProjectSummary } from './project-types';
 import type { AgentGates } from '@/app/(main)/agents/agent-gates';
 import { chatExtension } from '@/config';
+import { useCompareStore } from './compare/compare-store';
 
 // ── localStorage helpers for agent capabilities ──────────────────────
 
@@ -359,6 +360,7 @@ function createDefaultSlot(convId: string | null): ChatSlot {
     agentStreamTools: null,
     projectId: null,
     isTemp: isNew,
+    isTemporaryChat: false,
     isInitialized: isNew,      // new chats have nothing to load
     refreshGeneration: 0,
     hasLoaded: false,
@@ -404,7 +406,8 @@ let unreadOwnerId: string | null = null;
 
 /** Main-chat slots list in Your chats; an agent's or a project's chat lists in its own sidebar. */
 function listsInYourChats(slot: ChatSlot): boolean {
-  return !slot.threadAgentId && !slot.projectId;
+  // A temporary chat is never in history, not even as a row for the run that is still going.
+  return !slot.threadAgentId && !slot.projectId && !slot.isTemporaryChat;
 }
 
 /** This tab is still answering in the chat, or has not settled its first turn: the server may not list it yet. */
@@ -631,8 +634,7 @@ interface ChatState {
   universalAgentToolsLoading: boolean;
   universalAgentToolsError: string | null;
   /** Every tool fullName from my-mcp-servers (authenticated only) — kept separate from the
-   * toolset catalog because the two load independently (paginated vs. one-shot); combine via
-   * `getUniversalCombinedCatalog()` when computing "select all" semantics. */
+   * toolset catalog because the two load independently (paginated vs. one-shot). */
   universalAgentMcpCatalogFullNames: string[];
   /** MCP server groups for universal agent MCP tab (from GET /api/v1/mcp-servers/my-mcp-servers). */
   universalAgentMcpGroups: Array<{
@@ -652,7 +654,8 @@ interface ChatState {
 
   // ── File preview (global — only one preview open at a time) ──
   previewFile: ChatPreviewFile | null;
-  previewMode: 'sidebar' | 'fullscreen';
+  /** `sidebar`: split pane beside the chat (citations); `panel`: slide-over panel (attachments, file chips). */
+  previewMode: 'sidebar' | 'panel' | 'fullscreen';
 
   // ── Expansion panel (global — applies to the active chat input) ──
   expansionViewMode: 'inline' | 'overlay';
@@ -675,6 +678,8 @@ interface ChatState {
   createSlot: (convId: string | null) => string;
   /** Patch fields in a single slot. Only that slot's reference changes. */
   updateSlot: (slotId: string, patch: Partial<ChatSlot>) => void;
+  /** Toggle temporary mode on an empty new chat. After the first send it is locked. */
+  setTemporaryChat: (slotId: string, value: boolean) => void;
   /** Replace interactive questionnaire state for a slot (alias for `updateSlot`). */
   setPendingAskUserQuestion: (slotId: string, value: PendingAskUserQuestion | null) => void;
   /** Switch the active slot. Updates lastAccessedAt on the target. */
@@ -913,7 +918,7 @@ interface ChatState {
 
   // ── Preview actions ──
   setPreviewFile: (file: ChatPreviewFile | null) => void;
-  setPreviewMode: (mode: 'sidebar' | 'fullscreen') => void;
+  setPreviewMode: (mode: 'sidebar' | 'panel' | 'fullscreen') => void;
   clearPreview: () => void;
 
   // ── Settings actions ──
@@ -1185,7 +1190,7 @@ const initialState = {
   scopedAgentCapabilities: {} as Record<string, AgentCapabilities>,
 
   previewFile: null as ChatPreviewFile | null,
-  previewMode: 'sidebar' as 'sidebar' | 'fullscreen',
+  previewMode: 'sidebar' as 'sidebar' | 'panel' | 'fullscreen',
   expansionViewMode: 'inline' as 'inline' | 'overlay',
   collectionNamesCache: {} as Record<string, string>,
   collectionMetaCache: {} as Record<string, CollectionMeta>,
@@ -1215,10 +1220,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const evictOne = (): boolean => {
         const ids = Object.keys(newSlots);
         if (ids.length <= MAX_SLOTS) return false;
+        // Evicting either half of an unchosen compare turn would discard an answer the user has not seen the last of.
+        // shortcut: these can push the count past MAX_SLOTS, cap unchosen turns if that ever grows large.
+        const compared = new Set(
+          Object.entries(useCompareStore.getState().turns).flatMap(([primary, turn]) => [primary, turn.branchSlotId]),
+        );
         const pool = ids.filter(
           (id) =>
             id !== slotId &&
             id !== state.activeSlotId &&
+            !compared.has(id) &&
             !chatExtension.slot.isOnScreen(newSlots[id], state.activeSlotId),
         );
         if (pool.length === 0) return false;
@@ -1250,6 +1261,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
     return slotId;
   },
 
+  setTemporaryChat: (slotId, value) => {
+    const slot = get().slots[slotId];
+    if (!slot || slot.messages.length > 0 || slot.isStreaming) return;
+    get().updateSlot(slotId, { isTemporaryChat: value });
+  },
+
   updateSlot: (slotId, patch) => {
     set((state) => {
       const existing = state.slots[slotId];
@@ -1261,7 +1278,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           ...state.slots,
           [slotId]: {
             ...existing,
-            ...(runChanged ? { pendingApprovals: [], interactionWaiting: null, queuedSteers: [] } : {}),
+            ...(runChanged ? { pendingApprovals: [], interactionWaiting: null, interactionWaits: {}, queuedSteers: [] } : {}),
             ...patch,
           },
         },
@@ -1933,6 +1950,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
       moreChats: patchMoreChatsRows(state.moreChats, (rows) =>
         rows.map((c) => (c.id === conversationId ? { ...c, title: newTitle } : c))
       ),
+      // The open chat's header reads this when no loaded list holds the chat.
+      slots: Object.fromEntries(
+        Object.entries(state.slots).map(([id, slot]) => [
+          id,
+          slot.convId === conversationId ? { ...slot, conversationTitle: newTitle } : slot,
+        ])
+      ),
     })),
 
   bumpConversationsVersion: () => {
@@ -2392,18 +2416,6 @@ export function getRequestReasoningEffort(
   }
   const picked = useChatStore.getState().settings.reasoningEffort[ctxKey] ?? null;
   return picked ?? (isModelReasoningCapable(ctxKey, model) ? getAgentDefaultReasoningEffort(ctxKey) : null);
-}
-
-/**
- * Union of the universal agent mode's toolset + MCP catalogs. The two load independently
- * (toolsets are paginated via my-toolsets, MCP servers load in one shot via my-mcp-servers)
- * so they're kept as separate store fields — this is the single source of truth for "every
- * tool fullName currently selectable", used by `toggleTool`/`setGroupToolsEnabled` in
- * `universal-agent-resources-panel.tsx` to diff the explicit selection against "everything".
- */
-export function getUniversalCombinedCatalog(): string[] {
-  const state = useChatStore.getState();
-  return [...state.universalAgentToolCatalogFullNames, ...state.universalAgentMcpCatalogFullNames];
 }
 
 // ── Store-write diff subscriber (debug only) ────────────────────

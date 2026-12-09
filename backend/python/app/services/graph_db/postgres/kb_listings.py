@@ -314,9 +314,9 @@ class KbListingsMixin(PgBase):
         return _artifact(r["rdoc"], r["adoc"], r["pdoc"]) if r else None
 
     # ---- agent templates and the legacy hub app ---------------------------------------------------------------------
-    async def get_template(self, template_id: str, user_id: str, transaction: str | None = None) -> dict | None:
+    async def get_template(self, template_id: str, user_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         """The template with the user's access: their own USER grant first, else a grant to a team they belong to. A deleted template, no grant, a
-        failed read: None."""
+        failed read: None (it raises with ``raise_on_error``)."""
         org = current_org_id()
         try:
             r = await self._q(lambda tx: tx.fetchrow("""/* pipeshub:graph.get_template */ SELECT t.doc, a.access, a.role, a.pid, a.created, a.updated FROM graph.nodes t,
@@ -337,13 +337,15 @@ class KbListingsMixin(PgBase):
                 WHERE t.org_id = $1 AND t.coll = 'agentTemplates' AND t.id = $3 AND coalesce((t.doc->>'isDeleted')::boolean, false) = false""",
                                                       org, user_id, template_id, _TEMPLATE_ROLES), transaction)
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_template")
             return None
         return _with_access(r) if r else None
 
-    async def get_all_agent_templates(self, user_id: str, transaction: str | None = None) -> list[dict]:
+    async def get_all_agent_templates(self, user_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> list[dict]:
         """The live templates the user holds a grant on (``access_type`` USER) or reaches through a team they are in (TEAM, the highest team role), once each,
-        their own grants first; a failed read is an empty list."""
+        their own grants first; a failed read is an empty list (it raises with ``raise_on_error``)."""
         org = current_org_id()
         try:
             rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_all_agent_templates */ SELECT * FROM (
@@ -366,6 +368,8 @@ class KbListingsMixin(PgBase):
                   ORDER BY t.id, gr.ord, gr.rk DESC, gr.pid) x
                 ORDER BY x.ord, x.id""", org, user_id, _TEMPLATE_ROLES), transaction)
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_all_agent_templates")
             return []

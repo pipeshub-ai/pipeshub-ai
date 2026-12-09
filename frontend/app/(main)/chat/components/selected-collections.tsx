@@ -216,7 +216,7 @@ function RailArrow({ dir, onClick }: { dir: 'left' | 'right'; onClick: () => voi
 
 // ── Exported list components ──
 
-interface SelectedCollectionsProps {
+export interface SelectedCollectionsProps {
   /** Collections to render as chips */
   collections: SelectedItem[];
   /** Whether each chip has a remove button */
@@ -227,10 +227,15 @@ interface SelectedCollectionsProps {
   children?: React.ReactNode;
   /** No chip is left to take focus after a remove: where focus goes instead (the composer's editor). */
   onEmptied?: () => void;
+  /** Chips placed before / after the pills, in the same scrolling strip. */
+  leading?: React.ReactNode;
+  trailing?: React.ReactNode;
+  /** Wrap onto more lines instead of scrolling sideways (for a panel rather than the composer). */
+  wrap?: boolean;
 }
 
 /**
- * One line of attachment chips that scrolls sideways, with an arrow on whichever side has more. It never wraps:
+ * One line of attachment chips that scrolls sideways, with an arrow on whichever side has more. Unless `wrap` is set (in a panel), it never wraps:
  * the clipped last chip says there is more.
  *
  * Used in two places:
@@ -243,6 +248,9 @@ export function SelectedCollections({
   onRemove,
   children,
   onEmptied,
+  leading,
+  trailing,
+  wrap = false,
 }: SelectedCollectionsProps) {
   const { t } = useTranslation();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -250,7 +258,7 @@ export function SelectedCollections({
   const hasChildren = childCount > 0;
   // `remount` is whether the rail is drawn at all, not the arrays: the composer re-renders it on every keystroke
   // with new arrays, and re-subscribing then would re-measure after every commit while someone types.
-  const { start: canScrollLeft, end: canScrollRight } = useScrollEdges(scrollRef, collections.length > 0 || hasChildren);
+  const { start: canScrollLeft, end: canScrollRight } = useScrollEdges(scrollRef, collections.length > 0 || hasChildren || !!leading || !!trailing);
 
   const scrollBy = (direction: 'left' | 'right') => {
     const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
@@ -277,7 +285,20 @@ export function SelectedCollections({
     }, 0);
   };
 
-  if ((!collections || collections.length === 0) && !hasChildren) return null;
+  if ((!collections || collections.length === 0) && !hasChildren && !leading && !trailing) return null;
+
+  if (wrap) {
+    return (
+      <Flex align="center" gap="2" wrap="wrap" style={{ width: '100%', minWidth: 0 }}>
+        {leading}
+        {collections.map((col) => (
+          <CollectionPill key={col.id} item={col} removable={removable} onRemove={onRemove} />
+        ))}
+        {trailing}
+        {children}
+      </Flex>
+    );
+  }
 
   return (
     <Box style={{ position: 'relative', width: '100%', maxWidth: '100%', minWidth: 0 }}>
@@ -302,9 +323,11 @@ export function SelectedCollections({
           paddingRight: RAIL_OVERHANG,
         }}
       >
+        {leading}
         {collections.map((col) => (
           <CollectionPill key={col.id} item={col} removable={removable} onRemove={onRemove} />
         ))}
+        {trailing}
         {children}
       </Flex>
       {canScrollLeft && <RailArrow dir="left" onClick={() => scrollBy('left')} />}

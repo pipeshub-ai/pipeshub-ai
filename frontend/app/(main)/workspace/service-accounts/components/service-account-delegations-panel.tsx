@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConfirmationDialog, FormField, FormFieldTextField, WorkspaceRightPanel } from '../../components';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { DelegationsApi } from '../api';
 import type { Delegation, DelegationEvent, ServiceAccount } from '../types';
@@ -160,12 +161,7 @@ export function ServiceAccountDelegationsPanel({
           ? log.reason
           : null;
     if (failure !== null) {
-      addToast({
-        variant: 'error',
-        title: t('workspace.serviceAccounts.delegations.loadErrorTitle'),
-        description: failure instanceof Error ? failure.message : undefined,
-        duration: 4000,
-      });
+      toastApiFailure(failure, t('workspace.serviceAccounts.delegations.loadErrorTitle'));
     }
   }, [accountId, addToast, t]);
 
@@ -203,12 +199,7 @@ export function ServiceAccountDelegationsPanel({
       setReason('');
       void refresh();
     } catch (err: unknown) {
-      addToast({
-        variant: 'error',
-        title: t('workspace.serviceAccounts.delegations.grantErrorTitle'),
-        description: err instanceof Error ? err.message : undefined,
-        duration: 6000,
-      });
+      toastApiFailure(err, t('workspace.serviceAccounts.delegations.grantErrorTitle'));
     } finally {
       setIsGranting(false);
     }
@@ -227,12 +218,7 @@ export function ServiceAccountDelegationsPanel({
       setRevokeTarget(null);
       void refresh();
     } catch (err: unknown) {
-      addToast({
-        variant: 'error',
-        title: t('workspace.serviceAccounts.delegations.revokeErrorTitle'),
-        description: err instanceof Error ? err.message : undefined,
-        duration: 4000,
-      });
+      toastApiFailure(err, t('workspace.serviceAccounts.delegations.revokeErrorTitle'));
     } finally {
       setIsRevoking(false);
     }

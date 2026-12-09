@@ -99,6 +99,7 @@ import {
   TurnLabel,
 } from '../domain/turn-labels';
 import { leftInputs } from '../domain/steering';
+import { SourcesRead, sourcesReadOfRun } from '../domain/sources-read';
 import {
   assertControlCurrent,
   requestedInteractions,
@@ -1629,7 +1630,59 @@ export class ExecutionService {
     const events = [...prior, ...pending];
     const transcript = runTranscript(events, run.runId);
     if (transcript === null) return undefined;
-    return { ...transcript, label: await this.turnLabel(run, events) };
+    const label = await this.turnLabel(run, events);
+    if (transcript.kind !== 'answer') return { ...transcript, label };
+    // What the run's tools read, cited or not, goes on its answer as a classic turn's does.
+    const read = await this.sourcesRead(run, events);
+    return {
+      ...transcript,
+      completion:
+        read === undefined
+          ? transcript.completion
+          : { ...transcript.completion, sourcesRead: read },
+      label,
+    };
+  }
+
+  /**
+   * The records the run's tool calls and its children's read (`sourcesReadOfRun`). A journal that cannot be read
+   * leaves it incomplete; the run's ending never waits on it.
+   */
+  private async sourcesRead(
+    run: HarnessRun,
+    events: readonly JournalEvent[],
+  ): Promise<SourcesRead | undefined> {
+    try {
+      return await this.sourcesReadOf(run.orgId, events, run.runId, 0);
+    } catch (error) {
+      this.logger.warn(
+        'sources_read.failed',
+        harnessLogMeta('sources_read.failed', {
+          ...runLogFields(run),
+          errorType: error instanceof Error ? error.name : typeof error,
+          choice: 'incomplete',
+        }),
+      );
+      return { recordIds: [], complete: false };
+    }
+  }
+
+  private async sourcesReadOf(
+    orgId: string,
+    events: readonly JournalEvent[],
+    runId: string,
+    depth: number,
+  ): Promise<SourcesRead | undefined> {
+    const children: Array<SourcesRead | undefined | null> = [];
+    for (const child of spawnedChildren(events, runId)) {
+      if (depth >= MAX_LABEL_CHILD_DEPTH) {
+        children.push(null);
+        continue;
+      }
+      const own = await this.runEvents(orgId, child);
+      children.push(await this.sourcesReadOf(orgId, own, child, depth + 1));
+    }
+    return sourcesReadOfRun(events, runId, children);
   }
 
   /** The tool calls a v2 run left open, from its journal (EV-06). */

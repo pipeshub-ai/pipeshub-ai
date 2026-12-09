@@ -18,11 +18,13 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
 
 from app.api.middlewares.request_context import RequestContextMiddleware
+from app.core.db.errors import CommitOutcomeUnknown
 from app.core.org_context import spawn_in_request
 from app.utils import error_class
 from app.utils.logger import create_logger
 from app.utils.logging_fields import bind_log_fields, log_event
 from app.utils.route_template import route_template
+from app.utils.user_messages import SOMETHING_WENT_WRONG
 
 EVENT = "http.request.end"
 # In the ASGI scope: shared by every layer, unlike a ContextVar set in a BaseHTTPMiddleware's call_next task.
@@ -31,6 +33,9 @@ _FIELDS_KEY = "pipeshub.request_log_fields"
 # Never routine: a service token naming another org is our bug or a stolen token.
 _REASON_LEVEL = {"org_mismatch": logging.WARNING}
 _CRASH_BODY = {"detail": "Internal server error"}
+# A read can be sent again whatever it met: the methods Node's own retry policy resends (isSafeMethod).
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+_RETRY_AFTER = {"Retry-After": "5"}
 # Node's isShownId (logger.service.ts), which its bindPathLogFields applies too: one rule for an id on a line.
 _SHOWN_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 # When the line saw the client leave: before the answer started, or after it started and before its last body message.
@@ -299,10 +304,15 @@ class RequestLogMiddleware:
             if request.status is not None:
                 request.log(exc)
                 raise  # the response has started: only uvicorn closing the connection tells the client
-            request.log(exc, status=500)
+            # Still our bug (the line stays internal with its stack), but a read that met an outage is answered 503 so
+            # the client retries it; a write keeps the 500, since it may have partly landed.
+            transient = scope.get("method") in _SAFE_METHODS and _outage(exc)
+            request.log(exc, status=503 if transient else 500)
             # Answered here, not re-raised: ServerErrorMiddleware would re-raise, and uvicorn would then close a
             # keep-alive connection the client may reuse.
-            await JSONResponse(status_code=500, content=_CRASH_BODY)(scope, inbox.receive, observed_send)
+            answer = (JSONResponse(status_code=503, content={"detail": SOMETHING_WENT_WRONG}, headers=_RETRY_AFTER)
+                      if transient else JSONResponse(status_code=500, content=_CRASH_BODY))
+            await answer(scope, inbox.receive, observed_send)
             return
         finally:
             inbox.close()
@@ -320,15 +330,34 @@ class _AlreadyLogged(logging.Filter):
 _ALREADY_LOGGED = _AlreadyLogged()  # one instance: addFilter is then idempotent
 
 
+def _outage(exc: BaseException) -> bool:
+    """A store or service that could not answer (``error_class.retry_later``), and no commit whose outcome is unknown:
+    that write may have landed."""
+    return error_class.retry_later(exc) and not error_class.chain_or_members_have(exc, CommitOutcomeUnknown)
+
+
 def install_request_logging(app: FastAPI) -> None:
     """RequestLogMiddleware inside RequestContextMiddleware, the HTTPException hand-over and the uvicorn filter.
-    Call it where the service used to add RequestContextMiddleware."""
+    Call it where the service used to add RequestContextMiddleware. The hand-over answers a raised 500 whose cause is
+    retry-later (``error_class.retry_later``: a store or service that could not answer) as 503 + ``Retry-After``, with
+    the route's own detail; a bug stays a 500, and so does a commit whose outcome is unknown (it may have landed) and a
+    500 the route raised with ``retry_safe = False`` (a write it knows partly landed)."""
     app.add_middleware(RequestLogMiddleware)
     app.add_middleware(RequestContextMiddleware)
     previous = app.exception_handlers.get(StarletteHTTPException, http_exception_handler)
 
     async def hand_over(request: Request, exc: StarletteHTTPException) -> Response:
         request.scope[_FAILURE_KEY] = _failure_for(request.scope, exc)  # keeps the hints of a route's own mark
+        if exc.status_code == 500 and getattr(exc, "retry_safe", True) and _outage(exc):
+            # The class answered: a group of outages reads internal to classify_error. A driver's text can quote what was sent.
+            cls = "timeout" if error_class.classify_error(exc) == "timeout" else "unavailable"
+            error_class.mark_error(exc, cls, hide_text=True)
+            own = dict(exc.headers or {})
+            if not any(name.lower() == "retry-after" for name in own):  # a route's own delay wins, whatever its case
+                own.update(_RETRY_AFTER)
+            answered = StarletteHTTPException(503, exc.detail, headers=own)
+            answered.__cause__ = exc  # a handler installed before this one (an edition's) still reads the chain
+            exc = answered
         response = previous(request, exc)
         return await response if inspect.isawaitable(response) else response
 

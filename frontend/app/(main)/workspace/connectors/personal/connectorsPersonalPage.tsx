@@ -4,6 +4,9 @@ import { useEffect, useLayoutEffect, useCallback, useMemo, useState, Suspense, u
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { useToastStore } from '@/lib/store/toast-store';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { toastApiFailure } from '@/lib/api/error-toast';
+import { CONNECTOR_LISTS_ITEM, refreshListsThenInstances, toastItemFailures } from '../utils/failure-messages';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { isElectron } from '@/lib/electron';
@@ -19,6 +22,7 @@ import { runSyncToggleWithFeedback } from '../utils/sync-toggle-feedback';
 import { filterConnectorsForScope } from '../utils/filter-connectors-by-scope';
 import { fetchFilteredConnectorLists } from '../utils/fetch-filtered-connector-lists';
 import {
+  instanceNameOf,
   refreshAllConnectorInstances,
   refreshConnectorInstanceDetails,
 } from '../utils/refresh-instance-details';
@@ -152,7 +156,7 @@ function PersonalConnectorsPageContent() {
         );
       }
       if (activeRes.status === 'fulfilled') {
-        setActiveConnectors(filterConnectorsForScope(activeRes.value.connectors, 'personal'));
+        setActiveConnectors(filterConnectorsForScope(activeRes.value.connectors, 'personal'), 'personal');
       }
       // Only lists that both loaded can show a connector type is in neither.
       if (registryRes.status === 'fulfilled' && activeRes.status === 'fulfilled') {
@@ -160,18 +164,16 @@ function PersonalConnectorsPageContent() {
       }
 
       if (registryRes.status === 'rejected' && activeRes.status === 'rejected') {
-        setError(t('workspace.connectors.toasts.loadError'));
-        addToast({
-          variant: 'error',
-          title: t('workspace.connectors.toasts.loadError'),
-        });
+        const title = t('workspace.connectors.toasts.loadError');
+        setError(getUserFacingErrorMessage(activeRes.reason, title));
+        toastApiFailure(activeRes.reason, title);
       }
-    } catch {
-      setError('Failed to load connectors');
+    } catch (error) {
+      setError(getUserFacingErrorMessage(error, t('workspace.connectors.toasts.loadError')));
     } finally {
       setIsLoading(false);
     }
-  }, [setRegistryConnectors, setActiveConnectors, setIsLoading, setError, addToast]);
+  }, [setRegistryConnectors, setActiveConnectors, setIsLoading, setError, t]);
 
   useEffect(() => {
     fetchData();
@@ -320,9 +322,10 @@ function PersonalConnectorsPageContent() {
 
   /** Re-sync catalog lists without toggling page `isLoading` (e.g. after sync toggle). */
   const refreshConnectorsListsQuiet = useCallback(async () => {
-    const { registry, active } = await fetchFilteredConnectorLists('personal');
+    const { registry, active, failure } = await fetchFilteredConnectorLists('personal');
     if (registry) setRegistryConnectors(registry);
-    if (active) setActiveConnectors(active);
+    if (active) setActiveConnectors(active, 'personal');
+    if (failure !== undefined) throw failure;
   }, [setRegistryConnectors, setActiveConnectors]);
 
   const handleRefreshAllInstances = useCallback(async () => {
@@ -331,13 +334,14 @@ function PersonalConnectorsPageContent() {
 
     setIsRefreshingAllInstances(true);
     try {
-      await refreshConnectorsListsQuiet();
-      await refreshAllConnectorInstances(instanceIds, refreshInstanceDetailsForPage);
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.connectors.toasts.refreshInstancesError'),
-      });
+      // The instances refresh even when a list did not load; a failure of both names both.
+      await refreshListsThenInstances(refreshConnectorsListsQuiet, () =>
+        refreshAllConnectorInstances(instanceIds, refreshInstanceDetailsForPage)
+      );
+    } catch (error) {
+      toastItemFailures(error, t('workspace.connectors.toasts.refreshInstancesError'), (id) =>
+        id === CONNECTOR_LISTS_ITEM ? t('workspace.connectors.toasts.connectorListsName') : instanceNameOf(id)
+      );
     } finally {
       setIsRefreshingAllInstances(false);
     }
@@ -495,11 +499,8 @@ function PersonalConnectorsPageContent() {
       if (result !== 'done') return;
       try {
         await refreshConnectorsListsQuiet();
-      } catch {
-        addToast({
-          variant: 'error',
-          title: t('workspace.connectors.toasts.refreshInstancesError'),
-        });
+      } catch (error) {
+        toastApiFailure(error, t('workspace.connectors.toasts.refreshInstancesError'));
       }
     },
     [

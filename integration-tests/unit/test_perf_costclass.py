@@ -819,6 +819,13 @@ def test_fake_provider_returns_429_over_quota() -> None:
     assert all("Retry-After" in h for s, h in results if s == 429)
 
 
+def test_the_bench_requires_only_scopes_the_test_client_asks_for() -> None:
+    """A required scope the client never asks for is never refused, so the run would not stop on it at credentials."""
+    import local_auth
+
+    assert bc.REQUIRED_SCOPES - set(local_auth.TEST_CLIENT_SCOPES) == set()
+
+
 def test_refused_oauth_scopes_are_dropped_and_reported(monkeypatch: pytest.MonkeyPatch) -> None:
     """A stack from an older checkout refuses a scope the suite asks for: drop it, report it, carry on."""
     import local_auth

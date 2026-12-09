@@ -124,6 +124,11 @@ class ConnectorStateKeys:
     # Counts sync toggles; each appEnabled/appDisabled event a toggle sends carries the count it took.
     TOGGLE_SEQ = "toggleSeq"
     PENDING_FULL_SYNC = "pendingFullSync"
+    # When a filter save narrowed what the connector syncs; the next full sync may delete more than usual.
+    SCOPE_CHANGED_AT = "scopeChangedAt"
+    # When a filter save changed what is indexed; records indexed before it may be de-indexed.
+    INDEXING_FILTERS_CHANGED_AT = "indexingFiltersChangedAt"
+    LAST_FULL_SYNC_DELETE_AT = "lastFullSyncDeleteAt"
     VECTOR_MEMBERSHIP_BACKFILLED = "vectorMembershipBackfilled"
     VECTOR_MEMBERSHIP_BACKFILL_AFTER_KEY = "vectorMembershipBackfillAfterKey"
     VECTOR_MEMBERSHIP_BACKFILL_FAILURES = "vectorMembershipBackfillFailures"
@@ -151,6 +156,17 @@ CONNECTOR_EMAIL_IDENTITY_INFO = (
     "This connector identifies users by email. Each person should sign in to the platform "
     "with the same address they use in the connected app, so only their own data and access "
     "rules apply. Different emails can mean missing content."
+)
+
+
+# GitLab hides a member's email from most tokens, and a member it cannot match by email gets no
+# access, so the GitLab connector says when it can see one.
+CONNECTOR_GITLAB_EMAIL_IDENTITY_INFO = (
+    CONNECTOR_EMAIL_IDENTITY_INFO + " GitLab shares a member's email address only when the "
+    "token belongs to an instance administrator (self-managed GitLab), when the member is an "
+    "enterprise user of your GitLab.com top-level group and the token has the Owner role on that "
+    "group, or when the member has set a public email on their GitLab profile. Members whose "
+    "address GitLab does not share are skipped and cannot see content from this connector."
 )
 
 

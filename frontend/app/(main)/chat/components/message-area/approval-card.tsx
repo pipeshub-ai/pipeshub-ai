@@ -94,13 +94,23 @@ export function refusalKey(code: string): string | undefined {
 /** WP-39's refusal of an edit that carries a pasted key or password. */
 export const EDIT_HAS_SECRET = harnessHttpCode('EDIT_HAS_SECRET');
 
+/**
+ * A refused decision's sentence: this build's words for its code, else the server's readable reason (`message`),
+ * else the generic line.
+ */
+export function refusalText(t: (key: string) => string, code: string, message?: string | null): string {
+  const key = refusalKey(code);
+  if (key) return t(key);
+  return message?.trim() || t('approvalCard.failed');
+}
+
 /** The refusal line under a card: a secret in an edit points at the Actions page, anything else is one sentence. */
-export function RefusalLine({ code }: { code: string }) {
+export function RefusalLine({ code, message }: { code: string; message?: string | null }) {
   const { t } = useTranslation();
   if (code === EDIT_HAS_SECRET) return <SecretInEditNotice refused />;
   return (
     <Text size="2" color="red" role="alert">
-      {t(refusalKey(code) ?? 'approvalCard.failed')}
+      {refusalText(t, code, message)}
     </Text>
   );
 }
@@ -537,7 +547,7 @@ export function ApprovalCard({
         )}
         {effect?.costEstimate ? <EffectCost usd={effect.costEstimate.usd} /> : null}
         {!argsHidden && reason ? <Sources reason={reason} /> : null}
-        {approval.errorCode ? <RefusalLine code={approval.errorCode} /> : null}
+        {approval.errorCode ? <RefusalLine code={approval.errorCode} message={approval.errorMessage} /> : null}
         {open ? (
           <ApprovalAskNote
             reason={approval.reason}

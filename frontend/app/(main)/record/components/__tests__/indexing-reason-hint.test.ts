@@ -30,3 +30,31 @@ describe('indexingStatusHint', () => {
     expect(indexingStatusHint({ indexingStatus: 'IN_PROGRESS', reason: 'why', indexingNote: NOTE })).toBeNull();
   });
 });
+
+describe('indexingStatusHint wait reason', () => {
+  const WAIT = 'Waiting for parsing capacity. Indexing continues automatically.';
+
+  it.each(['IN_PROGRESS', 'QUEUED'])('shows the wait reason of a %s record', (status) => {
+    expect(indexingStatusHint({ indexingStatus: status, reason: WAIT })).toEqual({ kind: 'reason', content: WAIT });
+  });
+
+  it('shows nothing for an in-progress record with any other reason', () => {
+    expect(indexingStatusHint({ indexingStatus: 'IN_PROGRESS', reason: 'something else' })).toBeNull();
+    expect(indexingStatusHint({ indexingStatus: 'QUEUED', reason: 'Indexing failed, will retry' })).toBeNull();
+  });
+
+  it('hides it once the record is completed', () => {
+    expect(indexingStatusHint({ indexingStatus: 'COMPLETED', reason: WAIT })).toBeNull();
+  });
+});
+
+describe('indexingStatusHint wait reason on other statuses', () => {
+  const WAIT = 'Waiting for parsing capacity. Indexing continues automatically.';
+
+  it.each(['FAILED', 'AUTO_INDEX_OFF', 'NOT_STARTED', 'PASSWORD_PROTECTED', 'FILE_TYPE_NOT_SUPPORTED', 'EMPTY'])(
+    'never shows the wait text of a %s record',
+    (status) => {
+      expect(indexingStatusHint({ indexingStatus: status, reason: WAIT })).toBeNull();
+    },
+  );
+});

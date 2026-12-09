@@ -4,7 +4,8 @@ Everything is the Folder connector's (walk, .gitignore, manifest reconcile, dele
 root comes from. A Folder root is a host path an administrator allowed; here the root is the server's own mirror of the pushed
 files, derived from the org and user of the connector's owner and the repository key in its config (``store.tree_of``). The key
 can only ever select one of the owner's own mirrors, and the whole root is one repository, so its code files are filed under
-the repository group the code graph lists.
+the repository group the code graph lists. As on GitHub and GitLab, files the root ``.gitattributes`` marks ``linguist-generated`` or
+``linguist-vendored`` get no record, whatever their type.
 """
 import asyncio  # noqa: I001
 import os
@@ -28,6 +29,7 @@ from app.connectors.sources.local_repo.store import LOCAL_REPO_CONNECTOR_NAME, R
 
 @(
     ConnectorBuilder(LOCAL_REPO_CONNECTOR_NAME)
+    .as_code_repository()
     .in_group("Local Storage")
     .with_supported_auth_types("NONE")
     .with_description("A repository pushed from a developer's machine (pipeshub index). Code is indexed with its language.")
@@ -58,10 +60,12 @@ class LocalRepoConnector(FolderConnector):
     DEFAULT_IGNORES = scan.PUSHED_REPO_IGNORES  # the client already applied .gitignore; see scan.PUSHED_REPO_IGNORES
 
     MAX_LINKS = 8  # a generation shares the inodes of the files it has in common with the next one and with the staging area (all server-made)
+    _linguist = code_rule.NO_RULES
 
     async def run_sync(self) -> None:
         """One generation is read for the whole sync: pinned (marked, so no commit removes it) when the sync first needs the root."""
         self._pinned: tuple[Path, Any] | None = None
+        self._linguist = code_rule.NO_RULES
         self._syncing = True
         try:
             await super().run_sync()
@@ -82,6 +86,7 @@ class LocalRepoConnector(FolderConnector):
                 # Content reads during the sync come through here too: they get the generation the sync is reading, not a newer one.
                 if getattr(self, "_pinned", None) is None:
                     self._pinned = repo.pin()
+                    self._linguist = code_rule.read_linguist(self._pinned[0])  # the rules of the generation the sync reads
                 root: Path | None = self._pinned[0]
             else:
                 root = repo.current_tree()
@@ -97,12 +102,18 @@ class LocalRepoConnector(FolderConnector):
         return root
 
     def _root_identity(self) -> str:
-        # The repository, not the generation: every commit is a new generation, and a changed identity would re-index every file.
-        return self._repo_dir
+        # The repository, not the generation: every commit is a new generation, and a changed identity would re-read every file. Other linguist
+        # rules are another tree, though: they change which unchanged files have records, which only a re-read finds.
+        digest = code_rule.rules_digest(self._linguist)
+        return f"{self._repo_dir}#linguist={digest}" if digest else self._repo_dir
+
+    # The walk names files in their stored form (``scan.safe_name``: a literal "%" is "%25"); the rules, like the commit, judge the real path.
+    def _left_out_by_path(self, rel: str) -> str | None:
+        return super()._left_out_by_path(rel) or ("gitattributes" if self._linguist.excludes(scan.decode_name(rel)) else None)
 
     def _may_index_code(self, entry: scan.Entry, name: str) -> tuple[bool, Any]:  # noqa: ANN401, RUF100
         """The shared rule (``code_rule.decide``) on the file as the sync reads it; a refusal is remembered with its reason."""
-        ok, role, why = code_rule.decide(entry.rel, lambda: self._head(entry))
+        ok, role, why = code_rule.decide(scan.decode_name(entry.rel), lambda: self._head(entry), self._linguist)
         self._excluded.pop(entry.rel, None)
         if why:
             self._excluded[entry.rel] = why

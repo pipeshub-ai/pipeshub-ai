@@ -1,5 +1,6 @@
 'use client';
 
+import { LabsSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
@@ -10,6 +11,7 @@ import {
   Heading,
   TextField,
   IconButton,
+  Select,
   Switch,
   Badge,
   Button,
@@ -23,11 +25,15 @@ import {
   SettingsRow,
 } from '../components';
 import { useToastStore } from '@/lib/store/toast-store';
+import { describeFailure, isUntoldFailure } from '@/lib/api/error-description';
 import { labsChanges, useLabsStore } from './store';
+import { RESPONSE_LANGUAGES } from './response-languages';
+
+// Radix Select items cannot have an empty value, so "no language set" travels as this.
+const NO_LANGUAGE = '__none__';
 import { LabsApi, bytesToMb, isLabsChanged, type AvailableFlag } from './api';
 import { isBetaFlag } from './beta';
 import { LABS_SETTINGS_CHANGED } from '../components/durable-default-notice';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { VectorStoreActions } from '../connectors/components/vector-store-actions';
@@ -294,6 +300,7 @@ export default function LabsPage() {
 
   const setFileSizeLimitMb = useLabsStore((s) => s.setFileSizeLimitMb);
   const setFlagValue = useLabsStore((s) => s.setFlagValue);
+  const setResponseLanguage = useLabsStore((s) => s.setResponseLanguage);
   const resetFlag = useLabsStore((s) => s.resetFlag);
   const overrides = useLabsStore((s) => s.overrides);
   const setForm = useLabsStore((s) => s.setForm);
@@ -333,24 +340,34 @@ export default function LabsPage() {
     window.addEventListener(LABS_SETTINGS_CHANGED, reload);
     return () => window.removeEventListener(LABS_SETTINGS_CHANGED, reload);
   }, []);
+  // A failed read must not look like an empty or finished form.
+  const [loadFailed, setLoadFailed] = useState(false);
+  // The store outlives the page: don't offer an earlier visit's form while the first load is pending.
+  useEffect(() => {
+    setLoading(true);
+  }, [setLoading]);
 
   useEffect(() => {
     if (!isProfileInitialized || isAdmin === false) {
       return;
     }
+    let cancelled = false;
     const fetchConfig = async () => {
       try {
         const [settingsResult, flagsResult] = await Promise.allSettled([
           LabsApi.getSettings(),
           LabsApi.getAvailableFlags(),
         ]);
-
-        const settings = settingsResult.status === 'fulfilled' ? settingsResult.value : null;
-        const flags = flagsResult.status === 'fulfilled' ? flagsResult.value : [];
+        if (cancelled) return;
+        if (settingsResult.status === 'rejected') throw settingsResult.reason;
+        if (flagsResult.status === 'rejected') throw flagsResult.reason;
+        const settings = settingsResult.value;
+        const flags = flagsResult.value;
+        setLoadFailed(false);
 
         // Merge server-provided flag values with descriptor defaults so every
         // available flag has an effective boolean value in the form.
-        const serverFlags = settings?.featureFlags ?? {};
+        const serverFlags = settings.featureFlags ?? {};
         const featureFlags: Record<string, boolean> = {};
         for (const def of flags) {
           featureFlags[def.key] =
@@ -361,19 +378,25 @@ export default function LabsPage() {
 
         setForm(
           {
-            fileSizeLimitMb: settings ? bytesToMb(settings.fileUploadMaxSizeBytes) : '',
+            fileSizeLimitMb: bytesToMb(settings.fileUploadMaxSizeBytes),
             featureFlags,
             resets: [],
+            responseLanguage: settings.responseLanguage ?? '',
           },
           flags,
-          settings?.featureFlagOverrides ?? {},
-          settings?.fileUploadMaxSizeBytes ?? null,
+          settings.featureFlagOverrides ?? {},
+          settings.fileUploadMaxSizeBytes ?? null,
         );
       } catch {
+        if (cancelled) return;
+        setLoadFailed(true);
         setLoading(false);
       }
     };
     fetchConfig();
+    return () => {
+      cancelled = true;
+    };
   }, [isProfileInitialized, isAdmin, setForm, setLoading, reloads]);
 
   // ── Validation ─────────────────────────────────────────────
@@ -398,6 +421,7 @@ export default function LabsPage() {
     if (!validate()) return;
 
     const fileSizeDirty = form.fileSizeLimitMb !== savedForm.fileSizeLimitMb;
+    const languageDirty = form.responseLanguage !== savedForm.responseLanguage;
 
     try {
       // Only what the admin changed: a flag nobody touched keeps following its release default (UX1).
@@ -413,6 +437,13 @@ export default function LabsPage() {
           description: t('workspace.labs.toasts.saveSuccessDescription'),
         });
       }
+      if (languageDirty) {
+        addToast({
+          variant: 'success',
+          title: t('workspace.labs.toasts.languageSaveSuccess'),
+          description: t('workspace.labs.toasts.languageSaveSuccessDescription'),
+        });
+      }
 
     } catch (error) {
       if (isLabsChanged(error)) {
@@ -424,10 +455,12 @@ export default function LabsPage() {
           // Falls through to the generic failure below.
         }
       }
+      if (isUntoldFailure(error)) return;
+      // A quiet call: the server's reason and reference show here, with Try again.
       addToast({
         variant: 'error',
         title: t('workspace.labs.toasts.saveError'),
-        description: t('workspace.labs.toasts.saveErrorDescription'),
+        description: describeFailure(error, t('errorToast.somethingWentWrongDescription')),
         action: {
           label: t('message.tryAgain'),
           onClick: () => handleSaveRef.current(),
@@ -473,8 +506,22 @@ export default function LabsPage() {
   // ── Loading state ──────────────────────────────────────────
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', width: '100%' }}>
-        <LottieLoader variant="loader" size={48} showLabel />
+      <LabsSkeleton />
+    );
+  }
+
+  if (loadFailed) {
+    return (
+      <Flex direction="column" align="center" justify="center" gap="3" style={{ height: '100%', width: '100%' }}>
+        <Text size="2" role="alert" style={{ color: 'var(--slate-11)' }}>
+          {t('workspace.labs.loadError')}
+        </Text>
+        <Button variant="soft" onClick={() => {
+          setLoading(true);
+          setReloads((n) => n + 1);
+        }}>
+          {t('action.tryAgain')}
+        </Button>
       </Flex>
     );
   }
@@ -553,6 +600,48 @@ export default function LabsPage() {
             </InfoCallout>
             </SettingsSection>
           </Flex>
+        </Box>
+
+        {/* ── Response Language Section ── */}
+        <Box data-testid="labs-response-language" style={{ marginBottom: 'var(--space-5)' }}>
+          <SettingsSection>
+            <Flex align="center" justify="between" gap="4" style={{ width: '100%' }}>
+              <Box style={{ flex: 1 }}>
+                <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
+                  {t('workspace.labs.responseLanguage.title', 'Response language')}
+                </Text>
+                <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, lineHeight: '16px', fontWeight: 300 }}>
+                  {t(
+                    'workspace.labs.responseLanguage.description',
+                    'Chat and the global agent answer in this language. Agents built in Agent Builder keep their own instructions.'
+                  )}
+                </Text>
+              </Box>
+              <Select.Root
+                value={form.responseLanguage || NO_LANGUAGE}
+                onValueChange={(value) => setResponseLanguage(value === NO_LANGUAGE ? '' : value)}
+              >
+                <Select.Trigger
+                  aria-label={t('workspace.labs.responseLanguage.title', 'Response language')}
+                  style={{ width: 220, flexShrink: 0 }}
+                />
+                <Select.Content>
+                  <Select.Item value={NO_LANGUAGE}>
+                    {t('workspace.labs.responseLanguage.default', 'Match the question (default)')}
+                  </Select.Item>
+                  {form.responseLanguage &&
+                    !RESPONSE_LANGUAGES.some((language) => language.value === form.responseLanguage) && (
+                      <Select.Item value={form.responseLanguage}>{form.responseLanguage}</Select.Item>
+                    )}
+                  {RESPONSE_LANGUAGES.map((language) => (
+                    <Select.Item key={language.value} value={language.value}>
+                      {language.label}
+                    </Select.Item>
+                  ))}
+                </Select.Content>
+              </Select.Root>
+            </Flex>
+          </SettingsSection>
         </Box>
 
         {/* ── Feature Flags Section ── */}

@@ -74,6 +74,7 @@ describe('Org, project and remaining repositories against a real MongoDB', funct
   describeRestContract({
     orgs: new MongoOrgRepository(),
     projects: new MongoProjectRepository(),
+    aclVersions: true,
     connectors: new MongoConnectorsConfigRepository(),
     slack: new MongoSlackThreadRepository(),
     delegation: new MongoDelegationRepository(),

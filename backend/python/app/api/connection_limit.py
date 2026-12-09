@@ -137,6 +137,13 @@ async def refuse_outside_connection(
         raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail=CONNECTION_OUTSIDE_MESSAGE)
 
 
+async def refuse_any_connection_limit(request: Request) -> None:
+    """Router dependency for a view of the whole organisation, which no limit
+    can bound: a connected app that is limited to some connections is refused."""
+    if connection_limit(request.state.user) is not None:
+        raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail=CONNECTION_OUTSIDE_MESSAGE)
+
+
 #: Path parameters that name a knowledge base, record group, folder or record.
 _INNER_PATH_PARAMS = ("folder_id", "parent_folder_id", "record_id")
 _NODE_PATH_PARAMS = ("kb_id", "record_group_id", *_INNER_PATH_PARAMS)

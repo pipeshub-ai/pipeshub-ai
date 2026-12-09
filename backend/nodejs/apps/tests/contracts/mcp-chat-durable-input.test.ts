@@ -124,3 +124,16 @@ describe('contract: every field a chat stream route accepts has a durable role (
     })
   }
 })
+
+describe('contract: codeVectorScope is read only by today\'s loop (G40)', () => {
+  it('has the legacy role, so a turn that sets it summary stays on today\'s loop', () => {
+    expect(chatTurnFieldRole('codeVectorScope')).to.equal('legacy')
+    expect(chatTurnInput({ query: 'q', codeVectorScope: 'summary' }, 'chat')).to.equal(null)
+  })
+
+  it('"units" (the default) routes as a body that omits the field', () => {
+    const omitted = chatTurnInput({ query: 'q' }, 'chat')
+    expect(omitted).to.not.equal(null)
+    expect(chatTurnInput({ query: 'q', codeVectorScope: 'units' }, 'chat')).to.deep.equal(omitted)
+  })
+})

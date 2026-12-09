@@ -14,6 +14,9 @@ import pytest
 
 from app.sandbox.roots import SANDBOX_ROOT_ENV
 from tests.support.edition_defaults import unit_test_fixtures
+from tests.support.mock_config_ai_mode import (
+    _ai_mode_of_a_mock_config_is_cloud,  # noqa: F401  (autouse)
+)
 from tests.support.mock_config_epoch import (
     _epoch_of_a_collection_whose_config_is_a_mock,  # noqa: F401  (autouse)
 )
@@ -62,6 +65,36 @@ def _fresh_connector_name_cache() -> None:
     if chat_helpers is not None:
         chat_helpers._connector_name_cache.clear()
         chat_helpers._connector_name_misses.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_last_read_knowledge_graph_flags() -> None:
+    """A failed settings read answers the org's last good read (``knowledge_graph_flags``); a test must not see another's."""
+    platform_settings = sys.modules.get("app.services.featureflag.platform_settings")
+    if platform_settings is not None:
+        platform_settings.reset_last_read_knowledge_graph_flags()
+
+
+@pytest.fixture(autouse=True)
+def _a_state_that_decided_no_knowledge_graph_policy_gets_the_default_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A request that decided no knowledge-graph policy is served the closed one (``CLOSED_POLICY``: no entity tools,
+    no record query). Most knowledge-graph tests build a bare state and assert what the tools do with the defaults, so
+    they get those; the test of the closed policy itself reads it from a private copy of the module."""
+    policy = sys.modules.get("app.agents.agent_loop.knowledge_graph_policy")
+    if policy is not None:
+        monkeypatch.setattr(policy, "CLOSED_POLICY", policy.KnowledgeGraphPolicy())
+
+
+@pytest.fixture(autouse=True)
+def _fresh_libreoffice_probe_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A LibreOffice probe's answer, its task and the sample it made are kept per process (``libreoffice_convert``);
+    a test must not see another's. A real odt probe left a finished task that a later "starts no probe" check counted,
+    and a sample a fake run made would stand in for the one a later profile probe makes."""
+    libreoffice_convert = sys.modules.get("app.utils.libreoffice_convert")
+    if libreoffice_convert is not None:
+        monkeypatch.setattr(libreoffice_convert, "_format_probe_results", {})
+        monkeypatch.setattr(libreoffice_convert, "_probes_in_flight", {})
+        monkeypatch.setattr(libreoffice_convert, "_probe_samples", {})
 
 
 @pytest.fixture(autouse=True)
@@ -121,7 +154,7 @@ def _scope_generation_as_found() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _service_container_leaves_no_wiring() -> Iterator[None]:
-    """Unwire the connector service's container after each test.
+    """Unwire the connector service's containers after each test.
 
     Importing ``app.connectors_main`` builds its container, and building it wires the
     router, the signed-URL module and the others in its ``wiring_config`` (it wires again
@@ -137,9 +170,11 @@ def _service_container_leaves_no_wiring() -> Iterator[None]:
 
 
 def _unwire_connector_service() -> None:
-    container = getattr(sys.modules.get("app.connectors_main"), "container", None)
-    if container is not None:
-        container.unwire()
+    # The Knowledge Hub read service builds a connector container of its own at import, wiring the same modules.
+    for module in ("app.connectors_main", "app.kh_read_main"):
+        container = getattr(sys.modules.get(module), "container", None)
+        if container is not None:
+            container.unwire()
 
 
 @pytest.fixture
@@ -154,6 +189,16 @@ def frozen_heap() -> Iterator[None]:
     gc.freeze()
     yield
     gc.unfreeze()
+
+
+@pytest.fixture(autouse=True)
+def _heap_left_unfrozen() -> Iterator[None]:
+    """A service lifespan freezes the process's heap for good (``freeze_startup_heap``). In a test worker that would keep
+    every later test's garbage of that moment out of collection, so a test that froze more is followed by an unfreeze."""
+    was_frozen = gc.get_freeze_count()
+    yield
+    if gc.get_freeze_count() > was_frozen:
+        gc.unfreeze()
 
 
 _LEAK_PREFIX = "pipeshub_"
@@ -257,3 +302,12 @@ def _bind_unit_test_fixtures() -> None:
 
 
 _bind_unit_test_fixtures()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_waiting_backfill_state() -> None:
+    """The sweep keeps the waiting-marker backfill's progress per organisation in the module: a test starts with none."""
+    import app.indexing_main as im
+
+    im._BACKFILL_STATES.clear()
+    im._BACKFILL_CLEAN_CYCLES.clear()

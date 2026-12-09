@@ -126,6 +126,7 @@ export function TextRenderer({ fileUrl, fileName, fileType: _fileType, citations
         setError(null);
       } catch (err) {
         console.error('Error loading text file:', err);
+        // eslint-disable-next-line api-errors/no-error-message-fallback -- native fetch of the file URL and local parsing; the caught value is an Error this code or the parser threw, not an API failure
         setError(err instanceof Error ? err.message : 'Failed to load file');
       } finally {
         setIsLoading(false);

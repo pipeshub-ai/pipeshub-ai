@@ -16,8 +16,11 @@ vi.mock('@/lib/store/user-store', () => ({
 }));
 
 const addToast = vi.hoisted(() => vi.fn());
+const toast = vi.hoisted(() => ({ error: vi.fn(), update: vi.fn() }));
 vi.mock('@/lib/store/toast-store', () => ({
   useToastStore: (selector: (s: { addToast: typeof addToast }) => unknown) => selector({ addToast }),
+  toast,
+  isToastActive: () => false,
 }));
 
 vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => <div>loading</div> }));
@@ -33,6 +36,7 @@ const api = vi.hoisted(() => ({
 vi.mock('../api', () => ({ SmtpApi: api }));
 
 import MailPage from '../page';
+import { refusal } from '../../__tests__/refusal';
 
 const STORED = { host: 'smtp.example.test', port: 587, fromEmail: 'noreply@example.test' };
 
@@ -105,6 +109,21 @@ describe('Mail page: turning email off and deleting the settings', () => {
 
     expect(await screen.findByText('Turned off')).toBeTruthy();
     expect(api.getSmtpConfig).toHaveBeenCalledTimes(2);
+  });
+
+  it('says why turning email off was refused', async () => {
+    api.setSmtpEnabled.mockRejectedValue(refusal(403, 'Email is managed by your platform admin'));
+    renderPage();
+    fireEvent.click(await screen.findByRole('switch', { name: 'Send email' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Turn off email?' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Turn off' }));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("Couldn't update the SMTP settings. Try again.", {
+        description: 'Email is managed by your platform admin. Reference: req-e9e',
+        showCloseButton: true,
+      }),
+    );
   });
 
   it('shows what is stored when deleting fails', async () => {

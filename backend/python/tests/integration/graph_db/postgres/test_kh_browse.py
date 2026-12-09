@@ -6,10 +6,6 @@ import asyncio
 import json
 import os
 import re
-import subprocess
-import sys
-from pathlib import Path
-from typing import TYPE_CHECKING
 
 import pytest
 
@@ -17,9 +13,10 @@ from app.exceptions.graph_db_exceptions import KnowledgeHubListingTooLarge
 from app.services.graph_db.postgres import kh_browse, kh_listing
 from app.services.graph_db.postgres.kg import grant_marks, net
 from app.services.graph_db.postgres.kg import listing as kgl
+from app.services.graph_db.postgres.kg import read as kg_read
 from tests.support import plan_gate
 
-from .pg_support import new_org
+from .pg_support import KG_TABLES, new_org, run_kg_analyze
 from .test_kh_listing_flat import (
     _admin,
     _generic_plan,
@@ -31,9 +28,6 @@ from .test_kh_listing_flat import (
     prov,
     seed_folder,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
@@ -514,36 +508,6 @@ CUSTOM_ONLY = ("wide ", "children ", "undecided ", "count ", "once ")
 NODE_COND = re.compile(r"\b(parent_sk|sk|child_sk|id|app_sk|group_sk)\b\)?(::text)?\s*>?=")
 
 
-KG_TABLES = ("kg.records", "kg.links", "kg.node_keys")
-
-
-def run_kg_analyze() -> None:
-    """The maintenance worker's analyze job (``python -m db.maintain analyze``) as it runs in a deployment: the migrate login as the owner role, the jobs login for the
-    requests. With no interval between two ANALYZEs, so every run of the test is served (the worker waits 10 minutes)."""
-    need = ("PG_TEST_MIGRATE_URL", "PG_TEST_JOBS_URL")
-    assert all(os.environ.get(k) for k in need), f"set {need} (scripts/prepare_pg_test_db.sh prints them)"
-    env = {**os.environ, "PG_MIGRATE_URL": os.environ["PG_TEST_MIGRATE_URL"], "PG_JOBS_URL": os.environ["PG_TEST_JOBS_URL"], "PG_KG_ANALYZE_EVERY_S": "0"}
-    ran = subprocess.run([os.environ.get("PG_TEST_MAINTAIN_PYTHON") or sys.executable, "-m", "db.maintain", "analyze"], cwd=Path(__file__).parents[5],
-                         env=env, capture_output=True, text=True, timeout=300, check=False)
-    assert ran.returncode == 0, ran.stdout + ran.stderr
-
-
-@pytest.fixture
-async def kg_statistics_held() -> AsyncIterator[None]:
-    """The statistics of the kg tables change only when the test says so. The tables autoanalyze after 200 rows and 2 % of their
-    size, so the rows this test adds could be analyzed by the server at any moment between the insert and the plan check: the
-    ``after_first_load`` case then planned from statistics it had not been told about, and ``after_analyze`` from a second pass."""
-    from asyncpg import connect
-
-    con = await connect(os.environ["PG_ADMIN_URL"])
-    try:
-        for table in KG_TABLES:
-            await con.execute(f"ALTER TABLE {table} SET (autovacuum_enabled = false)")
-        yield
-    finally:
-        for table in KG_TABLES:
-            await con.execute(f"ALTER TABLE {table} RESET (autovacuum_enabled)")
-        await con.close()
 
 
 # after_first_load: the statistics are those the worker took when the connectors' first loads asked for them (kg.analyze_requests), and the org has grown tenfold since.
@@ -612,12 +576,12 @@ async def test_every_browse_statement_reads_by_an_index_and_never_scans_the_orga
         admit = kgl.class_admit("c", q, {"plain": [1], "own": [2], "unvouched": [], "granted": ["x"], "walked": set()})
         arrows = kgl.arrows_sql(admit, kgl.undecided_child(q, [3], app_sk))      # as the listing asks it
         statements += [("children_of", kgl.children_of_sql(""), [org, [sk, g1], 200, hide]), ("children_of_bounded", kgl.children_of_sql(total=True), [org, [sk, g1], 1000, hide, 5000]),
-                       ("held", kgl.HELD, [org, [g1], ["c0001", "fold"]]), ("chain_granted", kgl.CHAIN_GRANTED, [org, ["c0001", "fold"], "app1"]),
+                       ("held", kgl.HELD, [org, [g1], ["c0001", "fold"]]), ("chain_granted", kgl.CHAIN_GRANTED, [org, ["c0001", "fold"], "app1"]), ("chain_order", kgl.CHAIN_ORDER, [org, ["c0001", "fold"], "app1"]),
                        ("chain_rows", kgl.CHAIN_ROWS, [org, ["c0001", "fold"]]), ("chain_by_sk", kgl.CHAIN_BY_SK, [org, [sk, g1]]), ("app_key", kgl.APP_KEY, [org, "app1"]),
                        ("root_chain", grant_marks.ROOT_CHAIN, [org, [sk, *hide], app_sk]), ("keys_of", kgl.KEYS_OF, [org, [sk, *hide]]),
                        ("arrows", arrows, q.values), ("linked_children", kgl.LINKED_CHILDREN, [org, g1, 5001, hide]),
                        ("start", kgl.BROWSE_START, [org, "fold"]), ("start_connector", kh_browse.START_CONNECTOR, [org, "fold"]), ("up", kgl.BROWSE_UP, [org, [sk]]),
-                       ("state", kgl.STATE, [org, "app1"]), ("hiders", kgl.HAS_HIDER, [org, app_sk]), ("hidden", kgl.HIDDEN, [org, app_sk]), ("classes", kgl.CLASSES, [org, app_sk, 50_001]),
+                       ("state", kgl.STATE, [org, "app1"]), ("hiders", kgl.HAS_HIDER, [org, app_sk]), ("hidden", kgl.HIDDEN, [org, app_sk]), ("classes", kg_read.CLASSES_AT, [org, app_sk, 50_001]),
                        ("classes_of", kgl.CLASSES_OF, [org, app_sk, [1, 2, 3]]), ("child_classes", kgl.CHILD_CLASSES, [org, [sk, g1], 20_001, hide]),
                        ("links", kh_listing.LINKS, [org, [sk]]), ("keys", kh_listing.KEYS, [org, [sk]]), ("docs", kh_listing.DOCS, [org, ["records"], ["fold"]]),
                        ("files", kh_listing.FILES, [org, ["fold"]])]
@@ -1477,8 +1441,8 @@ async def _page_rows_read(org: str, statements: list[tuple[object, str, tuple]],
                 for t, sql, args in statements:
                     if t is not tx:
                         continue
-                    if "set_config(" in sql:      # the prologue, a profile or its restore
-                        await con.fetch(sql, *args)
+                    if "set_config(" in sql:      # the prologue, a profile or its restore; a savepoint's profile comes with its SAVEPOINT, in one string
+                        await (con.fetch(sql, *args) if args else con.execute(sql))
                     elif (site := re.search(r"pipeshub:(\S+)", sql[:80])) and site.group(1) in sites:
                         plan = json.loads(await con.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *args))
                         assert "JIT" not in plan[0], sql[:80]      # a sort the profile leaves (of the window) is not compiled
@@ -1654,3 +1618,188 @@ async def test_a_page_read_in_a_callers_transaction_leaves_its_settings_as_they_
             await p.rollback_transaction(t)
     assert page["rows"] and tuple(got.values()) == ("on", "on", "on", "on"), dict(got)
 
+
+
+async def _root_chain_tops(p, pg_db, org: str) -> list[str]:
+    """80 record groups under the App that the viewer may not open, each with a folder and four records in it; the viewer holds two records of each (160 chain-tops under the
+    App) and a folder of its own hanging from the App. The grants, for ``browse_app``."""
+    groups = [f"g{j:02d}" for j in range(80)]
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "app1", "name": "Drive", "type": "DRIVE", "orgId": org}], "apps")
+        await p.batch_upsert_nodes([{"_key": g, "groupName": f"Group {g}", "connectorId": "app1", "orgId": org, "accessRule": "OPEN", "permissionModel": "RECORD_LEVEL"}
+                                    for g in groups], "recordGroups")
+        recs = [{"_key": "mine", "recordName": "m mine", "mimeType": "application/vnd.folder"}]
+        rel, inh, bel = [edge("app1", "apps", "mine", "records", relationshipType="PARENT_CHILD")], [], []
+        for k, g in enumerate(groups):
+            recs.append({"_key": f"{g}f", "recordName": f"Folder {g}", "mimeType": "application/vnd.folder"})
+            rel += [edge("app1", "apps", g, "recordGroups", relationshipType="PARENT_CHILD"), edge(g, "recordGroups", f"{g}f", "records", relationshipType="PARENT_CHILD")]
+            inh.append(edge(f"{g}f", "records", g, "recordGroups"))
+            for i in range(4):
+                r = f"{g}r{i}"
+                recs.append({"_key": r, "recordName": f"{'azby'[i]} {k:02d}", "updatedAtTimestamp": 1_000 + (k * 7 + i * 13) % 50})      # names and times that interleave the groups
+                rel.append(edge(f"{g}f", "records", r, "records", relationshipType="PARENT_CHILD"))
+                inh.append(edge(r, "records", f"{g}f", "records"))
+                bel.append(edge(r, "records", g, "recordGroups"))
+        await p.batch_upsert_nodes([{**r, "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR"} for r in recs], "records")
+        await p.batch_create_edges(rel, "nodeRelations")
+        await p.batch_create_edges(inh, "inheritPermissions")
+        await p.batch_create_edges(bel, "belongsTo")
+        await p.batch_upsert_nodes([{"_key": "u1", "orgId": org, "email": "u@example.com"}], "users")
+        await p.batch_create_edges([edge("u1", "users", "app1", "apps")], "userAppRelation")
+        granted = ["mine", *(f"{g}r{i}" for g in groups for i in (0, 3))]
+        await p.batch_create_edges([edge("u1", "users", i, "records", type="USER", role="READER") for i in granted], "permission")
+    await flip(pg_db, org)
+    await _admin("UPDATE kg.projection_state SET mode = 'shadow' WHERE org_id = $1 AND app_sk <> 0", org)      # the connector's change log is draining: the walk decides
+    return granted
+
+
+@pytest.mark.parametrize("sort_field", ["name", "updatedAt"])
+async def test_a_browse_of_the_app_kg_does_not_serve_decides_its_chain_tops_a_window_at_a_time_and_pages_the_same_rows(pg_db, monkeypatch, sort_field) -> None:
+    """The walk places 160 chain-tops under the App. With no time left (BUDGET_S 0) each request decides one window of the grants in the page's order, never every grant, and a
+    page ends where its decided grants end: its total is capped and the next page resumes there. Paged at 3, 7 or 50 rows, the browse lists the rows the walk lists with all the
+    time it needs, each once and in order."""
+    p, org = prov(pg_db), new_org()
+    granted = await _root_chain_tops(p, pg_db, org)
+
+    async def pages(size: int) -> list[str]:
+        seen, after = [], None
+        for _ in range(200):
+            page = await browse_app(p, org, "app1", granted, limit=size, after=after, sort_field=sort_field)
+            seen += [r["id"] for r in page["rows"]]
+            if not page["hasMore"]:
+                return seen
+            last = page["rows"][-1] if page["rows"] else None
+            after = page.get("resume") or {"nullRank": last["nullRank"], "sortKey": last["sortKey"], "id": last["id"]}
+        raise AssertionError("the browse did not end")
+    monkeypatch.setattr(kh_browse, "BUDGET_S", 3600.0)
+    whole = await browse_app(p, org, "app1", granted, limit=500, sort_field=sort_field)
+    expected = [r["id"] for r in whole["rows"]]
+    assert len(expected) == 161 and not whole["hasMore"], expected
+    edge = {k: whole["rows"][10][k] for k in ("nullRank", "sortKey", "id")}
+    later = await browse_app(p, org, "app1", granted, limit=500, after=edge, sort_field=sort_field)      # every grant past the boundary decided, those before it left out
+    assert [r["id"] for r in later["rows"]] == expected[11:] and (later.get("totalCapped") is True or later["total"] == 161), (later["total"], later.get("totalCapped"))
+    asked: list[int] = []
+    real = kh_browse.KhBrowseMixin._kh_v3_chain_top_groups
+
+    async def counted(self, app_id, org_id, granted_ids, only_group, transaction) -> object:
+        asked.append(len(granted_ids))
+        return await real(self, app_id, org_id, granted_ids, only_group, transaction)
+    monkeypatch.setattr(kh_browse.KhBrowseMixin, "_kh_v3_chain_top_groups", counted)
+    monkeypatch.setattr(kh_browse, "BUDGET_S", 0.0)
+    first = await browse_app(p, org, "app1", granted, limit=3, sort_field=sort_field)
+    assert asked == [kh_browse._first_window(3)] and first["totalCapped"] is True and first["hasMore"], (asked, first.get("total"))
+    for size in (3, 7, 50):
+        assert await pages(size) == expected, size
+
+
+async def test_a_browse_of_the_app_in_a_callers_transaction_lists_a_chain_top_that_moved_to_the_front_while_it_was_read(pg_db, monkeypatch) -> None:
+    """A caller's own transaction (read committed) reads each statement at a new commit. A chain-top past the first window whose position changes to the front between the
+    grants' order and the children's read would be in no window and before the page's resume position: there the root's chain-tops are walked whole, and the page lists it among its first rows."""
+    p, org = prov(pg_db), new_org()
+    granted = await _root_chain_tops(p, pg_db, org)
+    whole = await browse_app(p, org, "app1", granted, limit=500, sort_field="updatedAt")
+    moved = [r["id"] for r in whole["rows"] if r["id"] != "mine"][-1]      # past the first window of the grants (100 of 161)
+    real = kh_browse.KhBrowseMixin._kh_v3_chain_top_groups
+    done: list[bool] = []
+
+    async def move_first(self, *a) -> object:
+        if not done:      # after the grants' order is read, before the children are
+            done.append(True)
+            await _admin("UPDATE kg.records SET updated_ms = 1 WHERE org_id = $1 AND id = $2", org, moved)
+        return await real(self, *a)
+    monkeypatch.setattr(kh_browse.KhBrowseMixin, "_kh_v3_chain_top_groups", move_first)
+    with ctx(org):
+        tid = await p.begin_transaction([], [])
+        try:
+            page = await p.get_knowledge_hub_connector_page_v3(app_id="app1", org_id=org, grantee_ids=["u1"], gated_app_ids=["app1"], granted_ids=granted, limit=3, flatten=False,
+                                                               start_id="app1", start_type="app", include_scope=True, sort_field="updatedAt", transaction=tid)
+        finally:
+            await p.rollback_transaction(tid)
+    assert done and moved in [r["id"] for r in page["rows"]], [r["id"] for r in page["rows"]]
+
+
+async def test_a_browse_of_an_app_that_places_no_chain_tops_reads_no_grant_order_and_keeps_its_total_exact(pg_db, monkeypatch) -> None:
+    """In an App that opens everything (APP_LEVEL) no grant is a chain-top: the root's walk reads none of the grants' order, and a page past a boundary keeps its total exact
+    (no grant is left out of it)."""
+    p, org = prov(pg_db), new_org()
+    granted = await _root_chain_tops(p, pg_db, org)
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "app1", "name": "Drive", "type": "DRIVE", "orgId": org, "permissionModel": "APP_LEVEL"}], "apps")
+    asked: list[int] = []
+    real = kh_browse.KhBrowseMixin._kh_v3_chain_top_groups
+
+    async def counted(self, *a) -> object:
+        asked.append(1)
+        return await real(self, *a)
+    monkeypatch.setattr(kh_browse.KhBrowseMixin, "_kh_v3_chain_top_groups", counted)
+    whole = await browse_app(p, org, "app1", granted, limit=500)
+    edge = {k: whole["rows"][-1][k] for k in ("nullRank", "sortKey", "id")}
+    later = await browse_app(p, org, "app1", granted, limit=3, after=edge)
+    assert whole["rows"] and not whole.get("totalCapped") and not asked, (len(whole["rows"]), asked)
+    assert later["rows"] == [] and not later.get("totalCapped") and later["total"] == whole["total"], (later["total"], later.get("totalCapped"), whole["total"])
+
+
+@pytest.mark.pg_table_lock           # analyses shared tables
+async def test_the_arrows_and_the_count_test_large_arrays_as_hashed_sets_with_the_same_rows_less_planning_and_index_reads(pg_db, kg_statistics_held) -> None:
+    """``listing_arrows`` and ``browse_count`` with class arrays of thousands (a large connector's), written through :func:`kgl.as_sets`: the same rows, less planning time
+    (the planner no longer estimates each element), the org's rows and links still read by the nodes they ask about, and every large array tested through a hash of the set
+    (a hashed SubPlan), so a node with thousands of children the classes deny costs about what it cost with constant arrays (read through a one-row subquery instead, each
+    child's test walked the whole array: a count of 20k such children took 1.6 s for 6.5 ms)."""
+    p, org = prov(pg_db), new_org()
+    await seed_folder(p, pg_db, org, 400, readable_kids=KIDS[1:6])
+    # as in the test above: the folder's children also linked under g1, and most of the org's rows elsewhere, so that a read of the org's range costs what it would
+    await _admin("INSERT INTO kg.links (org_id, parent_sk, kind, child_sk) SELECT r.org_id, g.sk, 1, r.sk FROM kg.records r JOIN kg.node_keys g ON g.org_id = r.org_id AND g.coll = 2 AND g.id = 'g1' "
+                 "WHERE r.org_id = $1 AND r.parent_sk IS NOT NULL", org)
+    await _admin("INSERT INTO kg.records (org_id, sk, coll, id, kind, app_sk, parent_sk, name_sort, updated_ms) SELECT $1, 70000000 + g, 3, 'other' || g, 3, a.sk, h.sk, "
+                 "convert_to('other' || g, 'UTF8'), g FROM generate_series(1, 4000) g "
+                 "JOIN kg.node_keys a ON a.org_id = $1 AND a.coll = 1 AND a.id = 'app1' JOIN kg.node_keys h ON h.org_id = $1 AND h.coll = 2 AND h.id = 'hid'", org)
+    # and a wide node: 3,000 stamped children of c0001 (copies of c0000's row) whose class no array holds, each tested by the class arrays and denied
+    await _admin("INSERT INTO kg.records SELECT (jsonb_populate_record(r, jsonb_build_object('sk', 71000000 + g, 'id', 'deny' || g, 'class_id', 999999999, 'parent_sk', p.sk))).* "
+                 "FROM kg.records r JOIN kg.node_keys p ON p.org_id = r.org_id AND p.coll = 3 AND p.id = 'c0001', generate_series(1, 3000) g WHERE r.org_id = $1 AND r.id = 'c0000'", org)
+    from asyncpg import connect
+    con = await connect(os.environ["PG_ADMIN_URL"])
+    try:
+        await con.execute("; ".join(f"ANALYZE {t}" for t in KG_TABLES))
+        key = {r["id"]: r["sk"] for r in await con.fetch("SELECT id, sk FROM kg.node_keys WHERE org_id = $1 AND id = ANY($2::text[])", org, ["fold", "app1", "g1", "c0001", "c0007"])}
+        classes = sorted({r["class_id"] for r in await con.fetch("SELECT class_id FROM kg.records WHERE org_id = $1 AND class_id IS NOT NULL AND class_id <> 999999999", org)})
+        assert classes, "the seed stamped no class"
+        far = 10**12
+        plain, own = sorted([*classes, *range(far, far + 20_000)]), sorted([*classes, *range(2 * far, 2 * far + 5_000)])
+        unvouched, granted = list(range(3 * far, 3 * far + 2_000)), sorted([*KIDS[1:6], *(f"x{i}" for i in range(1_000))])
+        hidden = [key["c0007"], *range(4 * far, 4 * far + 40)]
+        statements = []
+        for at, asked in (("page", [key["fold"], key["g1"], *range(5 * far, 5 * far + 40)]), ("wide", [key["c0001"]])):
+            q = kgl.Params([org, asked, hidden])
+            admit = kgl.class_admit("c", q, {"plain": plain, "own": own, "unvouched": unvouched, "granted": granted, "walked": set()})
+            statements.append((f"arrows {at}", kgl.arrows_sql(admit, kgl.undecided_child(q, unvouched, key["app1"])), q.values))
+        for start in ("fold", "app1", "g1", "c0001"):
+            links = [r["child_sk"] for r in await con.fetch(kgl.LINKED_CHILDREN, org, key[start], kgl.LINKS_MAX + 1, hidden)]
+            c, where = kh_listing.where_of(org, key["app1"], {}, {}, hidden, browse=True)
+            c.values[1], c.values[2] = key[start], 10_001
+            cl = c.add(links) if links else None
+            sql = kgl.browse_count_sql(where, c.add(plain), c.add(own), c.add(granted), c.add(unvouched), c.add(key["app1"]), cl)
+            statements.append((f"count {start}", sql, c.values))
+        for name, sql, args in statements:
+            sets = kgl.as_sets(sql, args)
+            assert sets.count("IN (SELECT unnest($") >= 5, f"{name}: {sets}"
+            got = [sorted(tuple(r) for r in await con.fetch(s, *args)) for s in (sql, sets)]
+            assert got[0] == got[1], f"{name}: {got}"
+            assert got[0] or name in ("count app1", "count c0001"), name      # none: the App's own children (this seed has none), the wide node's (all denied)
+            planned, ran = [], []
+            for s in (sql, sets):
+                plans = [json.loads(await con.fetchval("EXPLAIN (ANALYZE, SUMMARY, FORMAT JSON) " + s, *args))[0] for _ in range(3)]
+                planned.append(min(pl["Planning Time"] for pl in plans))
+                ran.append(min(pl["Execution Time"] for pl in plans))
+            assert planned[1] < planned[0], f"{name}: planning {planned[0]:.1f} ms with constant arrays, {planned[1]:.1f} ms as sets"
+            assert ran[1] < 4 * ran[0] + 20, f"{name}: execution {ran[0]:.1f} ms with constant arrays, {ran[1]:.1f} ms as sets"
+            text = "\n".join(r[0] for r in await con.fetch("EXPLAIN " + sets, *args))
+            assert "hashed SubPlan" in text and not re.search(r"ANY \(\(InitPlan \d+\)", text), f"{name}: a large array is not tested through a hash:\n{text}"
+            await con.execute("SET enable_seqscan = off")
+            plan = json.loads(await con.fetchval("EXPLAIN (FORMAT JSON) " + sets, *args))
+            await con.execute("RESET enable_seqscan")
+            seq = [n["Relation Name"] for n in _nodes(plan) if n.get("Node Type") == "Seq Scan" and n.get("Relation Name") in ("records", "links", "node_keys")]
+            assert not seq, f"{name}: sequential scan of {seq}"
+            loose = plan_gate.unkeyed(plan, ("records", "links"), NODE_COND.pattern)
+            assert not loose, f"{name}: reads without the node in its index condition: {loose}"
+    finally:
+        await con.close()

@@ -131,6 +131,15 @@ export class SessionRunService {
   }
 
   /**
+   * The owner or a person the chat is shared with, whether or not it has run on the harness yet: a chat that has
+   * not is still theirs to open (and becomes durable on its next turn here).
+   */
+  async assertReader(scope: SessionExecutionScope): Promise<void> {
+    if ((await this.sessions.placement(scope)) === null)
+      throw await this.notFound(scope);
+  }
+
+  /**
    * A harness v2 run of this session, and how its viewer may watch it: the
    * run's actor fully, any other participant (the session's owner included)
    * as a shared viewer, whose citations and artifacts are checked (SS2).

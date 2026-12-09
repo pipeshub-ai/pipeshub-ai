@@ -30,7 +30,7 @@ describe('agent sign-ins', () => {
     installBrowserShims();
     list.mockRejectedValueOnce(new Error('down')).mockResolvedValue([reg]);
     renderInTheme(<AgentSignIns />);
-    expect(await screen.findByText('Could not load your agent sign-ins')).toBeTruthy();
+    expect(await screen.findByText(/^Could not load your agent sign-ins/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText(reg.id)).toBeTruthy();
   });

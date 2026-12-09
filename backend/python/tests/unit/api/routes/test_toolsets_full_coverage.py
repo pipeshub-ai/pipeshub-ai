@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+from app.utils.env_flags import CONTROL_PLANE_CREDENTIALS
+from app.utils.user_messages import action_failed
 from tests.support.bound_org import bind_test_org
 
 
@@ -336,25 +338,6 @@ class TestFormatToolsetData:
         result = _format_toolset_data("jira", metadata, include_tools=True)
         assert len(result["tools"]) == 1
         assert result["tools"][0]["fullName"] == "jira.search"
-
-
-class TestParseRequestJson:
-    def test_valid(self):
-        from app.api.routes.toolsets import _parse_request_json
-        result = _parse_request_json(MagicMock(), b'{"name": "test"}')
-        assert result == {"name": "test"}
-
-    def test_empty_body(self):
-        from app.api.routes.toolsets import _parse_request_json
-        with pytest.raises(HTTPException) as exc:
-            _parse_request_json(MagicMock(), b"")
-        assert exc.value.status_code == 400
-
-    def test_invalid_json(self):
-        from app.api.routes.toolsets import _parse_request_json
-        with pytest.raises(HTTPException) as exc:
-            _parse_request_json(MagicMock(), b"not json")
-        assert exc.value.status_code == 400
 
 
 class TestGetOAuthConfigsForType:
@@ -964,9 +947,10 @@ class TestDeleteToolsetInstanceCredentialCleanup:
         assert result["deletedCredentialsCount"] == 1
 
     @pytest.mark.asyncio
-    async def test_individual_delete_failure(self):
-        """Lines 1811-1814 — one delete fails, rest succeed."""
+    async def test_individual_delete_failure(self, monkeypatch):
+        """One sign-in delete fails: the rest are still tried, then a 500 and the list is not saved."""
         from app.api.routes.toolsets import delete_toolset_instance
+        monkeypatch.delenv(CONTROL_PLANE_CREDENTIALS, raising=False)
         cs = AsyncMock()
         instances = [{"_id": "i1", "orgId": "o1", "toolsetType": "jira", "authType": "API_TOKEN",
                        "instanceName": "J"}]
@@ -987,17 +971,21 @@ class TestDeleteToolsetInstanceCredentialCleanup:
              patch("app.api.routes.toolsets._load_instances_for_mutation", new_callable=AsyncMock, return_value=instances), \
              patch("app.api.routes.toolsets._get_graph_provider", return_value=gp), \
              patch.dict("sys.modules", {"app.connectors.core.base.token_service.startup_service": MagicMock(startup_service=MagicMock(get_toolset_token_refresh_service=MagicMock(return_value=None)))}):
-            result = await delete_toolset_instance("i1", req, config_service=cs)
-        assert result["deletedCredentialsCount"] == 1
+            with pytest.raises(HTTPException) as exc:
+                await delete_toolset_instance("i1", req, config_service=cs)
+        assert exc.value.status_code == 500
+        assert cs.delete_config.await_count == 2
+        cs.set_config.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_credential_cleanup_outer_exception(self):
-        """Lines 1818-1819 — outer exception during cleanup doesn't block deletion."""
+    async def test_credential_listing_outage_keeps_the_instance(self, monkeypatch):
+        """The sign-ins can't be listed: 503 with Retry-After, and the list is not saved."""
         from app.api.routes.toolsets import delete_toolset_instance
+        monkeypatch.delenv(CONTROL_PLANE_CREDENTIALS, raising=False)
         cs = AsyncMock()
         instances = [{"_id": "i1", "orgId": "o1", "toolsetType": "jira", "authType": "API_TOKEN",
                        "instanceName": "J"}]
-        cs.list_keys_in_directory = AsyncMock(side_effect=RuntimeError("etcd fail"))
+        cs.list_keys_in_directory = AsyncMock(side_effect=ConnectionError("etcd fail"))
         cs.set_config = AsyncMock()
         # The write replays its change onto a fresh read of the whole list (TSC-21).
         cs.get_config = AsyncMock(side_effect=lambda *_a, **_k: list(instances))
@@ -1010,9 +998,11 @@ class TestDeleteToolsetInstanceCredentialCleanup:
              patch("app.api.routes.toolsets._load_instances_for_mutation", new_callable=AsyncMock, return_value=instances), \
              patch("app.api.routes.toolsets._get_graph_provider", return_value=gp), \
              patch.dict("sys.modules", {"app.connectors.core.base.token_service.startup_service": MagicMock(startup_service=MagicMock(get_toolset_token_refresh_service=MagicMock(return_value=None)))}):
-            result = await delete_toolset_instance("i1", req, config_service=cs)
-        assert result["status"] == "success"
-        assert result["deletedCredentialsCount"] == 0
+            with pytest.raises(HTTPException) as exc:
+                await delete_toolset_instance("i1", req, config_service=cs)
+        assert exc.value.status_code == 503
+        assert exc.value.headers == {"Retry-After": "5"}
+        cs.set_config.assert_not_awaited()
 
 
 # ===================================================================
@@ -2002,7 +1992,7 @@ class TestBuildToolsetsListResponseBranches:
 class TestResolveAgentMalformedUser:
 
     @pytest.mark.asyncio
-    async def test_user_without_key_or_id_raises_401(self):
+    async def test_user_without_key_or_id_raises_500(self):
         """Line 2934 — user record has no _key or id."""
         from app.api.routes.toolsets import _resolve_agent_with_permission
         req = _make_request()
@@ -2013,8 +2003,8 @@ class TestResolveAgentMalformedUser:
              patch("app.api.routes.toolsets._get_graph_provider", return_value=gp):
             with pytest.raises(HTTPException) as exc:
                 await _resolve_agent_with_permission("a1", req)
-        assert exc.value.status_code == 401
-        assert "malformed" in exc.value.detail
+        assert exc.value.status_code == 500
+        assert exc.value.detail == action_failed("check your access to this agent")
 
 
 # ===================================================================

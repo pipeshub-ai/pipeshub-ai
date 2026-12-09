@@ -12,7 +12,10 @@ const api = vi.hoisted(() => ({
 }));
 const toasts = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (k: string) => k }) }));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (k: string) => k }),
+  initReactI18next: { type: '3rdParty', init: () => undefined },
+}));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false }));
 vi.mock('@/lib/store/toast-store', () => ({ toast: toasts }));
@@ -68,6 +71,7 @@ vi.mock('../../../../components', async () => ({
 }));
 
 import { McpInstanceConfigPanel } from '../mcp-instance-config-panel';
+import { refusal } from '../../../../__tests__/refusal';
 
 type PanelProps = React.ComponentProps<typeof McpInstanceConfigPanel>;
 type Instance = NonNullable<PanelProps['state']['editingInstance']>;
@@ -158,7 +162,21 @@ describe('McpInstanceConfigPanel save errors', () => {
     await waitFor(() => expect(toasts.error).toHaveBeenCalledTimes(1));
     expect(toasts.error).toHaveBeenCalledWith('workspace.mcpServers.toasts.saveError', {
       description: 'Could not reach the server.',
+      showCloseButton: true,
     });
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it("keeps the save's title and shows the reference, but never technical text", async () => {
+    api.updateInstance.mockRejectedValue(refusal(500, 'Traceback (most recent call last): KeyError'));
+    render(panel(oauthServer('a')));
+
+    await saveAndWait();
+
+    await waitFor(() => expect(toasts.error).toHaveBeenCalledTimes(1));
+    const [title, options] = toasts.error.mock.calls[0];
+    expect(title).toBe('workspace.mcpServers.toasts.saveError');
+    expect(options.description).toContain('Reference: req-e9e');
+    expect(options.description).not.toContain('Traceback');
   });
 });

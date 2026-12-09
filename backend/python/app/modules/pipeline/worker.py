@@ -26,7 +26,9 @@ from app.modules.pipeline.connector_gate import ConnectorBeingDeleted
 from app.modules.pipeline.coordinator import Coordinator
 from app.modules.pipeline.models import (
     FOREIGN_REASON,
+    MODEL_BUDGET,
     ForeignStatus,
+    HeadlineField,
     StageJob,
     StageOutcome,
     StageResult,
@@ -59,10 +61,12 @@ from app.services.messaging.config import (
     compute_retry_backoff_seconds,
 )
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
+from app.services.messaging.error_classifier import is_budget_refusal
 from app.services.messaging.precision_flip import precision_flip_in
 from app.services.spend_guard.retry_policy import clamp_retry_after
 from app.utils.error_class import log_failure, quotes_content
 from app.utils.indexing_timing import note
+from app.utils.user_errors import ENRICHMENT_FAILED, GENERIC_FAILURE
 
 # Called once a stage's headline is final on the records it updated, e.g. to release the
 # records' QUEUED md5 copies, which wait for the enrichment to end. Raising makes the
@@ -76,6 +80,17 @@ _DID_NOTHING = {
     "foreign": "foreign_state",
 }
 
+
+def _failed_reason_for_users(headline: HeadlineField) -> str:
+    """What a record shows when a stage that owns ``headline`` fails.
+
+    The stage's own reason is an internal error (a validation error can quote the model's
+    output, and so the document); it stays in the stage state and the log. The record's
+    ``reason`` is read by users, so it says what the failure means for the file.
+    """
+    if headline is HeadlineField.EXTRACTION:
+        return ENRICHMENT_FAILED
+    return GENERIC_FAILURE
 
 class StagePaused(RequeueWithoutAttempt):
     """A dependency is paused (its breaker is open): requeue without counting an attempt.
@@ -229,7 +244,8 @@ class StageJobHandler:
                 headline = self._registry.get(job.stage).headline
                 if headline is not None:
                     updated = await self._headlines.set_headline(
-                        job.record_ids, headline, ProgressStatus.FAILED, rev=job.rev, reason=why
+                        job.record_ids, headline, ProgressStatus.FAILED, rev=job.rev,
+                        reason=_failed_reason_for_users(headline),
                     )
                     await self._headline_settled(job, updated, ProgressStatus.FAILED)
         except Exception as e:
@@ -356,17 +372,25 @@ class StageJobHandler:
             await self._commit_sends(job, run_attempt, trace)
             raise
         except Exception as exc:
-            await self._commit_sends(job, run_attempt, trace)
-            # The consumer classifies it (retry or dead-letter); the reason stays for whoever looks next.
-            self._count(job.stage, "error")
-            if not await self._settle(job, ProgressStatus.QUEUED, attempt=run_attempt, reason=f"{type(exc).__name__}: {exc}"):
-                # Another run owns the job now; this line is the failure's only trace.
-                log_failure(
-                    self._logger, "stage.run_failed", exc, level=logging.WARNING, reason="superseded",
-                    include_error_text=not quotes_content(exc),
-                )
-                return
-            raise
+            if is_budget_refusal(exc):
+                # The gateway refused a model call of the stage for budget (the call itself, or a write that embeds): not a
+                # failure of this job. It waits for the budget like for any dependency that is down: backed off, no attempt
+                # spent, and ended by the pause wall with a reason that names the budget.
+                result = StageResult.paused_for_budget()
+            else:
+                await self._commit_sends(job, run_attempt, trace)
+                # The consumer classifies it (retry or dead-letter); the reason stays for whoever looks next.
+                self._count(job.stage, "error")
+                if not await self._settle(
+                    job, ProgressStatus.QUEUED, attempt=run_attempt, reason=f"{type(exc).__name__}: {exc}"
+                ):
+                    # Another run owns the job now; this line is the failure's only trace.
+                    log_failure(
+                        self._logger, "stage.run_failed", exc, level=logging.WARNING, reason="superseded",
+                        include_error_text=not quotes_content(exc),
+                    )
+                    return
+                raise
         if result.outcome is not StageOutcome.PAUSED or result.waited_for:
             # A PAUSED outcome for the model is committed by its verdict, from the counts it carries; every other one
             # commits what the run spent here. A pause for something else (``waited_for``) carries no counts, so the
@@ -558,7 +582,9 @@ class StageJobHandler:
             elif self._pause is not None:
                 delay += await self._pause.hold_jitter(result)
             # One WARNING per episode: a job that was already PAUSED and pauses again repeats what its first pause said.
-            raise StagePaused(
+            # A refusal for budget waits per message: the gateway may scope budgets by org or group, so one refused job says
+            # nothing of the others, and stopping the pod's claiming would hold back jobs the budget does not refuse.
+            raise (StageInBackoff if result.waited_for == MODEL_BUDGET else StagePaused)(
                 reason or f"stage {job.stage} is paused",
                 delay_s=delay,
                 log_level=logging.DEBUG if was_paused else logging.WARNING,
@@ -576,7 +602,8 @@ class StageJobHandler:
         note(stage_outcome="failed")
         if stage.headline is not None:
             updated = await self._headlines.set_headline(
-                job.record_ids, stage.headline, ProgressStatus.FAILED, rev=job.rev, reason=reason
+                job.record_ids, stage.headline, ProgressStatus.FAILED, rev=job.rev,
+                reason=_failed_reason_for_users(stage.headline),
             )
             try:
                 await self._headline_settled(job, updated, ProgressStatus.FAILED)

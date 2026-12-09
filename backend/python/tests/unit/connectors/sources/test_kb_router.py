@@ -4,6 +4,8 @@ Tests all route handler functions by using the FastAPI TestClient approach
 with mocked dependencies (KnowledgeBaseService, KafkaService).
 """
 
+import json
+
 import pytest
 from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -173,7 +175,7 @@ def _make_request(body=None, user=None):
     if body is not None:
         request.json = AsyncMock(return_value=body)
     else:
-        request.json = AsyncMock(side_effect=Exception("No body"))
+        request.json = AsyncMock(side_effect=json.JSONDecodeError("Expecting value", "", 0))  # what an empty body raises
 
     # Mock container
     mock_container = MagicMock()
@@ -1040,7 +1042,7 @@ def _make_request(body=None, user=None):
     if body is not None:
         request.json = AsyncMock(return_value=body)
     else:
-        request.json = AsyncMock(side_effect=Exception("No body"))
+        request.json = AsyncMock(side_effect=json.JSONDecodeError("Expecting value", "", 0))  # what an empty body raises
 
     # Mock container
     mock_container = MagicMock()

@@ -33,6 +33,7 @@ class AccessGraph(InMemoryGraph):
     def __init__(self, *, fallback: str | None = None) -> None:
         super().__init__()
         self.fallback = fallback
+        self.add_apps("c-ok", "kb-ok")
 
     async def get_accessible_containers(self, user_id: str, org_id: str, **_: object) -> AccessibleContainers:
         self._enter("get_accessible_containers", user_id, org_id)
@@ -40,9 +41,12 @@ class AccessGraph(InMemoryGraph):
             return AccessibleContainers(fallback_reason=self.fallback)
         return AccessibleContainers(app_ids=frozenset({"c-ok"}))
 
-    async def get_user_kb_permission(self, kb_id: str, user_id: str, transaction: str | None = None) -> str | None:
+    async def get_user_kb_permission(
+        self, kb_id: str, user_id: str, transaction: str | None = None, *, org_id: str | None = None,
+    ) -> str | None:
         self._enter("get_user_kb_permission", kb_id, user_id)
-        return "READER" if kb_id == "kb-ok" else None
+        # A collection role is read only within the caller's organisation; without one there is no role.
+        return "READER" if kb_id == "kb-ok" and org_id == "org-1" else None
 
 
 def _config(*, authenticated: bool = True, missing: bool = False) -> FakeConfigService:

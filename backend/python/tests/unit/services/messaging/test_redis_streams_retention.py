@@ -198,6 +198,28 @@ async def test_every_produced_topic_is_in_the_trimmer_list(monkeypatch) -> None:
     assert {f"record-events.{i}" for i in range(4)} <= streams
 
 
+def test_every_pipeline_stage_stream_is_in_the_trimmer_list() -> None:
+    from app.modules.pipeline.registry import STAGE_NAMES
+    from app.modules.pipeline.runtime import build_stage_registry
+    from app.services.messaging.redis_streams.retention import retained_streams
+
+    registry = build_stage_registry()
+    assert registry.names() == STAGE_NAMES  # a stage added to the runtime is added to the trimmer's list
+    produced = {registry.topic_for(name) for name in registry.names()}
+    assert {"pipeline.classify", "pipeline.entities"} <= produced
+    assert produced <= set(retained_streams())
+
+
+def test_the_editions_own_streams_are_trimmed_too(monkeypatch) -> None:
+    import app.edition_services as edition_services
+    from app.services.messaging.redis_streams.retention import retained_streams
+
+    monkeypatch.setattr(edition_services, "extra_retained_streams", lambda: ())
+    before = set(retained_streams())
+    monkeypatch.setattr(edition_services, "extra_retained_streams", lambda: ("edition-events",))
+    assert set(retained_streams()) - before == {"edition-events"}
+
+
 async def test_group_without_consumers_is_named_in_a_warning(redis, caplog) -> None:
     await fill(redis, 3)
     await redis.xgroup_create(S, "abandoned", id="0")
@@ -299,3 +321,84 @@ async def test_missing_stream_is_a_debug_log(redis, caplog) -> None:
     with caplog.at_level(logging.DEBUG):
         await StreamRetention(redis, log, Lease()).trim_once(["not-created-yet"])
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+async def test_external_stream_without_a_reader_loses_entries_past_its_age(redis) -> None:
+    for ms in (1_000, 2_000, 9_000, 10_000):
+        await redis.xadd(S, {"v": str(ms)}, id=f"{ms}-0")
+    r = StreamRetention(redis, log, Lease(), clock=lambda: 10.0)
+    await r.trim_once([S], {S: 5_000})
+    assert [e[0] for e in await redis.xrange(S)] == ["9000-0", "10000-0"]
+    assert (await r.trim_once([S], {S: 5_000}))[S] == 0
+
+
+async def test_age_limit_never_passes_a_reading_group(redis) -> None:
+    for ms in (1_000, 2_000, 9_000):
+        await redis.xadd(S, {"v": str(ms)}, id=f"{ms}-0")
+    await redis.xgroup_create(S, "collector", id="0")
+    await redis.xreadgroup("collector", "c", {S: ">"}, count=1)  # 1000-0 pending
+    await StreamRetention(redis, log, Lease(), clock=lambda: 10.0).trim_once([S], {S: 5_000})
+    assert await redis.xlen(S) == 3
+
+
+async def test_stream_without_an_age_limit_keeps_old_entries(redis) -> None:
+    for ms in (1_000, 2_000):
+        await redis.xadd(S, {"v": str(ms)}, id=f"{ms}-0")
+    await StreamRetention(redis, log, Lease(), clock=lambda: 10.0).trim_once([S], {"other": 1})
+    assert await redis.xlen(S) == 2
+
+
+def test_external_streams_come_from_the_edition(monkeypatch) -> None:
+    import app.edition_services as edition_services
+    from app.services.messaging.redis_streams.retention import external_streams
+
+    monkeypatch.setattr(edition_services, "external_stream_max_age_ms", lambda settings=None: {"audit.0": 60_000})
+    assert external_streams() == {"audit.0": 60_000}
+
+
+async def test_stream_ages_follow_the_stored_settings_and_survive_a_failed_read(monkeypatch) -> None:
+    import app.edition_services as edition_services
+    from app.services.messaging.redis_streams.retention import ExternalStreamAges
+
+    monkeypatch.setattr(edition_services, "external_stream_max_age_ms",
+                        lambda settings=None: {} if settings is None else {"audit.0": settings.extra["auditMs"]})
+    stored: dict = {"dataRetention": {"auditMs": 1_000}}
+
+    class Config:
+        async def get_config(self, *_a, **_k) -> dict:
+            if stored is None:
+                raise RuntimeError("kv down")
+            return stored
+
+    async def settings_config() -> Config:
+        return Config()
+
+    ages = ExternalStreamAges(settings_config)
+    assert await ages() == {"audit.0": 1_000}
+    stored = {"dataRetention": {"auditMs": 2_000}}
+    assert await ages() == {"audit.0": 2_000}
+    stored = None
+    assert await ages() == {"audit.0": 2_000}
+
+
+async def test_loop_reads_a_callable_age_limit_before_every_pass(redis) -> None:
+    import asyncio
+
+    from app.services.messaging.redis_streams.retention import run_retention_loop
+
+    seen: list[object] = []
+
+    class Spy(StreamRetention):
+        async def trim_once(self, streams, max_age_ms=None):  # noqa: ANN202
+            seen.append(max_age_ms)
+            return {}
+
+    calls = iter(range(100))
+
+    async def ages() -> dict[str, int]:
+        return {S: next(calls)}
+
+    task = asyncio.create_task(run_retention_loop(Spy(redis, log, Lease()), [S], interval=0.01, max_age_ms=ages))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    assert seen[:2] == [{S: 0}, {S: 1}]

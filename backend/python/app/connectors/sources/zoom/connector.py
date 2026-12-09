@@ -12,7 +12,6 @@ from uuid import uuid4
 
 from fastapi import HTTPException  # pyright: ignore[reportMissingImports]
 from fastapi.responses import StreamingResponse  # pyright: ignore[reportMissingImports]
-from pydantic import BaseModel, Field  # pyright: ignore[reportMissingImports]
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
@@ -23,7 +22,10 @@ from app.config.constants.arangodb import (
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.constants import IconPaths
-from app.connectors.core.base.connector.connector_service import BaseConnector
+from app.connectors.core.base.connector.connector_service import (
+    BaseConnector,
+    IncompleteSyncError,
+)
 from app.connectors.core.base.connector.failure_notices import (
     NO_REFRESH_TOKEN,
     ReconnectRequiredError,
@@ -33,12 +35,14 @@ from app.connectors.core.base.connector.failure_notices import (
     renew_access_token,
     reports_failed_sync,
 )
+from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     raise_for_stream_fetch,
     to_stream_error,
 )
@@ -70,6 +74,14 @@ from app.connectors.core.registry.filters import (
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.zoom.common.apps import ZoomApp
+from app.connectors.sources.zoom.models import (
+    ZoomMeetingDetail,
+    ZoomMeetingReport,
+    ZoomParticipant,
+    ZoomRecordingDetail,
+    ZoomUser,
+)
+from app.ee.permission_sync.zoom import ZoomPermissionsMixin
 from app.models.blocks import (
     BlockGroup,
     BlocksContainer,
@@ -113,87 +125,31 @@ _MEETING_CONCURRENCY = 8
 # Stored meetings read per page when a full sync keeps those older than its report range.
 _STORED_MEETINGS_PAGE = 500
 
-# ---------------------------------------------------------------------------
-# Zoom API response models
-# ---------------------------------------------------------------------------
+
+class ZoomReadError(Exception):
+    """A listing Zoom answered in a way that cannot be the whole list."""
 
 
-class ZoomUser(BaseModel):
-    """User object returned by GET /v2/users."""
-
-    id: str = ""
-    email: str = ""
-    first_name: str = ""
-    last_name: str = ""
-    display_name: str = ""
-    created_at: Optional[str] = None
-    user_created_at: Optional[str] = None
-    last_login_time: Optional[str] = None
-
-    model_config = {"extra": "ignore"}
+class ZoomIncompleteSyncError(IncompleteSyncError, SyncIncompleteError):
+    """The run reached its end but left part of Zoom unread; see full_sync_coverage. The runner still removes what
+    the parts read in full saw gone (IncompleteSyncError), and the owner is told the run was incomplete
+    (SyncIncompleteError)."""
 
 
-class ZoomMeetingReport(BaseModel):
-    """Meeting object returned by GET /v2/report/users/{userId}/meetings."""
-
-    uuid: str = ""
-    id: Optional[int] = None
-    topic: str = "Zoom Meeting"
-    host_id: str = ""
-    start_time: str = ""
-    end_time: str = ""
-    duration: Optional[int] = None
-    type: Optional[int] = None
-
-    model_config = {"extra": "ignore"}
+def _page_items(data: object, key: str) -> Optional[list[Any]]:
+    """The items of a listing's page, or None when the answer holds no such list: that is not an empty page."""
+    items = data.get(key) if isinstance(data, dict) else None
+    return items if isinstance(items, list) else None
 
 
-class ZoomMeetingInvitee(BaseModel):
-    """Invitee entry inside meeting settings."""
-
-    email: str = ""
-
-    model_config = {"extra": "ignore"}
-
-
-class ZoomMeetingSettings(BaseModel):
-    """Subset of meeting settings used by this connector."""
-
-    alternative_hosts: str = ""
-    meeting_invitees: list[ZoomMeetingInvitee] = Field(default_factory=list)
-
-    model_config = {"extra": "ignore"}
-
-
-class ZoomMeetingDetail(BaseModel):
-    """Full meeting object returned by GET /v2/meetings/{meetingId}."""
-
-    id: Optional[int] = None
-    join_url: str = ""
-    settings: ZoomMeetingSettings = Field(default_factory=ZoomMeetingSettings)
-
-    model_config = {"extra": "ignore"}
-
-
-class ZoomParticipant(BaseModel):
-    """Participant entry returned by GET /v2/report/meetings/{meetingId}/participants."""
-
-    name: str = ""
-    user_email: str = ""
-    duration: int = 0
-    join_time: str = ""
-    leave_time: str = ""
-
-    model_config = {"extra": "ignore"}
-
-
-class ZoomRecordingDetail(BaseModel):
-    """Top-level response from GET /v2/meetings/{meetingId}/recordings."""
-
-    share_url: str = ""
-
-    model_config = {"extra": "ignore"}
-
+def _next_page(data: dict[str, Any], seen: set[str], what: str) -> Optional[str]:
+    """The next page's token. A token this listing already sent (A, B, A ...) would page for ever."""
+    token = data.get("next_page_token") or None
+    if token is not None:
+        if token in seen:
+            raise ZoomReadError(f"Zoom {what}: the page token came back")
+        seen.add(token)
+    return token
 
 # ---------------------------------------------------------------------------
 # ConnectorBuilder
@@ -292,7 +248,7 @@ def _is_refusal(status: int | None) -> bool:
         ))
     )\
     .build_decorator()
-class ZoomConnector(BaseConnector):
+class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
     """Zoom connector — syncs past meetings, AI Companion transcripts, and
     builds permissions from host, alt-hosts, participants, and invitees via OAuth."""
 
@@ -332,8 +288,12 @@ class ZoomConnector(BaseConnector):
         self.indexing_filters: Optional[FilterCollection] = None
         self.run_state = SyncRunState()
         self._user_list_refused = False
+        # This sync's user listing. Zoom lists active users only, so it never proves anyone absent.
+        self._user_listing: SourceUserListing | None = None
         # Set False when this sync left part of Zoom unread; see full_sync_coverage.
         self._read_everything = True
+        # The listed users' addresses by Zoom user id, this run.
+        self._user_emails: dict[str, str] = {}
 
     # ============================================================================
     # Initialization
@@ -363,6 +323,8 @@ class ZoomConnector(BaseConnector):
     async def _register_authenticated_identity(self) -> None:
         """Record which source account this connector is authenticated as, so a creator whose
         PipesHub email differs still resolves that account's permissions for this connector."""
+        # First: a read below that fails must not keep a link this sync's listing rules out.
+        await self.drop_authenticator_link_if_listed(self._user_listing)
         try:
             datasource = await self._get_fresh_datasource()
             response = await datasource.user("me")
@@ -381,18 +343,22 @@ class ZoomConnector(BaseConnector):
         await self.register_authenticated_source_user(
             email.strip().lower() if isinstance(email, str) else None,
             source_user_id.strip() if isinstance(source_user_id, str) else None,
+            listing=self._user_listing,
         )
 
     @reports_failed_sync("Zoom")
     async def run_sync(self) -> None:
-        """Sync meetings — checkpoint-driven; handles both first run and incremental."""
+        """Sync meetings — checkpoint-driven; handles both first run and incremental.
+
+        Every user is attempted. A run that left part of Zoom unread ends as incomplete once the others are done."""
         self._read_everything = True
         self._user_list_refused = False
         try:
             if not self.data_source:
                 await self.init()
 
-            await self._register_authenticated_identity()
+            self._user_listing = None
+            await self.drop_authenticator_link_if_listed()
 
             await self._load_filters()
 
@@ -404,6 +370,7 @@ class ZoomConnector(BaseConnector):
 
             users = await self._list_users()
             self.logger.info("👥 Zoom: %d active users found.", len(users))
+            self._user_emails = {u.id.strip(): u.email.strip().lower() for u in users if u.id.strip() and u.email.strip()}
             if not users and self._user_list_refused:
                 raise self._user_list_error()
 
@@ -411,6 +378,7 @@ class ZoomConnector(BaseConnector):
             if app_users:
                 await self.data_entities_processor.on_new_app_users(app_users)
                 self.logger.info("👥 Zoom: synced %d app users", len(app_users))
+            await self._register_authenticated_identity()
 
             refused = 0
             for zoom_user in users:
@@ -431,21 +399,25 @@ class ZoomConnector(BaseConnector):
                     "Zoom refused every user's meeting report. Add the scope report:read:user:admin to the Zoom app "
                     "(reports need a paid Zoom plan) and reconnect the connector."
                 )
-                raise SyncIncompleteError("Zoom refused the meeting reports of every user")
+                raise ZoomIncompleteSyncError("Zoom refused the meeting reports of every user")
             if self._user_list_refused:
                 raise self._user_list_error()
+            if not self._read_everything:
+                raise ZoomIncompleteSyncError(
+                    "Zoom sync incomplete: some users or meetings could not be read; see the errors above"
+                )
             self.logger.info("✅ Zoom: sync complete.")
 
         except Exception as exc:
             self.logger.error("❌ Zoom: sync failed: %s", exc, exc_info=True)
             raise
 
-    def _user_list_error(self) -> SyncIncompleteError:
+    def _user_list_error(self) -> ZoomIncompleteSyncError:
         self.run_state.note(
             "Zoom refused the list of users. Add the scope user:read:list_users:admin to the Zoom app and "
             "reconnect the connector with a Zoom admin account."
         )
-        return SyncIncompleteError("Zoom refused the list of users")
+        return ZoomIncompleteSyncError("Zoom refused the list of users")
 
     def _token_in_use(self) -> str | None:
         client = self.external_client
@@ -498,6 +470,7 @@ class ZoomConnector(BaseConnector):
             # The next run reads what the limit cut off: nobody has anything to fix.
             self.run_state.rate_limited = True
         return response
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that left part of Zoom unread unlinks nothing it did not write."""
@@ -549,7 +522,7 @@ class ZoomConnector(BaseConnector):
 
             results = await asyncio.gather(
                 *[
-                    self._process_one_meeting(sem, m, host_email, record_group_id)
+                    self._process_one_meeting(sem, m, host_email, record_group_id, user_id)
                     for m in raw_meetings
                 ],
                 return_exceptions=True,
@@ -625,12 +598,13 @@ class ZoomConnector(BaseConnector):
         """Split the sync window into <=30-day chunks.
 
         Initial sync:  start = max(user.created_at, today - 180 days)
-        Incremental:   start = last_sync_date - 1 day  (safety overlap)
+        Incremental:   start = last_sync_date - 1 day  (safety overlap), never before today - 180 days: Zoom
+                       refuses a report that reaches past six months, so an older checkpoint would fail every run.
         """
         six_months_ago = today - timedelta(days=ZOOM_REPORT_MAX_HISTORY_DAYS)
 
         if last_sync_date:
-            start = last_sync_date - timedelta(days=1)
+            start = max(last_sync_date - timedelta(days=1), six_months_ago)
         else:
             if user_created_at:
                 try:
@@ -730,10 +704,12 @@ class ZoomConnector(BaseConnector):
     # ============================================================================
 
     async def _list_users(self) -> list[ZoomUser]:
-        """GET /v2/users?status=active — paginated."""
+        """GET /v2/users?status=active — paginated. A page that cannot be read marks this sync incomplete."""
         datasource = await self._get_fresh_datasource()
         all_users: list[ZoomUser] = []
         next_page_token: Optional[str] = None
+        seen_tokens: set[str] = set()
+        listing = self._user_listing = SourceUserListing(includes_inactive=False)
         while True:
             resp = await self._signed_in(functools.partial(
                 datasource.users,
@@ -741,18 +717,30 @@ class ZoomConnector(BaseConnector):
                 page_size=ZOOM_PAGE_SIZE,
                 next_page_token=next_page_token,
             ))
-            if not resp.success or not resp.data:
+            items = _page_items(resp.data, "users") if resp.success else None
+            if items is None:
                 self.logger.warning("Zoom: users() failed — %s", resp.message)
+                listing.cut(f"users() failed: {resp.message}")
                 self._user_list_refused = _is_refusal(_zoom_status(resp))
                 self._read_everything = False
                 break
-            all_users.extend(
-                ZoomUser.model_validate(u)
-                for u in (resp.data.get("users") or [])  # type: ignore[union-attr]
-            )
-            next_page_token = resp.data.get("next_page_token")  # type: ignore[union-attr]
-            if not next_page_token:
+            try:
+                next_page_token = _next_page(resp.data, seen_tokens, "user list")  # type: ignore[arg-type]
+            except ZoomReadError as exc:
+                self.logger.warning("%s", exc)
+                listing.cut(str(exc))
+                self._read_everything = False
                 break
+            page = [ZoomUser.model_validate(u) for u in items]
+            for user in page:
+                listing.add_row(user.email or None, user.id or None)
+            all_users.extend(page)
+            if not next_page_token:
+                listing.finish()
+                break
+        if not all_users:
+            # The account that authorized the app is always active, so a list with no one in it is not Zoom's answer.
+            self._read_everything = False
         return all_users
 
     async def _list_report_meetings(
@@ -762,6 +750,7 @@ class ZoomConnector(BaseConnector):
         datasource = await self._get_fresh_datasource()
         meetings: list[ZoomMeetingReport] = []
         next_page_token: Optional[str] = None
+        seen_tokens: set[str] = set()
         while True:
             res = await self._signed_in(functools.partial(
                 datasource.report_meetings,
@@ -785,17 +774,15 @@ class ZoomConnector(BaseConnector):
                     f"Zoom report_meetings({user_id}, {from_str}–{to_str}) failed: "
                     f"http={res.message}, zoom_code={zoom_code}"
                 )
-            if not res.data:
-                # A 2xx with no body is not an empty month; ending here would drop the rest.
+            page = _page_items(res.data, "meetings")
+            if page is None:
+                # A 2xx without a meeting list is not an empty month; ending here would drop the rest.
                 raise RuntimeError(
-                    f"Zoom report_meetings({user_id}, {from_str}–{to_str}) returned no body: "
+                    f"Zoom report_meetings({user_id}, {from_str}–{to_str}) returned no body or no meeting list: "
                     f"http={res.message}"
                 )
-            meetings.extend(
-                ZoomMeetingReport.model_validate(m)
-                for m in (res.data.get("meetings") or [])  # type: ignore[union-attr]
-            )
-            next_page_token = res.data.get("next_page_token")  # type: ignore[union-attr]
+            meetings.extend(ZoomMeetingReport.model_validate(m) for m in page)
+            next_page_token = _next_page(res.data, seen_tokens, "meeting report")  # type: ignore[arg-type]
             if not next_page_token:
                 break
         return meetings
@@ -816,19 +803,21 @@ class ZoomConnector(BaseConnector):
         datasource = await self._get_fresh_datasource()
         participants: list[ZoomParticipant] = [] if read_so_far is None else read_so_far
         next_page_token: Optional[str] = None
+        seen_tokens: set[str] = set()
         while True:
             res = await datasource.report_meeting_participants(
                 meetingId=encoded_uuid,
                 page_size=ZOOM_PAGE_SIZE,
                 next_page_token=next_page_token,
             )
-            if not res.success or not res.data:
+            page = _page_items(res.data, "participants") if res.success else None
+            if page is None:
                 if raise_on_error:
-                    # A 2xx with no body is a failed read too, not the end of the list.
+                    # A 2xx without a participant list is a failed read too, not the end of the list.
                     message = (
                         res.message or res.error
                         if not res.success
-                        else "Zoom returned a participants page with no body"
+                        else "Zoom returned a participants page with no participant list"
                     )
                     self.logger.warning(
                         "Zoom: participants call failed for %s — %s", encoded_uuid, message,
@@ -841,11 +830,8 @@ class ZoomConnector(BaseConnector):
                         message=message,
                     )
                 break
-            participants.extend(
-                ZoomParticipant.model_validate(p)
-                for p in (res.data.get("participants") or [])  # type: ignore[union-attr]
-            )
-            next_page_token = res.data.get("next_page_token")  # type: ignore[union-attr]
+            participants.extend(ZoomParticipant.model_validate(p) for p in page)
+            next_page_token = _next_page(res.data, seen_tokens, f"participants of {encoded_uuid}")  # type: ignore[arg-type]
             if not next_page_token:
                 break
         return participants
@@ -959,6 +945,7 @@ class ZoomConnector(BaseConnector):
         meeting_obj: ZoomMeetingReport,
         host_email: str,
         record_group_id: Optional[str],
+        host_user_id: str = "",
     ) -> Optional[tuple[Record, list[Permission]]]:
         """Fetch detail + permissions for a single meeting under the shared semaphore.
 
@@ -971,6 +958,7 @@ class ZoomConnector(BaseConnector):
 
         async with sem:
             try:
+                encoded_uuid = self._encode_uuid(meeting_uuid)
                 meeting_id = str(meeting_obj.id) if meeting_obj.id is not None else ""
                 meeting_detail = (
                     await self._get_meeting_detail(meeting_id) if meeting_id else None
@@ -978,11 +966,12 @@ class ZoomConnector(BaseConnector):
 
                 # Fetch cloud recording share URL for this meeting.
                 # Falls through silently on any error (scope not granted, no recording, etc.)
+                # By the instance's UUID: a meeting number names its latest instance.
                 recording_url = ""
                 if meeting_id:
                     try:
                         ds = await self._get_fresh_datasource()
-                        rec_resp = await ds.recording_get(meeting_id)
+                        rec_resp = await ds.recording_get(encoded_uuid)
                         if rec_resp.success and rec_resp.data:
                             recording = ZoomRecordingDetail.model_validate(rec_resp.data)
                             recording_url = recording.share_url
@@ -998,14 +987,14 @@ class ZoomConnector(BaseConnector):
                     host_email=host_email,
                     record_group_id=record_group_id,
                     recording_url=recording_url,
+                    host_user_id=host_user_id,
                 )
-                encoded_uuid = self._encode_uuid(meeting_uuid)
-                perms, participants_read = await self._build_meeting_permissions(
+                perms, grants_read = await self._build_meeting_permissions(
                     meeting_detail=meeting_detail,
                     encoded_uuid=encoded_uuid,
                     host_email=host_email,
                 )
-                if not participants_read or meeting_detail is None:
+                if not grants_read or meeting_detail is None:
                     # Only some of the meeting's grants were read, so add them and
                     # keep the stored ones rather than replace them with fewer.
                     rec.adds_permissions = True
@@ -1111,9 +1100,11 @@ class ZoomConnector(BaseConnector):
         host_email: str,
         record_group_id: Optional[str],
         recording_url: str = "",
+        host_user_id: str = "",
     ) -> MeetingRecord:
         topic = meeting_obj.topic.strip()
-        host_id = meeting_obj.host_id
+        # Zoom's report items name no host: a user's report lists the meetings that user hosts.
+        host_id = meeting_obj.host_id or host_user_id
         start_time = meeting_obj.start_time
         end_time = meeting_obj.end_time
         duration_minutes = meeting_obj.duration
@@ -1176,97 +1167,6 @@ class ZoomConnector(BaseConnector):
         return record
 
     # ============================================================================
-    # Permissions
-    # ============================================================================
-
-    async def _build_meeting_permissions(
-        self,
-        meeting_detail: Optional[ZoomMeetingDetail],
-        encoded_uuid: str,
-        host_email: str,
-    ) -> tuple[list[Permission], bool]:
-        """Build permission list from host, alt-hosts, participants, and invitees.
-
-        Flow:
-        1. Host email → OWNER
-        2. Alt-hosts (settings.alternative_hosts, semicolon-separated) → READ each
-        3. Participants (report API) → READ each
-        4. Invitees (settings.meeting_invitees[].email) → READ each
-        5. All deduplicated via seen_emails set
-
-        Returns (permissions, whether the participants were read in full).
-        """
-        perms: list[Permission] = []
-        seen_emails: set[str] = set()
-
-        # 1 — host → OWNER
-        if host_email:
-            perms.append(Permission(
-                email=host_email,
-                type=PermissionType.OWNER,
-                entity_type=EntityType.USER,
-            ))
-            seen_emails.add(host_email)
-
-        settings = meeting_detail.settings if meeting_detail else ZoomMeetingSettings()
-
-        # 2 — alt-hosts → READ
-        for raw_alt in settings.alternative_hosts.split(";"):
-            alt_email = raw_alt.strip().lower()
-            if alt_email and alt_email not in seen_emails:
-                perms.append(Permission(
-                    email=alt_email,
-                    type=PermissionType.READ,
-                    entity_type=EntityType.USER,
-                ))
-                seen_emails.add(alt_email)
-
-        # 3 — participants → READ
-        # A read that fails part way still grants the participants it returned;
-        # the caller then adds these grants instead of replacing the stored ones.
-        participants_read = True
-        read_so_far: list[ZoomParticipant] = []
-        try:
-            participants = await self._list_meeting_participants(
-                encoded_uuid, raise_on_error=True, read_so_far=read_so_far
-            )
-        except Exception as exc:
-            participants = read_so_far
-            participants_read = False
-            self.logger.warning("Zoom: failed to fetch participants: %s", exc)
-        self._add_participant_permissions(perms, participants, seen_emails)
-
-        # 4 — invitees → READ
-        for inv in settings.meeting_invitees:
-            inv_email = inv.email.strip().lower()
-            if inv_email and inv_email not in seen_emails:
-                perms.append(Permission(
-                    email=inv_email,
-                    type=PermissionType.READ,
-                    entity_type=EntityType.USER,
-                ))
-                seen_emails.add(inv_email)
-
-        return perms, participants_read
-
-    @staticmethod
-    def _add_participant_permissions(
-        perms: list[Permission],
-        participants: list[ZoomParticipant],
-        seen_emails: set[str],
-    ) -> None:
-        """Append READ permission per participant email."""
-        for p in participants:
-            p_email = p.user_email.strip().lower()
-            if p_email and p_email not in seen_emails:
-                perms.append(Permission(
-                    email=p_email,
-                    type=PermissionType.READ,
-                    entity_type=EntityType.USER,
-                ))
-                seen_emails.add(p_email)
-
-    # ============================================================================
     # stream_record
     # ============================================================================
 
@@ -1327,6 +1227,13 @@ class ZoomConnector(BaseConnector):
         return StreamingResponse(iter([payload]), media_type=MimeTypes.BLOCKS.value)
 
     @staticmethod
+    def _table_cell(text: str) -> str:
+        """Text for one markdown table cell: a line break or a pipe would end it, and so would a pipe after a
+        backslash, which would then escape the backslash instead. A backtick is escaped too, so no code span keeps
+        the doubled backslashes as written."""
+        return " ".join(text.split()).replace("\\", "\\\\").replace("|", "\\|").replace("`", "\\`")
+
+    @staticmethod
     def _build_participants_markdown(participants: list[ZoomParticipant]) -> str:
         """Render a participant list as a markdown table.
 
@@ -1340,8 +1247,8 @@ class ZoomConnector(BaseConnector):
             "| --- | --- | --- | --- | --- |",
         ]
         for p in participants:
-            name = p.name.strip() or "—"
-            email = p.user_email.strip() or "—"
+            name = ZoomConnector._table_cell(p.name) or "—"
+            email = ZoomConnector._table_cell(p.user_email) or "—"
             duration_min = round(p.duration / 60, 1)
             join_time = (p.join_time or "—").replace("T", " ").replace("Z", " UTC")
             leave_time = (p.leave_time or "—").replace("T", " ").replace("Z", " UTC")
@@ -1369,6 +1276,8 @@ class ZoomConnector(BaseConnector):
             self.logger.error("❌ Zoom connection test failed: %s", resp.message)
             return False
         except Exception as exc:
+            if is_source_outage(exc):
+                raise
             self.logger.error("❌ Zoom connection test failed: %s", exc, exc_info=True)
             return False
 

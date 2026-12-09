@@ -24,7 +24,6 @@ import {
   reservedGate,
   TurnGate,
 } from '../services/conversation/turn/turn-gate';
-import { EXCLUDE_AGENT, ONLY_AGENT } from '../constants/constants';
 import { AGUI_PROTOCOL, AGUIEventType, frameAGUI } from '../utils/agui';
 import { startAIStream } from '../utils/ai-stream';
 import { buildAiChatRequest, ChatTarget } from '../utils/ai-chat-payload';
@@ -111,13 +110,13 @@ export const followUpStream = (
       // Without a lease nothing can reject the turn before streaming, so the stream opens first as it always did.
       if (!gate.lease) {
         openTurnSse(res, conversationId as string);
-        reservation = await reserveRun({
-          _id: conversationId,
-          orgId,
-          userId,
-          isDeleted: false,
-          ...(kind === 'agent' ? { agentKey, ...ONLY_AGENT } : EXCLUDE_AGENT),
-        });
+        reservation = await reserveRun(
+          kind === 'agent'
+            ? { kind: 'agent', agentKey: String(agentKey) }
+            : { kind: 'chat' },
+          String(conversationId),
+          { orgId: String(orgId), userId: String(userId) },
+        );
         gate = reservedGate(reservation);
       }
 
@@ -143,7 +142,7 @@ export const followUpStream = (
         );
       if (kind === 'assistant') {
         await emitTurnStarted(res, body, String(conversationId), () =>
-          Promise.resolve(String(turn.userRow._id)),
+          Promise.resolve(turn.userRow._id),
         );
       }
 
@@ -239,6 +238,7 @@ export const followUpStream = (
       if (!stream) {
         // The lost-lease or abandon path already ended the turn.
         if (upstreamAbort.isAborted()) return;
+        // eslint-disable-next-line no-restricted-syntax -- our fault, not the caller's: answered as the 500 sentence
         throw new Error('Failed to get stream from AI service');
       }
       upstreamAbort.bindStream(stream);

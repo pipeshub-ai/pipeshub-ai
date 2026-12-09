@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
+from starlette.datastructures import QueryParams
 
 
 def _request(body: dict | None = None, *, json_error: bool = False) -> MagicMock:
@@ -147,7 +148,7 @@ class TestAgentLoopStreamClosing:
                 closed.append(True)
 
         request = _request()
-        request.query_params = {}
+        request.query_params = QueryParams()
         request.headers = {}
         request.app.container.logger.return_value = MagicMock()
         llm_bundle = (MagicMock(), {"provider": "openai", "isMultimodal": False, "contextLength": 8000}, {})

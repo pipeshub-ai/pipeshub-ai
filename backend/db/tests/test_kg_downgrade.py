@@ -18,7 +18,7 @@ def test_downgrading_the_writers_leaves_a_clean_catalog_and_an_upgrade_brings_th
     r = run_migrate(url)
     assert r.returncode == 0, r.stdout
     with connect(cluster, name) as c:
-        assert c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0] == 35
+        assert c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0] == 42
 
 
 def test_downgrading_the_writers_touches_nothing_that_is_not_theirs(db):
@@ -168,7 +168,7 @@ def test_downgrading_a_revision_that_relaxes_a_writer_keeps_the_writer_and_an_up
     with connect(cluster, name) as c:
         assert state(c) == (1, 1, 1, 0)
         assert c.execute("SELECT count(*) FROM kernel.pin_violations").fetchone()[0] == 0
-        assert c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0] == 35
+        assert c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0] == 42
 
 
 def test_a_function_that_only_shares_a_writers_name_is_not_taken_away_with_the_writers(db):
@@ -274,7 +274,7 @@ def test_downgrading_the_projector_epoch_gives_the_writers_back_their_earlier_si
     assert r.returncode == 0, r.stdout
     with connect(cluster, name) as c:
         assert present(c, old) == [False] * 6 and present(c, new) == [True] * 6
-        clean_catalog(c, 35)
+        clean_catalog(c, 42)
 
 
 def test_the_parent_child_links_revision_moves_the_floor_and_the_kinds_and_its_downgrade_takes_them_back(db):
@@ -316,7 +316,7 @@ def test_the_parent_child_links_revision_moves_the_floor_and_the_kinds_and_its_d
     assert r.returncode == 0, r.stdout
     with connect(cluster, name) as c:
         assert state(c) == (True, False, True)
-        assert c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0] == 35
+        assert c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0] == 42
 
 
 def test_the_parent_and_grant_revision_moves_the_floor_and_its_downgrade_takes_it_back(db):
@@ -355,7 +355,7 @@ def test_the_parent_and_grant_revision_moves_the_floor_and_its_downgrade_takes_i
     assert r.returncode == 0, r.stdout
     with connect(cluster, name) as c:
         assert state(c) == (False, True, 1)
-        assert c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0] == 35
+        assert c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0] == 42
 
 
 def test_the_trash_revision_moves_the_floor_and_its_downgrade_takes_back_its_columns_and_its_writer(db):
@@ -402,7 +402,7 @@ def test_the_trash_revision_moves_the_floor_and_its_downgrade_takes_back_its_col
     assert "index kg.records_trash_app_batch: built in the upgrade's transaction instead" in r.stdout, r.stdout
     with connect(cluster, name) as c:
         assert state(c) == (False, True, 1, 2, 2, with_trash, 1)
-        assert c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0] == 35
+        assert c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0] == 42
 
 
 
@@ -460,7 +460,7 @@ def test_the_counters_revision_keeps_no_facet_2_and_its_downgrade_keeps_it_again
         call(c, "kg.w_r13_set", org, ([sk], [3], [rid], [3], [False]))
 
     def facets(c) -> list[tuple]:
-        return [tuple(r) for r in c.execute("SELECT facet, sum(n)::int FROM kg.counts WHERE org_id = %s GROUP BY facet ORDER BY facet", (org,))]
+        return [tuple(r) for r in c.execute("SELECT facet, sum(n)::int FROM kg.counts WHERE org_id = %s AND app_sk <> 0 GROUP BY facet ORDER BY facet", (org,))]
 
     assert run_migrate(url).returncode == 0
     r = run_migrate(url, "downgrade", "kg_0022", PG_MIGRATE_ALLOW_DOWNGRADE="1")
@@ -552,7 +552,7 @@ def test_the_grant_only_revision_moves_the_floor_and_its_downgrade_takes_back_th
     assert r.returncode == 0, r.stdout
     with connect(cluster, name) as c:
         assert state(c) == (False, True, 1, True, [9, 0])
-        assert c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0] == 35
+        assert c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0] == 42
 
 
 def test_the_root_revision_moves_the_floor_and_its_downgrade_takes_back_its_column_writer_index_and_relabel(db):
@@ -599,7 +599,7 @@ def test_the_root_revision_moves_the_floor_and_its_downgrade_takes_back_its_colu
         assert state(c) == (False, True, 1, 1, 1, [9, 0])
         assert c.execute("SELECT mode, backfill_cursor, verified_at IS NOT NULL FROM kg.projection_state WHERE org_id = %s AND app_sk = 1", (org,)).fetchone() == ("enforce", "done", True)
         assert c.execute("SELECT relforcerowsecurity FROM pg_class WHERE oid = 'kg.projection_state'::regclass").fetchone()[0] is True
-        assert c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0] == 35
+        assert c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0] == 42
 
 
 def test_the_root_revision_never_touches_the_graph_tables():
@@ -657,7 +657,7 @@ def test_the_grant_marks_revision_moves_the_floor_and_its_downgrade_takes_back_i
         assert state(c) == (False, True, 1, 2, 1, [10, 0])
         assert c.execute("SELECT mode, backfill_cursor, verified_at IS NOT NULL FROM kg.projection_state WHERE org_id = %s AND app_sk = 1", (org,)).fetchone() == ("enforce", "done", True)
         assert c.execute("SELECT relforcerowsecurity FROM pg_class WHERE oid = 'kg.projection_state'::regclass").fetchone()[0] is True
-        assert c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0] == 35
+        assert c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0] == 42
 
 
 def test_the_grant_marks_revision_never_touches_the_graph_tables():
@@ -717,7 +717,7 @@ def test_the_knowledge_base_listing_revision_moves_the_floor_and_its_downgrade_t
         assert state(c) == (False, True, 1, 7, (True, True, 1), [11, 0])
         assert c.execute("SELECT mode, backfill_cursor, verified_at IS NOT NULL FROM kg.projection_state WHERE org_id = %s AND app_sk = 1", (org,)).fetchone() == ("enforce", "done", True)
         assert c.execute("SELECT relforcerowsecurity FROM pg_class WHERE oid = 'kg.projection_state'::regclass").fetchone()[0] is True
-        assert c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0] == 35
+        assert c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0] == 42
 
 
 def test_the_grant_parent_revision_moves_the_floor_and_its_downgrade_takes_back_its_column_writer_index_and_relabel(db):
@@ -765,7 +765,7 @@ def test_the_grant_parent_revision_moves_the_floor_and_its_downgrade_takes_back_
         assert state(c) == (False, True, 1, 1, True, [12, 0])
         assert c.execute("SELECT mode, backfill_cursor, verified_at IS NOT NULL FROM kg.projection_state WHERE org_id = %s AND app_sk = 1", (org,)).fetchone() == ("enforce", "done", True)
         assert c.execute("SELECT relforcerowsecurity FROM pg_class WHERE oid = 'kg.projection_state'::regclass").fetchone()[0] is True
-        assert c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0] == 35
+        assert c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0] == 42
 
 
 def test_the_grant_parent_revision_never_touches_the_graph_tables():
@@ -792,7 +792,7 @@ def test_the_stamps_r13_revision_adds_one_writer_and_its_downgrade_takes_it_back
     r = run_migrate(url)
     assert r.returncode == 0, r.stdout
     with connect(cluster, name) as c:
-        assert state(c) == (1, 1, 1, 35)
+        assert state(c) == (1, 1, 1, 42)
     r = run_migrate(url, "downgrade", "kg_0027", PG_MIGRATE_ALLOW_DOWNGRADE="1")
     assert r.returncode == 0, r.stdout
     with connect(cluster, name) as c:
@@ -802,4 +802,122 @@ def test_the_stamps_r13_revision_adds_one_writer_and_its_downgrade_takes_it_back
     r = run_migrate(url)
     assert r.returncode == 0, r.stdout
     with connect(cluster, name) as c:
-        assert state(c) == (1, 1, 1, 35)
+        assert state(c) == (1, 1, 1, 42)
+
+
+def test_the_gone_deletes_revision_adds_four_writers_and_its_downgrade_takes_them_back(db):
+    """kg_0033: the deletes of node keys, projection state, classes and their anchors, with their registry rows and pins; down to kg_0032 they are gone, the vetted
+    role keeps no DELETE it has no pin for, and the catalog is clean."""
+    cluster, name = db
+    url = cluster.url(name, "pipeshub_migrate")
+    names = ("w_node_keys_delete", "w_projection_delete", "w_classes_delete", "w_class_literals_delete")
+
+    def state(c) -> tuple:
+        procs = c.execute("SELECT count(*) FROM pg_proc WHERE pronamespace = 'kg'::regnamespace AND proname = ANY(%s)", (list(names),)).fetchone()[0]
+        deletes = c.execute("SELECT count(*) FROM unnest(ARRAY['kg.node_keys', 'kg.projection_state', 'kg.scope_classes', 'kg.class_literals']) t "
+                            "WHERE has_table_privilege('pipeshub_vetted_kg', t, 'DELETE')").fetchone()[0]
+        return procs, deletes, c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0]
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    with connect(cluster, name) as c:
+        assert state(c) == (4, 4, 42)
+    r = run_migrate(url, "downgrade", "kg_0032", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    assert r.returncode == 0, r.stdout
+    with connect(cluster, name) as c:
+        assert state(c) == (0, 0, 35)
+        assert [tuple(x) for x in c.execute("SELECT rule, object FROM kernel.rls_violations")] == []
+        assert c.execute("SELECT count(*) FROM kernel.pin_violations").fetchone()[0] == 0
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    with connect(cluster, name) as c:
+        assert state(c) == (4, 4, 42)
+
+
+def test_the_write_marks_revision_adds_its_triggers_and_its_downgrade_takes_them_back(db):
+    """kg_0034: the write mark function, its reviewed exemption and its six statement triggers on kg.records and kg.links; down to kg_0033 they are gone, the
+    counters' own triggers stay, and the catalog is clean."""
+    cluster, name = db
+    url = cluster.url(name, "pipeshub_migrate")
+
+    def state(c) -> tuple:
+        triggers = c.execute("SELECT count(*) FROM pg_trigger WHERE tgfoid = to_regprocedure('kg.write_mark()') AND NOT tgisinternal").fetchone()[0]
+        exempt = c.execute("SELECT count(*) FROM kernel.trigger_exemptions WHERE proc::text = 'kg.write_mark()'").fetchone()[0]
+        counters = c.execute("SELECT count(*) FROM pg_trigger WHERE tgfoid = 'kg.count_change()'::regprocedure AND NOT tgisinternal").fetchone()[0]
+        return triggers, exempt, counters
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    with connect(cluster, name) as c:
+        assert state(c) == (6, 1, 3)
+    r = run_migrate(url, "downgrade", "kg_0033", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    assert r.returncode == 0, r.stdout
+    with connect(cluster, name) as c:
+        assert state(c) == (0, 0, 3)
+        assert c.execute("SELECT to_regprocedure('kg.write_mark()')").fetchone()[0] is None
+        assert [tuple(x) for x in c.execute("SELECT rule, object FROM kernel.rls_violations")] == []
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    with connect(cluster, name) as c:
+        assert state(c) == (6, 1, 3)
+
+
+def test_the_depths_revision_adds_its_columns_trigger_writers_and_index_and_its_downgrade_takes_them_back(db):
+    """kg_0035: kg.records.hdepth, kg.projection_state.depth_ready, the depth trigger function with its exemption and six statement triggers, its restore trigger,
+    three writers with their pins and the depth index; down to kg_0034 they are gone, the vetted role keeps no grant they gave it, and the catalog is clean."""
+    cluster, name = db
+    url = cluster.url(name, "pipeshub_migrate")
+    names = ("w_depth_set", "w_depth_pending", "w_depth_ready")
+
+    def state(c) -> tuple:
+        cols = c.execute("SELECT count(*) FROM pg_attribute WHERE NOT attisdropped AND ((attrelid = 'kg.records'::regclass AND attname = 'hdepth') "
+                         "OR (attrelid = 'kg.projection_state'::regclass AND attname = 'depth_ready'))").fetchone()[0]
+        procs = c.execute("SELECT count(*) FROM pg_proc WHERE pronamespace = 'kg'::regnamespace AND proname = ANY(%s)", ([*names, "depth_stale", "depth_restored"],)).fetchone()[0]
+        triggers = c.execute("SELECT count(*) FROM pg_trigger WHERE (tgfoid = to_regprocedure('kg.depth_stale()') OR tgname = 'kg_projection_depth_restore') "
+                             "AND NOT tgisinternal").fetchone()[0]
+        exempt = c.execute("SELECT count(*) FROM kernel.trigger_exemptions WHERE proc::text = 'kg.depth_stale()'").fetchone()[0]
+        index = c.execute("SELECT to_regclass('kg.records_depth_pending') IS NOT NULL").fetchone()[0]
+        return cols, procs, triggers, exempt, index, c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0]
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    with connect(cluster, name) as c:
+        assert state(c) == (2, 5, 7, 1, True, 42)
+    r = run_migrate(url, "downgrade", "kg_0034", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    assert r.returncode == 0, r.stdout
+    with connect(cluster, name) as c:
+        assert state(c) == (0, 0, 0, 0, False, 39)
+        assert c.execute("SELECT to_regclass('kg.records_depth_name') IS NULL AND to_regclass('kg.records_depth_updated') IS NULL").fetchone()[0]
+        assert [tuple(x) for x in c.execute("SELECT rule, object FROM kernel.rls_violations")] == []
+        assert c.execute("SELECT count(*) FROM kernel.pin_violations").fetchone()[0] == 0
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    with connect(cluster, name) as c:
+        assert state(c) == (2, 5, 7, 1, True, 42)
+
+
+def _indexes(c) -> tuple[bool, bool]:
+    """Whether kg.records_depth_name and kg.records_depth_updated are there and valid."""
+    def valid(index: str) -> bool:
+        return c.execute("SELECT coalesce((SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(%s)), false)", (index,)).fetchone()[0]
+    return valid("kg.records_depth_name"), valid("kg.records_depth_updated")
+
+
+def test_the_default_order_depth_index_is_built_online_the_name_one_retired_after_the_commit_and_the_downgrade_restores_it(db):
+    """kg_0036: from kg_0035, records_depth_updated is built before the upgrade's transaction and records_depth_name is dropped after its commit; down to kg_0035
+    the name index is back and the new one gone, with a clean catalog; up again, the same as the first time."""
+    cluster, name = db
+    url = cluster.url(name, "pipeshub_migrate")
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    with connect(cluster, name) as c:
+        assert _indexes(c) == (False, True)
+    r = run_migrate(url, "downgrade", "kg_0035", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    assert r.returncode == 0, r.stdout
+    with connect(cluster, name) as c:
+        assert _indexes(c) == (True, False)
+        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'kg'").fetchone()[0] == 35
+        assert [tuple(x) for x in c.execute("SELECT rule, object FROM kernel.rls_violations")] == []
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    assert "index kg.records_depth_updated: built in" in r.stdout and "index kg.records_depth_name: dropped (retired by a revision)" in r.stdout, r.stdout
+    with connect(cluster, name) as c:
+        assert _indexes(c) == (False, True)
+        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'kg'").fetchone()[0] == 36

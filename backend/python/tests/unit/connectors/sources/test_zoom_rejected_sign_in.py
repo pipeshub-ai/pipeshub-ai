@@ -15,6 +15,7 @@ from app.connectors.core.base.connector.failure_notices import (
     SyncRunState,
 )
 from app.connectors.core.base.token_service.startup_service import startup_service
+from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.connectors.sources.zoom.connector import ZoomConnector, ZoomUser
 from app.services.notification.types import NotificationType
 from app.sources.client.zoom.zoom import ZoomResponse
@@ -35,6 +36,7 @@ _C = TypeVar("_C")
 def _bare(cls: type[_C], **attrs: object) -> _C:
     c = object.__new__(cls)
     c.connector_id, c.connector_name, c.created_by = "c1", SimpleNamespace(value="X"), "u1"
+    c.scope = ConnectorScope.TEAM.value  # set by BaseConnector.__init__, which object.__new__ skips
     c.connector_instance_name = "Eng"
     c.logger = logging.getLogger("test.rejected")
     c.notify = AsyncMock()
@@ -73,10 +75,13 @@ async def test_zoom_with_no_refresh_token_stops_instead_of_reporting_success(mon
 
 
 async def test_zoom_renews_an_expired_token_and_carries_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    page = ZoomResponse(success=True, data={"users": []})
+    # One user: an empty list is not Zoom's answer (the account that authorized the app is always active).
+    page = ZoomResponse(success=True, data={"users": [{"id": "a"}]})
     c, service = _zoom(
         monkeypatch, {"access_token": "tok", "refresh_token": "r"}, users=AsyncMock(side_effect=[UNAUTHORIZED, page])
     )
+    c._build_app_users = MagicMock(return_value=[])
+    c._sync_meetings_for_user = AsyncMock()
     await c.run_sync()
     service.refresh_now.assert_awaited_once()
     assert _types(c) == []

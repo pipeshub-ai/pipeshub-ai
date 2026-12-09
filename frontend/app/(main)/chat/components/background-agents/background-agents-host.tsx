@@ -5,6 +5,7 @@ import { Box, Button, Flex, IconButton, Text, Tooltip } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { MobileBottomSheet } from '@/app/components/ui/mobile-bottom-sheet';
+import { useColumnSlide } from '@/app/components/ui/column-slide';
 import { toast } from '@/lib/store/toast-store';
 import { useJobsStore } from '@/lib/harness-jobs/jobs-store';
 import { sectionOf } from '@/lib/harness-jobs/jobs';
@@ -27,7 +28,7 @@ export function useBackgroundAgentsOpen(conversationId: string | null): boolean 
  * one panel at a time: opening a job hands it to the job's panel through the chat's one way in (`openJob`, the URL
  * follows), and the activity panel opening from anywhere else closes the list.
  */
-export function BackgroundAgentsHost({ isMobile }: { isMobile: boolean }) {
+export function BackgroundAgentsHost({ isMobile, open = true }: { isMobile: boolean; open?: boolean }) {
   const { t } = useTranslation();
   const { jobs, asks, session, owner } = useChatJobs(true);
   const request = useBackgroundAgentsStore((s) => s.request);
@@ -38,6 +39,8 @@ export function BackgroundAgentsHost({ isMobile }: { isMobile: boolean }) {
   const unclear = useJobsStore((s) => s.unclear);
   const cleared = useJobsStore((s) => s.cleared);
   const paneRef = useRef<HTMLDivElement>(null);
+  const columnRef = useRef<HTMLDivElement>(null);
+  useColumnSlide(columnRef, open);
 
   useEffect(
     () =>
@@ -125,7 +128,7 @@ export function BackgroundAgentsHost({ isMobile }: { isMobile: boolean }) {
 
   if (isMobile) {
     return (
-      <MobileBottomSheet open onOpenChange={(open) => !open && close()} title={t('backgroundAgents.title')} {...(request ? { onBack: back } : {})}>
+      <MobileBottomSheet open={open} onOpenChange={(next) => !next && close()} title={t('backgroundAgents.title')} {...(request ? { onBack: back } : {})}>
         <Box id={BACKGROUND_AGENTS_PANEL_ID} data-testid="background-agents-panel" style={{ maxHeight: '70dvh', overflowY: 'auto', padding: 'var(--space-3) var(--space-3) var(--space-5)' }}>
           {body}
           {!request && finished.length > 0 ? (
@@ -142,6 +145,8 @@ export function BackgroundAgentsHost({ isMobile }: { isMobile: boolean }) {
   }
 
   return (
+    // The column slides by its width (useColumnSlide); the pane inside keeps its own.
+    <Box ref={columnRef} style={{ display: 'flex', width: PANE_WIDTH, flexShrink: 0, height: '100%' }}>
     <Flex
       ref={paneRef}
       id={BACKGROUND_AGENTS_PANEL_ID}
@@ -151,12 +156,11 @@ export function BackgroundAgentsHost({ isMobile }: { isMobile: boolean }) {
       data-testid="background-agents-panel"
       direction="column"
       style={{
-        width: PANE_WIDTH,
-        flexShrink: 0,
+        flex: 1,
+        minWidth: 0,
         height: '100%',
         borderLeft: '1px solid var(--olive-3)',
         backgroundColor: 'var(--color-panel-solid)',
-        animation: 'slideInFromRight 0.28s cubic-bezier(0.4, 0, 0.2, 1)',
         outline: 'none',
       }}
     >
@@ -188,5 +192,6 @@ export function BackgroundAgentsHost({ isMobile }: { isMobile: boolean }) {
         {body}
       </Box>
     </Flex>
+    </Box>
   );
 }

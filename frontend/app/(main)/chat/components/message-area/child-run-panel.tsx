@@ -142,7 +142,7 @@ export function ChildRunPanel({ session, runId, liveParts = [], ended, readTimel
     askSeen.current = askKey;
     if (readTimeline && !ended) void reload();
   }, [askKey, readTimeline, ended, reload]);
-  const [decisions, setDecisions] = useState<Record<string, Pick<PendingApproval, 'status' | 'errorCode'>>>({});
+  const [decisions, setDecisions] = useState<Record<string, Pick<PendingApproval, 'status' | 'errorCode' | 'errorMessage'>>>({});
   const handle = { ...(session.agentId ? { agentId: session.agentId } : {}), sessionId: session.sessionId, runId };
   const active = !ended && runStillActive(timeline?.status ?? 'running');
 
@@ -176,7 +176,7 @@ export function ChildRunPanel({ session, runId, liveParts = [], ended, readTimel
       key,
       async () => {
         const sent = await ChatApi.decideDurableInteractionOutcome(handle, interactionId, decision, `${interactionId}:${decision}`);
-        return 'refused' in sent ? { failed: sent.failure ?? { retry: false, code: sent.refused } } : { sent };
+        return 'refused' in sent ? { failed: sent.failure ?? { retry: false, code: sent.refused, ...(sent.message ? { message: sent.message } : {}) } } : { sent };
       },
       { again: () => void decide(interactionId, decision) },
     );
@@ -186,7 +186,9 @@ export function ChildRunPanel({ session, runId, liveParts = [], ended, readTimel
       [interactionId]:
         'sent' in outcome
           ? { status: decision, errorCode: null }
-          : { status: 'pending', errorCode: 'refused' in outcome ? (outcome.refused ?? 'HTTP_AGENT_HARNESS_DECISION_FAILED') : null },
+          : 'refused' in outcome
+            ? { status: 'pending', errorCode: outcome.refused ?? 'HTTP_AGENT_HARNESS_DECISION_FAILED', errorMessage: outcome.message ?? null }
+            : { status: 'pending', errorCode: null },
     }));
     if ('sent' in outcome) await reload();
   };

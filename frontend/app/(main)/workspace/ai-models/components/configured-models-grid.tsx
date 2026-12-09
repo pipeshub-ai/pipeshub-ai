@@ -251,6 +251,20 @@ function ConfiguredModelRow({
                 {t('workspace.aiModels.chipDefault')}
               </Text>
             )}
+            {model.locality === 'local' && (
+              <Text
+                size="1"
+                style={{
+                  color: 'var(--gray-11)',
+                  backgroundColor: 'var(--gray-a3)',
+                  padding: '2px 8px',
+                  borderRadius: "2px",
+                  fontWeight: 500,
+                }}
+              >
+                {t('workspace.aiModels.locality.chip')}
+              </Text>
+            )}
           </Flex>
         </Flex>
       </Flex>

@@ -66,6 +66,8 @@ def _attach_stubs(world: World) -> None:
     ep.sync_vector_membership = AsyncMock()
     ep._sync_entities_for_attached_copy = AsyncMock()
     ep._vrid_has_stored_content = AsyncMock(return_value=True)
+    ep._vrid_has_points_in = AsyncMock(return_value=True)
+    ep._reread_twin = AsyncMock(side_effect=lambda match, _doc: dict(match.record))
     ep.update_record_fields = AsyncMock(side_effect=lambda doc, fields, **_k: world.state.update(fields) or True)
 
 

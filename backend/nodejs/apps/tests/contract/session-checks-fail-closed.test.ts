@@ -49,7 +49,7 @@ const chain = (result: unknown, fail?: Error) => {
 };
 
 const logger = () => ({ debug: sinon.stub(), error: sinon.stub(), warn: sinon.stub(), info: sinon.stub() });
-const claims = () => ({ userId: USER, orgId: ORG, role: 'admin', email: 'a@example.invalid', iat: Math.floor(Date.now() / 1000) - 60 });
+const claims = () => ({ userId: USER, orgId: ORG, role: 'admin', email: 'a@example.invalid', iat: Math.floor(Date.now() / 1000) - 60, sst: Date.now() - 60000 });
 
 /** A live user, and a session-activity read (findOne and find) that fails. */
 function stubWorld() {
@@ -77,7 +77,7 @@ describe('every shared session check fails closed when the activity read fails',
     stubWorld();
     let err: unknown;
     try {
-      await findSessionRefusals([{ userId: USER, orgId: ORG, iat: 1 } as never]);
+      await findSessionRefusals([{ userId: USER, orgId: ORG, iat: 1, sst: 1000 } as never]);
     } catch (e) {
       err = e;
     }
@@ -88,7 +88,7 @@ describe('every shared session check fails closed when the activity read fails',
     const build = () => {
       const tokenService = {
         verifyToken: sinon.stub().resolves(claims()),
-        verifyScopedToken: sinon.stub().resolves({ userId: USER, orgId: ORG, iat: 1 }),
+        verifyScopedToken: sinon.stub().resolves({ userId: USER, orgId: ORG, iat: 1, sst: 1000 }),
       };
       return new AuthMiddleware(logger() as never, tokenService as never, (() => null) as never);
     };
@@ -186,7 +186,7 @@ describe('every shared session check fails closed when the activity read fails',
     const res: any = { status: sinon.stub().returnsThis(), json: sinon.stub() };
     const next = sinon.stub();
     await controller.getAccessTokenFromRefreshToken(
-      { tokenPayload: { userId: USER, orgId: ORG, iat: 1 }, ip: '127.0.0.1' } as never,
+      { tokenPayload: { userId: USER, orgId: ORG, iat: 1, sst: 1000 }, ip: '127.0.0.1' } as never,
       res,
       next,
     );

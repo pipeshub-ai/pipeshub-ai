@@ -12,10 +12,11 @@ import pytest
 from app.config import file_types
 from app.config.constants.arangodb import Connectors
 from app.connectors.core.registry.filters import Filter, FilterType, MultiselectOperator
+from app.connectors.sources.local_folder import connector as folder_mod
 from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_repo import store
 from app.connectors.sources.local_repo.connector import LocalRepoConnector
-from app.models.entities import CodeFileRecord
+from app.models.entities import CodeFileRecord, RecordType
 from app.models.permission import PermissionType
 from tests.unit.connectors.sources.local_folder.harness import (
     FakeSyncPoint,
@@ -133,6 +134,43 @@ async def test_a_gitignore_that_was_pushed_is_honoured_at_index_time(env):
     push(env.repo, **{".gitignore": "secrets/\n*.local\n", "secrets/key.py": "K = 1\n", "a.local": "x\n", "app.py": "a = 1\n"})
     await env.c.run_sync()
     assert sorted(env.graph.records) == [".gitignore", "app.py"]
+    # not indexed, but reported: a file the client pushed is never silently missing
+    assert env.repo.meta()["excludedFiles"] == {"secrets/key.py": "gitignore", "a.local": "gitignore"}
+
+
+async def test_a_newly_gitignored_file_whose_record_cannot_be_removed_is_not_reported_excluded_yet(env):
+    push(env.repo, **{"a.local": "x = 1\n", "app.py": "a = 1\n"})
+    await env.c.run_sync()
+    assert "a.local" in env.graph.records
+    push(env.repo, **{".gitignore": "*.local\n"})
+    with patch.object(env.c, "_delete", AsyncMock(side_effect=lambda ids: list(ids))):  # every delete fails: retried next sync
+        await env.c.run_sync()
+    assert "a.local" in env.graph.records and "a.local" not in env.repo.meta().get("excludedFiles", {})
+    await env.c.run_sync()  # the retry removes the record: now it is reported
+    assert "a.local" not in env.graph.records and env.repo.meta()["excludedFiles"] == {"a.local": "gitignore"}
+
+
+async def test_a_gitignored_file_whose_record_the_prune_cannot_remove_after_new_rules_is_not_reported_excluded_yet(env):
+    push(env.repo, **{"a.local": "x = 1\n", "app.py": "a = 1\n"})
+    await env.c.run_sync()
+    # New linguist rules reset the file list, so only the prune of unseen records can retire a.local's record.
+    push(env.repo, **{".gitignore": "*.local\n", ".gitattributes": "gen/** linguist-generated\n"})
+    with patch.object(env.c, "_delete", AsyncMock(side_effect=lambda ids: list(ids))):  # every delete fails: retried next sync
+        await env.c.run_sync()
+    assert "a.local" in env.graph.records and "a.local" not in env.repo.meta().get("excludedFiles", {})
+    await env.c.run_sync()
+    assert "a.local" not in env.graph.records and env.repo.meta()["excludedFiles"] == {"a.local": "gitignore"}
+
+
+async def test_a_gitignored_file_is_not_reported_excluded_while_the_stored_records_cannot_be_listed(env):
+    push(env.repo, **{"a.local": "x = 1\n", "app.py": "a = 1\n"})
+    await env.c.run_sync()
+    push(env.repo, **{".gitignore": "*.local\n", ".gitattributes": "gen/** linguist-generated\n"})
+    with patch.object(env.c, "_stored_ids", AsyncMock(return_value=None)):  # the listing fails: nothing is pruned
+        await env.c.run_sync()
+    assert "a.local" in env.graph.records and "a.local" not in env.repo.meta().get("excludedFiles", {})
+    await env.c.run_sync()
+    assert "a.local" not in env.graph.records and env.repo.meta()["excludedFiles"] == {"a.local": "gitignore"}
 
 
 def test_the_root_resolution_refuses_a_missing_mirror(tmp_path, monkeypatch):
@@ -260,6 +298,22 @@ async def test_a_committed_file_whose_name_holds_a_percent_sign_is_indexed(env):
     assert sorted(r for r in env.graph.records if r.endswith(".py")) == ["a%25b.py", "ok.py"]  # the stored form of a literal "%"
 
 
+async def test_a_gitattributes_rule_matches_a_name_with_a_literal_percent_sign_as_the_commit_does(env):
+    from app.connectors.sources.local_repo import code_rule
+
+    files = {".gitattributes": "src/100%.py linguist-generated\nlib/50%.py -linguist-vendored\n", "src/100%.py": "x = 1\n",
+             "third_party/a.py": "y = 1\n", "lib/50%.py": "z = 1\n", "ok.py": "w = 1\n"}
+    push(env.repo, **files)
+    await env.c.run_sync()
+    assert "src/100%25.py" not in env.graph.records  # stored form of the literal name
+    assert env.repo.meta()["excludedFiles"] == {"src/100%25.py": "gitattributes", "third_party/a.py": "ignored_path"}
+    rules = code_rule.read_linguist(env.repo.current_tree())
+    for rel in ("src/100%.py", "lib/50%.py"):  # the commit judges the manifest's literal path
+        stored = env.repo.current_tree() / rel
+        expected = code_rule.is_code_record(rel, lambda stored=stored: code_rule.read_head(stored), rules)
+        assert isinstance(env.graph.records.get(scan.safe_name(rel)), CodeFileRecord) == expected, rel
+
+
 async def test_classifying_a_file_reads_it_off_the_event_loop(env):
     import threading
 
@@ -365,12 +419,15 @@ async def test_the_commit_and_the_sync_agree_on_which_files_are_code_records(env
 
     files = {"a.py": "a = 1\n", "web/dist/app.js": "var a = 1;\n", "app.min.js": "var a=1;\n", "third_party/lib.py": "def f():\n    return 1\n",
              "sdk/files.py": "# @generated by the SDK generator\nclass Files:\n    pass\n", "gen/router.py": "def route(p):\n    return p\n",
-             "api/real_pb2.py": "# Generated by the protocol buffer compiler.  DO NOT EDIT!\nimport x\n", "README.md": "# x\n", "src/main.ts": "export const a = 1;\n"}
+             "api/real_pb2.py": "# Generated by the protocol buffer compiler.  DO NOT EDIT!\nimport x\n", "README.md": "# x\n", "src/main.ts": "export const a = 1;\n",
+             "marked/api.py": "def f():\n    return 1\n", "vendored/lib.py": "def g():\n    return 1\n",
+             ".gitattributes": "marked/** linguist-generated\nvendored/** -linguist-vendored\nthird_party/** -linguist-vendored\n"}
     push(env.repo, **files)
     await env.c.run_sync()
+    rules = code_rule.read_linguist(env.repo.current_tree())
     for rel in files:
         stored = env.repo.current_tree() / rel
-        expected = code_rule.is_code_record(rel, lambda stored=stored: code_rule.read_head(stored))
+        expected = code_rule.is_code_record(rel, lambda stored=stored: code_rule.read_head(stored), rules)
         indexed = rel in env.graph.records and type(env.graph.records[rel]).__name__ == "CodeFileRecord"
         assert indexed == expected, rel
 
@@ -380,11 +437,12 @@ def test_the_extension_filter_offers_the_repository_text_types_after_the_indexab
     options = next(f for f in fields if f["name"] == "file_extensions")["options"]
     ids = [o.id for o in options]
     repository_text = ["vue", "svelte", "pl", "pm", "r", "ex", "exs", "erl", "hs", "clj", "cljs", "zsh", "fish", "ps1",
-                       "scss", "sass", "less", "proto", "graphql", "gql", "tf", "tfvars", "css", "sql"]
+                       "scss", "sass", "less", "proto", "graphql", "gql", "tf", "tfvars", "css", "sql",
+                       "m", "mm", "gn", "gni", "mojom", "test-mojom", "idl", "webidl", "pdl", "grdp"]
     start = ids.index("vue")
-    assert ids[start:start + 24] == repository_text
-    assert ids[start - 1] == "pptm" and ids[start + 24] == file_types.EXCLUDE_ONLY_EXTENSIONS[0]
-    assert len(ids) == len(set(ids)) == 133
+    assert ids[start:start + 34] == repository_text
+    assert ids[start - 1] == "pptm" and ids[start + 34] == file_types.EXCLUDE_ONLY_EXTENSIONS[0]
+    assert len(ids) == len(set(ids)) == 144
     assert {o.id: o.label for o in options}["tfvars"] == ".tfvars"
 
 
@@ -461,7 +519,7 @@ async def test_the_sync_summary_counts_the_credential_files_and_no_log_line_carr
     with caplog.at_level(logging.DEBUG, logger="test.local_repo.credentials"):
         await env.c.run_sync()
         await env.c.run_sync()  # a later sync over the same files still counts them
-    assert caplog.text.count("1 credential files left out") == 2
+    assert caplog.text.count("1 files left out by path rules") == 2
     assert "PLACEHOLDER-BODY" not in caplog.text
 
 
@@ -502,3 +560,175 @@ async def test_a_full_sync_does_not_keep_a_file_the_extension_filter_now_exclude
         unlinked = await full_sync_unlinks(env.c, env.graph)
     assert EXCLUDABLE in env.graph.deleted and excluded_id not in env.graph.kept
     assert held <= set(env.graph.kept) and unlinked & {"src", "src/app.py"} == set()
+
+
+async def test_newly_code_typed_files_on_paths_the_code_rule_leaves_out_keep_a_record(env):
+    """.idl, .mojom, .proto and BUILD.gn under a vendored tree were plain records read as text; they stay records."""
+    files = {
+        "third_party/blink/renderer/core/dom/node.idl": "interface Node {};\n",
+        "third_party/blink/public/mojom/frame/frame.mojom": "module blink.mojom;\n",
+        "third_party/android/proto/avd.proto": 'syntax = "proto3";\n',
+        "base/third_party/cityhash/BUILD.gn": 'source_set("cityhash") {}\n',
+        "chrome/app/a.idl": "interface A {};\n",
+    }
+    push(env.repo, **files)
+    with patch.object(folder_mod, "detect_language", lambda _name: None):
+        await env.c.run_sync()  # the previous build: every one a plain record
+    assert set(files) <= set(env.graph.records)
+    await env.c.run_sync()
+    assert set(files) <= set(env.graph.records) and not env.graph.deleted
+    assert env.graph.records["chrome/app/a.idl"].record_type == RecordType.CODE_FILE
+    assert env.graph.records["third_party/blink/renderer/core/dom/node.idl"].record_type == RecordType.FILE
+
+
+async def test_edited_source_on_paths_the_code_rule_leaves_out_keeps_its_record(env):
+    """An edited .idl or BUILD.gn under a vendored tree is filed again as a plain record, never dropped."""
+    files = {"third_party/blink/node.idl": "interface Node {};\n", "base/third_party/cityhash/BUILD.gn": "group(\"a\") {}\n"}
+    push(env.repo, **files)
+    with patch.object(folder_mod, "detect_language", lambda _name: None):
+        await env.c.run_sync()
+    assert set(files) <= set(env.graph.records)
+    push(env.repo, **{rel: body + "# edited\n" for rel, body in files.items()})
+    await env.c.run_sync()
+    assert set(files) <= set(env.graph.records) and not env.graph.deleted
+    assert all(env.graph.records[rel].record_type == RecordType.FILE for rel in files)
+
+
+async def test_settled_left_out_source_is_not_filed_again_on_an_unchanged_sync(env):
+    files = {f"third_party/blink/n{i}.idl": f"interface N{i} {{}};\n" for i in range(5)}
+    push(env.repo, **files, **{"src/app.py": "def run():\n    return 1\n"})
+    await env.c.run_sync()
+    asked: list[str] = []
+    real = env.c._file_record
+
+    def spy(entry, sha, manual_only):
+        asked.append(entry.rel)
+        return real(entry, sha, manual_only)
+
+    with patch.object(env.c, "_file_record", spy):
+        await env.c.run_sync()
+    assert [rel for rel in asked if rel in files] == [], "a settled left-out file was looked at again"
+    assert set(files) <= set(env.graph.records) and not env.graph.deleted
+
+
+async def test_the_candidate_scan_runs_off_the_event_loop(env):
+    import threading
+
+    push(env.repo, **{"src/app.py": "def run():\n    return 1\n"})
+    await env.c.run_sync()
+    loop_thread = threading.get_ident()
+    seen: list[int] = []
+    real = env.c._refile_candidates
+
+    def spy(prev, kinds):
+        seen.append(threading.get_ident())
+        return real(prev, kinds)
+
+    with patch.object(env.c, "_refile_candidates", spy):
+        await env.c.run_sync()
+    assert seen and loop_thread not in seen
+
+
+# A .gitattributes as repositories write them: CRLF, a comment, an attribute that is not linguist's, an unanchored and a deep anchored pattern.
+GITATTRIBUTES = ("# generated and vendored code\r\n*.png binary\r\n*.min.js linguist-generated\r\n*.bundle.js linguist-generated\r\n"
+                 "docs/test-plan/generated/** linguist-generated\r\nthird/** linguist-vendored\r\n")
+LINGUIST_FILES = {
+    "src/app.py": "def run():\n    return 1\n",
+    "public/app.bundle.js": "export function call(x) {\n  return x;\n}\n",
+    "docs/test-plan/generated/inventory.md": "# inventory\n- a\n",
+    "third/lib.py": "def helper():\n    return 1\n",
+    "README.md": "# shop\n",
+}
+MARKED = {"public/app.bundle.js", "docs/test-plan/generated/inventory.md", "third/lib.py"}
+
+
+async def test_files_the_gitattributes_marks_get_no_record_whatever_their_type_and_are_never_read(env):
+    push(env.repo, **{".gitattributes": GITATTRIBUTES, **LINGUIST_FILES})
+    inspected: list[str] = []
+    real = env.c._inspect
+    with patch.object(env.c, "_inspect", lambda e: inspected.append(e.rel) or real(e)):
+        await env.c.run_sync()
+    assert sorted(r for r in env.graph.records if "." in r.rsplit("/", 1)[-1]) == [".gitattributes", "README.md", "src/app.py"]
+    assert {"public", "third", "docs"}.isdisjoint(env.graph.records)  # no folder holds a file that is left
+    assert env.repo.meta()["excludedFiles"] == dict.fromkeys(MARKED, "gitattributes")
+    assert MARKED.isdisjoint(inspected)
+
+
+async def test_local_repo_and_the_repo_connectors_leave_out_the_same_marked_files(env):
+    from app.modules.parsers.code_parser.gitattributes import parse_linguist_exclusions
+    from app.modules.parsers.code_parser.path_policy import PathPolicy
+
+    push(env.repo, **{".gitattributes": GITATTRIBUTES, **LINGUIST_FILES})
+    await env.c.run_sync()
+    policy = PathPolicy(linguist=parse_linguist_exclusions(GITATTRIBUTES))
+    assert {p for p in LINGUIST_FILES if p not in env.graph.records} == {p for p in LINGUIST_FILES if not policy.keeps_file(p)} == MARKED
+
+
+async def test_marking_files_after_they_were_indexed_removes_their_records_and_their_folders(env):
+    push(env.repo, **LINGUIST_FILES)
+    await env.c.run_sync()
+    assert MARKED | {"public", "third"} <= set(env.graph.records)
+    push(env.repo, **{".gitattributes": GITATTRIBUTES})
+    await env.c.run_sync()
+    assert MARKED.isdisjoint(env.graph.records) and MARKED | {"public", "third"} <= set(env.graph.deleted)
+    assert {"src/app.py", "README.md"} <= set(env.graph.records)
+
+
+async def test_unmarking_files_gives_them_records_again_although_their_bytes_did_not_change(env):
+    push(env.repo, **{".gitattributes": GITATTRIBUTES, **LINGUIST_FILES})
+    await env.c.run_sync()
+    assert MARKED.isdisjoint(env.graph.records)
+    push(env.repo, **{".gitattributes": "*.png binary\n"})  # no linguist rule left
+    await env.c.run_sync()
+    assert MARKED <= set(env.graph.records)
+    assert env.repo.meta()["excludedFiles"] == {}
+
+
+async def test_editing_a_marked_file_still_gives_it_no_record(env):
+    push(env.repo, **{".gitattributes": GITATTRIBUTES, **LINGUIST_FILES})
+    await env.c.run_sync()
+    push(env.repo, **{"third/lib.py": "def helper():\n    return 2\n"})
+    await env.c.run_sync()
+    assert "third/lib.py" not in env.graph.records
+
+
+async def test_unsetting_the_mark_gives_a_record_to_unchanged_source_the_path_rule_left_out(env):
+    push(env.repo, **{"third_party/lib.py": "def helper():\n    return 1\n", "src/app.py": "x = 1\n"})
+    await env.c.run_sync()
+    assert "third_party/lib.py" not in env.graph.records
+    push(env.repo, **{".gitattributes": "third_party/** -linguist-vendored\n"})
+    await env.c.run_sync()
+    assert isinstance(env.graph.records.get("third_party/lib.py"), CodeFileRecord)
+
+
+async def test_removing_the_unset_line_retires_the_record_of_unchanged_source_the_path_rule_leaves_out(env):
+    push(env.repo, **{".gitattributes": "third_party/** -linguist-vendored\n", "third_party/lib.py": "def helper():\n    return 1\n",
+                      "src/app.py": "x = 1\n"})
+    await env.c.run_sync()
+    assert "third_party/lib.py" in env.graph.records
+    push(env.repo, **{".gitattributes": "*.png binary\n"})
+    await env.c.run_sync()
+    assert "third_party/lib.py" not in env.graph.records and "third_party/lib.py" in env.graph.deleted
+
+
+async def test_marking_while_the_store_cannot_list_deletes_nothing_until_a_later_sync_can(env):
+    # New rules reset the file list, so only the prune of unseen records removes the marked ones; it needs the stored listing.
+    push(env.repo, **{"gen/api.py": "def f():\n    return 1\n", "src/app.py": "x = 1\n"})
+    await env.c.run_sync()
+    push(env.repo, **{".gitattributes": "gen/** linguist-generated\n"})
+    with patch.object(env.c, "_stored_ids", AsyncMock(return_value=None)):
+        await env.c.run_sync()
+    assert "gen/api.py" in env.graph.records and env.graph.deleted == []
+    await env.c.run_sync()
+    assert "gen/api.py" not in env.graph.records and "gen/api.py" in env.graph.deleted
+
+
+async def test_an_unreadable_gitattributes_fails_the_sync_deletes_nothing_and_releases_the_generation(env):
+    from app.connectors.sources.local_repo import code_rule
+
+    push(env.repo, **{".gitattributes": GITATTRIBUTES, **LINGUIST_FILES})
+    await env.c.run_sync()
+    with patch.object(code_rule, "read_linguist", MagicMock(side_effect=PermissionError("denied"))), pytest.raises(PermissionError):
+        await env.c.run_sync()
+    assert env.graph.deleted == [] and "src/app.py" in env.graph.records
+    assert list((env.repo.dir / "readers").iterdir()) == []

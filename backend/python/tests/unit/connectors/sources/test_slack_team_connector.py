@@ -39,6 +39,7 @@ def _make_connector():
 
     logger = MagicMock()
     dep = MagicMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)  # licensed
     dep.org_id = "org-test"
     data_store = MagicMock()
     config_svc = MagicMock()
@@ -82,6 +83,10 @@ def _make_connector():
     c._channel_list_failed = False
     c._resilience_loaded = True
     c._resilience = None
+    # Read by the authenticator removal pass at the start of run_sync.
+    c.scope = "team"
+    c.created_by = None
+    c._authenticator_permission = None
 
     return c
 
@@ -1430,7 +1435,7 @@ class TestSlackConnectorFilterOptionsAndLifecycle:
         assert resp.has_more is True
 
     @pytest.mark.asyncio
-    async def test_get_filter_options_exception_returns_failure(self):
+    async def test_get_filter_options_exception_reaches_the_route(self):
         from app.connectors.sources.slack.team.connector import SlackConnector
 
         c = _make_connector()
@@ -1439,10 +1444,9 @@ class TestSlackConnectorFilterOptionsAndLifecycle:
         async def _boom():
             raise RuntimeError("slack down")
 
-        with patch.object(c, "_populate_channel_filter_cache", side_effect=_boom):
-            resp = await c.get_filter_options("channel_ids", page=1, limit=10, search="")
-        assert resp.success is False
-        assert "slack down" in (resp.message or "")
+        with patch.object(c, "_populate_channel_filter_cache", side_effect=_boom), \
+                pytest.raises(RuntimeError, match="slack down"):
+            await c.get_filter_options("channel_ids", page=1, limit=10, search="")
 
     @pytest.mark.asyncio
     async def test_test_connection_success(self):
@@ -1547,6 +1551,7 @@ class TestSlackConnectorCreateConnector:
         from app.connectors.sources.slack.team.connector import SlackConnector
 
         processor = MagicMock()
+        processor.skips_permission_writes = AsyncMock(return_value=False)  # licensed
         processor.org_id = "org-1"
         with patch.object(SlackConnector, "__init__", lambda self, *a, **kw: None):
             obj = await SlackConnector.create_connector(
@@ -1835,12 +1840,16 @@ def _connector_pipeline_ready():
     c.data_entities_processor.on_new_user_groups = AsyncMock()
     c.data_entities_processor.on_new_record_groups = AsyncMock()
     c.data_entities_processor.get_all_app_users = AsyncMock(return_value=[])
+    c.data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
+    c.data_entities_processor.withdraw_app_user_access = AsyncMock()
     c.data_entities_processor.on_record_content_update = AsyncMock()
     c.data_entities_processor.on_updated_record_permissions = AsyncMock()
     c.data_entities_processor.reindex_existing_records = AsyncMock()
     c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
     c.data_entities_processor.get_record_by_weburl = AsyncMock(return_value=None)
     c.data_entities_processor.get_record_group_by_external_id = AsyncMock(return_value=None)
+    # A failed lookup keeps the thread's sync point, so the helper answers "nothing stored".
+    c.data_entities_processor.get_slack_message_records_in_span = AsyncMock(return_value=[])
     return c
 
 
@@ -2211,6 +2220,48 @@ class TestSyncUsersAndCachesBasic:
         assert c.user_id_to_name_cache.get("U10") == "Amy"
 
     @pytest.mark.asyncio
+    async def test_an_empty_page_that_points_further_is_read_past(self) -> None:
+        # Slack can answer a page with no members and still point further; the users after it are read.
+        from app.connectors.core.base.connector.source_user_listing import Presence
+        from app.connectors.sources.slack.team.connector import SlackConnector
+
+        c = _connector_pipeline_ready()
+        c._full_sync_read_failed = False
+        member = {"id": "U10", "name": "amy", "is_bot": False, "profile": {"email": "amy@corp.test", "real_name": "Amy"}}
+        ds = MagicMock()
+        ds.users_list = AsyncMock(side_effect=[
+            MagicMock(success=True, data={"members": [], "response_metadata": {"next_cursor": "c1"}}),
+            MagicMock(success=True, data={"members": [member], "response_metadata": {"next_cursor": ""}}),
+        ])
+        with patch.object(SlackConnector, "_fresh_datasource", new_callable=AsyncMock, return_value=ds):
+            await c._sync_users()
+
+        assert [call.kwargs.get("cursor") for call in ds.users_list.await_args_list] == [None, "c1"]
+        assert c.user_id_to_email_cache.get("U10") == "amy@corp.test"
+        assert c._users_read_failed is False and c._full_sync_read_failed is False
+        assert c._user_listing.presence("amy@corp.test") is Presence.PRESENT
+        assert c._user_listing.is_cut is False
+
+    @pytest.mark.asyncio
+    async def test_empty_pages_that_point_back_to_themselves_are_a_failed_read(self) -> None:
+        # Otherwise the workspace_member role would be written, or unlinked as unseen, from a short read.
+        from app.connectors.sources.slack.team.connector import SlackConnector
+
+        c = _connector_pipeline_ready()
+        c._full_sync_read_failed = False
+        ds = MagicMock()
+        ds.users_list = AsyncMock(side_effect=[
+            MagicMock(success=True, data={"members": [], "response_metadata": {"next_cursor": "c1"}}),
+            MagicMock(success=True, data={"members": [], "response_metadata": {"next_cursor": "c1"}}),
+        ])
+        with patch.object(SlackConnector, "_fresh_datasource", new_callable=AsyncMock, return_value=ds):
+            await c._sync_users()
+
+        assert ds.users_list.await_count == 2
+        assert c._users_read_failed is True and c._full_sync_read_failed is True
+        assert c._user_listing.is_cut is True
+
+    @pytest.mark.asyncio
     async def test_sync_users_list_failure_stops_quietly(self):
         from app.connectors.sources.slack.team.connector import SlackConnector
 
@@ -2247,13 +2298,15 @@ class TestSyncUsersAndCachesBasic:
 
 class TestWorkspaceRolesAndUserGroups:
     @pytest.mark.asyncio
-    async def test_sync_workspace_roles_skips_when_empty(self):
-        from app.connectors.sources.slack.team.connector import SlackConnector
-
+    async def test_an_empty_workspace_role_is_written_after_a_complete_listing(self) -> None:
+        """Nobody eligible is left (the last member was deactivated, its withdrawal failed): the stored role must lose
+        its members, or they keep reading every public channel."""
         c = _connector_pipeline_ready()
         c._non_guest_app_users = []
+        c._users_read_failed = False
         await c._sync_workspace_roles()
-        c.data_entities_processor.on_new_app_roles.assert_not_called()
+        (role, members), = c.data_entities_processor.on_new_app_roles.call_args[0][0]
+        assert role.source_role_id == "workspace_member" and members == []
 
     @pytest.mark.asyncio
     async def test_sync_workspace_roles_with_members(self):
@@ -2563,6 +2616,7 @@ class TestSlackConnectorRealInit:
 
         logger = MagicMock()
         dep = MagicMock()
+        dep.skips_permission_writes = AsyncMock(return_value=False)  # licensed
         dep.org_id = "org-x"
         dsp = MagicMock()
         cfg = MagicMock()
@@ -2730,6 +2784,139 @@ class TestSyncUsersAndCaches:
         assert "UOK" in c.user_id_to_email_cache
         assert "UBOT" in c.user_id_to_name_cache
         c.data_entities_processor.on_new_app_users.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_deactivated_and_invited_members_are_not_linked(self) -> None:
+        """Neither can use Slack; linked, one sharing an active member's address would take that address."""
+        from app.connectors.sources.slack.team.connector import SlackConnector
+
+        c = _connector_pipeline_ready()
+        ds = MagicMock()
+        ds.users_list = AsyncMock(return_value=MagicMock(
+            success=True,
+            data={
+                "members": [
+                    {"id": "UOK", "profile": {"email": "maya@x.com", "real_name": "Maya"}},
+                    {"id": "UOLD", "deleted": True, "profile": {"email": "maya@x.com", "real_name": "Maya"}},
+                    {"id": "UINV", "is_invited_user": True, "profile": {"email": "ivo@x.com", "real_name": "Ivo"}},
+                ],
+                "response_metadata": {"next_cursor": ""},
+            },
+        ))
+        with patch.object(SlackConnector, "_fresh_datasource", new_callable=AsyncMock, return_value=ds):
+            await c._sync_users()
+        linked = c.data_entities_processor.on_new_app_users.call_args[0][0]
+        assert [u.source_user_id for u in linked] == ["UOK"]
+        assert [u.source_user_id for u in c._non_guest_app_users] == ["UOK"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("read_fails", [False, True])
+    async def test_a_linked_member_listed_deactivated_or_invited_is_withdrawn(self, read_fails: bool) -> None:
+        """Linked before it became unusable, it keeps no grant, also when a later page of the list fails."""
+        from types import SimpleNamespace
+
+        from app.connectors.sources.slack.team.connector import SlackConnector
+
+        c = _connector_pipeline_ready()
+        links = [SimpleNamespace(id=f"n-{sid}", source_user_id=sid, email=None) for sid in ("UOK", "UOLD", "UINV")]
+        c.data_entities_processor.get_app_user_links = AsyncMock(return_value=links)
+        page = MagicMock(success=True, data={
+            "members": [
+                {"id": "UOK", "profile": {"email": "maya@x.com", "real_name": "Maya"}},
+                {"id": "UOLD", "deleted": True, "profile": {"real_name": "Old"}},
+                {"id": "UINV", "is_invited_user": True, "profile": {"email": "ivo@x.com", "real_name": "Ivo"}},
+            ],
+            "response_metadata": {"next_cursor": "next" if read_fails else ""},
+        })
+        ds = MagicMock()
+        ds.users_list = AsyncMock(side_effect=[page, MagicMock(success=False, error="ratelimited")])
+        with patch.object(SlackConnector, "_fresh_datasource", new_callable=AsyncMock, return_value=ds):
+            await c._sync_users()
+        # Also when a later page fails: the members a read page reported deactivated or invited are withdrawn.
+        gone = c.data_entities_processor.withdraw_app_user_access.call_args[0][1]
+        assert sorted(u.source_user_id for u in gone) == ["UINV", "UOLD"]
+
+    @pytest.mark.asyncio
+    async def test_a_failed_withdrawal_does_not_stop_the_sync_before_the_role_rewrite(self) -> None:
+        """The stored-links read of the withdrawal fails: the user sync still finishes (so the workspace role, which
+        leaves deactivated members out, is rewritten this run), and the failure is logged for the next sync."""
+        from app.connectors.sources.slack.team.connector import SlackConnector
+
+        c = _connector_pipeline_ready()
+        c.data_entities_processor.get_app_user_links = AsyncMock(side_effect=RuntimeError("store down"))
+        page = MagicMock(success=True, data={
+            "members": [
+                {"id": "UOK", "profile": {"email": "maya@x.com", "real_name": "Maya"}},
+                {"id": "UOLD", "deleted": True, "profile": {"real_name": "Old"}},
+            ],
+            "response_metadata": {"next_cursor": ""},
+        })
+        ds = MagicMock()
+        ds.users_list = AsyncMock(return_value=page)
+        c._build_user_id_caches = AsyncMock()
+        with patch.object(SlackConnector, "_fresh_datasource", new_callable=AsyncMock, return_value=ds):
+            await c._sync_users()
+        c._build_user_id_caches.assert_awaited_once()
+        assert any("tried again next sync" in str(call) for call in c.logger.error.call_args_list)
+        assert [u.source_user_id for u in c._non_guest_app_users] == ["UOK"]
+
+    @pytest.mark.asyncio
+    async def test_a_member_reported_deactivated_is_withdrawn_when_linking_the_others_fails(self) -> None:
+        """The stored links cannot be read for linking (the call raises), but the member a page reported deleted is
+        still withdrawn, and the linking error still reaches the caller."""
+        from types import SimpleNamespace
+
+        from app.connectors.sources.slack.team.connector import SlackConnector
+
+        c = _connector_pipeline_ready()
+        c.data_entities_processor.on_new_app_users = AsyncMock(side_effect=RuntimeError("links unreadable"))
+        c.data_entities_processor.get_app_user_links = AsyncMock(return_value=[
+            SimpleNamespace(id="n-UOLD", source_user_id="UOLD", email=None)])
+        c.data_entities_processor.withdraw_app_user_access = AsyncMock()
+        page = MagicMock(success=True, data={
+            "members": [{"id": "UOLD", "deleted": True, "profile": {"real_name": "Old"}},
+                        {"id": "UOK", "profile": {"email": "ok@x.com", "real_name": "Ok"}}],
+            "response_metadata": {"next_cursor": ""},
+        })
+        ds = MagicMock()
+        ds.users_list = AsyncMock(return_value=page)
+        with patch.object(SlackConnector, "_fresh_datasource", new_callable=AsyncMock, return_value=ds), \
+                pytest.raises(RuntimeError, match="links unreadable"):
+            await c._sync_users()
+        gone = c.data_entities_processor.withdraw_app_user_access.call_args[0][1]
+        assert [u.source_user_id for u in gone] == ["UOLD"]
+
+    @pytest.mark.asyncio
+    async def test_a_member_listed_deactivated_gets_no_group_membership_from_its_stored_row(self) -> None:
+        """The source-id map feeds group members: a member listed deactivated or invited is left out of it, while a
+        mention of it still resolves through the internal-id cache."""
+        c = _connector_pipeline_ready()
+        c.data_entities_processor.get_all_app_users = AsyncMock(return_value=[
+            MagicMock(source_user_id="UOLD", id="n-UOLD", email="old@x.com", is_active=True, full_name="Old"),
+            MagicMock(source_user_id="UOK", id="n-UOK", email="ok@x.com", is_active=True, full_name="Ok"),
+        ])
+        await c._build_user_id_caches({"UOLD"})
+        assert set(c._source_id_to_app_user) == {"UOK"}
+        assert c.user_id_to_internal_id_cache["UOLD"] == "n-UOLD"
+
+    @pytest.mark.asyncio
+    async def test_a_member_listed_deactivated_gets_no_email_back_from_its_stored_row(self) -> None:
+        """A short list keeps the member linked; its stored row must not put its email back for the grants."""
+        from app.connectors.sources.slack.team.connector import SlackConnector
+
+        c = _connector_pipeline_ready()
+        c.data_entities_processor.get_all_app_users = AsyncMock(return_value=[
+            MagicMock(source_user_id="UOLD", id="n-UOLD", email="old@x.com", is_active=True, full_name="Old"),
+        ])
+        page = MagicMock(success=True, data={
+            "members": [{"id": "UOLD", "deleted": True, "profile": {"real_name": "Old"}}],
+            "response_metadata": {"next_cursor": "next"},
+        })
+        ds = MagicMock()
+        ds.users_list = AsyncMock(side_effect=[page, MagicMock(success=False, error="ratelimited")])
+        with patch.object(SlackConnector, "_fresh_datasource", new_callable=AsyncMock, return_value=ds):
+            await c._sync_users()
+        assert "UOLD" not in c.user_id_to_email_cache
 
     @pytest.mark.asyncio
     async def test_sync_users_list_failure_breaks_loop(self):
@@ -5004,6 +5191,7 @@ class TestCreateConnector:
         dsp = MagicMock()
         cfg = MagicMock()
         processor = MagicMock()
+        processor.skips_permission_writes = AsyncMock(return_value=False)  # licensed
         processor.org_id = "org-1"
         with patch.object(SlackConnector, "__init__", lambda self, *a, **k: None):
             conn = await SlackConnector.create_connector(
@@ -5651,7 +5839,7 @@ class TestSlackTeamConnectorCoverageBoost:
         c.logger.debug.assert_called()
 
     def test_to_user_group_app_user_group_raises(self):
-        import app.connectors.sources.slack.team.connector as mod
+        import app.ee.permission_sync.slack_team as mod
         from app.connectors.sources.slack.team.connector import SlackConnector
 
         c = _connector_pipeline_ready()
@@ -9997,7 +10185,7 @@ class TestFailedPageDoesNotAdvanceCheckpoint:
 
         c.audit_log_sync_point.update_sync_point.assert_awaited_once()
         _key, payload = c.audit_log_sync_point.update_sync_point.call_args[0]
-        assert payload == {"last_reply_ts": "5.3"}
+        assert payload == {"last_reply_ts": "5.3", "parent_deleted": False, "reply_count": 3}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -10082,7 +10270,7 @@ class TestFailedPageDoesNotAdvanceCheckpoint:
         assert ds.conversations_replies.await_count == 3
         assert ds.conversations_replies.await_args.kwargs["ts"] == "5.0"
         assert {"last_sync_time": "5.0"} in c.messages_sync_point.saved.values()
-        assert {"last_reply_ts": "5.2"} in c.audit_log_sync_point.saved.values()
+        assert {"last_reply_ts": "5.2", "parent_deleted": False, "reply_count": 2} in c.audit_log_sync_point.saved.values()
 
     @pytest.mark.asyncio
     async def test_thread_growth_holds_last_check_time_when_a_threads_replies_fail(self) -> None:

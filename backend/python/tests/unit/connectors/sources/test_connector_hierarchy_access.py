@@ -1,6 +1,6 @@
 """Decisions for Drive, BookStack, Dropbox, OneDrive, and SharePoint item access."""
 
-from app.connectors.sources.dropbox.access import (
+from app.ee.permission_sync.dropbox_access import (
     fallback_for_uncovered_user,
     member_is_direct,
 )
@@ -10,9 +10,7 @@ from app.connectors.sources.google.drive.team.drive_access import (
     item_inherits_parent,
     permission_is_direct,
 )
-from app.connectors.sources.microsoft.sharepoint_online.connector import (
-    unique_file_grants,
-)
+from app.ee.permission_sync.sharepoint_online import unique_file_grants
 from app.models.permission import EntityType, Permission, PermissionType
 
 

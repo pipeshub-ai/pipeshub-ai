@@ -25,8 +25,15 @@ def aql_live_record(var: str) -> str:
 
 
 def cypher_live_record(var: str) -> str:
-    # `<> true` alone is null for a node without the property, and WHERE drops null.
-    return f"({var}.isDeleted IS NULL OR {var}.isDeleted = false)"
+    # `<> true` alone is null for a node without the property, and WHERE drops null. A stored value that is not a
+    # boolean is live, as in AQL and SQL. Spelled as equalities: with `coalesce(...) <> true` the planner stops seeking
+    # the (externalParentId, connectorId) index for a parent's children (tests/integration/test_parent_lookup_index_e2e.py).
+    return f"({var}.isDeleted IS NULL OR {var}.isDeleted = false OR NOT {var}.isDeleted IN [true, false])"
+
+
+def sql_live_record(alias: str) -> str:
+    """For a ``graph.nodes`` row. A json compare, not a cast: a stored value that is not a boolean is live, as in AQL."""
+    return f"coalesce({alias}.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb"
 
 
 # Set when indexing completes and cleared only when the record turns out empty, so

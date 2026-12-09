@@ -3,6 +3,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup, fireEvent, act, within, waitFor } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
+import { PromptLibraryApi } from '@/chat/components/prompt-library/api';
+import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 const streaming = vi.hoisted(() => ({
@@ -20,11 +22,11 @@ const speech = vi.hoisted(() => ({
   toggle: vi.fn(),
   stop: vi.fn(),
   resetTranscript: vi.fn(),
-  onError: null as null | ((error: string, refusal?: string) => void),
+  onError: null as null | ((error: string, refusal?: string, cause?: unknown) => void),
 }));
 const device = vi.hoisted(() => ({ isMobile: false }));
 const steering = vi.hoisted(() => ({ steerRunningTask: vi.fn() }));
-const webSearchSetup = vi.hoisted(() => ({ configured: null as boolean | null }));
+const webSearchSetup = vi.hoisted(() => ({ configured: null as boolean | null, switchedOff: false, orgOff: false }));
 const mentionField = vi.hoisted(() => ({
   latest: null as null | { onChange: (value: string) => void; onMentionsChange: (nodes: { id: string; name: string; nodeType: string; connector: string }[]) => void },
   rendered: vi.fn<(mentionsOff: boolean | undefined, context?: { preferredSources?: readonly { id: string; name: string }[] | null }) => void>(),
@@ -65,7 +67,7 @@ vi.mock('@/chat/streaming', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-chat-speech-recognition', () => ({
-  useChatSpeechRecognition: (opts: { onError?: (error: string, refusal?: string) => void }) => {
+  useChatSpeechRecognition: (opts: { onError?: (error: string, refusal?: string, cause?: unknown) => void }) => {
     speech.onError = opts.onError ?? null;
     return {
       ...speech.state,
@@ -77,7 +79,11 @@ vi.mock('@/lib/hooks/use-chat-speech-recognition', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => device.isMobile }));
-vi.mock('@/chat/hooks/use-web-search-configured', () => ({ useWebSearchConfigured: () => webSearchSetup.configured }));
+vi.mock('@/chat/hooks/use-web-search-configured', () => ({
+  useWebSearchConfigured: () => webSearchSetup.configured,
+  useWebSearchSwitchedOff: () => webSearchSetup.switchedOff,
+  useWebSearchOrgOff: () => webSearchSetup.orgOff,
+}));
 
 vi.mock('@/chat/steering', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/chat/steering')>()),
@@ -191,10 +197,10 @@ import { ASSISTANT_CTX, useChatStore } from '@/chat/store';
 import { applyConversationModelInfoToStore } from '@/chat/utils/apply-conversation-model-info';
 import { useCommandStore } from '@/lib/store/command-store';
 import { useToastStore } from '@/lib/store/toast-store';
-import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { useCommandCatalog } from '@/chat/commands';
 import { useWorkspaceHeads } from '@/chat/builtin-results';
 import { chatSlots, useAuthStore } from '@/config';
+import { HINT_INTERVAL_MS } from '@/chat/hooks/use-rotating-hint';
 import { DRAFT_SAVE_DEBOUNCE_MS } from '@/chat/hooks/use-composer-draft';
 import { loadDraft, saveDraft } from '@/chat/utils/composer-draft';
 import { allowChatDraftWrites, discardAllChatDrafts } from '@/lib/storage/chat-drafts';
@@ -245,6 +251,8 @@ beforeEach(() => {
   speech.resetTranscript.mockReset();
   device.isMobile = false;
   webSearchSetup.configured = null;
+  webSearchSetup.switchedOff = false;
+  webSearchSetup.orgOff = false;
   org.value = { org: null, logoUrl: null };
   org.calls = 0;
   vi.stubGlobal('ResizeObserver', FakeResizeObserver);
@@ -848,7 +856,7 @@ describe('ChatInput — attachments', () => {
 
     expect(onUploadFile).not.toHaveBeenCalled();
     expect(toastTitles()).toEqual([
-      'Unsupported file type: setup.exe. Supported types: PDF, PNG, JPEG, JPG, TXT, MD, DOCX, XLSX, CSV.',
+      'Unsupported file type: setup.exe. Supported types: PDF, PNG, JPEG, JPG, TXT, MD, DOCX, XLSX, PPTX, PPT, CSV.',
     ]);
   });
 
@@ -862,6 +870,20 @@ describe('ChatInput — attachments', () => {
     expect(toastTitles()).toEqual(['File too large: huge.pdf. Maximum size is 5 MB per file.']);
   });
 
+  it('names every file over its limit in one toast when files pass different limits', () => {
+    const onUploadFile = vi.fn(() => new Promise<AttachmentRef>(() => {}));
+    renderInput({ onUploadFile });
+    const deck = new File(['PK'], 'big.ppt', { type: 'application/vnd.ms-powerpoint' });
+    Object.defineProperty(deck, 'size', { value: 26 * 1024 * 1024 });
+
+    pick(pdf('huge.pdf', 6 * 1024 * 1024), deck, pdf('small.pdf'));
+
+    expect(onUploadFile).toHaveBeenCalledTimes(1);
+    expect(toastTitles()).toEqual([
+      'Files too large: huge.pdf (maximum 5 MB); big.ppt (maximum 25 MB).',
+    ]);
+  });
+
   it('keeps at most ten attachments and says so', () => {
     const onUploadFile = vi.fn(() => new Promise<AttachmentRef>(() => {}));
     renderInput({ onUploadFile });
@@ -871,6 +893,19 @@ describe('ChatInput — attachments', () => {
     expect(onUploadFile).toHaveBeenCalledTimes(10);
     expect(toastTitles()).toEqual(['Maximum 10 attachments per message.']);
     expect(screen.queryByText('doc-10.pdf')).toBeNull();
+  });
+
+  it('says why an eleventh attachment is not added', () => {
+    const onUploadFile = vi.fn(() => new Promise<AttachmentRef>(() => {}));
+    renderInput({ onUploadFile });
+    pick(...Array.from({ length: 10 }, (_, i) => pdf(`doc-${i}.pdf`)));
+    expect(toastTitles()).toEqual([]);
+
+    pick(pdf('extra.pdf'));
+
+    expect(onUploadFile).toHaveBeenCalledTimes(10);
+    expect(toastTitles()).toEqual(['Maximum 10 attachments per message.']);
+    expect(screen.queryByText('extra.pdf')).toBeNull();
   });
 
   it('shows why an upload failed, and a retry that uploads again', async () => {
@@ -1024,7 +1059,7 @@ describe('ChatInput — attachments', () => {
     expect(screen.getByText('Upload your file')).toBeTruthy();
     expect(screen.getByText('Up to 10 files per message')).toBeTruthy();
     expect(
-      screen.getByText('Supports: PDF, PNG, JPEG, JPG, TXT, MD, DOCX, XLSX, CSV.'),
+      screen.getByText('Supports: PDF, PNG, JPEG, JPG, TXT, MD, DOCX, XLSX, PPTX, PPT, CSV.'),
     ).toBeTruthy();
   });
 
@@ -1071,6 +1106,21 @@ function holdQuestionCard(slotId: string, messageId = 'msg-7'): void {
     ],
   });
 }
+
+describe('ChatInput — temporary chat', () => {
+  const edge = () => (document.querySelector('[data-composer-card]') as HTMLElement).style.border;
+
+  it('draws the box with a dashed orange edge only while the chat is temporary', () => {
+    const store = useChatStore.getState();
+    const slotId = store.createSlot(null);
+    store.setActiveSlot(slotId);
+    renderInput();
+    expect(edge()).not.toContain('dashed');
+
+    act(() => store.setTemporaryChat(slotId, true));
+    expect(edge()).toContain('dashed');
+  });
+});
 
 describe('ChatInput — regenerate and edit a previous message', () => {
   function openActiveConversation(): string {
@@ -1939,6 +1989,125 @@ describe('ChatInput — connectors and collections', () => {
   });
 });
 
+describe('ChatInput — rotating hints', () => {
+  const shown = () => document.querySelector('.chat-placeholder-shimmer')?.textContent ?? null;
+  const next = () =>
+    act(() => {
+      vi.advanceTimersByTime(HINT_INTERVAL_MS);
+    });
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    org.value = { org: { shortName: 'Acme' }, logoUrl: null };
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('teaches @ for sources and / for commands, one at a time, then starts over', async () => {
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    expect(shown()).toBe('Ask or search anything on Acme...');
+    next();
+    expect(shown()).toBe('Type @ to search a collection or app');
+    next();
+    expect(shown()).toBe('Type / to see commands');
+    next();
+    expect(shown()).toBe('Ask or search anything on Acme...');
+  });
+
+  it('keeps the box named by its placeholder while the hint changes', async () => {
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    next();
+    expect(screen.getByRole('textbox', { name: 'Ask or search anything on Acme...' })).toBeTruthy();
+    // Assistive tech hears every hint, the drawn one being hidden from it.
+    const box = screen.getByRole('textbox', { name: 'Ask or search anything on Acme...' });
+    const described = document.getElementById(box.getAttribute('aria-describedby') ?? '');
+    expect(described?.textContent).toBe('Type @ to search a collection or app. Type / to see commands');
+    expect(document.querySelector('.chat-placeholder-shimmer')?.className).toContain('chat-placeholder-rise');
+  });
+
+  it('describes no hint while a message is edited, where neither @ nor / opens a menu', async () => {
+    const store = useChatStore.getState();
+    const slotId = store.createSlot('conv-1');
+    store.updateSlot(slotId, { isInitialized: true });
+    store.setActiveSlot(slotId);
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    expect(screen.getByRole('textbox').getAttribute('aria-describedby')).toBeTruthy();
+    act(() => {
+      useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question' });
+    });
+    expect(screen.getByRole('textbox').getAttribute('aria-describedby')).toBeNull();
+  });
+
+  it('has no / hint while the org has no commands', async () => {
+    useFeatureFlagsStore.setState({ agentHarness: null });
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    next();
+    expect(shown()).toBe('Type @ to search a collection or app');
+    next();
+    expect(shown()).toBe('Ask or search anything on Acme...');
+  });
+
+  it('stops while the box holds text, and starts again from the placeholder once it is empty', async () => {
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    next();
+    const box = screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: 'hello' } });
+    expect(shown()).toBe(null);
+    next();
+    fireEvent.change(box, { target: { value: '' } });
+    expect(shown()).toBe('Ask or search anything on Acme...');
+    next();
+    expect(shown()).toBe('Type @ to search a collection or app');
+  });
+
+  it('has no @ hint where @ does not name sources (an agent chat)', async () => {
+    renderInput({ useWorkspacePlaceholder: true, isAgentChat: true, agentId: 'agent-1' });
+    await act(async () => {});
+    expect(shown()).toBe('Ask anything...');
+    next();
+    expect(shown()).toBe('Type / to see commands');
+  });
+
+  it("adds an edition's hints after the sources hint, or shows only them", async () => {
+    const plain = chatSlots.useComposerInput;
+    const input = vi.spyOn(chatSlots, 'useComposerInput');
+    input.mockImplementation((opts) => ({ ...plain(opts), hints: { list: ['Type @ to ask one of your agents'] } }));
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    next();
+    expect(shown()).toBe('Type @ to search a collection or app');
+    next();
+    expect(shown()).toBe('Type @ to ask one of your agents');
+    next();
+    expect(shown()).toBe('Type / to see commands');
+    cleanup();
+
+    input.mockImplementation((opts) => ({ ...plain(opts), hints: { list: ['Type @ to notify a teammate'], only: true } }));
+    renderInput({ useWorkspacePlaceholder: true, placeholder: 'Message the chat, or @PipesHub to ask' });
+    await act(async () => {});
+    expect(shown()).toBe('Message the chat, or @PipesHub to ask');
+    next();
+    expect(shown()).toBe('Type @ to notify a teammate');
+    next();
+    expect(shown()).toBe('Message the chat, or @PipesHub to ask');
+  });
+
+  it('never moves in a composer that does not ask for the hints (a widget, a page box)', async () => {
+    renderInput();
+    await act(async () => {});
+    next();
+    next();
+    expect(shown()).toBe('Ask anything...');
+  });
+});
+
 describe('ChatInput — placeholder', () => {
   const field = (text: string) => screen.getByPlaceholderText(text) as HTMLTextAreaElement;
 
@@ -2117,11 +2286,11 @@ describe('ChatInput — the apps button dot', () => {
     expect(dot()).toBeNull();
   });
 
-  it('keeps the dot when tools are narrowed, which no chip shows', () => {
+  it('keeps the dot when tools are narrowed, and shows the picked tools as a chip', () => {
     set({ queryMode: 'agent' });
     useChatStore.setState({ universalAgentStreamTools: ['jira-a:jira.search'] });
     renderInput();
-    expect(screen.queryByRole('group', { name: 'Attachments' })).toBeNull();
+    expect(screen.getByRole('group', { name: 'Attachments' })).toBeTruthy();
     expect(dot()).not.toBeNull();
   });
 
@@ -2225,6 +2394,40 @@ describe('ChatInput — model, voice and search view', () => {
     act(() => speech.onError?.('Request failed', 'This request is not allowed right now. Ask your admin.'));
 
     expect(toastTitles()).toEqual(['This request is not allowed right now. Ask your admin.']);
+  });
+
+  it("says why dictation failed, in the server's words", () => {
+    renderInput();
+    const failure = { type: 'SERVER_ERROR', statusCode: 400, message: 'The audio format is not supported by the speech model.' };
+
+    act(() => speech.onError?.('transcription-failed', undefined, failure));
+
+    expect(toastTitles()).toEqual(['The audio format is not supported by the speech model.']);
+  });
+
+  it('says dictation failed in our own words when the server text is technical', () => {
+    renderInput();
+    const failure = { type: 'SERVER_ERROR', statusCode: 500, message: 'Request failed with status code 500' };
+
+    act(() => speech.onError?.('transcription-failed', undefined, failure));
+
+    expect(toastTitles()).toEqual(["Couldn't turn your speech into text. Please try again."]);
+  });
+
+  it('says when a recording is too long to transcribe', () => {
+    renderInput();
+
+    act(() => speech.onError?.('audio-too-large'));
+
+    expect(toastTitles()).toEqual(['The recording is too long to transcribe. Record a shorter message.']);
+  });
+
+  it('says when voice input stopped for any other reason', () => {
+    renderInput();
+
+    act(() => speech.onError?.('recording-error'));
+
+    expect(toastTitles()).toEqual(['Voice input stopped because of an error. Please try again.']);
   });
 
   it('explains why voice input is off when no speech model is set up', () => {
@@ -3840,6 +4043,20 @@ describe('ChatInput — web search before an admin has set it up', () => {
     expect(useChatStore.getState().settings.agentCapabilities.webSearch).toBe(true);
   });
 
+  it('says it was turned off, not that it is not set up, when an admin switched web search off', () => {
+    webSearchSetup.configured = false;
+    webSearchSetup.switchedOff = true;
+    renderInput();
+    openPlusMenu();
+
+    expect(webSearchSwitch().getAttribute('data-state')).toBe('unchecked');
+    fireEvent.click(webSearchSwitch());
+
+    expect(screen.getByTestId('web-search-setup-dialog')).toBeTruthy();
+    expect(screen.getByText('Web search is turned off')).toBeTruthy();
+    expect(screen.queryByText(/isn.t set up yet/)).toBeNull();
+  });
+
   it('does not mark the + button as filtered when the only difference is the missing setup', () => {
     webSearchSetup.configured = false;
     renderInput();
@@ -3875,6 +4092,20 @@ describe('ChatInput — web search before an admin has set it up', () => {
     fireEvent.click(webSearchSwitch());
 
     expect(screen.queryByTestId('web-search-setup-dialog')).toBeNull();
+  });
+
+  it('takes web search from a chat with its own agent while the org switch is off, and says it is turned off', () => {
+    webSearchSetup.configured = false;
+    webSearchSetup.orgOff = true;
+    useChatStore.setState({ agentHasWebSearch: true });
+    renderInput({ isAgentChat: true, agentId: 'agent-1' });
+    openPlusMenu();
+
+    expect(webSearchSwitch().getAttribute('data-state')).toBe('unchecked');
+    fireEvent.click(webSearchSwitch());
+
+    expect(screen.getByText('Web search is turned off')).toBeTruthy();
+    expect(screen.queryByText(/isn.t set up yet/)).toBeNull();
   });
 });
 
@@ -4060,5 +4291,82 @@ describe('ChatInput — composer behaviour that must survive a change of input c
     expect(onSend).toHaveBeenCalledWith('See attached', [ref('r1')], undefined);
     expect(composer().value).toBe('');
     expect(screen.queryByText('report.pdf')).toBeNull();
+  });
+});
+
+describe('ChatInput — prompt library', () => {
+  const saved = { _id: 'p1', orgId: 'o', createdBy: 'me', title: 'Weekly bugs', content: 'Summarise open bugs', visibility: 'private' as const, createdAt: '', updatedAt: '' };
+
+  beforeEach(() => {
+    useFeatureFlagsStore.setState({ flags: { ENABLE_PROMPT_LIBRARY: true } });
+    vi.spyOn(PromptLibraryApi, 'list').mockResolvedValue({ prompts: [saved], pagination: { page: 1, limit: 20, totalCount: 1, totalPages: 1 } });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useFeatureFlagsStore.setState({ flags: null });
+  });
+
+  async function openLibrary() {
+    fireEvent.click(screen.getByRole('button', { name: 'Prompt library' }));
+    return screen.findByRole('button', { name: 'Use prompt: Weekly bugs' });
+  }
+
+  it.each([
+    ['not loaded yet', null],
+    ['absent', {}],
+    ['off', { ENABLE_PROMPT_LIBRARY: false }],
+  ])('shows no library button while the Labs flag is %s', (_state, flags) => {
+    useFeatureFlagsStore.setState({ flags });
+    renderInput();
+    expect(screen.queryByRole('button', { name: 'Prompt library' })).toBeNull();
+  });
+
+  it('takes the button and an open library away when the flag is turned off', async () => {
+    renderInput();
+    await openLibrary();
+    act(() => useFeatureFlagsStore.setState({ flags: { ENABLE_PROMPT_LIBRARY: false } }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Prompt library' })).toBeNull();
+  });
+
+  it('asks the server for nothing until it is opened', () => {
+    renderInput();
+    expect(PromptLibraryApi.list).not.toHaveBeenCalled();
+  });
+
+  it('puts a prompt in the empty composer without sending it', async () => {
+    const { onSend } = renderInput();
+    fireEvent.click(await openLibrary());
+    expect(composer().value).toBe('Summarise open bugs');
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('adds a prompt after the text already typed', async () => {
+    const { onSend } = renderInput();
+    type('first');
+    fireEvent.click(await openLibrary());
+    expect(composer().value).toBe('first\n\nSummarise open bugs');
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('grows the composer to show every line it now holds', async () => {
+    renderInput();
+    type('first');
+    // jsdom lays nothing out: the text's height is stood in for
+    Object.defineProperty(composer(), 'scrollHeight', { configurable: true, get: () => 72 });
+    fireEvent.click(await openLibrary());
+    await vi.waitFor(() => expect(composer().style.height).toBe('72px'));
+  });
+
+  it('does not turn a long paste into the library into a chat attachment', async () => {
+    const onUploadFile = vi.fn();
+    renderInput({ onUploadFile });
+    await openLibrary();
+    const long = 'line\n'.repeat(2000);
+    fireEvent.paste(screen.getByRole('textbox', { name: 'Search prompts' }), {
+      clipboardData: { items: [], getData: () => long },
+    });
+    expect(onUploadFile).not.toHaveBeenCalled();
+    expect(composer().value).toBe('');
   });
 });

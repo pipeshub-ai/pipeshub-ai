@@ -182,6 +182,25 @@ describe('the Jobs tab', () => {
     await waitFor(() => expect(toasts.info).toHaveBeenCalledWith('It had already finished'));
   });
 
+  it('says why a refused Stop was refused, with its reference', async () => {
+    api.personJobs.mockResolvedValue({ runs: [run()], nextCursor: null });
+    api.stop.mockRejectedValue({ type: 'CONFLICT', statusCode: 409, message: 'The job is handing its work back and cannot be stopped now', requestId: 'req-1' });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /^Stop job: / }));
+    await waitFor(() =>
+      expect(toasts.error).toHaveBeenCalledWith("Couldn't stop it. Try again.", {
+        description: 'The job is handing its work back and cannot be stopped now. Reference: req-1',
+        showCloseButton: true,
+      }),
+    );
+  });
+
+  it('says why the jobs did not load, under the failed line', async () => {
+    api.personJobs.mockRejectedValue({ type: 'AUTHORIZATION_ERROR', statusCode: 403, message: 'Background jobs are turned off for your role' });
+    renderPage();
+    expect(await screen.findByText("Couldn't load your jobs. Try again. Background jobs are turned off for your role.")).toBeTruthy();
+  });
+
   it('names an admin’s stop in words, never a code', async () => {
     api.personJobs.mockResolvedValue({
       runs: [run({ state: 'stopped', status: 'cancelled', endedAt: NOW, operatorStop: { scope: 'org', reason: 'maintenance', at: NOW } })],

@@ -3,6 +3,7 @@
 import { useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ProfileApi } from '../api';
+import { describeFailure, isUntoldFailure } from '@/lib/api/error-description';
 import { validatePassword } from '@/lib/utils/validators';
 
 // ========================================
@@ -109,13 +110,11 @@ export function useChangePassword({ onOpenChange, onSuccess }: UseChangePassword
       onOpenChange(false);
       onSuccess();
     } catch (err: unknown) {
-      type ApiErr = { response?: { data?: { error?: { message?: string }; message?: string } } };
-      const data = (err as ApiErr)?.response?.data;
-      const message =
-        data?.error?.message ??
-        data?.message ??
-        t('workspace.profile.changePassword.defaultError');
-      setApiErrorMessage(message);
+      if (isUntoldFailure(err)) return;
+      // `apiClient` rejects with a ProcessedError (the server's words in `message`), not an axios error.
+      setApiErrorMessage(
+        describeFailure(err, t('workspace.profile.changePassword.defaultError'))
+      );
       setView('error');
     } finally {
       setIsLoading(false);

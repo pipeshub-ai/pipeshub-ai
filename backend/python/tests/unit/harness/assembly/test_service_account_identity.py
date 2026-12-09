@@ -139,7 +139,9 @@ async def test_a_service_agent_keeps_only_the_sources_shared_with_the_org(
         {"connectorId": "mine-1", "type": "Drive"},
         {"connectorId": "kb-1", "type": "KB"},
     ])
-    await _turn_scope(_run(), doc, dict(ACTOR), _graph(), logging.getLogger("t"))
+    # A config with no licence key: licensed, so the sources kept are the org-sharing rule's alone.
+    licensed = MagicMock(get_config=AsyncMock(return_value=None))
+    await _turn_scope(_run(), doc, dict(ACTOR), _graph(), logging.getLogger("t"), licensed)
     assert {k["connectorId"] for k in seen} == kept
     assert set(looked_up_as) <= {"user-1"}
 

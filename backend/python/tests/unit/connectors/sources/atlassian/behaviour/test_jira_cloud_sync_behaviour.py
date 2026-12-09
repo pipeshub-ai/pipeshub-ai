@@ -471,8 +471,8 @@ def site_db() -> SiteDb:
     return SiteDb()
 
 
-def acl(db: SiteDb) -> list[tuple[str, Optional[str]]]:
-    return sorted((str(p.entity_type), p.external_id or p.email) for p in db.record_group_permissions["10000"])
+def acl(db: SiteDb, group: str = "10000") -> list[tuple[str, Optional[str], Optional[str]]]:
+    return sorted(((str(p.entity_type), p.external_id, p.email) for p in db.record_group_permissions[group]), key=str)
 
 
 def saved_members(db: SiteDb, group_id: str) -> list[str]:
@@ -512,7 +512,7 @@ class TestAccessControlSafety:
 
         await connector.run_sync()
 
-        assert acl(site_db) == [("EntityType.USER", "sync@acme.com")]
+        assert acl(site_db) == [("EntityType.USER", "me", "sync@acme.com")], "the Jira account, named by its id and address"
 
     async def test_an_unreadable_permission_scheme_still_syncs_the_projects_issues(self, api, site_db, checkpoints, search) -> None:
         stub_site(api)
@@ -1020,7 +1020,7 @@ class TestUnfinishedUserRead:
         assert before["devs"] == ["ana@acme.com", "bo@acme.com"]
         assert before["developers"] == ["bo@acme.com"]
         assert before["lead"] == ["bo@acme.com"]
-        assert ("EntityType.USER", "bo@acme.com") in before["project"]
+        assert ("EntityType.USER", "acc-bo", "bo@acme.com") in before["project"]
 
         self._second_page(api, answer)
         groups_saved = len(site_db.user_groups)
@@ -1064,7 +1064,8 @@ class TestUnfinishedUserRead:
         assert after["devs"] == ["ana@acme.com"]
         assert after["developers"] == []
         assert after["lead"] == []
-        assert ("EntityType.USER", "bo@acme.com") not in after["project"]
+        # No user grant may name Bo, by account or by address alone.
+        assert not [g for g in after["project"] if g[0] == "EntityType.USER" and (g[1] == "acc-bo" or g[2] == "bo@acme.com")]
 
     async def test_a_short_read_that_shows_a_user_deactivated_withdraws_them(self, api, site_db, checkpoints, search) -> None:
         """Absence from a list cut short says nothing, but a row marked inactive does: Bo is withdrawn with his own
@@ -1101,6 +1102,29 @@ class TestUnfinishedUserRead:
         # A refused list says nothing about who left Jira: nobody is withdrawn, nor loses their own grants.
         assert site_db.withdrawn_users == []
 
+    async def test_a_short_user_read_still_withdraws_an_account_it_reports_deactivated(
+        self, api, site_db, checkpoints, search,
+    ) -> None:
+        """Bo's account is listed deactivated ("active": false) on a page that was read, then a later page fails: Bo
+        loses the connector all the same; only access by absence waits for a complete read."""
+        self._stub_bo_everywhere(api)
+        self._second_page(api, lambda: json_response([person("acc-bo", "bo@acme.com")]))
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        assert site_db.withdrawn_users == []
+
+        off = {**person("acc-bo", "bo@acme.com"), "active": False}
+        first = [*self.FIRST_PAGE[:-1], off]
+
+        def users(request: httpx.Request) -> httpx.Response:
+            start = AtlassianApiStub.query(request).get("startAt")
+            return json_response(first) if start == "0" else json_response({"errorMessages": ["expired"]}, status=401)
+
+        api.on("GET", f"{JIRA}/users/search", users)
+        await connector.run_sync()
+
+        assert "acc-bo" in [u.source_user_id for u in site_db.withdrawn_users]
+
     async def test_a_first_sync_with_a_short_user_read_saves_what_was_read(self, api, site_db, checkpoints, search) -> None:
         self._stub_bo_everywhere(api)
         self._second_page(api, lambda: json_response({"errorMessages": ["expired"]}, status=401))
@@ -1114,7 +1138,7 @@ class TestUnfinishedUserRead:
         assert access["devs"] == ["ana@acme.com"]
         assert access["developers"] == []
         assert access["lead"] == []
-        assert ("EntityType.GROUP", "grp-dev") in access["project"], "the grants that were read are saved"
+        assert ("EntityType.GROUP", "grp-dev", None) in access["project"], "the grants that were read are saved"
 
     async def test_a_full_sync_whose_prep_deleted_the_grants_saves_what_was_read(self, api, site_db, checkpoints, search) -> None:
         self._stub_bo_everywhere(api)
@@ -1134,7 +1158,7 @@ class TestUnfinishedUserRead:
 
         access = self._access(site_db)
         assert access["devs"] == ["ana@acme.com"]
-        assert ("EntityType.GROUP", "grp-dev") in access["project"]
+        assert ("EntityType.GROUP", "grp-dev", None) in access["project"]
 
     async def test_a_failed_lookup_after_the_user_list_is_refused_outright_still_fails_closed(
         self, api, site_db, checkpoints, search
@@ -1171,7 +1195,7 @@ class TestUnfinishedUserRead:
         await connector.run_sync()
 
         assert len(site_db.user_groups) == groups_saved, "groups the first sync saved are kept"
-        assert ("EntityType.GROUP", "grp-dev") in acl(site_db), "a project it never saved is saved with what was read"
+        assert ("EntityType.GROUP", "grp-dev", None) in acl(site_db), "a project it never saved is saved with what was read"
 
     async def test_a_group_list_that_fails_on_the_first_sync_is_saved_from_a_later_short_read(
         self, api, site_db, checkpoints, search
@@ -1214,8 +1238,7 @@ class TestUnfinishedUserRead:
         await connector.run_sync()
 
         assert acl(site_db) == eng_before, "ENG's saved access is kept"
-        ops = sorted((str(p.entity_type), p.external_id or p.email) for p in site_db.record_group_permissions["20000"])
-        assert ops == [("EntityType.GROUP", "grp-dev")], "OPS had nothing stored, so the grants that were read are saved"
+        assert acl(site_db, "20000") == [("EntityType.GROUP", "grp-dev", None)], "OPS had nothing stored, so the grants that were read are saved"
 
     async def test_a_renamed_project_keeps_its_saved_access_on_a_short_read(self, api, site_db, checkpoints, search) -> None:
         self._stub_bo_everywhere(api)
@@ -1223,7 +1246,7 @@ class TestUnfinishedUserRead:
         connector, _ = await ready_connector(site_db, checkpoints)
         await connector.run_sync()
         before = acl(site_db)
-        assert ("EntityType.USER", "bo@acme.com") in before
+        assert ("EntityType.USER", "acc-bo", "bo@acme.com") in before
 
         # The same project (id 10000) now has the key NEW.
         api.on("GET", f"{JIRA}/project/search", {"values": [{"id": "10000", "key": "NEW", "name": "Engineering"}], "isLast": True})
@@ -1279,7 +1302,7 @@ class TestUnfinishedUserRead:
         connector, _ = await ready_connector(site_db, checkpoints)
         await connector.run_sync()
         before = acl(site_db)
-        assert before == [("EntityType.GROUP", "grp-dev"), ("EntityType.ROLE", "ENG_10002"), ("EntityType.ROLE", "ENG_projectLead")]
+        assert before == [("EntityType.GROUP", "grp-dev", None), ("EntityType.ROLE", "ENG_10002", None), ("EntityType.ROLE", "ENG_projectLead", None)]
         assert [m.email for m in site_db.app_roles["ENG_projectLead"]] == ["bo@acme.com"]
 
         # The same project (id 10000) now has the key NEW; Bo, its lead, is on the page that fails.
@@ -1404,7 +1427,7 @@ class TestUnfinishedUserRead:
         connector, _ = await ready_connector(site_db, checkpoints)
         await connector.run_sync()
         before = acl(site_db)
-        assert before == [("EntityType.GROUP", "grp-dev"), ("EntityType.ROLE", "ENG_10002"), ("EntityType.ROLE", "ENG_projectLead")]
+        assert before == [("EntityType.GROUP", "grp-dev", None), ("EntityType.ROLE", "ENG_10002", None), ("EntityType.ROLE", "ENG_projectLead", None)]
 
         # The same project (id 10000) now has the key NEW; a full sync (#4119) with a short read.
         api.on("GET", f"{JIRA}/project/search", {"values": [
@@ -1462,7 +1485,7 @@ class TestUnfinishedUserRead:
         assert connector.full_sync_coverage().complete is True, "a refusal does not make every full sync incomplete"
         graph.unlink_nodes_missed_by_full_sync.assert_awaited_once()
         assert [m.email for m in site_db.app_roles["ENG_10002"]] == ["bo@acme.com"], "the kept role keeps its members"
-        assert ("EntityType.ROLE", "ENG_10002") in acl(site_db)
+        assert ("EntityType.ROLE", "ENG_10002", None) in acl(site_db)
 
     async def test_a_full_sync_with_one_unreadable_role_keeps_it_and_reports_incomplete(
         self, api, site_db, checkpoints, search
@@ -1783,7 +1806,7 @@ class TestUnreadApplicationRoles:
         connector, _ = await ready_connector(site_db, checkpoints)
         await connector.run_sync()
         before = acl(site_db)
-        assert ("EntityType.GROUP", "grp-sw") in before
+        assert ("EntityType.GROUP", "grp-sw", None) in before
 
         def roles(request: httpx.Request) -> httpx.Response:
             if isinstance(answer, Exception):
@@ -1836,7 +1859,7 @@ class TestUnreadApplicationRoles:
         ]})
         await connector.run_sync()
 
-        assert acl(site_db) == [("EntityType.GROUP", "grp-qa")]
+        assert acl(site_db) == [("EntityType.GROUP", "grp-qa", None)]
 
     async def test_a_first_sync_with_unread_application_roles_saves_the_grants_that_were_read(
         self, api, site_db, checkpoints, search
@@ -1848,7 +1871,7 @@ class TestUnreadApplicationRoles:
         await connector.run_sync()
 
         # Nothing was stored before, so holding the project back would leave it with no access.
-        assert acl(site_db) == [("EntityType.GROUP", "grp-dev")]
+        assert acl(site_db) == [("EntityType.GROUP", "grp-dev", None)]
 
     async def test_a_first_sync_cut_short_after_saving_the_project_keeps_its_access(
         self, api, site_db, checkpoints, search, monkeypatch
@@ -1895,8 +1918,7 @@ class TestUnreadApplicationRoles:
         await connector.run_sync()
 
         assert acl(site_db) == eng_before, "ENG's saved access is kept"
-        ops = sorted((str(p.entity_type), p.external_id or p.email) for p in site_db.record_group_permissions["20000"])
-        assert ops == [("EntityType.GROUP", "grp-dev")], "OPS had nothing stored, so the grants that were read are saved"
+        assert acl(site_db, "20000") == [("EntityType.GROUP", "grp-dev", None)], "OPS had nothing stored, so the grants that were read are saved"
 
     async def test_a_full_sync_after_its_prep_kept_the_grants_keeps_the_roles_groups(
         self, api, site_db, checkpoints, search
@@ -1935,7 +1957,7 @@ class TestUnreadApplicationRoles:
         connector, _ = await ready_connector(site_db, checkpoints)
         await connector.run_sync()
         before = acl(site_db)
-        assert ("EntityType.GROUP", "grp-sw") in before
+        assert ("EntityType.GROUP", "grp-sw", None) in before
 
         # A full sync (#4119): sync points go, stored edges stay, and after the sync returns
         # whatever it did not write is unlinked, unless it reports an incomplete read.
@@ -1979,7 +2001,7 @@ class TestUnreadApplicationRoles:
         api.on("GET", f"{JIRA}/applicationrole", json_response([{"key": "jira-software", "groupDetails": [{"groupId": "grp-new", "name": "new-licensees"}]}]))
         await connector.run_sync()
 
-        assert acl(site_db) == [("EntityType.GROUP", "grp-dev"), ("EntityType.GROUP", "grp-new")]
+        assert acl(site_db) == [("EntityType.GROUP", "grp-dev", None), ("EntityType.GROUP", "grp-new", None)]
 
     async def test_a_forbidden_application_role_list_still_falls_back_to_the_jira_account(
         self, api, site_db, checkpoints, search
@@ -1991,7 +2013,7 @@ class TestUnreadApplicationRoles:
         api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
         await connector.run_sync()
 
-        assert acl(site_db) == [("EntityType.GROUP", "grp-dev"), ("EntityType.USER", "sync@acme.com")]
+        assert acl(site_db) == [("EntityType.GROUP", "grp-dev", None), ("EntityType.USER", "me", "sync@acme.com")]
 
     def test_the_connector_class_keeps_its_registration(self) -> None:
         # The helper exception lives in the same module; the builder decorator must still land on the connector.
@@ -2416,7 +2438,7 @@ class TestWhoMayBrowse:
 
         await connector.run_sync()
 
-        assert acl(site_db) == [("EntityType.GROUP", "grp-sd"), ("EntityType.GROUP", "grp-sw")]
+        assert acl(site_db) == [("EntityType.GROUP", "grp-sd", None), ("EntityType.GROUP", "grp-sw", None)]
 
     async def test_unreadable_application_roles_keep_the_access_of_a_project_granted_through_one(
         self, api, site_db, checkpoints, search
@@ -2425,12 +2447,12 @@ class TestWhoMayBrowse:
         browse_by_product_access(api, "jira-software")
         connector, _ = await ready_connector(site_db, checkpoints)
         await connector.run_sync()
-        assert acl(site_db) == [("EntityType.GROUP", "grp-sw")]
+        assert acl(site_db) == [("EntityType.GROUP", "grp-sw", None)]
 
         api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["boom"]}, status=500))
         await connector.run_sync()
 
-        assert acl(site_db) == [("EntityType.GROUP", "grp-sw")], "not granted to nobody while the roles are unknown"
+        assert acl(site_db) == [("EntityType.GROUP", "grp-sw", None)], "not granted to nobody while the roles are unknown"
 
     async def test_a_deactivated_user_named_in_the_scheme_gets_no_grant(self, api, site_db, checkpoints, search) -> None:
         stub_site(api)
@@ -2444,7 +2466,7 @@ class TestWhoMayBrowse:
 
         await connector.run_sync()
 
-        assert acl(site_db) == [("EntityType.GROUP", "grp-dev")]
+        assert acl(site_db) == [("EntityType.GROUP", "grp-dev", None)]
 
 
 class TestAccountTimezone:
@@ -2560,7 +2582,7 @@ class TestProjectsThatLeftTheSync:
         await connector.run_sync()
         await drain_notifications(connector)
 
-        assert "1" in tickets(site_db) and acl(site_db) == [("EntityType.GROUP", "grp-dev")]
+        assert "1" in tickets(site_db) and acl(site_db) == [("EntityType.GROUP", "grp-dev", None)]
         assert any(t.endswith("found selected projects under new keys") for t in titles(connector))
 
     async def test_roles_of_a_project_the_sync_no_longer_covers_are_removed(self, api, site_db, checkpoints, search) -> None:
@@ -2788,6 +2810,32 @@ class TestAttachmentMetByTwoWritersAtOnce:
             ).id
 
         assert await new_id() == await new_id() == new_record_id(CONNECTOR_ID, "attachment_902")
+
+
+
+async def _no_licence(connector_id: str | None) -> bool:
+    return True  # what the processor's licence gate answers for a company-wide connector with no key
+
+
+def _access_reads(api: AtlassianApiStub, *parts: str) -> list[str]:
+    return sorted({r.url.path for r in api.requests if any(part in r.url.path for part in parts)})
+
+
+class TestWithoutALicenceKey:
+    """The licence gate holds: the connector still syncs the content, and reads no access from the source."""
+
+    async def test_a_gated_sync_stores_the_issues_and_reads_no_access_from_jira(self, api, site_db, checkpoints, search) -> None:
+        stub_site(api)
+        search.add("ENG", None, {"issues": [issue(1, "2024-05-01T10:00:00.000+0000")]})
+        site_db.skips_permission_writes = _no_licence
+        connector, _ = await ready_connector(site_db, checkpoints)
+
+        await connector.run_sync()
+
+        assert len(tickets(site_db)) == 1
+        assert acl(site_db) == [], "the project carries no grant of its own"
+        assert site_db.user_groups == [] and site_db.app_roles == {}
+        assert _access_reads(api, "permissionscheme", "/role", "group/bulk", "issuesecurity") == []
 
 
 def missed_by_full_sync(db: CloudRecordsDb, graph: Any, stored: dict[str, str]) -> set[str]:  # noqa: ANN401
@@ -3477,3 +3525,293 @@ class TestAFullSyncKeepsWhatItCouldNotWrite:
 
         with pytest.raises(RuntimeError, match="graph unavailable"):
             await run_full_sync(connector, site_db)  # a failed sync is not followed by the unlink
+
+
+CUSTOM_TYPE = "com.atlassian.jira.plugin.system.customfieldtypes:"
+SITE_FIELDS = [
+    {"id": "customfield_10016", "name": "Story point estimate", "custom": True,
+     "schema": {"type": "number", "custom": CUSTOM_TYPE + "float"}},
+    {"id": "customfield_10050", "name": "Support level", "custom": True,
+     "schema": {"type": "option", "custom": CUSTOM_TYPE + "select"}},
+    {"id": "customfield_10060", "name": "Notes", "custom": True, "schema": {"type": "string", "custom": CUSTOM_TYPE + "textarea"}},
+]
+KEPT = {f"{CONNECTOR_ID}/customfield_10016": 8, f"{CONNECTOR_ID}/customfield_10050": "Gold"}
+
+
+def with_custom_fields(num: int, updated: str) -> dict[str, Any]:
+    found = issue(num, updated)
+    found["fields"].update({"customfield_10016": 8, "customfield_10050": {"value": "Gold"}, "customfield_10060": "long text"})
+    return found
+
+
+class TestCustomFields:
+    """Once records store attribute values, a sync asks Jira for the site's filterable custom fields with every
+    issue and keeps their values on the ticket."""
+
+    @pytest.fixture(autouse=True)
+    def _values_written(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.models import entities
+
+        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+
+    async def test_a_sync_asks_for_the_custom_fields_and_the_ticket_keeps_their_values(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        stub_site(api)
+        api.on("GET", f"{JIRA}/field", json_response(SITE_FIELDS))
+        search.add("ENG", None, {"issues": [with_custom_fields(1, "2024-05-01T10:00:00.000+0000")]})
+        connector, _ = await ready_connector(site_db, checkpoints)
+
+        await connector.run_sync()
+
+        issue_searches = [b for b in search.bodies if 'project = "ENG"' in b["jql"]]
+        assert issue_searches
+        for body in issue_searches:
+            assert {"customfield_10016", "customfield_10050"} <= set(body["fields"]), "the catalog fields are asked for"
+            assert "customfield_10060" not in body["fields"], "long text is left to text search"
+            assert len(body["fields"]) == len(set(body["fields"]))
+        assert getattr(tickets(site_db)["1"], "source_attributes", None) == KEPT
+
+    async def test_a_field_list_that_cannot_be_read_keeps_the_values_a_ticket_holds(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        stub_site(api)
+        api.on("GET", f"{JIRA}/field", json_response(SITE_FIELDS))
+        search.add("ENG", None, [
+            {"issues": [with_custom_fields(1, "2024-05-01T10:00:00.000+0000")]},
+            {"issues": [with_custom_fields(1, "2024-05-03T10:00:00.000+0000")]},
+        ])
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        assert tickets(site_db)["1"].source_attributes == KEPT
+
+        api.on("GET", f"{JIRA}/field", json_response({"errorMessages": ["down"]}, status=503))
+        await connector.run_sync()
+
+        assert tickets(site_db)["1"].version == 1, "the issue was written again"
+        assert tickets(site_db)["1"].source_attributes == KEPT, "an unread field list is not taken for empty fields"
+
+
+
+SPRINT_SCHEMA = "com.pyxis.greenhopper.jira:gh-sprint"
+ESTIMATE_SCHEMA = "com.pyxis.greenhopper.jira:jsw-story-points"
+FLOAT_SCHEMA = "com.atlassian.jira.plugin.system.customfieldtypes:float"
+
+
+def field_list(sprint_id: str, points_id: str, points_name: str, points_schema: str) -> list[dict[str, Any]]:
+    """GET /field as a Jira Cloud site answers it: system fields, then this site's custom ones.
+
+    Routed through ``json_response``: the stub takes a bare list as one answer per call.
+    """
+    return [
+        {"id": "summary", "key": "summary", "name": "Summary", "custom": False, "schema": {"type": "string", "system": "summary"}},
+        {"id": "labels", "key": "labels", "name": "Labels", "custom": False,
+         "schema": {"type": "array", "items": "string", "system": "labels"}},
+        {"id": "customfield_10019", "key": "customfield_10019", "name": "Rank", "custom": True,
+         "schema": {"type": "any", "custom": "com.pyxis.greenhopper.jira:gh-lexo-rank", "customId": 10019}},
+        {"id": sprint_id, "key": sprint_id, "name": "Sprint", "custom": True,
+         "schema": {"type": "array", "items": "json", "custom": SPRINT_SCHEMA, "customId": int(sprint_id.split("_")[1])}},
+        {"id": points_id, "key": points_id, "name": points_name, "custom": True,
+         "schema": {"type": "number", "custom": points_schema, "customId": int(points_id.split("_")[1])}},
+    ]
+
+
+def wont_do_issue(num: int, updated: str, sprint_id: str, points_id: str) -> dict[str, Any]:
+    """An issue closed as Won't Do, in two releases and two components, carried over from a closed sprint."""
+    ticket = issue(num, updated)
+    ticket["fields"].update({
+        "status": {"name": "Won't Do", "id": "10004", "statusCategory": {"id": 3, "key": "done", "colorName": "green", "name": "Done"}},
+        "resolution": {"id": "10001", "name": "Won't Do", "description": "This issue won't be actioned."},
+        "resolutiondate": "2026-10-29T12:00:00.000+0000",
+        "labels": ["backend", "q4-goal"],
+        "components": [{"id": "10000", "name": "API"}, {"id": "10001", "name": "Search"}],
+        "fixVersions": [
+            {"id": "10010", "name": "2.4.0", "released": False, "releaseDate": "2026-12-01"},
+            {"id": "10011", "name": "2.5.0", "released": False},
+        ],
+        sprint_id: [
+            {"id": 3, "name": "ENG Sprint 3", "state": "closed", "boardId": 1, "goal": "",
+             "startDate": "2026-10-01T09:00:00.000Z", "endDate": "2026-10-14T17:00:00.000Z",
+             "completeDate": "2026-10-14T16:30:00.000Z"},
+            {"id": 5, "name": "ENG Sprint 5", "state": "active", "boardId": 1, "goal": "Search beta",
+             "startDate": "2026-10-28T09:00:00.000Z", "endDate": "2026-11-11T17:00:00.000Z"},
+        ],
+        points_id: 5,
+    })
+    return ticket
+
+
+def plain_issue(num: int, updated: str, sprint_id: str, points_id: str) -> dict[str, Any]:
+    """An issue with none of them: Jira sends empty lists and nulls."""
+    ticket = issue(num, updated)
+    ticket["fields"].update({
+        "status": {"name": "To Do", "id": "10000", "statusCategory": {"id": 2, "key": "new", "colorName": "blue-gray", "name": "To Do"}},
+        "resolution": None, "labels": [], "components": [], "fixVersions": [], sprint_id: None, points_id: None,
+    })
+    return ticket
+
+
+class TestWorkStatusFields:
+    """State category, releases, components, labels, sprints and story points are kept from the search answer."""
+
+    @pytest.mark.parametrize(("sprint_id", "points_id", "points_name", "points_schema"), [
+        ("customfield_10020", "customfield_10016", "Story point estimate", ESTIMATE_SCHEMA),
+        ("customfield_10104", "customfield_10106", "Story Points", FLOAT_SCHEMA),
+    ])
+    async def test_a_sync_stores_them_from_this_sites_own_fields(
+        self, api, site_db, checkpoints, search, sprint_id, points_id, points_name, points_schema
+    ) -> None:
+        stub_site(api)
+        api.on("GET", f"{JIRA}/field", json_response(field_list(sprint_id, points_id, points_name, points_schema)))
+        search.add("ENG", None, {"issues": [
+            wont_do_issue(1, "2026-10-29T12:00:00.000+0000", sprint_id, points_id),
+            plain_issue(2, "2026-10-29T13:00:00.000+0000", sprint_id, points_id),
+        ]})
+        connector, _ = await ready_connector(site_db, checkpoints)
+
+        await connector.run_sync()
+
+        closed, plain = tickets(site_db)["1"], tickets(site_db)["2"]
+        assert closed.state_category == "cancelled"
+        assert closed.fix_versions == ["2.4.0", "2.5.0"]
+        assert closed.components == ["API", "Search"]
+        assert closed.labels == ["backend", "q4-goal"]
+        assert closed.iterations == ["ENG Sprint 5", "ENG Sprint 3"], "the active sprint first"
+        assert closed.story_points == 5.0
+        assert closed.to_arango_record()["stateCategory"] == "cancelled"
+        assert plain.state_category == "not_started"
+        assert (plain.fix_versions, plain.components, plain.labels, plain.iterations) == ([], [], [], [])
+        assert plain.story_points is None
+
+        asked = search.bodies[0]["fields"]
+        assert {"labels", "components", "fixVersions", "resolution", sprint_id, points_id} <= set(asked)
+        assert "*all" not in asked and "customfield_10019" not in asked
+
+    async def test_the_field_list_is_read_once_per_run_however_many_issues(self, api, site_db, checkpoints, search) -> None:
+        stub_site(api)
+        api.on("GET", f"{JIRA}/field", json_response(field_list("customfield_10020", "customfield_10016", "Story point estimate", ESTIMATE_SCHEMA)))
+        search.add("ENG", None, {"issues": [
+            plain_issue(n, f"2026-10-29T1{n}:00:00.000+0000", "customfield_10020", "customfield_10016") for n in range(1, 5)
+        ], "nextPageToken": "T2"})
+        search.add("ENG", "T2", {"issues": [plain_issue(5, "2026-10-29T15:00:00.000+0000", "customfield_10020", "customfield_10016")]})
+        connector, _ = await ready_connector(site_db, checkpoints)
+
+        await connector.run_sync()
+        await connector.run_sync()
+
+        assert len(tickets(site_db)) == 5
+        assert len(api.calls("GET", f"{JIRA}/field")) == 2, "one read per run, none per issue or page"
+        assert not [r for r in api.requests if r.url.path.startswith(f"{JIRA}/issue/")], "no issue is read on its own"
+
+    async def test_a_sprint_or_estimate_change_is_saved_on_the_next_sync(self, api, db, checkpoints, search) -> None:
+        api.on("GET", f"{JIRA}/field", json_response(field_list("customfield_10020", "customfield_10016", "Story point estimate", ESTIMATE_SCHEMA)))
+        search.add("ENG", None, [
+            {"issues": [plain_issue(1, "2026-10-29T12:00:00.000+0000", "customfield_10020", "customfield_10016")]},
+            {"issues": [wont_do_issue(1, "2026-10-30T12:00:00.000+0000", "customfield_10020", "customfield_10016")]},
+        ])
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._discover_work_field_ids()
+        await connector._sync_all_project_issues([project("ENG", "10000")], [], None)
+        assert db.records["1"].iterations == []
+
+        await connector._sync_all_project_issues([project("ENG", "10000")], [], None)
+
+        (updated,) = db.content_updates
+        assert updated.version == 1
+        assert db.records["1"].iterations == ["ENG Sprint 5", "ENG Sprint 3"]
+        assert db.records["1"].story_points == 5.0
+        assert db.records["1"].fix_versions == ["2.4.0", "2.5.0"]
+        assert db.records["1"].state_category == "cancelled"
+
+    async def test_an_unreadable_field_list_keeps_the_stored_sprints_and_points(self, api, db, checkpoints, search) -> None:
+        api.on("GET", f"{JIRA}/field", [
+            json_response(field_list("customfield_10020", "customfield_10016", "Story point estimate", ESTIMATE_SCHEMA)),
+            json_response({"errorMessages": ["Internal server error"]}, status=500),
+        ])
+        edited = plain_issue(1, "2026-10-30T12:00:00.000+0000", "customfield_10020", "customfield_10016")
+        edited["fields"]["labels"] = ["triaged"]
+        search.add("ENG", None, [
+            {"issues": [wont_do_issue(1, "2026-10-29T12:00:00.000+0000", "customfield_10020", "customfield_10016")]},
+            {"issues": [edited]},
+        ])
+        first, _ = await ready_connector(db, checkpoints)
+        await first._discover_work_field_ids()
+        await first._sync_all_project_issues([project("ENG", "10000")], [], None)
+
+        second, _ = await ready_connector(db, checkpoints)
+        await second._discover_work_field_ids()
+        await second._sync_all_project_issues([project("ENG", "10000")], [], None)
+
+        assert second._work_field_ids is None
+        assert db.records["1"].iterations == ["ENG Sprint 5", "ENG Sprint 3"], "unknown is not empty"
+        assert db.records["1"].story_points == 5.0
+        assert db.records["1"].labels == ["triaged"], "fields the search returned are still saved"
+
+    async def test_a_stored_ticket_the_typed_read_cannot_build_is_not_overwritten(
+        self, api, db, checkpoints, search,
+    ) -> None:
+        """The sprint field is unread, so the stored ticket must supply the sprints and points; the store answers None
+        for a ticket it cannot build. Written anyway, the update would clear them: the issue waits for a later read."""
+        api.on("GET", f"{JIRA}/field", [
+            json_response(field_list("customfield_10020", "customfield_10016", "Story point estimate", ESTIMATE_SCHEMA)),
+            json_response({"errorMessages": ["Internal server error"]}, status=500),
+        ])
+        edited = plain_issue(1, "2026-10-30T12:00:00.000+0000", "customfield_10020", "customfield_10016")
+        edited["fields"]["labels"] = ["triaged"]
+        search.add("ENG", None, [
+            {"issues": [wont_do_issue(1, "2026-10-29T12:00:00.000+0000", "customfield_10020", "customfield_10016")]},
+            {"issues": [edited]},
+        ])
+        first, _ = await ready_connector(db, checkpoints)
+        await first._discover_work_field_ids()
+        await first._sync_all_project_issues([project("ENG", "10000")], [], None)
+        db.typed_unbuildable.add("1")
+
+        second, _ = await ready_connector(db, checkpoints)
+        await second._discover_work_field_ids()
+        await second._sync_all_project_issues([project("ENG", "10000")], [], None)
+
+        assert db.records["1"].iterations == ["ENG Sprint 5", "ENG Sprint 3"]
+        assert db.records["1"].story_points == 5.0
+        assert db.records["1"].labels != ["triaged"], "the write waits until the stored ticket can be read"
+
+    async def test_a_field_created_between_runs_is_read_by_the_next_run(self, api, site_db, checkpoints, search) -> None:
+        stub_site(api)
+        without_points = [f for f in field_list("customfield_10020", "customfield_10016", "Story point estimate", ESTIMATE_SCHEMA)
+                          if f["id"] != "customfield_10016"]
+        api.on("GET", f"{JIRA}/field", [
+            json_response(without_points),
+            json_response(field_list("customfield_10020", "customfield_10016", "Story point estimate", ESTIMATE_SCHEMA)),
+        ])
+        search.add("ENG", None, [
+            {"issues": [plain_issue(1, "2026-10-29T12:00:00.000+0000", "customfield_10020", "customfield_10016")]},
+            {"issues": [wont_do_issue(1, "2026-10-30T12:00:00.000+0000", "customfield_10020", "customfield_10016")]},
+        ])
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        assert "customfield_10016" not in search.bodies[0]["fields"]
+
+        await connector.run_sync()
+
+        assert "customfield_10016" in search.bodies[-1]["fields"], "the same connector instance reads the new field"
+        assert tickets(site_db)["1"].story_points == 5.0
+
+    async def test_a_failed_read_keeps_the_last_good_field_list(self, api, site_db, checkpoints, search) -> None:
+        stub_site(api)
+        api.on("GET", f"{JIRA}/field", [
+            json_response(field_list("customfield_10020", "customfield_10016", "Story point estimate", ESTIMATE_SCHEMA)),
+            json_response({"errorMessages": ["Internal server error"]}, status=500),
+        ])
+        search.add("ENG", None, [
+            {"issues": [plain_issue(1, "2026-10-29T12:00:00.000+0000", "customfield_10020", "customfield_10016")]},
+            {"issues": [wont_do_issue(1, "2026-10-30T12:00:00.000+0000", "customfield_10020", "customfield_10016")]},
+        ])
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+
+        await connector.run_sync()
+
+        assert len(api.calls("GET", f"{JIRA}/field")) == 2
+        assert {"customfield_10020", "customfield_10016"} <= set(search.bodies[-1]["fields"])
+        assert tickets(site_db)["1"].iterations == ["ENG Sprint 5", "ENG Sprint 3"]
+        assert tickets(site_db)["1"].story_points == 5.0

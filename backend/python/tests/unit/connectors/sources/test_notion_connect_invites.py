@@ -39,13 +39,20 @@ if TYPE_CHECKING:
     from app.models.entities import User
 
 
+CONFIG_C1 = "/services/connectors/c1/config"
+
+
 class _Store:
     """An in-memory configuration store with the calls the per-user code makes."""
 
     def __init__(self) -> None:
         self.data: dict[str, object] = {}
+        # A connection saved for a connector whose config is gone undoes itself; c1's is there unless deleted.
+        self.connector_deleted = False
 
     async def get_config(self, key, *args, **kwargs) -> dict | None:
+        if key.endswith(CONFIG_C1) and not self.connector_deleted:
+            return self.data.get(key, {})
         return self.data.get(key)
 
     async def set_config(self, key, value, **kwargs) -> bool:
@@ -129,6 +136,17 @@ class TestRemovalAcrossProcesses:
         # ... and a sync that read the connection before that writes it back.
         assert await user_access.save_connection(store, "c1", stale) is False
         assert await user_access.get_connection(store, "c1", "u1") is None
+
+    async def test_a_connection_written_back_after_the_connector_delete_undoes_itself(self) -> None:
+        """A refresh that read the connection before the delete saves it after: no credential may outlive the connector."""
+        store = _Store()
+        stale = user_access.UserConnection(user_id="u1", email="a@acme.com", token="t", source_user_id="n1",
+                                           source_email="a@acme.com", workspace_id="ws", connected_at=100)
+        assert await user_access.save_connection(store, "c1", stale) is True
+        assert await delete_all_connections(store, "c1") is True
+        store.connector_deleted = True
+        assert await user_access.save_connection(store, "c1", stale) is False
+        assert user_access.connection_path("c1", "u1") not in store.data
 
     async def test_connecting_again_after_a_removal_is_kept(self) -> None:
         store = _Store()

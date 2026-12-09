@@ -8,6 +8,7 @@ that import telemetry, so importing it from there would cycle.
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # annotations only: nothing is imported at run time
+    from app.config.configuration_service import ConfigurationService
     from app.config.providers.postgres_store import PostgresKeyValueStore
 
 # Used when TELEMETRY_COLLECTION_FLAG is unset.
@@ -17,9 +18,17 @@ TELEMETRY_DEFAULT_ENABLED = True
 # same preview as ``argsPreview``, which the chat shows as it is.
 TOOL_ARGS_PREVIEW_CHARS = 2000
 
+# Request filter keys a build adds besides the standard ones. Like the selection keys they keep their case, are never
+# read as metadata terms, and reach ``extra_request_scopes`` as the request carried them. None here.
+EXTRA_REQUEST_FILTER_KEYS: tuple[str, ...] = ()
+
 # Extra migration module directories, relative to ``backend/`` (e.g. ``"db/extra/usage"``), added to the
 # ones under ``backend/db/versions/``. Read by ``backend/db`` by file path: keep this module import-free.
 EXTRA_MIGRATION_LOCATIONS: list[str] = []
+
+# One more family of server-set bounds, ANDed on every hit like a saved agent's, a project's and a connected app's.
+# Filter key -> what it lists (``apps``, ``recordGroups`` or ``records``); the family is the keys of one build. None here.
+EXTRA_BOUND_FILTER_KEYS: dict[str, str] = {}
 
 
 def structured_logging_provider() -> object:
@@ -88,3 +97,30 @@ async def kv_list_keys(store: "PostgresKeyValueStore[bytes]", directory: str) ->
 async def kv_copy_prepare(store: "PostgresKeyValueStore[bytes]", key: str, value: bytes) -> None:
     """Runs before ``app.scripts.kv_redis_to_postgres`` writes ``value`` to ``key`` (and before its rolled-back check of that write),
     bound to the org ``kv_key_org`` names. This build's store admits every entry the login may write, so it does nothing."""
+
+
+async def save_config_record(config_service: "ConfigurationService", key: str, value: object) -> bool:
+    """Saves a config record with no lifetime that is written again whenever it changes (a person's or an instance's
+    tool rules, ``app.agents.agent_loop.tool_approvals``). ``True`` once it is stored. Here ``set_config`` replaces it."""
+    return bool(await config_service.set_config(key, value, keep_in_cache=False))
+
+
+def extra_embed_call_sites() -> tuple[tuple[str, str, str, str | None], ...]:
+    """Embedding call sites this build adds to ``embed_call_sites.CALL_SITES``: ``(site, kind, reason, debit_kind)``, the site
+    named ``<path under app/>::<qualified function>``, the kind ``"admit"``, ``"debit"`` or ``"exempt"``, and ``debit_kind``
+    (``"index"`` or ``"query"``) for a debit, else ``None``. Plain tuples so this module stays import-free. Here there are none."""
+    return ()
+
+
+def worker_config_service(base: object) -> object:
+    """The configuration service the parsing and extraction services read settings through, built on ``base`` (their
+    ``ConfigurationService``). These services answer requests for an org, so a build whose settings are kept per org
+    returns a service that reads the requesting org's. Typed ``object`` so this module stays import-free. Here settings
+    belong to the whole install, so it is ``base``."""
+    return base
+
+
+def extra_reason_writers() -> tuple[tuple[str, str, str, int], ...]:
+    """Writers of a record's ``reason`` that this build has besides the shared ones listed in
+    ``tests/unit/test_wait_reason_writers.py``: (file under ``app/``, form, value written, how many). None here."""
+    return ()

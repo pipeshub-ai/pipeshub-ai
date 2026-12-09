@@ -31,6 +31,7 @@ STAGE_STATE_PROPERTIES = frozenset({
 
 #: The record schema's property names: the previous release's, and the ones this release only accepts.
 RECORD_PROPERTIES = frozenset({
+    "deferralPending", "strandRepublish", "waitingMarker",   # the stranded sweep's seeks of waits that are pending and of uploads it may re-send (set with the wait or the restore/push)
     "incarnationId",      # names the life of the vertex; identity, not pipeline state. Minted at insert, changed only by a restore
     "accessRule", "connectorId", "connectorName", "contentRev", "createdAtTimestamp", "definition",
     "deleteBatchId", "deleteSource", "deletedAtTimestamp", "deletedByUserId", "duplicateReconcileAttempts",
@@ -44,7 +45,7 @@ RECORD_PROPERTIES = frozenset({
     "lastRepublishedAt", "lastSyncTimestamp", "md5Checksum", "mimeType", "orgId", "origin", "parentNodeId",
     "parseNowAt", "parseNowReason", "parseNowRev", "parseNowStatus", "parsingStatus", "previewRenderable",
     "processingStartedAt", "propsGen", "propsSet", "propsSrc", "propsVer", "purgeAttempts", "purgeLastError",
-    "pushOrigin", "queuedAtTimestamp", "rateLimitedSince", "reason", "recordGroupId", "recordName",
+    "purgeLastFailedAt", "pushOrigin", "queuedAtTimestamp", "rateLimitedSince", "reason", "recordGroupId", "recordName",
     "recordProps", "recordType", "republishCount", "restoredAtTimestamp", "retryNotBefore",
     "rootRecordGroupId", "rowCount", "secretsRedacted", "sizeInBytes", "sourceCreatedAtTimestamp",
     "sourceLastModifiedTimestamp", "sourceTables", "sourceTimestampOrigin", "storageDocumentId",
@@ -75,6 +76,9 @@ RECORD_PROPERTIES = frozenset({
     # chat upload's uploader and send state with the agent harness on, an edition's source metadata reader), so
     # with them off a record still validates against the previous release's schema.
     "awaitingSend", "editionFields", "uploadConversationId", "uploaderAgentKey", "uploaderKind", "uploaderUserId",
+    # A source's own fields (custom fields) by attribute catalog key, as JSON text: record content, not pipeline state.
+    # This release accepts it and writes none (entities.SOURCE_ATTRIBUTES_WRITE is off); the next one writes it.
+    "sourceAttributes",
 })
 
 

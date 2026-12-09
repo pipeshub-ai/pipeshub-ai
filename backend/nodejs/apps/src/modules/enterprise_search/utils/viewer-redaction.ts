@@ -30,6 +30,7 @@
 import { withheldCitation } from '../../agent-harness/projection/citation-access';
 import { sharedNotFound } from '../../agent-harness/projection/audiences';
 import { LIVE_RECORD_ID_PREFIX } from '../../agent-harness/projection/citation-source';
+import { parseSourcesRead } from '../../agent-harness/domain/sources-read';
 import { AuthTokenService } from '../../../libs/services/authtoken.service';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
@@ -75,8 +76,10 @@ export const ANSWER_UNCONFIRMED = {
   redacted: true,
   reason: 'access_check_unavailable',
 } as const;
-const ANSWER_LOST_TEXT = 'This answer used content you can no longer access.';
-const ANSWER_UNCONFIRMED_TEXT = "We couldn't confirm your access. Try again.";
+const ANSWER_LOST_TEXT =
+  "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.";
+const ANSWER_UNCONFIRMED_TEXT =
+  "We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.";
 // One request asks for every record id of a read, up to this many: the query service resolves the
 // reader and their grants once and splits the ids itself.
 export const ACCESS_CHECK_BATCH = 10_000;
@@ -136,6 +139,29 @@ const inParallel = async <T, R>(
 };
 
 /**
+ * Calls `fire` once `Date.now()` has reached `deadline` (epoch ms); returns what cancels it. A timer can fire a
+ * millisecond before `Date.now()` reaches its mark (the two read different clocks), and a read that gave up then
+ * would let the next read of the same deadline ask once more: it is armed again for what is left.
+ */
+const whenPassed = (deadline: number, fire: () => void): (() => void) => {
+  let timer: NodeJS.Timeout | undefined;
+  const arm = (): void => {
+    timer = setTimeout(
+      () => {
+        if (Date.now() >= deadline) fire();
+        else arm();
+      },
+      // Node runs a delay past 2^31 - 1 ms after 1 ms: a far deadline would re-arm every millisecond.
+      Math.min(2 ** 31 - 1, Math.max(0, deadline - Date.now())),
+    );
+  };
+  arm();
+  return () => {
+    clearTimeout(timer);
+  };
+};
+
+/**
  * `work`, or `AccessCheckDeadline` once `deadline` (epoch ms) has passed, whichever comes first. A store read is held
  * to it too: one that is not connected holds a read until its own timeout (Mongoose's, 10 s), far past any read's.
  */
@@ -143,19 +169,16 @@ export const beforeDeadline = async <T>(
   deadline: number,
   work: Promise<T>,
 ): Promise<T> => {
-  let timer: NodeJS.Timeout | undefined;
+  let cancel = (): void => {};
   const expired = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(
-      () => {
-        reject(new AccessCheckDeadline());
-      },
-      Math.max(0, deadline - Date.now()),
-    );
+    cancel = whenPassed(deadline, () => {
+      reject(new AccessCheckDeadline());
+    });
   });
   try {
     return await Promise.race([work, expired]);
   } finally {
-    clearTimeout(timer);
+    cancel();
   }
 };
 
@@ -191,6 +214,8 @@ export interface Readable {
   unsettled?: Set<string>;
   /** Nothing is put to the query service in this read: what it has not settled stays unknown. Its reader is no one. */
   askNoOne?: true;
+  /** Put to the query service in this read and not answered yet: a check running beside it waits for that answer. */
+  pending?: Map<string, Promise<Readable>>;
 }
 
 export const newReadable = (): Readable => ({
@@ -302,6 +327,82 @@ export const readableRecordIds = async (
   webUrls: string[] = [],
   known: Readable = newReadable(),
   timeoutMs = 15000,
+): Promise<Readable> => {
+  // Checks of one read run side by side (a page's own and the rows before it): an id one of them is asking already
+  // is not asked again; the other waits for its answer, but no longer than its own deadline.
+  const deadline = Math.min(
+    Date.now() + timeoutMs,
+    known.deadline ?? Number.POSITIVE_INFINITY,
+  );
+  const pending = known.pending ?? new Map<string, Promise<Readable>>();
+  known.pending = pending;
+  const keys = [
+    ...recordIds.filter(Boolean).map((i) => `i:${i}`),
+    ...webUrls.filter(Boolean).map((u) => `u:${u}`),
+  ];
+  const waits = [
+    ...new Set(
+      keys.flatMap((k) => {
+        const asking = pending.get(k);
+        return asking === undefined ? [] : [asking];
+      }),
+    ),
+  ];
+  const notPending = keys.filter((k) => !pending.has(k));
+  const mine = notPending.filter(
+    (k) => !known.asked.has(k) && known.unsettled?.has(k) !== true,
+  );
+  const asking = askReadable(
+    appConfig,
+    viewer,
+    notPending.filter((k) => k.startsWith('i:')).map((k) => k.slice(2)),
+    notPending.filter((k) => k.startsWith('u:')).map((k) => k.slice(2)),
+    known,
+    timeoutMs,
+  );
+  for (const k of mine) pending.set(k, asking);
+  try {
+    const out = await asking;
+    if (waits.length === 0) return out;
+    if (!(await settledBy(Promise.all(waits), deadline))) {
+      // What the other check still asks is unknown to this call, which nothing treats as readable.
+      return { ...known, failed: true };
+    }
+    return {
+      ...known,
+      failed: out.failed === true || keys.some((k) => known.unsettled?.has(k)),
+    };
+  } finally {
+    for (const k of mine) if (pending.get(k) === asking) pending.delete(k);
+  }
+};
+
+/** Whether `work` settled by `deadline`; it keeps running either way. */
+const settledBy = async (
+  work: Promise<unknown>,
+  deadline: number,
+): Promise<boolean> => {
+  if (!Number.isFinite(deadline)) return work.then(() => true);
+  let cancel = (): void => {};
+  const late = new Promise<false>((resolve) => {
+    cancel = whenPassed(deadline, () => {
+      resolve(false);
+    });
+  });
+  try {
+    return await Promise.race([work.then(() => true as const), late]);
+  } finally {
+    cancel();
+  }
+};
+
+const askReadable = async (
+  appConfig: AppConfig,
+  viewer: Viewer,
+  recordIds: string[],
+  webUrls: string[],
+  known: Readable,
+  timeoutMs: number,
 ): Promise<Readable> => {
   const unsettled = known.unsettled ?? new Set<string>();
   known.unsettled = unsettled;
@@ -633,6 +734,8 @@ const withoutRunIds = (
   view: Record<string, unknown>,
 ): Record<string, unknown> => {
   delete view.runId;
+  // The records the asker's run read name what the reader may not open.
+  delete view.sourcesRead;
   if (Array.isArray(view.feedback))
     view.feedback = view.feedback.map((entry) => withoutKeys(entry, ['runId']));
   if (Array.isArray(view.parts))
@@ -742,11 +845,30 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       : undefined;
   };
 
+  // What another person's run read, cited or not: the answer may state any of it (`SourcesRead`).
+  const readOf = (m: M): { ids: string[]; unknown: boolean } => {
+    if (!isAnswer(m) || !isOthers(m)) return { ids: [], unknown: false };
+    const stored = (m as { sourcesRead?: unknown }).sourcesRead;
+    if (stored === undefined || stored === null)
+      return { ids: [], unknown: false };
+    const read = parseSourcesRead(stored);
+    if (read === undefined) return { ids: [], unknown: true };
+    // A live item's temporary id names no record the query service can decide.
+    const live = read.recordIds.some((id) =>
+      id.startsWith(LIVE_RECORD_ID_PREFIX),
+    );
+    return {
+      ids: read.recordIds.filter((id) => !id.startsWith(LIVE_RECORD_ID_PREFIX)),
+      unknown: live || !read.complete,
+    };
+  };
+
   // One batched check for every record the viewer is shown a reference to.
   const readable = await readableRecordIds(
     appConfig,
     viewer,
     checked.flatMap((m) => [
+      ...readOf(m).ids,
       ...(decided(m) ? [] : (m.citations ?? []).map(recordIdOf)),
       ...(m.attachments ?? []).map((a) => a?.recordId),
       ...(m.referenceData ?? []).flatMap((e) => {
@@ -777,11 +899,22 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     let unknown = false;
     // Rows can reach this view already shaped for the reader (the detail names a question's sources first), with
     // what they can't open replaced by a marker: the source is still there, and still unreadable to them.
-    const denied =
+    let denied =
       (m.referenceData ?? []).some(isMarker) ||
       filterLists(m.appliedFilters).some(([, l]) => l.some(isMarker));
     for (const c of m.citations ?? []) {
       if (c === null) continue;
+      // The harness's check ran and withheld it: the reader may not open its source, a settled answer. When
+      // that check could not be made, every citation is withheld and the read says so (`checkFailed`).
+      if (decided(m) && alreadyWithheld(c) && opts.checkFailed !== true) {
+        // One whose source nothing verifies (a live item with no indexed copy) leaves the answer unconfirmed.
+        if (
+          (c.citationData as { unverifiable?: unknown }).unverifiable === true
+        )
+          unknown = true;
+        else denied = true;
+        continue;
+      }
       // The harness's check shows every page; its address is still judged here, as on any other message.
       if (decided(m) && !alreadyWithheld(c) && !isPage(metaOf(c))) continue;
       // The owner's own live reads are theirs, as C-6 leaves them; another reader's are unconfirmed without the harness's check.
@@ -810,6 +943,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     }
     for (const [, l] of filterLists(m.appliedFilters))
       ids.push(...l.flatMap(refIds));
+    const read = readOf(m);
+    ids.push(...read.ids);
+    if (read.unknown) unknown = true;
     return { ids, urls, unknown, denied };
   };
   // Turns: a question that opens one, up to the next. A turn's rows go with its hidden answer

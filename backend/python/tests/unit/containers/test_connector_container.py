@@ -9,6 +9,7 @@ Covers:
   data store, schema, run_all_team_migration, non-arangodb early return
 """
 
+import asyncio
 import os
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -452,6 +453,9 @@ class TestAllTeamMigration:
 _BACKGROUND = {
     "links": "run_record_link_migration",
     "folders": "run_folder_mime_type_migration",
+    "artifacts": "run_artifact_deleted_at_backfill",
+    "teams": "run_dangling_team_edges_migration",
+    "agents": "run_agent_org_id_backfill",
     "hierarchy": "run_hierarchy_backfill_migration",
     "redundant": "run_redundant_group_edges_migration",
     "repos": "run_local_repo_browse_migration",
@@ -487,7 +491,7 @@ class TestBackgroundGraphMigrations:
 
         assert await _kh_graph_migrations(MagicMock(), MagicMock(), MagicMock(), kb_apps_done=True) is True
 
-        assert migrations["tried"] == ["links", "folders", "hierarchy", "redundant", "repos", "listing", "order"]
+        assert migrations["tried"] == ["links", "folders", "artifacts", "teams", "agents", "hierarchy", "redundant", "repos", "listing", "order"]
         migrations["sleep"].assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -502,7 +506,7 @@ class TestBackgroundGraphMigrations:
 
         assert await _kh_graph_migrations(MagicMock(), MagicMock(), MagicMock(), kb_apps_done=True) is True
 
-        assert migrations["tried"] == ["links", "folders", "links", "hierarchy", "redundant", "repos", "listing", "order"]
+        assert migrations["tried"] == ["links", "folders", "artifacts", "teams", "agents", "links", "hierarchy", "redundant", "repos", "listing", "order"]
         migrations["sleep"].assert_awaited_once_with(KH_MIGRATION_RETRY_SECONDS)
 
     @pytest.mark.asyncio
@@ -530,7 +534,7 @@ class TestBackgroundGraphMigrations:
 
         assert await _kh_graph_migrations(MagicMock(), MagicMock(), MagicMock(), kb_apps_done=False) is False
 
-        assert migrations["tried"] == ["links", "folders"]
+        assert migrations["tried"] == ["links", "folders", "artifacts", "teams", "agents"]
 
     @pytest.mark.asyncio
     @patch.dict(os.environ, {"DATA_STORE": "neo4j"})
@@ -563,6 +567,57 @@ class TestBackgroundGraphMigrations:
             module._kh_scope_tasks.difference_update(started)
 
     @pytest.mark.asyncio
+    async def test_the_departments_step_is_retried_on_its_own_until_it_succeeds(self, migrations) -> None:
+        from app.containers.connector import (
+            KH_MIGRATION_RETRY_SECONDS,
+            _departments_background,
+        )
+
+        outcomes = iter([{"success": False, "error": "1 org(s) failed"}, {"success": False, "error": "1 org(s) failed"}, _DONE])
+        with patch("app.containers.connector.run_departments_migration", AsyncMock(side_effect=lambda **_k: next(outcomes))) as step:
+            await _departments_background(MagicMock(), MagicMock(), MagicMock())
+
+        assert step.await_count == 3
+        assert [c.args for c in migrations["sleep"].await_args_list] == [(KH_MIGRATION_RETRY_SECONDS,), (2 * KH_MIGRATION_RETRY_SECONDS,)]
+        assert migrations["tried"] == [], "no knowledge hub step runs or waits on it"
+
+    @pytest.mark.asyncio
+    async def test_a_departments_step_that_keeps_failing_holds_back_no_knowledge_hub_step(self, migrations) -> None:
+        from app.containers.connector import _kh_graph_migrations
+
+        with patch("app.containers.connector.run_departments_migration", AsyncMock(return_value={"success": False, "error": "x"})) as step:
+            assert await _kh_graph_migrations(MagicMock(), MagicMock(), MagicMock(), kb_apps_done=True) is True
+
+        step.assert_not_awaited()
+        assert migrations["tried"] == ["links", "folders", "artifacts", "teams", "agents", "hierarchy", "redundant", "repos", "listing", "order"]
+
+    @pytest.mark.asyncio
+    @patch.dict(os.environ, {"DATA_STORE": "neo4j"})
+    @patch("app.containers.connector.Health.system_health_check", new_callable=AsyncMock)
+    @patch("app.containers.connector.run_kb_apps_migration", new_callable=AsyncMock)
+    @patch("app.containers.connector.run_all_team_migration", new_callable=AsyncMock)
+    async def test_the_startup_runs_the_departments_step_as_a_task_of_its_own(self, mock_all_team, mock_kb_apps, mock_health) -> None:
+        import asyncio
+
+        from app.containers import connector as module
+
+        container, _logger, _config = _make_mock_container()
+        mock_all_team.return_value = _DONE
+        mock_kb_apps.return_value = _DONE
+        before = set(module._kh_scope_tasks)
+        with patch.object(module, "_departments_background", AsyncMock()) as departments, \
+                patch.object(module, "_kh_listing_background", AsyncMock()), patch.object(module, "_kh_plan_keeper", AsyncMock()):
+            assert await asyncio.wait_for(initialize_container(container), timeout=5) is True
+            await asyncio.sleep(0)
+        started = module._kh_scope_tasks - before
+        try:
+            departments.assert_awaited_once()      # started with the others, awaited by no one of them
+        finally:
+            for task in started:
+                task.cancel()
+            module._kh_scope_tasks.difference_update(started)
+
+    @pytest.mark.asyncio
     async def test_the_listing_steps_wait_for_the_local_repository_step(self, migrations) -> None:
         """The listing state is stamped from the edges the repository step writes: it must not run before that step has."""
         from app.containers.connector import _kh_graph_migrations
@@ -572,7 +627,7 @@ class TestBackgroundGraphMigrations:
 
         assert await _kh_graph_migrations(MagicMock(), MagicMock(), MagicMock(), kb_apps_done=True) is True
 
-        assert migrations["tried"] == ["links", "folders", "hierarchy", "redundant", "repos", "repos", "listing", "order"]
+        assert migrations["tried"] == ["links", "folders", "artifacts", "teams", "agents", "hierarchy", "redundant", "repos", "repos", "listing", "order"]
 
     @pytest.mark.asyncio
     async def test_the_local_repository_step_is_given_the_publisher(self, migrations) -> None:
@@ -616,3 +671,51 @@ class TestBackgroundGraphMigrations:
         assert callable(seen["publish_membership"])
         await seen["publish_membership"]([{"eventType": "x"}])
         container.kafka_service.return_value.publish_events.assert_awaited_once_with(Topic.RECORD_EVENTS.value, [{"eventType": "x"}])
+
+
+class TestKhPlanKeeper:
+    """The keeper builds, for each org, what the listings keep per connector between requests (``kh_warm_classes``), on a backend that keeps it, at start and on
+    each pass; a backend that offers neither that nor plan samples starts no keeper."""
+
+    @staticmethod
+    def _store(*, classes: bool) -> object:
+        from app.core.org_context import current_org_id
+        from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+        orgs: list[str] = []
+
+        async def warm(self: object) -> int:
+            orgs.append(current_org_id())
+            return 1
+
+        attrs = {"get_knowledge_hub_warm_samples": IGraphDBProvider.get_knowledge_hub_warm_samples, "kh_refresh_plans": AsyncMock(return_value=0),
+                 "get_all_orgs": AsyncMock(return_value=[{"_key": "a" * 24}, {"_key": "b" * 24}]),
+                 "kh_warm_classes": warm if classes else IGraphDBProvider.kh_warm_classes}
+        store = type("Store", (), attrs)()
+        store.orgs = orgs
+        return store
+
+    @pytest.mark.asyncio
+    async def test_each_pass_warms_every_org_s_listing_classes(self, monkeypatch) -> None:
+        import app.containers.connector as module
+
+        store = self._store(classes=True)
+        passes = []
+
+        async def sleep(_s: float) -> None:
+            passes.append(list(store.orgs))
+            if len(passes) == 2:
+                raise asyncio.CancelledError
+
+        monkeypatch.setattr(module.asyncio, "sleep", sleep)
+        with pytest.raises(asyncio.CancelledError):
+            await module._kh_plan_keeper(store, MagicMock(), MagicMock())
+        assert passes == [["a" * 24, "b" * 24], ["a" * 24, "b" * 24] * 2]
+
+    @pytest.mark.asyncio
+    async def test_a_backend_that_keeps_nothing_starts_no_keeper(self) -> None:
+        import app.containers.connector as module
+
+        store = self._store(classes=False)
+        await asyncio.wait_for(module._kh_plan_keeper(store, MagicMock(), MagicMock()), timeout=5)
+        store.get_all_orgs.assert_not_called()

@@ -1,9 +1,12 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
 import { apiClient } from '@/lib/api';
-import { SkillsApi, isCandidateGoneError, isSkillConflictError } from '../api';
+import { processError } from '@/lib/api/api-error';
+import { SkillsApi, isCandidateGoneError, isSkillConflictError, skillInUseOf } from '../api';
 import type { SkillWritePayload } from '../types';
 
-vi.mock('@/lib/api', () => ({
+vi.mock('@/lib/api', async () => ({
+  isProcessedError: (await vi.importActual<typeof import('@/lib/api/api-error')>('@/lib/api/api-error')).isProcessedError,
   apiClient: {
     get: vi.fn(),
     post: vi.fn(),
@@ -90,7 +93,10 @@ describe('SkillsApi', () => {
       const payload: SkillWritePayload = { name: 'ignored', description: 'd2', body: 'b2' };
       mockedPut.mockResolvedValueOnce({ data: { name: 'pdf-extractor' } });
       await SkillsApi.updateSkill('pdf-extractor', payload);
-      expect(mockedPut).toHaveBeenCalledWith(`${BASE_URL}/pdf-extractor`, payload, { headers: {} });
+      expect(mockedPut).toHaveBeenCalledWith(`${BASE_URL}/pdf-extractor`, payload, {
+        headers: {},
+        suppressErrorToast: isSkillConflictError,
+      });
     });
 
     it('sends If-Match when the caller supplies the last-seen updatedAt', async () => {
@@ -99,6 +105,7 @@ describe('SkillsApi', () => {
       await SkillsApi.updateSkill('pdf-extractor', payload, 1710000000000);
       expect(mockedPut).toHaveBeenCalledWith(`${BASE_URL}/pdf-extractor`, payload, {
         headers: { 'If-Match': '1710000000000' },
+        suppressErrorToast: isSkillConflictError,
       });
     });
 
@@ -111,30 +118,81 @@ describe('SkillsApi', () => {
   });
 
   describe('isSkillConflictError', () => {
-    it('detects a 409 whose body carries currentUpdatedAt', () => {
+    it('detects a concurrent edit in the error envelope (details.currentUpdatedAt)', () => {
       expect(
-        isSkillConflictError({
-          response: { status: 409, data: { detail: { currentUpdatedAt: 99, currentVersion: '1.0.3' } } },
-        }),
+        isSkillConflictError(
+          refused(409, {
+            error: {
+              code: 'HTTP_CONFLICT',
+              message: 'This skill was changed by someone else.',
+              requestId: 'req-1',
+              details: { currentUpdatedAt: 99, currentVersion: '1.0.3' },
+            },
+          }),
+        ),
       ).toBe(true);
     });
 
-    it('ignores 409s from in-use deletes or name clashes', () => {
-      expect(
-        isSkillConflictError({
-          response: { status: 409, data: { detail: { usedByAgents: [{ id: 'a1' }] } } },
-        }),
-      ).toBe(false);
-      expect(
-        isSkillConflictError({
-          response: { status: 409, data: { detail: "Skill 'pdf-extractor' already exists" } },
-        }),
-      ).toBe(false);
+    it("detects it in the skills service's own body, as servers before the envelope relay it", () => {
+      expect(isSkillConflictError(refused(409, { detail: { currentUpdatedAt: 99, currentVersion: '1.0.3' } }))).toBe(true);
     });
 
-    it('ignores non-409 failures', () => {
-      expect(isSkillConflictError({ response: { status: 404, data: { detail: { currentUpdatedAt: 1 } } } })).toBe(false);
+    it('reads the error apiClient actually rejects with', () => {
+      const rejected = (detail: unknown) =>
+        processError(
+          new AxiosError('Request failed', 'ERR_BAD_REQUEST', undefined, undefined, {
+            status: 409,
+            statusText: 'Conflict',
+            data: { detail },
+            headers: {},
+            config: {} as never,
+          }) as never,
+        );
+      expect(isSkillConflictError(rejected({ message: 'changed', currentUpdatedAt: 99 }))).toBe(true);
+      expect(isSkillConflictError(rejected("Skill 'pdf-extractor' already exists"))).toBe(false);
+    });
+
+    it('ignores 409s from in-use deletes or name clashes', () => {
+      expect(isSkillConflictError(refused(409, { error: { message: 'In use', details: { usedByAgents: [] } } }))).toBe(false);
+      expect(isSkillConflictError(refused(409, { error: { message: 'Skill name is unavailable' } }))).toBe(false);
+      expect(isSkillConflictError(refused(409, { detail: 'Skill name is unavailable' }))).toBe(false);
+    });
+
+    it('ignores non-409 failures and values that are not API errors', () => {
+      expect(isSkillConflictError(refused(404, { detail: { currentUpdatedAt: 1 } }))).toBe(false);
+      expect(isSkillConflictError({ response: { status: 409, data: { detail: { currentUpdatedAt: 1 } } } })).toBe(false);
       expect(isSkillConflictError(null)).toBe(false);
+    });
+  });
+
+  describe('skillInUseOf', () => {
+    const inUse = {
+      usedByAgents: [{ id: 'ag-1', name: 'Payroll' }, { id: 'ag-2' }],
+      requiredBySkills: [],
+      otherAgentCount: 1,
+      otherSkillCount: 0,
+    };
+
+    it('reads who uses the skill from the envelope, counting agents it may not name', () => {
+      expect(skillInUseOf(refused(409, { error: { message: 'In use', details: inUse } }))).toEqual({
+        usedByAgents: [{ id: 'ag-1', name: 'Payroll' }],
+        requiredBySkills: [],
+        otherAgentCount: 2,
+        otherSkillCount: 0,
+      });
+    });
+
+    it("reads it from the skills service's own body on servers before the envelope", () => {
+      expect(skillInUseOf(refused(409, { detail: { message: 'In use', ...inUse, requiredBySkills: ['deploy'] } }))).toMatchObject({
+        usedByAgents: [{ id: 'ag-1', name: 'Payroll' }],
+        requiredBySkills: ['deploy'],
+      });
+    });
+
+    it('is null for any other failure', () => {
+      expect(skillInUseOf(refused(409, { error: { message: 'x', details: { currentUpdatedAt: 1 } } }))).toBeNull();
+      expect(skillInUseOf(refused(403, { error: { message: 'x', details: inUse } }))).toBeNull();
+      expect(skillInUseOf(new Error('x'))).toBeNull();
     });
   });
 
@@ -142,13 +200,19 @@ describe('SkillsApi', () => {
     it('defaults detach to false when unset', async () => {
       mockedDelete.mockResolvedValueOnce({ data: { status: 'success' } });
       await SkillsApi.deleteSkill('pdf-extractor');
-      expect(mockedDelete).toHaveBeenCalledWith(`${BASE_URL}/pdf-extractor`, { params: { detach: false } });
+      expect(mockedDelete).toHaveBeenCalledWith(`${BASE_URL}/pdf-extractor`, {
+        params: { detach: false },
+        suppressErrorToast: expect.any(Function),
+      });
     });
 
     it('forwards detach=true when the caller confirmed unassignment', async () => {
       mockedDelete.mockResolvedValueOnce({ data: { status: 'success' } });
       await SkillsApi.deleteSkill('pdf-extractor', true);
-      expect(mockedDelete).toHaveBeenCalledWith(`${BASE_URL}/pdf-extractor`, { params: { detach: true } });
+      expect(mockedDelete).toHaveBeenCalledWith(`${BASE_URL}/pdf-extractor`, {
+        params: { detach: true },
+        suppressErrorToast: expect.any(Function),
+      });
     });
   });
 
@@ -309,3 +373,10 @@ describe('SkillsApi', () => {
     });
   });
 });
+
+/** What `apiClient` rejects with when the server answers `status` with `data`. */
+function refused(status: number, data: unknown) {
+  const config = { headers: new AxiosHeaders() } as InternalAxiosRequestConfig;
+  const response = { status, statusText: '', data, headers: {}, config };
+  return processError(new AxiosError(`Request failed with status code ${status}`, 'ERR_BAD_REQUEST', config, null, response));
+}

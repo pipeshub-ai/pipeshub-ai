@@ -15,6 +15,8 @@ from app.services.parsing.interface import (
     ParseErrorCode,
     ParseResult,
 )
+from app.services.parsing.text_fallback import INDEXING_NOTE_KEY
+from app.utils.user_errors import unreadable_pages_note
 
 logger = logging.getLogger(__name__)
 
@@ -53,10 +55,11 @@ class OCRParser:
                 f"Unsupported OCR provider: '{provider_name}'",
             )
 
-        return ParseResult(
-            block_container=block_containers,
-            metadata={"ocr_provider": provider_name, "record_name": record_name},
-        )
+        metadata: dict[str, Any] = {"ocr_provider": provider_name, "record_name": record_name}
+        unreadable = ocr_result.get("unreadable_pages")
+        if unreadable:
+            metadata[INDEXING_NOTE_KEY] = unreadable_pages_note(unreadable)
+        return ParseResult(block_container=block_containers, metadata=metadata)
 
     async def _process_vlm_ocr_result(
         self, ocr_result: dict, record_name: str

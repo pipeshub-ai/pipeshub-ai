@@ -112,13 +112,13 @@ class TestInitializeEmbeddingModel:
         assert result[0] is mock_embed
 
     @pytest.mark.asyncio
-    async def test_no_model_found_raises(self, mock_request):
+    async def test_no_model_found_is_a_settings_error(self, mock_request):
         configs = [{"provider": "openai", "isDefault": False}]
         with patch(f"{MODULE}.get_embedding_model", return_value=None):
             from app.api.routes.health import initialize_embedding_model
-            with pytest.raises(HTTPException) as exc_info:
+            from app.utils.aimodels import ModelSettingsError
+            with pytest.raises(ModelSettingsError, match="embedding model's settings"):
                 await initialize_embedding_model(mock_request, configs)
-            assert exc_info.value.status_code == 500
 
     @pytest.mark.asyncio
     async def test_exception_during_init_raises(self, mock_request):

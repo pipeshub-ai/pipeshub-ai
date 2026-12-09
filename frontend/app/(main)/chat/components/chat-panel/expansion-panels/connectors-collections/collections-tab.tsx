@@ -1,9 +1,8 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { Flex, Text, TextField } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { useDeferredLoading } from '@/app/components/ui/use-deferred-loading';
 import { ChatApi, type KnowledgeBaseForChat, type ListCollectionsForChatResult } from '@/chat/api';
@@ -21,6 +20,7 @@ import {
   type KnowledgeTreeNode,
   type KnowledgeTreeRootAppearance,
 } from './knowledge-tree';
+import { PanelSearchInput } from '../panel-search-input';
 import type { ChatKnowledgeFilters } from '@/chat/types';
 
 // ── Types ──
@@ -360,18 +360,10 @@ export function CollectionsTab({
       gap="2"
       style={{ flex: 1, minWidth: 0, width: '100%', overflow: 'hidden' }}
     >
-      <TextField.Root
-        size="2"
-        radius="small"
-        value={searchQuery}
-        onChange={(e) => setSearchQuery(e.target.value)}
-        placeholder={searchPlaceholder}
-        style={{ width: '100%', flexShrink: 0 }}
-      >
-        <TextField.Slot>
-          <MaterialIcon name="search" size={16} color="var(--text-secondary)" />
-        </TextField.Slot>
-      </TextField.Root>
+      {/* In a row of its own: straight in this column, its flex: 1 would take a share of the list's height. */}
+      <Flex style={{ flexShrink: 0 }}>
+        <PanelSearchInput value={searchQuery} onChange={setSearchQuery} placeholder={searchPlaceholder} />
+      </Flex>
 
       {queryTooShort && (
         <Text size="1" style={{ color: 'var(--neutral-a11)', padding: '0 var(--space-1)', flexShrink: 0 }}>

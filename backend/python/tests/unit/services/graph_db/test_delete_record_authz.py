@@ -96,7 +96,7 @@ class TestNeo4jDeleteRecordAuthz:
         provider.delete_records_and_relations.assert_not_awaited()
         provider._delete_records_with_their_types.assert_not_awaited()
         assert result["eventData"]["eventType"] == "deleteRecord"
-        provider.get_user_kb_permission.assert_awaited_once_with("kb-1", "ukey-a", None)
+        provider.get_user_kb_permission.assert_awaited_once_with("kb-1", "ukey-a", None, org_id="org-A")
 
     @pytest.mark.asyncio
     async def test_connector_record_in_same_org_is_deleted_without_kb_check(self) -> None:

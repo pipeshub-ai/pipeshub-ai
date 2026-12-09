@@ -92,7 +92,7 @@ vi.mock('../chat-section', () => ({
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { useChatStore } from '@/chat/store';
 import { AgentScopedChatSidebar } from '../agent-scoped-chat-sidebar';
-import { refreshJobLists } from '@/lib/harness-jobs/swr-keys';
+import { refreshJobLists, useJobListsRefresh, WORKING_REFRESH_MS } from '@/lib/harness-jobs/swr-keys';
 
 const conv = (id: string, title: string, isOwner: boolean) =>
   ({ id, title, isOwner, createdAt: 1, updatedAt: 1, isShared: !isOwner }) as never;
@@ -488,5 +488,68 @@ describe('agent sidebar: run marks move without a reload (classic jobs §6)', ()
     await waitFor(() => expect(h.fetchAgentConversations).toHaveBeenCalledTimes(2));
     expect(screen.getByTestId('chat.yourChats').textContent).toBe('My roadmap chat');
     expect(useChatStore.getState().agentConversationsError).toBeNull();
+  });
+});
+
+describe('agent sidebar: a working chat is read again on the bounded clock', () => {
+  const working = (id: string) => ({ ...(conv(id, 'Summarise', true) as object), harnessState: { runState: 'working', activeRun: null } }) as never;
+
+  it('reads its own list again every WORKING_REFRESH_MS while a listed chat works, and not while none does', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    try {
+      h.fetchAgentConversations.mockResolvedValue({ conversations: [working('c1')], sharedConversations: [], pagination });
+      renderSidebar();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const first = h.fetchAgentConversations.mock.calls.length;
+      expect(first).toBeGreaterThan(0);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(WORKING_REFRESH_MS + 1_000);
+      });
+      expect(h.fetchAgentConversations.mock.calls.length, 'a working chat must be re-read in this rail').toBeGreaterThan(first);
+
+      // No chat works any more: the clock stops.
+      h.fetchAgentConversations.mockResolvedValue({ conversations: [conv('c1', 'Summarise', true)], sharedConversations: [], pagination });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(WORKING_REFRESH_MS + 1_000);
+      });
+      const settled = h.fetchAgentConversations.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(WORKING_REFRESH_MS * 3);
+      });
+      expect(h.fetchAgentConversations.mock.calls.length).toBe(settled);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+
+const working = (id: string) => ({ ...(conv(id, 'Summarise', true) as object), harnessState: { runState: 'working', activeRun: null } }) as never;
+
+describe('agent sidebar: a tab coming into view reads the list once', () => {
+  it('beside the main rail\'s always-mounted hook, one visibilitychange is one read of the agent list', async () => {
+    h.fetchAgentConversations.mockResolvedValue({ conversations: [working('c1')], sharedConversations: [], pagination });
+    const Beside = () => {
+      useJobListsRefresh(false);
+      return null;
+    };
+    render(
+      <Theme>
+        <Beside />
+        <AgentScopedChatSidebar agentId="agent-7" />
+      </Theme>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.fetchAgentConversations).toHaveBeenCalled());
+    h.fetchAgentConversations.mockClear();
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+    expect(h.fetchAgentConversations).toHaveBeenCalledTimes(1);
   });
 });

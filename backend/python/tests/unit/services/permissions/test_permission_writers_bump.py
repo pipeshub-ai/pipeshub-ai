@@ -32,7 +32,8 @@ BUMPS = {"notify_principals_changed", "notify_connector_permissions_changed", "n
 # and the team routes' wrapper of `notify_principals_changed`.
 PROCESSOR_BUMPS = {"_access_changed", "_drop_access_after", "_principals_changed"}
 # Entity events that change no one's access (an organisation appearing or being renamed).
-NO_ACCESS_CHANGE = {"orgCreated", "orgUpdated"}
+# orgPurged: the org has been inactive since its delete, so erasing it changes no one's access.
+NO_ACCESS_CHANGE = {"orgCreated", "orgUpdated", "orgPurged"}
 
 
 def _tree(rel: str) -> ast.Module:
@@ -143,12 +144,12 @@ DELETE_CALLS = {"batch_delete_edges", "delete_edge", "delete_edges_from", "delet
 # Provider methods that remove edges or nodes people read through (a connector with its apps, a group, a role, a record
 # group, a team's or a knowledge base's members): every caller outside the providers is flagged like a direct edge delete.
 COMPOUND_DELETES = {"delete_connector_instance", "delete_user_group_by_id", "remove_user_access_to_connector",
-                    "remove_unlinked_user_access_to_connector",
+                    "remove_unlinked_user_access_to_connector", "remove_grants_on_records_owned_by",
                     "remove_kb_permission", "delete_team_member_edges", "delete_all_team_permissions", "delete_kb_hub_app",
                     "reap_stale_external_app_relations"}
 # `delete_nodes_and_edges` and `delete_node_if_match` (which also removes every edge of the node) are flagged when
 # they remove nodes that hold or carry access.
-NODE_DELETES = ("delete_nodes_and_edges", "delete_node_if_match")
+NODE_DELETES = ("delete_nodes_and_edges", "delete_node_if_match", "delete_nodes_if")
 ACCESS_NODE_COLLECTIONS = ("GROUPS", "ROLES", "RECORD_GROUPS", "APPS", "TEAMS")
 SYNC = "connector writer: its sync end (`notify_connector_sync_completed`) or the permission hook (`_access_changed`) bumps"
 STORE = "pass-through wrapper of the data store: its callers are listed or bump"
@@ -160,6 +161,7 @@ NO_BUMP = {
     "agents/agent_loop/skills/graph_store.py::remove_candidate": "a learning-loop candidate, which holds no edges",
     "modules/agents/service/agent_service.py::update": "agent sharing edges, not records: no viewer scope reads them",
     "connectors/core/base/data_processor/data_source_entities_processor.py::_drop_shared_groups": SYNC,
+    "connectors/core/sync/shares_outside_window.py::settle_shares_outside_window": SYNC,
     "connectors/core/registry/connector_registry.py::discard_connector_instance":
         "takes back an instance its own create just wrote: it holds no permission edge yet and the create never bumped",
     "connectors/core/base/data_processor/pr_links.py::write_modifies":
@@ -175,8 +177,15 @@ NO_BUMP = {
     "connectors/core/base/data_store/graph_data_store.py::delete_inherit_permissions_relation_record": STORE,
     "agents/agent_loop/skills/graph_store.py::delete_skill": AGENT,
     "agents/agent_loop/skills/graph_store.py::create_skill": AGENT,  # undoes its own insert when its edges fail
+    "agents/agent_purge.py::purge_agent": AGENT,
+    "agents/agent_purge.py::purge_template": AGENT,
+    "agents/knowledge_cleanup.py::_drop_one": AGENT,
     "agents/agent_loop/skills/graph_store.py::erase_session_learned_skills": AGENT,
     "agents/agent_loop/skills/graph_store.py::erase_skill_author": AGENT,
+    "agents/agent_loop/skills/graph_store.py::transfer_skill_author": AGENT,
+    "services/principal_lifecycle/user_transfer.py::_move_owner_edge": (
+        "a deleted user's ownership moving to an heir, in the userDeleted and userPurged handlers: process_event bumps after them"
+    ),
     # The harness's versioned agents (update_agent writes through the draft).
     "harness/knowledge/directory.py::_erase": (
         "publication edges of a container being deleted or an org being erased; no viewer scope reads publications "
@@ -190,14 +199,16 @@ NO_BUMP = {
     "connectors/core/base/data_store/graph_data_store.py::reap_stale_external_app_relations": STORE,
     "connectors/core/base/data_store/graph_data_store.py::remove_user_access_to_connector": STORE,
     "connectors/core/base/data_store/graph_data_store.py::remove_unlinked_user_access_to_connector": STORE,
+    "connectors/core/base/data_store/graph_data_store.py::remove_grants_on_records_owned_by": STORE,
     "migrations/kb_apps_migration.py::_migrate_org":
         "one-off startup migration of legacy knowledge bases; a scope cached before it expires with its entry TTL",
     "scripts/connector_deletion_integration_test.py::run_deletion_test": "a manual test script, not run by a service",
-    "connectors/sources/bookstack/connector.py::_handle_user_upsert_event": SYNC,
-    "connectors/sources/bookstack/connector.py::_withdraw_user_roles": SYNC,
+    "ee/permission_sync/bookstack.py::_handle_user_upsert_event": SYNC,
+    "ee/permission_sync/bookstack.py::_withdraw_user_roles": SYNC,
+    "connectors/sources/microsoft/outlook/connector.py::_stop_unlisted_folders_inheriting": SYNC,
     "connectors/sources/notion/connector.py::_remove_departed_workspace_users": SYNC,
     "connectors/sources/notion/connector.py::remove_leavers": SYNC,
-    "connectors/sources/salesforce/connector.py::write_permissions": "connector writer: the sync bumps for the orgs it narrowed",
+    "ee/permission_sync/salesforce.py::write_permissions": "connector writer: the sync bumps for the orgs it narrowed",
     "migrations/nextcloud_user_app_edges_migration.py::migrate":
         "one-off startup repair of a connector's user edges; a scope cached before it expires with its entry TTL",
     "migrations/nextcloud_user_app_edges_migration.py::migrate_org":
@@ -280,6 +291,10 @@ NEW_RECORD = "owner edge of a record or artifact created in the same request: no
 HELPER = "helper: every route or method that calls it bumps (checked by the guard on its callers)"
 CREATE_NO_BUMP = {
     "agents/agent_loop/skills/graph_store.py::_create_owner_permission_edge": AGENT,
+    "agents/agent_loop/skills/graph_store.py::transfer_skill_author": AGENT,
+    "services/principal_lifecycle/user_transfer.py::_move_owner_edge": (
+        "a deleted user's ownership moving to an heir, in the userDeleted and userPurged handlers: process_event bumps after them"
+    ),
     "api/routes/agent.py::clone_agent_template": AGENT,
     "api/routes/agent.py::create_agent_template": AGENT,
     "modules/agents/service/agent_service.py::_create_once": AGENT,
@@ -291,7 +306,7 @@ CREATE_NO_BUMP = {
     "services/artifact_registry/versioning.py::create": NEW_RECORD,
     "services/artifact_registry/versioning.py::create_from_existing_document": NEW_RECORD,
     "connectors/sources/localKB/handlers/kb_service.py::write_kb": HELPER,
-    "connectors/sources/salesforce/connector.py::write_permissions": SYNC,
+    "ee/permission_sync/salesforce.py::write_permissions": SYNC,
     **{f"connectors/core/base/data_processor/data_source_entities_processor.py::{f}": SYNC for f in (
         "_give_every_copy_all_stored_members", "_link_kb_record_to_app", "_write_permission_edges",
         "migrate_group_permissions_to_user", "upsert_permission_edge")},

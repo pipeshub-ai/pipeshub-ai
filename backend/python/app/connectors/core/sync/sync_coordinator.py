@@ -72,6 +72,40 @@ def process_identity() -> str:
     return f"{executor_identity()}-p{os.getpid()}"
 
 
+def leader_owner_identity() -> str:
+    """The owner name for a leader lease: stable across a restart of this process, so a lease that a
+    killed process left behind is taken back at once instead of after its TTL. With several workers in
+    one container the stable name would be shared, so each worker gets its own (and waits out the TTL).
+    The host name leads even when CONNECTOR_SYNC_EXECUTOR_ID is set, so hosts that share that id never
+    share a lease."""
+    # Deferred: edition_services imports this module.
+    from app.edition_services import max_connector_workers
+
+    identity = process_identity() if max_connector_workers() > 1 else executor_identity()
+    return f"{os.getenv('HOSTNAME') or socket.gethostname()}:{identity}"
+
+
+# What an unreadable replica count stands for: more than one, so nothing destructive assumes it is alone.
+_UNREADABLE_REPLICAS = 2
+
+
+def app_max_replicas() -> int:
+    """How many app replicas the deployment may run at once (``PIPESHUB_APP_MAX_REPLICAS``, set by the Helm chart). Unset
+    is one (Compose, the desktop app); a value that is not a whole number counts as more than one."""
+    raw = (os.getenv("PIPESHUB_APP_MAX_REPLICAS") or "").strip()
+    if not raw:
+        return 1
+    if not (raw.isascii() and raw.isdigit()):
+        return _UNREADABLE_REPLICAS
+    return max(int(raw), 1)
+
+
+def connector_processes(workers: int) -> int:
+    """How many connectors processes may run at once: ``workers`` in each replica. More than one means a sync can be
+    running in another process, where this one cannot see it."""
+    return workers * app_max_replicas()
+
+
 def max_concurrent_syncs() -> int:
     """How many syncs one process may run at once.
 
@@ -318,7 +352,7 @@ class LocalSyncCoordinator:
 
 
 class SyncCoordinator(Protocol):
-    """What the start path needs, whichever edition supplies it.
+    """What the start path needs, whichever implementation supplies it.
 
     A Protocol rather than a union: an alternative implementation may not be
     importable in this build, so a union naming it would not resolve.

@@ -45,6 +45,11 @@ RENDER_LANE_GB = 0.65
 TEXT_BASE_GB = 0.064
 TEXT_MIN_GB = 0.10
 TEXT_MAX_GB = 1.75
+# A chat .docx worker builds the Docling converter before its memory limit applies, then may grow by the limit. The
+# converter (torch among its imports) peaked at 0.57 GiB on macOS arm64; 1 GiB leaves room for the Linux wheels, and
+# the charge scale raises the figure on a host where the reaper sees more.
+DOCLING_CONVERTER_GB = 1.0
+DOCLING_DOCX_GROWTH_LIMIT_BYTES = 2 * GIB
 LANE_CHARGE_FLOOR_BYTES = 64 * MIB
 # The parent's working set while a PDF is parsed: PdfPlumber (base + 0.25 GiB of result
 # building) or, because the parser is chosen later, the OCR worst case.
@@ -64,7 +69,7 @@ class ParseKind(StrEnum):
     CSV = "csv"
     CODE = "code"
     EXCEL_LOAD = "excel_load"  # lane job: the openpyxl load, worker retired after it
-    DOCLING_DOCX = "docling_docx"  # local Docling conversion in the parent
+    DOCLING_DOCX = "docling_docx"  # local Docling conversion: in the parent when indexing, a lane job for chat
     DOCLING_PDF = "docling_pdf"  # the Docling service's own conversion
     INSPECT = "inspect"  # lane job: PDF inspection
     PDF = "pdf"  # a PDF as the permit sees it (the parser is chosen later)
@@ -153,6 +158,9 @@ def lane_charge_bytes(
         return int(raw)
     elif kind is ParseKind.EXCEL_LOAD:
         return 0 if permit_covered else int(excel_load_max_bytes() * scale)
+    elif kind is ParseKind.DOCLING_DOCX:
+        # Under a heavy permit the conversion is already priced at ``parent_working_set_gb``.
+        return 0 if permit_covered else int((DOCLING_CONVERTER_GB * GIB + DOCLING_DOCX_GROWTH_LIMIT_BYTES) * scale)
     else:  # INSPECT, UNKNOWN and every kind that does not run in a lane
         raw = FALLBACK_LANE_GB * GIB
     return int(min(max(raw * scale, LANE_CHARGE_FLOOR_BYTES), _upper_bound(size) * max(1.0, scale)))
@@ -168,12 +176,14 @@ def window_charge_bytes(
 ) -> int:
     """Bytes a spawn adds to the domain's in-flight window.
 
-    The same as the worker's charge, except for an Excel load a permit covers: it is not resident
-    worker memory, but the permit's reservation is process-local, so the other processes see the
-    load in the window for the warm-up period.
+    The same as the worker's charge, except for an Excel load or a Docling conversion a permit covers:
+    it is not resident worker memory, but the permit's reservation is process-local, so the other
+    processes see the job in the window for the warm-up period.
     """
     if flat_bytes is None and permit_covered and kind is ParseKind.EXCEL_LOAD:
         return int(min(excel_load_max_bytes(), excel_document_memory_bytes()) * scale)
+    if flat_bytes is None and permit_covered and kind is ParseKind.DOCLING_DOCX:
+        return int(docling_working_set_gb() * GIB * scale)
     return lane_charge_bytes(kind, size, permit_covered, scale=scale, flat_bytes=flat_bytes)
 
 

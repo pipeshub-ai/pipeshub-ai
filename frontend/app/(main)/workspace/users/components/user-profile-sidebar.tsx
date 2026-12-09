@@ -159,13 +159,14 @@ export function UserProfileSidebar() {
           value={status}
           valueColor={statusColor}
         />
+        {/* An invitation nobody accepted has no activity or join date yet, as in the table. */}
         <ProfileField
           label={t('workspace.users.profile.lastActive')}
-          value={formatDateTime(profileUser.updatedAtTimestamp)}
+          value={profileUser.hasLoggedIn ? formatDateTime(profileUser.updatedAtTimestamp) : '-'}
         />
         <ProfileField
           label={t('workspace.users.profile.dateJoined')}
-          value={formatDateTime(profileUser.createdAtTimestamp)}
+          value={profileUser.hasLoggedIn ? formatDateTime(profileUser.createdAtTimestamp) : '-'}
         />
         <ProfileField
           label={t('workspace.users.profile.invitedBy')}

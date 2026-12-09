@@ -104,6 +104,18 @@ class TestFingerprint:
         stage = ClassifyStage()
         assert (await stage.fingerprint(_job(), io_a)).digest() == (await stage.fingerprint(_job(), io_b)).digest()
 
+    @pytest.mark.asyncio
+    async def test_an_org_without_departments_has_the_digest_of_the_defaults_it_is_offered(self) -> None:
+        """Seeding the default departments into an org that had none (PostgreSQL) leaves the org's digest as it is: the prompt offered the
+        same defaults before. A digest stored by an earlier build hashed the empty list, so a record classified then is classified once
+        more on its next reindex."""
+        from app.config.constants.arangodb import DepartmentNames
+
+        unseeded, seeded = _IO(), _IO()
+        unseeded.depts, seeded.depts = [], [d.value for d in reversed(DepartmentNames)]
+        stage = ClassifyStage()
+        assert (await stage.fingerprint(_job(), unseeded)).digest() == (await stage.fingerprint(_job(), seeded)).digest()
+
     @pytest.mark.parametrize("change", ["text", "model", "departments", "record", "resolution"])
     @pytest.mark.asyncio
     async def test_changes_with_text_model_or_departments(self, change: str) -> None:
@@ -337,3 +349,51 @@ async def test_a_content_filter_refusal_says_so_in_the_reason() -> None:
     io.outcome = ExtractionContentFilteredError()
     result = await ClassifyStage().run(_job(), io)
     assert result.outcome is StageOutcome.FAILED and "content filter" in (result.reason or "")
+
+
+class _BudgetRefusedOnSave(_IO):
+    async def save(self, job: StageJob, record_ids: list[str], metadata: SemanticMetadata) -> None:
+        import httpx
+        import openai
+
+        body = {"type": "budget_exceeded", "message": "budget exceeded: 1 >= 1 dollars"}
+        response = httpx.Response(402, json=body, request=httpx.Request("POST", "http://gateway/v1/chat/completions"))
+        raise openai.APIStatusError(f"Error code: 402 - {body}", response=response, body=body)
+
+
+@pytest.mark.asyncio
+async def test_a_budget_refusal_while_saving_waits_and_keeps_the_paid_classification() -> None:
+    """Entity resolution can call the model during the save; the classification already paid for must not be bought again."""
+    io = _BudgetRefusedOnSave()
+    result = await ClassifyStage().run(_job(), io)
+    assert result.outcome is StageOutcome.PAUSED and result.waited_for == "model budget" and result.sent is False
+    assert SemanticMetadata.model_validate_json(result.output) == SemanticMetadata(summary="s", categories=["Security"])
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_extraction_reply_retries_and_charges_what_was_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stage retries the call (counted), and the job has been charged what the service recorded, as recorded."""
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from app.services.extraction.client import ExtractionClient
+    from app.services.llm_gateway import remote_usage
+    from app.services.llm_gateway.gateway import llm_job
+    from tests.support.scripted_http import Script, install
+
+    async def read(job_key: str, request_id: str) -> dict | None:
+        return {"failed": 2, "charged": 1}
+
+    monkeypatch.setattr(remote_usage, "read", read)
+    client = ExtractionClient(service_url="http://fake-extraction:8093", max_retries=3, retry_delay=0.0)
+    client._auth_headers = AsyncMock(return_value={})  # type: ignore[method-assign]
+
+    class _Dropped(_IO):
+        async def classify(self, blocks: BlocksContainer, org_id: str, departments: list[str]) -> SemanticMetadata | None:
+            return await client.classify(blocks, org_id, departments)
+
+    with install(client, Script(httpx.ReadError("connection reset"))), llm_job("classify:vr-1:rev-a", allowance=7) as trace:
+        result = await ClassifyStage().run(_job(), _Dropped())
+    assert result.outcome is StageOutcome.RETRY
+    assert (trace.requests, trace.unavailable) == (2, 0)

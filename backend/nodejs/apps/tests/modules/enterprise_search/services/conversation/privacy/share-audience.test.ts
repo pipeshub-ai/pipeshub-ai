@@ -146,6 +146,23 @@ describe('an answer built on a shared answer can be shared with the people who a
     }
   })
 
+  it("the earlier answer's own asker is reached by their own share: an answer built on it may go back to them", async () => {
+    const danas = withPeople(answer('R2 says the floor price.', DANA, { direct: { records: [R2] } }), [BOB])
+    const bobs = answer('Bob: the floor price.', BOB, { parents: [given(danas)] })
+    const w = world([danas, bobs])
+    for (const audience of [{ userIds: [DANA] }, { userIds: [DANA, BOB] }] as WidenAudience[]) {
+      expect(await widen(w, bobs, audience), JSON.stringify(audience)).to.deep.equal({ ok: true, on: [refOf(danas)] })
+    }
+    // Anyone else her share doesn't name, and everyone, are still refused: she is the only one added.
+    for (const audience of ['everyone', { userIds: [DANA, PRIYA] }] as WidenAudience[]) {
+      expect(await widen(w, bobs, audience), JSON.stringify(audience)).to.deep.equal(NOT_WIDENABLE)
+      expect(await why(w, bobs, audience), JSON.stringify(audience)).to.deep.equal(BUILT_ON_SHARED(DANA))
+    }
+    // Her share is for the version she gave: a new one leaves Bob's answer with nothing to count on, for her too.
+    regenerate(danas, 'R2 says another price.', { records: [R2] })
+    expect(await widen(w, bobs, { userIds: [DANA] })).to.deep.equal(NOT_WIDENABLE)
+  })
+
   it('a share with people is for the membership and the version it was given', async () => {
     const danas = withPeople(answer('R2 says the floor price.', DANA, { direct: { records: [R2] } }), [BOB, PRIYA])
     const bobs = answer('Bob: the floor price.', BOB, { parents: [given(danas)] })

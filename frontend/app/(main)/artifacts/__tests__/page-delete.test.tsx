@@ -230,6 +230,41 @@ describe('downloading from the gallery', () => {
   });
 });
 
+describe('a refused download or list says why', () => {
+  it("the download toast carries the server's reason and reference under its title", async () => {
+    api.streamDownloadRecord.mockRejectedValue({
+      type: ErrorType.AUTHORIZATION_ERROR,
+      message: 'Downloads of shared artifacts are turned off for your organization',
+      statusCode: 403,
+      requestId: 'req-8',
+    });
+    await renderPage();
+
+    await chooseRowAction(OWNED.name, 'Download');
+
+    await waitFor(() => expect(toastTitles()).toEqual(["error:Couldn't download this file"]));
+    expect(useToastStore.getState().toasts[0].description).toBe(
+      'Downloads of shared artifacts are turned off for your organization. Reference: req-8',
+    );
+  });
+
+  it('the list that did not load says why under its title', async () => {
+    api.list.mockRejectedValue({
+      type: ErrorType.VALIDATION_ERROR,
+      message: 'The date range is too wide; choose at most a year',
+      statusCode: 400,
+    });
+    render(
+      <Theme>
+        <ArtifactsPage />
+      </Theme>,
+    );
+
+    expect(await screen.findByText("Couldn't load artifacts")).toBeTruthy();
+    expect(screen.getByText('The date range is too wide; choose at most a year.')).toBeTruthy();
+  });
+});
+
 describe('finding artifacts', () => {
   const EMPTY = { items: [], pagination: { page: 1, limit: 50, totalCount: 0, totalPages: 0 } };
   const searches = () => api.list.mock.calls.map(([params]) => params.search);

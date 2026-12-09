@@ -11,9 +11,10 @@ beforeEach(() => {
 });
 
 describe('WebSearchApi — a failed read or save', () => {
-  it('a read that fails gives no settings, so defaults are never offered for editing', async () => {
-    client.get.mockRejectedValue(new Error('Network Error'));
-    expect((await WebSearchApi.getConfig()).settings).toBeUndefined();
+  it('a read that fails rejects, so it is never taken for "no provider configured"', async () => {
+    const failure = new Error('Network Error');
+    client.get.mockRejectedValue(failure);
+    await expect(WebSearchApi.getConfig()).rejects.toBe(failure);
   });
 
   it('toasts a failed read unless the caller asks for a quiet one', async () => {
@@ -49,6 +50,33 @@ describe('WebSearchApi.getConfig — image settings', () => {
     client.get.mockResolvedValue({ data: { status: 'success', providers: [], settings: stored } });
 
     expect((await WebSearchApi.getConfig()).settings).toEqual(expected);
+  });
+});
+
+describe('WebSearchApi — switching web search on and off', () => {
+  it.each([
+    [false, false],
+    [true, true],
+    // An older server sends no flag: web search was on.
+    [undefined, true],
+  ])('a stored %s reads as enabled=%s', async (stored, expected) => {
+    client.get.mockResolvedValue({ data: { status: 'success', providers: [], enabled: stored } });
+
+    expect((await WebSearchApi.getConfig()).enabled).toBe(expected);
+  });
+
+  it('sends only the flag, so it cannot overwrite a newer image setting', async () => {
+    client.put.mockResolvedValue({ data: { status: 'success' } });
+
+    await WebSearchApi.setEnabled(false);
+
+    expect(client.put).toHaveBeenCalledWith(expect.stringMatching(/\/settings$/), { enabled: false });
+  });
+
+  it('a refused switch carries the server message', async () => {
+    client.put.mockResolvedValue({ data: { status: 'error', message: 'Only admins can change this' } });
+
+    await expect(WebSearchApi.setEnabled(true)).rejects.toThrow('Only admins can change this');
   });
 });
 

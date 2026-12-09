@@ -63,7 +63,11 @@ from app.modules.indexing.parse_now_marker import (
 from app.modules.parsers import parse_pool
 from app.modules.parsers.code_parser import engine as code_parser_engine
 from app.modules.parsers.code_parser.lang_config import detect_language
-from app.modules.parsers.code_parser.routing import CodeFileRoute, plan_code_file
+from app.modules.parsers.code_parser.routing import (
+    CodeFileRoute,
+    plan_code_file,
+    repository_text_skip,
+)
 from app.modules.parsers.csv.csv_parser import CSVParser
 from app.modules.parsers.email.msg_to_html import msg_to_html
 from app.modules.parsers.epub.epub_reader import read_epub
@@ -84,6 +88,11 @@ from app.modules.parsers.push_origin import (
     record_is_push_origin,
 )
 from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
+from app.modules.parsers.text.source_text import (
+    is_document_name,
+    is_repository_connector,
+    packs_source_lines,
+)
 from app.modules.parsers.text_decoding import decode_text
 from app.modules.pipeline.fingerprint import content_revision
 from app.modules.record_metadata.projection import (
@@ -132,9 +141,14 @@ from app.utils.libreoffice_convert import (
     convert_with_libreoffice,
 )
 from app.utils.llm import get_embedding_model_config, get_llm, get_llm_for_role
+from app.utils.spool import SpoolHandle
 from app.utils.table_enrichment import enhance_tables_with_llm
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
-from app.utils.user_errors import SCANNED_DOCUMENT_NEEDS_OCR, text_file_too_large
+from app.utils.user_errors import (
+    SCANNED_DOCUMENT_NEEDS_OCR,
+    text_file_too_large,
+    unreadable_pages_note,
+)
 
 if TYPE_CHECKING:
     from app.modules.pipeline.ingress import StageIngress
@@ -188,6 +202,10 @@ class Processor:
         self.document_extraction = document_extractor
         self.sink_orchestrator = sink_orchestrator
         self.stage_ingress = stage_ingress
+        # The sink releases abandoned copies (a swap that failed, an orphaned write) through the pipeline's one release owner.
+        release = getattr(indexing_pipeline, "release_abandoned_virtual_record", None)
+        if release is not None:
+            sink_orchestrator.bind_release_owner(release)
 
         # Initialize Docling client for external service
         self.docling_client = DoclingClient()
@@ -437,8 +455,12 @@ class Processor:
 
         self.logger.debug("Gmail Message processing completed successfully using HTML processing.")
 
-    async def process_pdf_with_pdf_plumber(self, recordName, recordId, pdf_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None) -> AsyncGenerator[Dict[str, Any], None]:
-        """Process PDF using PdfPlumber+OpenCV processor, yielding phase completion events."""
+    async def process_pdf_with_pdf_plumber(self, recordName, recordId, pdf_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None, spool_handle: Optional[SpoolHandle] = None) -> AsyncGenerator[Dict[str, Any], None]:
+        """Process PDF using PdfPlumber+OpenCV processor, yielding phase completion events.
+
+        ``spool_handle`` is the record's spool file when its download was large: the parse jobs then carry its path
+        and ``pdf_binary`` is not used. The caller keeps the handle until the parse is done.
+        """
         self.logger.debug(f"Starting PDF document processing for record: {recordId}")
         try:
             self.logger.debug("Processing PDF binary content using PdfPlumber+OpenCV processor")
@@ -451,10 +473,11 @@ class Processor:
             )
 
             # Phase 1: Parse PDF layout (no LLM calls)
-            parsed_data = await processor.parse_document(record_name, pdf_binary)
+            source = spool_handle if spool_handle is not None else pdf_binary
+            parsed_data = await processor.parse_document(record_name, source)
             # Pages drawn as outlines have no text layer; read them with OCR, replacing their regions.
-            await ocr_textless_pages(pdf_binary, parsed_data, self.config_service, self.logger)
-            pdf_binary = None
+            await ocr_textless_pages(source, parsed_data, self.config_service, self.logger)
+            pdf_binary = source = spool_handle = None
 
             # Signal parsing complete
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -624,6 +647,7 @@ class Processor:
 
             if provider == OCRProvider.VLM_OCR.value:
                 pages = ocr_result.get("pages", [])
+                unreadable_pages = ocr_result.get("unreadable_pages") or []
                 self.logger.debug(f"Processing {len(pages)} pages from VLM OCR")
 
                 # Phase 1: Parse all pages with Docling (no LLM calls yet)
@@ -711,6 +735,9 @@ class Processor:
                 ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
                 pipeline = self._pipeline()
                 await pipeline.apply(ctx)
+
+                if unreadable_pages:
+                    await self._note_unreadable_pages(recordId, unreadable_pages)
 
                 # Signal indexing complete
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -816,7 +843,7 @@ class Processor:
             yield event
 
     async def process_docx_document(
-        self, recordName, recordId, version, source, orgId, docx_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None
+        self, recordName, recordId, version, source, orgId, docx_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None, spool_handle: Optional[SpoolHandle] = None
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Process DOCX document, yielding phase completion events.
 
@@ -827,6 +854,8 @@ class Processor:
             source (str): Source of the document
             orgId (str): Organization ID
             docx_binary (bytes): Binary content of the DOCX file
+            spool_handle: The record's spool file, when its download was large: Docling then reads the file by its
+                path and ``docx_binary`` is not used. The caller keeps the handle until the parse is done.
         """
         self.logger.debug(
             f"Starting DOCX document processing for record: {recordId}"
@@ -843,8 +872,8 @@ class Processor:
             # Docling falls back to the extension when it cannot tell the format from
             # the bytes, so the name must say DOCX, as it does for PPTX below.
             doc_name = recordName if recordName.lower().endswith(".docx") else f"{recordName}.docx"
-            conv_res = await processor.parse_document(doc_name, docx_binary)
-            docx_binary = None
+            conv_res = await (processor.parse_document(doc_name, docx_binary) if spool_handle is None else processor.parse_spooled(doc_name, spool_handle))
+            docx_binary = spool_handle = None
 
             # Signal parsing complete after Docling parsing
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -1520,9 +1549,13 @@ class Processor:
         return result
 
     async def process_excel_document(
-        self, recordName, recordId, version, source, orgId, excel_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None
+        self, recordName, recordId, version, source, orgId, excel_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None, spool_handle: Optional[SpoolHandle] = None
     ) -> AsyncGenerator[Dict[str, Any], None]:
-        """Process Excel document, yielding phase completion events."""
+        """Process Excel document, yielding phase completion events.
+
+        ``spool_handle`` is the record's spool file when its download was large: the load worker then opens it by
+        path and ``excel_binary`` is not used. The caller keeps the handle until the load is done.
+        """
         self.logger.debug(
             f"Starting Excel document processing for record: {recordId}"
         )
@@ -1533,7 +1566,7 @@ class Processor:
                 "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
             )
             parser = cast(ExcelParser, self.parsers[ExtensionTypes.XLSX.value])
-            if not excel_binary:
+            if not excel_binary and spool_handle is None:
                 self.logger.debug(f"No Excel binary found for record: {recordId}")
                 await self._mark_record(
                     recordId, ProgressStatus.EMPTY, event_type=event_type, prev_virtual_record_id=prev_virtual_record_id
@@ -1545,8 +1578,11 @@ class Processor:
             # Phase 1: Load workbook (no LLM calls), on a parser of its own —
             # self.parsers is shared by concurrent records.
             document_parser: ExcelParser = parser.new_document_parser()
-            await asyncio.to_thread(document_parser.load_workbook_from_binary, excel_binary)
-            excel_binary = None
+            if spool_handle is not None:
+                await asyncio.to_thread(document_parser.load_workbook_from_spool, spool_handle)
+            else:
+                await asyncio.to_thread(document_parser.load_workbook_from_binary, excel_binary)
+            excel_binary = spool_handle = None
 
             # Signal parsing complete after workbook is loaded
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -1955,9 +1991,14 @@ class Processor:
 
     async def process_plain_text_document(
         self, recordName: str, recordId: str, text_binary: bytes | str, virtual_record_id: str,
-        event_type: str | None = None, prev_virtual_record_id: str | None = None,
+        event_type: str | None = None, prev_virtual_record_id: str | None = None, *, source_lines: bool = False,
     ) -> AsyncGenerator[PipelineEvent, None]:
-        """A log or configuration file, already capped and decoded to UTF-8, as plain text blocks."""
+        """A log or configuration file, already capped and decoded to UTF-8, as plain text blocks.
+
+        ``source_lines``: a repository data file read as its own lines (``packs_source_lines``). Its blocks are marked as code
+        text, so the vector store packs whole lines into pieces; as prose, every line would be a sentence point of its own.
+        """
+        data_format = DataFormat.CODE if source_lines else DataFormat.TXT
         try:
             text = text_binary.decode("utf-8") if isinstance(text_binary, (bytes, bytearray)) else str(text_binary)
             text_binary = None
@@ -1970,10 +2011,10 @@ class Processor:
                 return
             if parse_pool.should_offload(len(text)):
                 block_containers = await parse_pool.submit(
-                    plain_text_to_blocks, text, label=recordName, size=len(text), kind=ParseKind.TEXT,
+                    plain_text_to_blocks, text, data_format, label=recordName, size=len(text), kind=ParseKind.TEXT,
                 )
             else:
-                block_containers = await asyncio.to_thread(plain_text_to_blocks, text)
+                block_containers = await asyncio.to_thread(plain_text_to_blocks, text, data_format)
             text = None
 
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -2210,12 +2251,8 @@ class Processor:
                 )
             if write:
                 await write.renew()
-            await self.indexing_pipeline.rewrite_or_delete_vector_membership(virtual_record_id)
-            if write:
-                await write.renew()
-            await self.sink_orchestrator.blob_storage.delete_storage_docs_for_vrid(
-                org_id, virtual_record_id
-            )
+            # One awaited release under the copy's guard: points, stored content, then the mapping row.
+            await self.indexing_pipeline.release_abandoned_virtual_record(org_id, virtual_record_id)
 
     async def _drop_code_blocks(self, record_id: str) -> None:
         """Remove a code file's previous blocks when it no longer has any.
@@ -2324,6 +2361,9 @@ class Processor:
             if record is None:
                 raise RecordDeletedError(recordId)
             repository_file = record.get("recordType") == RecordTypes.CODE_FILE.value
+            # A repository's text and data files keep their lines: the Markdown and structured readers rewrite them.
+            repository_connector = is_repository_connector(record.get("connectorName"))
+            as_lines = repository_connector and not is_document_name(recordName)
             record = convert_record_dict_to_record(record)
 
             # Preserve the repo-relative path so block metadata remains unique
@@ -2333,7 +2373,8 @@ class Processor:
             file_path = file_path or recordName
 
             plan = plan_code_file(
-                recordName, file_path, extension, code_binary, repository_file=repository_file
+                recordName, file_path, extension, code_binary, repository_file=repository_file,
+                repository_connector=repository_connector,
             )
 
             if plan.route is CodeFileRoute.SKIP:
@@ -2350,6 +2391,25 @@ class Processor:
                     recordName, recordId, code_binary, virtual_record_id,
                     extension=plan.parser,
                     event_type=event_type, prev_virtual_record_id=prev_virtual_record_id,
+                ):
+                    yield event
+                return
+
+            if as_lines and repository_file and plan.route is CodeFileRoute.STRUCTURED \
+                    and (skip := repository_text_skip(code_binary)) is not None:
+                # A data file read as lines is held to the limits any repository text file has: the structured reader had its own.
+                async for event in self._skip_code_file(
+                    recordName, recordId, len(code_binary), skip.skip_cause.value, skip.skip_reason,
+                    org_id=record.org_id, virtual_record_id=virtual_record_id,
+                ):
+                    yield event
+                return
+
+            if as_lines and plan.route in (CodeFileRoute.STRUCTURED, CodeFileRoute.TEXT):
+                self.logger.debug(f"{recordId} is a repository file with no code grammar; indexing its lines")
+                async for event in self.process_plain_text_document(
+                    recordName, recordId, decode_text(code_binary), virtual_record_id,
+                    event_type, prev_virtual_record_id, source_lines=packs_source_lines(recordName),
                 ):
                     yield event
                 return
@@ -2493,7 +2553,7 @@ class Processor:
             ) from e
 
     async def process_pptx_document(
-        self, recordName, recordId, version, source, orgId, pptx_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None
+        self, recordName, recordId, version, source, orgId, pptx_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None, spool_handle: Optional[SpoolHandle] = None
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Process PPTX document, yielding phase completion events.
 
@@ -2504,6 +2564,8 @@ class Processor:
             source (str): Source of the document
             orgId (str): Organization ID
             pptx_binary (bytes): Binary content of the PPTX file
+            spool_handle: The record's spool file, when its download was large: Docling then reads the file by its
+                path and ``pptx_binary`` is not used. The caller keeps the handle until the parse is done.
         """
         self.logger.debug(
             f"Starting PPTX document processing for record: {recordId}"
@@ -2518,8 +2580,8 @@ class Processor:
             # Phase 1: Parse document with Docling (no LLM calls)
             if not recordName.lower().endswith(".pptx"):
                 recordName = f"{recordName}.pptx"
-            conv_res = await processor.parse_document(recordName, pptx_binary)
-            pptx_binary = None
+            conv_res = await (processor.parse_document(recordName, pptx_binary) if spool_handle is None else processor.parse_spooled(recordName, spool_handle))
+            pptx_binary = spool_handle = None
 
             # Signal parsing complete after Docling parsing
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -2669,6 +2731,16 @@ class Processor:
                 doc_id=recordId,
                 details={"error": str(e)},
             ) from e
+
+    async def _note_unreadable_pages(self, recordId: str, pages: list[int]) -> None:
+        """Say on the record which pages OCR could not read whole; marked fresh so the end of the run keeps it."""
+        self.__dict__.setdefault("fallback_noted", set()).add(recordId)
+        try:
+            await self.graph_provider.update_node(
+                recordId, CollectionNames.RECORDS.value, {"indexingNote": unreadable_pages_note(pages)},
+            )
+        except Exception as exc:
+            self.logger.warning("Could not note the unread pages of %s: %s", recordId, type(exc).__name__)
 
     async def _read_as_text(
         self, recordName: str, recordId: str, text: str, virtual_record_id: str, extension: str,

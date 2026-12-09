@@ -33,6 +33,15 @@ NOT_DELETING_TTL_S = 5.0
 FAILED_READ_TTL_S = 1.0
 
 
+async def connector_gone(graph: IGraphDBProvider, connector_id: str | None) -> bool:
+    """Whether a record's connector is missing or being deleted, read afresh (never cached: a stale "live" is the race a duplicate
+    attach must not lose). A record that names no connector is not gone. A failed read raises."""
+    if not connector_id:
+        return False
+    app = await graph.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+    return app is None or app.get("status") == APP_STATUS_DELETING
+
+
 class ConnectorBeingDeleted(Exception):
     """Raised by a stage IO, before a read or under the lease before a write, when the job's
     connector is being deleted: the run hands its job back without writing anything."""

@@ -82,6 +82,19 @@ export const ENTERPRISE_FEATURES = {
       'workspace.enterprise.auditLogs.benefits.alerts',
     ],
   },
+  agentActivity: {
+    section: 'security',
+    icon: 'manage_search',
+    route: '/workspace/enterprise/agent-activity',
+    labelKey: 'workspace.sidebar.nav.agentActivity',
+    headingKey: 'workspace.enterprise.agentActivity.heading',
+    messageKey: 'workspace.enterprise.agentActivity.message',
+    benefitKeys: [
+      'workspace.enterprise.agentActivity.benefits.everyCall',
+      'workspace.enterprise.agentActivity.benefits.filters',
+      'workspace.enterprise.agentActivity.benefits.retention',
+    ],
+  },
 } as const;
 
 export type EnterpriseFeature = keyof typeof ENTERPRISE_FEATURES;
@@ -137,4 +150,8 @@ export function UsagePlaceholderPage() {
 
 export function AuditLogsPlaceholderPage() {
   return <EnterpriseFeaturePage feature="auditLogs" />;
+}
+
+export function AgentActivityPlaceholderPage() {
+  return <EnterpriseFeaturePage feature="agentActivity" />;
 }

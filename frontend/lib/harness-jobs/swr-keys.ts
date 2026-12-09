@@ -58,11 +58,7 @@ export function anyWorking(lists: ReadonlyArray<ReadonlyArray<{ harnessState?: C
  * covers runs started on another device), and one when the tab becomes visible again.
  */
 export function useJobListsRefresh(working: boolean): void {
-  useEffect(() => {
-    if (!working) return undefined;
-    const timer = window.setInterval(refreshJobLists, WORKING_REFRESH_MS);
-    return () => window.clearInterval(timer);
-  }, [working]);
+  useWorkingClock(working);
 
   useEffect(() => {
     const onVisible = () => {
@@ -71,4 +67,16 @@ export function useJobListsRefresh(working: boolean): void {
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, []);
+}
+
+/**
+ * Only the bounded clock of {@link useJobListsRefresh}: one re-read every 30 s while `working`, none otherwise. For a second rail that shows beside the
+ * main one's (always mounted) hook, which already re-reads when the tab becomes visible: a second visibility listener would read twice on every focus.
+ */
+export function useWorkingClock(working: boolean): void {
+  useEffect(() => {
+    if (!working) return undefined;
+    const timer = window.setInterval(refreshJobLists, WORKING_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [working]);
 }
