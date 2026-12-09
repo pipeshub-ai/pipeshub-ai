@@ -5928,21 +5928,30 @@
         "candidateGone": "Tento kandidát už byl zkontrolován",
         "conflict": "Tato dovednost byla změněna jinde",
         "conflictDescription": "Načtěte nejnovější verzi a poté své úpravy proveďte znovu.",
-        "conflictReload": "Načíst znovu"
+        "conflictReload": "Načíst znovu",
+        "fileRefused": "Soubor {{path}} nelze přidat, dovednost proto nebyla vytvořena",
+        "resourceReplaced": "Soubor {{path}} byl nahrazen",
+        "resourceRemoved": "Soubor {{path}} byl odebrán"
       },
       "builtinReadOnly": "Toto je vestavěná dovednost a nelze ji upravovat.",
       "editorPanel": {
         "createTitle": "Nová dovednost",
         "reviewTitle": "Posoudit a upravit kandidáta",
-        "requiredHint": "Povinné: {{fields}}",
-        "bodyHint": "Napište pokyny, kterými se bude agent při používání této dovednosti řídit. Používejte nadpisy, seznamy a bloky kódu v Markdownu."
+        "bodyHint": "Napište pokyny, kterými se bude agent při používání této dovednosti řídit. Používejte nadpisy, seznamy a bloky kódu v Markdownu.",
+        "uploading": "Nahrávání {{percent}} %",
+        "creating": "Vytváření…",
+        "closeWhileSaving": "Dovednost se ukládá. Zavřít to půjde, až bude hotovo.",
+        "discardTitle": "Zahodit změny?",
+        "discardBody": "Změny této dovednosti nejsou uložené. Když ji teď zavřete, přijdete o ně.",
+        "keepEditing": "Pokračovat v úpravách"
       },
       "tabs": {
         "content": "Obsah",
         "metadata": "Metadata",
         "resources": "Zdrojové soubory",
         "versions": "Verze",
-        "command": "Příkaz"
+        "command": "Příkaz",
+        "resourcesCount": "Zdroje ({{count}})"
       },
       "form": {
         "name": "Název",
@@ -5964,7 +5973,10 @@
         "replacedBy": "Nahrazena dovedností",
         "noReplacement": "Bez náhrady",
         "typeNameToConfirm": "Pro potvrzení napište \"{{name}}\"",
-        "replacedBy_withName": "Nahrazena dovedností {{name}}"
+        "replacedBy_withName": "Nahrazena dovedností {{name}}",
+        "nameTooLong": "Název může mít nejvýše {{max}} znaků.",
+        "nameReserved": "{{name}} je název vestavěné dovednosti. Zvolte jiný název.",
+        "nameTaken": "Dovednost s názvem {{name}} už existuje. Zvolte jiný název."
       },
       "dangerZone": {
         "title": "Nebezpečná zóna",
@@ -5982,7 +5994,32 @@
         "empty": "Zatím žádné přibalené zdrojové soubory.",
         "addNew": "Přidat zdrojový soubor",
         "path": "Cesta",
-        "content": "Obsah"
+        "content": "Obsah",
+        "download": "Stáhnout {{path}}",
+        "remove": "Odebrat {{path}}",
+        "downloadError": "Soubor se nepodařilo stáhnout",
+        "replaceTitle": "Nahradit {{path}}?",
+        "replaceBody": "{{path}} už existuje. Přidáním tohoto textu nahradíte soubor, který tam je teď.",
+        "stagedHint": "Tyto soubory se uloží s dovedností, až ji vytvoříte.",
+        "addText": "Přidat textový soubor",
+        "refused": "Tento druh souboru nelze do dovednosti přidat.",
+        "pathAbsolute": "{{path}}: cesta nesmí začínat znakem /.",
+        "pathBackslash": "{{path}}: v cestě používejte lomítka (/).",
+        "pathTraversal": "{{path}}: cesta nesmí obsahovat prázdné části ani části „.“ a „..“.",
+        "pathReserved": "SKILL.md je vlastní soubor dovednosti. Použijte jiný název.",
+        "fileTooLarge": "Soubor {{path}} je větší než 25 MB.",
+        "totalTooLarge": "Soubory dovednosti a SKILL.md mohou mít dohromady nejvýše 50 MB.",
+        "tooManyFiles": "Dovednost může mít nejvýše {{max}} souborů.",
+        "replaceStagedBody": "Soubor {{path}} už v seznamu je. Přidáním tohoto souboru jej nahradíte.",
+        "pathTooLong": "{{path}}: cesta může mít nejvýše 255 znaků.",
+        "pathHiddenChars": "{{path}}: cesta nesmí obsahovat řídicí ani neviditelné znaky.",
+        "pathTooDeep": "{{path}}: cesta může být vnořená nejvýše do 32 složek.",
+        "pathAlias": "{{path}} a {{other}} se liší jen velikostí písmen nebo tvarem Unicode, takže dovednost nemůže obsahovat obojí.",
+        "view": "Zobrazit {{path}}",
+        "previewCut": "Zobrazuje se prvních 200 KB. Celý soubor uvidíte po stažení.",
+        "previewError": "Soubor se nepodařilo otevřít",
+        "removeTitle": "Smazat {{path}}?",
+        "removeBody": "Tím se soubor {{path}} odebere z dovednosti. Starší verze v historii dovednosti ho dál obsahují."
       },
       "versions": {
         "empty": "Zatím žádná historie verzí.",
@@ -5990,7 +6027,11 @@
         "updatedBy": "Aktualizoval(a) {{who}}",
         "rollback": "Vrátit zpět",
         "rollbackTitle": "Vrátit na verzi v{{version}}?",
-        "rollbackBody": "Tímto se vytvoří nová verze s obsahem verze v{{version}}. Historie verzí zůstane zachována."
+        "rollbackBody": "Vytvoří se nová verze s pokyny a soubory z v{{version}}. Soubory přidané po v{{version}} se z dovednosti odeberou, ale zůstanou v historii verzí.",
+        "view": "Zobrazit",
+        "viewLabel": "Zobrazit v{{version}}",
+        "viewTitle": "Pokyny ve v{{version}}",
+        "viewError": "Tuto verzi se nepodařilo načíst"
       },
       "import": {
         "title": "Importovat dovednost",
@@ -6014,10 +6055,11 @@
         "resourceCount_few": "{{count}} zdrojové soubory",
         "resourceCount_many": "{{count}} zdrojového souboru",
         "resourceCount_other": "{{count}} zdrojových souborů",
-        "skippedBinary_one": "{{count}} binární soubor byl přeskočen (zatím není podporován)",
-        "skippedBinary_few": "{{count}} binární soubory byly přeskočeny (zatím nejsou podporovány)",
-        "skippedBinary_many": "{{count}} binárního souboru bylo přeskočeno (zatím není podporováno)",
-        "skippedBinary_other": "{{count}} binárních souborů bylo přeskočeno (zatím nejsou podporovány)"
+        "skippedBinary_one": "{{count}} soubor nebyl importován. Podívejte se na upozornění.",
+        "skippedBinary_few": "{{count}} soubory nebyly importovány. Podívejte se na upozornění.",
+        "skippedBinary_many": "{{count}} souboru nebylo importováno. Podívejte se na upozornění.",
+        "skippedBinary_other": "{{count}} souborů nebylo importováno. Podívejte se na upozornění.",
+        "filesLabel": "Soubory v balíčku"
       },
       "candidates": {
         "title": "Čekající kandidáti na dovednosti",
