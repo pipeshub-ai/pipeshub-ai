@@ -623,7 +623,7 @@ async def test_a_batch_of_another_model_writes_nothing_and_holds_no_bytes() -> N
     world = World()
     vs = make_store(world)
     vs.collection_registry.check_writer_model = AsyncMock(side_effect=IndexingError("the collection holds vectors of another model"))
-    with pytest.raises(Exception) as caught:  # noqa: PT011 - the batch's failure is wrapped; its cause is the refusal
+    with pytest.raises(Exception) as caught:  # the batch's failure is wrapped; its cause is the refusal
         await vs._write_and_verify(docs(3), "rec-1", "c", fence=fence_stub())
     chain, e = [], caught.value
     while e is not None:
