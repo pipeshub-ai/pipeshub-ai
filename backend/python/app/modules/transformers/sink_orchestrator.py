@@ -106,6 +106,8 @@ from app.utils.llm import LLMUnavailableError
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from app.config.configuration_service import ConfigurationService
     from app.models.blocks import Block
     from app.models.entities import EntityRecord, Record
