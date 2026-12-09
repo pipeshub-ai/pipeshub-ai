@@ -279,7 +279,7 @@ async def _hider(p, db, org: str, filled: bool) -> None:
 SCENARIOS = {
     "type": {"filters": {"node_types": ["record"]}}, "date": {"filters": {"updated_at": {"lte": 2**40}}}, "search": {"filters": {"search_query": "R000"}},
     "start": {"start_id": "g1", "start_type": "recordGroup"}, "start_page_2": {"start_id": "g1", "start_type": "recordGroup", "page": 2},
-}      # not the unfiltered first page and page 2: their total still says whether a hiding group has a row (follow-up R1-1, notes/author-filter/followups)
+}      # not the unfiltered first page and page 2: their total still says whether a hiding group has a row
 
 
 async def _scenario_page(p, org: str, name: str) -> dict:

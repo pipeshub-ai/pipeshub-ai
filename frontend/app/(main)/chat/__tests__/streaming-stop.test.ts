@@ -1083,7 +1083,7 @@ describe('Stop keeps the streamed partial answer when the server saved it empty'
       ],
       pagination: { page: 1, hasNextPage: false },
     } as never);
-    seedSlot({ isStreaming: false, runId: null, messages: [] });
+    seedSlot({ isStreaming: false, runId: null, messages: [], isOwner: true });
     void streamMessageForSlot(SLOT_ID, 'q', { query: 'q' } as never);
     await vi.waitFor(() => expect(streamSpy).toHaveBeenCalled());
 

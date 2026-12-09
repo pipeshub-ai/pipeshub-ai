@@ -7,6 +7,7 @@ import { Flex, Box, Text, Badge, Button, Popover, Checkbox, RadioGroup, TextFiel
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { MOBILE_SHEET_Z_INDEX } from '@/app/components/ui/mobile-bottom-sheet';
 
 /**
  * Option item for the filter dropdown
@@ -569,6 +570,11 @@ export function FilterDropdown({
           borderRadius: 'var(--radius-1)',
           boxShadow:
             '0 12px 32px -16px var(--slate-a5, rgba(217, 237, 254, 0.15)), 0 12px 60px 0 var(--black-a3, rgba(0, 0, 0, 0.15))',
+          // On a phone the list may open from inside a bottom sheet: it stacks above it, or it opens unreachable behind it.
+          // It is opaque there: the frost would show the sheet's own text through the options.
+          ...(isMobile
+            ? { zIndex: MOBILE_SHEET_Z_INDEX + 1, backgroundColor: 'var(--color-panel-solid)', backdropFilter: 'none', WebkitBackdropFilter: 'none' }
+            : {}),
           ...popoverContentStyle,
         }}
       >
