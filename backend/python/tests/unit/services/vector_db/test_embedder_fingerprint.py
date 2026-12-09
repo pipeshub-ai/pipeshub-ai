@@ -23,11 +23,25 @@ LARGE = "BAAI/bge-large-en-v1.5"
 M3 = "BAAI/bge-m3"
 
 
+@pytest.fixture(autouse=True)
+def _cloud(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cloud mode unless a test says otherwise: a Private floor inherited from the shell changes how an unnamed index is read."""
+    monkeypatch.delenv("PIPESHUB_AI_MODE", raising=False)
+
+
 def test_names_of_one_model_match_whoever_serves_it() -> None:
     assert same_embedder(M3, "bge-m3")
     assert not same_embedder(LARGE, M3)
     # An entry written before models were recorded is named by its next writer.
     assert same_embedder(None, M3)
+
+
+async def test_on_a_private_floor_an_unnamed_index_holds_the_default_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PIPESHUB_AI_MODE", "cpu")
+    assert same_embedder(None, LARGE) and not same_embedder(None, M3)
+    registry = await _registry_holding(None, points=500)
+    with pytest.raises(EmbedderMismatchError):
+        await registry._record_in_manifest("records", RecordContext(org_id="o", embedding_model=M3), 1024)
 
 
 async def _registry_holding(model: str | None, points: int):  # noqa: ANN202
