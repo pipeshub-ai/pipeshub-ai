@@ -117,7 +117,7 @@ async def test_no_mode_on_either_side_reads_as_no_mode() -> None:
     [
         ("cloud", "cloud", False, True),
         ("cloud", "cpu", True, False),
-        ("cloud", "gpu_small", True, True),
+        ("cloud", "gpu_small", True, False),
         ("cpu", "cloud", True, False),
         ("gpu_large", "cloud", True, True),
         ("gpu_small", "cpu", True, False),

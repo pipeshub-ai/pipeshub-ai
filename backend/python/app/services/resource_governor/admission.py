@@ -19,7 +19,7 @@ from app.utils.semaphore_logger import SemaphoreLogger
 if TYPE_CHECKING:
     import logging
 
-    from app.services.resource_governor.gate import AdmissionGate
+    from app.services.resource_governor.gate import AdmissionGate, Permit
     from app.services.resource_governor.models import ParseTier
 
 # Defaults mirroring the original parsing-route constants; callers may pass
@@ -31,7 +31,7 @@ DEFAULT_BACKPRESSURE_RETRY_AFTER_SECONDS = 5
 
 
 async def _cancel_and_release_if_granted(
-    acquire_task: "asyncio.Task[bool]", gate: "AdmissionGate", cost: int
+    acquire_task: "asyncio.Task[Permit | None]", gate: "AdmissionGate", cost: int
 ) -> None:
     """On our own cancellation, cancel the shielded *acquire_task* and, if it
     had already been granted a permit in that race, release it — otherwise
@@ -39,8 +39,8 @@ async def _cancel_and_release_if_granted(
     left to release it."""
     acquire_task.cancel()
     with contextlib.suppress(asyncio.CancelledError, Exception):
-        if await acquire_task:
-            gate.release(cost)
+        if (permit := await acquire_task) is not None:
+            gate.release(cost, permit=permit)
 
 
 async def acquire_gate_with_backpressure(

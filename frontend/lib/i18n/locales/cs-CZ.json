@@ -256,7 +256,9 @@
       "imageUntrusted": "Image sandboxu tohoto agenta není podepsán klíčem, kterému tento server důvěřuje, takže se nic nespustilo. Obraťte se na správce.",
       "outOfMemory": "Této úloze došla paměť a byla zastavena. Zkuste menší úlohu nebo se zeptejte správce na paměť programovacího enginu.",
       "outOfMemoryLimit": "Této úloze došla paměť (limit {{limit}}) a byla zastavena. Zkuste menší úlohu nebo se zeptejte správce na paměť programovacího enginu.",
-      "engineNotSetUp": "Programovací enginy ještě nejsou nastavené. Váš admin může nastavení dokončit v Nastavení AI."
+      "engineNotSetUp": "Programovací enginy ještě nejsou nastavené. Váš admin může nastavení dokončit v Nastavení AI.",
+      "aiModeAgentsOff": "V režimu AI tohoto pracovního prostoru jsou agenti vypnutí. Zeptejte se raději v asistentovi nebo požádejte správce, aby zvolil režim, který agenty povoluje.",
+      "aiModePlacementRefused": "Soukromý režim AI tohoto pracovního prostoru vybraný model nepovoluje, takže mu nebylo nic odesláno. Vyberte model, který běží v této síti, nebo se obraťte na správce."
     },
     "toolFailure": {
       "unavailable": "{{tool}} není dostupný.",
@@ -284,7 +286,14 @@
       "deadlineExceeded": "Tento běh trval příliš dlouho a byl zastaven. Odešlete zprávu znovu a zkuste to ještě jednou.",
       "budgetExhausted": "Tato odpověď se zastavila, protože dosáhla svého limitu výdajů. Požádejte správce o zvýšení limitu, nebo žádejte méně najednou.",
       "budgetInsufficient": "Tato odpověď se zastavila, protože jejímu limitu výdajů zbývalo na další krok příliš málo. Požádejte správce o zvýšení limitu, nebo žádejte méně najednou.",
-      "approvalExpired": "Tato úloha čekala na schválení, které nikdo včas neudělil, proto se akce neprovedla. Odešlete zprávu znovu a zkuste to ještě jednou."
+      "approvalExpired": "Tato úloha čekala na schválení, které nikdo včas neudělil, proto se akce neprovedla. Odešlete zprávu znovu a zkuste to ještě jednou.",
+      "modelTimeout": "Modelu AI trvalo příliš dlouho, než začal odpovídat. Zkuste to znovu nebo položte kratší otázku.",
+      "modelTimeoutCpu": "Místnímu modelu AI trvalo příliš dlouho, než začal odpovídat. Zkuste to znovu nebo položte kratší otázku. Pokud se to opakuje, zeptejte se správce na nasazení s GPU.",
+      "answerCutOff": "Model AI uprostřed odpovědi přestal reagovat, takže tato odpověď je neúplná. Zkuste to znovu nebo položte kratší otázku.",
+      "answerCutOffCpu": "Místní model AI uprostřed odpovědi přestal reagovat, takže tato odpověď je neúplná. Zkuste to znovu nebo položte kratší otázku. Pokud se to opakuje, zeptejte se správce na nasazení s GPU.",
+      "modelBusy": "Model AI je zaneprázdněn odpovídáním na jiné otázky a tuto nestihl převzít včas. Zkuste to za minutu znovu.",
+      "modelBusyCpu": "Místní model AI je zaneprázdněn odpovídáním na jiné otázky a tuto nestihl převzít včas. Zkuste to za minutu znovu. Pokud se to stává často, zeptejte se správce na nasazení s GPU.",
+      "modelUnreachable": "PipesHub se nemohl připojit k modelu AI. Zkuste to za minutu znovu; pokud se to opakuje, požádejte správce, aby ověřil, že server modelu běží."
     },
     "providerWait": "Čeká se na model AI (je přetížený nebo dostává příliš mnoho požadavků), nový pokus za {{seconds}} s…",
     "providerWaitNow": "Čeká se na model AI (je přetížený nebo dostává příliš mnoho požadavků), nový pokus…",
@@ -495,7 +504,7 @@
     },
     "stepAiMode": {
       "title": "Kde mají běžet volání AI?",
-      "intro": "Cloudové modely se používají i nadále, pokud toto nasazení neurčuje soukromý režim a vy na něj nepřepnete. Později to můžete změnit v Nastavení → Modely AI."
+      "intro": "Cloudové modely se používají i nadále, pokud toto nasazení neurčuje soukromý režim a vy na něj nepřepnete. Režim CPU slouží k hodnocení; v produkci použijte režim s GPU. Později to můžete změnit v Nastavení → Modely AI."
     }
   },
   "nav": {
@@ -1912,6 +1921,8 @@
       "medium": "Střední",
       "high": "Vysoká",
       "max": "Maximální",
+      "off": "Vypnuto",
+      "localHint": "Přemýšlení zpomaluje odpovědi u modelu na vlastních serverech, hlavně na CPU.",
       "effortLabel": "Míra",
       "faster": "Rychlejší",
       "smarter": "Chytřejší",
@@ -3596,15 +3607,15 @@
           },
           "cpu": {
             "name": "Soukromý · CPU",
-            "description": "Určeno pro servery bez GPU."
+            "description": "Pro hodnocení a ověření koncepce na serverech bez GPU. Odpovědi jsou pomalejší a najednou se může ptát méně lidí; v produkci použijte režim s GPU."
           },
           "gpu_small": {
             "name": "Soukromý · malá GPU",
-            "description": "Určeno pro jednu malou GPU."
+            "description": "Určeno pro jednu malou GPU. Doporučeno pro produkci."
           },
           "gpu_large": {
             "name": "Soukromý · velká GPU",
-            "description": "Určeno pro jednu nebo více velkých GPU."
+            "description": "Určeno pro jednu nebo více velkých GPU. Doporučeno pro produkci s více uživateli."
           },
           "unrecognised": "Neznámý režim ({{mode}})"
         },

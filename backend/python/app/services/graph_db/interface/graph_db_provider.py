@@ -10486,8 +10486,10 @@ class IGraphDBProvider(ABC):
         person, organisation or named entity, from the graph: the distinct
         ``connectorId`` / ``recordGroupId`` of non-deleted records in ``org_id``
         with a ``belongsTo*`` edge to it, for a named entity a
-        ``mentionsEntity`` edge to it, or for a person an ``entityRelations``
-        edge in either direction (a person of another org reaches nothing).
+        ``mentionsEntity`` edge to it, for an organisation an
+        ``entityRelations`` edge from the record to it, or for a person an
+        ``entityRelations`` edge in either direction (a person or organisation
+        of another org reaches nothing).
 
         The entity vector store's stored membership is only a projection of
         this; connector cleanup uses it before deleting a point that looks
