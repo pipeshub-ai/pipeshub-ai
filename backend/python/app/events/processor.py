@@ -1773,7 +1773,8 @@ class Processor:
             # Process all tables using unified multi-table logic
             self.logger.debug(f"Processing {len(tables)} table(s)")
             if llm is None:
-                block_containers = parser.build_plain_blocks(tables)
+                # Every row of every table becomes a block: off the event loop, as the file's own parse is.
+                block_containers = await asyncio.to_thread(parser.build_plain_blocks, tables)
             else:
                 block_containers = await parser.get_blocks_from_csv_with_multiple_tables(tables, llm)
 

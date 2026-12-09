@@ -1055,17 +1055,22 @@ async def _revision_of(
     size = 0
     over = False
     iterator = response.body_iterator
-    async for chunk in iterator:
-        part = chunk.encode() if isinstance(chunk, str) else bytes(chunk)
-        held.append(part)
-        size += len(part)
-        if size > cap:
-            over = True
-            break
-        if len(part) >= _HASH_IN_THREAD_BYTES:
-            await asyncio.to_thread(digest.update, part)
-        else:
-            digest.update(part)
+    try:
+        async for chunk in iterator:
+            part = chunk.encode() if isinstance(chunk, str) else bytes(chunk)
+            held.append(part)
+            size += len(part)
+            if size > cap:
+                over = True
+                break
+            if len(part) >= _HASH_IN_THREAD_BYTES:
+                await asyncio.to_thread(digest.update, part)
+            else:
+                digest.update(part)
+    except BaseException:
+        # Not sent after all (a cancelled hash, a failed read): the source's stream and its cleanup end here.
+        await _discard(response)
+        raise
 
     async def replay() -> AsyncGenerator[bytes, None]:
         try:

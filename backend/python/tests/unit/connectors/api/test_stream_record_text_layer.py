@@ -514,3 +514,27 @@ async def test_a_request_without_the_layer_never_reads_the_record_size() -> None
     assert await _body(out) == ORIGINAL and seen == []
     assert router_mod._over_layer_cap(object()) is False  # a record with no size is never over it
 
+
+
+async def test_a_hash_that_fails_closes_the_source_stream_and_runs_its_cleanup() -> None:
+    """The original is read to hash it; if that is cut short (cancelled, a failed read), the source's stream and its
+    background cleanup end there, as they would after a send."""
+    closed: list[str] = []
+
+    async def source() -> Any:
+        try:
+            yield b"%PDF-1.7 "
+            raise OSError("read failed")
+        finally:
+            closed.append("stream")
+
+    async def cleanup() -> None:
+        closed.append("cleanup")
+
+    from starlette.background import BackgroundTask
+
+    streamed = router_mod.StreamingResponse(source(), media_type="application/pdf", background=BackgroundTask(cleanup))
+    with pytest.raises(OSError, match="read failed"):
+        await router_mod._revision_of(streamed, 1 << 20)
+
+    assert closed == ["stream", "cleanup"]
