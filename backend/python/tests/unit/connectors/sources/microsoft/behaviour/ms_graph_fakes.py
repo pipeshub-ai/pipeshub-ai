@@ -466,7 +466,8 @@ class FakeRecordsDb:
         return [Record.from_arango_base_record(r.to_arango_base_record()) for r in rows[:limit]]
 
     async def get_nodes_by_filters(self, collection: str, filters: dict[str, Any], **_: object) -> list[dict[str, Any]]:
-        """Stored record groups matching ``connectorId`` and ``groupType``; no other collection is stored as nodes."""
+        """Stored record groups matching ``connectorId``, ``groupType`` and ``parentExternalGroupId``; no other
+        collection is stored as nodes."""
         if collection != "recordGroups":
             return []
         return [
@@ -474,6 +475,7 @@ class FakeRecordsDb:
             for group in self.record_groups.values()
             if group.connector_id == filters.get("connectorId", group.connector_id)
             and getattr(group.group_type, "value", group.group_type) == filters.get("groupType", group.group_type)
+            and group.parent_external_group_id == filters.get("parentExternalGroupId", group.parent_external_group_id)
         ]
 
     async def on_record_group_deleted(self, external_group_id: str, connector_id: str, **_: object) -> bool:
@@ -497,6 +499,12 @@ class FakeRecordsDb:
 
     async def get_record_group_by_external_id(self, connector_id: str, external_id: str) -> object | None:
         return self.record_groups.get(external_id)
+
+    async def delete_edges_between_collections(
+        self, from_id: str, from_collection: str, edge_collection: str, to_collection: str, connector_id: str | None = None,
+    ) -> None:
+        """Noted, not modelled: the fake keeps no edges."""
+        self.__dict__.setdefault("deleted_edges", []).append((from_id, from_collection, edge_collection, to_collection, connector_id))
 
     async def on_new_app_users(self, users: list[Any]) -> None:
         self.app_users.extend(users)

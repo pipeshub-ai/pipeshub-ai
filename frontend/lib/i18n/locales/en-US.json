@@ -2706,21 +2706,22 @@
       },
       "seeWhatsInEnterprise": "See what's in Enterprise",
       "sidebarCard": {
-        "title": "Enterprise Edition",
-        "body": "Multi-tenancy, SSO, SCIM provisioning, audit logs and more.",
-        "action": "See what's included",
-        "dismiss": "Hide the Enterprise Edition card"
+        "title": "Pro and Enterprise",
+        "body": "Permission sync, SAML sign-in, multi-tenancy, audit logs and more.",
+        "action": "See plans",
+        "dismiss": "Hide the plans card",
+        "bodyPro": "You're on Pro. Enterprise Edition adds multi-tenancy, SCIM provisioning, audit logs and more."
       },
       "overview": {
-        "currentEdition": "Current edition: Community Edition",
-        "title": "Enterprise Edition",
-        "subtitle": "Everything in Community Edition, plus multi-tenancy, SSO, SCIM provisioning, audit logs and cost controls.",
+        "currentEdition": "Your plan: {{plan}}",
+        "title": "Plans",
+        "subtitle": "Community Edition is free. Pro adds permission sync and SAML sign-in, and you buy it online. Enterprise Edition adds the rest of this page, set up with our team.",
         "seePreview": "Preview",
         "seePreviewLabel": "Preview {{name}}",
         "plans": {
           "community": {
             "name": "Community Edition",
-            "yourPlan": "Current edition",
+            "yourPlan": "Current plan",
             "summary": "Free and open source, self-hosted",
             "lead": "Included in Community",
             "items": {
@@ -2729,12 +2730,20 @@
               "people": "Users and teams",
               "signIn": "Password, email one-time code, Google and Microsoft sign-in"
             },
-            "current": "Your current edition"
+            "current": "Your current plan"
+          },
+          "pro": {
+            "name": "Pro",
+            "summary": "For teams whose search must respect who can see what. Bought online, billed monthly or yearly.",
+            "lead": "Everything in Community, plus:",
+            "buy": "Buy Pro",
+            "manage": "Manage license",
+            "current": "Your current plan"
           },
           "enterprise": {
             "name": "Enterprise Edition",
             "summary": "For larger organizations. Pricing on request.",
-            "lead": "Everything in Community, plus:",
+            "lead": "Everything in Pro, plus:",
             "seeAll": "See all features"
           }
         },
@@ -2742,15 +2751,19 @@
           "title": "Compare editions",
           "feature": "Feature",
           "community": "Community",
+          "pro": "Pro",
           "enterprise": "Enterprise",
           "pricing": "Pricing on request",
+          "proPricing": "Bought online",
           "included": "Included",
           "notIncluded": "Not included",
           "communityHas": {
+            "permissionSync": "Limited to each connector's creator once license keys are required",
+            "samlSso": "Password, email one-time code, Google and Microsoft",
             "scim": "Manual user management",
             "collaborativeChat": "Share a chat to read",
             "groups": "Teams",
-            "sso": "Password, email one-time code, Google and Microsoft"
+            "oidc": "Google and Microsoft"
           }
         },
         "faq": {
@@ -2758,6 +2771,14 @@
           "free": {
             "question": "Does Community Edition stay free?",
             "answer": "Yes. It stays open source and free."
+          },
+          "proVsEnterprise": {
+            "question": "What's the difference between Pro and Enterprise Edition?",
+            "answer": "Pro is a license key you buy online for this installation. It turns on permission sync and SAML sign-in. Enterprise Edition is a separate build our team sets up with you: everything in Pro, plus the rest of this page."
+          },
+          "getPro": {
+            "question": "How do I get Pro?",
+            "answer": "On the {{license}} page: buy it by card, start a free 14-day trial, or get a free development key for testing."
           },
           "preview": {
             "question": "Can I preview a feature first?",
@@ -2775,6 +2796,14 @@
           "cost": "Cost and indexing"
         },
         "items": {
+          "permissionSync": {
+            "name": "Permission sync",
+            "description": "Search, chat and agents show each person only what they can open in the source app."
+          },
+          "samlSso": {
+            "name": "SAML single sign-on",
+            "description": "Sign in through Okta, OneLogin or any SAML 2.0 provider."
+          },
           "tenants": {
             "name": "Multi-tenancy",
             "description": "Separate organizations for each team, region or customer, on one deployment."
@@ -2803,10 +2832,6 @@
             "name": "Governance over user apps",
             "description": "Review and remove the OAuth apps, actions and MCP servers users connect."
           },
-          "sso": {
-            "name": "Single sign-on (SSO)",
-            "description": "Sign in through Okta, OneLogin or any SAML 2.0 or OpenID Connect (OIDC) provider."
-          },
           "auditLogs": {
             "name": "Audit logs",
             "description": "Track every action by actor, time, IP address and outcome. Filter, alert and export."
@@ -2822,9 +2847,14 @@
           "indexingPriority": {
             "name": "Indexing priority",
             "description": "Choose which records, collections and uploads are indexed first."
+          },
+          "oidc": {
+            "name": "OpenID Connect (OIDC) sign-in",
+            "description": "Sign in through any OpenID Connect provider."
           }
         }
-      }
+      },
+      "seePlans": "See plans"
     },
     "teams": {
       "title": "Teams",
@@ -3689,7 +3719,7 @@
         "superOrgs": "Organisations",
         "oauthApps": "Connector OAuth apps",
         "serviceAccounts": "Service accounts",
-        "enterprise": "Enterprise Edition",
+        "enterprise": "Plans",
         "aiAccounts": "AI accounts",
         "schedules": "Schedules",
         "memories": "Memories",
@@ -3969,9 +3999,9 @@
         "cancel": "Continue editing"
       },
       "edition": {
-        "title": "Edition",
-        "name": "Community Edition",
-        "description": "Open source and self-hosted. Enterprise Edition adds multi-tenancy, SSO, SCIM provisioning, audit logs and more."
+        "title": "Plan",
+        "description": "Open source and self-hosted. Pro adds permission sync and SAML sign-in; Enterprise Edition adds multi-tenancy, SCIM provisioning, audit logs and more.",
+        "descriptionPro": "Pro includes permission sync and SAML sign-in; the {{license}} page shows what this installation's key covers. Enterprise Edition adds multi-tenancy, SCIM provisioning, audit logs and more."
       }
     },
     "mcpAccess": {
@@ -6785,7 +6815,7 @@
     },
     "license": {
       "title": "License",
-      "subtitle": "Install the license key for this installation and see what it covers.",
+      "subtitle": "Install the Pro license key for this installation and see what it covers.",
       "loadFailed": "Couldn't load the license status. Refresh the page to try again.",
       "upgradeGrace": "This installation copies access from its sources, which needs a license key. Permission sync stays on until {{date}}. To keep it on, install a key that includes permission sync and is still in force on that date.",
       "permissionSyncOff": "Permission sync is off. Company-wide connectors that copy access from their source are limited to the person who created them. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source.",
@@ -6799,14 +6829,14 @@
         "none": "No license key"
       },
       "type": {
-        "trial": "Trial",
+        "trial": "Pro trial",
         "pro": "Pro",
-        "development": "Development"
+        "development": "Pro development key"
       },
       "notForProduction": "Not for production",
       "unlimitedSeats": "Unlimited",
       "fields": {
-        "type": "Type",
+        "type": "Plan",
         "licensee": "Licensed to",
         "seats": "Users",
         "endDate": "Ends on",
@@ -6840,8 +6870,8 @@
       "keyLacksPermissionSync": "This key does not include permission sync. Company-wide connectors that copy access from their source are limited to the person who created them. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source.",
       "needMoreTime": "Need more time? Email <mail>{{email}}</mail>.",
       "procurement": {
-        "trialTitle": "Free 14-day trial",
-        "trialDescription": "Try every feature, including permission sync, for up to 100 users. No card needed. We email you a code to confirm your address.",
+        "trialTitle": "Free 14-day Pro trial",
+        "trialDescription": "Try Pro, including permission sync and SAML sign-in, for up to 100 users. No card needed. We email you a code to confirm your address.",
         "startTrial": "Start 14-day trial",
         "emailLabel": "Work email",
         "sendCode": "Send code",
@@ -6850,8 +6880,8 @@
         "verify": "Verify and install",
         "cancel": "Cancel",
         "trialInstalled": "Trial key installed",
-        "buyTitle": "Buy a license",
-        "buyDescription": "Billed monthly or yearly by card, through Stripe. We email you a code to confirm your address first. The key is installed here when you come back from paying, and renewed automatically while the subscription runs.",
+        "buyTitle": "Buy Pro",
+        "buyDescription": "Pro turns on permission sync and SAML sign-in. Billed monthly or yearly by card, through Stripe. We email you a code to confirm your address first. The key is installed here when you come back from paying, and renewed automatically while the subscription runs.",
         "buy": "Buy",
         "seatsLabel": "Number of users",
         "billingEmailLabel": "Email for the receipt and the key",
@@ -6865,7 +6895,7 @@
         "planAnnual": "Yearly",
         "planMonthly": "Monthly",
         "continue": "Continue",
-        "devTitle": "Free development key",
+        "devTitle": "Free Pro development key",
         "devDescription": "For development and testing: up to 10 users for a year, not for production use. We email you a code to confirm your address. Get it again from the same address to renew it for another year.",
         "getDevKey": "Get a free development key",
         "devInstalled": "Development key installed",
@@ -6884,7 +6914,7 @@
         "manageSubscription": "Manage subscription",
         "subscriptionLoadFailed": "Couldn't read the subscription. The key here keeps working; try again later.",
         "errors": {
-          "domain_used": "Your company has already had a trial. Buy a license, or contact PipesHub if you need more time.",
+          "domain_used": "Your company has already had a trial. Buy Pro, or contact PipesHub if you need more time.",
           "email_used": "This email address has already had a trial.",
           "install_used": "This installation has already had a trial.",
           "install_licensed": "This installation already has a license key, so it can't start a trial.",

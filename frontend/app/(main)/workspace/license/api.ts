@@ -14,9 +14,9 @@ import type {
 const LICENSE_URL = '/api/v1/license';
 
 export const LicenseApi = {
-  /** GET /api/v1/license — admin only. */
-  async getStatus(): Promise<LicenseStatusView> {
-    const { data } = await apiClient.get<LicenseStatusView>(LICENSE_URL);
+  /** GET /api/v1/license — admin only. `quiet` shows no error toast, for a read the page does not depend on. */
+  async getStatus({ quiet = false }: { quiet?: boolean } = {}): Promise<LicenseStatusView> {
+    const { data } = await apiClient.get<LicenseStatusView>(LICENSE_URL, quiet ? { suppressErrorToast: true } : undefined);
     return data;
   },
 
