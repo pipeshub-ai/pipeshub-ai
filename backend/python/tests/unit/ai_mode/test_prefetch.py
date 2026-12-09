@@ -391,3 +391,15 @@ def test_a_store_not_started_yet_logs_no_error_and_says_so_once(monkeypatch, cap
     err = capsys.readouterr().err
     assert err.count("INFO no AI model settings can be read") == 1
     assert "ERROR" not in err and "Failed to get config" not in err
+
+
+def test_the_logged_fetch_command_is_not_held_offline_by_the_containers_settings() -> None:
+    """The command the app tells an operator to run inside its container, where the hub clients are offline."""
+    import subprocess
+
+    command = prefetch.PREFETCH_COMMAND.replace(
+        "python -m app.ai_mode.prefetch", """sh -c 'echo "[$HF_HUB_OFFLINE|$TRANSFORMERS_OFFLINE]"'"""
+    )
+    command = command.replace("cd /app/python && ", "")
+    env = {"PATH": "/usr/bin:/bin", "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
+    assert subprocess.run(["sh", "-c", command], env=env, capture_output=True, text=True, check=True).stdout == "[|]\n"

@@ -40,7 +40,8 @@ from app.config.constants.ai_models import (
     embedder_in_use,
 )
 
-PREFETCH_COMMAND: Final = "cd /app/python && python -m app.ai_mode.prefetch"
+# In the app container the hub clients are held offline; the fetch is the one step that must reach the hub.
+PREFETCH_COMMAND: Final = "cd /app/python && HF_HUB_OFFLINE= TRANSFORMERS_OFFLINE= python -m app.ai_mode.prefetch"
 
 _RERANKER: Final = "cross-encoder/ettin-reranker-32m-v1"  # app.modules.reranker.local_model.CPU_RERANKER_MODEL
 _RERANKER_REVISION: Final = "b33e5ceb5110773ea9cf5e00c9bedc83a8c2afdd"
