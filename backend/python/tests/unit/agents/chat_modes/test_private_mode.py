@@ -68,6 +68,17 @@ class TestCpu:
         assert private_mode_policy(WEB_SEARCH_POLICY, cpu) is INTERNAL_SEARCH_POLICY
         assert private_mode_policy(INTERNAL_SEARCH_POLICY, cpu) is INTERNAL_SEARCH_POLICY
 
+    def test_an_agent_turn_with_internal_search_off_keeps_it_off(self) -> None:
+        from app.agents.chat_modes.policy import AgentCapabilities, resolve_agent_policy
+
+        no_search = resolve_agent_policy(AgentCapabilities(internal_search=False, web_search=True))
+        # cpu runs agent chat as a quick search: still nothing searched.
+        quick = private_mode_policy(no_search, _profile("cpu"))
+        assert not quick.has_knowledge and not quick.prefetch_retrieval and not quick.include_web_search
+        # gpu_large keeps agent chat but has web search off: no web, and internal search stays off.
+        large = private_mode_policy(no_search, _profile("gpu_large"))
+        assert not large.has_knowledge and not large.include_web_search
+
     def test_a_bound_profile_reaches_side_call_sites(self) -> None:
         with bound_profile(_profile("cpu")):
             assert not side_call_allowed("grep")

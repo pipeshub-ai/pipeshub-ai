@@ -3940,6 +3940,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     stage_timer=timer,
                     cancellation_registry=cancellation_registry,
                     entity_vector_store=entity_vector_store,
+                    chat_profile=mode_profile,
                 )
 
                 # Close the bridge with this generator so its producer task is

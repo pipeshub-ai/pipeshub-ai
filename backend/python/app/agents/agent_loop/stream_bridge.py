@@ -691,6 +691,7 @@ async def run_agent_loop_stream(
     cancellation_registry: "RunCancellationRegistry | None" = None,
     cancellation_owner: "RunOwner | None" = None,
     entity_vector_store: Any = None,
+    chat_profile: ChatProfile = CLOUD_PROFILE,
 ) -> "AsyncGenerator[str, None]":
     """agent-loop counterpart to `app.api.routes.agent.stream_response()` —
     same signature/SSE wire format, so `chat_stream`'s feature-flag branch
@@ -763,6 +764,11 @@ async def run_agent_loop_stream(
             entity_vector_store=entity_vector_store,
         )
         exclude_from_state(chat_state, demo_excluded)
+        if chat_profile.private:
+            from app.agents.agent_loop.private_turn import PROFILE_STATE_KEY
+
+            # The route resolved the turn's mode: a Private agent run replays and cites as a Private chat does.
+            chat_state[PROFILE_STATE_KEY] = chat_profile
         await note_org_real_data(chat_state, graph_provider, user_info.get("orgId", ""), log)
         chat_state["allowed_sql_connector_ids"] = (
             sql_connector_instance_ids(sql_instances, user_info["orgId"])

@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import contextlib
+import dataclasses
 import json
 import logging
 from collections.abc import AsyncGenerator, Mapping
@@ -37,7 +38,11 @@ from app.agents.agent_loop.skills.graph_store import (
 from app.agents.agent_loop.stream_bridge import run_chat_stream
 from app.agents.agent_loop.turn_log import log_turn_end
 from app.agents.chat_modes import resolve_chat_mode_policy
-from app.agents.chat_modes.policy import AgentCapabilities, resolve_agent_policy
+from app.agents.chat_modes.policy import (
+    AgentCapabilities,
+    ChatModePolicy,
+    resolve_agent_policy,
+)
 from app.agents.chat_modes.private_mode import (
     ChatProfile,
     chat_profile,
@@ -480,6 +485,40 @@ async def get_config_service(request: Request) -> ConfigurationService:
 async def get_run_cancellation_registry(request: Request) -> RunCancellationRegistry:
     container: QueryAppContainer = request.app.container
     return container.run_cancellation_registry()
+
+
+async def _selected_model_key(
+    config_service: ConfigurationService, model_key: str | None, model_name: str | None,
+) -> str | None:
+    """The key of the model this turn runs, for its budget: a request may name the model only by ``modelName``,
+    which ``get_model_config`` selects. None reads as the default model."""
+    if model_key is not None or not model_name:
+        return model_key
+    selected, _ = await get_model_config(config_service, None, model_name)
+    return selected.get("modelKey") if isinstance(selected, dict) else None
+
+
+def _without_disabled_search(policy: ChatModePolicy, raw_caps: object) -> ChatModePolicy:
+    """``policy`` with no knowledge search when the caller turned internal search off, in any chat mode: an
+    assistant's agent turn that an AI mode runs as a quick search keeps the capabilities it was sent with."""
+    if isinstance(raw_caps, dict) and raw_caps.get("internalSearch") is False and policy.has_knowledge:
+        return dataclasses.replace(policy, has_knowledge=False, prefetch_retrieval=False)
+    return policy
+
+
+def _turn_policy(policy: ChatModePolicy, raw_caps: object, profile: ChatProfile) -> ChatModePolicy:
+    """The chat mode a turn runs as: the AI mode's adaptation first (it may turn a mode into a workspace search),
+    then the caller's disabled internal search, which nothing turns back on."""
+    return _without_disabled_search(private_mode_policy(policy, profile), raw_caps)
+
+
+def _shaping_window(profile: ChatProfile, configured: int | None, capped: int) -> int | None:
+    """The window the agent shapes the prompt for. A Private turn always gets its capped window, set or not, so an
+    unknown local model is never shaped for the model table's default; cloud keeps the stored value (None: the
+    table's)."""
+    if profile.private:
+        return capped
+    return configured
 
 
 async def get_model_config(config_service: ConfigurationService, model_key: str | None = None, model_name: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -2687,7 +2726,8 @@ async def _stream_chat_via_agent_loop(
     # streamed byte, so they run as one wave instead of serial round trips.
     async def _turn_model() -> tuple[ChatProfile, Any]:
         # The AI mode first: it decides how the model is built, and a mode that cannot be decided sends nothing.
-        profile = await chat_profile(config_service, org_id, query_info.modelKey)
+        model_key = await _selected_model_key(config_service, query_info.modelKey, query_info.modelName)
+        profile = await chat_profile(config_service, org_id, model_key)
         return profile, await get_llm_for_chat(
             config_service, query_info.modelKey, query_info.modelName, query_info.chatMode,
             reasoning_effort=profile.reasoning_effort(query_info.reasoningEffort),
@@ -2736,9 +2776,7 @@ async def _stream_chat_via_agent_loop(
     policy = resolve_chat_mode_policy(query_info.chatMode)
     is_multimodal_llm = bool(model_config.get("isMultimodal"))
     context_length = turn_profile.window(model_config.get("contextLength") or DEFAULT_CONTEXT_LENGTH)
-    configured_window = model_config.get("contextLength")
-    if turn_profile.private and configured_window:
-        configured_window = turn_profile.window(configured_window)
+    configured_window = _shaping_window(turn_profile, model_config.get("contextLength"), context_length)
 
     # When the request carries agentCapabilities and we're in agent mode,
     # build a capabilities-aware policy instead of the static AGENT_POLICY.
@@ -2752,7 +2790,7 @@ async def _stream_chat_via_agent_loop(
                 deep_search=bool(raw_caps.get("deepSearch", False)),
             )
             policy = resolve_agent_policy(caps)
-    policy = private_mode_policy(policy, turn_profile)
+    policy = _turn_policy(policy, query_info.agentCapabilities, turn_profile)
 
     # strictScope rides along inside `filters` (not a separate top-level key)
     # so every downstream consumer that already forwards `filters` straight

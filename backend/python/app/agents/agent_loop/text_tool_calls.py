@@ -52,6 +52,7 @@ _GEMMA_QUOTE: Final = '<|"|>'
 # What a reply that may be a call starts with; others stream as they come.
 _MAYBE_CALL_STARTS: Final = ("{", "```", "<tool_call", "<|tool_call", "call:")
 _HOLD_MAX_CHARS: Final = 4_000
+_NAMED_WITHIN_CHARS: Final = 200
 _RECORD_ID_ARGS: Final = ("record_ids", "record_id")
 _JSON_TYPES: Final = {
     "string": str, "integer": int, "number": (int, float), "boolean": bool, "array": list, "object": dict,
@@ -270,10 +271,16 @@ class TextToolCallTransport(LLMTransport):
                 text += event.delta
                 held.append(event)
                 stripped = text.lstrip()
-                still_possible = not stripped or (len(text) <= _HOLD_MAX_CHARS and (
+                maybe_call = (
                     any(stripped.startswith(s) or s.startswith(stripped) for s in _MAYBE_CALL_STARTS)
                     or any(stripped.startswith(t.name) or t.name.startswith(stripped) for t in tools or ())
-                ))
+                )
+                # Past the hold limit only a call that names an offered tool near its start is still held: an
+                # answer that opens with a code block is not held to its end.
+                still_possible = not stripped or maybe_call and (
+                    len(text) <= _HOLD_MAX_CHARS
+                    or any(t.name in stripped[:_NAMED_WITHIN_CHARS] for t in tools or ())
+                )
                 if not still_possible:
                     holding = False
                     for pending in held:
@@ -281,7 +288,8 @@ class TextToolCallTransport(LLMTransport):
                     held = []
                 continue
             if isinstance(event, StreamCompleteEvent):
-                converted = self._converted(event.response, tools, messages)
+                # Text already shown as the answer is never turned into a call afterwards.
+                converted = self._converted(event.response, tools, messages) if holding else event.response
                 if converted is event.response:
                     for pending in held:
                         yield pending

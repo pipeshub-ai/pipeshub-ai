@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from app.ai_mode.tokens import estimate_tokens
-from app.models.blocks import BlockType
+from app.models.blocks import BlockType, GroupType
 from app.modules.reranker.interface import (
     IReranker,
     RerankerError,
@@ -328,6 +328,23 @@ class TestTokenBudget:
         assert set(unit_block_indices(kept)) == set(shown)
 
     @pytest.mark.asyncio
+    async def test_a_group_whose_only_block_is_too_large_is_shortened_not_dropped(self) -> None:
+        # A blockquote of one long paragraph: no whole block fits, so the block is cut, keeping its identity.
+        records = {"a": _record("a")}
+        text = " ".join(f"Entry {i}: spring tide {i % 7}.{i % 10} m at berth {i * 13 % 97}." for i in range(400))
+        quote = {"content": text, "block_type": "text",
+                 "block_index": 7, "virtual_record_id": "a", "metadata": {"blockNum": [8]}}
+        group = {"virtual_record_id": "a", "block_index": 7, "block_type": "text_section", "score": 0.9,
+                 "metadata": {"blockNum": [8]}, "hit_block_scores": {7: 0.9}, "content": ("", [quote])}
+        chosen = await select_evidence([group], readable={"a": {}}, records=records, plan=_plan(evidence_tokens=300))
+        [kept] = chosen.units
+        [shown] = kept["content"][1]
+        assert shown["block_index"] == 7 and kept["block_index"] == 7 and kept["metadata"] == {"blockNum": [8]}
+        assert 0 < len(shown["content"]) < len(quote["content"]) and quote["content"].startswith(shown["content"])
+        assert kept["hit_block_scores"] == {7: 0.9}
+        assert evidence_tokens_of(chosen.units, records) <= 300
+
+    @pytest.mark.asyncio
     async def test_a_cut_prefers_a_search_hit_among_blocks_that_match_alike(self) -> None:
         records = {"a": _record("a")}
         rows = [{"content": f"Moon tides line {i}", "block_type": "text", "block_index": i, "virtual_record_id": "a"}
@@ -336,6 +353,36 @@ class TestTokenBudget:
                  "metadata": {}, "hit_block_scores": {120: 0.9}, "content": ("", rows)}
         chosen = await select_evidence([group], readable={"a": {}}, records=records, plan=_plan(evidence_tokens=120))
         assert 120 in [r["block_index"] for r in chosen.units[0]["content"][1]]
+
+    @pytest.mark.asyncio
+    async def test_one_table_larger_than_the_budget_keeps_its_shape_and_the_rows_that_fit(self) -> None:
+        records = {"a": _record("a")}
+        rows = [{**_unit("a", i, f"row {i} " + "tides " * 60, 0.9), "metadata": {"blockNum": [i]}} for i in range(40)]
+        table = {**_unit("a", 0, "", 0.9), "block_type": GroupType.TABLE.value, "content": ("Tide table", rows)}
+        chosen = await select_evidence([table], readable={"a": {}}, records=records, plan=_plan(evidence_tokens=600))
+
+        assert len(chosen.units) == 1
+        summary, kept_rows = chosen.units[0]["content"]
+        assert summary == "Tide table"
+        assert 0 < len(kept_rows) < len(rows)
+        assert kept_rows == rows[: len(kept_rows)]
+        # A cut table names a block it shows as its own (its link and citations): here the first row.
+        assert chosen.units[0]["metadata"] == rows[0]["metadata"]
+        assert evidence_tokens_of(chosen.units, records) <= 600
+
+    @pytest.mark.asyncio
+    async def test_one_list_item_larger_than_the_budget_is_shortened_in_place(self) -> None:
+        records = {"a": _record("a")}
+        item = _unit("a", 3, "tides " * 3_000, 0.9)
+        group = {**_unit("a", 3, "", 0.9), "block_type": GroupType.LIST.value, "content": ("", [item])}
+        chosen = await select_evidence([group], readable={"a": {}}, records=records, plan=_plan(evidence_tokens=400))
+
+        assert len(chosen.units) == 1
+        summary, children = chosen.units[0]["content"]
+        assert summary == "" and len(children) == 1
+        assert 0 < len(children[0]["content"]) < len(item["content"])
+        assert children[0]["block_index"] == 3
+        assert evidence_tokens_of(chosen.units, records) <= 400
 
     @pytest.mark.asyncio
     async def test_a_large_passage_does_not_push_out_the_smaller_ones_after_it(self) -> None:
@@ -394,6 +441,38 @@ class TestBuilder:
         assert knowledge.selection is not None and knowledge.selection.unreadable_dropped == 1
         assert not any("x1" in doc for doc in spy.seen)
         assert set(knowledge.virtual_record_id_to_result) == {"a", "b"}
+
+
+    @pytest.mark.asyncio
+    async def test_what_enrichment_adds_is_cut_to_the_budget_too(self) -> None:
+        records = {v: _record(v) for v in "ab"}
+        access = dict.fromkeys(records, {})
+        units = [_unit("a", 1, "tides " * 150, 0.9), _unit("b", 1, "moon " * 150, 0.8)]
+        budget = 500
+
+        async def add_fk_table(records_map, *args, **kwargs) -> None:
+            ranked = args[3]
+            records_map["fk"] = _record("fk")
+            ranked.append({**_unit("fk", 0, "", 0.0), "block_type": GroupType.TABLE.value,
+                           "content": ("DDL:\n" + "column int,\n" * 400, [])})
+            records_map["a"]["context_metadata"] += "\nRelated: " + "linked record " * 100
+
+        flatten, graph, _fk, links = self._patches(units, records)
+        with flatten, graph, links, patch(
+            f"{_BUILDER}.enrich_virtual_record_id_to_result_with_fk_children", side_effect=add_fk_table,
+        ):
+            knowledge = await KnowledgeContextBuilder(
+                blob_store=object(), graph_provider=None, org_id="o1", user_id="u1",
+            ).build([], access, is_multimodal_llm=False, include_fk_children=True,
+                    evidence=_plan(evidence_tokens=budget))
+
+        shown = knowledge.virtual_record_id_to_result
+        assert knowledge.ranked
+        assert evidence_tokens_of(knowledge.ranked, shown) <= budget
+        assert set(shown) == {unit["virtual_record_id"] for unit in knowledge.ranked}
+        assert knowledge.selection is not None
+        assert knowledge.selection.units == knowledge.ranked
+        assert knowledge.selection.counts["kept"] == len(knowledge.ranked)
 
 
 class TestNothingRelevant:

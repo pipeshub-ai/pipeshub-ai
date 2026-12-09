@@ -4,13 +4,17 @@
     python -m app.ai_mode.prefetch --check       # exit 1 and name what is missing
 
 Both also cover the embedder the app will use when it is not the pinned one: the saved embedding entry's model when
-the bundled server runs it, else the default model the app falls back to with none saved (``embedder_in_use``). Settings
-that cannot be read within a few seconds (a fresh install, the store not started) count as none saved.
+the bundled server runs it, else the default model the app falls back to with none saved (``embedder_in_use``).
+Settings that cannot be read within a few seconds count as none saved unless the caller says a store should hold
+some: the installer passes ``PIPESHUB_PREFETCH_NEW_INSTALL=false`` for an existing install, and there both cover the
+rest and exit 2, which certifies nothing about the embedder. ``true`` (a new install, whose store holds none yet) and
+no value (a CI job or an image build, with no stack at all) cover the default model the app falls back to.
 
 A Private mode makes no call to a public model hub at run time: ``process_monitor.sh`` turns the hub clients offline
 (``HF_HUB_OFFLINE=1``), so the embedder, the reranker and Docling's layout and table models must already be in
 HF_HOME, the model volume (Compose: ``pipeshub_hf_cache``). Run this once with a route out, in the app container
-(``docker compose run --rm --no-deps pipeshub-ai sh -c 'cd /app/python && python -m app.ai_mode.prefetch'``), or on
+(``docker compose run --rm --no-deps --entrypoint /usr/local/bin/docker-entrypoint.sh pipeshub-ai sh -c
+'cd /app/python && python -m app.ai_mode.prefetch'``: the service's own entrypoint ignores the command), or on
 a connected machine with HF_HOME set to a folder you then copy into the volume. The embedder and the reranker are
 pinned to the revisions their quality and latency were measured on.
 
@@ -19,9 +23,12 @@ Only the standard library is imported at module level: the embedding server impo
 
 from __future__ import annotations
 
+import json
 import os
+import posixpath
 import sys
 import threading
+from pathlib import Path
 from typing import Final
 
 from app.ai_mode.contract import InvalidAiModeEnv
@@ -38,17 +45,45 @@ _RERANKER: Final = "cross-encoder/ettin-reranker-32m-v1"  # app.modules.reranker
 _RERANKER_REVISION: Final = "b33e5ceb5110773ea9cf5e00c9bedc83a8c2afdd"
 _RERANKER_INT8: Final = ("openvino/openvino_model_qint8_quantized.xml", "openvino/openvino_model_qint8_quantized.bin")
 PINNED_REVISIONS: Final = {PRIVATE_MODE_EMBEDDING_MODEL: PRIVATE_MODE_EMBEDDING_REVISION, _RERANKER: _RERANKER_REVISION}
-# The repositories Docling's PDF pipeline (layout, TableFormer) loads, at the revision Docling asks for.
-DOCLING_REPOS: Final = ("docling-project/docling-layout-heron", "docling-project/docling-models")
+# The repositories Docling's PDF pipeline (layout, TableFormer in either mode) loads: the revision Docling asks for and
+# the files it reads there (a test keeps them equal to the installed Docling's).
+_TABLEFORMER: Final = tuple(
+    f"model_artifacts/tableformer/{mode}/{name}"
+    for mode in ("accurate", "fast") for name in ("tm_config.json", f"tableformer_{mode}.safetensors")
+)
+DOCLING_FILES: Final = {
+    "docling-project/docling-layout-heron": ("main", ("config.json", "model.safetensors", "preprocessor_config.json")),
+    "docling-project/docling-models": ("v2.3.0", ("config.json", *_TABLEFORMER)),
+}
+DOCLING_REPOS: Final = tuple(DOCLING_FILES)
 # Same as embedding_main.MODEL_DOWNLOAD_IGNORE_PATTERNS (a test keeps them equal): runtimes sentence-transformers
 # never loads, plus the model card's images.
 IGNORE_PATTERNS: Final = [
     "*.onnx", "*.msgpack", "*.h5", "*.tflite", "*.ot", "onnx/**", "openvino/**", "coreml/**",
 ]
-# Files whose presence means a sentence-transformers snapshot can load with no network.
+# Files every sentence-transformers snapshot needs; ``modules.json`` then names the modules whose files are checked too.
 _REQUIRED: Final = ("config.json", "modules.json", "tokenizer_config.json")
+# One of each group. An interrupted download leaves the files it finished, so the weights and tokenizer are looked for.
+_WEIGHTS: Final = ("model.safetensors", "pytorch_model.bin", "model.safetensors.index.json", "pytorch_model.bin.index.json")
+_TOKENIZER: Final = ("tokenizer.json", "tokenizer.model", "sentencepiece.bpe.model", "spiece.model", "vocab.txt", "vocab.json")
+# What a module type (the class name in ``modules.json``) loads from its folder; Normalize and other types load nothing.
+_MODULE_FILES: Final = {
+    "Transformer": (("config.json",), _WEIGHTS, _TOKENIZER),
+    "Pooling": (("config.json",),),
+    "Dense": (("config.json",), _WEIGHTS),
+    "LayerNorm": (("config.json",), _WEIGHTS),
+}
 # A store that answers does so in milliseconds; one not started yet is given up on quickly.
 SETTINGS_READ_TIMEOUT_S: Final = 3.0
+# The installer sets it: true for a new install (its settings store holds none yet), false for an existing one (a
+# store should answer). Unset means no stack is known (a CI job, an image build): no store is needed.
+NEW_INSTALL_ENV: Final = "PIPESHUB_PREFETCH_NEW_INSTALL"
+# The exit status when every other model is there but the saved embedder could not be looked up.
+UNRESOLVED_EXIT: Final = 2
+
+
+class UnresolvedSettings(RuntimeError):
+    """The saved AI model settings cannot be read on an install that may have some: the embedder is unknown."""
 
 
 def private_mode() -> bool:
@@ -129,13 +164,16 @@ def _saved_settings() -> object:
 
 def embedder() -> str | None:
     """The model the app embeds with (``embedder_in_use``) when the bundled server runs it, else None. Settings that
-    cannot be read count as none saved: the app's fallback (``fallback_embedding_model``)."""
+    cannot be read count as none saved (the app's fallback, ``fallback_embedding_model``) unless the caller declared an
+    existing install (``PIPESHUB_PREFETCH_NEW_INSTALL=false``); there this raises ``UnresolvedSettings``."""
     try:
         settings = _saved_settings()
-    except Exception:
+    except Exception as error:
+        if (os.getenv(NEW_INSTALL_ENV) or "").strip().lower() == "false":
+            raise UnresolvedSettings("the saved AI model settings cannot be read") from error
         settings = None
         print(  # noqa: T201 - CLI
-            "INFO the saved AI model settings cannot be read yet (a first install starts its store later): "
+            "INFO no AI model settings can be read (a new install, or no stack here): "
             "the default embedding model is covered too",
             file=sys.stderr,
         )
@@ -147,38 +185,76 @@ def _extra(embedding_model: str | None) -> tuple[str, ...]:
     return (embedding_model,) if embedding_model and embedding_model not in PINNED_REVISIONS else ()
 
 
+def _cached(repo: str, revision: str | None, name: str) -> str | None:
+    from huggingface_hub import try_to_load_from_cache
+
+    path = try_to_load_from_cache(repo, name, revision=revision)
+    return path if isinstance(path, str) else None
+
+
+def _loadable(repo: str, revision: str | None, extra: tuple[str, ...] = ()) -> bool:
+    """Whether the snapshot holds what sentence-transformers loads: each module's config, weights (every shard of a
+    sharded checkpoint) and tokenizer, plus ``extra``."""
+    if not all(_cached(repo, revision, f) for f in _REQUIRED + extra):
+        return False
+    try:
+        for module in json.loads(Path(_cached(repo, revision, "modules.json") or "").read_text()):
+            folder = module.get("path") or ""
+            for group in _MODULE_FILES.get(str(module.get("type") or "").rsplit(".", 1)[-1], ()):
+                found = next((p for f in group if (p := _cached(repo, revision, posixpath.join(folder, f)))), None)
+                if found is None:
+                    return False
+                if found.endswith(".index.json"):
+                    shards = set(json.loads(Path(found).read_text())["weight_map"].values())
+                    if not all(_cached(repo, revision, posixpath.join(folder, s)) for s in shards):
+                        return False
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False  # an unreadable or malformed modules.json or index: the model would not load either
+    return True
+
+
 def missing(embedding_model: str | None = None) -> list[str]:
     """The Private-mode models the cache cannot serve offline, and ``embedding_model`` when it is not a pinned one
     (at the revision a plain fetch stores). Reads the disk only."""
-    from huggingface_hub import try_to_load_from_cache
-
-    from app.modules.parsers.pdf.docling_models import cached_docling_models
-
-    gaps = []
-    for repo, revision in PINNED_REVISIONS.items():
-        files = _REQUIRED + (_RERANKER_INT8 if repo == _RERANKER else ())
-        if not all(isinstance(try_to_load_from_cache(repo, f, revision=revision), str) for f in files):
-            gaps.append(repo)
+    gaps = [
+        repo for repo, revision in PINNED_REVISIONS.items()
+        if not _loadable(repo, revision, _RERANKER_INT8 if repo == _RERANKER else ())
+    ]
+    gaps.extend(repo for repo in _extra(embedding_model) if not _loadable(repo, None))
     gaps.extend(
-        repo for repo in _extra(embedding_model)
-        if not all(isinstance(try_to_load_from_cache(repo, f), str) for f in _REQUIRED)
+        repo for repo, (revision, files) in DOCLING_FILES.items()
+        if not all(_cached(repo, revision, f) for f in files)
     )
-    cached = set(cached_docling_models())
-    gaps.extend(repo for repo in DOCLING_REPOS if repo not in cached)
     return gaps
 
 
+def _done(gaps: list[str], *, unresolved: bool) -> int:
+    if gaps:
+        return 1
+    if unresolved:
+        print(  # noqa: T201 - CLI
+            "the saved AI model settings cannot be read (is the stack's settings store running?), so the embedding "
+            "model they name was not checked; run this again with the stack up",
+            file=sys.stderr,
+        )
+        return UNRESOLVED_EXIT
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    unresolved = False
     try:
         used = embedder()
     except InvalidAiModeEnv as error:
         print(error, file=sys.stderr)  # noqa: T201 - CLI
         return 1
+    except UnresolvedSettings:
+        used, unresolved = None, True
     if argv[:1] == ["--check"]:
         gaps = missing(used)
         for repo in gaps:
             print(missing_model_message(repo), file=sys.stderr)  # noqa: T201 - CLI
-        return 1 if gaps else 0
+        return _done(gaps, unresolved=unresolved)
     from app.utils.env_utils import hf_hub_offline
 
     if hf_hub_offline():
@@ -192,7 +268,7 @@ def main(argv: list[str]) -> int:
     gaps = missing(used)
     for repo in gaps:
         print(f"still missing after the fetch: {repo}", file=sys.stderr)  # noqa: T201 - CLI
-    return 1 if gaps else 0
+    return _done(gaps, unresolved=unresolved)
 
 
 if __name__ == "__main__":

@@ -84,6 +84,46 @@ class TestWithinTheTurnsBudget:
         assert "No room is left in this turn" in await _fetch(context, [_text_record("c", 400, 400)])
 
 
+    async def test_two_fetches_in_one_response_share_the_reserve(self) -> None:
+        """The agent runs a response's tool calls together: both reads await their records before charging, and
+        together they must still fit the turn's fetch reserve."""
+        import asyncio
+
+        from app.agents.actions.knowledge_graph.ops.fetch import execute_fetch_record
+
+        context = _private_context(retrieval_service=_hits("b", [350]))
+        by_id = {r["id"]: r for r in (_text_record("b", 400, 400), _text_record("c", 400, 400))}
+        texts: list[str] = []
+
+        async def slow(*, record_ids: list[str], **_: object) -> dict[str, Any]:
+            await asyncio.sleep(0)  # the other fetch runs here
+            return {"ok": True, "records": [by_id[i] for i in record_ids], "not_available_ids": []}
+
+        async def read(record_id: str) -> None:
+            output, _ = await execute_fetch_record(
+                context=context, virtual_records={}, citation_ref_mapper=None, record_ids=[record_id], reason="read it",
+            )
+            texts.append(str(output.data))
+
+        structured = MagicMock()
+        structured.coroutine = slow
+        # One patch around both reads: a patch per task, exited in another order than entered, leaves a mock behind.
+        with patch("app.utils.fetch_full_record.create_fetch_full_record_tool", return_value=structured):
+            await asyncio.gather(*(read(record_id) for record_id in by_id))
+        assert context.tool_state[FETCH_SPENT_STATE_KEY] <= CPU.fetch_tokens
+        assert sum(estimate_tokens(text) for text in texts) <= CPU.fetch_tokens
+
+    async def test_denser_text_than_the_sample_still_fits_the_reserve_in_tokens(self) -> None:
+        # Sized from its first blocks (plain ASCII), the read reaches CJK blocks that cost far more tokens a character.
+        record = _text_record("b", 260, 300)
+        for block in record["block_containers"]["blocks"][200:]:
+            block["data"] = f"b para {block['index']} " + "潮汐表由港务长保存每月更新一次" * 20
+        context = _private_context(retrieval_service=_hits("b", [210, 220, 230, 240]))
+        text = await _fetch(context, [record])
+        assert estimate_tokens(text) <= CPU.fetch_tokens
+        assert _shown(text, "b")
+
+
 class TestWhatComesFirst:
     async def test_passages_shown_this_turn_and_query_hits_then_neighbours_then_headings(self) -> None:
         record = _with_headings(_text_record("b", 400, 60), 0, 200, 399)
