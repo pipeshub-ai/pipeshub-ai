@@ -15,7 +15,7 @@ from app.config.constants.arangodb import (
 )
 from app.connectors.services.vector_cleanup_events import build_soft_delete_events
 from app.connectors.sources.localKB.push.contract import parse_revision_id
-from app.core.org_context import spawn_in_request
+from app.core.org_context import org_of, spawn_in_request
 from app.exceptions.indexing_exceptions import IndexingError, RecordDeletedError
 from app.models.blocks import (
     BlockGroupChildren,
@@ -895,7 +895,7 @@ class SinkOrchestrator(Transformer):
         if not self.entity_vector_store:
             return True
         record_key = record_doc.get("_key") or record_doc.get("id")
-        org_id = record_doc.get("orgId")
+        org_id = org_of(record_doc)
         if not record_key or not org_id:
             return True
         connector_id = record_doc.get("connectorId")
@@ -1038,14 +1038,16 @@ class SinkOrchestrator(Transformer):
         images = [b for b in containers.blocks if b.type == BlockType.IMAGE]
         if not images:
             return
-        if not await self._descriptions_allowed(record):
-            return
+        # The image limits hold whether or not the images are described: a mode with no image descriptions stores
+        # them too.
         dropped = await asyncio.to_thread(_fit_images, images)
         if dropped:
             self.logger.info(
                 "Record %s: image budget of %d MB reached; %d image(s) kept as text only",
                 record.id, INDEX_RECORD_IMAGE_BYTES // (1024 * 1024), dropped,
             )
+        if not await self._descriptions_allowed(record):
+            return
 
         inherited: dict[str, str] = {}
         if len(images) >= self._INHERIT_DESCRIPTIONS_THRESHOLD and record.virtual_record_id:
@@ -1503,6 +1505,7 @@ class SinkOrchestrator(Transformer):
 
     async def persist_named_entities(
         self, ctx: TransformContext, extraction, *, retry_due: int | None = None, retry_attempts: int = 0,
+        snapshot_out: dict | None = None,
     ) -> str:
         """Never raises, and never fails the document's own indexing. A failed
         write is recorded as a durable retry: the recovery pass writes the record's
@@ -1523,6 +1526,7 @@ class SinkOrchestrator(Transformer):
                 entity_vector_store=self.entity_vector_store,
                 enabled=enabled,
                 retry_due=retry_due,
+                snapshot_out=snapshot_out,
             )
         except Exception as exc:
             self.logger.warning(

@@ -33,10 +33,39 @@ const SIGNING_SECRETS_CAS_MAX_RETRIES = 5;
 export const randomKeyGenerator = (): string =>
   randomBytes(SIGNING_SECRET_BYTES).toString('hex');
 
-export const resolveFrontendPublicUrl = (storedEndpoint = ''): string =>
-  normalizeUrl(process.env.FRONTEND_PUBLIC_URL!) ||
-  normalizeUrl(storedEndpoint) ||
-  `http://localhost:${process.env.PORT ?? 3000}`;
+/** The first of these environment variables that is set and not empty, else 3000. */
+const portFromEnv = (...names: string[]): string => {
+  for (const name of names) {
+    const value = process.env[name];
+    if (value !== undefined && value !== '') return value;
+  }
+  return '3000';
+};
+
+/**
+ * The address a browser on this machine reaches the app at when no public URL
+ * is set. APP_PORT is the host port Docker publishes the app on, which differs
+ * from PORT (the port inside the container) when a second copy runs on 3200.
+ */
+export const localPublicOrigin = (): string =>
+  `http://localhost:${portFromEnv('APP_PORT', 'PORT')}`;
+
+/** What the fallback stored before it knew APP_PORT: the container's own port. */
+const containerPortOrigin = (): string =>
+  `http://localhost:${portFromEnv('PORT')}`;
+
+export const resolveFrontendPublicUrl = (storedEndpoint = ''): string => {
+  const stored = normalizeUrl(storedEndpoint);
+  // A copy that booted before this fix stored the container-port default; on
+  // another published port it would keep sending sign-ins to that port.
+  const staleDefault =
+    stored === containerPortOrigin() && stored !== localPublicOrigin();
+  return (
+    normalizeUrl(process.env.FRONTEND_PUBLIC_URL!) ||
+    (staleDefault ? '' : stored) ||
+    localPublicOrigin()
+  );
+};
 
 export interface KafkaConfig {
   brokers: string[];
@@ -826,7 +855,7 @@ export class ConfigService {
     const frontendUrl = await this.getFrontendUrl();
 
     if (frontendUrl.includes('localhost')) {
-      return `http://localhost:${process.env.PORT ?? 3000}`;
+      return localPublicOrigin();
     }
 
     return frontendUrl;

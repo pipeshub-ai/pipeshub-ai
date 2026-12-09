@@ -2,7 +2,7 @@
 
 - The OCR backend's vision model (``gpu_local``) is built by ``build_chat_model``, so it gets the funnel's refusal and
   the per-request guard on its HTTP clients, independently of the backend's own entry check.
-- The text-less pages of a text PDF (``ocr_textless_pages``) and image records (``process_image``) refuse a cloud
+- The text-less pages of a text PDF (``plan_page_ocr``) and image records (``process_image``) refuse a cloud
   multimodal model: nothing is sent.
 """
 

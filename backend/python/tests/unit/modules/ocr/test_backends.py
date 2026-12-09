@@ -161,3 +161,51 @@ async def test_the_vision_backend_maps_its_pages_back_to_the_documents_numbers()
 
     assert [(p.page_number, p.text, p.box_source) for p in result.pages] == [(7, "Page seven", "estimated"), (9, "", "estimated")]
     assert result.failed_pages == ()
+
+
+async def test_a_page_the_vision_model_did_not_read_whole_is_listed_with_what_it_gave() -> None:
+    """The strategy keeps a page's partial text and lists it as unreadable (an error or a cut-off answer) or refused:
+    both keep their text and are named, so the pipeline marks the record partial, never done."""
+    provider = LocalVlmProvider(vision(LOCAL_URL, local=True), MagicMock(), LOG)
+
+    async def fake_load(self: _PinnedVlmStrategy, content: bytes) -> None:
+        self.document_analysis_result = {
+            "pages": [{"page_number": 1, "markdown": "Whole"}, {"page_number": 2, "markdown": "Cut off mid"},
+                      {"page_number": 3, "markdown": ""}],
+            "unreadable_pages": [2], "refused_pages": [3],
+        }
+
+    with patch("app.modules.parsers.parse_pool.submit", new_callable=AsyncMock, return_value=b"%PDF subset"), \
+         patch.object(_PinnedVlmStrategy, "load_document", fake_load):
+        result = await provider.recognize(b"%PDF", [4, 5, 6], timeout_s=5)
+
+    assert [(p.page_number, p.text) for p in result.pages] == [(4, "Whole"), (5, "Cut off mid"), (6, "")]
+    assert result.failed_pages == (5, 6)
+    assert result.unread == ((5, "not_read"), (6, "failed"))
+
+
+def test_tesseract_stops_starting_pages_at_the_document_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Eight pages of half a second each on one job, a one-second deadline: the pages still queued at the deadline
+    are failed and never started, so the job returns near its deadline with the pages it read, not after all eight."""
+    import time
+
+    from app.modules.ocr import tesseract
+    from tests.unit.modules.ocr.samples import scan_pdf
+
+    started: list[int] = []
+
+    def slow_read(png: str, page_number: int, size: tuple[int, int], limits: OcrLimits) -> object:
+        started.append(page_number)
+        time.sleep(0.5)
+        return parse_tsv(TSV, page_number, *size, "eng")
+
+    monkeypatch.setattr(tesseract, "tesseract_version", lambda: "5.3.0")
+    monkeypatch.setattr(tesseract, "_read_page", slow_read)
+    began = time.monotonic()
+
+    result = tesseract.tesseract_pages(scan_pdf([["a"]] * 8, dpi=50), list(range(1, 9)), OcrLimits(jobs=1), 1.0)
+
+    assert time.monotonic() - began < 2.5
+    assert len(started) < 8 and set(result.failed_pages) == set(range(1, 9)) - set(started)
+    assert [p.page_number for p in result.pages] == sorted(started)
+

@@ -147,3 +147,33 @@ def test_line_items_in_points_become_lines_with_words_along_them() -> None:
     assert line.bbox == pytest.approx((0.1, 0.1, 0.3, 0.12))
     assert line.words[0].bbox[0] == pytest.approx(0.1) and line.words[1].bbox[2] == pytest.approx(0.3)
     assert line.words[0].confidence == pytest.approx(0.98)
+
+
+def test_a_long_scan_is_read_in_batches_so_its_pages_are_not_all_held(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Twenty pages go to LiteParse eight at a time: at most a batch of rendered pages is held at once, and every
+    page is read, in its own number."""
+    import json
+    import subprocess
+
+    import pypdfium2
+
+    from app.modules.ocr import ocria
+    from app.modules.ocr.limits import OcrLimits
+    from tests.unit.modules.ocr.samples import scan_pdf
+
+    _install(tmp_path)
+    batches: list[int] = []
+
+    def fake_lit(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        source, target = command[2], command[command.index("-o") + 1]
+        count = len(pypdfium2.PdfDocument(source))
+        batches.append(count)
+        item = {"text": "Invoice", "x": 10, "y": 10, "width": 50, "height": 10, "confidence": 0.9}
+        Path(target).write_text(json.dumps({"pages": [{"width": 600, "height": 800, "text_items": [item]}] * count}))
+        return subprocess.CompletedProcess(command, 0, b"", b"")
+
+    monkeypatch.setattr(ocria.subprocess, "run", fake_lit)
+    result = ocria.ocria_pages(scan_pdf([["a"]] * 20, dpi=50), list(range(1, 21)), OcrLimits(), 120.0, str(tmp_path))
+
+    assert batches == [8, 8, 4]
+    assert [p.page_number for p in result.pages] == list(range(1, 21)) and result.failed_pages == ()

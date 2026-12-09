@@ -603,6 +603,8 @@ async def test_private_modes_never_send_textless_pages_to_a_vision_model(
     replaced = parsed.ocr_pages
     assert (built.call_count, handler.process_document.await_count) == ((1, 1) if sent else (0, 0))
     assert replaced == ([2] if sent else [])
+    # Not read is said, never dropped: a parse that did not go through the OCR route keeps the page named.
+    assert parsed.unread_pages == ([] if sent else [2])
     if not sent:
         assert any(r.getMessage() == "page_ocr.skipped" and getattr(r, "reason", "") == "ai_mode" for r in caplog.records)
 

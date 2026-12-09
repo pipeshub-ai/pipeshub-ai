@@ -432,3 +432,31 @@ async def test_random_worlds_keep_refusal_parity_and_serve_an_ineligible_layer_a
     assert original == knobs["source"], knobs
     if "storage" in viewer.order:
         assert viewer.order.index("source") < viewer.order.index("storage"), knobs
+
+
+@pytest.mark.parametrize(("source", "streamed"), [(None, False), (None, True), ("changed", True)],
+                         ids=["layer", "layer-from-streamed-source", "replayed-original"])
+async def test_a_layered_open_keeps_its_permit_until_the_response_is_sent(source: str | None, streamed: bool) -> None:
+    """The layer, or the original replayed from what was held to hash it, stays in memory until sent: the open keeps
+    its permit until then, so slow readers cannot hold more than MAX_LAYERED_OPENS of them."""
+    world = LayerWorld(layer=KEPT, streamed=streamed, **({"source": CHANGED} if source else {}))
+    free = viewing.LAYERED_OPENS._value
+
+    out = await world.open()
+    assert viewing.LAYERED_OPENS._value == free - 1
+
+    if isinstance(out, StreamingResponse):
+        await _body(out)
+    await out.background()
+    assert viewing.LAYERED_OPENS._value == free
+
+
+async def test_a_streamed_open_whose_client_went_away_gives_its_permit_back() -> None:
+    world = LayerWorld(layer=KEPT, source=CHANGED, streamed=True)
+    free = viewing.LAYERED_OPENS._value
+
+    out = await world.open()
+    await out.body_iterator.__anext__()
+    await out.body_iterator.aclose()
+
+    assert viewing.LAYERED_OPENS._value == free

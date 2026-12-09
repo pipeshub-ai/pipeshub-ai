@@ -8,9 +8,10 @@ returns a ``BlocksContainer`` JSON.  All parser implementations live in
 import asyncio
 import logging
 import os
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from typing import Any
 
 import uvicorn
 from fastapi import FastAPI
@@ -24,6 +25,7 @@ from app.api.validation_errors import input_free_422
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.ai_models import OCRProvider
 from app.containers.parsing import ParsingAppContainer, initialize_container
+from app.core.org_context import spawn_in_request
 from app.edition import check_runtime_settings
 from app.edition_services import configure_app
 from app.modules.parsers.blocks.blocks_parser import BlocksParser
@@ -100,6 +102,7 @@ from app.services.resource_governor.probe import (
     effective_cpu_source,
 )
 from app.utils.env_utils import bind_host, bind_port, uvicorn_worker_healthcheck_timeout
+from app.utils.error_class import log_failure
 from app.utils.gc_startup import freeze_startup_heap
 from app.utils.llm import is_local_cpu_embedding_configured
 from app.utils.logger import install_log_redaction
@@ -441,6 +444,70 @@ async def metrics() -> PlainTextResponse:
     )
 
 
+def _health_deadline_seconds() -> float:
+    """One deadline over every statistics section of ``/health``; below the 5 s startup-probe timeout."""
+    try:
+        value = float(os.getenv("PARSING_HEALTH_STATS_DEADLINE_SECONDS", "2"))
+    except ValueError:
+        return 2.0
+    return value if value > 0 else 2.0
+
+
+# Sections whose job from an earlier /health call is still running. A section in here is not submitted again, so
+# jobs stuck behind a held lock cannot queue up on the two health threads.
+_PENDING_HEALTH_SECTIONS: dict[str, asyncio.Future] = {}
+
+
+def _start_health_section(name: str, fn: Callable[..., Any], *args: object) -> asyncio.Future | None:
+    """Run ``fn`` on the health executor. ``None`` when this section's earlier job has not finished."""
+    if name in _PENDING_HEALTH_SECTIONS:
+        return None
+    job = spawn_in_request(run_for_health(fn, *args), name=f"health-{name}")
+    _PENDING_HEALTH_SECTIONS[name] = job
+
+    def _finished(done: asyncio.Future) -> None:
+        if _PENDING_HEALTH_SECTIONS.get(name) is done:
+            del _PENDING_HEALTH_SECTIONS[name]
+        if not done.cancelled():
+            done.exception()  # retrieved, so a late failure is not reported as "never retrieved"
+
+    job.add_done_callback(_finished)
+    return job
+
+
+def _gateway_stats() -> dict:
+    return {"llm_gateway": get_llm_gateway().stats(), "llm_wire_hooks": wire_hook_status()}
+
+
+async def _gather_health_sections(jobs: dict[str, asyncio.Future | None]) -> dict[str, tuple[bool, Any]]:
+    """Wait once, up to the deadline, for every started section. ``(ok, value_or_error)`` per section.
+
+    A finished section keeps its data; an unfinished one (or one not started) is not ok. A job still running
+    is left alone: its thread cannot be stopped, and its entry in ``_PENDING_HEALTH_SECTIONS`` stops a resubmit.
+    """
+    started = [job for job in jobs.values() if job is not None]
+    if started:
+        await asyncio.wait(started, timeout=_health_deadline_seconds())
+    out: dict[str, tuple[bool, Any]] = {}
+    for name, job in jobs.items():
+        if job is None or not job.done():
+            out[name] = (False, TimeoutError("statistics did not answer in time"))
+        elif job.cancelled():
+            out[name] = (False, asyncio.CancelledError())
+        elif job.exception() is not None:
+            out[name] = (False, job.exception())
+        else:
+            out[name] = (True, job.result())
+    return out
+
+
+@app.get("/health/live", include_in_schema=False)
+async def liveness() -> JSONResponse:
+    """The process answers. It reads no state, takes no lock, uses no executor and awaits nothing, so nothing a
+    parse holds can make it late. The chart's liveness probe uses it where the image has it."""
+    return JSONResponse(content={"status": "alive"})
+
+
 @app.get("/health")
 async def health_check() -> JSONResponse:
     registry: ParserRegistry = app.state.parser_registry
@@ -456,35 +523,50 @@ async def health_check() -> JSONResponse:
         },
     }
     governor: ResourceGovernor | None = getattr(app.state, "governor", None)
-    try:
-        content["lanes"] = await run_for_health(lanes_health, governor, effective_cpu_count())
-    except Exception as lanes_error:
-        container.logger().warning("Lane plan failed: %s", lanes_error)
+    # Every section reads in a thread of the health executor, and all share one deadline: a held governor lock or
+    # a slow statistic cannot hold the event loop, and cannot hold this answer past the startup probe's timeout.
+    jobs: dict[str, asyncio.Future | None] = {
+        "lanes": _start_health_section("lanes", lanes_health, governor, effective_cpu_count()),
+        "parse_admission": _start_health_section("parse_admission", parse_admission_stats),
+        "gateway": _start_health_section("gateway", _gateway_stats),
+    }
+    if governor is not None:
+        jobs["resource_governor"] = _start_health_section("resource_governor", governor.stats)
+        jobs["governor_admission"] = _start_health_section("governor_admission", governor.admission_explain)
+    results = await _gather_health_sections(jobs)
+
+    ok, value = results["lanes"]
+    if ok:
+        content["lanes"] = value
+    else:
+        log_failure(container.logger(), "parsing.health.lanes_unavailable", value, level=logging.WARNING, include_error_text=False)
         content["lanes"] = {"error": "unavailable"}
     if governor is not None:
-        try:
-            content["resource_governor"] = await run_for_health(governor.stats)
-        except Exception as stats_error:
-            # Observability failure must not fail the liveness probe — the
-            # service itself is still healthy.
-            container.logger().warning("Resource governor stats failed: %s", stats_error)
+        ok, value = results["resource_governor"]
+        if ok:
+            content["resource_governor"] = value
+        else:
+            # Observability failure must not fail the liveness probe: the service itself is still healthy.
+            log_failure(container.logger(), "parsing.health.governor_stats_unavailable", value, level=logging.WARNING, include_error_text=False)
             content["resource_governor"] = {"error": "unavailable"}
-    try:
-        # Why the pools admit what they admit, and which requests were refused and why.
-        content["admission"] = {
-            "governor": governor.admission_explain() if governor is not None else None,
-            "parse": parse_admission_stats(),
-        }
-    except Exception as stats_error:
-        container.logger().warning("Admission stats failed: %s", stats_error)
+    # Why the pools admit what they admit, and which requests were refused and why.
+    parse_ok, parse_value = results["parse_admission"]
+    governor_ok, governor_value = results.get("governor_admission", (True, None))
+    if parse_ok and governor_ok:
+        content["admission"] = {"governor": governor_value, "parse": parse_value}
+    else:
+        log_failure(
+            container.logger(), "parsing.health.admission_unavailable",
+            governor_value if not governor_ok else parse_value, level=logging.WARNING, include_error_text=False,
+        )
         content["admission"] = {"error": "unavailable"}
-    try:
-        # Table summaries, image descriptions and VLM OCR call models through this process's gateway.
-        content["llm_gateway"] = get_llm_gateway().stats()
-        content["llm_wire_hooks"] = wire_hook_status()
-    except Exception as stats_error:
+    # Table summaries, image descriptions and VLM OCR call models through this process's gateway.
+    ok, value = results["gateway"]
+    if ok:
+        content.update(value)
+    else:
         # Logged, not returned: exception text does not belong in /health.
-        container.logger().warning("LLM gateway stats failed: %s", stats_error)
+        log_failure(container.logger(), "parsing.health.gateway_stats_unavailable", value, level=logging.WARNING, include_error_text=False)
         content["llm_gateway"] = {"error": "unavailable"}
     return JSONResponse(content=content)
 

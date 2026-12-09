@@ -100,13 +100,24 @@ class LocalVlmProvider:
             raise
         except asyncio.TimeoutError as exc:
             raise OcrBackendError("The vision model did not read the pages in time") from exc
+        analysis = strategy.document_analysis_result or {}
+
+        def originals(key: str) -> set[int]:
+            listed = analysis.get(key) or []
+            return {numbers[i - 1] for i in listed if isinstance(i, int) and 1 <= i <= len(numbers)}
+
+        # A page the strategy says it could not read whole (an error or a cut-off answer), or that the model refused,
+        # keeps any text it gave but is listed as not read, so the record says partial.
+        unread = dict.fromkeys(originals("unreadable_pages"), "not_read")
+        unread.update(dict.fromkeys(originals("refused_pages"), "failed"))
         pages = []
         read: set[int] = set()
-        for page in (strategy.document_analysis_result or {}).get("pages", []):
+        for page in analysis.get("pages", []):
             index = page.get("page_number")
             if not isinstance(index, int) or not 1 <= index <= len(numbers):
                 continue
             original = numbers[index - 1]
             pages.append(estimated_page(original, markdown_to_lines(page.get("markdown", ""))))
             read.add(original)
-        return OcrResult(self.identity, tuple(pages), tuple(n for n in numbers if n not in read))
+        failed = tuple(sorted({*(n for n in numbers if n not in read), *unread}))
+        return OcrResult(self.identity, tuple(pages), failed, tuple(sorted(unread.items())))

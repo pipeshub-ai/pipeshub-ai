@@ -44,3 +44,14 @@ async def test_cpu_describes_no_image() -> None:
 @pytest.mark.parametrize("mode", ["no gate", None, "cloud", "gpu_large"])
 async def test_cloud_describes_images_as_today(mode: str | None) -> None:
     assert await _described(mode) == 1
+
+
+async def test_cpu_still_holds_the_images_to_the_record_image_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No description in cpu mode, but the inlined images still meet the sink's limits before they are stored."""
+    from app.modules.transformers import sink_orchestrator
+
+    fitted: list[int] = []
+    monkeypatch.setattr(sink_orchestrator, "_fit_images", lambda images: fitted.append(len(images)) or 0)
+
+    assert await _described("cpu") == 0
+    assert fitted == [1]

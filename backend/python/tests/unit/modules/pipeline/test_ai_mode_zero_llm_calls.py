@@ -83,7 +83,8 @@ async def _index_long_pdf() -> None:
     config = FakeAiConfig(None)
     config.document = {"llm": [LOCAL_VISION], "ocr": []}
     with for_org(ORG, job="test"):
-        await page_ocr.ocr_textless_pages(pdf, pages, config, logging.getLogger("t"))  # type: ignore[arg-type]
+        plan = await page_ocr.plan_page_ocr(pdf, config, logging.getLogger("t"))  # type: ignore[arg-type]
+        await plan.apply(pdf, pages)  # type: ignore[arg-type]
 
 
 async def _index_corpus() -> None:

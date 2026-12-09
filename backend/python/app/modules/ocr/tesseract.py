@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from functools import cache
 from typing import TYPE_CHECKING, Final
 
@@ -160,10 +160,18 @@ def tesseract_pages(pdf: bytes, page_numbers: Sequence[int], limits: OcrLimits, 
                 del pil, image
         finally:
             document.close()
-        for number, future in pending:
-            remaining = max(0.0, deadline_s - (time.monotonic() - started))
+        for index, (number, future) in enumerate(pending):
+            wait([future], timeout=max(0.0, deadline_s - (time.monotonic() - started)))
+            if time.monotonic() - started >= deadline_s:
+                # Past the document's deadline the pages still queued are not started (they are failed), and the pool
+                # does not wait for them on the way out. A page already running ends at its own time-out.
+                for _, queued in pending[index:]:
+                    queued.cancel()
+            if future.cancelled():
+                failed.append(number)
+                continue
             try:
-                result = future.result(timeout=remaining + limits.page_timeout_s)
+                result = future.result(timeout=limits.page_timeout_s)
             except Exception:
                 result = None
             if result is None:
