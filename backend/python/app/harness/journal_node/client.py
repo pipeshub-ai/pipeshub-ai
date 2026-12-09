@@ -334,7 +334,8 @@ class NodeJournal:
         above: PriorityClass | None = None,
     ) -> NodeClaim | None:
         """``above``: a full worker that will preempt a run of that class asks only for a higher one (G-45); sent
-        only once a claim from this Node named ``priority_preemption``."""
+        only once a claim from this Node named ``priority_preemption``. Above the highest class it announces what the
+        claims now advertise, only once a claim named ``capability_announcements`` (no run is above it there)."""
         log = HarnessLog.named(LOGGER, orgId=org_id, runId=run_id, role=self._role)
         started = time.monotonic()
         credential = await self._credentials.worker_credential()
