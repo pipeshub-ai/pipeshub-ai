@@ -492,7 +492,9 @@ async def _selected_model_key(
 ) -> str | None:
     """The key of the model this turn runs, for its budget: the entry `get_llm_for_chat` builds, with the same
     selection and fallbacks (a key, else a name, else the default; an unmatched one falls back to the first entry).
-    None when no model is configured, which the build refuses."""
+    None reads as the default model: no selection, or none configured (which the build refuses)."""
+    if model_key is None and not model_name:
+        return None
     selected, _ = await get_model_config(config_service, model_key, model_name)
     if isinstance(selected, list):
         selected = selected[0] if selected else None
