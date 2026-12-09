@@ -158,6 +158,8 @@ export interface StreamMessageCallbacks {
 
 /** The durable run a chat route took this turn to, from its first frame (LAT1); null on today's loop. */
 function durableHandle(event: SSEEvent, agentId: string | undefined): DurableAgentRunHandle | null {
+  // Every durable frame carries its journal id; today's loop writes none, even when a lease names its run (group chats).
+  if (!event.id) return null;
   const data = event.data as { type?: unknown; name?: unknown; value?: { conversationId?: unknown; runId?: unknown } };
   if ((data?.type ?? event.event) !== 'CUSTOM' || data?.name !== 'conversation_created') return null;
   const { conversationId, runId } = data.value ?? {};
