@@ -211,6 +211,45 @@ class TestReasoningEffortKwargs:
         result = _reasoning_effort_kwargs("none", config, provider="anthropic")
         assert result == {"reasoning_effort": "low"}
 
+    @pytest.mark.parametrize(
+        ("model", "thinking", "temperature"),
+        [
+            # langchain adds no thinking for 4.6, so it is sent explicitly
+            ("claude-sonnet-4-6", {"type": "adaptive"}, None),
+            ("claude-opus-4-6", {"type": "adaptive"}, None),
+            # 4.5 and older 400 on adaptive; 5.x thinks by default
+            ("claude-haiku-4-5", None, 0.2),
+            ("claude-sonnet-4-5", None, 0.2),
+            ("claude-sonnet-5-5", None, None),
+        ],
+    )
+    def test_anthropic_request_payload_thinking(self, model, thinking, temperature) -> None:
+        from langchain_core.messages import HumanMessage
+
+        config = {"isReasoning": True, "configuration": {"apiKey": "k", "model": model}}
+        llm = get_generator_model("anthropic", config, model, "high")
+        payload = llm._get_request_payload([HumanMessage("hi")])
+        assert payload.get("thinking") == thinking
+        assert payload.get("temperature") == temperature
+        assert payload["output_config"] == {"effort": "high"}
+
+    def test_claude_46_effort_off_sends_no_thinking(self) -> None:
+        config = {"isReasoning": True, "allowDisabledReasoning": True}
+        assert _reasoning_effort_kwargs(
+            "none", config, provider="anthropic", model_name="claude-sonnet-4-6",
+        ) == {}
+
+    def test_claude_46_on_azure_drops_temperature(self) -> None:
+        config = {
+            "isReasoning": True,
+            "configuration": {"apiKey": "k", "model": "claude-opus-4-6", "endpoint": "https://x.services.ai.azure.com/anthropic"},
+        }
+        with patch("langchain_anthropic.ChatAnthropic") as mock_cls:
+            get_generator_model("azureAI", config, "claude-opus-4-6", "high")
+        kwargs = mock_cls.call_args.kwargs
+        assert kwargs["thinking"] == {"type": "adaptive"}
+        assert "temperature" not in kwargs
+
     def test_max_mapped_to_high_for_gemini(self):
         """Gemini's highest thinking_level is 'high'."""
         config = {"isReasoning": True}
