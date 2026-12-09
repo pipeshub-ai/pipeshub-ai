@@ -874,13 +874,21 @@ const compareCopyOf =
   (row: MessageRow): NewMessage => {
     const dto = row.dto as unknown as ReaderRow;
     // A collaborator's turn the harness stored names them by `senderId` alone: theirs, as the reader check reads it.
-    const theirs =
-      rowAuthorOf(dto, idOfValue(dto.senderId) ?? ownerId) !== userId;
-    return copyOf(
+    const asker = rowAuthorOf(dto, idOfValue(dto.senderId) ?? ownerId);
+    const theirs = asker !== userId;
+    const shown =
       theirs && answersACard(dto)
         ? { ...row, dto: withheldCardAnswer(row.dto) }
-        : row,
-    );
+        : row;
+    // The people another person filtered by are theirs: the copy would read as the caller's own filter.
+    return copyOf({
+      ...shown,
+      dto: withPeopleOfSenderOnly(
+        shown.dto as unknown as IMessage,
+        asker ?? '',
+        userId,
+      ) as unknown as typeof shown.dto,
+    });
   };
 
 export interface CompareBranchResult {
