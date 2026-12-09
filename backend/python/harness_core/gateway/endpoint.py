@@ -36,6 +36,7 @@ from harness_core.engines.types import APPROVAL_HOLD_S
 from harness_core.gateway.arguments import (
     ArgumentCheck,
     SchemaRefusal,
+    first_report,
     invalid_arguments_text,
     schema_refusal_text,
 )
@@ -344,7 +345,6 @@ class RunToolEndpoint:
         self._metrics = metrics
         self._secrets = effects.secrets
         self._arguments = ArgumentCheck()
-        self._unreadable_logged: set[str] = set()
         self._run = (
             RunRef(binding.tenant, binding.run_id, binding.scope, binding.attempt_id, binding.fence)
             if isinstance(binding, RunAttemptBinding)
@@ -618,8 +618,7 @@ class RunToolEndpoint:
         broken = next((e for e in errors if isinstance(e, SchemaRefusal)), None)
         if broken is not None:
             # The tool's own definition cannot be read: no corrected arguments will ever be accepted.
-            if name not in self._unreadable_logged:  # once per tool, not on every refused call
-                self._unreadable_logged.add(name)
+            if first_report("gateway.tool_schema_unreadable", name):  # once per tool per process, not per run or call
                 self._logs.warning("gateway.tool_schema_unreadable", toolName=name)
             return McpResult(
                 text=schema_refusal_text(name, broken), is_error=True, disposition="refused",

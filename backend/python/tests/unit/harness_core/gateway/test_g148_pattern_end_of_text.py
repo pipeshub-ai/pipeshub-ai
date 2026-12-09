@@ -21,23 +21,23 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from pydantic_core import SchemaValidator, core_schema
 
-from harness_core.gateway.arguments import ArgumentCheck, FieldError
+from harness_core.gateway.arguments import ArgumentCheck, FieldError, SchemaRefusal
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterator, Mapping
 
 
 @pytest.fixture(autouse=True)
 def _fresh_pattern_caches() -> Iterator[None]:
-    """Reset the process-wide pattern cache, its remembered weights and the once-only log sets around every test, so
-    one test's compiled patterns (or a large one from the memory test) never decide what another sees."""
+    """Reset the process-wide pattern cache, the kept decisions about schemas and the once-only log sets around every
+    test, so one test's compiled patterns (or a large one from the memory test) never decide what another sees."""
     from harness_core.gateway import arguments, rust_patterns
 
     def reset() -> None:
         rust_patterns._cache.clear()  # pyright: ignore[reportPrivateUsage]
         rust_patterns._logged.clear()  # pyright: ignore[reportPrivateUsage]
-        rust_patterns._remembered.clear()  # pyright: ignore[reportPrivateUsage]
         arguments._reported.clear()  # pyright: ignore[reportPrivateUsage]
+        arguments._shared.clear()  # pyright: ignore[reportPrivateUsage]
 
     reset()
     yield
@@ -338,21 +338,11 @@ def test_a_pattern_the_rust_engine_compiles_never_reaches_pythons_re() -> None:
     assert isinstance(rust_patterns._program("^(a+)+$"), SchemaValidator)  # pyright: ignore[reportPrivateUsage]
 
 
-class _FakeResident:
-    """Every compile grows the process's resident size by ``step`` MiB, whatever the host's allocator does."""
+def _fixed_weight(monkeypatch: pytest.MonkeyPatch, mib: float) -> None:
+    """Charge every pattern ``mib``, whatever it is: for tests of how the cache treats weights, not of the weights."""
+    from harness_core.gateway import rust_patterns
 
-    def __init__(self, step: float) -> None:
-        self.step = step
-        self.size = 1000.0
-        self.before = True
-
-    def __call__(self) -> float:
-        if self.before:
-            self.before = False
-            return self.size
-        self.size += self.step
-        self.before = True
-        return self.size
+    monkeypatch.setattr(rust_patterns, "weight_mib", lambda _pattern: mib)
 
 
 def _compile_counter(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -371,11 +361,7 @@ def _compile_counter(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 @pytest.fixture
 def counting_compiles(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    from harness_core.gateway import rust_patterns
-
-    monkeypatch.setattr(
-        rust_patterns, "_resident", _FakeResident(3.3)
-    )  # a heavy pattern each
+    _fixed_weight(monkeypatch, 3.3)  # a heavy pattern each
     return _compile_counter(monkeypatch)
 
 
@@ -416,7 +402,7 @@ def test_one_call_compiles_each_pattern_once_however_many_items_it_checks(
     from harness_core.gateway import rust_patterns
 
     monkeypatch.setattr(rust_patterns._cache, "_protected_cap", 0.01)  # pyright: ignore[reportPrivateUsage]
-    monkeypatch.setattr(rust_patterns._cache, "_probation_cap", 0.01)  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(rust_patterns._cache, "_budget", 0.01)  # pyright: ignore[reportPrivateUsage]
     schema = {
         "type": "array",
         "items": {
@@ -434,29 +420,55 @@ def test_one_call_compiles_each_pattern_once_however_many_items_it_checks(
     assert 60 <= len(counting_compiles) <= 65
 
 
-def test_the_cache_is_bounded_by_the_measured_size_not_by_the_count(
+def test_the_cache_is_bounded_by_the_charged_size_not_by_the_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from harness_core.gateway import rust_patterns
 
     cache = rust_patterns._cache  # pyright: ignore[reportPrivateUsage]
-    monkeypatch.setattr(
-        rust_patterns, "_resident", _FakeResident(33.0)
-    )  # capped at 12 MiB each
+    _fixed_weight(monkeypatch, 16.0)
     for i in range(80):
         rust_patterns.matches(f"^k{i}$", "k")
-    assert cache.held_mib <= rust_patterns._CACHE_BUDGET_MIB  # pyright: ignore[reportPrivateUsage]
-    assert (
-        len(cache) <= rust_patterns._CACHE_BUDGET_MIB / rust_patterns._MAX_ENTRY_MIB + 1
-    )  # pyright: ignore[reportPrivateUsage]
+    budget = rust_patterns._CACHE_BUDGET_MIB  # pyright: ignore[reportPrivateUsage]
+    assert cache.held_mib <= budget
+    assert len(cache) <= budget / 16.0 + 1
     cache.clear()
-    rust_patterns._remembered.clear()  # pyright: ignore[reportPrivateUsage]
-    monkeypatch.setattr(
-        rust_patterns, "_resident", _FakeResident(0.03)
-    )  # ordinary ASCII patterns
-    for i in range(2000):
+    for i in range(2000):  # ordinary patterns, at what they really weigh
+        monkeypatch.undo()
         rust_patterns.matches(f"^k{i}$", "k")
     assert len(cache) == 2000  # cheap patterns from many tools all stay
+
+
+def test_the_number_of_entries_is_bounded_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    from harness_core.gateway import rust_patterns
+
+    cache = rust_patterns._cache  # pyright: ignore[reportPrivateUsage]
+    limit = rust_patterns._MAX_ENTRIES  # pyright: ignore[reportPrivateUsage]
+    for i in range(limit + 300):
+        rust_patterns.matches(f"^e{i}$", "e")
+    assert len(cache) <= limit
+    assert cache.held_mib <= rust_patterns._CACHE_BUDGET_MIB  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_protected_entry_that_no_longer_fits_is_demoted_not_evicted(
+    counting_compiles: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A segmented LRU demotes: the entry pushed out of the protected segment goes to probation and is still there."""
+    from harness_core.gateway import rust_patterns
+
+    _fixed_weight(monkeypatch, 1.0)
+    cache = rust_patterns._SizedCache(4.0, 100)  # pyright: ignore[reportPrivateUsage]
+    for name in "abc":  # fill the protected segment (3 MiB of 4)
+        cache.get(f"^{name}$")
+    cache.get("^d$")  # no room: probation
+    cache.get(
+        "^d$"
+    )  # used again: promoted, so the least recent protected entry is pushed out
+    counting_compiles.clear()
+    for name in "abcd":
+        cache.get(f"^{name}$")
+    assert counting_compiles == [], "an entry was evicted that should have been demoted"
+    assert cache.held_mib <= 4.0
 
 
 def test_a_working_set_a_little_over_the_budget_still_mostly_hits(
@@ -465,15 +477,12 @@ def test_a_working_set_a_little_over_the_budget_still_mostly_hits(
     """A plain LRU hits 0% on a cycle just past its budget; this cache keeps most of its budget's worth hot."""
     from harness_core.gateway import rust_patterns
 
-    monkeypatch.setattr(
-        rust_patterns, "_resident", _FakeResident(8.0)
-    )  # 512 MiB holds 64 of 80
+    _fixed_weight(monkeypatch, 8.0)  # 512 MiB holds 64 of 80
     cache = rust_patterns._cache  # pyright: ignore[reportPrivateUsage]
     patterns = [f"^k{i}$" for i in range(80)]
-    for pattern in patterns:  # warm-up
-        rust_patterns.matches(pattern, "k")
-    for pattern in patterns:
-        rust_patterns.matches(pattern, "k")
+    for _ in range(2):  # warm-up
+        for pattern in patterns:
+            rust_patterns.matches(pattern, "k")
     cache.hits = cache.misses = 0
     for _ in range(4):
         for pattern in patterns:
@@ -510,6 +519,31 @@ def test_many_tools_with_huge_patterns_cannot_grow_the_process_without_bound() -
     grown = _rss_mib() - before
     # 512 distinct patterns kept would be about 1.8 GiB.
     assert grown < 1100, f"RSS grew by {grown:.0f} MiB"
+
+
+@pytest.mark.skipif(not Path("/proc/self/statm").exists(), reason="reads /proc")
+def test_memory_stays_bounded_after_a_churn_of_heavy_tools() -> None:
+    """24 tools of 25 distinct large patterns, matched in turn: 600 programs of 14 MiB are far more than the budget,
+    so evictions free memory continuously. What a program is charged does not depend on what that does to the
+    resident size (it read zero after a churn, and the process grew to 3 GiB on a budget of 512 MiB)."""
+    from harness_core.gateway import rust_patterns
+
+    check = ArgumentCheck()
+    before = _rss_mib()
+    for tool in range(24):
+        schema = {
+            "type": "object",
+            "properties": {
+                f"f{i}": {"type": "string", "pattern": f"^w{tool}x{i}$|.{{10400}}"}
+                for i in range(25)
+            },
+        }
+        check.check(f"tool{tool}", schema, {f"f{i}": "x" * 300 for i in range(25)})
+    cache = rust_patterns._cache  # pyright: ignore[reportPrivateUsage]
+    assert cache.held_mib <= rust_patterns._CACHE_BUDGET_MIB  # pyright: ignore[reportPrivateUsage]
+    grown = _rss_mib() - before
+    # The budget, pydantic-core's own cache of recent programs and the allocator's slack; not 3 GiB.
+    assert grown < 1700, f"RSS grew by {grown:.0f} MiB"
 
 
 def test_pattern_properties_names_are_matched_with_the_same_engine() -> None:
@@ -1216,7 +1250,7 @@ def test_a_sweep_of_unknown_keys_over_many_pattern_properties_compiles_each_patt
     from harness_core.gateway import rust_patterns
 
     monkeypatch.setattr(rust_patterns._cache, "_protected_cap", 0.01)  # pyright: ignore[reportPrivateUsage]
-    monkeypatch.setattr(rust_patterns._cache, "_probation_cap", 0.01)  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(rust_patterns._cache, "_budget", 0.01)  # pyright: ignore[reportPrivateUsage]
     schema = {
         "type": "object",
         "patternProperties": {f"^k{i}$": {"type": "integer"} for i in range(65)},
@@ -1318,61 +1352,206 @@ def test_a_2020_12_reference_into_a_draft_7_resource_is_walked_as_2020_12_too() 
     )
 
 
-@pytest.mark.parametrize("live", [75, 150])
-def test_heavy_patterns_from_many_tools_cost_no_compile_once_warm(
-    live: int, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Real compiles: 75 and 150 Unicode-class patterns spread over tools called round-robin. After the warm-up no
-    call compiles anything (a compile of one of these is about 10 ms of event-loop time on a busy host)."""
-    from harness_core.gateway import rust_patterns
-
-    monkeypatch.setattr(
-        rust_patterns, "_resident", _FakeResident(3.3)
-    )  # what a heavy pattern is charged
-    compiled = _compile_counter(monkeypatch)
-    tools = {
+def _heavy_tools(count: int, widest: int) -> dict[str, dict[str, Any]]:
+    """``count`` tools of five Unicode-class patterns each, every pattern distinct, none wider than ``widest``."""
+    return {
         f"tool{t}": {
             "type": "object",
             "properties": {
-                f"f{i}": {"type": "string", "pattern": rf"^\w{{1,{8 + t + i}}}$"}
+                f"f{i}": {
+                    "type": "string",
+                    "pattern": rf"^[\w.-]{{1,{widest - (t * 5 + i) % 8}}}$|t{t}f{i}",
+                }
                 for i in range(5)
             },
         }
-        for t in range(live // 5)
+        for t in range(count)
     }
+
+
+@pytest.mark.parametrize(("live", "widest"), [(75, 64), (150, 32)])
+def test_heavy_patterns_from_many_tools_cost_no_compile_once_warm(
+    live: int, widest: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run model: every run makes a new ``ArgumentCheck`` and calls each tool once. With 75 (and 150) heavy
+    patterns that together fit the budget, no call after the first run compiles a pattern or reads a schema again
+    (a compile of one of these is about 10 ms of event-loop time on a busy host, which is what warm means here)."""
+    from harness_core.gateway import rust_patterns
+
+    compiled = _compile_counter(monkeypatch)
+    tools = _heavy_tools(live // 5, widest)
+    charged = sum(
+        rust_patterns.weight_mib(p["pattern"])
+        for schema in tools.values()
+        for p in schema["properties"].values()
+    )
+    assert charged < rust_patterns._CACHE_BUDGET_MIB  # pyright: ignore[reportPrivateUsage]
     arguments = {f"f{i}": "ok" for i in range(5)}
-    check = ArgumentCheck()
-    for _ in range(2):  # warm-up
+    for run in range(4):
+        check = ArgumentCheck()
         for name, schema in tools.items():
             assert check.check(name, schema, arguments) == ()
-    compiled.clear()
-    for _ in range(3):
-        for name, schema in tools.items():
-            assert check.check(name, schema, arguments) == ()
+        if run == 0:
+            assert len(compiled) == live
+            compiled.clear()
     assert compiled == []
+    cache = rust_patterns._cache  # pyright: ignore[reportPrivateUsage]
+    assert cache.misses == live  # one compile each, ever
+
+
+def test_a_working_set_of_heavy_patterns_over_the_budget_still_mostly_hits_run_after_run() -> (
+    None
+):
+    """75 patterns of 10 MiB each is 760 MiB charged: more than the budget holds. A run that touches them all in
+    turn must still find most of them, which a plain LRU would not (it would miss every one, every run)."""
+    from harness_core.gateway import rust_patterns
+
+    tools = _heavy_tools(15, 128)
+    charged = sum(
+        rust_patterns.weight_mib(p["pattern"])
+        for schema in tools.values()
+        for p in schema["properties"].values()
+    )
+    assert charged > rust_patterns._CACHE_BUDGET_MIB  # pyright: ignore[reportPrivateUsage]
+    arguments = {f"f{i}": "ok" for i in range(5)}
+    for _ in range(2):
+        check = ArgumentCheck()
+        for name, schema in tools.items():
+            assert check.check(name, schema, arguments) == ()
+    cache = rust_patterns._cache  # pyright: ignore[reportPrivateUsage]
+    cache.hits = cache.misses = 0
+    for _ in range(3):
+        check = ArgumentCheck()
+        for name, schema in tools.items():
+            assert check.check(name, schema, arguments) == ()
+    assert cache.hits / (cache.hits + cache.misses) >= 0.5
+
+
+def _outweighing_tool(count: int = 150) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": {
+            f"f{i}": {"type": "string", "pattern": f"^k{i}$|.{{{10000 + i}}}"}
+            for i in range(count)
+        },
+    }
 
 
 def test_one_tool_whose_own_patterns_outweigh_the_cache_is_refused_up_front(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """150 large patterns in one schema would be compiled again on every call: refuse the tool instead."""
-    from harness_core.gateway import rust_patterns
-
-    # Real compiles, but the cost each is charged is fixed: what the allocator reports varies with the host.
-    monkeypatch.setattr(rust_patterns, "_resident", _FakeResident(8.0))
     compiled = _compile_counter(monkeypatch)
-    properties = {
-        f"f{i}": {"type": "string", "pattern": f"^k{i}$|.{{{10000 + i}}}"}
-        for i in range(150)
-    }
-    schema = {"type": "object", "properties": properties}
+    schema = _outweighing_tool()
     check = ArgumentCheck()
     (error,) = check.check("tool", schema, {})
     assert "too many large patterns" in error.problem
     found = len(compiled)
-    assert found < 150  # it stopped compiling as soon as the total was past the budget
+    assert found < 150  # it stopped as soon as the total was past the budget
     assert check.check("tool", schema, {"f1": "x"}) == (error,)
     assert len(compiled) == found  # and later calls compile nothing
+    assert ArgumentCheck().check("other", schema, {}) == (
+        error,
+    )  # a new run is told the same, without reading it again
+    assert len(compiled) == found
+
+
+def test_the_refusal_for_too_many_large_patterns_does_not_depend_on_anything_else_the_process_does() -> (
+    None
+):
+    """The cost of a pattern is a function of the pattern: another thread allocating, or a churn of other tools
+    before it, changes neither the verdict on a tool nor the weight of a pattern."""
+    import threading
+
+    from harness_core.gateway import arguments as gateway_arguments
+    from harness_core.gateway import rust_patterns
+
+    weights = [rust_patterns.weight_mib(f"^k{i}$|.{{{10000 + i}}}") for i in range(150)]
+    verdicts = [ArgumentCheck().check("tool", _outweighing_tool(), {})]
+    stop = threading.Event()
+
+    def allocate() -> None:
+        while not stop.is_set():
+            keep = [bytes(2 << 20) for _ in range(32)]
+            del keep
+
+    hog = threading.Thread(target=allocate, daemon=True)
+    hog.start()
+    try:
+        rust_patterns._cache.clear()  # pyright: ignore[reportPrivateUsage]
+        gateway_arguments._shared.clear()  # pyright: ignore[reportPrivateUsage]
+        verdicts.append(ArgumentCheck().check("tool", _outweighing_tool(), {}))
+        cheap = {
+            "type": "object",
+            "properties": {
+                f"f{i}": {"type": "string", "pattern": rf"^c{i}[a-z]+$"}
+                for i in range(200)
+            },
+        }
+        busy_verdict = ArgumentCheck().check(
+            "cheap", cheap, {f"f{i}": f"c{i}ab" for i in range(200)}
+        )
+    finally:
+        stop.set()
+        hog.join()
+    for churn in range(
+        6
+    ):  # other tools, each heavy, in turn: evictions free memory the allocator hands back
+        ArgumentCheck().check(f"churn{churn}", _outweighing_tool(20), {})
+    rust_patterns._cache.clear()  # pyright: ignore[reportPrivateUsage]
+    gateway_arguments._shared.clear()  # pyright: ignore[reportPrivateUsage]
+    verdicts.append(ArgumentCheck().check("tool", _outweighing_tool(), {}))
+    assert verdicts[0] == verdicts[1] == verdicts[2]
+    assert len(verdicts[0]) == 1 and "too many large patterns" in verdicts[0][0].problem
+    assert (
+        busy_verdict == ()
+    )  # 200 ordinary patterns are not "large", busy process or not
+    assert weights == [
+        rust_patterns.weight_mib(f"^k{i}$|.{{{10000 + i}}}") for i in range(150)
+    ]
+
+
+def test_a_new_run_reuses_what_an_earlier_one_decided_about_a_schema(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``ArgumentCheck`` is made for every run: the checker for a schema is kept for the process, by a hash of the
+    schema, so the second run neither walks the references nor builds a validator again."""
+    reads: list[int] = []
+    real = ArgumentCheck._compile  # pyright: ignore[reportPrivateUsage]
+
+    def counted(schema: Mapping[str, Any]) -> object:
+        reads.append(1)
+        return real(schema)
+
+    monkeypatch.setattr(ArgumentCheck, "_compile", staticmethod(counted))
+    schema = {
+        "type": "object",
+        "properties": {"a": {"type": "integer"}, "b": {"type": "string"}},
+    }
+    reordered = {
+        "properties": {"b": {"type": "string"}, "a": {"type": "integer"}},
+        "type": "object",
+    }
+    assert ArgumentCheck().check("tool", schema, {"a": 1}) == ()
+    assert ArgumentCheck().check("tool", schema, {"a": "x"}) != ()
+    assert (
+        ArgumentCheck().check("other", reordered, {"a": 1}) == ()
+    )  # the same schema, its keys in another order
+    assert len(reads) == 1
+    changed = {**schema, "required": ["a"]}
+    assert ArgumentCheck().check("tool", changed, {}) != ()
+    assert len(reads) == 2
+
+
+def test_a_refusal_a_call_showed_is_kept_for_new_runs_too() -> None:
+    broken = {
+        "type": "object",
+        "properties": {"x": {"$ref": "#/$defs/y"}},
+        "$defs": {"y": {"$ref": "#/$defs/missing"}},
+    }
+    first = ArgumentCheck().check("tool", broken, {})
+    assert len(first) == 1
+    assert ArgumentCheck().check("tool", broken, {"x": 1}) == first
 
 
 def test_a_thousand_anchors_crawl_the_registry_once(
@@ -1407,25 +1586,36 @@ def _reversed_properties(schema: dict[str, Any]) -> dict[str, Any]:
     return {**schema, "properties": dict(reversed(list(schema["properties"].items())))}
 
 
-def test_a_dynamic_reference_that_depends_on_the_path_is_refused_whatever_the_key_order() -> (
+def test_a_broken_reference_under_a_second_dynamic_anchor_is_refused_whatever_the_key_order() -> (
     None
 ):
-    """The same schema, ``properties`` in either order: one verdict, up front, on the first call."""
+    """The anchor ``node`` is defined twice and the second one reads a reference that does not resolve from where a
+    ``$dynamicRef`` can put it. Every call reaching it would raise, so the tool is refused up front, in either
+    order of the keys, with the reason."""
+    for schema in (_DYNAMIC, _reversed_properties(_DYNAMIC)):
+        (refusal,) = ArgumentCheck().check("tool", schema, {})
+        assert "unresolvable reference #/$defs/only" in refusal.problem
+
+
+def test_overriding_a_dynamic_anchor_is_not_a_reason_to_refuse_the_tool() -> None:
+    """That is what ``$dynamicRef`` is for: the same schema with nothing broken under the second anchor is accepted,
+    in either order of the keys, and answers as stock jsonschema does."""
+    from jsonschema import Draft202012Validator
+
     plain = copy.deepcopy(_DYNAMIC)
-    plain["$defs"]["C"]["$defs"]["n"][
-        "properties"
-    ] = {}  # no reference below the second anchor
-    for schema in (
-        _DYNAMIC,
-        plain,
-    ):  # refused in either order (which reason is named first can differ)
-        for variant in (schema, _reversed_properties(schema)):
-            assert len(ArgumentCheck().check("tool", variant, {})) == 1
-    assert ArgumentCheck().check("tool", plain, {}) == ArgumentCheck().check(
-        "tool", _reversed_properties(plain), {}
-    )
-    (only,) = ArgumentCheck().check("tool", plain, {})
-    assert "dynamic reference #node depends on the path" in only.problem
+    plain["$defs"]["C"]["$defs"]["n"]["properties"] = {}
+    calls: list[dict[str, Any]] = [
+        {},
+        {"a": {"kid": {}}},
+        {"c": {"kid": {"z": 1}}},
+        {"a": {"kid": 1}},
+    ]
+    for schema in (plain, _reversed_properties(plain)):
+        check = ArgumentCheck()
+        for call in calls:
+            ours = check.check("tool", schema, call)
+            assert not ours or not isinstance(ours[0], SchemaRefusal), call
+            assert (ours == ()) == Draft202012Validator(schema).is_valid(call), call
 
 
 def test_a_dynamic_anchor_defined_once_is_an_ordinary_reference() -> None:
@@ -1514,7 +1704,7 @@ def _nested(levels: int) -> dict[str, Any]:
 @pytest.mark.parametrize("stack", [0, 300])
 def test_the_depth_limit_is_counted_not_left_to_the_stack(stack: int) -> None:
     refused = _at_stack_depth(
-        stack, lambda: ArgumentCheck().check("tool", _nested(45), {})
+        stack, lambda: ArgumentCheck().check("tool", _nested(120), {})
     )
     accepted = _at_stack_depth(
         stack, lambda: ArgumentCheck().check("tool", _nested(15), {})

@@ -23,17 +23,14 @@ What is not pydantic's reading, on purpose:
   branch would protect nothing. That check resolves every reference once, on the first call to the tool; a schema
   with thousands of anchors pays for it then (seconds), not on later calls.
 * Compiled Rust patterns are held for one check (so a pattern met in every item of an array compiles once) and in a
-  process-wide cache bounded by what they hold, ``_CACHE_BUDGET_MIB``. Each program is charged the growth of the
-  process's resident size when it was compiled (the larger of that and what the pattern cost the first time, because
-  pydantic-core keeps a small cache of its own that makes a recompile look free), at most ``_MAX_ENTRY_MIB``, the
-  engine's own per-pattern limit. A count bound thrashed, and so did a plain LRU: a working set a little over the
-  budget, used in a cycle, hit 0%. The cache keeps a protected segment that a cycle cannot flush (see ``_SizedCache``),
-  so most of a too-large set still hits. A tool whose own patterns outweigh the whole budget is refused up front ("too
-  many large patterns"): it would compile them again on every call. Measured: 64 distinct ``.{10400}``-class patterns
-  matched against long text held about 1.1 GiB of resident memory in this process, because matching grows each
-  program's caches past its compile size. The figure to plan with is the budget plus that growth plus pydantic-core's
-  own cache of about 32 to 63 recent programs (up to 12 MiB each), which this module does not bound. An evicted pattern
-  costs a recompile, never a different verdict.
+  process-wide cache bounded by what they hold, ``_CACHE_BUDGET_MIB``, and by their number, ``_MAX_ENTRIES``. What a
+  program holds is not measured: it is worked out from the pattern alone (``pattern_cost``), so the same schema is
+  accepted or refused alike by every replica and whatever else the process is doing. A tool whose own patterns
+  add up to more than the whole budget is refused up front ("too many large patterns"): it would compile them again
+  on every call. The cache is a segmented LRU (see ``_SizedCache``): a working set a little over the budget, used
+  in a cycle, still mostly hits, which a plain LRU does not. The figure to plan with is the budget plus pydantic-core's
+  own cache of about 32 to 63 recent programs (up to 12 MiB each), which this module does not bound. An evicted
+  pattern costs a recompile, never a different verdict.
 * Draft 2019-09 has its own copy of jsonschema's ``unevaluatedProperties`` walk (it follows ``$recursiveRef``), with
   ``patternProperties`` keys matched by the same engine; draft-07 has no such keyword.
 """
@@ -43,7 +40,6 @@ from __future__ import annotations
 import logging
 import re
 import threading
-import time
 from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -60,6 +56,8 @@ from pydantic_core import SchemaError, SchemaValidator, core_schema
 from pydantic_core import ValidationError as _PydanticValidationError
 from referencing.jsonschema import lookup_recursive_ref
 
+from harness_core.gateway.pattern_cost import estimate_bytes
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
 
@@ -75,30 +73,21 @@ SCHEMA_NAME_MAPS = frozenset(
 )
 
 _CACHE_BUDGET_MIB: Final = 512.0
-_MAX_ENTRY_MIB: Final = 12.0
+_MAX_ENTRY_MIB: Final = 16.0
 _MIN_ENTRY_MIB: Final = 0.01
+_MAX_ENTRIES: Final = 8192
 _MAX_LOGGED: Final = 4096
-_MAX_REMEMBERED: Final = 4096
-# Time-based estimate, used only where the process cannot report its resident size (not Linux).
-_MIB_PER_SECOND: Final = 330.0
-# The share of the budget a new entry must earn its way out of (see ``_SizedCache``).
-_PROBATION_SHARE: Final = 0.25
+# The share of the budget kept for patterns that have been used more than once (see ``_SizedCache``).
+_PROTECTED_SHARE: Final = 0.75
 
 # What the engine says when a pattern compiles to more than its size limit.
 _TOO_LARGE_TEXT: Final = "size limit"
 
 
-def _resident_mib() -> float | None:
-    try:
-        with open("/proc/self/statm", encoding="ascii") as statm:
-            return int(statm.read().split()[1]) * 4096 / 2**20
-    except (OSError, ValueError, IndexError):
-        return None
-
-
-# Replaced by tests, which cannot depend on how much memory a host's allocator happens to hand back.
-_resident: Callable[[], float | None] = _resident_mib
-_clock: Callable[[], float] = time.perf_counter
+def weight_mib(pattern: str) -> float:
+    """The MiB charged for holding ``pattern``'s program: a function of the pattern and nothing else."""
+    estimate = estimate_bytes(pattern) / 2**20
+    return max(_MIN_ENTRY_MIB, min(estimate, _MAX_ENTRY_MIB))
 
 
 class PatternUnreadable(Exception):
@@ -120,19 +109,18 @@ _tool: ContextVar[str] = ContextVar("rust_patterns_tool", default="")
 _memo: ContextVar[dict[str, Program] | None] = ContextVar(
     "rust_patterns_memo", default=None
 )
-_logged: set[str] = set()
-# What each pattern cost the first time it was compiled: pydantic-core keeps its own small cache of recent
-# programs, so a recompile right after an eviction can look free. The larger of the two is charged.
-_remembered: OrderedDict[str, float] = OrderedDict()
-_remembered_lock = threading.Lock()
+_logged: OrderedDict[str, None] = OrderedDict()
+_logged_lock = threading.Lock()
 
 
 @contextmanager
 def using(tool: str) -> Iterator[None]:
-    """One check of ``tool``'s arguments: a pattern is compiled at most once inside it, and its log lines name the
-    tool."""
+    """One check of ``tool``'s arguments: a pattern is looked up in the cache at most once inside it, and its log
+    lines name the tool. Nested, it shares the outer check's memo: the walk that reads a schema and the validation
+    that follows it are one check, so the second reading of a pattern is not counted as a reuse."""
     names = _tool.set(tool)
-    memo = _memo.set({})
+    outer = _memo.get()
+    memo = _memo.set({} if outer is None else outer)
     try:
         yield
     finally:
@@ -142,91 +130,79 @@ def using(tool: str) -> Iterator[None]:
 
 def _once(event: str, pattern: str) -> None:
     key = f"{event}:{pattern}"
-    if key in _logged:
-        return
-    if len(_logged) >= _MAX_LOGGED:
-        _logged.clear()
-    _logged.add(key)
+    with _logged_lock:
+        if key in _logged:
+            return
+        _logged[key] = None
+        if len(_logged) > _MAX_LOGGED:
+            _logged.popitem(last=False)
     _log.warning(
         event, extra={"tool_name": _tool.get(), "pattern_length": len(pattern)}
     )
 
 
-def _charge(pattern: str, measured: float) -> float:
-    """The MiB to charge for ``pattern``: what this compile cost or what the first one did, whichever is larger."""
-    with _remembered_lock:
-        before = _remembered.get(pattern, 0.0)
-        weight = max(measured, before)
-        _remembered[pattern] = weight
-        _remembered.move_to_end(pattern)
-        if len(_remembered) > _MAX_REMEMBERED:
-            _remembered.popitem(last=False)
-    return max(_MIN_ENTRY_MIB, min(weight, _MAX_ENTRY_MIB))
-
-
-def _compile(pattern: str) -> tuple[Program, float]:
-    """The program for ``pattern`` and the MiB it holds, measured as the growth of the process's resident size."""
-    resident_before = _resident()
-    started = _clock()
+def _compile(pattern: str) -> Program:
+    """The program for ``pattern``: pydantic-core's, Python's for what Rust cannot express, or a refusal."""
     try:
-        program: Program = SchemaValidator(core_schema.str_schema(pattern=pattern))
+        return SchemaValidator(core_schema.str_schema(pattern=pattern))
     except SchemaError as error:
         if _TOO_LARGE_TEXT in str(error):
-            return _Unreadable("pattern too large"), _MIN_ENTRY_MIB
+            return _Unreadable("pattern too large")
         try:
             fallback = re.compile(pattern)
         except (re.error, ValueError, OverflowError, RecursionError):
             _once("gateway.pattern_uncompilable", pattern)
-            return _Unreadable(
-                "pattern is not a valid regular expression"
-            ), _MIN_ENTRY_MIB
+            return _Unreadable("pattern is not a valid regular expression")
         _once("gateway.pattern_unsupported", pattern)
-        return fallback, _MIN_ENTRY_MIB
-    resident_after = _resident()
-    if resident_before is None or resident_after is None:
-        measured = (_clock() - started) * _MIB_PER_SECOND
-    else:
-        measured = max(resident_after - resident_before, 0.0)
-    return program, _charge(pattern, measured)
+        return fallback
 
 
 class _SizedCache:
-    """Compiled programs bounded by the MiB they hold, with a scan-resistant eviction order.
+    """Compiled programs bounded by the MiB they are charged (``weight_mib``), as a segmented LRU.
 
     A plain LRU hits 0% on a working set a little larger than its budget that is used in a cycle: each entry is
     evicted just before it is needed again. Here the budget is split into a protected segment (most of it) and a
-    probation segment. A new entry goes to the protected segment while it has room, and to probation when it has
-    none; a probation entry moves to the protected segment only when it is used again. So a cycle larger than the
-    budget finds its first entries still in the protected segment and misses only on the rest, and a working set
-    that fits stays whole.
+    probation segment. A new entry is admitted to the protected segment while it has room and to probation when it
+    has none. A hit in probation moves the entry to the protected segment, and the protected entry that no longer
+    fits is *demoted* to the recent end of probation, not evicted; only probation evicts, oldest first. So a cycle
+    larger than the budget finds its first entries still protected and misses only on the rest, and a working set
+    that fits stays whole. The number of entries is bounded too, so cheap patterns cannot fill memory one by one.
     """
 
-    def __init__(self, budget_mib: float) -> None:
-        self._protected_cap = budget_mib * (1 - _PROBATION_SHARE)
-        self._probation_cap = budget_mib * _PROBATION_SHARE
+    def __init__(self, budget_mib: float, max_entries: int) -> None:
+        self._budget = budget_mib
+        self._protected_cap = budget_mib * _PROTECTED_SHARE
+        self._max_entries = max_entries
         self._probation: OrderedDict[str, tuple[Program, float]] = OrderedDict()
         self._protected: OrderedDict[str, tuple[Program, float]] = OrderedDict()
+        self._protected_held = 0.0
+        self._probation_held = 0.0
         self._lock = threading.Lock()
         self.hits = 0
         self.misses = 0
 
-    @staticmethod
-    def _held(segment: OrderedDict[str, tuple[Program, float]]) -> float:
-        return sum(weight for _, weight in segment.values())
-
     @property
     def held_mib(self) -> float:
-        return self._held(self._probation) + self._held(self._protected)
+        return self._protected_held + self._probation_held
 
-    def _fit(self) -> None:
-        held = self._held(self._protected)
-        while held > self._protected_cap and len(self._protected) > 1:
-            _, (_, evicted) = self._protected.popitem(last=False)
-            held -= evicted
-        held = self._held(self._probation)
-        while held > self._probation_cap and len(self._probation) > 1:
-            _, (_, evicted) = self._probation.popitem(last=False)
-            held -= evicted
+    def _demote(self) -> None:
+        while self._protected_held > self._protected_cap and len(self._protected) > 1:
+            pattern, entry = self._protected.popitem(last=False)
+            self._protected_held -= entry[1]
+            self._probation[pattern] = entry
+            self._probation_held += entry[1]
+
+    def _evict(self) -> None:
+        while self.held_mib > self._budget and self._probation:
+            _, (_, weight) = self._probation.popitem(last=False)
+            self._probation_held -= weight
+        while len(self._protected) + len(self._probation) > self._max_entries:
+            if self._probation:
+                _, (_, weight) = self._probation.popitem(last=False)
+                self._probation_held -= weight
+            else:
+                _, (_, weight) = self._protected.popitem(last=False)
+                self._protected_held -= weight
 
     def get(self, pattern: str) -> Program:
         with self._lock:
@@ -237,40 +213,39 @@ class _SizedCache:
                 return entry[0]
             entry = self._probation.pop(pattern, None)
             if entry is not None:
+                self._probation_held -= entry[1]
                 self._protected[pattern] = entry
-                self._fit()
+                self._protected_held += entry[1]
+                self._demote()
+                self._evict()
                 self.hits += 1
                 return entry[0]
-        program, weight = _compile(pattern)
+        program = _compile(pattern)
+        weight = weight_mib(pattern)
         with self._lock:
             self.misses += 1
             if pattern not in self._protected and pattern not in self._probation:
-                if self._held(self._protected) + weight <= self._protected_cap:
+                if self._protected_held + weight <= self._protected_cap:
                     self._protected[pattern] = (program, weight)
+                    self._protected_held += weight
                 else:
                     self._probation[pattern] = (program, weight)
-                    self._fit()
+                    self._probation_held += weight
+                self._evict()
         return program
-
-    def weight(self, pattern: str) -> float:
-        with self._lock:
-            entry = self._protected.get(pattern) or self._probation.get(pattern)
-        if entry is not None:
-            return entry[1]
-        with _remembered_lock:
-            return _remembered.get(pattern, _MIN_ENTRY_MIB)
 
     def clear(self) -> None:
         with self._lock:
             self._probation.clear()
             self._protected.clear()
+            self._protected_held = self._probation_held = 0.0
             self.hits = self.misses = 0
 
     def __len__(self) -> int:
         return len(self._probation) + len(self._protected)
 
 
-_cache = _SizedCache(_CACHE_BUDGET_MIB)
+_cache = _SizedCache(_CACHE_BUDGET_MIB, _MAX_ENTRIES)
 
 
 def _program(pattern: str) -> Program:
@@ -291,7 +266,8 @@ def check_pattern(pattern: str) -> str | None:
 
 class PatternBudget:
     """The patterns of one tool's schema, added up: a schema whose own patterns are heavier than the whole cache
-    cannot be served from it, so it would pay to compile them again on every call."""
+    cannot be served from it, so it would pay to compile them again on every call. The verdict is a function of
+    the schema's patterns alone (``weight_mib``), and is reached before any of them is compiled."""
 
     def __init__(self) -> None:
         self._seen: set[str] = set()
@@ -299,14 +275,12 @@ class PatternBudget:
 
     def add(self, pattern: str) -> str | None:
         """Why this pattern, or the total with it, cannot be read faithfully, or ``None``."""
-        if (reason := check_pattern(pattern)) is not None:
-            return reason
         if pattern not in self._seen:
             self._seen.add(pattern)
-            self._total += _cache.weight(pattern)
+            self._total += weight_mib(pattern)
             if self._total > _CACHE_BUDGET_MIB:
                 return "too many large patterns"
-        return None
+        return check_pattern(pattern)
 
 
 def matches(pattern: str, text: str) -> bool:
