@@ -302,3 +302,32 @@ def _lenient_copy(schema: dict[str, Any], arguments: dict[str, Any]) -> dict[str
     from harness_core.gateway.arguments import _lenient  # pyright: ignore[reportPrivateUsage]
 
     return _lenient(schema, dict(arguments))  # type: ignore[return-value]
+
+
+def test_a_reference_that_leads_back_to_itself_is_refused_not_left_to_fail() -> None:
+    """Stock follows ``{"$ref": "#/properties/a"}`` inside ``properties.a`` until the stack runs out."""
+    schema = {
+        "type": "object",
+        "properties": {"a": {"$ref": "#/properties/a"}, "b": {"type": "integer"}},
+    }
+    check = ArgumentCheck()
+    (error,) = check.check("tool", schema, {"a": 1})
+    assert isinstance(error, SchemaRefusal) and "leads back to itself" in error.problem
+    assert (
+        check.check("tool", schema, {"b": 1}) == ()
+    )  # a call that does not reach it is judged as stock judges it
+
+
+@pytest.mark.parametrize("data", [[1], "text", 5, None])
+def test_a_reference_that_resolves_to_data_not_a_schema_is_refused_not_left_to_fail(
+    data: object,
+) -> None:
+    schema = {
+        "type": "object",
+        "properties": {"a": {"$ref": "#/x-data"}, "b": {"type": "integer"}},
+        "x-data": data,
+    }
+    check = ArgumentCheck()
+    (error,) = check.check("tool", schema, {"a": 1})
+    assert isinstance(error, SchemaRefusal) and "not a schema" in error.problem
+    assert check.check("tool", schema, {"b": 1}) == ()
