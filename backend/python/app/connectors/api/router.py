@@ -11,8 +11,9 @@ import os
 import re
 import tempfile
 import time
+import weakref
 from collections import deque
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from pathlib import Path
@@ -35,6 +36,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from googleapiclient.errors import HttpError
 from googleapiclient.http import HttpRequest, MediaIoBaseDownload
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 
 from app import edition_services
 from app.agents.actions.knowledge_graph.catalog import ConnectorCatalog
@@ -876,10 +878,16 @@ async def _resolve_record_content_response(
             graph_provider, config_service, logger, org_id=org_id, record_id=record.id,
         )
         if named is not None and not ocr_viewing.LAYERED_OPENS.locked():
-            async with ocr_viewing.LAYERED_OPENS:
-                return await _serve_text_layer(
+            await ocr_viewing.LAYERED_OPENS.acquire()
+            try:
+                served = await _serve_text_layer(
                     connector_obj, record, user_id, org_id, config_service, named, emit_validators=emit_validators,
                 )
+            except BaseException:
+                ocr_viewing.LAYERED_OPENS.release()
+                raise
+            # The response holds the layer, or the original it replays: the permit goes with it until it is sent.
+            return _released_when_sent(served, ocr_viewing.LAYERED_OPENS.release)
         if named is not None and log_once("connectors.stream.layer_busy"):
             logger.info("ocr.layer_busy record_id=%s max_concurrent=%d", record.id, ocr_viewing.MAX_LAYERED_OPENS)
 
@@ -931,6 +939,44 @@ async def _resolve_record_content_response(
             etag = None
     if isinstance(response, Response):
         response.headers.update(_validator_headers(etag))
+    return response
+
+
+def _released_when_sent(
+    response: Response | StreamingResponse, release: Callable[[], None],
+) -> Response | StreamingResponse:
+    """``response``, with ``release`` called once when it has been sent: after its body and background task, when a
+    client that went away closes its body, or when it is dropped unsent."""
+    released = False
+
+    def once() -> None:
+        nonlocal released
+        if not released:
+            released = True
+            release()
+
+    background = response.background
+
+    async def after() -> None:
+        try:
+            if background is not None:
+                await background()
+        finally:
+            once()
+
+    response.background = BackgroundTask(after)
+    if isinstance(response, StreamingResponse):
+        body = response.body_iterator
+
+        async def held() -> AsyncGenerator[bytes | str, None]:
+            try:
+                async for chunk in body:
+                    yield chunk
+            finally:
+                once()
+
+        response.body_iterator = held()
+    weakref.finalize(response, once)
     return response
 
 
