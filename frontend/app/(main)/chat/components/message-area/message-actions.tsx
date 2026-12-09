@@ -118,6 +118,8 @@ export interface RoomToolbar {
   sources?: React.ReactNode;
   /** Quotes the start of the answer into the composer; unset for someone who can't write. */
   onReply?: () => void;
+  /** Reply's tooltip when replying says more than "Reply". */
+  replyHint?: string;
   share?: React.ReactNode;
 }
 
@@ -1038,7 +1040,7 @@ export function MessageActions({
             {room.sources}
             {copyControl}
             {room.onReply && (
-              <Tooltip content={t('chat.selectionActions.reply')} side="top">
+              <Tooltip content={room.replyHint ?? t('chat.selectionActions.reply')} side="top">
                 <IconButton
                   variant="ghost"
                   color="gray"

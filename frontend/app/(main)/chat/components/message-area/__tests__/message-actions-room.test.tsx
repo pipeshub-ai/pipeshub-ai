@@ -88,6 +88,13 @@ describe("a group chat's answer row", () => {
     expect(screen.getByRole('menu').querySelector('[role="separator"]')).not.toBeNull();
   });
 
+  it("Reply's tooltip is the room's hint when it gives one, and Reply's name stays Reply", async () => {
+    show({ room: { onReply: vi.fn(), replyHint: 'Reply to continue from this answer' } });
+    const reply = screen.getByLabelText('chat.selectionActions.reply');
+    reply.focus();
+    expect((await screen.findByRole('tooltip')).textContent).toBe('Reply to continue from this answer');
+  });
+
   it('keeps Regenerate off an older answer, and Reply, Fork and Sources off where the room gives none', () => {
     show({ isLastMessage: false, allowFork: false, room: {} });
     expect(row()).toEqual(['chat.copy', 'common.moreOptions']);
