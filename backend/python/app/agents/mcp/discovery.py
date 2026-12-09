@@ -56,6 +56,7 @@ async def note_credential_refused(
     *,
     refused: bool,
 ) -> None:
+    """See `tool_cache.set_refused`: clearing raises when the store can't confirm it."""
     if instance.get("authMode") in _STORED_TOKEN_MODES:
         await tool_cache.set_refused(config_service, instance=instance, owner_id=owner_id, auth=auth, refused=refused)
 

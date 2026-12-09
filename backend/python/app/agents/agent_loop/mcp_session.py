@@ -469,7 +469,12 @@ class MCPSessionManager:
     async def refresh_rejected(self, server: "ResolvedMCPServer", failure: BaseException) -> bool:
         """After ``failure`` from a listing made outside this manager's sessions (the hub's pooled discovery): an
         OAuth server's HTTP 401 refreshes the credential owner's tokens once, as a listing or call here does, and
-        ``server`` holds the new ones. False: not a rejection a refresh answers."""
+        ``server`` holds the new ones. False: not a rejection a refresh answers. A stored API token or header the
+        server refused is remembered for the server listing, as the session's own calls do."""
+        if is_http_unauthorized(failure):
+            await note_credential_refused(
+                self._context.config_service, server.instance, server.owner_id, server.auth or {}, refused=True,
+            )
         if not self._should_refresh(server, failure):
             return False
         self._retry_line(server, op="list", reason="token_refresh", failure=failure)

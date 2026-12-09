@@ -130,6 +130,26 @@ class TestARefusedApiTokenIsNotListedAsConnected:
 
         assert await credential_was_refused(store, instance, "user-1", new)
 
+    async def test_a_mark_the_store_kept_fails_the_refresh_and_a_failed_write_says_so(self) -> None:
+        from app.agents.mcp import tool_cache
+        from app.config.configuration_service import ConfigKeyNotDeletedError
+
+        class _StuckStore(FakeConfigService):
+            async def set_config(self, key: str, value: Any, **_: Any) -> bool:  # noqa: ANN401
+                return False
+
+            async def delete_config(self, key: str) -> bool:
+                return False
+
+        store = _StuckStore(dict(_store().data))
+        instance = store.data["/services/mcp/instances/inst-1"]
+        record = store.data[_CREDENTIALS]
+        store.data[tool_cache._refused_path(instance, "user-1", record)] = {"refused": True}
+
+        with pytest.raises(ConfigKeyNotDeletedError):
+            await tool_cache.set_refused(store, instance=instance, owner_id="user-1", auth=record, refused=False)
+        assert not await tool_cache.set_refused(store, instance=instance, owner_id="user-1", auth=record, refused=True)
+
 
 class TestTheListingsAnswerFromTheCache:
     async def test_a_live_listing_is_remembered_and_the_next_one_connects_to_nothing(self) -> None:
