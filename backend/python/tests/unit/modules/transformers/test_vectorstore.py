@@ -386,6 +386,35 @@ class TestGetEmbeddingModelInstanceConfig:
         assert vs.base_url == "http://localhost:11434"
 
     @pytest.mark.asyncio
+    async def test_captures_bedrock_private_runtime_endpoint(self) -> None:
+        """Bedrock image embeddings go to the model's ``endpoint_url`` (an interface VPC endpoint), not the regional
+        host: a deployment that can reach only the private endpoint would otherwise lose every image."""
+        vs = _make_vectorstore()
+        vpce = "https://vpce-0a1.bedrock-runtime.eu-west-1.vpce.amazonaws.com"
+        vs.config_service.get_config = AsyncMock(return_value={"embedding": [{
+            "provider": "bedrock",
+            "configuration": {
+                "endpoint_url": vpce,
+                "region": "eu-west-1",
+                "awsAccessKeyId": "AK",
+                "awsAccessSecretKey": "SK",
+                "model": "amazon.titan-embed-image-v1",
+            },
+            "isDefault": True,
+            "isMultimodal": True,
+        }]})
+        vs._initialize_collection = AsyncMock()
+        mock_embed = MagicMock()
+        mock_embed.aembed_query = AsyncMock(return_value=[0.1] * 1024)
+        mock_embed.model_name = "amazon.titan-embed-image-v1"
+
+        with patch("app.utils.llm.get_embedding_model", return_value=mock_embed):
+            await vs.get_embedding_model_instance()
+
+        assert vs.base_url == vpce
+        assert vs._multimodal_provider_config().base_url == vpce
+
+    @pytest.mark.asyncio
     async def test_embed_query_failure_raises(self):
         """Raises IndexingError when embed_query fails."""
         from app.exceptions.indexing_exceptions import IndexingError

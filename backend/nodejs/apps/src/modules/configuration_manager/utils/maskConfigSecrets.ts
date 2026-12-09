@@ -246,8 +246,11 @@ export function pickAiModelCredentials(
   return out;
 }
 
-/** Fields that choose where a model's credentials are sent. */
-export const AI_MODEL_DESTINATION_KEYS = ['endpoint', 'baseUrl'] as const;
+/**
+ * Fields that choose where a model's credentials are sent. `endpoint_url` is Bedrock's private runtime endpoint:
+ * requests signed with the saved AWS keys go there.
+ */
+export const AI_MODEL_DESTINATION_KEYS = ['endpoint', 'baseUrl', 'endpoint_url'] as const;
 
 function normalizeDestination(value: unknown): string {
   const text = typeof value === 'string' ? value.trim() : '';

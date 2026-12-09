@@ -49,6 +49,7 @@ from app.utils.logger import create_logger
 from app.utils.model_egress import (
     address_refusal,
     env_proxy_applies,
+    guard_botocore_client,
     guard_httpx_client,
     guarded_async_client,
     is_platform_endpoint,
@@ -694,7 +695,8 @@ def _create_bedrock_client(
     is used when the caller passes ``allow_ambient``; without it the model is refused.
 
     ``endpoint_url`` (optional) sends the ``bedrock-runtime`` client to a private endpoint instead of the regional one;
-    it must pass ``require_allowed_endpoint``.
+    it must pass ``require_allowed_endpoint``, and every connection to it dials only an address that passes
+    ``model_egress`` (``guard_botocore_client``).
     """
     import boto3
 
@@ -726,8 +728,11 @@ def _create_bedrock_client(
         )
         session = boto3.Session(region_name=region)
 
-    client_kwargs: dict[str, Any] = {"endpoint_url": endpoint_url} if endpoint_url else {}
-    return session.client(service_name, config=_bedrock_client_config(sdk_retries), **client_kwargs)
+    if not endpoint_url:
+        return session.client(service_name, config=_bedrock_client_config(sdk_retries))
+    client = session.client(service_name, config=_bedrock_client_config(sdk_retries), endpoint_url=endpoint_url)
+    guard_botocore_client(client, endpoint_url)
+    return client
 
 
 _EMBEDDING_MODEL_NAME_MISSING = "Enter the embedding model's name, then try again."

@@ -25169,7 +25169,7 @@ components:
         endpoint_url:
           type: string
           nullable: true
-          description: Private endpoint for Bedrock runtime (for example an interface VPC endpoint). Absent or empty uses the regional endpoint.
+          description: Private endpoint for Bedrock runtime (for example an interface VPC endpoint). On create, absent, empty or null uses the regional endpoint. On update, an omitted key keeps the saved endpoint; empty or null clears it. Changing it on update needs any saved AWS keys entered again.
         project:
           type: string
           description: GCP project ID (Vertex AI)
