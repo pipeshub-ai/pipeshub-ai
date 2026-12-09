@@ -111,9 +111,21 @@ class TestTheSet:
         await _record(redis, "rec-1", 1)
 
         for key in (replay_set.hash_key("rec-1"), replay_set.order_key("rec-1")):
-            assert 0 < await redis.pttl(key) <= replay_set.REPLAY_SET_TTL_MS
+            assert 0 < await redis.pttl(key) <= replay_set.ttl_ms()
         # A cluster runs the script on one node only when both keys carry the same tag.
         assert "{rec-1}" in replay_set.hash_key("rec-1") and "{rec-1}" in replay_set.order_key("rec-1")
+
+    @pytest.mark.parametrize(("raw", "hours"), [(None, 24), ("72", 72), ("0", 1), ("9999", 168), ("junk", 24)])
+    async def test_the_ttl_is_replay_set_ttl_hours(self, redis, monkeypatch, raw, hours) -> None:
+        if raw is None:
+            monkeypatch.delenv("REPLAY_SET_TTL_HOURS", raising=False)
+        else:
+            monkeypatch.setenv("REPLAY_SET_TTL_HOURS", raw)
+        await replay_set.record_delivery(redis, "rec-1", event_id="evt-1", delivery_id="d", flags="", completed_at_ms=1)
+
+        ttl_ms = hours * 3600 * 1000
+        for key in (replay_set.hash_key("rec-1"), replay_set.order_key("rec-1")):
+            assert ttl_ms - 60_000 < await redis.pttl(key) <= ttl_ms
 
     async def test_an_event_without_an_envelope_event_id_writes_nothing(self, redis) -> None:
         await replay_set.record_delivery(redis, "rec-1", event_id=None, delivery_id="t-0-1", flags="", completed_at_ms=1)

@@ -1188,6 +1188,90 @@ async def test_a_search_for_a_rare_word_reads_its_matches_not_the_connector(pg_d
     assert reads and all(t == "Index Scan" and i == "records_id" and "coll = g.coll" in c and "id = g.id" in c for t, i, c in reads), reads
 
 
+async def _seed_groups(p, db, org: str, n: int) -> None:
+    """One connector of ``n`` record groups ``gNNN``, each holding one record ``Item NNN`` that inherits its permissions, every other group granted to ``u1``: a class per group, each naming its group as a literal."""
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "app1", "name": "Jira", "type": "JIRA", "orgId": org}], "apps")
+        await p.batch_upsert_nodes([{"_key": f"g{i:03d}", "groupName": f"G{i:03d}", "connectorId": "app1", "orgId": org, "accessRule": "OPEN", "permissionModel": "RECORD_LEVEL"}
+                                    for i in range(n)], "recordGroups")
+        await p.batch_upsert_nodes([{"_key": f"r{i:03d}", "recordName": f"Item {i:03d}", "connectorId": "app1", "orgId": org, "recordType": "TICKET", "origin": "CONNECTOR"}
+                                    for i in range(n)], "records")
+        await p.batch_create_edges([edge(f"r{i:03d}", "records", f"g{i:03d}", "recordGroups") for i in range(n)], "belongsTo")
+        await p.batch_create_edges([edge(f"r{i:03d}", "records", f"g{i:03d}", "recordGroups") for i in range(n)], "inheritPermissions")
+        await p.batch_create_edges([edge(f"g{i:03d}", "recordGroups", f"r{i:03d}", "records", relationshipType="PARENT_CHILD") for i in range(n)], "nodeRelations")
+        await p.batch_upsert_nodes([{"_key": "u1", "orgId": org, "email": "u@example.com"}], "users")
+        await p.batch_create_edges([edge("u1", "users", "app1", "apps")], "userAppRelation")
+        await p.batch_create_edges([edge("u1", "users", f"g{i:03d}", "recordGroups", type="USER", role="READER") for i in range(0, n, 2)], "permission")
+    await flip(db, org)
+
+
+async def test_a_name_search_decides_its_matches_by_their_classes_not_every_class_of_the_connector(pg_db, monkeypatch) -> None:
+    """40 record groups, a class each (its group a literal), the viewer granted every other group. A search matching one record judged every class of the connector,
+    reading all 40 literals (at 10M records, 43,000 literals: seconds a page at 16 at once, on every first page of a kg epoch). It reads its matches' classes and
+    their literals only; a search the name index could not narrow, each window's. Both list and count what the live walk lists."""
+    p, org = prov(pg_db), new_org()
+    await _seed_groups(p, pg_db, org, 40)
+    granted = [f"g{i:03d}" for i in range(0, 40, 2)]
+    asked: list[int] = []
+    real = kg_read.literals
+
+    async def spy(tx, o, lits, **kw) -> dict:
+        asked.extend(lits)
+        return await real(tx, o, lits, **kw)
+    monkeypatch.setattr(kg_read, "literals", spy)
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        every = await con.fetchval("SELECT count(DISTINCT x) FROM kg.scope_classes c, LATERAL regexp_matches(c.clauses::text, '[\\[ ](\\d+)', 'g') m(x) WHERE c.org_id = $1", org)
+    finally:
+        await con.close()
+    async def walked(self, *a, **kw) -> None:
+        return None
+
+    async def page_of(q: str) -> dict:
+        with ctx(org):
+            return await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=granted), limit=50, include_total=True, filters={"search_query": q},
+                                                                sort_field="updatedAt", sort_dir="DESC")      # the service's order: an unnarrowed search is a mark
+    for q, rows in (("item 004", ["r004"]), ("item 005", []), ("item 01", ["r010", "r012", "r014", "r016", "r018"])):
+        for narrowed in (True, False):      # by the name index's rows, and a search the index could not narrow (its windows, the search a mark)
+            asked.clear()
+            with monkeypatch.context() as m, statements(m) as seen:
+                if not narrowed:
+                    m.setattr(kh_listing.KhListingMixin, "_kh_name_hits", walked)
+                page = await page_of(q)
+            assert sorted(r["id"] for r in page["rows"]) == rows and page["total"] == len(rows), (q, narrowed, page["rows"], page["total"])
+            assert seen["kg.listing_classes"] == 0 and seen["kg.listing_scope_classes"] == narrowed, (q, narrowed, seen)
+            assert len(set(asked)) <= 10 < every, (q, narrowed, sorted(set(asked)), every)
+        with monkeypatch.context() as m:      # the live walk decides every row: the same rows and total
+            m.setenv("PG_KG_READ", "0")
+            m.setattr(kh_listing.KhListingMixin, "_kh_name_hits", walked)
+            old = await page_of(q)
+        assert sorted(r["id"] for r in old["rows"]) == rows and old["total"] == len(rows), (q, old["rows"])
+
+
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
+@pytest.mark.parametrize("analyzed", [False, True], ids=["after_first_load", "after_analyze"])
+async def test_the_classes_of_a_name_searchs_rows_are_read_by_each_rows_key(pg_db, kg_statistics_held, analyzed) -> None:
+    """The classes of a search's rows (``kh_listing.SCOPE_CLASSES``) are read one row at a time by its key, never by a range of the connector or the organisation."""
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 400)
+    run_kg_analyze()
+    for _ in range(3):
+        await seed(p, pg_db, new_org(), 50, promote=False)
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        if analyzed:
+            await con.execute("ANALYZE kg.records")
+        app_sk = await con.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = 'app1'", org)
+        keys = [r["sk"] for r in await con.fetch("SELECT sk FROM kg.records WHERE org_id = $1 AND coll = 3 ORDER BY sk LIMIT 5", org)]
+        await con.execute("SET enable_seqscan = off")
+        plan = json.loads(await con.fetchval("EXPLAIN (FORMAT JSON) " + kh_listing.SCOPE_CLASSES, org, keys, app_sk))
+        loose = plan_gate.unkeyed(plan, "records", r"org_id = .*\bsk = ", "records_pkey")
+        assert plan_gate.scans(plan, "records") and not loose, loose
+        assert len(await con.fetchval(kh_listing.SCOPE_CLASSES, org, keys, app_sk)) >= 1
+    finally:
+        await con.close()
+
+
 NAMED = {"n00": "Printer-Jam.pdf", "n01": "printer jam notes", "n02": "printer_jam_tray.2", "n03": "ΟΣ.Α report", "n04": "νομος.txt", "n05": "Νομοσ x",
          "n06": "100%_done\\x", "n07": "a\\%b_c%d", "n08": "Café crème", "n09": "item 1234 handle", "n10": "item 12345 handle", "n11": "item 1234-handle",
          "n12": "xx--yy", "n13": "Report", "n14": "re port", "n15": "REPORT final", "n16": "rePort.v2", "n17": "jam printer",

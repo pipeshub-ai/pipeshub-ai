@@ -416,7 +416,12 @@ export function registerCodeGraphToolDefinitions(
           .optional()
           .describe('A string such as "40-80", not an array.'),
         max_lines: z.number().int().min(1).max(2000).optional(),
-        include_tests: includeTests,
+        include_tests: z
+          .boolean()
+          .default(false)
+          .describe(
+            'Not needed here: a file you name is read even if it is a test file.',
+          ),
       },
       annotations: READ_ONLY,
     },

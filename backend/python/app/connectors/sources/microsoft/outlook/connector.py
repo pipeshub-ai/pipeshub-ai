@@ -94,6 +94,7 @@ from app.connectors.sources.microsoft.common.msgraph_client import (
     read_user_status,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.sources.microsoft.common.msgraph_client import list_deleted_users
 from app.connectors.sources.microsoft.common.outlook_constants import (
     MessagesDeltaResult,
     OutlookAPIFields,
@@ -185,6 +186,8 @@ class OutlookUserListing(UserListing):
 
     listed_ids: frozenset[str] | set[str] = frozenset()
     disabled_ids: frozenset[str] | set[str] = frozenset()
+    # Filled on every read: an account a page reports disabled is disabled, whether or not the read was complete.
+    reported_disabled_ids: frozenset[str] | set[str] = frozenset()
 
 
 @ConnectorBuilder(OutlookConnectorNames.TEAM)\
@@ -389,6 +392,9 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             org_id=self.data_entities_processor.org_id,
             sync_data_point_type=SyncDataPointType.RECORDS,
             data_store_provider=self.data_store_provider
+        )
+        self.source_accounts = self.data_entities_processor.source_accounts(
+            self.connector_id, deleted_users=lambda: list_deleted_users(self.external_users_client.client)
         )
 
         self.sync_filters: FilterCollection = FilterCollection()
@@ -811,6 +817,9 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             self._user_email_by_id = {u.source_user_id: u.email for u in all_enterprise_users if u.email}
             self._delegate_ids = None
             self._users_trusted = await self._withdraw_disabled_app_users(all_enterprise_users)
+            if not getattr(all_enterprise_users, "complete", True):
+                await self.data_entities_processor.withdraw_reported_unusable(
+                    self.connector_id, set(getattr(all_enterprise_users, "reported_disabled_ids", ())))
             if self._users_trusted:
                 await self._populate_user_cache(all_enterprise_users)
 
@@ -954,6 +963,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             listing.complete = complete
             listing.listed_ids = listed_ids if complete else set()
             listing.disabled_ids = disabled_ids if complete else set()
+            listing.reported_disabled_ids = disabled_ids
 
             self.logger.info(f"Retrieved {len(all_users)} total users across {page_num} page(s) (complete: {complete})")
             return listing
@@ -1056,6 +1066,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     # Fetch members for this group. Unknown is not empty: a failed read keeps
                     # the stored members, while the mailbox and its conversations sync as usual.
                     try:
+                        # who holds each address now must be known before a member is written by address
+                        await self.source_accounts.ensure_loaded()
                         members = await self._get_group_members(group_id)
                     except Exception as e:
                         self.logger.error(f"Keeping stored members of group {group_id}: {e}")
@@ -1072,7 +1084,9 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                         if member_email:
                             # Look up existing user from cache
                             user_id = self._user_cache.get(member_email.lower())
-                            if user_id:
+                            # The cache may be refreshed meanwhile: write only the account the check judged.
+                            if user_id and user_id == getattr(member, "id", None) \
+                                    and self.source_accounts.may_grant(member_email, user_id):
                                 app_user = AppUser(
                                     app_name=Connectors.OUTLOOK,
                                     connector_id=self.connector_id,
@@ -2469,10 +2483,11 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 return []
 
             mailbox_external_id = self._mailbox_external_id(user)
-            # The list replaces the stored grants, so a mailbox converted between a user's and a shared one
-            # loses its old audience.
+            # The object id lets a re-used address's new holder keep their own mailbox (see SourceAccounts). The list replaces the
+            # stored grants, so a mailbox converted between a user's and a shared one loses its old audience.
             mailbox_grants = grants if grants is not None else [Permission(
                 email=user.email,
+                external_id=user_id,
                 type=PermissionType.OWNER,
                 entity_type=EntityType.USER,
             )]

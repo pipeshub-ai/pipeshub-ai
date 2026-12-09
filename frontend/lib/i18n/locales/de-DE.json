@@ -287,7 +287,7 @@
       },
       "aiMode": {
         "title": "KI-Modus",
-        "description": "KI-Modus auswählen"
+        "description": "Festlegen, wo KI-Aufrufe laufen"
       }
     },
     "systemConfig": "Systemkonfiguration",
@@ -369,8 +369,8 @@
       "completedDescription": "Die Einrichtung ist abgeschlossen. Weitere Informationen finden Sie in der <docs>Dokumentation</docs>."
     },
     "stepAiMode": {
-      "title": "KI-Modus auswählen",
-      "intro": "Standard sind Cloud-Modelle, sofern diese Bereitstellung keinen privaten Modus vorgibt. Wenn Sie einen privaten Modus wählen, wird er gespeichert, Ihre Modellzuweisungen werden auf als lokal markierte Modelle verlegt und diese Modelle werden geprüft. Modellaufrufe werden durch den Modus noch nicht eingeschränkt. Sie können das später unter Einstellungen → KI-Modelle ändern."
+      "title": "Wo sollen KI-Aufrufe laufen?",
+      "intro": "Cloud-Modelle bleiben in Gebrauch, sofern diese Bereitstellung keinen privaten Modus vorgibt und Sie nicht zu einem wechseln. Sie können das später unter Einstellungen → KI-Modelle ändern."
     }
   },
   "nav": {
@@ -1116,8 +1116,15 @@
     "forkOriginUnavailable": "der ursprüngliche Chat ist nicht mehr verfügbar",
     "regenerate": "Neu generieren",
     "answerHidden": {
-      "lost": "Diese Antwort verwendete Inhalte, auf die Sie nicht mehr zugreifen können.",
-      "unconfirmed": "Wir konnten Ihren Zugriff nicht bestätigen. Versuchen Sie es erneut.",
+      "lost": "Diese Antwort ist ausgeblendet, weil sie eine Quelle verwendet hat, auf die Sie keinen Zugriff mehr haben, zum Beispiel einen Konnektor oder eine Datei, deren Freigabe geändert wurde. Bitten Sie Ihren Administrator darum, wenn Sie sie brauchen, oder fragen Sie erneut, um eine Antwort aus dem zu erhalten, was Sie jetzt öffnen können.",
+      "lostReader": "Diese Antwort ist ausgeblendet, weil sie eine Quelle verwendet hat, auf die Sie keinen Zugriff haben, zum Beispiel einen Konnektor oder eine Datei, deren Freigabe geändert wurde. Bitten Sie Ihren Administrator darum, wenn Sie sie brauchen.",
+      "notTheirs": {
+        "personal": "Diese Antwort ist ausgeblendet, weil sie mit dem Zugriff der fragenden Person erstellt wurde, den Sie nicht haben.",
+        "agent": "Diese Antwort ist ausgeblendet, weil sie einen Agenten verwendet hat, den Sie nicht nutzen können.",
+        "deleted": "Diese Antwort ist ausgeblendet, weil eine von ihr verwendete Quelle gelöscht wurde.",
+        "stopped": "Die fragende Person hat diese Antwort angehalten."
+      },
+      "unconfirmed": "Wir konnten Ihren Zugriff auf die Quellen dieser Antwort nicht prüfen, daher ist sie vorerst ausgeblendet. Versuchen Sie es gleich noch einmal.",
       "askAgain": "Erneut fragen"
     },
     "readAloud": "Vorlesen",
@@ -2960,6 +2967,7 @@
         "serviceAccountLoading": "Dienstkonten werden geladen…",
         "serviceAccountNone": "Es gibt noch keine Dienstkonten. Erstellen Sie eines unter Arbeitsbereich → Dienstkonten und kehren Sie dann hierher zurück.",
         "serviceAccountLoadError": "Dienstkonten konnten nicht geladen werden. Versuchen Sie es gleich noch einmal.",
+        "clientCredentialsAdminOnly": "Nur ein Administrator kann eine Anwendung erstellen, die Client-Anmeldedaten verwendet.",
         "serviceAccountRetry": "Erneut versuchen",
         "errorServiceAccountRequired": "Wählen Sie das Dienstkonto aus, in dessen Namen diese Anwendung handelt.",
         "successTitle": "Anwendung erstellt",
@@ -3112,6 +3120,14 @@
       },
       "fetchingModels": "Modelle werden geladen…",
       "savedLeaveBlank": "Gespeichert — leer lassen, um den Wert zu behalten",
+      "rateLimitTitle": "Ratenlimit des Anbieters",
+      "rateLimitHelp": "Geben Sie die Limits ein, die Ihr Anbieter für diesen Schlüssel anzeigt. PipesHub taktet die Indexierung so, dass sie darunter bleibt, und rechnet Suchen darauf an, verzögert eine Suche aber nie. Beide Felder leer lassen für kein Limit.",
+      "rateLimitRpmLabel": "Anfragen pro Minute (RPM)",
+      "rateLimitTpmLabel": "Token pro Minute (TPM)",
+      "rateLimitPlaceholder": "Kein Limit",
+      "rateLimitInvalid": "Geben Sie eine ganze Zahl von 1 bis {{max}} ein oder lassen Sie das Feld leer für kein Limit.",
+      "rateLimitLowRpm": "Unter {{floor}} Anfragen pro Minute wird die Indexierung sehr langsam.",
+      "rateLimitLowTpm": "Unter {{floor}} Token pro Minute sind große Abschnitte langsam, und ein Text, der mehr als 60 Sekunden dieser Rate braucht, wird abgelehnt. Bei diesem Limit liegt der größte Abschnitt innerhalb des Limits bei etwa {{chunk}} Token. Sie können trotzdem speichern.",
       "modelPickerEmpty": "Keine Modelle entsprechen Ihrer Suche.",
       "modelPickerDefault": "Standard",
       "modelPickerFriendlyName": "Anzeigename für {{model}}",
@@ -3224,7 +3240,7 @@
         "advanced": "Erweitert",
         "use": "Diesen Modus verwenden",
         "propagation": "Gilt innerhalb von 30 Sekunden für neue Anfragen.",
-        "privateGuarantee": "Die Auswahl speichert den Modus, verlegt Modellzuweisungen auf als lokal markierte Modelle und prüft diese. Modellaufrufe werden durch den Modus noch nicht eingeschränkt.",
+        "privateGuarantee": "Jeder KI-Aufruf bleibt bei Modellen, die Sie als lokal markieren.",
         "modes": {
           "cloud": {
             "name": "Cloud-Modelle",
@@ -3264,7 +3280,8 @@
           "EMBEDDING_NOT_LOCAL": "Ändern Sie zuerst das Embedding-Modell in den Embedding-Einstellungen; dadurch wird neu indexiert.",
           "CAPS_TOO_LOW": "Die lokalen Modellserver sind für diesen Modus zu klein.",
           "SETTINGS_LOCKED": "Die KI-Modelleinstellungen dieses Arbeitsbereichs werden an anderer Stelle verwaltet und sind hier schreibgeschützt.",
-          "PRIVATE_ENDPOINTS_BLOCKED": "Die Endpunktrichtlinie für Modelle blockiert private Netzwerkadressen."
+          "PRIVATE_ENDPOINTS_BLOCKED": "Die Endpunktrichtlinie für Modelle blockiert private Netzwerkadressen.",
+          "BELOW_DEPLOYMENT_FLOOR": "Diese Bereitstellung ist auf einen privaten Modus festgelegt, daher kann dieser Modus nicht gewählt werden."
         },
         "liveness": {
           "live": "Sofort",
@@ -3345,9 +3362,10 @@
           "loading": "Änderungen werden ermittelt…",
           "roles": "Auf lokale Modelle verschobene Rollen",
           "defaults": "Auf lokale Modelle verschobene Standards",
-          "blocked": "Nicht als lokal markierte Modelle (der Modus verhindert ihre Nutzung noch nicht)",
+          "blocked": "Modelle, die in diesem Modus nicht verwendet werden",
           "policy": "Einstellungen, die sich mit dem Modus ändern",
-          "unresolved": "Rollen ohne lokales Modell (bleiben unverändert)",
+          "unresolved": "Rollen ohne lokales Modell (stattdessen wird das Standardmodell verwendet)",
+          "unresolvedDefaults": "Modelle ohne lokalen Ersatz (Aufrufe, die sie brauchen, werden in diesem Modus abgelehnt)",
           "noChanges": "Sonst ändert sich nichts.",
           "change": "{{name}}: {{from}} → {{to}}",
           "confirm": "Anwenden",
@@ -3402,7 +3420,7 @@
       },
       "locality": {
         "label": "Läuft in diesem Netzwerk (lokal)",
-        "hint": "Private KI-Modi verlegen Modellzuweisungen auf als lokal markierte Modelle. Der Endpunkt muss eine Loopback-, private oder interne Adresse sein.",
+        "hint": "Private KI-Modi verwenden nur als lokal markierte Modelle. Der Endpunkt muss eine Loopback-, private oder interne Adresse sein.",
         "notPrivate": "Dieser Endpunkt hat eine öffentliche Adresse, daher kann das Modell nicht als lokal markiert werden. Verwenden Sie einen Loopback-, privaten oder internen Hostnamen.",
         "chip": "Lokal",
         "removed": "Der Endpunkt dieses Modells hat keine lokale Adresse, daher ist es nicht mehr als lokal markiert."
@@ -4788,17 +4806,20 @@
       "accessCheck": {
         "open": "Zugriff einer Person prüfen",
         "title": "Zugriff einer Person prüfen",
-        "description": "Prüfen Sie, ob eine Person einen Datensatz dieses Konnektors lesen kann und warum nicht.",
+        "description": "Prüfen Sie, ob eine Person ein Element dieses Konnektors lesen kann und warum nicht.",
         "personLabel": "Person",
-        "personPlaceholder": "Person auswählen",
+        "personPlaceholder": "Nach Name oder E-Mail suchen",
         "peopleLoading": "Personen werden geladen...",
+        "peopleNoMatches": "Niemand passt zu diesem Namen oder dieser E-Mail-Adresse.",
+        "peopleMore": "{{shown}} von {{total}} werden angezeigt. Geben Sie weiter einen Namen oder eine E-Mail-Adresse ein, um die Liste einzugrenzen.",
+        "peopleMatches": "Passende Personen",
         "peopleFailed": "Die Personenliste konnte nicht geladen werden.",
-        "recordLabel": "Datensatz",
-        "recordHint": "Suchen Sie nach dem Namen oder fügen Sie eine Datensatz-ID ein. Die Suche zeigt nur Datensätze, die Sie öffnen können.",
+        "recordLabel": "Element",
+        "recordHint": "Suchen Sie nach dem Namen oder fügen Sie eine Element-ID ein. Die Suche zeigt nur Elemente, die Sie öffnen können.",
         "recordSearching": "Suche läuft...",
-        "recordSearchFailed": "Die Suche ist fehlgeschlagen. Sie können trotzdem eine Datensatz-ID einfügen.",
-        "recordNoMatches": "Kein Datensatz, den Sie öffnen können, passt. Sie können trotzdem eine Datensatz-ID einfügen.",
-        "recordMatches": "Passende Datensätze",
+        "recordSearchFailed": "Die Suche ist fehlgeschlagen. Sie können trotzdem eine Element-ID einfügen.",
+        "recordNoMatches": "Nichts, was Sie öffnen können, passt. Sie können trotzdem eine Element-ID einfügen.",
+        "recordMatches": "Passende Elemente",
         "check": "Prüfen",
         "checking": "Wird geprüft...",
         "close": "Schließen",
@@ -4808,20 +4829,20 @@
         "pathLabel": "Position: {{path}}",
         "reference": "Referenz: {{ref}} (an den Support weitergeben, falls der Grund falsch erscheint)",
         "verdict": {
-          "granted": "{{name}} kann diesen Datensatz sehen.",
-          "denied": "{{name}} kann diesen Datensatz nicht sehen."
+          "granted": "{{name}} kann dieses Element sehen.",
+          "denied": "{{name}} kann dieses Element nicht sehen."
         },
         "reason": {
           "granted": "Wenn er in der Suche fehlt, ist er vielleicht noch nicht indexiert oder der Konnektor synchronisiert noch.",
           "not_linked": "{{name}} hat kein mit diesem Konnektor verknüpftes Konto.",
           "no_grant": "Nichts in {{container}} gibt {{name}} Zugriff.",
           "restricted_container": "{{container}} ist auf andere Personen beschränkt.",
-          "item_restricted": "Dieser Datensatz hat eine eigene Beschränkung und {{name}} gehört nicht dazu.",
-          "parent_not_readable": "{{name}} kann ein übergeordnetes Element, das dieser Datensatz braucht, nicht öffnen.",
-          "pending_rewrite": "Der Ordner dieses Datensatzes wird gerade aktualisiert.",
+          "item_restricted": "Dieses Element hat eine eigene Beschränkung und {{name}} gehört nicht dazu.",
+          "parent_not_readable": "{{name}} kann ein übergeordnetes Element, das dieses Element braucht, nicht öffnen.",
+          "pending_rewrite": "Der Ordner dieses Elements wird gerade aktualisiert.",
           "syncing": "Der Konnektor hat die Synchronisierung dieses Teils noch nicht abgeschlossen.",
           "scheme_unreadable": "Der Konnektor kann die Zugriffsregeln für diesen Bereich nicht lesen, deshalb ist er für alle ausgeblendet.",
-          "deleted_at_source": "Dieser Datensatz wurde an der Quelle gelöscht.",
+          "deleted_at_source": "Dieses Element wurde an der Quelle gelöscht.",
           "unexplained": "Wir können den Grund nicht anzeigen."
         },
         "next": {
@@ -4838,11 +4859,11 @@
         },
         "errors": {
           "failed": "Die Prüfung war nicht möglich. Versuchen Sie es erneut.",
-          "notFound": "Diese Person oder dieser Datensatz wurde in diesem Konnektor nicht gefunden.",
+          "notFound": "Diese Person oder dieses Element wurde in diesem Konnektor nicht gefunden.",
           "rateLimited": "Zu viele Prüfungen. Versuchen Sie es in einer Minute erneut."
         },
         "peopleRetry": "Erneut versuchen",
-        "askedAbout": "Zu Datensatz {{record}}"
+        "askedAbout": "Zu {{record}}"
       },
       "access": {
         "title": "Zugriff",
@@ -11440,6 +11461,7 @@
       "keys": {
         "title": "Tastenkürzel",
         "expand": "erweitern",
+        "toggle": "erweitern oder einklappen",
         "hide": "ausblenden",
         "fit": "an Bildschirm anpassen",
         "clear": "Auswahl aufheben",

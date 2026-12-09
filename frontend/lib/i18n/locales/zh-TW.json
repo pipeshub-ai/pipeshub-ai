@@ -372,7 +372,7 @@
       },
       "aiMode": {
         "title": "AI 模式",
-        "description": "選擇 AI 模式"
+        "description": "選擇 AI 呼叫在哪裡執行"
       }
     },
     "systemConfig": "系統設定",
@@ -454,8 +454,8 @@
       "completedDescription": "一切都準備好了。若想瞭解更多，請參閱<docs>說明文件</docs>。"
     },
     "stepAiMode": {
-      "title": "選擇 AI 模式",
-      "intro": "除非此部署指定了私有模式，否則預設是雲端模型。選擇私有模式會儲存該模式，把你的模型指派改為標記為本機的模型，並對這些模型做健康檢查。該模式目前還不會限制模型呼叫。你可以稍後在 設定 → AI 模型 中變更。"
+      "title": "AI 呼叫應在哪裡執行？",
+      "intro": "除非此部署指定了私有模式或你切換到私有模式，否則將繼續使用雲端模型。你可以稍後在 設定 → AI 模型 中變更。"
     }
   },
   "nav": {
@@ -1203,8 +1203,15 @@
     "forkOriginUnavailable": "原始對話已無法使用",
     "regenerate": "重新產生",
     "answerHidden": {
-      "lost": "此回答使用了您已無權存取的內容。",
-      "unconfirmed": "無法確認您的存取權限，請重試。",
+      "lost": "此回答已隱藏，因為它使用了您已無法存取的來源，例如共用設定已變更的連接器或檔案。如有需要，請聯絡管理員，或重新提問，根據您現在可以開啟的內容取得回答。",
+      "lostReader": "此回答已隱藏，因為它使用了您無權存取的來源，例如共用設定已變更的連接器或檔案。如有需要，請聯絡管理員。",
+      "notTheirs": {
+        "personal": "此回答已隱藏，因為它是使用提問者的存取權限產生的，而您沒有這些權限。",
+        "agent": "此回答已隱藏，因為它使用了您無法使用的代理程式。",
+        "deleted": "此回答已隱藏，因為它使用的某個來源已被刪除。",
+        "stopped": "提問者停止了此回答。"
+      },
+      "unconfirmed": "我們無法檢查您對此回答所用來源的存取權限，因此暫時隱藏。請稍後再試。",
       "askAgain": "重新提問"
     },
     "readAloud": "朗讀",
@@ -3034,6 +3041,7 @@
         "serviceAccountLoading": "正在載入服務帳號…",
         "serviceAccountNone": "目前還沒有服務帳號。請在「工作區 → 服務帳號」中建立一個，然後返回此處。",
         "serviceAccountLoadError": "無法載入服務帳號。請稍後再試。",
+        "clientCredentialsAdminOnly": "只有管理員可以建立使用用戶端憑證的應用程式。",
         "serviceAccountRetry": "重試",
         "errorServiceAccountRequired": "請選擇此應用程式代表其行事的服務帳號。"
       }
@@ -3263,6 +3271,14 @@
       },
       "fetchingModels": "正在載入模型…",
       "savedLeaveBlank": "已儲存 — 留空則保持不變",
+      "rateLimitTitle": "供應商速率限制",
+      "rateLimitHelp": "輸入供應商為此金鑰顯示的限制。PipesHub 會控制索引速度以保持在限制之下，並把搜尋計入限制，但絕不延遲搜尋。兩項都留空表示不限制。",
+      "rateLimitRpmLabel": "每分鐘請求數（RPM）",
+      "rateLimitTpmLabel": "每分鐘權杖數（TPM）",
+      "rateLimitPlaceholder": "無限制",
+      "rateLimitInvalid": "請輸入 1 到 {{max}} 之間的整數，或留空表示不限制。",
+      "rateLimitLowRpm": "每分鐘請求數低於 {{floor}} 時，索引會非常慢。",
+      "rateLimitLowTpm": "每分鐘權杖數低於 {{floor}} 時，大型區塊會很慢，需要超過 60 秒此速率的文字會被拒絕。在此限制下，不超出限制的最大區塊約為 {{chunk}} 個權杖。仍然可以儲存。",
       "modelPickerEmpty": "沒有符合搜尋的模型。",
       "modelPickerDefault": "預設",
       "modelPickerFriendlyName": "{{model}} 的顯示名稱",
@@ -3375,7 +3391,7 @@
         "advanced": "進階",
         "use": "使用此模式",
         "propagation": "30 秒內對新請求生效。",
-        "privateGuarantee": "選擇後會儲存該模式，把模型指派改為標記為本機的模型，並對這些模型做健康檢查。該模式目前還不會限制模型呼叫。",
+        "privateGuarantee": "每次 AI 呼叫都只使用你標記為本機的模型。",
         "modes": {
           "cloud": {
             "name": "雲端模型",
@@ -3415,7 +3431,8 @@
           "EMBEDDING_NOT_LOCAL": "請先在嵌入設定中更換嵌入模型；這會重新建立索引。",
           "CAPS_TOO_LOW": "本機模型伺服器對此模式來說太小。",
           "SETTINGS_LOCKED": "此工作區的 AI 模型設定由其他地方管理，在這裡為唯讀。",
-          "PRIVATE_ENDPOINTS_BLOCKED": "模型端點政策封鎖了私人網路位址。"
+          "PRIVATE_ENDPOINTS_BLOCKED": "模型端點政策封鎖了私人網路位址。",
+          "BELOW_DEPLOYMENT_FLOOR": "此部署已設為私人模式，因此無法選擇此模式。"
         },
         "liveness": {
           "live": "即時",
@@ -3496,9 +3513,10 @@
           "loading": "正在計算會有哪些變化…",
           "roles": "改用本機模型的角色",
           "defaults": "改用本機模型的預設項目",
-          "blocked": "未標記為本機的模型（該模式目前還不會阻止使用它們）",
+          "blocked": "此模式下不會使用的模型",
           "policy": "隨模式變化的設定",
-          "unresolved": "沒有本機模型的角色（維持不變）",
+          "unresolved": "沒有本機模型的角色（改用預設模型）",
+          "unresolvedDefaults": "沒有本機替代的模型（此模式下需要它們的呼叫會被拒絕）",
           "noChanges": "其他內容不變。",
           "change": "{{name}}：{{from}} → {{to}}",
           "confirm": "套用",
@@ -3553,7 +3571,7 @@
       },
       "locality": {
         "label": "在此網路上執行（本機）",
-        "hint": "私有 AI 模式會把模型指派改為標記為本機的模型。端點必須是迴路、私人或內部位址。",
+        "hint": "私有 AI 模式只使用標記為本機的模型。端點必須是迴路、私人或內部位址。",
         "notPrivate": "此端點是公開位址，因此不能將模型標記為本機。請使用迴路、私人或內部主機名稱。",
         "chip": "本機",
         "removed": "此模型的端點不是本機位址，因此不再標記為本機。"
@@ -4937,17 +4955,20 @@
       "accessCheck": {
         "open": "檢查某人的存取權限",
         "title": "檢查某人的存取權限",
-        "description": "查看某人能否讀取此連接器中的記錄，以及無法讀取的原因。",
+        "description": "查看某人能否讀取此連接器中的項目，以及無法讀取的原因。",
         "personLabel": "人員",
-        "personPlaceholder": "選擇人員",
+        "personPlaceholder": "依姓名或電子郵件搜尋",
         "peopleLoading": "正在載入人員...",
+        "peopleNoMatches": "沒有符合該姓名或電子郵件的人員。",
+        "peopleMore": "顯示 {{total}} 人中的 {{shown}} 人。繼續輸入姓名或電子郵件以縮小清單。",
+        "peopleMatches": "符合的人員",
         "peopleFailed": "無法載入人員清單。",
-        "recordLabel": "記錄",
-        "recordHint": "依名稱搜尋，或貼上記錄 ID。搜尋只會顯示您可以開啟的記錄。",
+        "recordLabel": "項目",
+        "recordHint": "依名稱搜尋，或貼上項目 ID。搜尋只會顯示您能開啟的項目。",
         "recordSearching": "正在搜尋...",
-        "recordSearchFailed": "搜尋失敗。您仍可以貼上記錄 ID。",
-        "recordNoMatches": "沒有您可以開啟的相符記錄。您仍可以貼上記錄 ID。",
-        "recordMatches": "相符的記錄",
+        "recordSearchFailed": "搜尋失敗。您仍可以貼上項目 ID。",
+        "recordNoMatches": "沒有您能開啟的項目符合。您仍可以貼上項目 ID。",
+        "recordMatches": "相符的項目",
         "check": "檢查",
         "checking": "正在檢查...",
         "close": "關閉",
@@ -4957,20 +4978,20 @@
         "pathLabel": "位置：{{path}}",
         "reference": "參考編號：{{ref}}（如果原因看起來不對，請提供給支援人員）",
         "verdict": {
-          "granted": "{{name}} 可以檢視此記錄。",
-          "denied": "{{name}} 無法檢視此記錄。"
+          "granted": "{{name}} 可以檢視此項目。",
+          "denied": "{{name}} 無法檢視此項目。"
         },
         "reason": {
           "granted": "如果它在搜尋中缺失，可能是尚未建立索引，或連接器仍在同步。",
           "not_linked": "{{name}} 沒有連結到此連接器的帳戶。",
           "no_grant": "{{container}} 中沒有任何內容授予 {{name}} 存取權限。",
           "restricted_container": "{{container}} 僅限其他人存取。",
-          "item_restricted": "此記錄有自己的限制，{{name}} 不在其中。",
-          "parent_not_readable": "{{name}} 無法開啟此記錄所需的上層項目。",
-          "pending_rewrite": "此記錄所在的資料夾正在更新。",
+          "item_restricted": "此項目有自己的限制，{{name}} 不在其中。",
+          "parent_not_readable": "{{name}} 無法開啟此項目所需的上層項目。",
+          "pending_rewrite": "此項目所在的資料夾正在更新。",
           "syncing": "連接器尚未完成此部分的同步。",
           "scheme_unreadable": "連接器無法讀取此區域的存取規則，因此對所有人隱藏。",
-          "deleted_at_source": "此記錄已在來源端刪除。",
+          "deleted_at_source": "此項目已在來源端刪除。",
           "unexplained": "我們無法顯示原因。"
         },
         "next": {
@@ -4987,11 +5008,11 @@
         },
         "errors": {
           "failed": "無法完成檢查。請再試一次。",
-          "notFound": "在此連接器中找不到該人員或記錄。",
+          "notFound": "在此連接器中找不到該人員或項目。",
           "rateLimited": "檢查次數過多。請一分鐘後再試。"
         },
         "peopleRetry": "重試",
-        "askedAbout": "關於記錄 {{record}}"
+        "askedAbout": "關於 {{record}}"
       },
       "access": {
         "title": "存取",
@@ -11343,6 +11364,7 @@
       "keys": {
         "title": "快速鍵",
         "expand": "展開",
+        "toggle": "展開或收合",
         "hide": "隱藏",
         "fit": "符合螢幕",
         "clear": "取消選取",

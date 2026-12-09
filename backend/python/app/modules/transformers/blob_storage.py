@@ -629,6 +629,14 @@ def _storage_error_detail(body: object) -> str | None:
     return None
 
 
+def _storage_error_text_detail(text: str) -> str | None:
+    """``_storage_error_detail`` of an error body read as text: its JSON reason, else the text itself."""
+    try:
+        return _storage_error_detail(json.loads(text))
+    except ValueError:
+        return _storage_error_detail(text)
+
+
 # Failures that can be retried only when the request is idempotent: the
 # request may have reached the server before the connection died.
 _RETRY_AFTER_SEND = (
@@ -4307,7 +4315,12 @@ class BlobStorage(Transformer):
                             "❌ Versioned artifact upload failed. Status: %d, Response: %s",
                             response.status, error_text,
                         )
-                        raise Exception(f"Local upload failed with status {response.status}")
+                        # Typed, so a refusal of this file (a type the store does not take) is told apart from an
+                        # outage: the harness skips the file instead of failing the run on it.
+                        raise _storage_status_error(
+                            response.status, f"Local upload failed with status {response.status}",
+                            _storage_error_text_detail(error_text),
+                        )
                     response_data = await response.json()
                     document_id = response_data.get("_id")
                     if not document_id:
@@ -4510,9 +4523,11 @@ class BlobStorage(Transformer):
                         "❌ Artifact version upload failed. Status: %d, Response: %s",
                         response.status, error_text,
                     )
-                    if response.status == HttpStatusCode.BAD_REQUEST.value and "cannot be versioned" in error_text.lower():
-                        raise Exception("This document cannot be versioned")
-                    raise Exception(f"Failed to upload artifact version (status: {response.status})")
+                    # A 400 "cannot be versioned" is a refusal like any other 4xx: typed, so the harness skips the file.
+                    raise _storage_status_error(
+                        response.status, f"Failed to upload artifact version (status: {response.status})",
+                        _storage_error_text_detail(error_text),
+                    )
                 try:
                     response_data = await response.json()
                 except aiohttp.ContentTypeError:

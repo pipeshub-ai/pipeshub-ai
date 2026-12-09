@@ -524,6 +524,11 @@ config:
   # arguments together) before it is stopped as a runaway. "" keeps the
   # built-in 1000000; 0 removes the limit.
   agentMaxTurnOutputChars: ""
+  # Model turns one agent chat may take before it answers (deep research has its
+  # own cap). "" keeps the built-in 15 and 30; at most 200. Classic chat only:
+  # a run on the agent harness keeps its policy's budgets.maxTurns.
+  agentMaxTurns: ""
+  agentMaxTurnsDeepResearch: ""
   # true: features that trade some compute or tokens per question for better
   # answers (keyword hits merged by rank fusion, search results with the
   # most relevant record first, search hits fused deeper and cut by record,
@@ -728,8 +733,8 @@ config:
   blockPrivateAddresses: ""
   # Private AI modes (Settings → AI Models → Mode): lets an admin choose a Private mode, which saves
   # the mode and its settings and moves model defaults and roles to models marked local after a health
-  # check. Model calls are not yet restricted by the mode. Off by default; a mode already saved stays
-  # saved either way.
+  # check; in a Private mode every model call stays on models marked local. Off by default; a mode
+  # already saved stays saved either way.
   privateAiModes: false
   # "true" lets the Nextcloud connector use an http:// server URL; its app password is sent with
   # every request, so leave empty (https only) unless the network is trusted.

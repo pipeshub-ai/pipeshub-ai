@@ -42,6 +42,7 @@ def _build_openai_compat(provider_label: str) -> Callable[
         provider_label=provider_label,
         normalize_fn=config.normalize_fn,
         logger=config.logger,
+        locality=config.locality,
     )
 
 

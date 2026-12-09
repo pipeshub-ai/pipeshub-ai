@@ -213,7 +213,7 @@ async def test_linked_source_accounts_answered_from_kg_equal_the_walk_and_the_or
     literals) answers as the walk and the oracle do."""
     layer.variant = "accounts"
     worlds = ([s.final_world() for s in load_all() if s.final_world().links] if kind == "scenarios"
-              else [w for name, w in gen.linked(25, adversarial=3) if name.startswith(f"{kind}-")])
+              else [w for name, w in gen.linked_cover(proptest=25) if name.startswith(f"{kind}-")])
     assert worlds
     for start in range(0, len(worlds), CHUNK):
         chunk = worlds[start:start + CHUNK]

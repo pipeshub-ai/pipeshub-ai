@@ -22,12 +22,12 @@ APP = Path(__file__).resolve().parents[2] / "app"
 FRONTEND = Path(__file__).resolve().parents[4] / "frontend" / "lib" / "utils"
 
 # Trees whose ``reason`` is not a record's field (agent tools, the harness, connector API replies, telemetry) or that exist
-# in one edition only.
+# in one build only.
 NOT_RECORDS = (
     "agents/", "agent_loop_lib/", "harness/", "control_plane/", "toolsets/", "telemetry", "connectors/sources/localKB/",
     "connectors/api/", "sandbox/", "capacity/", "core/", "utils/query_decompose", "utils/streaming", "utils/chat_helpers",
     "modules/retrieval",
-    "ee/",  # the paid tree: the writers only the paid edition has sit outside this shared inventory
+    "ee/",  # a separately licensed tree: its writers sit outside this shared inventory
 )
 _STATUS_CALL = re.compile(r"update|set|reset|write|mark|requeue|persist|status|fields|dict", re.IGNORECASE)
 _QUERY_WRITE = re.compile(r"(\breason\s*:|\.reason\s*=|\bSET\b[^;]*\breason\b)")
@@ -37,6 +37,7 @@ _QUERY_VERB = re.compile(r"UPDATE|SET|MERGE|WITH|INSERT")
 # (file under app/, form, the value written) -> how many such writers the file has. At most; a file may lose one without a change
 # here. A value that changes at an existing writer is a new entry, so it has to be looked at.
 WRITERS: dict[tuple[str, str, str], int] = {
+    ('ai_mode/funnel.py', 'attribute', 'reason'): 1,  # ModelNotLocalError's refusal, worded by the settings check; never a record's
     ('api/middlewares/auth.py', 'attribute', 'reason'): 1,
     ('api/routes/agent.py', 'dict', "(MCPFailureReason.UNAUTHORIZED if entry['problem'] == 'not_connected' else MCPFailureReason.ERROR).value"): 1,
     ('api/routes/agent.py', 'dict', "failure.get('reason')"): 1,
@@ -45,6 +46,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('api/routes/chatbot.py', 'dict', 'outcome.reason'): 1,
     ('api/routes/health.py', 'dict', 'error[:_PROVIDER_REASON_MAX_CHARS]'): 1,
     ('api/routes/health.py', 'dict', 'shown'): 3,
+    ('api/routes/local_repos.py', 'dict', "r.get('reason')"): 1,
     ('api/routes/mcp_servers.py', 'keyword', "'provider_error'"): 1,
     ('api/routes/mcp_servers.py', 'keyword', 'reason'): 1,
     ('api/routes/mcp_servers.py', 'keyword', "response['error']"): 1,
