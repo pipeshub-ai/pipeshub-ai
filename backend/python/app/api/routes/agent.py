@@ -1944,6 +1944,11 @@ async def get_agent_version(request: Request, agent_id: str, version: int) -> JS
                 [s for s in wire["definition"]["skills"] if isinstance(s, dict)],
                 user_doc["_key"], graph,
             )
+        # Records in the trash are left out here as in the draft and the list; the stored version keeps them.
+        wire["definition"] = copy.deepcopy(wire["definition"])
+        await hide_gone_nodes(
+            services["graph_provider"], [wire["definition"].get("knowledge") or []], current_org_id(), services["logger"],
+        )
         await _hide_frozen_names(request, services["graph_provider"], wire["definition"], user_context["userId"])
         return JSONResponse(status_code=200, content={"version": wire})
     except HTTPException:

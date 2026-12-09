@@ -571,8 +571,10 @@ async def keep_gone_nodes(
     """On an agent save, put back into ``incoming`` (``_parse_knowledge_sources``' output) the saved nodes ``hide_gone_nodes``
     left out of the answer the editor was given: a record in the trash and a record group deleted at its source. The editor
     could not see them, so their copy does not remove them, and a node restored from the trash is still in the agent's scope.
-    A source the answer left out whole comes back as saved; a source the editor now uses whole stays whole. A record that no
+    A source the answer left out whole comes back as saved, unless the save clears every source; a source the editor now uses whole stays whole. A record that no
     longer exists stays out: nothing brings it back. Nodes that cannot be read are a 503: read as gone, the save would drop them."""
+    if not incoming:
+        return  # ``knowledge: []`` clears every source, the hidden ones too
     stored = [k for k in stored_knowledge or [] if isinstance(k, dict) and k.get("connectorId")]
     source_ids = {str(k.get("connectorId")).strip() for k in stored}
     limits = [(k, limit) for k in stored if (limit := _narrowed_to(k, source_ids))]

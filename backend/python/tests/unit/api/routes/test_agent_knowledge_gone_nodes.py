@@ -144,9 +144,19 @@ async def test_a_save_keeps_the_nodes_in_the_trash_the_editor_was_not_shown() ->
 @pytest.mark.asyncio
 async def test_a_source_left_out_whole_comes_back_and_one_the_editor_removed_does_not() -> None:
     stored = [_stored("kbAllTrashed", SAVED["kbAllTrashed"]), _stored("kbMixed", SAVED["kbMixed"])]
-    incoming: dict[str, dict[str, Any]] = {}
+    incoming: dict[str, dict[str, Any]] = {"other": {"connectorId": "other", "filters": {}}}
     await keep_gone_nodes(_nodes_graph(), incoming, stored, "org-1")
-    assert incoming == {"kbAllTrashed": {"connectorId": "kbAllTrashed", "filters": SAVED["kbAllTrashed"]}}
+    assert incoming == {"other": {"connectorId": "other", "filters": {}},
+                        "kbAllTrashed": {"connectorId": "kbAllTrashed", "filters": SAVED["kbAllTrashed"]}}
+
+
+@pytest.mark.asyncio
+async def test_a_save_that_clears_the_knowledge_clears_the_hidden_sources_too() -> None:
+    incoming: dict[str, dict[str, Any]] = {}
+    graph = _nodes_graph()
+    await keep_gone_nodes(graph, incoming, [_stored("kbAllTrashed", SAVED["kbAllTrashed"])], "org-1")
+    assert incoming == {}
+    graph.get_nodes_by_field_in.assert_not_awaited()
 
 
 @pytest.mark.asyncio
