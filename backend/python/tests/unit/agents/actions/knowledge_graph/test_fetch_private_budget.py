@@ -155,6 +155,24 @@ class TestWhatComesFirst:
         assert not shown & set(range(1, 60)), "no opening slice in place of what matched"
         assert "Section 200" in text or "Section 0" in text
 
+    async def test_every_block_of_a_shown_passage_comes_before_new_hits(self) -> None:
+        from app.agents.agent_loop.private_turn import SHOWN_STATE_KEY
+        from app.agents.chat_modes.evidence import ShownPassage
+
+        record = _text_record("b", 400, 60)
+        context = _private_context(retrieval_service=_hits("b", list(range(300, 400, 4))))
+        url = lambda i: build_block_web_url("https://app.test", "rec-b", i)  # noqa: E731
+        # The evidence showed one passage of three blocks, stored under its first block.
+        context.tool_state["final_results"] = [
+            {"virtual_record_id": "vr-b", "block_web_url": url(100), "metadata": {"recordId": "rec-b"}},
+        ]
+        context.tool_state[SHOWN_STATE_KEY] = [ShownPassage(
+            "ref1", "Doc b", "…", 30, blocks=((url(100), "a"), (url(150), "b"), (url(200), "c")),
+        )]
+        shown = _shown(await _fetch(context, [record]), "b")
+        assert {100, 150, 200} <= shown
+        assert not shown >= set(range(300, 400, 4)), "the hits fill what is left: the shown blocks took their place"
+
     async def test_the_cut_is_said_in_one_fixed_line(self) -> None:
         context = _private_context(retrieval_service=_hits("b", [350]))
         text = await _fetch(context, [_text_record("b", 400, 400)])

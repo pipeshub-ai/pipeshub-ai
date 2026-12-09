@@ -266,16 +266,25 @@ SHOWING_NOTE_CHARS = len(_SHOWING_FORMAT.format(shown=99_999, total=99_999))
 def _private_selection(context: "AgentContext", record: dict[str, Any]) -> dict[str, Any]:
     """How a Private-mode fetch picks a record's parts: the blocks of it this turn already showed, then the query's
     hits, then their neighbours, then headings; no opening slice."""
+    from app.agents.agent_loop.private_turn import SHOWN_STATE_KEY
     from app.agents.chat_modes.evidence import block_index_of_url
 
     record_id = str(record.get("id") or "")
+    state = context.tool_state or {}
     shown = [
         index
-        for unit in (context.tool_state or {}).get("final_results") or ()
+        for unit in state.get("final_results") or ()
         if ((unit or {}).get("metadata") or {}).get("recordId") == record_id
         and (index := block_index_of_url(unit.get("block_web_url") or "", record_id)) is not None
     ]
-    return {"first": shown, "opening_share": 0.0, "headings_after_hits": True}
+    # A passage of several blocks was stored under its first block only; the others were shown too.
+    shown += [
+        index
+        for passage in state.get(SHOWN_STATE_KEY) or ()
+        for url, _ in getattr(passage, "blocks", ())
+        if (index := block_index_of_url(url, record_id)) is not None
+    ]
+    return {"first": list(dict.fromkeys(shown)), "opening_share": 0.0, "headings_after_hits": True}
 
 
 def _showing_note(record: dict[str, Any], outcome: Any) -> str:  # noqa: ANN401 - RecordRenderOutcome
