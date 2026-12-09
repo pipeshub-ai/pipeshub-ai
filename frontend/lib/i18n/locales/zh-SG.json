@@ -2677,21 +2677,22 @@
       },
       "seeWhatsInEnterprise": "查看企业版功能",
       "sidebarCard": {
-        "title": "企业版",
-        "body": "多租户、SSO、SCIM 预配、审计日志等。",
-        "action": "查看包含的功能",
-        "dismiss": "隐藏企业版卡片"
+        "title": "Pro 和企业版",
+        "body": "权限同步、SAML 登录、多租户、审计日志等。",
+        "action": "查看方案",
+        "dismiss": "隐藏方案卡片",
+        "bodyPro": "您正在使用 Pro。企业版还提供多租户、SCIM 预配、审计日志等。"
       },
       "overview": {
-        "currentEdition": "当前版本：社区版",
-        "title": "企业版",
-        "subtitle": "包含社区版的全部功能，另有多租户、SSO、SCIM 预配、审计日志和成本控制。",
+        "currentEdition": "您的方案：{{plan}}",
+        "title": "方案",
+        "subtitle": "社区版免费。Pro 增加权限同步和 SAML 登录，可在线购买。企业版增加本页其余全部功能，由我们的团队与您一起部署。",
         "seePreview": "预览",
         "seePreviewLabel": "预览{{name}}",
         "plans": {
           "community": {
             "name": "社区版",
-            "yourPlan": "当前版本",
+            "yourPlan": "当前方案",
             "summary": "免费、开源、自行部署",
             "lead": "社区版包含",
             "items": {
@@ -2700,12 +2701,20 @@
               "people": "用户和团队",
               "signIn": "密码、邮件一次性验证码、Google 和 Microsoft 登录"
             },
-            "current": "你当前的版本"
+            "current": "您的当前方案"
+          },
+          "pro": {
+            "name": "Pro",
+            "summary": "适合搜索必须遵循“谁能看到什么”的团队。在线购买，按月或按年计费。",
+            "lead": "包含社区版的全部功能，另外还有：",
+            "buy": "购买 Pro",
+            "manage": "管理许可证",
+            "current": "您的当前方案"
           },
           "enterprise": {
             "name": "企业版",
             "summary": "适合规模较大的组织。价格请咨询。",
-            "lead": "包含社区版的全部功能，另外还有：",
+            "lead": "包含 Pro 的全部功能，另外还有：",
             "seeAll": "查看全部功能"
           }
         },
@@ -2713,15 +2722,19 @@
           "title": "版本对比",
           "feature": "功能",
           "community": "社区版",
+          "pro": "Pro",
           "enterprise": "企业版",
           "pricing": "价格请咨询",
+          "proPricing": "在线购买",
           "included": "包含",
           "notIncluded": "不包含",
           "communityHas": {
+            "permissionSync": "需要许可证密钥后，仅限各连接器的创建者使用",
+            "samlSso": "密码、邮件一次性验证码、Google 和 Microsoft",
             "scim": "手动管理用户",
             "collaborativeChat": "共享聊天供阅读",
             "groups": "团队",
-            "sso": "密码、邮件一次性验证码、Google 和 Microsoft"
+            "oidc": "Google 和 Microsoft"
           }
         },
         "faq": {
@@ -2729,6 +2742,14 @@
           "free": {
             "question": "社区版会一直免费吗？",
             "answer": "会。它将继续开源且免费。"
+          },
+          "proVsEnterprise": {
+            "question": "Pro 和企业版有什么区别？",
+            "answer": "Pro 是您为此安装在线购买的许可证密钥，用于开启权限同步和 SAML 登录。企业版是由我们的团队与您一起部署的独立版本：包含 Pro 的全部功能，以及本页的其余功能。"
+          },
+          "getPro": {
+            "question": "如何获得 Pro？",
+            "answer": "在“{{license}}”页面：用银行卡购买、开始 14 天免费试用，或获取用于测试的免费开发密钥。"
           },
           "preview": {
             "question": "能先预览某项功能吗？",
@@ -2746,6 +2767,14 @@
           "cost": "成本与索引"
         },
         "items": {
+          "permissionSync": {
+            "name": "权限同步",
+            "description": "搜索、聊天和智能体只向每个人展示其在源应用中可以打开的内容。"
+          },
+          "samlSso": {
+            "name": "SAML 单点登录",
+            "description": "通过 Okta、OneLogin 或任何 SAML 2.0 提供商登录。"
+          },
           "tenants": {
             "name": "多租户",
             "description": "一套部署中，每个团队、地区或客户各有独立的组织。"
@@ -2774,10 +2803,6 @@
             "name": "用户应用治理",
             "description": "审查并移除用户连接的 OAuth 应用、操作和 MCP 服务器。"
           },
-          "sso": {
-            "name": "单点登录 (SSO)",
-            "description": "通过 Okta、OneLogin 或任意 SAML 2.0、OpenID Connect (OIDC) 提供方登录。"
-          },
           "auditLogs": {
             "name": "审计日志",
             "description": "按执行者、时间、IP 地址和结果跟踪每项操作。可筛选、提醒和导出。"
@@ -2793,9 +2818,14 @@
           "indexingPriority": {
             "name": "索引优先级",
             "description": "选择优先索引的记录、集合和上传内容。"
+          },
+          "oidc": {
+            "name": "OpenID Connect (OIDC) 登录",
+            "description": "通过任何 OpenID Connect 提供商登录。"
           }
         }
-      }
+      },
+      "seePlans": "查看方案"
     },
     "teams": {
       "title": "团队",
@@ -3657,7 +3687,7 @@
         "superOrgs": "组织",
         "oauthApps": "连接器 OAuth 应用",
         "serviceAccounts": "服务账号",
-        "enterprise": "企业版",
+        "enterprise": "方案",
         "aiAccounts": "AI 账户",
         "schedules": "计划任务",
         "memories": "记忆",
@@ -3937,9 +3967,9 @@
         "cancel": "继续编辑"
       },
       "edition": {
-        "title": "版本",
-        "name": "社区版",
-        "description": "开源、自行部署。企业版另有多租户、SSO、SCIM 预配、审计日志等功能。"
+        "title": "方案",
+        "description": "开源，自行托管。Pro 增加权限同步和 SAML 登录；企业版增加多租户、SCIM 预配、审计日志等。",
+        "descriptionPro": "Pro 包含权限同步和 SAML 登录；“{{license}}”页面会显示此安装的密钥涵盖哪些内容。企业版还提供多租户、SCIM 预配、审计日志等。"
       }
     },
     "mcpAccess": {
@@ -6738,7 +6768,7 @@
     },
     "license": {
       "title": "许可证",
-      "subtitle": "为此安装实例安装许可证密钥，并查看其涵盖的内容。",
+      "subtitle": "为此安装安装 Pro 许可证密钥，并查看其涵盖的内容。",
       "loadFailed": "无法加载许可证状态。请刷新页面重试。",
       "upgradeGrace": "此安装实例会从数据源复制访问权限，这需要许可证密钥。权限同步将保持开启至 {{date}}。请安装包含权限同步、且在该日期仍然有效的密钥以保持开启。",
       "permissionSyncOff": "权限同步已关闭。从数据源复制访问权限的全公司连接器现在仅限其创建者使用。没有删除任何内容：安装包含权限同步的密钥后，当某次完整同步读完连接器的全部数据源时，其访问权限就会恢复。",
@@ -6752,14 +6782,14 @@
         "none": "无许可证密钥"
       },
       "type": {
-        "trial": "试用",
+        "trial": "Pro 试用",
         "pro": "Pro",
-        "development": "开发"
+        "development": "Pro 开发密钥"
       },
       "notForProduction": "不可用于生产环境",
       "unlimitedSeats": "不限",
       "fields": {
-        "type": "类型",
+        "type": "方案",
         "licensee": "授权给",
         "seats": "用户数",
         "endDate": "结束日期",
@@ -6793,8 +6823,8 @@
       "keyLacksPermissionSync": "此密钥不包含权限同步。从数据源复制访问权限的全公司连接器仅限其创建者使用。没有删除任何内容：安装包含权限同步的密钥后，当某次完整同步读完连接器的全部数据源时，其访问权限就会恢复。",
       "needMoreTime": "需要更多时间？请发送邮件至 <mail>{{email}}</mail>。",
       "procurement": {
-        "trialTitle": "免费试用 14 天",
-        "trialDescription": "为最多 100 名用户试用全部功能，包括权限同步。无需银行卡。我们会通过电子邮件发送验证码以确认您的地址。",
+        "trialTitle": "14 天免费试用 Pro",
+        "trialDescription": "试用 Pro，包括权限同步和 SAML 登录，最多 100 名用户。无需银行卡。我们会通过邮件向您发送验证码以确认您的地址。",
         "startTrial": "开始 14 天试用",
         "emailLabel": "工作邮箱",
         "sendCode": "发送验证码",
@@ -6803,8 +6833,8 @@
         "verify": "验证并安装",
         "cancel": "取消",
         "trialInstalled": "试用密钥已安装",
-        "buyTitle": "购买许可证",
-        "buyDescription": "通过 Stripe 用银行卡按月或按年付费。我们会先发送验证码到您的邮箱以确认地址。付款返回后，密钥会安装到这里，并在订阅期间自动续期。",
+        "buyTitle": "购买 Pro",
+        "buyDescription": "Pro 会开启权限同步和 SAML 登录。通过 Stripe 用银行卡按月或按年付费。我们会先发送验证码到您的邮箱以确认地址。付款返回后，密钥会安装到这里，并在订阅期间自动续期。",
         "buy": "购买",
         "seatsLabel": "用户数",
         "billingEmailLabel": "接收收据和密钥的邮箱",
@@ -6818,7 +6848,7 @@
         "planAnnual": "按年",
         "planMonthly": "按月",
         "continue": "继续",
-        "devTitle": "免费开发密钥",
+        "devTitle": "免费 Pro 开发密钥",
         "devDescription": "用于开发和测试：最多 10 位用户，有效期一年，不可用于生产环境。我们会发送验证码到您的邮箱以确认地址。用同一地址再次获取即可续期一年。",
         "getDevKey": "获取免费开发密钥",
         "devInstalled": "开发密钥已安装",
@@ -6837,7 +6867,7 @@
         "manageSubscription": "管理订阅",
         "subscriptionLoadFailed": "无法读取订阅。这里的密钥仍可使用；请稍后重试。",
         "errors": {
-          "domain_used": "贵公司已使用过试用。请购买许可证，如需更多时间请联系 PipesHub。",
+          "domain_used": "贵公司已经试用过。请购买 Pro，如需更多时间请联系 PipesHub。",
           "email_used": "此邮箱地址已使用过试用。",
           "install_used": "此安装已使用过试用。",
           "install_licensed": "此安装已有许可证密钥，因此无法开始试用。",
