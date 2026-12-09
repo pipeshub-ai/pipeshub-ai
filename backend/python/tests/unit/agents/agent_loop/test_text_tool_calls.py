@@ -116,6 +116,26 @@ class TestTransport:
         assert done.response.stop_reason == StopReason.TOOL_USE
         assert [c.name for c in done.response.message.tool_calls] == ["knowledgegraph__search"]
 
+    async def test_a_call_longer_than_the_hold_limit_is_still_withheld(self) -> None:
+        from app.agents.agent_loop.text_tool_calls import _HOLD_MAX_CHARS
+
+        query = "snapshots " * (_HOLD_MAX_CHARS // 10 + 5)
+        events = await _stream('{"name": "knowledgegraph__search", "arguments": {"query": "%s"}}' % query.strip())
+        assert not any(isinstance(e, TextDeltaEvent) for e in events)
+        assert events[-1].response.stop_reason == StopReason.TOOL_USE
+
+    async def test_an_answer_opening_with_a_code_block_streams_past_the_hold_limit(self) -> None:
+        from app.agents.agent_loop.text_tool_calls import _HOLD_MAX_CHARS
+
+        answer = "```\n" + "line of the sample output\n" * (_HOLD_MAX_CHARS // 20) + "```\nThat is the output."
+        transport = TextToolCallTransport(_Scripted(answer), _shown)
+        stream = transport.stream(QUESTION, TOOLS)
+        first = await anext(stream)
+        assert isinstance(first, TextDeltaEvent), "released at the limit, before the reply ends"
+        events = [first, *[event async for event in stream]]
+        assert "".join(e.delta for e in events if isinstance(e, TextDeltaEvent)) == answer
+        assert events[-1].response.message.text == answer
+
     async def test_an_answer_streams_as_it_was(self) -> None:
         answer = "Snapshots run every 14 days [source](ref1)."
         events = await _stream(answer)
