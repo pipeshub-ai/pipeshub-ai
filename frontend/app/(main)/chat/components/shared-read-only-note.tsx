@@ -41,7 +41,7 @@ export function SharedReadOnlyNote({ ownerName, onNewChat }: { ownerName: string
             {ownerName ? t('chat.sharedReadOnlyBy', { name: ownerName }) : t('chat.sharedReadOnly')}
           </Text>
         </Flex>
-        <Button size="1" variant="soft" color="gray" onClick={onNewChat}>
+        <Button size="1" variant="soft" color="gray" className="touch-size" onClick={onNewChat}>
           {t('chat.newChat')}
         </Button>
       </Flex>

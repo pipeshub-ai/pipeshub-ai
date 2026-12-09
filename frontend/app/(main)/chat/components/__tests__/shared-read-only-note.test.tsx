@@ -24,6 +24,11 @@ describe('SharedReadOnlyNote', () => {
     expect(onNewChat).toHaveBeenCalledOnce();
   });
 
+  it('New chat keeps its small size on a desktop and gets a 44px target on a touch screen (`touch-size`)', () => {
+    draw('Ada Admin');
+    expect(screen.getByRole('button', { name: 'New chat' }).classList.contains('touch-size')).toBe(true);
+  });
+
   it('says it plainly when the sharer has no name', () => {
     draw(null);
     expect(screen.getByRole('status').textContent).toBe('This chat was shared with you. You can read it, but not reply.');
