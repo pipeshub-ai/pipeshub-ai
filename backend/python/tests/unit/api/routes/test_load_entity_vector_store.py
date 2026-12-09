@@ -120,3 +120,64 @@ class TestWarmUpEntityVectorStore:
         logger = MagicMock()
         await warm_up_entity_vector_store(MagicMock(entity_vector_store=AsyncMock(return_value=store)), logger)
         logger.warning.assert_called_once()
+
+
+class TestTheWarmUpWaitsForTheBundledEmbedder:
+    """Started with the stack, the bundled embedding server listens only once its model is loaded: the warm-up waits
+    for it quietly instead of logging a warning for each refused connection."""
+
+    @staticmethod
+    def _container(store, settings) -> MagicMock:
+        config = MagicMock()
+        config.get_config = AsyncMock(return_value=settings)
+        return MagicMock(entity_vector_store=AsyncMock(return_value=store), config_service=MagicMock(return_value=config))
+
+    @pytest.mark.asyncio
+    async def test_it_waits_until_the_server_answers_and_says_so_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.utils import embedding_server_client as client
+
+        order: list[str] = []
+        answers = iter([ConnectionError("refused"), ConnectionError("refused"), ConnectionError("refused"), []])
+
+        async def models() -> list[object]:
+            answer = next(answers)
+            order.append("refused" if isinstance(answer, Exception) else "listening")
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        monkeypatch.setattr(client, "list_embedding_server_models", models)
+        monkeypatch.setattr(client, "SERVER_START_POLL_SECONDS", 0.0)
+        store = _store()
+        store.embedding_fingerprint.side_effect = lambda: order.append("warmed")
+        logger = MagicMock()
+
+        await warm_up_entity_vector_store(self._container(store, {}), logger)
+
+        assert order == ["refused", "refused", "refused", "listening", "warmed"]
+        logger.warning.assert_not_called()
+        waits = [c for c in logger.info.call_args_list if "embedding_server" in str(c)]
+        assert len(waits) == 2  # once when it started waiting, once when the server answered
+
+    @pytest.mark.asyncio
+    async def test_a_hosted_embedder_is_warmed_without_waiting(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.utils import embedding_server_client as client
+
+        listing = AsyncMock(side_effect=ConnectionError("no bundled server"))
+        monkeypatch.setattr(client, "list_embedding_server_models", listing)
+        store = _store()
+        hosted = {"embedding": [{"provider": "openAI", "isDefault": True, "configuration": {"model": "x"}}]}
+
+        await warm_up_entity_vector_store(self._container(store, hosted), MagicMock())
+
+        listing.assert_not_awaited()
+        store.embedding_fingerprint.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_server_that_never_answers_ends_the_wait(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.utils import embedding_server_client as client
+
+        monkeypatch.setattr(client, "list_embedding_server_models", AsyncMock(side_effect=ConnectionError("refused")))
+        monkeypatch.setattr(client, "SERVER_START_POLL_SECONDS", 0.0)
+
+        assert await client.wait_until_serving(MagicMock(), timeout_s=0.0) is False

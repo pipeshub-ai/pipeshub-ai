@@ -193,7 +193,7 @@ def _handler(w, monkeypatch, *, entity_store=True):  # noqa: ANN202
     handler.logger = log
     handler.event_processor = SimpleNamespace(
         sink_orchestrator=SimpleNamespace(
-            vector_store=SimpleNamespace(get_embedding_model_instance=AsyncMock(), embedding_size=4),
+            vector_store=SimpleNamespace(get_embedding_model_instance=AsyncMock(), embedding_size=4, model_name="m"),
             entity_vector_store=w.store if entity_store else None,
         ),
         processor=SimpleNamespace(indexing_pipeline=SimpleNamespace(collection_registry=w.registry)),

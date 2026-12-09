@@ -155,6 +155,8 @@ class ConditionalRoute:
     cases: tuple[Case, ...]
     params: dict[str, str] = field(default_factory=dict)
     body: Any = None
+    # A multipart upload, as `requests` takes it ({field: (filename, bytes, content type)}).
+    files: dict[str, tuple[str, bytes, str]] | None = None
     service: str = GATEWAY
     # Filled in when the handler asks who is calling but answers everyone the
     # same way. Such a route needs a member case and an admin case that match.
@@ -960,6 +962,15 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
             ("remove_resource", "DELETE", "/resource", "org_command", 404, "Resource not found for this skill",
              None, {"path": "it-cond-absent.md"}),
         )
+    ),
+    ConditionalRoute(
+        "api/routes/skills.py::upload_resource", "PUT", f"{_SKILLS}/{{target}}/resource/file",
+        cases=(
+            Case("fresh_org_command", MEMBER, False, 403, _SHARED_ORG_COMMAND),
+            Case("fresh_org_command", ADMIN, True, 200, '"status":"success"', absent=(_SHARED_ORG_COMMAND,)),
+        ),
+        params={"path": "notes.md"},
+        files={"file": ("notes.md", b"Made by the conditional-admin tests.", "text/plain")},
     ),
     # Only an org admin shares a /command with the whole org. The creator's own command is
     # refused; the admin's is shared.

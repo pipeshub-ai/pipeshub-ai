@@ -708,6 +708,8 @@ export const configurationSchema = z.object({
     deploymentName: z.string().optional().describe('Azure deployment name'),
     provider: z.string().optional().describe('Provider name'),
     awsAccessKeyId: z.string().optional().describe('AWS access key ID'),
+    // eslint-disable-next-line prettier/prettier -- matches the unformatted schema around it; formatting it alone would mis-indent the block
+    endpoint_url: z.string().trim().nullable().optional().describe('Private endpoint for Bedrock runtime (for example an interface VPC endpoint); empty or null uses the regional endpoint'),
   awsAccessSecretKey: z.string().optional().describe("AWS secret access key"),
   region: z.string().trim().regex(PROVIDER_REGION_PATTERN, { message: 'Region cannot contain dots, slashes, colons, @, #, ?, % or spaces' }).optional().describe("AWS region"),
     // eslint-disable-next-line prettier/prettier -- matches the unformatted schema around it; formatting it alone would mis-indent the block

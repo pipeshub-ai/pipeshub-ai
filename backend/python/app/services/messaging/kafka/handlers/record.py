@@ -2050,7 +2050,9 @@ class RecordEventHandler(BaseEventService):
         registry = self.event_processor.processor.indexing_pipeline.collection_registry
         reset_strategy_cache()
         current = await resolve_persisted_strategy_name(self.config_service, self.logger)
-        recreated = await registry.recreate_records_collections(embedding_size, current_strategy=current)
+        recreated = await registry.recreate_records_collections(
+            embedding_size, current_strategy=current, embedding_model=vector_store.model_name,
+        )
         # A rebuild is also the supported way to change the strategy, and the
         # resolved one is memoised per process. Without this the collections
         # are rebuilt but every later resolution still uses the outgoing

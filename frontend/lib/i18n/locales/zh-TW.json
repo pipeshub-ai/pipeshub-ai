@@ -5716,21 +5716,30 @@
         "candidateGone": "此候選項目已審核過",
         "conflict": "此技能已在其他位置被變更",
         "conflictDescription": "請重新載入最新版本，然後再次套用您的編輯。",
-        "conflictReload": "重新載入"
+        "conflictReload": "重新載入",
+        "fileRefused": "無法新增 {{path}}，因此未建立技能",
+        "resourceReplaced": "已取代 {{path}}",
+        "resourceRemoved": "已移除 {{path}}"
       },
       "builtinReadOnly": "這是內建技能，無法編輯。",
       "editorPanel": {
         "createTitle": "新增技能",
         "reviewTitle": "審核並編輯候選項目",
-        "requiredHint": "必填：{{fields}}",
-        "bodyHint": "撰寫代理程式使用此技能時要遵循的指示。可使用 Markdown 標題、清單與程式碼區塊。"
+        "bodyHint": "撰寫代理程式使用此技能時要遵循的指示。可使用 Markdown 標題、清單與程式碼區塊。",
+        "uploading": "正在上傳 {{percent}}%",
+        "creating": "正在建立…",
+        "closeWhileSaving": "正在儲存技能，完成後即可關閉。",
+        "discardTitle": "捨棄變更？",
+        "discardBody": "你對此技能的變更尚未儲存。現在關閉，這些變更將會遺失。",
+        "keepEditing": "繼續編輯"
       },
       "tabs": {
         "content": "內容",
         "metadata": "中繼資料",
         "resources": "資源",
         "versions": "版本",
-        "command": "指令"
+        "command": "指令",
+        "resourcesCount": "資源（{{count}}）"
       },
       "form": {
         "name": "名稱",
@@ -5752,7 +5761,10 @@
         "replacedBy": "取代者",
         "noReplacement": "無取代項目",
         "typeNameToConfirm": "輸入「{{name}}」以確認",
-        "replacedBy_withName": "由 {{name}} 取代"
+        "replacedBy_withName": "由 {{name}} 取代",
+        "nameTooLong": "名稱最多 {{max}} 個字元。",
+        "nameReserved": "{{name}} 是內建技能的名稱。請換一個名稱。",
+        "nameTaken": "已有名為 {{name}} 的技能。請換一個名稱。"
       },
       "dangerZone": {
         "title": "危險區域",
@@ -5770,7 +5782,32 @@
         "empty": "尚無隨附資源。",
         "addNew": "新增資源",
         "path": "路徑",
-        "content": "內容"
+        "content": "內容",
+        "download": "下載 {{path}}",
+        "remove": "移除 {{path}}",
+        "downloadError": "無法下載該檔案",
+        "replaceTitle": "要取代 {{path}} 嗎？",
+        "replaceBody": "{{path}} 已存在。新增此文字會取代現有的檔案。",
+        "stagedHint": "建立技能時，這些檔案會隨技能一起儲存。",
+        "addText": "新增文字檔",
+        "refused": "此類檔案無法新增至技能。",
+        "pathAbsolute": "{{path}}：路徑不能以 / 開頭。",
+        "pathBackslash": "{{path}}：路徑中請使用正斜線（/）。",
+        "pathTraversal": "{{path}}：路徑不能包含空白部分、. 或 ..。",
+        "pathReserved": "SKILL.md 是技能本身的檔案，請使用其他名稱。",
+        "fileTooLarge": "{{path}} 超過 25 MB。",
+        "totalTooLarge": "技能的檔案和 SKILL.md 合計最多 50 MB。",
+        "tooManyFiles": "一個技能最多可包含 {{max}} 個檔案。",
+        "replaceStagedBody": "{{path}} 已在清單中。新增此檔案將取代它。",
+        "pathTooLong": "{{path}}：路徑最多 255 個字元。",
+        "pathHiddenChars": "{{path}}：路徑不能包含控制字元或不可見字元。",
+        "pathTooDeep": "{{path}}：路徑最多 32 層資料夾。",
+        "pathAlias": "{{path}} 和 {{other}} 僅大小寫或 Unicode 形式不同，一個技能不能同時包含兩者。",
+        "view": "檢視 {{path}}",
+        "previewCut": "僅顯示前 200 KB。下載檔案即可查看全部內容。",
+        "previewError": "無法開啟檔案",
+        "removeTitle": "刪除 {{path}}？",
+        "removeBody": "這會從技能中移除 {{path}}。技能歷程中的早期版本仍保留該檔案。"
       },
       "versions": {
         "empty": "尚無版本歷程。",
@@ -5778,7 +5815,11 @@
         "updatedBy": "由 {{who}} 更新",
         "rollback": "回復",
         "rollbackTitle": "要回復至 v{{version}} 嗎？",
-        "rollbackBody": "這會以 v{{version}} 的內容建立新版本。版本歷程將會保留。"
+        "rollbackBody": "這會用 v{{version}} 的說明和檔案建立一個新版本。v{{version}} 之後新增的檔案會從技能中移除，但仍保留在版本歷程中。",
+        "view": "檢視",
+        "viewLabel": "檢視 v{{version}}",
+        "viewTitle": "v{{version}} 的說明",
+        "viewError": "無法載入此版本"
       },
       "import": {
         "title": "匯入技能",
@@ -5799,7 +5840,8 @@
         "nameInvalid": "名稱只能包含小寫字母、數字和單一連字號。",
         "originalName": "原始名稱：{{name}}",
         "resourceCount_other": "{{count}} 個資源",
-        "skippedBinary_other": "已略過 {{count}} 個二進位檔案（尚未支援）"
+        "skippedBinary_other": "有 {{count}} 個檔案未匯入。請查看警告。",
+        "filesLabel": "套件中的檔案"
       },
       "candidates": {
         "title": "待審核的技能候選項目",
