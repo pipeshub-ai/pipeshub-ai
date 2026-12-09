@@ -1480,6 +1480,7 @@ def _shape(
         sub_agent=sub_agent,
         deep=run.deep,
         plan=plan_ledger,
+        content=tools.content_store,
         log=log,
     )
     routes = disclosure.routes()

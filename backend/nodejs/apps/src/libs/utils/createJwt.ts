@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import jwt from 'jsonwebtoken';
 import { TokenScopes } from '../enums/token-scopes.enum';
 import { deriveUserActionSecret } from './jwtKeys';
@@ -10,6 +11,42 @@ const signUserActionToken = (
   options: jwt.SignOptions,
 ): string =>
   jwt.sign(payload, deriveUserActionSecret(scopedJwtSecret), options);
+
+const DEFAULT_REFRESH_TOKEN_EXPIRY = '720h';
+
+type Lifetime = NonNullable<jwt.SignOptions['expiresIn']>;
+
+/** Whether text is written like a lifetime the token library reads ("720h", "30d", "2 hours", "3600000"). */
+const isLifetime = (text: string): text is Lifetime & string =>
+  /^(?:\d+(?:\.\d+)?|\.\d+)\s*[a-z]*$/i.test(text.trim());
+
+/**
+ * How long a refresh token lives, in milliseconds: `REFRESH_TOKEN_EXPIRY` read the way token signing reads it (a probe token is
+ * signed with it and its lifetime read back), 720 hours when it is unset or cannot be read.
+ */
+export const refreshTokenLifetimeMs = (): number => {
+  const read = (expiresIn: string): number | undefined => {
+    if (!isLifetime(expiresIn)) return undefined;
+    try {
+      const token = jwt.sign({}, randomBytes(16).toString('hex'), {
+        expiresIn,
+      });
+      const claims = jwt.decode(token);
+      if (claims === null || typeof claims === 'string') return undefined;
+      const { exp, iat } = claims;
+      return typeof exp === 'number' && typeof iat === 'number' && exp > iat
+        ? (exp - iat) * 1000
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  return (
+    read(process.env.REFRESH_TOKEN_EXPIRY || DEFAULT_REFRESH_TOKEN_EXPIRY) ??
+    read(DEFAULT_REFRESH_TOKEN_EXPIRY) ??
+    720 * 3_600_000
+  );
+};
 
 export const mailJwtGenerator = (email: string, scopedJwtSecret: string) => {
   return jwt.sign(

@@ -13,6 +13,7 @@ import pytest
 
 from app.core import org_context
 from app.modules.indexing.run import IndexingPipeline
+from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.services.vector_db import membership
 from app.services.vector_db.models import (
     CollectionConfig,
@@ -275,7 +276,7 @@ async def test_the_orphan_sweep_keeps_and_releases_each_orgs_mapping_row(svc, en
     monkeypatch.setattr(m, "_orphan_kept_until", {})
     holder, vrid, mapping = "c3" * 12, "vr-swept", CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
     graph = PostgresGraphProvider(logging.getLogger("test"), await make("indexing", env.start_bouncer()))
-    pipeline = IndexingPipeline(logging.getLogger("test"), MagicMock(), graph, make_collection_registry("records"), svc)
+    pipeline = IndexingPipeline(logging.getLogger("test"), MagicMock(), graph, make_collection_registry("records"), svc, stored_content=StoredContentCleanup(logging.getLogger("test"), graph, AsyncMock()))
     pipeline.collection_locator.all_collections = AsyncMock(return_value=["records"])
     for org in (ORG_A, ORG_B, holder):
         await svc._catalog.activate_space(org, "p:m:4", 4)

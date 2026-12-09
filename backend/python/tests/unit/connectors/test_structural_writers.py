@@ -676,9 +676,7 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     ("app/modules/code_graph/block_projection.py", "delete_nodes"): "stale code blocks",
     ("app/modules/code_graph/edge_builder.py", "batch_upsert_node_relations"): "code-block relations, never PARENT_CHILD or ATTACHMENT",
     # the mapping rows of virtual records to stored documents: not records or groups
-    ("app/modules/indexing/run.py", "delete_nodes"): "virtual-record mapping rows",
     ("app/modules/indexing/stored_content_cleanup.py", "delete_nodes"): "virtual-record mapping rows",
-    ("app/services/vector_db/membership.py", "delete_nodes"): "virtual-record mapping rows",
     # a user's belongsTo edge to the organisation (user to org), not a record or a record group
     ("app/services/messaging/kafka/handlers/entity.py", "batch_create_edges"): "a user's belongsTo edge to the organisation",
     # example scripts of a connector family, never run by the service
