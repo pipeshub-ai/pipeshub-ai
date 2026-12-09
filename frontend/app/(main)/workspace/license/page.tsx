@@ -102,6 +102,12 @@ export default function LicensePage() {
     if (isProfileInitialized && isAdmin === true) void load();
   }, [isProfileInitialized, isAdmin, load]);
 
+  // The banners, connector notices and the plan named in the sidebar and General settings change with the key.
+  const keyChanged = () => {
+    revalidateSwrNamespace(SWR_NS.licenseNotice);
+    revalidateSwrNamespace(SWR_NS.licenseStatus);
+  };
+
   const installed = (result: InstallResult, title: string) => {
     shown.current += 1;
     setView(result.status);
@@ -109,9 +115,14 @@ export default function LicensePage() {
     setLoadFailed(false);
     // From the second install on, an earlier one may have answered last: ask the server what is in force now.
     if (++installs.current > 1) void load();
-    // The banners and connector notices change with the key.
-    revalidateSwrNamespace(SWR_NS.licenseNotice);
+    keyChanged();
     addToast({ variant: 'success', title });
+  };
+
+  // Reading the subscription installed a newer key (a renewal or a seat change made elsewhere).
+  const renewed = () => {
+    void load();
+    keyChanged();
   };
 
   const install = async () => {
@@ -245,7 +256,7 @@ export default function LicensePage() {
             </SettingsSection>
           )}
 
-          {purchased && <SubscriptionPanel key={view?.license?.licenseId} onInstalled={installed} onKeyUpdated={load} />}
+          {purchased && <SubscriptionPanel key={view?.license?.licenseId} onInstalled={installed} onKeyUpdated={renewed} />}
 
           {neverHadKey && <TrialFlow onInstalled={installed} />}
 
