@@ -137,6 +137,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     EXTRACTION_WAITING_KINDS,
     IGraphDBProvider,
 )
+from app.services.llm_gateway.embed_window import ProcessKeys
 from app.services.llm_gateway.fleet_breaker import FleetBreaker, load_install_secret
 from app.services.llm_gateway.fleet_hold import (
     TICK_SECONDS,
@@ -183,7 +184,17 @@ from app.services.parsing.remote_concurrency import remote_parse_concurrency
 from app.services.redis.connection_provider_factory import uses_pg_state
 from app.services.resource_governor import ResourceGovernor
 from app.services.resource_governor.controller import run_for_health
+from app.services.resource_governor.feedback import get_default_downstream_feedback
+from app.services.resource_governor.record_wiring import (
+    RecordMode,
+    RecordSources,
+    resolve_record_mode,
+)
 from app.services.resource_governor.shared_slots import shared_slots_directory
+from app.services.resource_governor.signals import (
+    get_default_lead_meter,
+    get_default_vector_write_stats,
+)
 from app.services.resource_governor.yield_signal import YieldSignal
 from app.telemetry.modules.record_storage_metrics import record_recovery_org_pass
 from app.telemetry.ops_exporter import exporter_from_env
@@ -3363,6 +3374,16 @@ def _indexing_worker_count() -> int:
 _CELL_TICK_S = 5.0
 
 
+def _record_sources(env_index: int | None) -> RecordSources | None:
+    """The signals adaptive record concurrency reads, or ``None`` when this process runs static limits (see ``resolve_record_mode``)."""
+    if resolve_record_mode(env_index) is not RecordMode.ADAPTIVE:
+        return None
+    return RecordSources(
+        keys=ProcessKeys(), lead=get_default_lead_meter(), writes=get_default_vector_write_stats(),
+        feedback=get_default_downstream_feedback(),
+    )
+
+
 async def _publish_cell_stats(claim: CellClaim, governor: ResourceGovernor) -> None:
     """Write this cell's stats file every tick, so any worker can serve the merged ``/health``."""
     while True:
@@ -4112,6 +4133,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # would brake the same parse a second time.
         yield_signal=YieldSignal.open_default(role="indexing governor"),
         remote_parse_slots=remote_parse_concurrency(),
+        record_sources=_record_sources(messaging_env.env_max_concurrent_indexing),
     )
     app.state.governor = governor
     app_container.resource_governor = governor

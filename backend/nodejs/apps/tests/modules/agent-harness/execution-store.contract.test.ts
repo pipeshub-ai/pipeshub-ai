@@ -46,6 +46,7 @@ describe('ExecutionService.sweep', () => {
           return 0;
         },
         unclaimedRuns: async () => [],
+        approvalWaitsDue: async () => [],
       } as never,
       journal: {} as never,
       journals: {} as never,

@@ -942,28 +942,18 @@ class SinkOrchestrator(Transformer):
                     )
                 )
 
-            from app.modules.named_entities.domain.kinds import spec_for
+            from app.modules.named_entities.domain.kinds import gets_vector_point
 
             for row in await self.graph_provider.get_named_entities_for_record(str(record_key)) or []:
                 kind = row.get("kind")
-                spec = spec_for(kind) if kind else None
                 entity_id = row.get("_key") or row.get("id")
-                if not entity_id or spec is None or not spec.embeddable or spec.is_pii:
+                if not entity_id or not kind or not gets_vector_point(kind, row.get("mergedInto")):
                     continue
                 if row.get("orgId") and row.get("orgId") != org_id:
                     continue
-                entities.append(
-                    EntityRecord(
-                        entity_id=str(entity_id),
-                        entity_type=EntityType.NAMED_ENTITY,
-                        name=str(row.get("name") or entity_id),
-                        org_id=org_id,
-                        kind=str(kind),
-                        connector_ids=connector_ids,
-                        record_group_ids=record_group_ids,
-                        type_category=EntityTypeCategory.PREDEFINED,
-                    )
-                )
+                entities.append(EntityRecord.for_named_entity(
+                    str(entity_id), str(row.get("name") or entity_id), org_id, str(kind), connector_id, record_group_id,
+                ))
 
             # A record and its group are written like on the index path:
             # their membership is replaced, never unioned.
