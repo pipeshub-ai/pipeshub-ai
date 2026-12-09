@@ -124,6 +124,22 @@ class TestWithinTheTurnsBudget:
         assert _shown(text, "b")
 
 
+    async def test_a_read_the_token_cut_shortened_is_not_recorded_as_read_to_its_end(self) -> None:
+        from app.agents.agent_loop import private_turn
+
+        real = private_turn.fetch_text_within
+        context = _private_context()
+        await _fetch(context, [_text_record("s", 3, 40)])
+        assert "rec-s" in context.full_records_fetched, "read whole when nothing is cut"
+
+        # The render reached the record's end by characters; the token cut then takes its tail.
+        context = _private_context()
+        with patch.object(private_turn, "fetch_text_within", lambda text, tokens, tail="": real(text, 60, tail)):
+            text = await _fetch(context, [_text_record("s", 3, 40)])
+        assert "cut to fit" in text
+        assert "rec-s" not in context.full_records_fetched
+        assert "rec-s" not in context.tool_state.get("full_records_fetched", set())
+
 class TestWhatComesFirst:
     async def test_passages_shown_this_turn_and_query_hits_then_neighbours_then_headings(self) -> None:
         record = _with_headings(_text_record("b", 400, 60), 0, 200, 399)

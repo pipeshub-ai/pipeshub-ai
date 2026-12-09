@@ -483,6 +483,7 @@ async def _execute_fetch_record(
 
     if isinstance(result, dict) and result.get("ok") and result.get("records"):
         parts: list[str] = []
+        rendered_of: dict[str, str] = {}
         ref_mapper = citation_ref_mapper
         records = result["records"]
         # Without `is_multimodal_llm` a record that IS an image (an uploaded
@@ -633,14 +634,20 @@ async def _execute_fetch_record(
             if private_tokens is not None:
                 rendered += _showing_note(record, outcome)
             parts.append(rendered)
+            rendered_of[record_key] = rendered
 
         text = "\n".join(parts)
+        cut_short: set[str] = set()
         if private_tokens is not None:
             # The render is sized in characters from a sample of the records; the reserve is in tokens, so a read of
             # denser text (CJK after ASCII) is cut here to what is left once the notes below are counted.
-            text = fetch_text_within(
+            within = fetch_text_within(
                 text, private_tokens, (focus_note if focus and selected_now else "") + entity_note + CITE_BLOCK_REFS_HINT,
             )
+            if within != text:
+                # The cut keeps a prefix: a record whose render it does not hold whole was not read to its end.
+                cut_short = {key for key, rendered in rendered_of.items() if rendered not in within}
+            text = within
         if focus and selected_now:
             text += focus_note
         text += entity_note
@@ -682,7 +689,9 @@ async def _execute_fetch_record(
             )
             # A continuation that rendered nothing (an offset past the end)
             # read nothing, so it cannot finish a record.
-            complete = outcome.complete and (outcome.blocks_rendered > 0 or start_block == 0)
+            complete = (
+                outcome.complete and (outcome.blocks_rendered > 0 or start_block == 0) and record_key not in cut_short
+            )
             if complete:
                 context.full_records_fetched.add(rid)
                 context.tool_state.setdefault("full_records_fetched", set()).add(rid)
@@ -699,6 +708,7 @@ async def _execute_fetch_record(
                     "complete": complete,
                     "truncatedBy": (
                         None if complete
+                        else "reserve" if record_key in cut_short
                         else outcome.stop_reason or ("past_end" if outcome.complete else "chars")
                     ),
                     "requestedMaxBlocks": requested_max,
