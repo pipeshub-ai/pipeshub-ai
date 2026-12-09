@@ -6355,6 +6355,59 @@ describe('ConfigurationManager Controller', () => {
       expect(res.status.calledWith(422)).to.be.true
     })
 
+    it("relays the health check's refusal code with its message and status, adding or editing a model", async () => {
+      const words = "This model can't be used here, because this workspace runs in a Private AI mode."
+      const refusal = {
+        status: 'error', message: words, error: words, code: 'AI_MODE_MODEL_NOT_LOCAL',
+        details: { error_code: 'AI_MODE_MODEL_NOT_LOCAL' }, timestamp: 1,
+      }
+      const stored = {
+        llm: [{ modelKey: 'k1', provider: 'openai', configuration: { model: 'gpt-4', apiKey: 'k' }, isDefault: true }],
+        embedding: [], ocr: [], slm: [], reasoning: [], multiModal: [],
+      }
+      const appConfig = { aiBackend: 'http://localhost:8000', cmBackend: 'http://localhost:3001' } as any
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 400, data: refusal } as any)
+      const body = { provider: 'openAICompatible', configuration: { model: 'm', apiKey: 'k', endpoint: 'http://10.0.0.5/v1' } }
+
+      const added = createMockResponse()
+      await addAIModelProvider(
+        createMockKeyValueStore({ get: sinon.stub().resolves(mockEncService.encrypt(JSON.stringify(stored))) }),
+        createMockEventService(), appConfig,
+      )(createMockRequest({ body: { modelType: 'llm', ...body } }), added, createMockNext())
+      const edited = createMockResponse()
+      await updateAIModelProvider(
+        createMockKeyValueStore({ get: sinon.stub().resolves(mockEncService.encrypt(JSON.stringify(stored))) }),
+        createMockEventService(), appConfig,
+      )(
+        createMockRequest({
+          params: { modelType: 'llm', modelKey: 'k1' },
+          body: { provider: 'openai', configuration: { model: 'gpt-4o', apiKey: 'k' } },
+        }),
+        edited, createMockNext(),
+      )
+
+      for (const res of [added, edited]) {
+        expect(res.status.calledWith(400)).to.be.true
+        expect(res.json.firstCall.args[0].error).to.deep.equal({
+          status: 'error', message: words, reasonCode: 'AI_MODE_MODEL_NOT_LOCAL',
+        })
+      }
+    })
+
+    it('adds no reason code when the health check sent none', async () => {
+      const appConfig = { aiBackend: 'http://localhost:8000', cmBackend: 'http://localhost:3001' } as any
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 422, data: { message: 'Invalid API key', details: { error_code: 'Not a code!' } },
+      } as any)
+      const res = createMockResponse()
+      await addAIModelProvider(createMockKeyValueStore(), createMockEventService(), appConfig)(
+        createMockRequest({ body: { modelType: 'llm', provider: 'openai', configuration: { model: 'gpt-4', apiKey: 'x' } } }),
+        res, createMockNext(),
+      )
+      expect(res.status.calledWith(422)).to.be.true
+      expect(res.json.firstCall.args[0].error).to.not.have.property('reasonCode')
+    })
+
     it('should add provider with no existing config', async () => {
       const kvs = createMockKeyValueStore({
         get: sinon.stub().resolves(null),
@@ -8466,11 +8519,15 @@ describe('ConfigurationManager Controller', () => {
     }
 
     it("relays a Private AI mode's refusal code from the health check's shape (AI_MODE_MODEL_NOT_LOCAL)", async () => {
-      // The body `health.py` `_ai_mode_refusal` answers: its code under `details.error_code`.
+      // The body `health.py` `_private_mode_refusal` answers (test_settings_health_locality.py pins it).
       const words = "This model can't be used here, because this workspace runs in a Private AI mode."
+      const refusal = {
+        status: 'error', message: words, error: words, code: 'AI_MODE_MODEL_NOT_LOCAL',
+        details: { error_code: 'AI_MODE_MODEL_NOT_LOCAL' }, timestamp: 1,
+      }
       stubAiService((uri) =>
         uri.endsWith('/llm-health-check')
-          ? { statusCode: 400, data: { status: 'not healthy', error: words, code: 'AI_MODE_MODEL_NOT_LOCAL', details: { error_code: 'AI_MODE_MODEL_NOT_LOCAL' } } }
+          ? { statusCode: 400, data: refusal }
           : { statusCode: 200, data: { status: 'healthy' } },
       )
       const handler = createAIModelsConfig(createMockKeyValueStore(), createMockEventService(), appConfig)

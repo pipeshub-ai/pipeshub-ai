@@ -21,7 +21,11 @@ import {
   GatewayTimeoutError,
   UnauthorizedError,
 } from '../../../libs/errors/http.errors';
-import { handleBackendError, safeCause } from '../../../libs/errors/backend-error';
+import {
+  REASON_CODE_PATTERN,
+  handleBackendError,
+  safeCause,
+} from '../../../libs/errors/backend-error';
 import { withCause } from '../../../libs/errors/base.error';
 import { markClientSafe } from '../../../libs/errors/reader-friendly';
 import {
@@ -3846,6 +3850,18 @@ const healthCheckFailureMessage = (data: unknown, fallback: string): string => {
   );
 };
 
+/**
+ * The health check's own machine code (`details.error_code`, e.g. `AI_MODE_MODEL_NOT_LOCAL`), as the
+ * `reasonCode` the error middleware relays elsewhere; nothing when the check sent none or not a code.
+ */
+const healthCheckReasonCode = (data: unknown): { reasonCode?: string } => {
+  const code = (data as { details?: { error_code?: unknown } } | null)?.details
+    ?.error_code;
+  return typeof code === 'string' && REASON_CODE_PATTERN.test(code)
+    ? { reasonCode: code }
+    : {};
+};
+
 export const addAIModelProvider =
   (
     keyValueStoreService: KeyValueStoreService,
@@ -3939,6 +3955,7 @@ export const addAIModelProvider =
           error: {
             status: 'error',
             message: reasonMessage,
+            ...healthCheckReasonCode(errData),
           },
         });
         return;
@@ -4273,6 +4290,7 @@ export const updateAIModelProvider =
             error: {
               status: 'error',
               message: reasonMessage,
+              ...healthCheckReasonCode(errData),
             },
           });
           return;

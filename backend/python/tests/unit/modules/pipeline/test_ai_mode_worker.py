@@ -74,3 +74,21 @@ async def test_an_unknown_mode_fails_the_job_with_the_admin_reason() -> None:
     state = h.state(job)
     assert state.status is ProgressStatus.FAILED
     assert state.reason == AI_MODE_NOT_UNDERSTOOD
+
+
+async def test_a_spent_budget_on_a_stage_the_mode_turned_off_is_skipped_not_failed(monkeypatch) -> None:
+    """The org went cpu while the job sat out its pause budget: no model call either way, and the stage ends as the
+    mode says (SKIPPED with its reason), as one with budget left does."""
+    h, job = _harness_with_gate(FakeAiConfig("cpu")), _harness.make_job()
+    h.seed(job)
+
+    async def spent(state: object) -> tuple[None, tuple[None, str]]:
+        return None, (None, "The pause budget is spent.")
+
+    monkeypatch.setattr(h.handler, "_budget_before_run", lambda _job, state: spent(state))
+    await h.deliver(job)
+
+    assert h.stage.runs == 0
+    state = h.state(job)
+    assert state.status is ProgressStatus.SKIPPED
+    assert parse_ai_mode_reason(state.reason) == (CLASSIFY,)

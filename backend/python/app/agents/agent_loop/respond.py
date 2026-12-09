@@ -671,6 +671,7 @@ class AnswerFinalizer:
 
         profile = turn_profile(self._context)
         cpu = profile.private and profile.resolved is not None and profile.resolved.mode == "cpu"
+        failure_code = error_code
         timed_out = model_failure_answer(error_code=error_code, cut_off_text=cut_off_text, cpu=cpu)
         error_code, user_message = timed_out or classify_error(error_msg)
         if timed_out is None and error_code == "timeout" and not error_msg.startswith(_MODEL_CALL_FAILED):
@@ -682,6 +683,13 @@ class AnswerFinalizer:
             # The answer keeps what the model had shown before it stopped; the web app words the cut-off notice from
             # the code, so the saved answer and a reload show the same thing.
             answer, citations = self._cut_off_answer(cut_off_text)
+            if not any(ch.isalnum() for ch in answer):
+                # Nothing readable was shown (a rule, a marker the clean-up removed): the turn is a timeout, and an
+                # empty answer would not be saved at all.
+                error_code, answer = model_failure_answer(error_code=failure_code, cut_off_text="", cpu=cpu) or (
+                    error_code, _USER_MESSAGES["unknown"],
+                )
+                citations = []
         error_response = {
             "answer": answer,
             "citations": citations,

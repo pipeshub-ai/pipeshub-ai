@@ -35,21 +35,30 @@ def _private(mode: str = "cpu") -> ChatProfile:
 
 
 class TestTheSelectedModelIsBudgeted:
+    """The budget is the probed budget of the entry `get_llm_for_chat` builds, with the same fallbacks."""
+
     async def test_a_model_named_only_by_name_is_budgeted_as_itself(self) -> None:
         assert await _selected_model_key(_config(), None, "gemma-big-alias") == "big"
 
-    async def test_a_key_wins_and_reads_no_configuration(self) -> None:
-        config = _config()
-        assert await _selected_model_key(config, "small", "gemma-big") == "small"
-        config.get_config.assert_not_awaited()
+    async def test_a_key_is_budgeted_as_itself(self) -> None:
+        assert await _selected_model_key(_config(), "small", "gemma-big") == "small"
 
     @pytest.mark.parametrize("name", [None, ""])
-    async def test_no_selection_is_the_default_model(self, name: str | None) -> None:
-        assert await _selected_model_key(_config(), None, name) is None
+    async def test_no_selection_is_the_default_model_and_reads_no_configuration(self, name: str | None) -> None:
+        config = _config()
+        assert await _selected_model_key(config, None, name) is None
+        config.get_config.assert_not_awaited()
 
-    async def test_an_unknown_name_is_the_default_model(self) -> None:
-        # get_model_config then answers every entry, not one: the budget is the default model's.
-        assert await _selected_model_key(_config(), None, "no-such-model") is None
+    async def test_an_unknown_name_is_budgeted_as_the_entry_that_is_built(self) -> None:
+        # get_model_config answers every entry and the build takes the first: here NAMED, not the default.
+        config = AsyncMock()
+        config.get_config = AsyncMock(return_value={"llm": [NAMED, DEFAULT]})
+        assert await _selected_model_key(config, None, "no-such-model") == "big"
+
+    async def test_a_stale_key_is_budgeted_as_the_entry_that_is_built(self) -> None:
+        config = AsyncMock()
+        config.get_config = AsyncMock(return_value={"llm": [NAMED, DEFAULT]})
+        assert await _selected_model_key(config, "removed-key", None) == "big"
 
 
 class TestTheShapingWindow:

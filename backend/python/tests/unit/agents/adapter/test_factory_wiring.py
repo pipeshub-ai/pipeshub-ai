@@ -201,6 +201,7 @@ class TestCreate:
         resolved = ResolvedMode("cpu", contract.policy("cpu"), "stored", False, None, contract.version, {})
         context = make_context(llm=FakeChatModel())
         context.project_instructions = "Cite the runbook first."
+        context.response_language = "German"
         context.tool_state[PROFILE_STATE_KEY] = ChatProfile(resolved, STARTING_BUDGETS["cpu"])
         built: list[tuple[Any, ...]] = []
         real = factory_module.CompactPromptBuilder
@@ -211,7 +212,7 @@ class TestCreate:
 
         monkeypatch.setattr(factory_module, "CompactPromptBuilder", spy)
         await PipesHubAgentFactory().create(context, context.llm, "react", query="hello")
-        assert built and built[0][1] == "Cite the runbook first."
+        assert built and built[0][1] == "Cite the runbook first." and built[0][2] == "German"
 
     async def test_event_emitter_wired_when_context_has_event_sink(self) -> None:
         sink = MagicMock()

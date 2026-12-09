@@ -253,8 +253,10 @@ async def prefetch_retrieval(
     # result may hold, a few passages per record, like the search tool's.
     # A Private mode's evidence cut has already sized the passages to its
     # token budget: trimming one it admitted drops text it paid for (a form's
-    # cells that sit far from the matched one).
-    targeted = targeted_retrieval_enabled() and knowledge.selection is None
+    # cells that sit far from the matched one). A selection with no token cut
+    # (gpu_large) keeps these limits.
+    token_cut = knowledge.selection is not None and knowledge.selection.evidence_tokens is not None
+    targeted = targeted_retrieval_enabled() and not token_cut
     per_record = passages_per_record(limit) if targeted else 0
     omitted: dict[str, int] = {}
     if targeted:

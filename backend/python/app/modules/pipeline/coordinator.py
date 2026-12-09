@@ -560,11 +560,28 @@ class Coordinator:
     ) -> None:
         """End a FAILED, PAUSED or never-started stage that does not apply as SKIPPED, while it is still in that status."""
         reason = policy.skip_reason(stage.name)
-        if await self._states.cas(
-            state.key, expected=state.status, new=ProgressStatus.SKIPPED, patch=StageStatePatch(reason=reason)
-        ) and stage.headline is not None:
+        # A terminal outcome: a stage whose copies follow it carries their obligation in the same write, as the
+        # worker's settlement does, and its follower job goes out (``followers_due`` stands for the sweep otherwise).
+        from app.modules.pipeline.followers import (
+            FOLLOWER_STAGES,  # followers imports this module
+        )
+
+        follows = stage.name in FOLLOWER_STAGES
+        marks = StageStatePatch(
+            reason=reason, **({"followers_due": True, "followers_after_key": None, "published_at_ms": None} if follows else {})
+        )
+        if not await self._states.cas(state.key, expected=state.status, new=ProgressStatus.SKIPPED, patch=marks):
+            return
+        if stage.headline is not None:
             _ = await self._headlines.set_headline(
                 view.record_ids, stage.headline, ProgressStatus.SKIPPED, rev=view.rev, reason=reason
+            )
+        if follows and self._followers is not None:
+            _ = await self._followers.publish(
+                FollowerJob(
+                    org_id=view.org_id, virtual_record_id=view.virtual_record_id, rev=view.rev, stage=stage.name,
+                    row=True, attempt=state.attempt,
+                )
             )
 
     async def _skip(

@@ -122,6 +122,9 @@ async def test_redrive_under_cpu_skips_entities_instead_of_clearing() -> None:
     assert parse_ai_mode_reason(world.state("entities").reason) == (NER,)  # type: ignore[union-attr]
     assert world.state("entities").status is ProgressStatus.SKIPPED  # type: ignore[union-attr]
     assert world.state("classify").status is ProgressStatus.SKIPPED  # type: ignore[union-attr]
+    # A terminal outcome for the stages copies follow: the obligation is on the row, so the follower sweep settles
+    # the copies (a copy the sweep already handed to this stage would otherwise wait for good).
+    assert world.state("classify").followers_due and world.state("entities").followers_due  # type: ignore[union-attr]
 
 
 async def test_embed_state_names_the_skipped_parse_steps() -> None:

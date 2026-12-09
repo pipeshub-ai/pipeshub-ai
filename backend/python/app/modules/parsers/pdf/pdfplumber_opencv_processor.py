@@ -274,7 +274,7 @@ class PDFPlumberOpenCVProcessor:
         return pages_data
 
     async def parse_document_with_page_ocr(
-        self, doc_name: str, content: bytes | BytesIO | SpoolHandle
+        self, doc_name: str, content: bytes | BytesIO | SpoolHandle, *, private_ocr_done: bool = False,
     ) -> PdfPagesParsed:
         """``parse_document``, then the pages without a text layer read by OCR: the one place that does both.
 
@@ -284,7 +284,7 @@ class PDFPlumberOpenCVProcessor:
         if isinstance(content, BytesIO):
             content.seek(0)
             content = content.read()
-        plan = await plan_page_ocr(content, self.config, self.logger)
+        plan = await plan_page_ocr(content, self.config, self.logger, private_ocr_done=private_ocr_done)
         pages = await self.parse_document(doc_name, content)
         return await plan.apply(content, pages)
 

@@ -42,6 +42,12 @@ REV = content_revision(ORIGINAL)
 KEPT = {OCR_LAYER_DOCUMENT_ID: "layer-doc", OCR_LAYER_REV: REV}
 
 
+@pytest.fixture(autouse=True)
+def fresh_layered_opens(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test starts with every layered-open permit free: a response a test leaves unsent keeps its permit."""
+    monkeypatch.setattr(viewing, "LAYERED_OPENS", asyncio.Semaphore(viewing.MAX_LAYERED_OPENS))
+
+
 def _text_of(pdf: bytes) -> str:
     doc = pdfium.PdfDocument(io.BytesIO(pdf))
     try:
@@ -460,3 +466,36 @@ async def test_a_streamed_open_whose_client_went_away_gives_its_permit_back() ->
     await out.body_iterator.aclose()
 
     assert viewing.LAYERED_OPENS._value == free
+
+
+async def test_a_record_over_the_layer_cap_never_reads_its_original_to_compare(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its size on the record is past the cap: the layer is not even looked up, so the original takes its own path
+    (a viewer's byte ranges included) instead of being read whole first."""
+    world = LayerWorld(layer=KEPT, streamed=True)
+    lookups: list[object] = []
+    monkeypatch.setattr(viewing, "layer_name", lambda *a, **k: lookups.append(a) or None)
+    monkeypatch.setattr(viewing, "max_layer_bytes", lambda: 10)
+    world.record.size_in_bytes = 11
+
+    out = await world.open()
+
+    assert await _body(out) == ORIGINAL and lookups == []
+
+
+async def test_a_client_that_closes_a_replayed_original_closes_the_source_stream() -> None:
+    closed: list[bool] = []
+
+    async def source() -> Any:
+        try:
+            yield b"%PDF-1.7 " + bytes(64)
+            yield b"rest"
+        finally:
+            closed.append(True)
+
+    streamed = router_mod.StreamingResponse(source(), media_type="application/pdf")
+    _revision, out = await router_mod._revision_of(streamed, 8)  # over the cap after the first chunk
+    await out.body_iterator.__anext__()
+    await out.body_iterator.aclose()
+
+    assert closed == [True]
+

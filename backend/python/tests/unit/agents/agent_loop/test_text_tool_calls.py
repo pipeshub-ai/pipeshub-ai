@@ -55,6 +55,30 @@ class TestParsing:
         assert parse_text_call(text) is None
 
 
+class TestParsingEdges:
+    def test_a_quoted_value_keeps_its_own_colons(self) -> None:
+        assert parse_text_call('call:knowledgegraph__search{query:"alpha, status: beta"}') == (
+            "knowledgegraph__search", {"query": "alpha, status: beta"},
+        )
+
+    @pytest.mark.parametrize("text", ["knowledgegraph__search(query={[]})", "knowledgegraph__search(query={{}: 1})"])
+    def test_a_literal_that_cannot_be_built_stays_text(self, text: str) -> None:
+        assert parse_text_call(text) is None
+
+    @pytest.mark.parametrize("text", [
+        "[" * 5_000 + "]" * 5_000,
+        '{"name": "knowledgegraph__search", "arguments": ' + "[" * 5_000 + "]" * 5_000 + "}",
+    ])
+    def test_json_nested_past_the_decoders_depth_stays_text(self, text: str) -> None:
+        assert parse_text_call(text) is None
+
+    async def test_a_deeply_nested_reply_streams_as_the_answer_it_is(self) -> None:
+        text = "[" * 5_000 + "]" * 5_000
+        events = await _stream(text)
+        assert "".join(e.delta for e in events if isinstance(e, TextDeltaEvent)) == text
+        assert not events[-1].response.message.tool_calls
+
+
 class TestAdmission:
     def test_an_offered_valid_call_is_admitted(self) -> None:
         call, refused = admit('{"name": "knowledgegraph__search", "arguments": {"query": "snapshots"}}',
@@ -124,6 +148,17 @@ class TestTransport:
         assert not any(isinstance(e, TextDeltaEvent) for e in events)
         assert events[-1].response.stop_reason == StopReason.TOOL_USE
 
+    @pytest.mark.parametrize("template", [
+        '{"type": "function", "name": "knowledgegraph__search", "arguments": {"query": "%s"}}',  # type first
+        'knowledgegraph__search (query="%s")',  # a space before the arguments
+    ])
+    async def test_a_long_call_in_any_accepted_form_is_still_withheld(self, template: str) -> None:
+        from app.agents.agent_loop.text_tool_calls import _HOLD_MAX_CHARS
+
+        events = await _stream(template % ("snapshots " * (_HOLD_MAX_CHARS // 10 + 5)).strip())
+        assert not any(isinstance(e, TextDeltaEvent) for e in events)
+        assert events[-1].response.stop_reason == StopReason.TOOL_USE
+
     async def test_an_answer_opening_with_a_code_block_streams_past_the_hold_limit(self) -> None:
         from app.agents.agent_loop.text_tool_calls import _HOLD_MAX_CHARS
 
@@ -138,7 +173,10 @@ class TestTransport:
 
     @pytest.mark.parametrize(("text", "released"), [
         ("```\nsnapshot_interval = 14\n", True),  # an answer that opened with a code block
+        ("```\nCall knowledgegraph__search with the term to find it.\n", True),  # a sample naming a tool
         ('{"name": "knowledgegraph__search", "argu', False),  # a call cut off: never answer text
+        ('```json\n{"name": "nightly snapshots", "interval_days": 14,', True),  # JSON that names no tool
+        ('```json\n{"name": "knowledgegraph__se', False),  # a fenced call cut off
     ])
     async def test_held_text_on_a_failed_reply_is_released_only_when_it_is_no_call(
         self, text: str, released: bool,

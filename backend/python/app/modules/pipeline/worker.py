@@ -367,10 +367,12 @@ class StageJobHandler:
         budget: asyncio.Timeout | None = None
         try:
             if refusal is not None:
-                # The budget of this revision is spent: an automatic re-dispatch must not send anything.
+                # The budget of this revision is spent: an automatic re-dispatch must not send anything. A stage the
+                # org's AI mode turns off is skipped for that, as an unspent one is, not failed for its budget.
+                mode_refusal = await self._refused_by_ai_mode(job)
                 last = f" Last status: {state.reason}" if state.reason else ""
                 # A record that never ran here is refused for the content's sake (the budget is shared by identical content).
-                result = StageResult(
+                result = mode_refusal or StageResult(
                     outcome=StageOutcome.FAILED, reason=shared_refusal_reason() if state.attempt == 0 else f"{refusal[1]}{last}"
                 )
             else:

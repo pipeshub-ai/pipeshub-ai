@@ -164,9 +164,16 @@ def ocria_pages(pdf: bytes, page_numbers: Sequence[int], limits: OcrLimits, dead
                 failed.extend(numbers)
                 numbers.clear()
                 return
-            if done.returncode != 0 or not os.path.exists(target):
-                raise OcrBackendError(f"LiteParse exited with {done.returncode}")
-            parsed = json.loads(Path(target).read_text(encoding="utf-8")).get("pages") or []
+            try:
+                if done.returncode != 0 or not os.path.exists(target):
+                    raise OcrBackendError(f"LiteParse exited with {done.returncode}")
+                parsed = json.loads(Path(target).read_text(encoding="utf-8")).get("pages") or []
+            except (OcrBackendError, ValueError, OSError) as exc:
+                if not pages:  # nothing read yet: the engine cannot run here, a backend error as before
+                    raise OcrBackendError(str(exc)) from exc
+                failed.extend(numbers)  # pages already read are kept; this batch's are listed
+                numbers.clear()
+                return
         read = [page_from_items(page, numbers[i]) for i, page in enumerate(parsed) if i < len(numbers)]
         pages.extend(read)
         failed.extend(n for n in numbers if n not in {p.page_number for p in read})
