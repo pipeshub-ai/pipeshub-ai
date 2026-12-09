@@ -181,10 +181,22 @@ class TestOnlyKeptRecordsAreHeld:
             "limit": 10, "is_multimodal_llm": False, "previous_conversations": None,
             "logger": logging.getLogger("t"), "ref_mapper": mapper, "review_context": search_state(world),
         }
-        with Rendering(), patch(f"{BUILDER}.enrich_virtual_record_id_to_result_with_fk_children", new=related):
+        from app.modules.retrieval.context.builder import KnowledgeContextBuilder
+
+        build, handed = KnowledgeContextBuilder.build, []
+
+        async def build_seen(self: Any, *args: Any, withheld: Any = (), **kw: Any) -> Any:  # noqa: ANN401
+            handed.append(set(withheld))
+            return await build(self, *args, withheld=withheld, **kw)
+
+        with Rendering(), patch(f"{BUILDER}.enrich_virtual_record_id_to_result_with_fk_children", new=related), \
+                patch.object(KnowledgeContextBuilder, "build", build_seen):
             result = await prefetch_retrieval(**kwargs)
         assert result is not None
-        assert told == [{"v_old"}]
+        # The context is built knowing what the review left out; a prefetch that adds no related tables
+        # never runs the enrichment, and one that does tells it the same.
+        assert handed == [{"v_old"}]
+        assert all(t == {"v_old"} for t in told)
         for needle in ("CANARY-DDL", "v_old", "r-old1"):
             assert not holds(result, mapper, needle), needle
 

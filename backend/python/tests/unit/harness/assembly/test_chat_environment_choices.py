@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from app.harness.assembly.chat import build_chat_environment
+from app.harness.assembly.context import KnowledgeScope
 from app.modules.retrieval.chosen_records import CHOSEN_RECORD_IDS_STATE_KEY
 
 PICK = {"blockId": "b1", "options": [{"id": "o1", "recordId": "r1"}]}
@@ -47,7 +48,7 @@ async def _built(**run_fields: Any) -> _Stop:  # noqa: ANN401
     )
     run = SimpleNamespace(
         actor_id="person", org_id="org-1", chat=SimpleNamespace(policy=lambda: SimpleNamespace(name="quick")),
-        attachments=[], previous_conversations=[], knowledge=None, query="q", chat_mode="quick", timezone=None,
+        attachments=[], previous_conversations=[], knowledge=KnowledgeScope(), query="q", chat_mode="quick", timezone=None,
         prompt_time=None, locale=None, session_id="s", run_id="r", include_retrieval_context=False,
         keyword_search_budget=None, model=SimpleNamespace(model_name="m", model_key="k"),
         answer_choice=None, chosen_record_ids=(), chosen_records_unavailable=False,
@@ -70,7 +71,6 @@ async def _built(**run_fields: Any) -> _Stop:  # noqa: ANN401
     with patch("app.agents.chat_modes.setup.prepare_chat_state", prepare), \
             patch("app.agents.agent_loop.context.AgentContext.from_chat_state", from_chat_state), \
             patch("app.utils.attachment_utils.keep_accessible_attachments", no_attachments), \
-            patch("app.harness.assembly.scope.requested_filters", lambda _knowledge: {}), \
             pytest.raises(_Stop) as stopped:
         await build_chat_environment(run, services, model)
     return stopped.value
