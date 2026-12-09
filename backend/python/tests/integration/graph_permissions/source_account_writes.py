@@ -436,7 +436,10 @@ async def a_shared_address_split_over_pages_is_no_change_of_hands(processor: Any
     first, second = account(connector_id, emails, "s-d1"), account(connector_id, emails, "s-d2").model_copy(update={"email": emails["dup"].upper()})
 
     async def run(*pages: list[AppUser], checkpoint: bool = False) -> None:
-        from app.connectors.core.base.sync_point.sync_point import SyncDataPointType, SyncPoint
+        from app.connectors.core.base.sync_point.sync_point import (
+            SyncDataPointType,
+            SyncPoint,
+        )
 
         token = set_run_sync_id(str(uuid.uuid4()))
         try:
