@@ -589,17 +589,23 @@ def _in_paid_indexing_workload() -> bool:
 
 
 _unhooked: dict[tuple[str, str], int] = {}
+# Models are built on any thread while ``/health`` reads the table from a health thread: a lock, so the read never
+# iterates a dict that is growing ("dictionary changed size during iteration").
+_unhooked_lock = threading.Lock()
 
 
 def note_unhooked(provider: str, model: object) -> None:
     key = (provider, type(model).__name__)
-    _unhooked[key] = _unhooked.get(key, 0) + 1
+    with _unhooked_lock:
+        _unhooked[key] = _unhooked.get(key, 0) + 1
 
 
 def hook_status() -> dict[str, object]:
     """For ``/health``: the models built with no wire hook. Their outages are judged from the exception the wrapper raised
     (the fallback), which misreads some wrappers, so an operator should know which ones they are."""
-    models = [{"provider": p, "model": m, "count": n} for (p, m), n in sorted(_unhooked.items())]
+    with _unhooked_lock:
+        snapshot = dict(_unhooked)
+    models = [{"provider": p, "model": m, "count": n} for (p, m), n in sorted(snapshot.items())]
     return {"unhooked": models, "warning": bool(models)}
 
 
