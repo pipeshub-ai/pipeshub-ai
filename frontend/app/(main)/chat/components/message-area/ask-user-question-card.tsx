@@ -15,6 +15,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useInteractionFocus } from '../../hooks/use-interaction-focus';
+import { activeCardStyle, TARGET } from './approval-card';
 import { cardWords, groundingCardOf } from './grounding-card';
 import { isAskUserQuestionTool } from '../../utils/tool-display';
 import { useMinutesLeft } from './use-minutes-left';
@@ -949,12 +950,8 @@ export function AskUserQuestionCard({
       data-status={status}
       data-interaction-active={isActive ? 'true' : undefined}
       onKeyDown={onKeyDown}
-      style={{
-        marginTop: 'var(--space-2)',
-        borderRadius: 'var(--radius-4)',
-        border: '1px solid var(--accent-a6)',
-        ...(isActive ? { boxShadow: '0 0 0 2px var(--amber-7)' } : {}),
-      }}
+      // The approval cards' frame: the card's own outline, and the amber ring while it is the reply's call to action.
+      style={{ marginTop: 'var(--space-2)', ...activeCardStyle(isActive) }}
     >
       {isActive ? (
         <span id={`${ids}-keys`} style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' }}>
@@ -1119,7 +1116,7 @@ export function AskUserQuestionCard({
         )}
 
         <Flex align="center" justify="between" gap="3" wrap="wrap">
-          <Button type="button" variant="soft" onClick={handleBack} disabled={step === 0 || sending} style={{ minHeight: 44 }}>
+          <Button type="button" variant="soft" onClick={handleBack} disabled={step === 0 || sending} style={TARGET}>
             {t('askUserQuestion.back')}
           </Button>
           {submitHeld ? (
@@ -1127,9 +1124,9 @@ export function AskUserQuestionCard({
               {submitHeld}
             </Text>
           ) : null}
-          <Flex gap="2" wrap="wrap">
+          <Flex align="center" gap="2" wrap="wrap" data-testid="ask-card-actions">
             {total > 1 ? (
-              <Button type="button" variant="outline" color="gray" onClick={handleSkipAll} disabled={sending || locked || held}>
+              <Button type="button" variant="outline" color="gray" onClick={handleSkipAll} disabled={sending || locked || held} style={TARGET}>
                 {t('askUserQuestion.skipAll')}
               </Button>
             ) : null}
@@ -1139,7 +1136,7 @@ export function AskUserQuestionCard({
               color="gray"
               onClick={handleSkip}
               disabled={sending || locked || (held && isLast)}
-              style={{ minHeight: 44 }}
+              style={TARGET}
             >
               {t('askUserQuestion.skip')}
             </Button>
@@ -1148,7 +1145,7 @@ export function AskUserQuestionCard({
                 type="button"
                 onClick={handleContinue}
                 disabled={locked || !stepValid || sending}
-                style={{ minHeight: 44 }}
+                style={TARGET}
               >
                 {t('askUserQuestion.next')}
               </Button>
@@ -1157,7 +1154,7 @@ export function AskUserQuestionCard({
                 type="button"
                 onClick={handleSubmit}
                 disabled={locked || held || !stepValid || sending}
-                style={{ minHeight: 44 }}
+                style={TARGET}
               >
                 {t('askUserQuestion.submit')}
               </Button>
