@@ -82,8 +82,10 @@ class JiraClientFactory(ClientFactory):
         if not self._CLOUD_SITE_ONLY or (auth_type or "").strip().upper() != "API_TOKEN":
             return
         site = (settings or {}).get("baseUrl")
-        if isinstance(site, str) and site.strip():
-            self._cloud_site_root(site)
+        if site is None or (isinstance(site, str) and not site.strip()):
+            return  # no site saved yet
+        # A value that is not text is no site; refused like one, it never reaches a client build.
+        self._cloud_site_root(site if isinstance(site, str) else "")
 
     @staticmethod
     def _cloud_site_root(site_url: str) -> str:

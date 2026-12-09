@@ -109,7 +109,8 @@ class TestCreate:
 
 
 class TestUpdate:
-    async def test_org_update_refuses_a_site_that_is_not_atlassian(self, toolsets: ModuleType) -> None:
+    @pytest.mark.parametrize("site", [BAD_SITE, 123], ids=["not-atlassian", "not-text"])
+    async def test_org_update_refuses_a_site_that_is_not_atlassian(self, toolsets: ModuleType, site: object) -> None:
         config_service = _config_service()
         with (
             patch.object(toolsets, "_get_user_context", return_value={"user_id": "u1", "org_id": "o1"}),
@@ -120,7 +121,7 @@ class TestUpdate:
             pytest.raises(HTTPException) as exc,
         ):
             await toolsets.update_toolset_instance(
-                "i1", _request({"authConfig": {"baseUrl": BAD_SITE}}), config_service=config_service,
+                "i1", _request({"authConfig": {"baseUrl": site}}), config_service=config_service,
             )
 
         _assert_refused(exc, config_service)

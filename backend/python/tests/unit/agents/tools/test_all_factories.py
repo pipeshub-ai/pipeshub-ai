@@ -276,6 +276,14 @@ class TestJiraSiteUrlCheckOnSave:
             JiraClientFactory().check_settings("API_TOKEN", {"baseUrl": base_url})
         assert str(exc.value) == self.MESSAGE
 
+    @pytest.mark.parametrize("base_url", [123, ["https://acme.atlassian.net"], {"url": "https://acme.atlassian.net"}, True])
+    def test_a_site_that_is_not_text_is_refused(self, base_url: object) -> None:
+        from app.agents.tools.factories.base import ToolsetMisconfiguredError
+        from app.agents.tools.factories.jira import JiraClientFactory
+        with pytest.raises(ToolsetMisconfiguredError) as exc:
+            JiraClientFactory().check_settings("API_TOKEN", {"baseUrl": base_url})
+        assert str(exc.value) == self.MESSAGE
+
     @pytest.mark.parametrize("base_url", ["https://acme.atlassian.net", "acme.atlassian.net/jira/your-work", "", None])
     def test_an_atlassian_site_or_none_yet_is_accepted(self, base_url: object) -> None:
         from app.agents.tools.factories.jira import JiraClientFactory
