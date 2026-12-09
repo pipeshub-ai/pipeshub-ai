@@ -51,6 +51,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.agent_loop_lib.events.base import EventType
 from app.utils.citations import normalize_citations_and_chunks
+from app.utils.diff_blocks import repair_diff_blocks
 from app.utils.streaming import (
     parse_confidence_from_answer,
     strip_partial_confidence_trailer,
@@ -80,7 +81,7 @@ def resolve_streamed_answer(
     """The answer streamed so far as it is shown: confidence trailer hidden,
     citation refs numbered against the sources the collector holds."""
     answer_text, confidence = parse_confidence_from_answer(text)
-    answer_text = strip_partial_confidence_trailer(answer_text)
+    answer_text = repair_diff_blocks(strip_partial_confidence_trailer(answer_text))
     normalized, citations = normalize_citations_and_chunks(
         answer_text,
         collector.final_results,
@@ -123,6 +124,9 @@ class TerminalAnswerStreamer:
         self._web_records: list[dict[str, Any]] = []
         self._ref_to_url: dict[str, str] | None = None
         self.streamed_answer = ""
+        # The text a model call had shown when it failed mid-stream and was taken back; "" once another call starts.
+        # A run that ends on that failure keeps it as its answer (`model_failure_answer`, `answer_cut_off`).
+        self.cut_off_answer = ""
         self._emit_interval = answer_delta_min_interval()
         self._last_emit = 0.0
         self._withheld = False
@@ -166,6 +170,9 @@ class TerminalAnswerStreamer:
             # never throttled does not pay for a second full-size frame.
             if self._withheld and self._buffer:
                 await self._emit_state_delta()
+        elif event.event_type == EventType.CANCELLATION:
+            # A stopped run never completes: its answer so far is the turn still on screen.
+            self.streamed_answer = self._buffer
         elif event.event_type == EventType.REASONING_MESSAGE_START:
             self._reasoning_buffer = ""
         elif event.event_type == EventType.REASONING_MESSAGE_CONTENT:
@@ -201,6 +208,7 @@ class TerminalAnswerStreamer:
         limit, so the text streamed so far stays on screen unless the turn
         ends in a tool call instead."""
         self._carried = len(self._buffer) if continues else 0
+        self.cut_off_answer = ""
         if not continues:
             self._stale_on_screen = self._stale_on_screen or bool(self._buffer)
             self._buffer = ""
@@ -238,8 +246,12 @@ class TerminalAnswerStreamer:
 
     async def _emit_state_delta(self, chunk: str = "", *, discarded: bool = False) -> None:
         self._stale_on_screen = False
+        from app.agents.agent_loop.private_turn import private_stream_text
+
+        # A Private mode shows only this turn's citations here too, before the numbering would take any https link.
         normalized, citations, confidence = resolve_streamed_answer(
-            self._buffer, self._collector, ref_to_url=self._ref_to_url, web_records=self._web_records,
+            private_stream_text(self._context, self._buffer, final=True), self._collector,
+            ref_to_url=self._ref_to_url, web_records=self._web_records,
         )
         for evt in self._context.formatter.answer_delta(
             self._context, chunk=chunk, accumulated=normalized, citations=citations,
@@ -251,6 +263,7 @@ class TerminalAnswerStreamer:
         """The model call failed mid-stream and may be retried: take back
         what it streamed so the retry does not show it a second time."""
         del self.reasoning_turns[self._model_call_reasoning_start:]
+        self.cut_off_answer = self._buffer
         self._buffer = self._buffer[:self._carried]
         await self._emit_state_delta(discarded=True)
 

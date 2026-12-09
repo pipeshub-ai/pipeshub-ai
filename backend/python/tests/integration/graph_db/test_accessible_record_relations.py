@@ -29,7 +29,7 @@ _DOC_COLLECTIONS = (
 )
 _EDGE_COLLECTIONS = (
     "permission", "belongsTo", "inheritPermissions", "userAppRelation",
-    "authenticatedAs", "nodeRelations",
+    "authenticatedAs", "nodeRelations", "orgAppRelation",
 )
 _NEO4J_LABELS = {
     "users": "User", "records": "Record", "recordGroups": "RecordGroup",

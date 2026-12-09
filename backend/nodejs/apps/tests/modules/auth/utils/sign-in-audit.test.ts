@@ -17,6 +17,7 @@ import { validateAzureAdUser } from '../../../../src/modules/auth/utils/azureAdT
 import * as credentialRepo from '../../../../src/libs/repositories/credential';
 import * as userRepo from '../../../../src/libs/repositories/user';
 import * as activityRepo from '../../../../src/libs/repositories/activity';
+import * as generateAuthTokenModule from '../../../../src/modules/auth/utils/generateAuthToken';
 import { runWithRequestContext, setContextIdentity } from '../../../../src/libs/context/request-context';
 
 const orgId = new mongoose.Types.ObjectId().toHexString();
@@ -131,6 +132,9 @@ describe('sign-in audit: reason lists and the sites a request cannot reach', () 
     const creds: Record<string, any> = { userId, orgId, isBlocked: false, wrongCredentialCount: 0, blockExpiresAt: null };
     sinon.stub(credentialRepo, 'getCredentialRepository').returns({ find: async () => ({ ...creds }), savePassword: async () => undefined } as any);
     sinon.stub(activityRepo, 'getActivityRepository').returns({ record: async () => undefined } as any);
+    // the profile update carries a session token minted for the stored account
+    sinon.stub(userRepo, 'getUserRepository').returns({ getLiveById: async () => ({ _id: userId, orgId, role: 'member' }) } as any);
+    sinon.stub(generateAuthTokenModule, 'generateAuthToken').resolves('a-session-token');
     const setup = async () => {
       const next = sinon.stub();
       const res = { status: () => res, json: () => res } as any;

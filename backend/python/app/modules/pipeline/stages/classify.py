@@ -17,7 +17,9 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any, ClassVar, Protocol
 
+from app.config.constants.arangodb import DepartmentNames
 from app.exceptions.indexing_exceptions import (
+    AISettingsUnavailableError,
     EntityLookupStoreUnavailableError,
     EntityLookupUnavailableError,
 )
@@ -47,12 +49,49 @@ from app.services.base_client import (
 )
 from app.services.extraction.client import ExtractionClientError
 from app.services.llm_gateway.gateway import current_pause_fields
+from app.services.messaging.error_classifier import is_budget_refusal
 from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
 
 # Bump when the classification prompt or its output mapping changes. 2: cacheable instructions
 # with the record's name and type, natural languages only, and entity resolution.
 # 3: at most 2 departments (main first), reusable topics that are never names.
 CLASSIFY_PROMPT_VERSION = 3
+
+
+#: The extra top-level key a classification output carries (additive: an older release parses the
+#: same JSON with ``SemanticMetadata`` and ignores it).
+RESOLUTION_SNAPSHOT_KEY = "resolutionSnapshot"
+
+
+def classification_output(metadata: SemanticMetadata, snapshot: dict[str, Any] | None) -> str:
+    """The kept output: the ``SemanticMetadata`` dump at the top level (as before), plus the resolution snapshot.
+    A save that resolved nothing (resolution off, or shadow) carries ``null`` under the key: the output says that no
+    resolution applies, which a copy settles from without a resolver, unlike an output of an earlier release that has
+    no key at all. Old readers must see a superset of what they read today."""
+    return json.dumps({**json.loads(metadata.model_dump_json()), RESOLUTION_SNAPSHOT_KEY: snapshot})
+
+
+def resolution_is_absent(output: str | None) -> bool:
+    """Whether a kept output says its save resolved nothing (the key is there and null), as opposed to a v1 output with no key."""
+    if not output:
+        return False
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return False
+    return isinstance(data, dict) and RESOLUTION_SNAPSHOT_KEY in data and data[RESOLUTION_SNAPSHOT_KEY] is None
+
+
+def read_resolution_snapshot(output: str | None) -> dict[str, Any] | None:
+    """The snapshot in a kept classification output, or None (a v1 output, or no output)."""
+    if not output:
+        return None
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return None
+    snapshot = data.get(RESOLUTION_SNAPSHOT_KEY) if isinstance(data, dict) else None
+    return snapshot if isinstance(snapshot, dict) else None
 
 
 class ClassifyIO(StageIO, Protocol):
@@ -118,7 +157,10 @@ class ClassifyStage:
             {
                 "model": await io.model_identity(job.org_id),
                 "prompt": CLASSIFY_PROMPT_VERSION,
-                "departments": sorted(await io.departments(job.org_id)),
+                # The list the prompt offers: an org with none gets the defaults (DocumentExtraction), so seeding them leaves an org's
+                # digest as it is. A digest stored before this hashed the empty list, so such a record is classified once more on its
+                # next reindex.
+                "departments": sorted(await io.departments(job.org_id) or [d.value for d in DepartmentNames]),
                 **(await io.classify_config(job)),
             },
             sort_keys=True,
@@ -158,6 +200,14 @@ class ClassifyStage:
             metadata = await io.classify(blocks, job.org_id, await io.departments(job.org_id))
         except LLMNotConfiguredError as exc:
             return StageResult(outcome=StageOutcome.SKIPPED, reason=f"Extraction skipped: {exc}", record_view=job.view)
+        except AISettingsUnavailableError as exc:
+            # In process: the settings store is down, so no model was picked and nothing was sent. The job waits as it
+            # does when the Extraction service answers the same outage (a 424 that sent nothing); ``waited_for`` keeps
+            # the pause wall's reason from blaming the model provider.
+            return StageResult(
+                outcome=StageOutcome.PAUSED, reason=f"Classification deferred: {exc}", sent=False,
+                waited_for="AI settings store",
+            )
         except LLMUnavailableError as exc:
             # The model provider is down, not the document: wait without burning attempts.
             return StageResult.paused_for(exc, f"Model provider unavailable: {exc}", traced=current_pause_fields())
@@ -177,6 +227,9 @@ class ClassifyStage:
         except ExtractionContentFilteredError as exc:
             return StageResult(outcome=StageOutcome.FAILED, reason=str(exc))
         except (ExtractionLLMError, ExtractionClientError) as exc:
+            if is_budget_refusal(exc):
+                # The gateway refused the model call for budget: no retry count helps. The job waits for the budget.
+                return StageResult.paused_for_budget()
             return StageResult(outcome=StageOutcome.RETRY, reason=f"Classification failed: {exc}")
         except ServiceCallError as exc:
             if exc.status_code is None or exc.status_code in TRANSIENT_STATUS_CODES:
@@ -224,10 +277,16 @@ class ClassifyStage:
             return StageResult(outcome=StageOutcome.RETRY, reason=f"Entity resolution could not run: {exc}")
         except StoredRecordMissing:
             return StageResult(outcome=StageOutcome.RETRY, reason="the stored record is not readable yet")
+        except Exception as exc:
+            if not is_budget_refusal(exc):
+                raise
+            # Entity resolution called the model during the save and the gateway refused: wait for the budget, keeping the
+            # classification already paid for so the next wake only saves it.
+            return StageResult.paused_for_budget(output=classified)
         return StageResult(
             outcome=StageOutcome.COMPLETED,
             items=len(record_ids),
             record_view=job.view,
-            output=metadata.model_dump_json(),
+            output=classification_output(metadata, getattr(io, "resolution_snapshot", lambda: None)()),
         )
 

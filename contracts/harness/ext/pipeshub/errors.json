@@ -949,6 +949,17 @@
       }
     },
     {
+      "code": "MEMORY_FORGET_NOT_APPROVED",
+      "status": 403,
+      "retryable": false,
+      "group": "memory",
+      "meaning": "A run's forget has no approval of exactly that call by the run's own person (ADR-MEM-04 D3).",
+      "nextAction": {
+        "kind": "internal",
+        "text": "Nothing to do: the agent is told the memory was not forgotten, and the person can delete it on the Memories page."
+      }
+    },
+    {
       "code": "MEMORY_POLICY_INVALID",
       "status": 400,
       "retryable": false,

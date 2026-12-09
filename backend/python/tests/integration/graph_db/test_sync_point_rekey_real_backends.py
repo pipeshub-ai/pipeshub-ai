@@ -27,6 +27,7 @@ from app.connectors.core.base.sync_point.rekey import rekey
 from app.core.org_context import for_org
 from app.utils.encryption.encryption_service import EncryptionService
 from tests.integration.graph_db.sync_point_contract import (
+    assert_a_full_sync_prep_keeps_a_lasting_sync_point,
     assert_a_null_clears_a_sync_point_field,
 )
 from tests.integration.real_graph import (
@@ -146,3 +147,15 @@ async def test_rb3_a_field_written_as_none_reads_back_absent(graph: tuple[IGraph
             await assert_a_null_clears_a_sync_point_field(provider, key)
         finally:
             await provider.remove_sync_point(key, SYNC_POINTS)
+
+
+async def test_a_full_sync_prep_keeps_a_sync_point_stored_to_last(graph: tuple[IGraphDBProvider, str]) -> None:
+    provider, run = graph
+    org = f"{run}-org"
+    connector_id = f"{run}-conn"
+    with for_org(org, job="test"):
+        try:
+            await assert_a_full_sync_prep_keeps_a_lasting_sync_point(provider, org, connector_id)
+        finally:
+            for key in (f"{connector_id}/reset", f"{connector_id}/lasting", f"{connector_id}-other/reset"):
+                await provider.remove_sync_point(key, SYNC_POINTS)

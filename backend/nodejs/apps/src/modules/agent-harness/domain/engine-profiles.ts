@@ -21,6 +21,7 @@ import type { ErrorCodeOf } from '../contracts/generated/ext/pipeshub/errors';
 import type { RunSpec } from '../contracts/generated/core/run-spec';
 import {
   POLICY_DIMENSIONS,
+  RELEASE_ADMIN_SUPPLIED,
   RELEASE_DEFAULTS,
   RELEASE_ENGINES,
 } from '../contracts/generated/core/policy-data';
@@ -63,6 +64,46 @@ export function releaseEngineProfiles(
 
 export const RELEASE_ENGINE_PROFILES: readonly PinnedEngineProfile[] =
   releaseEngineProfiles();
+
+const ADMIN_SUPPLIED: ReadonlySet<string> = new Set(RELEASE_ADMIN_SUPPLIED);
+
+/**
+ * CC-VERSIONS: the releases with each admin-supplied engine's versions (`supply: admin`, Claude Code) reordered so
+ * the ones whose image the broker has come first, each kind keeping its places in release order. Every listed
+ * version of such an engine is a tested one it accepts and the admin's own binary decides which is built, so a new
+ * chat starts on the newest one built rather than being refused for the newest listed. A release engine's later
+ * versions stay opt-in (ADR-OPS-01 D7), and with nothing built, or a broker that does not say, the order is the
+ * release's, so a not-installed message names the newest version. Unchanged, it returns `releases` itself.
+ */
+export function installedFirst(
+  releases: readonly PinnedEngineProfile[],
+  missing: ReadonlySet<string> | null,
+  adminSupplied: ReadonlySet<string> = ADMIN_SUPPLIED,
+): readonly PinnedEngineProfile[] {
+  if (missing === null || missing.size === 0) return releases;
+  const queues = new Map<string, PinnedEngineProfile[]>();
+  for (const release of releases) {
+    const kind = release.engine.kind;
+    if (!adminSupplied.has(kind)) continue;
+    queues.set(kind, [...(queues.get(kind) ?? []), release]);
+  }
+  for (const [kind, listed] of queues) {
+    const built = (p: PinnedEngineProfile): boolean =>
+      !missing.has(engineRef(p.engine));
+    queues.set(kind, [
+      ...listed.filter(built),
+      ...listed.filter((p) => !built(p)),
+    ]);
+  }
+  const ordered = releases.map((release) =>
+    adminSupplied.has(release.engine.kind)
+      ? (queues.get(release.engine.kind)?.shift() as PinnedEngineProfile)
+      : release,
+  );
+  return ordered.every((release, at) => release === releases[at])
+    ? releases
+    : ordered;
+}
 
 /**
  * `/services/agentHarness/engineProfiles`: each org's ceiling, written by an

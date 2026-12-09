@@ -44,7 +44,8 @@ class UsageLedger:
     labelled by its source: `main`, `sub_agent:<name>`, `single_shot:<name>`,
     `auto_compact`, `plan_critic`, `result_critic`, `planner`, `replanner`
     (from the request's transports, see `UsageReportingTransport`),
-    `grep_generation` and `entity_linking`. Filled for every request: the turn's
+    `grep_generation`, `entity_linking` and `record_judge` (find_records'
+    judge). Filled for every request: the turn's
     `agent_turn.end` line sums it, and the `run_usage` frame stays opt-in."""
 
     entries: list[tuple[str, TokenUsage]] = field(default_factory=list)

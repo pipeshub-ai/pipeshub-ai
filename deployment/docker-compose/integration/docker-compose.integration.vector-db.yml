@@ -36,8 +36,8 @@ services:
         soft: 50000
         hard: 50000
     ports:
-      # The client talks gRPC (prefer_grpc defaults on) and reads its gRPC port
-      # as 6334, which is also the port the tests pass it.
+      # The client talks gRPC (prefer_grpc defaults on) on 6334; its REST calls
+      # go to QDRANT_PORT, which backend-matrix sets to 6343.
       - "6334:6334"
       - "6343:6333"
     healthcheck:

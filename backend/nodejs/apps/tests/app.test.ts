@@ -1,4 +1,14 @@
 import { editionBoot } from '../src/config';
+import {
+  resetSessionEndReplay,
+  stopSessionEndReplay,
+} from '../src/libs/utils/session-end-replay';
+import { setSeatGuard } from '../src/libs/edition/seat-guard';
+import { setSignInGate } from '../src/libs/edition/sign-in-gate';
+import { recordOrgHarnessReader } from '../src/modules/agent-harness/config';
+import { installOrgLifecycleService } from '../src/modules/user_management/services/org-lifecycle.service';
+import { installOrgEraser } from '../src/modules/user_management/janitor/org-purge.task';
+import { installOrgEraseHooks } from '../src/libs/services/org-erase/hooks';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -7,11 +17,17 @@ import http from 'http';
 import { AddressInfo } from 'net';
 import { Container } from 'inversify';
 import { Application } from '../src/app';
+import {
+  isShuttingDown,
+  resetActiveRunsForTests,
+  trackRun,
+} from '../src/modules/enterprise_search/utils/active-runs';
 import { createMockLogger, MockLogger } from './helpers/mock-logger';
 import { Logger } from '../src/libs/services/logger.service';
 import * as telemetryModule from '../src/libs/services/telemetry/telemetry.service';
 import * as metricsRefreshModule from '../src/modules/user_management/services/metrics.refresh.service';
 import { KeyValueStoreService } from '../src/libs/services/keyValueStore.service';
+import * as dataEditionModule from '../src/libs/config/data-edition';
 import { OutboxDispatcher } from '../src/libs/services/outbox/outbox.dispatcher';
 import { MigrationService } from '../src/modules/configuration_manager/services/migration.service';
 import { NotificationService } from '../src/modules/notification/service/notification.service';
@@ -31,6 +47,8 @@ import { AuthServiceContainer } from '../src/modules/auth/container/authService.
 import { EnterpriseSearchAgentContainer } from '../src/modules/enterprise_search/container/es.container';
 import { KnowledgeBaseContainer } from '../src/modules/knowledge_base/container/kb_container';
 import { MailServiceContainer } from '../src/modules/mail/container/mailService.container';
+import { CONVERSATION_TYPES } from '../src/modules/enterprise_search/services/conversation/conversation.types';
+import { conversationEdition } from '../src/config';
 import { NotificationContainer } from '../src/modules/notification/container/notification.container';
 import { CrawlingManagerContainer } from '../src/modules/crawling_manager/container/cm_container';
 import { OAuthProviderContainer } from '../src/modules/oauth_provider/container/oauth.provider.container';
@@ -65,7 +83,6 @@ import * as agentRegistrationRoutes from '../src/modules/oauth_provider/routes/a
 import * as oauthClientsRoutes from '../src/modules/oauth_provider/routes/oauth.clients.routes';
 import * as patRoutes from '../src/modules/oauth_provider/routes/pat.routes';
 import * as mcpRoutes from '../src/modules/mcp/routes/mcp.routes';
-import * as agentActivityRoutes from '../src/modules/agent_activity/agent-activity.routes';
 import {
   MCP_BODY_TOO_LARGE_MESSAGE,
   MCP_JSON_BODY_LIMIT_BYTES,
@@ -233,7 +250,6 @@ function stubAllRouteFactories(sandbox: sinon.SinonSandbox) {
     .returns(dummyRouter);
   sandbox.stub(patRoutes, 'createPatRouter').returns(dummyRouter);
   sandbox.stub(mcpRoutes, 'createMCPRouter').returns(dummyRouter);
-  sandbox.stub(agentActivityRoutes, 'createAgentActivityRouter').returns(dummyRouter);
   sandbox.stub(oidcRoutes, 'createOIDCDiscoveryRouter').returns(dummyRouter);
   sandbox.stub(oidcRoutes, 'createAuthMdRouter').returns(dummyRouter);
   sandbox.stub(apiDocsRoutes, 'createApiDocsRouter').returns(dummyRouter);
@@ -300,8 +316,7 @@ function stubAllContainers(sandbox: sinon.SinonSandbox) {
   // Telemetry — never start the real push loop / Mongo-backed gauge refresh
   sandbox.stub(telemetryModule, 'startTelemetry');
   sandbox.stub(metricsRefreshModule, 'startOrgMetricsRefresh');
-  // Most cases never stop the app, so a started dispatcher would poll a database that is not there for the rest of the run
-  sandbox.stub(OutboxDispatcher.prototype, 'start');
+  // OutboxDispatcher.start is stubbed for every case in the suite's beforeEach.
   sandbox.stub(KeyValueStoreService, 'getInstance').returns({} as any);
 
   const containers: Record<string, Container> = {};
@@ -352,6 +367,18 @@ function stubAllContainers(sandbox: sinon.SinonSandbox) {
     revokeDelegatedTokensForServiceAccount: sandbox.stub().resolves(),
   } as any);
 
+  // configureRoutes shares the ES container's guards with the projects
+  // container, so the binding has to resolve here as it does in production.
+  containers.es!.bind(CONVERSATION_TYPES.ConversationGuards).toConstantValue({
+    authorize: () => (_req: unknown, _res: unknown, next: () => void) => next(),
+    listScope: () => (_req: unknown, _res: unknown, next: () => void) => next(),
+    caller: () => (_req: unknown, _res: unknown, next: () => void) => next(),
+    runLease: () => (_req: unknown, _res: unknown, next: () => void) => next(),
+  } as any);
+  containers.es!.bind(CONVERSATION_TYPES.ConversationTurnDeps).toConstantValue({} as any);
+  // The application wiring is tested with the default conversation edition.
+  sandbox.stub(conversationEdition, 'bind');
+  sandbox.stub(conversationEdition, 'mountRoutes');
 
   // NotificationService mock — needed for initialize() to call .initialize(server)
   const mockNotificationService = {
@@ -401,10 +428,27 @@ describe('Application', () => {
     sandbox.stub(Logger.prototype, 'error');
     sandbox.stub(Logger.prototype, 'warn');
     sandbox.stub(Logger.prototype, 'debug');
+    sandbox.stub(dataEditionModule, 'enforceDataEdition').resolves();
+    // A started dispatcher polls the outbox every 2 s for the rest of the worker's life and would
+    // claim the rows of a later real-Mongo test file in the same mocha worker.
+    sandbox.stub(OutboxDispatcher.prototype, 'start');
+    // start() begins the rewrite of session-end records, which polls the store for the rest of the worker's life; it may start
+    // again for each case and is stopped after it.
+    resetSessionEndReplay();
   });
 
   afterEach(() => {
+    stopSessionEndReplay();
     sandbox.restore();
+    // initialize() installs the edition's seat and sign-in gates; later tests in this worker expect the no-op ones.
+    setSeatGuard();
+    setSignInGate();
+    // and the per-org harness reader and the org erase services, which reach the live stores; later tests in this
+    // worker expect none
+    recordOrgHarnessReader(null);
+    installOrgLifecycleService(null);
+    installOrgEraser(null);
+    installOrgEraseHooks(null);
   });
 
   // =========================================================================
@@ -1124,6 +1168,7 @@ describe('Application', () => {
           setHeader: sinon.stub(),
           type: sinon.stub().returnsThis(),
           send: sinon.stub(),
+          json: sinon.stub(),
         };
         layer.route.stack[0].handle({ path: reqPath }, res, () => {});
         return res;
@@ -1141,11 +1186,36 @@ describe('Application', () => {
         });
       }
 
-      it('still serves the root shell for other unknown URLs', () => {
-        const res = callFallback('/sign-in');
-        expect(res.statusCode).to.equal(200);
-        expect(res.sendFile.firstCall.args[0]).to.match(/[\\/]public[\\/]index\.html$/);
-      });
+      for (const reqPath of [
+        '/api',
+        '/api/v1/does-not-exist',
+        '/api/v1/oauth2/token',
+        '/.well-known/nope',
+        '/.well-known/oauth-protected-resource',
+        '/.well-known/missing.json',
+        '/api/v1/missing.json',
+        '/mcp',
+        '/mcp/nope',
+        '/MCP/nope',
+        '/API/v1/does-not-exist',
+      ]) {
+        it(`answers a JSON 404, not the shell, for ${reqPath}`, () => {
+          const res = callFallback(reqPath);
+          expect(res.statusCode).to.equal(404);
+          expect(res.sendFile.called).to.be.false;
+          expect(res.json.firstCall.args[0]).to.deep.equal({
+            error: { code: 'NOT_FOUND', message: `Cannot GET ${reqPath}` },
+          });
+        });
+      }
+
+      for (const reqPath of ['/sign-in', '/mcp-servers', '/MCP-servers', '/api-toolsets', '/apiary']) {
+        it(`still serves the root shell for ${reqPath}`, () => {
+          const res = callFallback(reqPath);
+          expect(res.statusCode).to.equal(200);
+          expect(res.sendFile.firstCall.args[0]).to.match(/[\\/]public[\\/]index\.html$/);
+        });
+      }
     });
   });
 
@@ -1275,6 +1345,78 @@ describe('Application', () => {
       sandbox.stub(CrawlingManagerContainer, 'dispose').resolves();
       sandbox.stub(ApiDocsContainer, 'dispose').resolves();
       sandbox.stub(OAuthProviderContainer, 'dispose').resolves();
+    });
+
+    afterEach(() => {
+      resetActiveRunsForTests();
+      delete process.env.SHUTDOWN_DRAIN_MS;
+    });
+
+    it('refuses new runs, gives running answers the drain, then stops the rest before the edition and Mongo stop', async () => {
+      (app as any).notificationContainer = new Container();
+      process.env.SHUTDOWN_DRAIN_MS = '30';
+      const order: string[] = [];
+      const finishes = trackRun(async () => { order.push('stopped early'); });
+      trackRun(async () => {
+        expect(isShuttingDown(), 'new runs are refused by then').to.equal(true);
+        order.push('run stopped');
+      });
+      sandbox.stub(editionBoot, 'stop').callsFake(async () => { order.push('edition stopped'); });
+      (TokenManagerContainer.dispose as sinon.SinonStub).callsFake(async () => { order.push('mongo closed'); });
+      // This one ends within the drain, so it is never stopped.
+      setTimeout(finishes, 5);
+
+      await app.stop();
+
+      expect(order).to.deep.equal(['run stopped', 'edition stopped', 'mongo closed']);
+      expect(mockLogger.warn.calledWithMatch('Stopped answers still running after the drain', { stopped: 1, drainMs: 30 })).to.be.true;
+    });
+
+    it('waits at most 10 s for a schedule-repair pass, however long the drain (Helm drains 240 s of a 300 s grace)', async () => {
+      (app as any).notificationContainer = new Container();
+      process.env.SHUTDOWN_DRAIN_MS = '240000';
+      (app as any).scheduleRepairPass = new Promise<void>(() => undefined);
+      const clock = sandbox.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      let done = false;
+      const stopping = app.stop().then(() => { done = true; });
+      await clock.tickAsync(9_999);
+      expect(done, 'still waiting for the pass').to.equal(false);
+      await clock.tickAsync(1);
+      await stopping;
+      expect(done).to.equal(true);
+      expect(isShuttingDown()).to.equal(true);
+    });
+
+    it('waits at most as long for the session-end rewrite still doing I/O, then goes on', async () => {
+      (app as any).notificationContainer = new Container();
+      process.env.SHUTDOWN_DRAIN_MS = '240000';
+      (app as any).sessionEndReplay = new Promise<void>(() => undefined);
+      const clock = sandbox.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      let done = false;
+      const stopping = app.stop().then(() => { done = true; });
+      await clock.tickAsync(9_999);
+      expect(done, 'still waiting for the rewrite').to.equal(false);
+      await clock.tickAsync(1);
+      await stopping;
+      expect(done).to.equal(true);
+    });
+
+    it('does not fail the shutdown when the session-end rewrite rejects', async () => {
+      (app as any).notificationContainer = new Container();
+      (app as any).sessionEndReplay = Promise.reject(new Error('late failure'));
+      await app.stop();
+      expect(isShuttingDown()).to.equal(true);
+    });
+
+    it('does not wait for the drain when no answer is running', async () => {
+      (app as any).notificationContainer = new Container();
+      process.env.SHUTDOWN_DRAIN_MS = '60000';
+      const started = Date.now();
+
+      await app.stop();
+
+      expect(Date.now() - started).to.be.below(1000);
+      expect(isShuttingDown()).to.equal(true);
     });
 
     it('should dispose all containers', async () => {
@@ -1923,6 +2065,89 @@ describe('Application', () => {
       expect(slackIdx).to.be.greaterThan(-1);
       expect(jsonIdx).to.be.greaterThan(-1);
       expect(slackIdx).to.be.lessThan(jsonIdx);
+    });
+  });
+
+  // =========================================================================
+  // GET /api/v1/health/live — liveness, no I/O, ahead of the rate limiter
+  // =========================================================================
+  describe('liveness route', () => {
+    const servers: http.Server[] = [];
+
+    afterEach(async () => {
+      await Promise.all(
+        servers.splice(0).map(
+          (server) => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }),
+        ),
+      );
+    });
+
+    async function serve(maxRequestsPerMinute: number, deepHandler: express.RequestHandler): Promise<string> {
+      const config = createMockAppConfig();
+      config.maxRequestsPerMinute = maxRequestsPerMinute;
+      sandbox.stub(appConfigModule, 'loadAppConfig').resolves(config);
+      sandbox.stub(cmConfigModule, 'loadConfigurationManagerConfig').returns(createMockCmConfig());
+      sandbox.stub(messageBrokerModule, 'ensureMessageTopicsExist').resolves();
+      sandbox.stub(oauthProviderModule, 'registerOAuthTokenService');
+      stubAllContainers(sandbox);
+      const deep = express.Router();
+      deep.get('/', deepHandler);
+      (healthRoutes.createHealthRouter as sinon.SinonStub).returns(deep);
+      const application = new Application();
+      await application.initialize();
+      const expressApp = (application as unknown as { app: express.Express }).app;
+      const server = http.createServer((req, res) => { expressApp(req, res); });
+      servers.push(server);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    }
+
+    const hang: express.RequestHandler = () => {
+      // The stores and the connector never answer: the deep check never ends.
+    };
+
+    it('answers while the stores and connector hang', async () => {
+      const origin = await serve(1000, hang);
+
+      // Control: the deep route is the one that waits.
+      const deepStarted = Date.now();
+      const deep = await fetch(`${origin}/api/v1/health`, { signal: AbortSignal.timeout(1500) }).then(
+        () => 'answered',
+        () => 'timed out',
+      );
+      expect(deep).to.equal('timed out');
+      expect(Date.now() - deepStarted).to.be.at.least(1400);
+
+      const started = Date.now();
+      const res = await fetch(`${origin}/api/v1/health/live`, { signal: AbortSignal.timeout(5000) });
+      expect(Date.now() - started).to.be.lessThan(1000);
+      expect(res.status).to.equal(200);
+      expect(await res.json()).to.deep.equal({ status: 'alive' });
+    });
+
+    it('is not rate limited', async () => {
+      const origin = await serve(2, (_req, res) => { res.json({ status: 'healthy' }); });
+
+      // Control: a limited route returns 429 once the limit is spent.
+      const deepStatuses: number[] = [];
+      for (let i = 0; i < 4; i++) deepStatuses.push((await fetch(`${origin}/api/v1/health`)).status);
+      expect(deepStatuses).to.include(429);
+
+      for (let i = 0; i < 10; i++) {
+        const res = await fetch(`${origin}/api/v1/health/live`);
+        expect(res.status, `request ${i + 1}`).to.equal(200);
+        await res.text();
+      }
+    });
+
+    it('renders the same answer to a caller that sends a token or none', async () => {
+      const origin = await serve(1000, hang);
+      for (const headers of [{}, { authorization: 'Bearer not-a-token' }] as Array<Record<string, string>>) {
+        const res = await fetch(`${origin}/api/v1/health/live`, { headers });
+        expect(res.status).to.equal(200);
+        expect(res.headers.get('content-type')).to.match(/application\/json/);
+        expect(await res.json()).to.deep.equal({ status: 'alive' });
+      }
     });
   });
 });

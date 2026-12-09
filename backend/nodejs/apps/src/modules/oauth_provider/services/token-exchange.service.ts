@@ -1,6 +1,11 @@
 import { injectable, inject } from 'inversify';
 import { Logger } from '../../../libs/services/logger.service';
 import { TokenExchangeError } from '../../../libs/errors/oauth.errors';
+import { getOrgRepository } from '../../../libs/repositories/org';
+import {
+  makeOrgContext,
+  runWithOrgContext,
+} from '../../../libs/context/orgContext';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { getOAuthAppRepository } from '../../../libs/repositories/oauth-app';
 import { isValidId } from '../../../libs/repositories/ids';
@@ -288,6 +293,24 @@ export class TokenExchangeService {
       throw new TokenExchangeError(
         'invalid_grant',
         'Only a service token can be exchanged.',
+      );
+    }
+
+    // The subject token must name an organisation that still exists: a removed organisation's service account would
+    // otherwise be handed a delegated token (any use of it is refused, but it should not be minted).
+    const orgLive = await runWithOrgContext(
+      makeOrgContext({
+        orgId: payload.orgId,
+        userId: null,
+        kind: 'service',
+        source: 'oauth',
+      }),
+      () => getOrgRepository().isActive(payload.orgId),
+    );
+    if (!orgLive) {
+      throw new TokenExchangeError(
+        'invalid_grant',
+        'The subject token is not valid.',
       );
     }
 

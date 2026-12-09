@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -31,7 +31,7 @@ from app.agent_loop_lib.runtime.runtime import AgentRuntime
 from app.agent_loop_lib.tools.builtin.sandbox.input_staging import (
     PARENT_RESULTS_INPUT_PATH,
 )
-from app.agents.agent_loop.factory import PipesHubAgentFactory
+from app.agents.agent_loop.factory import PipesHubAgentFactory, _max_turns
 from app.agents.agent_loop.lazy_tools_wiring import LAZY_ONLY_TOOL_NAMES
 from app.agents.agent_loop.loops.plan_execute import (
     PLANNING_TOOL_NAMES,
@@ -71,6 +71,41 @@ def _no_dynamic_tools() -> None:
     this file's `TestCreate` tests keep the same "factory-wiring tests
     don't depend on dynamic tool wiring" invariant documented and pinned
     to one place if `_build_dynamic_tools()`'s defaults ever change."""
+
+
+@pytest.mark.parametrize(
+    ("deep_research", "env", "expected"),
+    [
+        (False, {}, 15),
+        (True, {}, 30),
+        (False, {"PIPESHUB_AGENT_MAX_TURNS": "60"}, 60),
+        (True, {"PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH": "50", "PIPESHUB_AGENT_MAX_TURNS": "60"}, 50),
+        (False, {"PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH": "50"}, 15),
+        (False, {"PIPESHUB_AGENT_MAX_TURNS": "0"}, 15),
+        (False, {"PIPESHUB_AGENT_MAX_TURNS": "-4"}, 15),
+        (True, {"PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH": "lots"}, 30),
+        (False, {"PIPESHUB_AGENT_MAX_TURNS": " "}, 15),
+        (False, {"PIPESHUB_AGENT_MAX_TURNS": "100000"}, 200),
+    ],
+)
+def test_max_turns_reads_its_env_var(
+    monkeypatch: pytest.MonkeyPatch, deep_research: bool, env: dict[str, str], expected: int,
+) -> None:
+    monkeypatch.delenv("PIPESHUB_AGENT_MAX_TURNS", raising=False)
+    monkeypatch.delenv("PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH", raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    assert _max_turns(deep_research) == expected
+
+
+def test_a_bad_max_turns_warns_once_per_process(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """The cap is read on every chat: a bad value must not log a warning per request."""
+    monkeypatch.setenv("PIPESHUB_AGENT_MAX_TURNS", "lots")
+    caplog.set_level(logging.WARNING)
+
+    assert [_max_turns(False) for _ in range(3)] == [15, 15, 15]
+    assert len([r for r in caplog.records if "PIPESHUB_AGENT_MAX_TURNS" in r.getMessage()]) == 1
 
 
 def test_skill_manager_config_learning_disabled_by_default():
@@ -121,6 +156,14 @@ class TestCreate:
 
         assert agent.spec.max_turns == 15
 
+    async def test_spec_max_turns_follows_the_operator_s_setting(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("PIPESHUB_AGENT_MAX_TURNS", "40")
+        context = make_context(llm=FakeChatModel())
+
+        agent, _runtime, _goal, _clarifying = await PipesHubAgentFactory().create(context, context.llm, "react", query="hello")
+
+        assert agent.spec.max_turns == 40
+
     async def test_hooks_registered_on_all_expected_events(self) -> None:
         context = make_context(llm=FakeChatModel())
         factory = PipesHubAgentFactory()
@@ -144,6 +187,32 @@ class TestCreate:
         _agent, runtime, _goal, _clarifying = await factory.create(context, context.llm, "react", query="hello")
 
         assert len(runtime.hooks.wrapper(HookEvent.PRE_MODEL_CALL)._stack) >= 1
+
+    async def test_a_compact_turn_keeps_the_project_instructions(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A cpu project chat is built with the compact prompt: the project's instructions go to it too."""
+        from app.agents.agent_loop import factory as factory_module
+        from app.agents.agent_loop.private_turn import PROFILE_STATE_KEY
+        from app.agents.chat_modes.private_mode import ChatProfile
+        from app.ai_mode.budget import STARTING_BUDGETS
+        from app.ai_mode.contract import load_contract
+        from app.ai_mode.resolver import ResolvedMode
+
+        contract = load_contract()
+        resolved = ResolvedMode("cpu", contract.policy("cpu"), "stored", False, None, contract.version, {})
+        context = make_context(llm=FakeChatModel())
+        context.project_instructions = "Cite the runbook first."
+        context.response_language = "German"
+        context.tool_state[PROFILE_STATE_KEY] = ChatProfile(resolved, STARTING_BUDGETS["cpu"])
+        built: list[tuple[Any, ...]] = []
+        real = factory_module.CompactPromptBuilder
+
+        def spy(*args: Any) -> Any:  # noqa: ANN401
+            built.append(args)
+            return real(*args)
+
+        monkeypatch.setattr(factory_module, "CompactPromptBuilder", spy)
+        await PipesHubAgentFactory().create(context, context.llm, "react", query="hello")
+        assert built and built[0][1] == "Cite the runbook first." and built[0][2] == "German"
 
     async def test_event_emitter_wired_when_context_has_event_sink(self) -> None:
         sink = MagicMock()
@@ -177,6 +246,30 @@ class TestCreate:
         assert agent.context is not None
         messages = await agent.context.messages()
         assert len(messages) == 2
+
+    @pytest.mark.parametrize(("mode", "private_replay"), [("cpu", True), ("gpu_small", True), ("gpu_large", False)])
+    async def test_only_a_fixed_tool_profile_takes_the_private_history_replay(
+        self, monkeypatch: pytest.MonkeyPatch, mode: str, private_replay: bool,
+    ) -> None:
+        from app.agents.agent_loop import factory as factory_module
+        from app.agents.agent_loop.private_turn import PROFILE_STATE_KEY
+        from app.agents.chat_modes.private_mode import ChatProfile
+        from app.ai_mode.budget import STARTING_BUDGETS
+        from app.ai_mode.contract import load_contract
+        from app.ai_mode.resolver import ResolvedMode
+
+        contract = load_contract()
+        resolved = ResolvedMode(mode, contract.policy(mode), "stored", False, None, contract.version, {})
+        context = make_context(llm=FakeChatModel(), previous_conversations=[
+            {"role": "user_query", "content": "hi"}, {"role": "bot_response", "content": "hello there"},
+        ])
+        context.tool_state[PROFILE_STATE_KEY] = ChatProfile(resolved, STARTING_BUDGETS[mode])
+        private_seeded = AsyncMock()
+        standard_seeded = AsyncMock()
+        monkeypatch.setattr(factory_module, "seed_private_history", private_seeded)
+        monkeypatch.setattr(PipesHubAgentFactory, "_seed_conversation_history", standard_seeded)
+        await PipesHubAgentFactory().create(context, context.llm, "react", query="follow up")
+        assert private_seeded.called is private_replay and standard_seeded.called is not private_replay
 
     async def test_no_history_seeding_without_previous_conversations(self) -> None:
         context = make_context(llm=FakeChatModel())
@@ -584,3 +677,40 @@ class TestOneBuildLinePerTurn:
         assert [n for n in agent.spec.tool_names if n.endswith("_agent")] == ["coding_agent"]
         builds = [log_record_fields(r) for r in caplog.records if r.getMessage() == "agent.build.end"]
         assert [b["domain_agents"] for b in builds] == [1]
+
+
+class TestAPrivateTurnsWindow:
+    """Whatever window a caller passes (a saved agent passes the model's stored context length), a Private turn's
+    model is shaped for its profile's window; Cloud keeps the caller's."""
+
+    @staticmethod
+    def _profile(mode: str):  # noqa: ANN205
+        import dataclasses
+
+        from app.agents.chat_modes.private_mode import ChatProfile
+        from app.ai_mode.budget import STARTING_BUDGETS
+        from app.ai_mode.contract import load_contract
+        from app.ai_mode.resolver import ResolvedMode
+
+        contract = load_contract()
+        budget = STARTING_BUDGETS[mode]
+        if budget.max_prompt_tokens is None:  # gpu_large: the endpoint probe sets it (an 8K slot here)
+            budget = dataclasses.replace(budget, max_prompt_tokens=6_000, max_output_tokens=2_000)
+        return ChatProfile(
+            ResolvedMode(mode, contract.policy(mode), "stored", False, None, contract.version, {}), budget,
+        )
+
+    @pytest.mark.parametrize("mode", ["cpu", "gpu_small", "gpu_large"])
+    def test_a_stored_window_larger_than_the_budget_is_capped(self, mode: str) -> None:
+        from app.agents.agent_loop.factory import _turn_window
+
+        profile = self._profile(mode)
+        assert _turn_window(profile, 131_072, 131_072) == profile.window(131_072) < 131_072
+        assert _turn_window(profile, None, 131_072) == profile.window(131_072)
+
+    def test_cloud_keeps_the_callers_window(self) -> None:
+        from app.agents.agent_loop.factory import _turn_window
+        from app.agents.chat_modes.private_mode import CLOUD_PROFILE
+
+        assert _turn_window(CLOUD_PROFILE, 131_072, 64_000) == 131_072
+        assert _turn_window(CLOUD_PROFILE, None, 64_000) is None

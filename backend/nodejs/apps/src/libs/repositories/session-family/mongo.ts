@@ -77,4 +77,25 @@ export class MongoSessionFamilyRepository implements SessionFamilyRepository {
     );
     return modifiedCount === 1;
   }
+
+  async revokeForUser(
+    orgId: string,
+    userId: string,
+    reason: string,
+    at: Date,
+  ): Promise<number> {
+    const { modifiedCount } = await SessionFamilyModel.updateMany(
+      { orgId, userId, revokedAt: null },
+      { $set: { revokedAt: at, revokedReason: reason } },
+    );
+    return modifiedCount;
+  }
+
+  async deleteForUser(orgId: string, userId: string): Promise<number> {
+    const { deletedCount } = await SessionFamilyModel.deleteMany({
+      orgId,
+      userId,
+    });
+    return deletedCount;
+  }
 }

@@ -5,6 +5,10 @@ import { getFrontendOrigin, rememberFrontendOrigin } from '@/lib/auth/desktop-oa
 /**
  * Unauthenticated axios instance for login/sign-up flows (no Bearer interceptors).
  * Session correlation uses `x-session-token` from initAuth, stored in sessionStorage.
+ *
+ * Failures reject with the AxiosError itself (callers branch on `response.status`), so its
+ * `message` is axios's ("Request failed with status code 500"), never the server's: show
+ * `getUserFacingErrorMessage(err, fallback)` and read status or code via `caught-api-error.ts`.
  */
 export const publicAuthClient = axios.create({
   baseURL: process.env.NEXT_PUBLIC_API_BASE_URL,

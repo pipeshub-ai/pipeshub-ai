@@ -63,9 +63,12 @@ FENCED = {  # the points of a record being indexed: under the virtual record's l
 SWEEP = {("modules/indexing/stray_sweep.py", "sweep_stray_points")}   # runs under apply's lease, with a fence around each call
 GRAPH_CHECKED = {   # the last record of a virtual record, or a connector, went away: the graph is re-read before deleting
     ("modules/indexing/run.py", "purge_connector"),
-    ("modules/indexing/run.py", "bulk_delete_embeddings"),
+    ("modules/indexing/run.py", "_delete_exclusive_in_slices"),   # a slice of purge_connector's exclusive delete
+    ("modules/indexing/run.py", "_delete_guarded_chunk"),
     ("services/vector_db/membership.py", "_drop_points_where_no_record_remains"),
     ("services/vector_db/membership.py", "_rewrite_or_delete_locked"),
+    # points no record holds and no mapping row names, seen so twice a day apart and read again just before
+    ("services/janitor/tasks/orphan_vector_points.py", "_sweep_page"),
 }
 # The precision guard's deletes are pinned to points their caller knows are its own or are provably wrong or dead:
 #   delete_written: the points of the batch's records (or entities) at the batch's precision and epoch in the writer's org, removed only on a
@@ -79,6 +82,11 @@ PRECISION_GUARD = {
     ("services/vector_db/precision_guard.py", "sweep_dead"),
 }
 ENTITY_FILES = {"modules/transformers/entity_vectorstore.py"}   # the entity index, keyed by entity: not the points of a record
+# The org purge erases an organisation's vectors whole (its per-org collection, or its filtered points in a shared one): never the points of a record.
+ORG_ERASE = {
+    ("services/vector_db/org_delete.py", "delete_filtered"),
+    ("services/vector_db/org_delete.py", "delete_org_vectors"),   # the org's entity points in the shared entities collection
+}
 
 
 DELETE_NAMES = {"delete_points", "delete_collection"}
@@ -124,12 +132,14 @@ COLLECTION_SITES = {
     ("modules/indexing/run.py", "purge_connector_by_virtual_record_ids"),
     ("modules/transformers/entity_vectorstore.py", "_drop_collection"),
     ("services/vector_db/collection_registry.py", "_drop"),
+    ("services/vector_db/collection_registry.py", "recreate_records_collections"),   # a retired strategy's collections on rebuild
+    ("services/vector_db/org_delete.py", "delete_per_org_collection"),   # an erased organisation's own collection
 }
 
 
 def test_every_delete_of_points_in_the_application_is_listed_and_the_record_writing_ones_are_fenced() -> None:
     sites = _all_delete_sites({"delete_points"})
-    unlisted = {s for s in sites if s not in FENCED | SWEEP | GRAPH_CHECKED | PRECISION_GUARD and s[0] not in ENTITY_FILES}
+    unlisted = {s for s in sites if s not in FENCED | SWEEP | GRAPH_CHECKED | PRECISION_GUARD | ORG_ERASE and s[0] not in ENTITY_FILES}
     assert not unlisted, f"a delete of vector points that is not listed (fence it, or list it with its reason): {sorted(unlisted)}"
     assert FENCED <= sites and SWEEP <= sites, "a listed fenced site no longer exists"
     fenced_calls = set(_calls_by_function("_fenced")) | set(_calls_by_function("fenced_delete"))
@@ -156,7 +166,7 @@ def test_the_scan_sees_a_delete_taken_by_alias_or_by_name(source: str) -> None:
 
 
 def test_every_release_of_an_orphaned_virtual_record_confirms_the_lease() -> None:
-    releasing = set(_calls_by_function("rewrite_or_delete_virtual_record"))
+    releasing = set(_calls_by_function("_release_abandoned"))
     assert releasing == {"_cleanup_orphaned_embeddings_if_needed", "_resync_membership_after_write"}, sorted(releasing)
     for function in releasing:
         source = ast.get_source_segment(SOURCE, next(n for n in ast.walk(ast.parse(SOURCE))
@@ -191,7 +201,7 @@ def _sites(store: VectorStore) -> dict[str, object]:
     return {
         "delete_blocks_by_ids": lambda: store.delete_blocks_by_ids({"b"}, VRID, COLL, org_id=ORG),
         "delete_embeddings": lambda: store.delete_embeddings(VRID, COLL, org_id=ORG),
-        "_fence_and_verify": lambda: store._fence_and_verify(attempt, "key", [], "rec", VRID, COLL, ORG),
+        "_fence_and_verify": lambda: store._fence_and_verify(attempt, "key", [], "rec", VRID, COLL, ORG, documents=[], fence=MagicMock()),
         "orphan_release": lambda: VectorStore._cleanup_orphaned_embeddings_if_needed(store, "rec", VRID, ORG, MagicMock(md5_hash=None)),
     }
 

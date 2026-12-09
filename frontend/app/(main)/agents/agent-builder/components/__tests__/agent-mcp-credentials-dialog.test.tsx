@@ -10,6 +10,7 @@ const mcpApi = vi.hoisted(() => ({
   reauthenticate: vi.fn(),
   reauthenticateAgentInstance: vi.fn(),
   getMyMcpServers: vi.fn(),
+  authenticate: vi.fn(),
 }));
 vi.mock('../../../../workspace/mcp-servers/api', () => ({ McpServersApi: mcpApi }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
@@ -60,5 +61,33 @@ describe('McpCredentialsDialog reconnect', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
 
     expect(await screen.findByText(/Popup blocked/)).toBeTruthy();
+  });
+});
+
+describe('McpCredentialsDialog save failure', () => {
+  const tokenServer = (): McpMyServerEntry => ({ ...connectedOAuthServer(), authMode: 'api_token', isAuthenticated: false });
+
+  async function saveAndFailWith(error: unknown): Promise<void> {
+    mcpApi.authenticate.mockRejectedValueOnce(error);
+    renderInTheme(<McpCredentialsDialog instance={tokenServer()} onClose={() => {}} onSuccess={() => {}} />);
+    fireEvent.change(document.querySelector('input') as HTMLInputElement, { target: { value: 'tok-123' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save credentials' }));
+    await waitFor(() => expect(mcpApi.authenticate).toHaveBeenCalledWith('inst-1', { apiToken: 'tok-123' }));
+  }
+
+  it("shows the server's reason when it wrote one for a reader", async () => {
+    await saveAndFailWith({ type: 'VALIDATION_ERROR', statusCode: 400, message: 'The token was refused by GitHub' });
+    expect(await screen.findByText('The token was refused by GitHub')).toBeTruthy();
+  });
+
+  it("shows the generic line, never technical text or our own code's error", async () => {
+    await saveAndFailWith({ type: 'SERVER_ERROR', statusCode: 500, message: "KeyError: 'token'" });
+    expect(await screen.findByText('Failed to save MCP credentials.')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('KeyError');
+    cleanup();
+
+    await saveAndFailWith(new TypeError("Cannot read properties of undefined (reading 'x')"));
+    expect(await screen.findByText('Failed to save MCP credentials.')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('Cannot read properties');
   });
 });

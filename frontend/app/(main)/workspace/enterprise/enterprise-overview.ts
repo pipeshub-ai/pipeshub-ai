@@ -13,6 +13,11 @@ export interface EnterpriseOverviewItem {
    * `workspace.enterprise.overview.compare.communityHas.<key>`; otherwise it has nothing for it.
    */
   inCommunity?: boolean;
+  /**
+   * Business has it too: a license key bought online turns it on in this build. Otherwise only the
+   * Enterprise Edition has it, and Business has what Community has.
+   */
+  inPro?: boolean;
 }
 
 export interface EnterpriseOverviewGroup {
@@ -32,7 +37,7 @@ const fromFeature = (
   ...extra,
 });
 
-/** Everything in the Enterprise Edition, grouped by what an admin is trying to do. */
+/** Everything in the Enterprise Edition, Business's features among it, grouped by what an admin is trying to do. */
 export const ENTERPRISE_OVERVIEW_GROUPS: EnterpriseOverviewGroup[] = [
   {
     key: 'scale',
@@ -45,6 +50,7 @@ export const ENTERPRISE_OVERVIEW_GROUPS: EnterpriseOverviewGroup[] = [
   {
     key: 'governance',
     items: [
+      { key: 'permissionSync', icon: 'lock_person', inCommunity: true, inPro: true },
       fromFeature('groups', 'groups', { highlight: true, inCommunity: true }),
       { key: 'toolApprovals', icon: 'rule' },
       { key: 'actOnBehalf', icon: 'badge' },
@@ -54,8 +60,10 @@ export const ENTERPRISE_OVERVIEW_GROUPS: EnterpriseOverviewGroup[] = [
   {
     key: 'security',
     items: [
-      { key: 'sso', icon: 'key', highlight: true, inCommunity: true },
+      { key: 'samlSso', icon: 'key', inCommunity: true, inPro: true },
+      { key: 'oidc', icon: 'key', inCommunity: true },
       fromFeature('auditLogs', 'auditLogs', { highlight: true }),
+      fromFeature('agentActivity', 'agentActivity'),
     ],
   },
   {
@@ -65,6 +73,9 @@ export const ENTERPRISE_OVERVIEW_GROUPS: EnterpriseOverviewGroup[] = [
 ];
 
 export const ENTERPRISE_OVERVIEW_ITEMS = ENTERPRISE_OVERVIEW_GROUPS.flatMap((group) => group.items);
+
+/** What Business adds to Community, on its plan card. */
+export const PRO_PLAN_ITEMS = ENTERPRISE_OVERVIEW_ITEMS.filter((item) => item.inPro);
 
 /** What the Community Edition already has, on its plan card: `workspace.enterprise.overview.plans.community.items.<key>`. */
 export const COMMUNITY_PLAN_ITEMS = ['search', 'agents', 'people', 'signIn'] as const;

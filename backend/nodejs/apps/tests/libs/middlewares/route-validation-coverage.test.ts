@@ -51,9 +51,13 @@ const ROUTES_WITHOUT_VALIDATION = new Set<string>([
 
   // Passed through to a Python service, which validates the body with its own
   // models; Node reads nothing from it but path params.
-  'createAgentConversationalRouter POST /:agentKey/conversations/internal/:conversationId/messages/stream',
-  'createAgentConversationalRouter POST /:agentKey/conversations/internal/stream',
   'createChatSpeechRouter POST /speak',
+  // The data explorer's reads: the query service's request models refuse any field they do not name.
+  'createDataExplorerRouter POST /session',
+  'createDataExplorerRouter POST /graph/schema',
+  'createDataExplorerRouter POST /graph/search',
+  'createDataExplorerRouter POST /graph/node',
+  'createDataExplorerRouter POST /graph/expand',
   'createConnectorRouter POST /vector-store/cleanup',
   'createConnectorRouter POST /vector-store/reindex',
   'createMcpServersRouter POST /oauth/discover',
@@ -82,7 +86,11 @@ const ROUTES_WITHOUT_VALIDATION = new Set<string>([
   'createSkillsRouter POST /import/url/preview',
   'createSkillsRouter POST /import/upload/preview',
   'createSkillsRouter POST /import/finalize',
+  'createSkillsRouter POST /import/npm/save',
+  'createSkillsRouter POST /import/url/save',
+  'createSkillsRouter POST /import/upload/save',
   'createSkillsRouter POST /',
+  'createSkillsRouter POST /with-files',
   'createSkillsRouter PUT /:name',
   'createSkillsRouter PATCH /:name/body',
   'createSkillsRouter POST /:name/deprecate',
@@ -90,6 +98,7 @@ const ROUTES_WITHOUT_VALIDATION = new Set<string>([
   'createSkillsRouter POST /:name/enable',
   'createSkillsRouter POST /:name/rollback',
   'createSkillsRouter PUT /:name/resource',
+  'createSkillsRouter PUT /:name/resource/file',
   'createSkillsRouter POST /:name/publish',
   // The MCP hub's manifest approval and runner settings (harness): the Python hub validates both bodies,
   // and the approval workflow parses the manifest with its own Zod schema before it acts on it.

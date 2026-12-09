@@ -28,6 +28,9 @@ from tests.support.agent_routes import (
     make_client,
     user_key,
 )
+from tests.support.edition import (
+    org_wide_service_account_agents,  # noqa: F401 - fixture
+)
 
 if TYPE_CHECKING:
     from fastapi.testclient import TestClient
@@ -40,6 +43,7 @@ def graph() -> InMemoryGraph:
     g = InMemoryGraph()
     g.add_agent("private", "alice", description="alice only")
     g.add_agent("shared", "alice", share_with_org=True)
+    g.add_apps("c1", "conn-1", "conn-2", "conn-owner-only")
     return g
 
 
@@ -178,6 +182,7 @@ class TestReadAgent:
         assert agent["models"][1]["provider"] == "unknown"
 
 
+@pytest.mark.usefixtures("org_wide_service_account_agents")
 class TestUpdateAgent:
     def test_owner_can_rename(self, client, graph) -> None:
         response = client.put(
@@ -964,6 +969,7 @@ class TestUsageLookups:
         assert c.get("/api/v1/agent/web-search-usage/bing", headers=as_user("alice")).json()["agents"] == []
 
 
+@pytest.mark.usefixtures("org_wide_service_account_agents")
 class TestCreateAgent:
     def test_creator_and_org_come_from_the_caller(self, client, graph) -> None:
         response = client.post("/api/v1/agent/create", headers=as_user("alice"), json={

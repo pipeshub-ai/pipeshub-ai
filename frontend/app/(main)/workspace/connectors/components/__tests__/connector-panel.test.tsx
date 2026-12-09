@@ -62,7 +62,7 @@ import {
 
 const SECRET = 'tok_live_do_not_log';
 
-const nextButton = () => screen.getByRole('button', { name: 'Next' });
+const nextButton = () => screen.getByRole('button', { name: /^(Next|Create connector)$/ });
 const saveButton = () => screen.getByRole('button', { name: 'Save configuration' });
 
 function startCreate(connector = makeConnector()) {
@@ -166,14 +166,18 @@ describe('ConnectorPanel: validating credentials', () => {
     expect((screen.getByPlaceholderText('e.g. Production Slack') as HTMLInputElement).value).toBe('Jira');
   });
 
-  it('asks for an instance name before anything else', async () => {
+  it('keeps Next disabled without an instance name, and says why under the field once it is left', async () => {
     startCreate();
     await screen.findByText('API Token credentials');
     fillCredentials({ name: '   ' });
 
-    fireEvent.click(nextButton());
+    expect((nextButton() as HTMLButtonElement).disabled).toBe(true);
+    const nameInput = screen.getByPlaceholderText('e.g. Production Slack');
+    fireEvent.blur(nameInput);
 
     expect(await screen.findByText('Enter an instance name.')).toBeTruthy();
+    expect(nameInput.getAttribute('aria-invalid')).toBe('true');
+    fireEvent.click(nextButton());
     expect(api.createConnectorInstance).not.toHaveBeenCalled();
   });
 
@@ -679,7 +683,7 @@ describe('ConnectorPanel: OAuth instance not yet signed in', () => {
     expect(screen.getByText('Sign in with your provider')).toBeTruthy();
     expect(screen.getByRole('tab', { name: /Configure records/ }).hasAttribute('disabled')).toBe(true);
     expect(
-      screen.getByRole('button', { name: 'Continue to configuration →' }).hasAttribute('disabled')
+      screen.getByRole('button', { name: /^Continue to configuration/ }).hasAttribute('disabled')
     ).toBe(true);
   });
 });

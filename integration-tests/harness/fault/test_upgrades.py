@@ -20,6 +20,7 @@ Node's return to the run's next claim.
 
 from __future__ import annotations
 
+import ast
 import concurrent.futures
 import contextlib
 import json
@@ -35,6 +36,7 @@ from typing import Any
 import pytest
 
 import stack
+from projection_retry import JOURNAL_RETURN_DEADLINE_S
 from test_crash_points import (
     LEASE_MS,
     ONE_CALL_EACH,
@@ -57,6 +59,9 @@ NEWER = {"foldVersion": FOLD_VERSION + 1}
 OUTAGE_S = 45
 # SLO #6 (restated in T4): runnable again within 60 s of the control plane's return.
 RECOVERY_SLO_S = 60
+# A worker's stop budget: its drain (30 s) caps the run it is finishing, and the projection that run ends with waits up
+# to JOURNAL_RETURN_DEADLINE_S for the journal; the budget outlasts both.
+WORKER_STOP_S = JOURNAL_RETURN_DEADLINE_S + 5
 # RU-4a: the longest gap between two frames a browser sees during a rolling deploy. Proposed bound: a
 # model call (2 s here) plus a Node's replacement behind the balancer and the client's reconnect (SLO #8, 3 s).
 ROLL_STALL_SLO_S = 15
@@ -95,7 +100,7 @@ def roll(
     """A rolling deploy (RU-4): the workers replaced one at a time, then the Nodes; each worker's drain time."""
     drains: list[float | None] = []
     for index, worker in enumerate(workers):
-        drains.append(worker.term(45))
+        drains.append(worker.term(WORKER_STOP_S))
         workers[index] = stack.worker_process(worker_env, run_dir)
         workers[index].start()
         time.sleep(3)
@@ -127,7 +132,7 @@ def test_ru5a_a_rollback_leaves_a_newer_run_waiting_for_a_newer_worker(
         workers.append(newer)
         newer.start()
         first_model_call(run_dir, run_id)
-        assert newer.term(40) is not None, "the N+1 worker did not drain"
+        assert newer.term(WORKER_STOP_S) is not None, "the N+1 worker did not drain"
 
         # Rolled back: only N workers are left, polling and taking hints.
         scenario_file(run_dir, modelDelayS=3)
@@ -309,9 +314,33 @@ def test_ru4a_a_rolling_deploy_under_load_stalls_no_stream_past_the_bound(
 
 
 # CH-15: the deploy the test scenarios name, with 100 sessions active when it starts: admitted together, each run's
-# model calls slow enough that none is done when the roll begins, and well inside a worker's 45 s drain.
+# model calls slow enough that none is done when the roll begins (three of them, after a few seconds of admission),
+# and each one short enough to finish inside a worker's drain. The drain (DRAIN_S, 30 s in app.harness.worker.claimer)
+# waits for the boundary in progress, then cancels and releases the attempt, so a call that began as the worker got
+# SIGTERM and takes the whole drain is asked for again by the next worker: at least once, by design (drain_timeout
+# expects it). A 30 s call made that the outcome for any run claimed as the roll began; half the drain leaves room
+# for a loaded runner.
 ROLL_SESSIONS = 100
-ROLL_100_MODEL_DELAY_S = 30
+
+
+def worker_drain_s() -> float:
+    """The worker's DRAIN_S, read from its source so the roll's delays follow it without importing the worker."""
+    source = Path(__file__).resolve().parents[3] / "backend/python/app/harness/worker/claimer.py"
+    for node in ast.parse(source.read_text()).body:
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "DRAIN_S" for t in node.targets):
+            return float(ast.literal_eval(node.value))
+    raise AssertionError("claimer.py defines no DRAIN_S")
+
+
+ROLL_100_MODEL_DELAY_S = worker_drain_s() / 2
+
+
+def test_roll_model_delays_fit_inside_the_worker_drain() -> None:
+    """A model call longer than the drain is cancelled and asked for again (at least once), which the roll's
+    exactly-once check would report; every roll's delay stays under it, with room for a loaded runner."""
+    drain = worker_drain_s()
+    assert ROLL_MODEL_DELAY_S < drain / 2
+    assert ROLL_100_MODEL_DELAY_S <= drain / 2
 # A person holds at most 10 active runs (ADMISSION_QUOTAS.activeRunsPerUser) and an org 200: 100 sessions are ten
 # people's, so each is admitted at once rather than waiting for one person's earlier runs to end.
 ROLL_PEOPLE = tuple(f"66f6a6a6a6a6a6a6a6a6{index:04x}" for index in range(0xd0, 0xd0 + 10))

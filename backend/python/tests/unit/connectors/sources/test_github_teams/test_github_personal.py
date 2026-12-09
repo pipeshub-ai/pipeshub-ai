@@ -14,11 +14,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.connectors.sources.github.connector import GitHubPersonalProjectsSync, GithubConnector
-from app.connectors.sources.github import connector as personal_mod
 from app.connectors.core.registry.filters import SyncFilterKey
+from app.connectors.sources.github import connector as personal_mod
+from app.connectors.sources.github.connector import (
+    GithubConnector,
+    GitHubPersonalProjectsSync,
+)
+from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
 from app.models.permission import EntityType, Permission, PermissionType
-
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,
@@ -196,6 +199,12 @@ class TestResolveReposWithFilters:
 
 
 class TestPersonalConnectorLifecycle:
+    def test_a_missing_repository_is_removed_not_hidden(self) -> None:
+        """App-level: withdrawing a repository's grants would leave its records readable."""
+        args = (MagicMock(), MagicMock(), MagicMock(), MagicMock(), "c-1", "personal", "u-1")
+        assert GithubConnector(*args).repo_scope.hides_by_grants is False
+        assert GitHubTeamsConnector(*args).repo_scope.hides_by_grants is True
+
     async def test_run_sync_skips_users_and_ensures_connector_group(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

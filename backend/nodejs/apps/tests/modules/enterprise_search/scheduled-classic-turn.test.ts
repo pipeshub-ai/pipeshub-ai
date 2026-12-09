@@ -21,6 +21,9 @@ import { HttpMethod } from '../../../src/libs/enums/http-methods.enum'
 import { FakeAIBackend, InMemoryChatStore, settle } from './controller/chat-test-harness'
 import { AGENT_KEY, ORG, OWNER, RUN, appConfig, finalAnswer } from './controller/streaming-flows'
 import { markScheduledTurn, scheduledConversationOrigin, scheduledTurnDetachMs } from '../../../src/modules/agent-harness/transport/scheduled-turn-mark'
+import { CONVERSATION_TYPES } from '../../../src/modules/enterprise_search/services/conversation/conversation.types'
+import { realGuards } from './helpers/guarded-chat'
+import { turnDeps } from './helpers/turn-deps'
 
 const MINTED = 'Bearer minted-for-alice'
 // An hour on: the turn's stream is stopped at its deadline, so a deadline already past would stop it at once.
@@ -42,6 +45,9 @@ function container(): Container {
   const c = new Container()
   c.bind('AuthMiddleware').toConstantValue(auth)
   c.bind('AppConfig').toConstantValue(appConfig)
+  // The conversation routes' guards and the turn handlers' dependencies, bound as the chat container binds them.
+  c.bind(CONVERSATION_TYPES.ConversationGuards).toConstantValue(realGuards())
+  c.bind(CONVERSATION_TYPES.ConversationTurnDeps).toConstantValue(turnDeps({ appConfig }))
   return c
 }
 

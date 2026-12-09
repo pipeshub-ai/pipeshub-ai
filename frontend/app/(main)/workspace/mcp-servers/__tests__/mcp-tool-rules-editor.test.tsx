@@ -4,6 +4,7 @@ import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/re
 import '@/lib/__tests__/test-i18n';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
 import type { McpRuleTool } from '../tool-rules';
+import { refusal } from '../../__tests__/refusal';
 
 const api = vi.hoisted(() => ({
   getMyToolRules: vi.fn(),
@@ -112,6 +113,26 @@ describe('the tool rules editor', () => {
     await waitFor(() => expect(toasts.error).toHaveBeenCalled());
     expect(onSaved).not.toHaveBeenCalled();
     expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("keeps the save's title over the server's reason and reference", async () => {
+    api.updateMyToolRules.mockRejectedValue(refusal(409, 'Someone else changed these approvals. Reload and try again.'));
+    open();
+
+    fireEvent.click(ruleRow((await screen.findByRole('radiogroup', { name: 'search' })).getAttribute('aria-label')!).getByRole('radio', { name: 'Deny' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(toasts.error).toHaveBeenCalled());
+    expect(toasts.error).toHaveBeenCalledWith("Couldn't save the tool approvals", {
+      description: 'Someone else changed these approvals. Reload and try again. Reference: req-e9e',
+      showCloseButton: true,
+    });
+  });
+
+  it('never shows technical text when the rules cannot be loaded', async () => {
+    api.getMyToolRules.mockRejectedValue(refusal(500, 'Traceback (most recent call last): KeyError'));
+    open();
+    expect((await screen.findByRole('alert')).textContent).toBe("Couldn't load the rules.");
   });
 
   it('says so when the rules cannot be loaded, and offers no save', async () => {

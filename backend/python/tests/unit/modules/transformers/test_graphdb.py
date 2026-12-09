@@ -211,6 +211,21 @@ class TestSaveMetadataToDb:
             await transformer.save_metadata_to_db("rec-1", metadata, "vr-1")
 
     @pytest.mark.asyncio
+    async def test_a_record_deleted_meanwhile_fails_the_write_after_its_edges(self) -> None:
+        tx_store = _make_tx_store()
+        tx_store.get_record_by_key.return_value = {"_key": "rec-1", "orgId": "org-1"}
+        tx_store.get_nodes_by_filters.return_value = [{"_key": "dept-key-1", "departmentName": "Engineering"}]
+        tx_store.lock_record_if_present = AsyncMock(return_value=False)
+        transformer, _ = self._setup_transformer_with_tx(tx_store)
+
+        with pytest.raises(Exception, match="not found in database"):
+            await transformer.save_metadata_to_db("rec-1", _make_semantic_metadata(departments=["Engineering"]), "vr-1")
+
+        assert tx_store.batch_create_edges.await_count >= 1
+        tx_store.lock_record_if_present.assert_awaited_once_with("rec-1", "org-1")
+        tx_store.batch_update_nodes.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_creates_department_edges(self):
         tx_store = _make_tx_store()
         # Department exists in DB

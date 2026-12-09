@@ -161,4 +161,36 @@ describe('ApiDocsService navigation from x-pipeshub-nav', () => {
     expect(basePathOf('/mcp')).to.equal('');
     expect(basePathOf('/.well-known/jwks.json')).to.equal('');
   });
+
+  it('reads the server variable as the host with or without a scheme, and keeps an absolute server URL whole', async () => {
+    const op = (p: string, url: string) => [
+      `  ${p}:`,
+      '    get:',
+      '      tags: [Users]',
+      `      operationId: base${p.replace(/\W/g, '')}`,
+      '      servers:',
+      `        - url: "${url}"`,
+      '      responses:',
+      "        '200':",
+      '          description: OK',
+    ];
+    const docs = await docsWith([
+      'paths:',
+      ...op('/schemed/https', 'https://{instance_url}/api/v1'),
+      ...op('/schemed/http', 'http://{instance_url}/api/v1/'),
+      ...op('/schemed/root', 'https://{instance_url}'),
+      ...op('/bare/api', '{instance_url}/api/v1'),
+      ...op('/bare/root', '{instance_url}'),
+      ...op('/absolute', 'https://example.com/base'),
+    ]);
+    const basePathOf = (p: string) =>
+      docs.endpoints.find((e) => e.path === p)!.basePath;
+
+    expect(basePathOf('/schemed/https')).to.equal('/api/v1');
+    expect(basePathOf('/schemed/http')).to.equal('/api/v1');
+    expect(basePathOf('/schemed/root')).to.equal('');
+    expect(basePathOf('/bare/api')).to.equal('/api/v1');
+    expect(basePathOf('/bare/root')).to.equal('');
+    expect(basePathOf('/absolute')).to.equal('https://example.com/base');
+  });
 });

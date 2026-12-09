@@ -377,6 +377,9 @@ async def test_filter_options_are_the_connectors_the_user_passes_by_name_and_nev
     real = w.p._q
     monkeypatch.setattr(w.p, "_q", failing)
     assert await w.p.get_knowledge_hub_filter_options("u", w.org) == {"apps": []}
+    with pytest.raises(RuntimeError):                       # the knowledge-graph routes ask: no apps would read "not found" for every id
+        await w.p.get_knowledge_hub_filter_options("u", w.org, raise_on_error=True)
+    assert await w.p.get_knowledge_hub_filter_options("u", _org(), raise_on_error=True) == {"apps": []}
     monkeypatch.setattr(w.p, "_q", real)
     assert len((await w.p.get_knowledge_hub_filter_options("u", w.org))["apps"]) >= 2
 

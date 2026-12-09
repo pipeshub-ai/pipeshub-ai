@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import { Pool } from 'pg';
 import { PG_BINS, PgStack, haveStack, startPgStack } from '../../stores/pg-store-harness';
-import { MAPPINGS } from '../../../src/scripts/docstore-migrate/mapping';
+import { MAPPINGS, isMapped } from '../../../src/scripts/docstore-migrate/mapping';
 import { copyAndCompare } from './roundtrip';
 import { ADMIN_A, identityDocs, MEMBER_A, USER_B } from './fixtures/identity';
 import { IDENTITY_FOLLOW_UPS } from '../../../src/scripts/docstore-migrate/follow-ups/identity';
@@ -70,6 +70,11 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
 
     it('turns credentials into one row per account, the newest credential of an account winning', async () => {
       const { rows } = await stack.admin((c) => c.query('SELECT to_jsonb(c) AS r FROM identity.user_credentials c'));
+      if (!isMapped('userCredentials')) {
+        // a build whose edition replaces the collection carries it through its own carrier: the generic copy leaves it alone
+        expect(rows).to.deep.equal([]);
+        return;
+      }
       const diffs = verifyCredentialRows(docs.userCredentials, docs.users, rows.map((x) => x.r));
       expect(diffs).to.deep.equal([]);
       expect(rows.map((x) => x.r.user_id).sort()).to.deep.equal([String(ADMIN_A), String(MEMBER_A), String(USER_B)].sort());
@@ -78,6 +83,11 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
 
     it('a credential row that differs from the newest credential shows as a difference', async () => {
       const { rows } = await stack.admin((c) => c.query('SELECT to_jsonb(c) AS r FROM identity.user_credentials c'));
+      if (!isMapped('userCredentials')) {
+        // a build whose edition replaces the collection carries it through its own carrier: the generic copy leaves it alone
+        expect(rows).to.deep.equal([]);
+        return;
+      }
       const edited = rows.map((x) => (x.r.user_id === String(ADMIN_A) ? { ...x.r, wrong_count: 9 } : x.r));
       const diffs = verifyCredentialRows(docs.userCredentials, docs.users, edited);
       expect(diffs.map((d) => d.id)).to.deep.equal([String(ADMIN_A)]);

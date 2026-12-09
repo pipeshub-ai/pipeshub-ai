@@ -508,9 +508,30 @@ describe('ServiceAccountsService', () => {
       await service.remove(orgId, id);
 
       const [filter, update] = remove.firstCall.args as any[];
-      expect(filter).to.deep.equal({ orgId, _id: id });
-      expect(update).to.deep.equal({ $set: { isDeleted: true } });
+      expect(filter).to.deep.equal({ orgId, _id: id, isDeleted: { $ne: true } });
+      expect(update.$set.isDeleted).to.equal(true);
+      expect(update.$set.deletedAt).to.be.instanceOf(Date);
       expect(revoker.revokeAllForServiceAccount.calledOnce).to.equal(true);
+    });
+
+    it('of two deletes at once, the one that finds the account already removed answers not found and announces nothing', async () => {
+      const { service, events, revoker } = makeService();
+      const account = { _id: id, orgId, email: `svc-x-${orgId}@service.pipeshub.internal`, isDeleted: false };
+      const markDeleted = sinon.stub().resolves(null);
+      setUserRepository({ getServiceAccount: async () => account, markDeleted } as never);
+      setGroupRepository({ removeFromAll: async () => undefined } as never);
+
+      let failed: unknown;
+      try {
+        await service.remove(orgId, id);
+      } catch (error) {
+        failed = error;
+      }
+
+      expect(String(failed)).to.include('Service account not found');
+      expect(markDeleted.firstCall.args[2]).to.deep.equal({ onlyLive: true });
+      expect(events.publishEvent.called).to.equal(false);
+      expect(revoker.revokeAllForServiceAccount.called).to.equal(false);
     });
 
     it('QA15-10: every principal store listed for a service account removal is erased before it is marked deleted', async () => {

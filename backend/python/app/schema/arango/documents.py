@@ -1,4 +1,8 @@
+import os
+from collections.abc import Mapping
+
 from app.config.constants.arangodb import (
+    AccessLimit,
     AccessRule,
     Connectors,
     ConnectorScopes,
@@ -8,6 +12,16 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.models.entities import RecordGroupType, RecordType
+
+
+def arango_graph_store(env: Mapping[str, str] | None = None) -> bool:
+    """Whether the graph store is ArangoDB (``DATA_STORE``, which defaults to it). A start of an older release there
+    re-applies its strict schemas to every collection but records and apps (those are generation-guarded), and ArangoDB
+    then refuses every later write to a document carrying a field the older schema lacks. So a field new to another
+    collection is not written on ArangoDB until the release that allows it is the oldest one a deployment can roll
+    back to."""
+    return (os.environ if env is None else env).get("DATA_STORE", "arangodb").strip().lower() == "arangodb"
+
 
 # One list for every status field: the three used to drift apart, and a status
 # a writer can produce but a schema rejects fails the write at runtime.
@@ -95,6 +109,9 @@ user_schema = {
             # survive one. Absent means not disabled, so a node that predates
             # this field, or a person, reads as usable.
             "isDisabled": {"type": "boolean"},
+            # Written only by a connector's user upsert, cleared when a person's account takes the node: the orphan sweep removes
+            # an inactive node with this mark once nothing but its org links it.
+            "connectorStub": {"type": "boolean"},
             # The user's default knowledge base. Claimed here, in one conditional write, before the knowledge base is
             # written, so two writers of one user's default agree on its key and a key is never used twice.
             "defaultKnowledgeBaseId": {"type": "string"},
@@ -202,6 +219,11 @@ app_schema = {
             "isAuthenticated": {"type": "boolean", "default": False},
             "pendingFullSync": {"type": "boolean", "default": False},
             "pendingResync": {"type": ["boolean", "null"]},
+            # When a filter save narrowed the sync scope, changed the indexing filters, and when a full sync last deleted
+            # what it no longer saw (app.connectors.core.sync.full_sync_delete).
+            "scopeChangedAt": {"type": ["number", "null"]},
+            "indexingFiltersChangedAt": {"type": ["number", "null"]},
+            "lastFullSyncDeleteAt": {"type": ["number", "null"]},
             # app.connectors.core.sync.sync_runner: when the last run started and ended, and how.
             "lastSyncStartedAtTimestamp": {"type": ["number", "null"]},
             "lastSyncFinishedAtTimestamp": {"type": ["number", "null"]},
@@ -217,6 +239,20 @@ app_schema = {
             # Moves with every sync toggle, whose events carry the value (_handle_app_disabled). Incremented in AQL, which computes in doubles.
             "toggleSeq": {"type": ["number", "null"]},
             "vectorMembershipBackfilled": {"type": "boolean", "default": False},
+            # app.modules.retrieval.record_query.role_carriers: "RECORD_TYPE:EDGE_TYPE" pairs the
+            # connector's records carry. They are exact for the person-role edge types and writer protocol
+            # that roleCarriersVersion names (role_carriers_version), and for nothing else.
+            "roleCarriers": {"type": ["array", "null"], "items": {"type": "string"}},
+            "roleCarriersVersion": {"type": ["string", "null"]},
+            # Written by earlier builds in place of roleCarriersVersion; no longer read.
+            "roleCarriersComplete": {"type": ["boolean", "null"]},
+            # The last record id the backfill has read, and the roleCarriersVersion it was reading for, so a stopped
+            # backfill resumes there and one for another version starts again.
+            "roleCarriersAfter": {"type": ["string", "null"]},
+            "roleCarriersScan": {"type": ["string", "null"]},
+            # The process paging the connector and when its hold runs out (store clock, ms), so one process pages it.
+            "roleCarriersClaim": {"type": ["string", "null"]},
+            "roleCarriersClaimUntil": {"type": ["number", "null"]},
             "vectorMembershipBackfillAfterKey": {"type": ["string", "null"]},
             "vectorMembershipBackfillFailures": {"type": ["integer", "null"]},
             "vectorMembershipBackfillAttempts": {"type": ["integer", "null"]},
@@ -253,6 +289,12 @@ app_schema = {
             "entityIndexExhausted": {"type": ["boolean", "null"]},
             "entityIndexTarget": {"type": ["string", "null"]},
             "entityIndexErrors": {"type": ["integer", "null"]},
+            # app.modules.indexing.entity_facets: the payload-only facet backfill
+            "entityFacetsState": {"type": ["string", "null"]},
+            "entityFacetsPhase": {"type": ["string", "null"]},
+            "entityFacetsAfterKey": {"type": ["string", "null"]},
+            "entityFacetsErrors": {"type": ["integer", "null"]},
+            "entityFacetsExhausted": {"type": ["boolean", "null"]},
             # app.modules.indexing.record_label_repair
             "recordLabelRepairState": {"type": ["string", "null"]},
             "recordLabelRepairAfterKey": {"type": ["string", "null"]},
@@ -272,6 +314,8 @@ app_schema = {
             "storedContentHealFailures": {"type": ["integer", "null"]},
             "storedContentHealAttempts": {"type": ["integer", "null"]},
             "storedContentHealExhausted": {"type": ["boolean", "null"]},
+            "propSweepEpoch": {"type": ["integer", "null"]},
+            "propSweep": {"type": ["string", "null"]},
             "rootMembershipRequested": {"type": ["boolean", "null"]},
             "createdBy": {"type": ["string", "null"]},
             "updatedBy": {"type": ["string", "null"]},
@@ -290,6 +334,11 @@ app_schema = {
                     PermissionModel.RECORD_LEVEL.value,
                     None,
                 ],
+            },
+            # Who reaches the connector while it is limited (see AccessLimit); absent or null: no limit.
+            "accessLimit": {
+                "type": ["string", "null"],
+                "enum": [AccessLimit.CREATOR.value, AccessLimit.ORG.value, None],
             },
             # KB-specific optional fields
             "orgId": {"type": ["string", "null"]},
@@ -319,7 +368,7 @@ app_schema = {
 
 # Raised by one with every change to ``app_schema``; applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 1
+APP_SCHEMA_GENERATION = 7
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB
@@ -378,6 +427,8 @@ record_schema = {
             "deleteBatchId": {"type": ["string", "null"]},
             "purgeAttempts": {"type": ["number", "null"]},
             "purgeLastError": {"type": ["string", "null"]},
+            # When the last purge failed (ms); a stuck record gets its attempts back some days after it.
+            "purgeLastFailedAt": {"type": ["number", "null"]},
             # The source id a trashed record gave up when a live record moved onto it.
             "trashedExternalRecordId": {"type": ["string", "null"]},
             # When a restore brought the record back; see RESTORED_AT_FIELD.
@@ -405,6 +456,13 @@ record_schema = {
             # be sent again, and when this run of waits began (see
             # app/modules/indexing/rate_limit_deferral.py).
             "retryNotBefore": {"type": ["number", "null"]},
+            # True while a rate-limit wait is pending (set with retryNotBefore, removed when it is acted on), and on an upload the sweep may re-send
+            # (restored or pushed): the keys of the sweep's two seeks.
+            "deferralPending": {"type": ["boolean", "null"]},
+            # True while a record waits (QUEUED, NOT_STARTED), null once it has left: derived by the provider from the status on every write that
+            # carries one; a field of the sweep's due index.
+            "waitingMarker": {"type": ["boolean", "null"]},
+            "strandRepublish": {"type": ["boolean", "null"]},
             "rateLimitedSince": {"type": ["number", "null"]},
             # A record handed back to the broker for a model provider's rate-limit wait: when its delayed message
             # fires. The recovery scans skip it until then (``processingStartedAt`` stays the real start).
@@ -440,6 +498,15 @@ record_schema = {
             # app.modules.indexing.duplicate_reconcile
             "duplicateReconcileAttempts": {"type": ["integer", "null"]},
             "duplicateReconcileDueAt": {"type": ["number", "null"]},
+            # Monotonic, bumped by every arm of the flag; a clear acts only on the token it read.
+            "duplicateReconcileToken": {"type": ["integer", "null"]},
+            # Enrichment a duplicate copy still owes (app.modules.pipeline.followers). Present-or-absent:
+            # a settled copy has the field removed, so the due-time indexes hold owed rows only.
+            "classifyOwed": {"type": ["boolean", "null"]},
+            "entitiesOwed": {"type": ["boolean", "null"]},
+            "classifyOwedDueAt": {"type": ["number", "null"]},
+            "entitiesOwedDueAt": {"type": ["number", "null"]},
+            "owedSince": {"type": ["number", "null"]},  # when the copy began to owe: its retry wait grows with it
             "uploadedBy": {"type": ["string", "null"]},  # uploader userId
             "lastIndexTimestamp": {"type": ["number", "null"]},
             "hasIndexedCopy": {"type": "boolean"},
@@ -455,6 +522,9 @@ record_schema = {
             # Names the life of the vertex: minted at insert, changed only by a restore from the trash.
             "incarnationId": {"type": ["string", "null"]},
             "previewRenderable": {"type": ["boolean", "null"], "default": True},
+            # Record.source_attributes: the source's own fields, as JSON text keyed by attribute catalog key. Accepted by
+            # this release; written only with entities.SOURCE_ATTRIBUTES_WRITE, which is off.
+            "sourceAttributes": {"type": ["string", "null"]},
             "isShared": {"type": ["boolean", "null"], "default": False},
             "isDependentNode": {"type": "boolean", "default": False},
             "parentNodeId": {"type": ["string", "null"], "default": None},
@@ -547,7 +617,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 9
+RECORD_SCHEMA_GENERATION = 16
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 
@@ -593,6 +663,11 @@ stage_state_schema = {
             "workerId": {"type": ["string", "null"]},
             "reason": {"type": ["string", "null"]},
             "output": {"type": ["string", "null"]},
+            # The stage ended STALE: its revision moved on, so followers redrive it.
+            "superseded": {"type": ["boolean", "null"]},
+            # Followers still owe the copies of this terminal state; progress of that chain.
+            "followersDue": {"type": ["boolean", "null"]},
+            "followersAfterKey": {"type": ["string", "null"]},
         },
         "required": [
             "orgId",
@@ -662,6 +737,8 @@ artifact_record_schema = {
             "artifactType": {"type": ["string", "null"]},
             "sourceTool": {"type": ["string", "null"]},
             "conversationId": {"type": ["string", "null"]},
+            "runId": {"type": ["string", "null"]},
+            "serviceAgentRun": {"type": ["boolean", "null"]},
             "isTemporary": {"type": ["boolean", "null"]},
             "expiresAt": {"type": ["number", "null"]},
             "visibility": {"type": ["string", "null"]},
@@ -811,6 +888,14 @@ ticket_record_schema = {
             },
             "reporter_source_id":{"type": ["string", "null"]},
             "is_email_hidden": {"type": "boolean", "default": False},
+            # app.models.work_state.StateCategory values; null when no rule maps the status.
+            "stateCategory": {"type": ["string", "null"]},
+            "fixVersions": {"type": ["array", "null"], "items": {"type": "string"}, "default": []},
+            "components": {"type": ["array", "null"], "items": {"type": "string"}, "default": []},
+            "iterations": {"type": ["array", "null"], "items": {"type": "string"}, "default": []},
+            # External record ids of the iterations' ITERATION records, in the order of iterations.
+            "iterationIds": {"type": ["array", "null"], "items": {"type": "string"}, "default": []},
+            "storyPoints": {"type": ["number", "null"]},
         },
     },
 }
@@ -825,6 +910,12 @@ project_record_schema = {
             "leadId": {"type": ["string", "null"]},
             "leadName": {"type": ["string", "null"]},
             "leadEmail": {"type": ["string", "null"]},
+            "health": {"type": ["string", "null"]},
+            "progress": {"type": ["number", "null"]},
+            "startDateTimestamp": {"type": ["number", "null"]},
+            "targetDateTimestamp": {"type": ["number", "null"]},
+            "completedAtTimestamp": {"type": ["number", "null"]},
+            "stateCategory": {"type": ["string", "null"]},
         },
     },
 }
@@ -912,6 +1003,8 @@ pull_request_record_schema = {
             "lastCommitSha": {"type": ["string", "null"]},
             "mergedAtTimestamp": {"type": ["number", "null"]},
             "closedAtTimestamp": {"type": ["number", "null"]},
+            # app.models.work_state.StateCategory values; null when nothing maps.
+            "stateCategory": {"type": ["string", "null"]},
         },
     },
 }
@@ -1452,13 +1545,19 @@ agent_schema = {
             # their creator. See _enrich_user_info_for_service_account_agent_chat.
             "serviceAccountUserId": {"type": ["string", "null"]},
             "sendUserContext": {"type": "boolean", "default": True},
+            "orgId": {"type": "string"},
             "createdBy": {"type": "string"},
             "updatedBy": {"type": ["string", "null"]},
             "createdAtTimestamp": {"type": "number"},
             "updatedAtTimestamp": {"type": "number"},
             "deletedAtTimestamp": {"type": "number"},
             "deletedByUserId": {"type": ["string", "null"]},
-            "isDeleted": {"type": "boolean", "default": False}
+            "isDeleted": {"type": "boolean", "default": False},
+            # Optional and unset by default; only written when passed in AgentService._create_once extra_fields.
+            "handle": {"type": "string", "pattern": "^[a-z0-9-]{2,40}$"},
+            "createdVia": {"type": "string", "enum": ["ui", "chat"]},
+            "sourceConversationId": {"type": "string"},
+            "sourceMessageId": {"type": "string"},
         },
         "required": ["name", "description", "startMessage", "systemPrompt", "models", "createdBy", "createdAtTimestamp"],
         "additionalProperties": False,
@@ -1814,12 +1913,37 @@ people_schema = {
     "message": "Document does not match the people schema.",
 }
 
+# One account of a source directory (see CollectionNames.SOURCE_ACCOUNTS). The id is derived from (orgId, connectorId, sourceUserId).
+source_account_schema = {
+    "rule": {
+        "type": "object",
+        "properties": {
+            "_key": {"type": "string"},
+            "orgId": {"type": "string", "minLength": 1},
+            "connectorId": {"type": "string", "minLength": 1},
+            "sourceUserId": {"type": "string", "minLength": 1},
+            "email": {"type": ["string", "null"]},
+            "previousEmails": {"type": "array", "items": {"type": "string"}},
+            "fullName": {"type": ["string", "null"]},
+            "isGuest": {"type": "boolean"},
+            "state": {"type": "string", "enum": ["listed", "withdrawn", "unlisted"]},
+            "createdAtTimestamp": {"type": "number"},
+            "updatedAtTimestamp": {"type": "number"},
+        },
+        "required": ["orgId", "connectorId", "sourceUserId", "state", "createdAtTimestamp", "updatedAtTimestamp"],
+        "additionalProperties": False,
+    },
+    "level": "strict",
+    "message": "Document does not match the source account schema.",
+}
+
 # Knowledge Node Schema
 knowledge_schema = {
     "rule": {
         "type": "object",
         "properties": {
             "_key": {"type": "string"},
+            "orgId": {"type": "string"},
             "connectorId": {"type": "string"},
             "filters": {"type": "string"},  # Stringified JSON: '{"recordGroups":[],"records":[],...}'
             "createdBy": {"type": "string"},
@@ -1841,6 +1965,7 @@ toolset_schema = {
         "type": "object",
         "properties": {
             "_key": {"type": "string"},
+            "orgId": {"type": "string"},
             "name": {"type": "string"},  # Normalized name (e.g., "slack")
             "displayName": {"type": "string"},
             "type": {"type": "string"},  # "app", "utility", etc
@@ -1865,6 +1990,7 @@ tool_schema = {
         "type": "object",
         "properties": {
             "_key": {"type": "string"},
+            "orgId": {"type": "string"},
             "name": {"type": "string"},  # e.g., "send_message"
             "fullName": {"type": "string"},  # e.g., "slack.send_message" (for registry lookup)
             "toolsetName": {"type": "string"},  # e.g., "slack"
@@ -1889,6 +2015,7 @@ mcp_server_schema = {
         "type": "object",
         "properties": {
             "_key": {"type": "string"},
+            "orgId": {"type": "string"},
             "name": {"type": "string"},  # Instance display name, snapshotted at attach time
             "displayName": {"type": "string"},
             "typeId": {"type": ["string", "null"]},  # Catalog type id, null for custom servers
@@ -1926,6 +2053,12 @@ agent_skills_schema = {
             # because Neo4j node properties only allow primitives/arrays of
             # primitives and this schema is shared by both graph backends.
             "resourcePaths": {"type": "array", "items": {"type": "string"}, "default": []},
+            # The files are blob documents (see `resource_blobs.py`); index-aligned with `resourcePaths`.
+            "resourceDocIds": {"type": "array", "items": {"type": "string"}},
+            "resourceSizes": {"type": "array", "items": {"type": "number"}},
+            "resourceSha256": {"type": "array", "items": {"type": "string"}},
+            "resourceContentTypes": {"type": "array", "items": {"type": "string"}},
+            # Inline file contents of documents written before blob storage; emptied on their next write.
             "resourceContents": {"type": "array", "items": {"type": "string"}, "default": []},
             # Legacy nested {path: content} map from before the parallel-array
             # encoding — read-tolerated so pre-existing Arango docs still
@@ -2015,6 +2148,12 @@ agent_skill_versions_schema = {
             # compatibility — no nested maps); legacy `resources` map
             # read-tolerated for pre-encoding snapshots.
             "resourcePaths": {"type": "array", "items": {"type": "string"}, "default": []},
+            # The files are blob documents (see `resource_blobs.py`); index-aligned with `resourcePaths`.
+            "resourceDocIds": {"type": "array", "items": {"type": "string"}},
+            "resourceSizes": {"type": "array", "items": {"type": "number"}},
+            "resourceSha256": {"type": "array", "items": {"type": "string"}},
+            "resourceContentTypes": {"type": "array", "items": {"type": "string"}},
+            # Inline file contents of documents written before blob storage; emptied on their next write.
             "resourceContents": {"type": "array", "items": {"type": "string"}, "default": []},
             "resources": {"type": "object"},
             "summary": {"type": "string", "default": ""},
@@ -2027,6 +2166,8 @@ agent_skill_versions_schema = {
             # write keeps the version) has a row per state, and readers take the latest.
             "stateUpdatedAtTimestamp": {"type": "number"},
             "createdAtTimestamp": {"type": "number"},
+            # The conversations the archived state came from: a deleted skill's history goes with them.
+            "sourceSessionIds": {"type": "array", "items": {"type": "string"}},
         },
         "required": ["orgId", "skillKey", "name", "version", "content", "createdAtTimestamp"],
         "additionalProperties": False,
@@ -2037,7 +2178,7 @@ agent_skill_versions_schema = {
 
 # Raised by one with every change to ``agent_skills_schema`` or ``agent_skill_versions_schema``; applied as
 # ``RECORD_SCHEMA_GENERATION`` is, so an older start that put its schema back is repaired by a newer process's poll.
-AGENT_SKILLS_SCHEMA_GENERATION = 1
+AGENT_SKILLS_SCHEMA_GENERATION = 2
 agent_skills_schema["rule"]["$comment"] = f"pipeshub-agent-skills-schema gen={AGENT_SKILLS_SCHEMA_GENERATION}"
 agent_skill_versions_schema["rule"]["$comment"] = (
     f"pipeshub-agent-skill-versions-schema gen={AGENT_SKILLS_SCHEMA_GENERATION}"

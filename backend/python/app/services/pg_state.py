@@ -49,6 +49,13 @@ ON CONFLICT (key) DO UPDATE SET
   expires_at = CASE WHEN platform.kv_entries.expires_at <= now() THEN excluded.expires_at ELSE platform.kv_entries.expires_at END,
   updated_at = now()
 RETURNING convert_from(value, 'UTF8')::bigint AS n"""
+_INCR_FROM = """/* pipeshub:state.incrfrom */
+INSERT INTO platform.kv_entries (key, value, expires_at, updated_at)
+VALUES ($1, convert_to(($2::bigint + 1)::text, 'UTF8'), NULL, now())
+ON CONFLICT (key) DO UPDATE SET
+  value = convert_to((convert_from(platform.kv_entries.value, 'UTF8')::bigint + 1)::text, 'UTF8'),
+  expires_at = NULL, updated_at = now()
+RETURNING convert_from(value, 'UTF8')::bigint AS n"""
 _GET = """/* pipeshub:state.get */
 SELECT convert_from(value, 'UTF8') AS v FROM platform.kv_entries WHERE key = $1 AND (expires_at IS NULL OR expires_at > now())"""
 _SET = """/* pipeshub:state.set */
@@ -65,6 +72,10 @@ SELECT count(*) FROM platform.kv_entries WHERE key = ANY($1::text[]) AND (expire
 # behind a transaction pooler because it is released at COMMIT (the two-integer lock classes are the kernel's; this one-key form is a different namespace)
 _POOL_LOCK = """/* pipeshub:state.poollock */
 SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))"""
+_LOCK_TIMEOUT = """/* pipeshub:state.locktimeout */
+SELECT set_config('lock_timeout', $1::text, true)"""
+_CLOCK_US = """/* pipeshub:state.clockus */
+SELECT (extract(epoch from clock_timestamp()) * 1e6)::bigint"""
 _LEASE_RENEW = """/* pipeshub:state.leaserenew */
 UPDATE platform.kv_entries SET expires_at = now() + make_interval(secs => $2::double precision), updated_at = now()
 WHERE key = $1 AND expires_at > now() RETURNING true"""
@@ -97,6 +108,11 @@ class LockedTx:
 
     def __init__(self, tx: Any) -> None:  # noqa: ANN401 - the unit of work
         self._tx = tx
+
+    async def now_us(self) -> int:
+        """The database clock in microseconds since the epoch. ``clock_timestamp()``, never ``now()``: ``now()`` is the
+        transaction's start, which a lock wait leaves stale."""
+        return int(await self._tx.fetchval(_CLOCK_US))
 
     async def get(self, key: str) -> str | None:
         return await self._tx.fetchval(_GET, WINDOW_PREFIX + key)  # type: ignore[no-any-return]
@@ -136,10 +152,16 @@ class PgState:
         return [(r["key"][len(WINDOW_PREFIX):], r["v"]) for r in rows]
 
     @contextlib.asynccontextmanager
-    async def locked(self, lock_name: str) -> AsyncIterator[LockedTx]:
+    async def locked(self, lock_name: str, *, lock_timeout_ms: int | None = None) -> AsyncIterator[LockedTx]:
         """One transaction holding the transaction-scoped advisory lock of ``lock_name`` (the pool pattern), so what runs
-        in it is serialised against every other ``locked`` of the same name; it commits when the block ends."""
+        in it is serialised against every other ``locked`` of the same name; it commits when the block ends.
+
+        With ``lock_timeout_ms`` the wait for the lock is bounded: the setting is made **before** the lock is taken (set
+        after it, it would not bound the very wait it is meant for, which then runs under the unit's own timeout), and a
+        wait that runs out raises ``LockTimeout``."""
         async with await self._tx() as tx:
+            if lock_timeout_ms is not None:
+                await tx.fetchval(_LOCK_TIMEOUT, str(int(lock_timeout_ms)))
             await tx.fetchval(_POOL_LOCK, lock_name)
             yield LockedTx(tx)
 
@@ -176,6 +198,12 @@ class PgState:
         """+1, creating the counter at 1. The expiry is fixed when the counter is created; ``None`` keeps it for ever."""
         async with await self._tx() as tx:
             return int(await tx.fetchval(_INCR, COUNTER_PREFIX + key, ttl_seconds))
+
+    async def incr_from(self, key: str, base: int) -> int:
+        """+1 on the counter stored under ``key`` (the whole key, no prefix added), creating it at ``base`` + 1. It never
+        expires. A counter lost and created again starts above ``base``, so it never returns to a value it had."""
+        async with await self._tx() as tx:
+            return int(await tx.fetchval(_INCR_FROM, key, base))
 
     async def get_int(self, key: str) -> int:
         async with await self._tx(write=False) as tx:

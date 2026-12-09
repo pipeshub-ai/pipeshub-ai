@@ -12,6 +12,11 @@ on:
       - 'backend/nodejs/apps/tsconfig*.json'
       - 'backend/nodejs/apps/.mocharc.yaml'
       - 'backend/nodejs/apps/.c8rc.json'
+      # The Node epoch tests (doc-store-epochs.test.ts) read the migration files; two more read the surface snapshot.
+      - 'backend/db/versions/**'
+      - 'backend/db/surface.snapshot.txt'
+      # The core shard runs the key-value access map test (tests/test_kv_access_map.py, the ones that need no PostgreSQL).
+      - 'backend/db/tests/test_kv_access_map.py'
       - 'backend/python/app/**'
       - 'backend/python/harness_core/**'
       - 'backend/python/harness_engines/**'
@@ -25,16 +30,25 @@ on:
       - 'deployment/sandbox/**'
       # The knowledge-hub sort-field parity test reads it (pr_changes.py python_unit).
       - 'frontend/app/(main)/knowledge-base/sort-fields.json'
+      # The wait-reason writer inventory test reads the markers the UI matches on.
+      - 'frontend/lib/utils/wait-reason.ts'
+      - 'frontend/lib/utils/rate-limit-pause.ts'
       - 'scripts/unit_shards.py'
       - 'scripts/unit_shard_durations.json'
       - 'deployment/docker-compose/docker-compose.yml'
       - 'deployment/docker-compose/env.template'
+      - 'deployment/docker-compose/docker-compose.parsing.yml'
+      # The memory-wrapper parity test runs the wrapper and compares the Helm chart's copy of it.
+      - 'deployment/neo4j/**'
+      - 'deployment/docker-compose/neo4j/**'
+      - 'deployment/helm/pipeshub-ai/files/neo4j-memory-entrypoint.sh'
       - 'deployment/docker-compose/tests/capacity_blank_env_test.sh'
       - 'deployment/helm/pipeshub-ai/templates/deployment.yaml'
       - 'deployment/helm/pipeshub-ai/values.yaml'
       - 'deployment/process_monitor.sh'
       - 'deployment/docker-compose/integration/docker-compose.integration.redis-cluster.yml'
       - 'scripts/pr_changes.py'
+      - 'scripts/extra-connector-roots.txt'
       - '.github/actions/pr-changes/**'
       - '.github/workflows/unit-test.yml'
       # The integration-suite guards run in integration-suite-guards.yml.
@@ -208,7 +222,7 @@ jobs:
       matrix:
         # Must list exactly the shards in scripts/unit_shards.py, in its order;
         # scripts/test_unit_shards.py checks this.
-        shard: [connectors-a, connectors-b, connectors-c, agents, services, modules, harness, harness-contracts, core]
+        shard: [connectors-a, api, connectors-ms, connectors-b, connectors-c, messaging, sharepoint, agents, pipeline, services, gateway, governor, modules, harness, harness-contracts, core]
 
     steps:
       - name: Checkout code
@@ -229,27 +243,62 @@ jobs:
       # second one goes to archive.ubuntu.com. Rewriting the mirror list keeps the package lists the image shipped:
       # their names follow the source URI (mirror+file:...), not the mirror. Only the download is bounded; the
       # install reads local files, so a timeout can never interrupt dpkg.
+      # All network calls (list refreshes and downloads) share one deadline, NETWORK_SECONDS. A download also stops at
+      # ATTEMPT_SECONDS and a refresh at REFRESH_SECONDS, so two stalled refreshes and a stalled download still leave
+      # the retry part of the budget. With the install's own time the step ends, with its own error, inside
+      # timeout-minutes (scripts/test_unit_test_libreoffice_step.py runs every retry path against that).
       - name: Install LibreOffice
         if: ${{ matrix.shard == 'modules' }}
         timeout-minutes: 10
         env:
           ATTEMPT_SECONDS: '240'
+          REFRESH_SECONDS: '90'
+          NETWORK_SECONDS: '480'
+          KILL_AFTER_SECONDS: '10'
         run: |
           packages=(libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui)
+          deadline=$(( $(date +%s) + NETWORK_SECONDS ))
+          bounded() { # args: cap command...; the cap or what is left of the network deadline, whichever is less
+            local cap=$1 left=$(( deadline - $(date +%s) ))
+            shift
+            if (( left <= 0 )); then
+              echo "::error::The ${NETWORK_SECONDS}s apt network budget is spent"
+              return 1
+            fi
+            (( left < cap )) || left=$cap
+            sudo timeout --kill-after="$KILL_AFTER_SECONDS" "$left" "$@"
+          }
           download() {
-            sudo timeout --kill-after=10 "$ATTEMPT_SECONDS" apt-get install -y --no-install-recommends --download-only \
+            bounded "$ATTEMPT_SECONDS" apt-get install -y --no-install-recommends --download-only \
               -o Acquire::Retries=3 -o Acquire::http::Timeout=30 "${packages[@]}"
           }
+          # A failed refresh does not end the step (the shell runs with -e): the download that follows decides.
+          # Every refresh and download draws on one deadline, so however many run, the network phase ends within
+          # NETWORK_SECONDS plus one KILL_AFTER_SECONDS grace; the rest of timeout-minutes is the install's.
+          refresh_lists() {
+            bounded "$REFRESH_SECONDS" apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
+              || echo "::warning::Refreshing the apt package lists failed or took too long"
+          }
+          has_lists() { apt-cache show "${packages[0]}" >/dev/null 2>&1; }
+          # Some runner images ship no package lists ("E: Unable to locate package"): the download cannot even start.
+          if ! has_lists; then
+            echo "::warning::The runner has no apt package lists; refreshing them"
+            refresh_lists
+          fi
           if ! download; then
-            echo "::warning::The LibreOffice download from the runner's apt mirror failed or took over ${ATTEMPT_SECONDS}s; retrying from archive.ubuntu.com"
-            if ! grep -rqs 'mirror+file:/etc/apt/apt-mirrors.txt' /etc/apt/sources.list /etc/apt/sources.list.d/; then
-              echo "::error::The runner's apt sources no longer use /etc/apt/apt-mirrors.txt, so there is no mirror to fall back to"
-              exit 1
+            if grep -rqs 'mirror+file:/etc/apt/apt-mirrors.txt' /etc/apt/sources.list /etc/apt/sources.list.d/; then
+              echo "::warning::The LibreOffice download from the runner's apt mirror failed or took over ${ATTEMPT_SECONDS}s; retrying from archive.ubuntu.com"
+              printf 'https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://security.ubuntu.com/ubuntu/\tpriority:2\n' \
+                | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
+              # The refresh from the runner's mirror failed too: without lists the retry could not even start.
+              has_lists || refresh_lists
+            else
+              # No mirror list to rewrite: the sources name their host directly, so the second attempt is a fresh list and a retry.
+              echo "::warning::The LibreOffice download failed or took over ${ATTEMPT_SECONDS}s; refreshing the lists and retrying"
+              refresh_lists
             fi
-            printf 'https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://security.ubuntu.com/ubuntu/\tpriority:2\n' \
-              | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
             if ! download; then
-              echo "::error::The LibreOffice download failed or took over ${ATTEMPT_SECONDS}s from both the runner's apt mirror and archive.ubuntu.com"
+              echo "::error::The LibreOffice download failed twice, or ran out of the ${NETWORK_SECONDS}s apt network budget"
               exit 1
             fi
           fi
@@ -360,16 +409,18 @@ jobs:
           pip install --require-hashes --no-deps -r requirements-test.lock
           pytest -p no:cacheprovider tests/test_kv_access_map.py -m "not postgres" --timeout=300 -q
 
-      # The real odt and rtf conversions run again with a report of their own, so a LibreOffice the
-      # runner lost fails the build instead of skipping them.
+      # The real odt and rtf conversions, and the chat .ppt conversions, run again with a report of their
+      # own, so a LibreOffice the runner lost fails the build instead of skipping them.
       - name: LibreOffice conversion suite ran in full
         if: ${{ matrix.shard == 'modules' }}
         working-directory: backend/python
         run: |
           pytest -p no:cacheprovider tests/unit/modules/parsers/real_files/test_realfile_libreoffice_types.py \
+            tests/unit/modules/parsers/real_files/test_chat_ppt.py \
             --timeout=300 --junitxml=junit-libreoffice.xml
           python3 ../../scripts/assert_no_skips.py junit-libreoffice.xml --min-tests 1 \
-            --expect-suite 'tests.unit.modules.parsers.real_files.test_realfile_libreoffice_types=15'
+            --expect-suite 'tests.unit.modules.parsers.real_files.test_realfile_libreoffice_types=15' \
+            --expect-suite 'tests.unit.modules.parsers.real_files.test_chat_ppt=13'
 
       # upload-artifact skips dotfiles unless told otherwise, and every coverage
       # data file is one. Not named python-coverage-report-*: weekly-coverage.yml
@@ -566,6 +617,7 @@ jobs:
             --ignore=tests/integration/pg_fault \
             --ignore=tests/integration/graph_db/postgres \
             --ignore=tests/integration/skills/test_npm_import_live.py \
+            --ignore=tests/integration/ai_mode/test_local_llama_live.py \
             --ignore=tests/integration/spend \
             -v --timeout=300 --session-timeout=900
 
@@ -611,8 +663,8 @@ jobs:
 
       - name: Install system dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libmariadb-dev
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y -o Acquire::Retries=5 libmariadb-dev
 
       - name: Install dependencies
         run: |
@@ -682,12 +734,17 @@ jobs:
           SPEND_IT_REDIS_URL: redis://127.0.0.1:6379/0
           # A test that needs the real Redis fails here, never skips, if the variable goes missing.
           SPEND_IT_REQUIRE_REDIS: "1"
+          # The rate bucket script suite at full size (all fleet seeds, 2,000 differential sequences); the unit shards run a subset.
+          RATE_BUCKET_FULL: "1"
         # Four workers (the runner has four CPUs), each on its own Redis logical database (tests/support/spend_world.py
         # moves the URL's database up by the worker index), so no two workers share a keyspace. worksteal hands the
         # longest simulations out first-come, so one 1000-job case does not hold a worker while others sit idle.
         run: |
           python -m pytest -p tests.support.shard_plugin --shard="${{ matrix.shard }}/3" tests/integration/spend \
             tests/unit/services/llm_gateway/test_fleet_breaker.py \
+            tests/unit/services/llm_gateway/test_rate_bucket_script.py \
+            tests/unit/services/llm_gateway/test_rate_bucket_script_redis.py \
+            tests/unit/services/llm_gateway/test_rate_bucket_processes_redis.py \
             tests/unit/modules/pipeline/test_hold_ledger.py \
             tests/unit/modules/pipeline/test_pause_budget_simulation.py \
             tests/unit/services/messaging/test_fleet_state_startup.py \

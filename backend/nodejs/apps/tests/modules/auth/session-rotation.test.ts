@@ -13,7 +13,7 @@ import {
 } from '../../../src/modules/auth/session-rotation';
 import { InMemorySessionFamilies } from '../../support/auth/in-memory-session-families';
 
-type Claims = { userId: string; orgId: string; sid?: string; jti?: string; exp: number; iat: number };
+type Claims = { userId: string; orgId: string; sid?: string; jti?: string; exp: number; iat: number; sst?: number };
 const claimsOf = (token: string): Claims => jwt.decode(token) as Claims;
 
 // R43AUTH-FU-1 (ADR-WEB-02 D9): every refresh replaces the refresh token; a replaced token presented again ends the
@@ -54,6 +54,52 @@ describe('refresh-token rotation with reuse detection', () => {
     expect(await store.get('o1', a.sid as string)).to.include({ currentTokenId: b.jti, previousTokenId: a.jti });
     const third = await present(second.refreshToken);
     expect(third.outcome).to.equal('rotated');
+  });
+
+  it('keeps the start of the session through every replacement, never starting a new one', async () => {
+    const first = (await sessions.start('u1', 'o1')).refreshToken;
+    const began = claimsOf(first).sst as number;
+    expect(began).to.be.a('number');
+    let token = first;
+    for (let i = 0; i < 3; i++) {
+      now = new Date(now.getTime() + 3_600_000);
+      const replaced = await present(token);
+      expect(claimsOf(replaced.refreshToken).sst, `after ${i + 1} refreshes`).to.equal(began);
+      token = replaced.refreshToken;
+    }
+  });
+
+  it('answers the token just replaced, inside the grace, with a token of the same session start', async () => {
+    const first = (await sessions.start('u1', 'o1')).refreshToken;
+    const began = claimsOf(first).sst as number;
+    await present(first);
+    now = new Date(now.getTime() + 1_000);
+    const again = await present(first);
+    expect(again.outcome).to.equal('grace');
+    expect(claimsOf(again.refreshToken).sst).to.equal(began);
+  });
+
+  it('never renews or adopts a token that does not say when its session began', async () => {
+    const started = await sessions.start('u1', 'o1');
+    const claims = claimsOf(started.refreshToken);
+    const stripped = { ...claims, sst: undefined };
+    let error: unknown;
+    try {
+      await sessions.rotate(started.refreshToken, stripped);
+    } catch (e) {
+      error = e;
+    }
+    expect(error).to.be.instanceOf(UnauthorizedError);
+    // A token from before rotation has no family and no start either: it is not adopted into one.
+    const legacy = jwt.sign({ userId: 'u1', orgId: 'o1', scopes: ['token:refresh'] }, 'k', { expiresIn: '1h' });
+    let legacyError: unknown;
+    try {
+      await sessions.rotate(legacy, claimsOf(legacy));
+    } catch (e) {
+      legacyError = e;
+    }
+    expect(legacyError).to.be.instanceOf(UnauthorizedError);
+    expect(await store.get('o1', legacyFamilyId(legacy))).to.equal(null);
   });
 
   it('answers the token just replaced, within the grace, with the current token (a second tab)', async () => {
@@ -144,6 +190,8 @@ describe('refresh-token rotation with reuse detection', () => {
     expect(adopted.outcome).to.equal('adopted');
     expect(adopted.familyId).to.equal(legacyFamilyId(legacy));
     expect(claimsOf(adopted.refreshToken).exp).to.equal(claimsOf(legacy).exp);
+    // Adoption starts a family, not a session: the start of the session is the token's own.
+    expect(claimsOf(adopted.refreshToken).sst).to.equal(claimsOf(legacy).sst);
     expect(await store.get('o1', adopted.familyId)).to.include({ previousTokenId: LEGACY_TOKEN_ID });
 
     const second = await present(legacy);

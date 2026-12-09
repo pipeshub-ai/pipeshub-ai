@@ -141,6 +141,20 @@ def forbid_fence_in_payload(payload: dict) -> None:
         raise ValueError(f"a payload may not name {SCOPE_FENCE_FIELD}: the fenced write sets it")
 
 
+def split_metadata_keys(payload: dict) -> tuple[dict, dict]:
+    """``payload`` as (top-level keys, ``metadata.<key>`` keys without the
+    prefix): a dotted key of ``update_payload_by_ids`` merges into the nested
+    metadata, for stores that would otherwise take it literally."""
+    top: dict = {}
+    nested: dict = {}
+    for key, value in payload.items():
+        if isinstance(key, str) and key.startswith("metadata.") and "." not in key[len("metadata."):]:
+            nested[key[len("metadata."):]] = value
+        else:
+            top[key] = value
+    return top, nested
+
+
 def keep_org_in_overwrite(payload: dict, expr: FilterExpression) -> None:
     """An overwrite replaces the whole payload, so it carries ``metadata.orgId``; it must be the org the filter pins."""
     named, value = _org_in_payload(payload)

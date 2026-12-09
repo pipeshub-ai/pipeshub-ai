@@ -26,7 +26,9 @@ def _unwrap(producer):
     create_producer wraps the producer when laning is enabled, so a test
     about which broker was selected has to look through that.
     """
-    return getattr(producer, "inner", producer)
+    while hasattr(producer, "inner"):
+        producer = producer.inner
+    return producer
 
 
 

@@ -28,11 +28,19 @@ const STARTUP_LISTING_ATTEMPTS = 10;
 const STARTUP_LISTING_FIRST_DELAY_MS = 2_000;
 const STARTUP_LISTING_MAX_DELAY_MS = 30_000;
 
+const JOB_NAME_CONNECTOR_ID =
+  /-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+/** The connector id a crawl job name ends in, or null for a name without one. */
+export const connectorIdOfJobName = (name: string): string | null =>
+  JOB_NAME_CONNECTOR_ID.exec(name)?.[1] ?? null;
+
 export interface SweepSummary {
   checked: number;
   repaired: number;
   driftFixed: number;
   orphansRemoved: number;
+  deletedRemoved: number;
   errors: number;
   aborted: boolean;
   durationMs: number;
@@ -229,6 +237,7 @@ export class ConnectorScheduleSweepService {
       repaired: 0,
       driftFixed: 0,
       orphansRemoved: 0,
+      deletedRemoved: 0,
       errors: 0,
       aborted: false,
       durationMs: 0,
@@ -352,47 +361,59 @@ export class ConnectorScheduleSweepService {
       }
     }
 
-    if (listingPartial) {
-      // A failed config read omits that connector. Deleting its job would
-      // look the same as removing a real orphan.
+    // A failed config read omits that connector, and an empty list with live
+    // schedules is more likely a read failure than every connector being
+    // disabled: in both cases the listing cannot tell an orphan apart.
+    const listingTrusted =
+      !listingPartial && !(desired.length === 0 && snapshot.length > 0);
+    if (!listingTrusted) {
       this.logger.warn(
-        'Sweep connector list was partial; skipping orphan removal',
-        { schedules: snapshot.length },
+        'Sweep connector list was partial or empty; only schedules of deleted connectors are removed',
+        { schedules: snapshot.length, partial: listingPartial },
       );
-      return finish();
     }
 
-    if (desired.length === 0 && snapshot.length > 0) {
-      // An empty list with live schedules is more likely a read failure than
-      // every connector being disabled; disabling removes its job anyway.
-      this.logger.warn(
-        'Sweep got no scheduled connectors but schedules exist; skipping orphan removal',
-        { schedules: snapshot.length },
-      );
-      return finish();
-    }
+    const unexplained = snapshot.filter(
+      (r) =>
+        !desiredNames.has(r.name) &&
+        // A listed connector that failed before its job name was built is not in
+        // desiredNames; its live schedule would otherwise look like an orphan.
+        ![...failedConnectorIds].some((id) => r.name.endsWith(`-${id}`)),
+    );
+    const states = await this.connectorStates(
+      unexplained.map((r) => connectorIdOfJobName(r.name)),
+      summary,
+    );
 
-    for (const r of snapshot) {
-      // Cron schedules (no `every`) are never removed as orphans. A listed
-      // connector's cron job is still replaced, since its config says interval.
-      if (r.every == null || r.every === '') {
-        continue;
+    for (const r of unexplained) {
+      const connectorId = connectorIdOfJobName(r.name);
+      const state = connectorId ? states.get(connectorId) : undefined;
+      // Cron schedules (no `every`) of a connector that still exists are never
+      // removed as orphans. A listed connector's cron job is still replaced,
+      // since its config says interval.
+      const isInterval = r.every != null && r.every !== '';
+      let reason: 'deleted' | 'orphan' | null = null;
+      if (state?.missing === true || state?.deleting === true) {
+        reason = 'deleted';
+      } else if (state?.unreadable !== true && isInterval && listingTrusted) {
+        reason = 'orphan';
       }
-      if (desiredNames.has(r.name)) {
-        continue;
-      }
-      // A listed connector that failed before its job name was built is not in
-      // desiredNames; its live schedule would otherwise look like an orphan.
-      if ([...failedConnectorIds].some((id) => r.name.endsWith(`-${id}`))) {
-        continue;
-      }
+      if (reason === null) continue;
       try {
         await this.scheduler.removeRepeatableByKey(r.key);
-        summary.orphansRemoved++;
-        this.logger.warn('Sweep removed orphaned connector schedule', {
-          name: r.name,
-          key: r.key,
-        });
+        if (reason === 'deleted') {
+          summary.deletedRemoved++;
+          this.logger.warn('Sweep removed schedule of a deleted connector', {
+            name: r.name,
+            key: r.key,
+          });
+        } else {
+          summary.orphansRemoved++;
+          this.logger.warn('Sweep removed orphaned connector schedule', {
+            name: r.name,
+            key: r.key,
+          });
+        }
       } catch (error) {
         summary.errors++;
         this.logger.error('Sweep failed to remove orphaned schedule', {
@@ -403,6 +424,47 @@ export class ConnectorScheduleSweepService {
     }
 
     return finish();
+  }
+
+  /**
+   * Each connector's state as the connector service answers it by id. An id
+   * whose batch failed is left out, so its schedule is kept.
+   */
+  private async connectorStates(
+    ids: (string | null)[],
+    summary: SweepSummary,
+  ): Promise<Map<string, scheduledConnectorsClient.ScheduledConnectorRecord>> {
+    const unique = [...new Set(ids.filter((id): id is string => id !== null))];
+    const states = new Map<
+      string,
+      scheduledConnectorsClient.ScheduledConnectorRecord
+    >();
+    for (
+      let i = 0;
+      i < unique.length;
+      i += scheduledConnectorsClient.SCHEDULED_CONNECTORS_PAGE_SIZE
+    ) {
+      const batch = unique.slice(
+        i,
+        i + scheduledConnectorsClient.SCHEDULED_CONNECTORS_PAGE_SIZE,
+      );
+      try {
+        const { items } =
+          await scheduledConnectorsClient.fetchScheduledConnectorsPage(
+            this.appConfig,
+            1,
+            batch,
+          );
+        for (const item of items) states.set(item.connectorId, item);
+      } catch (error) {
+        summary.errors++;
+        this.logger.error(
+          'Sweep could not read connectors by id; their schedules are kept',
+          { connectors: batch.length, error },
+        );
+      }
+    }
+    return states;
   }
 
   async close(): Promise<void> {

@@ -23,6 +23,7 @@ from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from tests.support.log_capture import assert_text_free
 from tests.support.provider_errors import SENTINELS, openai_error, with_cause
 from tests.support.record_access import InMemoryRecordAccess
+from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -44,7 +45,7 @@ def _context(**extra: object) -> EntityAccessContext:
 
 @pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
-    monkeypatch.setattr(values, "_named_entities_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(values, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
     monkeypatch.setattr(values, "resolve_frontend_url", AsyncMock(return_value=None))
     context = AsyncMock(return_value=_context())
     monkeypatch.setattr(values, "load_entity_access_context", context)

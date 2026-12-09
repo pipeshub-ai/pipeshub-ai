@@ -80,17 +80,38 @@ a connected host):
 | `web-readers-gateway` | `nginx:1.27.5-alpine` |
 | `searxng` | `searxng/searxng:2026.9.30-a9d990033` |
 | `crawl4ai` | `unclecode/crawl4ai:0.9.4` |
-| `postgres` | `pipeshubai/postgres:18-2` (`PG_IMAGE`, `PG_MAJOR` and `PG_IMAGE_REV` set it; built from `deployment/docker-compose/postgres`) |
-| `pgbouncer` | `pipeshubai/postgres:18-2` (the same image) |
+| `postgres` | `pipeshubai/postgres:18-4` (`PG_IMAGE`, `PG_MAJOR` and `PG_IMAGE_REV` set it; built from `deployment/docker-compose/postgres`) |
+| `pgbouncer` | `pipeshubai/postgres:18-4` (the same image) |
 | `pipeshub-migrate` | `pipeshubai/pipeshub-migrate:latest` (`PIPESHUB_MIGRATE_IMAGE` and `IMAGE_TAG` set it; built from `backend/db/Dockerfile`) |
-| `postgres-exporter` | `quay.io/prometheuscommunity/postgres-exporter:v0.20.1@sha256:ac5ec343104fae0e2d84a27bb8d69b38430a11910c5382cad85d478d2bab713e` (`postgres-metrics` profile) |
-| `pgbouncer-exporter` | `quay.io/prometheuscommunity/pgbouncer-exporter:v0.12.1@sha256:30f31b6c2efdad3647f8182cc7c1a3a19e42bae5d17387694989f969371c230d` (`postgres-metrics` profile) |
+| `postgres-exporter` | `quay.io/prometheuscommunity/postgres-exporter:v0.20.1@sha256:ac5ec343104fae0e2d84a27bb8d69b38430a11910c5382cad85d478d2bab713e` (`postgres-metrics` profile, on by default with PostgreSQL) |
+| `pgbouncer-exporter` | `quay.io/prometheuscommunity/pgbouncer-exporter:v0.12.1@sha256:30f31b6c2efdad3647f8182cc7c1a3a19e42bae5d17387694989f969371c230d` (`postgres-metrics` profile, on by default with PostgreSQL) |
+| `local-llm` | `ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373` (`local-ai` profile; its model file is copied into `LOCAL_LLM_MODELS_DIR`, see `deployment/docker-compose/scripts/local-ai-model.sh`) |
 
 Only the services of your profile run (`slim` uses Neo4j and Redis; `full` adds ArangoDB, etcd and Kafka; web
 search is optional and needs the internet anyway). The PostgreSQL services run only under the `postgres` and `postgres-migrate` profiles, and Compose builds
 their two images (`pull_policy: build`), which needs the internet: build them on a connected host and `docker load` them
-under these names. The monitoring overlay takes `PROMETHEUS_IMAGE` and
+under these names. With PostgreSQL, the installer also turns on the `postgres-metrics` profile unless you run it with
+`PIPESHUB_PG_METRICS=off`, so mirror the two exporter images above as well, or turn the profile off. The monitoring overlay takes `PROMETHEUS_IMAGE` and
 `GRAFANA_IMAGE`.
+
+`local-llm` is named by digest, and `docker load` restores an image's tags, not the digest it was pulled by, on
+Docker's classic image store. So the offline host, and the connected host that saves the image, must use Docker's
+containerd image store (`docker info -f '{{.DriverStatus}}'` names the containerd snapshotter; [Docker: containerd
+image store](https://docs.docker.com/engine/storage/containerd/)). Save it under a tag and check the digest name on
+the offline host before you install:
+
+```bash
+# Connected host
+docker pull ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373
+docker tag ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373 \
+  ghcr.io/ggml-org/llama.cpp:pipeshub-local-llm
+docker save ghcr.io/ggml-org/llama.cpp:pipeshub-local-llm -o local-llm.tar
+# Offline host: the second command must print the image, not "No such image"
+docker load -i local-llm.tar
+docker image inspect -f '{{.Id}}' ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373
+```
+
+An image saved by its digest alone loads untagged, and the digest name does not find it.
 
 ### Helm
 
@@ -132,8 +153,11 @@ the bare name is no longer allowed; digest and binary pins still hold:
 | Qwen Code | `pxh-qwen-tools:0.26.5-ph7` |
 | DeepSeek Harness | `pxh-dsh-tools:0.2.2-rc.1-ph7` |
 
+Claude Code has one row per version this release accepts; you need the image of only the one your admin's
+`claude` binary is, and new conversations use the newest one present.
+
 On a connected host with the same CPU architecture, build each engine you will run
-(`deployment/sandbox-images/engine-build.sh KIND`; DeepSeek Harness's build also installs the npm tree of its pinned lock, so it needs the npm registry; Claude Code takes the admin's own binary with `--binary PATH`,
+(`deployment/sandbox-images/engine-build.sh KIND`; DeepSeek Harness's build also installs the npm tree of its pinned lock, so it needs the npm registry; Claude Code takes the admin's own binary with `--binary PATH`, or, on a host that already runs PipesHub (it needs that install's `.env`), with `./install.sh --add-claude-code PATH`, which checks the binary against the accepted versions first;
 and `--asset PATH` takes a release download you carried in), save them, and load them on the Docker host the
 broker uses:
 
@@ -166,8 +190,9 @@ installer says so and engine runs are refused.
 - **Chat and engine models.** Add an Ollama, LM Studio or OpenAI-compatible model in Workspace → **AI models**
   with its in-network address. The Model Gateway serves engines from the same configured models, so engines need
   no route out either.
-- **Embeddings.** The built-in embedding server (port 8002) runs `BAAI/bge-large-en-v1.5`. The `latest` image
-  carries it; the `slim` image downloads it on first use. Offline, use `latest`, or fill the `pipeshub_hf_cache`
+- **Embeddings.** With no embedding model saved, the built-in embedding server (port 8002) runs `BAAI/bge-large-en-v1.5`
+  (`BAAI/bge-m3` when `PIPESHUB_AI_MODE` is a Private mode; `python -m app.ai_mode.prefetch` fetches it). The `latest` image
+  carries bge-large; the `slim` image downloads it on first use. Offline, use `latest`, or fill the `pipeshub_hf_cache`
   volume on a connected host, then set `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` in `.env`.
 - **Document layout.** The image carries the layout model of the pdfplumber parser. Docling's own models (its
   layout model `docling-project/docling-layout-heron` and its table model `docling-project/docling-models`) are

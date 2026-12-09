@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Never
+import contextlib
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any, Never
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 import app.config.ai_models.providers  # noqa: F401  (registers the providers)
 from app.config.ai_models.registry import ai_model_registry
+from app.utils import (
+    embedding_response_adapter,  # bound to the real OpenAIEmbeddings before any test patches it
+)
 from app.utils.aimodels import (
     KEYLESS_PROVIDERS,
     NON_KEY_PROVIDERS,
@@ -166,9 +171,47 @@ def test_litellm_generator_never_gets_blank_key(server_credentials_refused) -> N
     assert mock_cls.call_args.kwargs["api_key"] == "not-needed"
 
 
+class _Recorder:
+    """What a stand-in embeddings class was built with."""
+
+    def __init__(self) -> None:
+        self.call_args = MagicMock()
+
+
+@contextmanager
+def _recording_openai_embeddings() -> Iterator[_Recorder]:
+    """Replace ``OpenAIEmbeddings`` with a real subclass that records its keyword arguments.
+
+    A subclass, not a mock, so ``isinstance(model, OpenAIEmbeddings)`` stays valid for any module that binds the name
+    while it is patched (the response adapter does, on its first import).
+    """
+    from langchain_openai.embeddings import OpenAIEmbeddings
+
+    recorder = _Recorder()
+
+    class _Recording(OpenAIEmbeddings):
+        def __init__(self, **kwargs: Any) -> None:  # noqa: ANN401
+            recorder.call_args.kwargs = kwargs
+            super().__init__(api_key="sk-recorded")  # a valid instance; nothing is sent
+
+    with patch("langchain_openai.embeddings.OpenAIEmbeddings", _Recording):
+        yield recorder
+
+
+def test_shared_adapter_binds_the_real_class_and_adapts_a_real_model_under_the_patch() -> None:
+    """A test patching ``OpenAIEmbeddings`` must not change what the shared adapter adapts."""
+    from langchain_openai.embeddings import OpenAIEmbeddings
+
+    real = OpenAIEmbeddings(api_key="sk-test")
+    assert "create" not in vars(real.client)
+    with _recording_openai_embeddings():
+        assert embedding_response_adapter.OpenAIEmbeddings is OpenAIEmbeddings
+        assert embedding_response_adapter.decode_embedding_responses(real) is real
+    assert "create" in vars(real.client)
+
+
 def test_litellm_embedding_never_gets_blank_key(server_credentials_refused) -> None:
-    with patch("langchain_openai.embeddings.OpenAIEmbeddings") as mock_cls:
-        mock_cls.return_value = MagicMock()
+    with _recording_openai_embeddings() as mock_cls:
         get_embedding_model(EmbeddingProvider.LITELLM_PROXY.value, _config(apiKey=""))
     assert mock_cls.call_args.kwargs["api_key"] == "not-needed"
 
@@ -469,6 +512,57 @@ def test_bedrock_no_keys_ambient_allowed_uses_default_chain() -> None:
     assert _bedrock({"region": "eu-west-1"}, allow_ambient=True).call_args.kwargs == {
         "region_name": "eu-west-1"
     }
+
+
+_VPCE = "https://vpce-0a1b2c3d.bedrock-runtime.eu-west-1.vpce.amazonaws.com"
+_KEYS = {"region": "eu-west-1", "awsAccessKeyId": "AK", "awsAccessSecretKey": "SK"}
+
+
+def test_bedrock_endpoint_url_reaches_a_real_botocore_client() -> None:
+    from app.utils.aimodels import _create_bedrock_client
+
+    client = _create_bedrock_client({**_KEYS, "endpoint_url": f" {_VPCE} "}, allow_ambient=False)
+    assert client.meta.endpoint_url == _VPCE
+
+
+@pytest.mark.parametrize("value", [None, "", "   ", "absent"])
+def test_bedrock_without_endpoint_url_keeps_the_regional_endpoint(value) -> None:
+    from app.utils.aimodels import _create_bedrock_client
+
+    config = dict(_KEYS) if value == "absent" else {**_KEYS, "endpoint_url": value}
+    client = _create_bedrock_client(config, allow_ambient=False)
+    assert client.meta.endpoint_url == "https://bedrock-runtime.eu-west-1.amazonaws.com"
+
+
+def test_bedrock_endpoint_url_is_not_applied_to_the_control_plane_client() -> None:
+    from app.utils.aimodels import _create_bedrock_client
+
+    client = _create_bedrock_client(
+        {**_KEYS, "endpoint_url": _VPCE}, allow_ambient=False, service_name="bedrock"
+    )
+    assert client.meta.endpoint_url == "https://bedrock.eu-west-1.amazonaws.com"
+
+
+def test_bedrock_endpoint_url_must_pass_the_endpoint_guard() -> None:
+    from app.utils.aimodels import _create_bedrock_client
+
+    with pytest.raises(ValueError, match="never allowed"):
+        _create_bedrock_client(
+            {**_KEYS, "endpoint_url": "http://169.254.169.254/latest"}, allow_ambient=False
+        )
+
+
+def test_bedrock_embedding_model_passes_endpoint_url_to_the_client() -> None:
+    from app.utils import aimodels
+
+    config = {"configuration": {**_KEYS, "endpoint_url": _VPCE, "model": "cohere.embed-multilingual-v3"}}
+    with patch.object(aimodels, "_create_bedrock_client", return_value=MagicMock()) as made, patch(
+        "langchain_aws.BedrockEmbeddings", MagicMock()
+    ):
+        # Only the client the factory asked for matters here, not what the mocked SDK does next.
+        with contextlib.suppress(Exception):
+            aimodels.get_embedding_model("bedrock", config, "cohere.embed-multilingual-v3")
+    assert made.call_args.args[0]["endpoint_url"] == _VPCE
 
 
 def test_bedrock_no_keys_ambient_refused_raises() -> None:
@@ -780,8 +874,7 @@ def test_refused_openai_chat_and_embedding_off_openai_never_get_none(server_cred
         chat.return_value = MagicMock()
         get_generator_model("openAI", _config(apiKey=None, endpoint=_PROXY))
     assert chat.call_args.kwargs["api_key"] == "not-needed"
-    with patch("langchain_openai.embeddings.OpenAIEmbeddings") as emb:
-        emb.return_value = MagicMock()
+    with _recording_openai_embeddings() as emb:
         get_embedding_model("openAI", _config(apiKey=None, endpoint=_PROXY))
     assert emb.call_args.kwargs["api_key"] == "not-needed"
 

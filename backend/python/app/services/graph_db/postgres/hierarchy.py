@@ -20,6 +20,7 @@ from app.services.graph_db.common.utils import (
     deleted_record_taxonomy_refs,
     select_canonical_chain_names,
 )
+from app.services.graph_db.copy_fence import CopyFenceError
 from app.services.graph_db.postgres.base import (
     _VALIDATOR,
     PgBase,
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from app.core.db import Tx
+    from app.services.graph_db.copy_fence import CopyFence
 
 _ORG_FIELD = "orgId"  # the org property of a graph document
 _EDGE_COLLS = sorted({*EDGE_COLLECTION_TO_RELATIONSHIP, CollectionNames.RECORD_LINKS.value, CollectionNames.INTER_CATEGORY_RELATIONS.value})
@@ -168,23 +170,39 @@ class HierarchyMixin(PgBase):
             ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO NOTHING""", org, collection, _j(list(rows.values())),
                                             *_target_columns(lock_grants)), transaction, write=True)
 
-    async def copy_document_relationships(self, source_key: str, target_key: str, transaction: str | None = None) -> bool:
-        """Copy a record's taxonomy edges (departments, categories, languages, topics) to another record; an edge the target has stays."""
+    async def copy_document_relationships(
+        self, source_key: str, target_key: str, transaction: str | None = None, *, fence: CopyFence | None = None
+    ) -> bool:
+        """Copy a record's taxonomy edges (departments, categories, languages, topics) to another record; an edge the target has stays.
+
+        With ``fence`` both records are read ``FOR SHARE`` in the same transaction as the copy, so neither can move to another revision until the
+        edges are written; a record on another revision writes nothing and returns False."""
         org = current_org_id()
         try:
-            if not await self._q(lambda tx: tx.fetchval("/* pipeshub:graph.copy_document_relationships_target */ SELECT EXISTS (SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = $2)", org, target_key), transaction):
-                return False        # as the Neo4j provider, which matches both ends: a missing target gets nothing
             colls = [c for c in RECORD_ENRICHMENT_EDGE_COLLECTIONS if c != CollectionNames.MENTIONS_ENTITY.value]
-            await self._q(lambda tx: tx.execute("""/* pipeshub:graph.copy_document_relationships */ INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
-                SELECT s.org_id, s.coll, 'records', $3, s.to_coll, s.to_id, s.ekey,
-                       jsonb_strip_nulls(jsonb_build_object('createdAtTimestamp', coalesce(s.doc->'createdAtTimestamp', to_jsonb($4::bigint)),
-                                                            'extractedName', s.doc->'extractedName', 'extractedNames', s.doc->'extractedNames'))
-                FROM graph.edges s WHERE s.org_id = $1 AND s.coll = ANY($2::text[]) AND s.from_coll = 'records' AND s.from_id = $5
-                  AND EXISTS (SELECT 1 FROM graph.nodes d WHERE d.org_id = $1 AND d.coll = 'records' AND d.id = $3)
-                  AND NOT EXISTS (SELECT 1 FROM graph.edges t WHERE t.org_id = s.org_id AND t.coll = s.coll AND t.from_id = $3 AND t.to_id = s.to_id)
-                ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO NOTHING""", org, colls, target_key, get_epoch_timestamp_in_ms(), source_key),
-                           transaction, write=True)
-            return True
+
+            async def go(tx: Tx) -> bool:
+                if fence is None:
+                    if not await tx.fetchval("/* pipeshub:graph.copy_document_relationships_target */ SELECT EXISTS (SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = $2)", org, target_key):
+                        return False        # as the Neo4j provider, which matches both ends: a missing target gets nothing
+                else:
+                    held = {r["id"]: r["rev"] for r in await tx.fetch("""/* pipeshub:graph.copy_document_relationships_fence */ SELECT id, coalesce(doc->>'contentRev', '') AS rev
+                        FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[]) ORDER BY id FOR SHARE""", org, [source_key, target_key])}
+                    if held.get(source_key) != fence.source_rev or held.get(target_key) != fence.target_rev:
+                        raise CopyFenceError(f"record {target_key} or its source is no longer on the revision the copy was read against")
+                await tx.execute("""/* pipeshub:graph.copy_document_relationships */ INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+                    SELECT s.org_id, s.coll, 'records', $3, s.to_coll, s.to_id, s.ekey,
+                           jsonb_strip_nulls(jsonb_build_object('createdAtTimestamp', coalesce(s.doc->'createdAtTimestamp', to_jsonb($4::bigint)),
+                                                                'extractedName', s.doc->'extractedName', 'extractedNames', s.doc->'extractedNames'))
+                    FROM graph.edges s WHERE s.org_id = $1 AND s.coll = ANY($2::text[]) AND s.from_coll = 'records' AND s.from_id = $5
+                      AND EXISTS (SELECT 1 FROM graph.nodes d WHERE d.org_id = $1 AND d.coll = 'records' AND d.id = $3)
+                      AND NOT EXISTS (SELECT 1 FROM graph.edges t WHERE t.org_id = s.org_id AND t.coll = s.coll AND t.from_id = $3 AND t.to_id = s.to_id)
+                    ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO NOTHING""", org, colls, target_key, get_epoch_timestamp_in_ms(), source_key)
+                return True
+
+            return bool(await self._q(go, transaction, write=True))
+        except CopyFenceError:
+            raise
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="copy_document_relationships")
@@ -657,12 +675,15 @@ _COLL_OF_CODE = {1: "apps", 2: "recordGroups", 3: "records"}
 
 
 class HubMixin(PgBase):
-    async def get_knowledge_hub_filter_options(self, user_key: str, org_id: str, transaction: str | None = None) -> dict[str, list[dict[str, Any]]]:
+    async def get_knowledge_hub_filter_options(self, user_key: str, org_id: str, transaction: str | None = None, *,
+                                               raise_on_error: bool = False) -> dict[str, list[dict[str, Any]]]:
         """The connector apps the user passes the gate for (a collection is not one), by name. An unreadable gate lists none."""
         org = current_org_id()
         try:
             apps = await self.get_gated_apps(user_key, org_id, transaction=transaction) if org_id == org else []
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_knowledge_hub_filter_options")
             return {"apps": []}
@@ -834,7 +855,7 @@ class HubMixin(PgBase):
                 mine = kb and a.get("createdBy") is not None and a["createdBy"] in (u.get("userId"), u.get("id"))
                 rows.append({"id": a["id"], "name": a.get("name"), "nodeType": "app", "parentId": None, "parentType": None, "parentName": None, "parentIsInternal": False,
                              "origin": "COLLECTION" if kb else "CONNECTOR", "connector": a.get("type"), "connectorId": a["id"], "recordType": None, "recordGroupType": None,
-                             "indexingStatus": None, "reason": None, "createdAt": _kh_date(a, "sourceCreatedAtTimestamp", "createdAtTimestamp"),
+                             "indexingStatus": None, "reason": None, "uploadedBy": None, "createdAt": _kh_date(a, "sourceCreatedAtTimestamp", "createdAtTimestamp"),
                              "updatedAt": _kh_date(a, "sourceLastModifiedTimestamp", "updatedAtTimestamp"), "sizeInBytes": None, "mimeType": None, "extension": None,
                              "webUrl": f"/app/{a['id']}", "sharingStatus": "personal" if mine else "shared" if kb else a.get("scope") or "personal",
                              "isInternal": bool(a.get("isInternal")), "isPlaceholder": False,

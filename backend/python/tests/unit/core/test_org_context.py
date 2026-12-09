@@ -1,6 +1,7 @@
 """OrgContext primitives: binding rules, fail-closed access, explicit task propagation."""
 
 import asyncio
+import contextvars
 
 import pytest
 
@@ -80,6 +81,17 @@ async def test_context_flows_into_child_tasks_only_when_explicit() -> None:
         assert await spawn_in_request(read()) == "org_a"
         with pytest.raises(MissingOrgContext):
             await spawn_detached(read())
+
+
+async def test_child_work_can_run_in_the_request_context_captured_earlier() -> None:
+    async def read() -> str:
+        return current().org_id
+
+    with bind(_ctx("org_a")):
+        captured = contextvars.copy_context()
+    with bind(_ctx("org_b")):  # the caller is another request: the task still runs as the one it belongs to
+        assert await spawn_in_request(read(), context=captured) == "org_a"
+        assert await spawn_in_request(read()) == "org_b"
 
 
 class _LazyClient:

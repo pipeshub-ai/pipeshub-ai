@@ -17,6 +17,7 @@ import pytest
 import app.modules.retrieval.selection_scope as selection_scope
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from tests.support.agent_versions import versions_beside
+from tests.support.ai_mode_config import resolver_ready
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
@@ -69,7 +70,7 @@ def _services(
     graph.get_user_by_user_id = AsyncMock(side_effect=lambda user_id, **_: users.get(user_id))
     graph.get_user_connector_instances = AsyncMock(return_value=[{"_key": "jira-1", "scope": "team"}])
 
-    async def _role(kb_id: str, user: str) -> str | None:
+    async def _role(kb_id: str, user: str, **_: object) -> str | None:
         return (roles or {}).get((kb_id, user))
 
     graph.get_user_kb_permission = AsyncMock(side_effect=_role)
@@ -77,7 +78,7 @@ def _services(
         "graph_provider": graph,
         "retrieval_service": MagicMock(),
         "reranker_service": MagicMock(),
-        "config_service": AsyncMock(),
+        "config_service": resolver_ready(AsyncMock()),
         "logger": logging.getLogger("agent-route-test"),
     }
 

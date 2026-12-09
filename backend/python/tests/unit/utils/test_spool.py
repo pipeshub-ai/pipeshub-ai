@@ -37,6 +37,8 @@ def spawn_dying_owner(root: str) -> str:
     """A real second process that makes a run with a file in it, then ends without cleaning up."""
     code = (
         "import os, sys\n"
+        "import app.utils.spool as sp\n"
+        "sp._free_bytes = lambda _root: 10**13\n"  # the child does not depend on the real free space either
         "from app.utils.spool import RecordSpool\n"
         f"s = RecordSpool({root!r})\n"
         "h = s.open_handle(10)\n"
@@ -455,3 +457,340 @@ def test_a_body_that_outgrows_its_reservation_in_a_small_budget_takes_what_is_le
     assert handle.reserved <= 1000 and handle.size == 100
     handle.release()
     spool.close()
+
+
+GIB_ = 1024 ** 3
+
+
+def test_a_sweep_counts_only_the_directories_it_removed(root, monkeypatch) -> None:
+    """A directory that cannot be removed stays and is not counted; one another sweeper removed first is benign and
+    not counted either. Kills: counting every doomed directory (the log said a leftover was gone that was not)."""
+    if os.geteuid() == 0:
+        pytest.skip("root can remove a directory whatever its mode")
+    live = sp.RecordSpool(root)
+    stuck = spawn_dying_owner(root)
+    age(stuck, sp.RECORD_FLOOR_S + 5)
+    os.chmod(stuck, 0o500)  # its files cannot be unlinked
+    try:
+        assert live.sweep() == 0 and os.path.isdir(stuck)
+    finally:
+        os.chmod(stuck, 0o700)
+    assert live.sweep() == 1 and not os.path.exists(stuck)  # removable now: counted once
+    # Another sweeper wins the race for the next one: the directory is gone before this call removes it.
+    other = spawn_dying_owner(root)
+    age(other, sp.RECORD_FLOOR_S + 5)
+    real = sp.shutil.rmtree
+
+    def raced(path: str, **kw: object) -> None:
+        real(path)
+        real(path, **kw)
+
+    monkeypatch.setattr(sp.shutil, "rmtree", raced)
+    assert live.sweep() == 0 and not os.path.exists(other)
+    live.close()
+
+
+def test_the_sweep_counts_a_directory_it_removes(root) -> None:
+    live = sp.RecordSpool(root)
+    dead = spawn_dying_owner(root)
+    age(dead, sp.RECORD_FLOOR_S + 5)
+    assert live.sweep() == 1 and not os.path.exists(dead)
+    live.close()
+
+
+_HOLDER = (
+    "import os, sys\n"
+    "import app.utils.spool as sp\n"
+    "sp._free_bytes = lambda _root: 3 * 1024 ** 3\n"
+    "s = sp.RecordSpool(sys.argv[1], budget_bytes=8 * 1024 ** 3)\n"
+    "h = s.open_handle(768 * 1024 ** 2)\n"
+    "print('granted', flush=True)\n"
+    "sys.stdin.readline()\n"
+)
+
+
+def test_a_second_process_on_the_same_volume_counts_the_first_ones_grant(root, monkeypatch) -> None:
+    """Two instances, one volume with 3 GiB free: the first (a real process) is granted 768 MiB, so the second's
+    768 MiB would draw on the same free space and is refused. Once the first ends its grant no longer counts.
+    Kills: counting only this instance's own grants."""
+    monkeypatch.setattr(sp, "_free_bytes", lambda _r: 3 * GIB_)
+    mine = sp.RecordSpool(root, budget_bytes=8 * GIB_)
+    holder = subprocess.Popen(
+        [sys.executable, "-c", _HOLDER, root], cwd=BACKEND_ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    )
+    try:
+        assert holder.stdout.readline().strip() == "granted"
+        with pytest.raises(sp.SpoolBudgetFull, match="free-space reserve"):
+            mine.open_handle(768 * 1024 ** 2)
+        assert mine.reserved_bytes == 0
+    finally:
+        holder.communicate("\n", timeout=30)
+    mine.open_handle(768 * 1024 ** 2).release()  # the owner is gone: its grant is skipped, not counted
+    mine.close()
+
+
+def test_a_dead_run_or_a_live_run_with_no_grant_yet_counts_nothing(root, monkeypatch) -> None:
+    monkeypatch.setattr(sp, "_free_bytes", lambda _r: 3 * GIB_)
+    mine = sp.RecordSpool(root, budget_bytes=8 * GIB_)
+    dead = spawn_dying_owner(root)
+    Path(dead, sp.GRANT).write_text(str(2 * GIB_))   # a dead run's file, however large
+    other = sp.RecordSpool(root, budget_bytes=GIB_)  # a live run that has not reserved yet: no file at all
+    with __import__("contextlib").suppress(FileNotFoundError):
+        os.unlink(os.path.join(other.dir, sp.GRANT))
+    assert mine._others_outstanding() == 0
+    mine.open_handle(768 * 1024 ** 2).release()
+    for each in (mine, other):
+        each.close()
+
+
+@pytest.mark.parametrize("fault", ["not a number", "unreadable", "probe"])
+def test_a_live_run_whose_grant_cannot_be_read_makes_admission_wait(root, monkeypatch, fault) -> None:
+    """A live run's grant this check cannot read may hold the very room asked for: admission waits (SpoolBudgetFull)
+    instead of counting it as zero. Kills: skipping an unreadable live grant."""
+    monkeypatch.setattr(sp, "_free_bytes", lambda _r: 3 * GIB_)
+    mine = sp.RecordSpool(root, budget_bytes=8 * GIB_)
+    other = sp.RecordSpool(root, budget_bytes=GIB_)
+    grant = Path(other.dir, sp.GRANT)
+    if fault == "not a number":
+        grant.write_text("not a number")
+    elif fault == "unreadable":
+        grant.write_text("100")
+        real_open = open
+
+        def failing_open(path, *a, **k):  # noqa: ANN202
+            if str(path) == str(grant):
+                raise PermissionError(13, "Permission denied")
+            return real_open(path, *a, **k)
+
+        monkeypatch.setattr("builtins.open", failing_open)
+    else:
+        monkeypatch.setattr(sp, "owner_state", lambda path: "error" if path == other.dir else "alive")
+    with pytest.raises(sp.SpoolBudgetFull, match="grant|lock"):
+        mine.open_handle(1024)
+    assert mine.reserved_bytes == 0
+    monkeypatch.undo()
+    for each in (mine, other):
+        each.close()
+
+def test_the_grant_file_follows_reserve_give_back_and_every_step_of_writes(root, monkeypatch) -> None:
+    monkeypatch.setattr(sp, "GROW_STEP_BYTES", 100)
+    spool = sp.RecordSpool(root, budget_bytes=10_000)
+    grant = Path(spool.dir, sp.GRANT)
+    handle = spool.open_handle(500)
+    assert grant.read_text() == "500"
+    handle.write(b"x" * 99)
+    assert grant.read_text() == "500"          # between refreshes it overstates: safe
+    handle.write(b"x" * 1)
+    assert grant.read_text() == "400"          # a step of writes refreshed it
+    handle.release()
+    assert grant.read_text() == "0"
+    spool.close()
+
+
+def test_a_growth_step_that_does_not_fit_is_retried_with_what_the_body_needs(root, monkeypatch) -> None:
+    """40 MiB above the reserve: the 64 MiB growth step is refused but the 20 MiB body fits.
+    Kills: raising on the refused step."""
+    mib = 1024 ** 2
+    monkeypatch.setattr(sp, "_free_bytes", lambda _r: sp.FREE_RESERVE_BYTES + 40 * mib)
+    spool = sp.RecordSpool(root, budget_bytes=10 * GIB_)
+    handle = spool.open_handle(16 * mib)
+    for _ in range(5):
+        handle.write(b"z" * (4 * mib))     # 20 MiB in all: the 5th write grows past the 16 MiB reserved
+    assert handle.size == 20 * mib and handle.reserved >= 20 * mib
+    handle.release()
+    spool.close()
+
+
+def test_the_larger_growth_step_is_kept_when_it_fits(root, monkeypatch) -> None:
+    mib = 1024 ** 2
+    spool = sp.RecordSpool(root, budget_bytes=10 * GIB_)
+    handle = spool.open_handle(mib)
+    handle.write(b"z" * (2 * mib))
+    assert handle.reserved == mib + sp.GROW_STEP_BYTES
+    handle.release()
+    spool.close()
+
+
+async def test_an_unknown_length_body_with_little_room_still_spools(root, monkeypatch) -> None:
+    """8 MiB above the reserve: the 16 MiB first reservation is refused but the 6 MiB already buffered fits.
+    Kills: asking only for the threshold (a body that would have fit waited)."""
+    mib = 1024 ** 2
+    monkeypatch.setattr(sp, "_free_bytes", lambda _r: sp.FREE_RESERVE_BYTES + 8 * mib)
+    spool = sp.RecordSpool(root, budget_bytes=10 * GIB_)
+    sp.set_record_spool(spool)
+    sink = sp.BodySink(threshold=16 * mib)
+    try:
+        await sink.begin(None)
+        await sink.write(b"q" * (6 * mib))
+        assert sink.handle is not None and sink.handle.reserved == 6 * mib
+        out = sink.finish()
+        assert isinstance(out, sp.SpoolHandle) and out.size == 6 * mib
+        out.release()
+    finally:
+        sink.discard()
+        spool.stop_sweeper()
+        sp.set_record_spool(None)
+        spool.close()
+        sp.reset_counters()
+
+
+async def test_a_first_open_refused_for_room_still_starts_the_sweeper(root) -> None:
+    """A dead run younger than the floor can hold the room, so the first open may be refused; the periodic sweep
+    must already be running by then. Kills: starting the sweeper only after a successful open."""
+    spool = sp.RecordSpool(root, budget_bytes=1000)
+    spool.reserve(950)  # the room another run holds
+    sp.set_record_spool(spool)
+    sink = sp.BodySink(threshold=5)
+    try:
+        with pytest.raises(sp.SpoolFull):
+            await sink.begin(100)
+        assert spool._sweeper is not None and not spool._sweeper.done()
+        task = spool._sweeper
+        spool.ensure_sweeper()
+        assert spool._sweeper is task        # idempotent
+    finally:
+        sink.discard()
+        spool.stop_sweeper()
+        sp.set_record_spool(None)
+        spool.close()
+        sp.reset_counters()
+
+
+def test_a_write_that_lands_between_the_two_reads_is_never_missed(root, monkeypatch) -> None:
+    """Another run writes W bytes and shrinks its grant by W while this one admits. The others' grants are read
+    before the free space, so the write is counted twice (refused, safe) or once, never neither.
+    Kills: sampling the free space first (the grant is read after it shrank, the free space before it fell)."""
+    monkeypatch.setattr(sp, "FREE_RESERVE_BYTES", 100)
+    spool = sp.RecordSpool(root, budget_bytes=10_000)
+    state = {"free": 1000, "other_grant": 500, "landed": False}
+
+    def land_the_write() -> None:
+        if not state["landed"]:      # the other run's 400 bytes reach the volume, then its grant shrinks
+            state["landed"] = True
+            state["free"] -= 400
+            state["other_grant"] -= 400
+
+    def free_bytes(_r: str) -> int:
+        value = state["free"]
+        land_the_write()
+        return value
+
+    def others() -> int:
+        value = state["other_grant"]
+        land_the_write()
+        return value
+
+    monkeypatch.setattr(sp, "_free_bytes", free_bytes)
+    monkeypatch.setattr(spool, "_others_outstanding", others)
+    # True room after the write: 600 free - 100 grant left - 100 reserve = 400; a 450 request must be refused.
+    with pytest.raises(sp.SpoolBudgetFull):
+        spool.reserve(450)
+    assert spool.reserved_bytes == 0
+    spool.close()
+
+
+@pytest.mark.parametrize(("code", "expected"), [(errno.EACCES, sp.SpoolUnavailable), (errno.ENOSPC, sp.SpoolFull)])
+def test_a_grant_that_cannot_be_published_is_not_granted(root, monkeypatch, code, expected) -> None:
+    """The other runs see this run's room only through its grant file: an increase that cannot be written would let
+    them grant the same space. Kills: logging the failure and keeping the reservation."""
+    spool = sp.RecordSpool(root, budget_bytes=10 * GIB)
+    real_replace = os.replace
+
+    def failing_replace(src: str, dst: str) -> None:
+        if dst.endswith(sp.GRANT):
+            raise OSError(code, os.strerror(code))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(sp.os, "replace", failing_replace)
+    with pytest.raises(expected):
+        spool.reserve(1024)
+    assert spool.reserved_bytes == 0
+    monkeypatch.setattr(sp.os, "replace", real_replace)
+    spool.reserve(1024)              # published again, granted again
+    assert spool.reserved_bytes == 1024
+    spool.close()
+
+
+def _grant_writes_fail(monkeypatch) -> None:
+    real_replace = os.replace
+
+    def failing_replace(src: str, dst: str) -> None:
+        if dst.endswith(sp.GRANT):
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(sp.os, "replace", failing_replace)
+
+
+def test_a_shrink_that_could_not_be_written_is_written_again_once_the_volume_recovers(root, monkeypatch) -> None:
+    """The file keeps overstating after a failed shrink (safe), and the retry puts the true figure back.
+    Kills: a shrink failure that is only logged, so an idle owner keeps the other runs' admissions waiting."""
+    spool = sp.RecordSpool(root, budget_bytes=10 * GIB)
+    grant = Path(spool.dir, sp.GRANT)
+    handle = spool.open_handle(768)
+    assert grant.read_text() == "768"
+    _grant_writes_fail(monkeypatch)
+    handle.release()
+    assert grant.read_text() == "768"        # overstates: never lets another run grant the same room
+    assert spool.retry_stale_grant() is True  # still failing: still stale
+    monkeypatch.undo()
+    assert spool.retry_stale_grant() is False
+    assert grant.read_text() == "0"
+    assert spool.retry_stale_grant() is False  # nothing to do
+    spool.close()
+
+
+async def test_the_sweep_task_rewrites_a_stale_grant_while_the_owner_is_idle(root, monkeypatch) -> None:
+    """Nothing else publishes for an owner with no reservations: the sweep task does, within GRANT_RETRY_S, without
+    waiting for the next sweep. Kills: retrying only on the owner's next reserve or release."""
+    from tests.support.eventually import until
+
+    monkeypatch.setattr(sp, "GRANT_RETRY_S", 0.01)
+    real_replace = os.replace
+    spool = sp.RecordSpool(root, budget_bytes=10 * GIB)
+    grant = Path(spool.dir, sp.GRANT)
+    handle = spool.open_handle(768)
+    sweeps: list[int] = []
+    monkeypatch.setattr(spool, "sweep", lambda: sweeps.append(1) or 0)
+    _grant_writes_fail(monkeypatch)
+    handle.release()
+    assert grant.read_text() == "768"
+    spool.ensure_sweeper(interval_s=3600.0)
+    try:
+        assert await until(lambda: len(sweeps) == 1)
+        monkeypatch.setattr(sp.os, "replace", real_replace)
+        assert await until(lambda: grant.read_text() == "0")
+        assert len(sweeps) == 1, "the retry does not sweep again before the interval"
+    finally:
+        spool.stop_sweeper()
+        spool.close()
+
+
+@pytest.mark.parametrize(("error", "waits"), [(PermissionError(13, "Permission denied"), True),
+                                              (FileNotFoundError(2, "No such file"), False)])
+def test_a_run_entry_that_cannot_be_inspected_makes_admission_wait_unless_it_is_gone(root, monkeypatch, error, waits) -> None:
+    """A run directory whose type cannot be read may be a live run with a grant: admission waits. One removed since the
+    listing holds nothing. Kills: skipping every entry whose ``is_dir`` raises."""
+    monkeypatch.setattr(sp, "_free_bytes", lambda _r: 3 * GIB_)
+    mine = sp.RecordSpool(root, budget_bytes=8 * GIB_)
+    real_scandir = os.scandir
+
+    class Uninspectable:
+        name = f"{sp.RUN_PREFIX}ghost"
+        path = os.path.join(root, f"{sp.RUN_PREFIX}ghost")
+
+        def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+            raise error
+
+    def scandir(path):  # noqa: ANN202
+        return [*list(real_scandir(path)), Uninspectable()] if str(path) == str(mine.root) else real_scandir(path)
+
+    monkeypatch.setattr(sp.os, "scandir", scandir)
+    if waits:
+        with pytest.raises(sp.SpoolBudgetFull, match="cannot be inspected"):
+            mine.open_handle(1024)
+    else:
+        mine.open_handle(1024).release()
+    monkeypatch.undo()
+    mine.close()
+

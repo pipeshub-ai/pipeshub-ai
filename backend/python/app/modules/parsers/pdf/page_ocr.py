@@ -2,32 +2,45 @@
 
 The whole-document OCR check answers for a document, so a page whose text is drawn as outlines (a
 schedule, a chart with its labels) inside a document that is otherwise text is never read: it has
-about as many characters as a page number and thousands of curves. ``ocr_textless_pages`` finds those
-pages (``pdf_inspection.textless_pages``), reads only them with the configured VLM OCR and replaces
+about as many characters as a page number and thousands of curves. ``plan_page_ocr`` finds those
+pages (``pdf_inspection.textless_pages``), and ``PageOcrPlan.apply`` reads only them with the configured VLM OCR and replaces
 each page's text regions with the OCR text (pictures stay), so page order, page numbers and every other page stay as they were.
 """
 from __future__ import annotations
 
+import logging
 import re
-from typing import TYPE_CHECKING, Any, Optional
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
 
 from app.config.constants.ai_models import OCRProvider
 from app.config.constants.service import config_node_constants
-from app.exceptions.indexing_exceptions import AISettingsUnavailableError
-from app.modules.parsers import parse_pool
+from app.exceptions.indexing_exceptions import (
+    AISettingsUnavailableError,
+    MultimodalModelNotConfiguredError,
+)
+from app.modules.parsers import parse_pool, worker_deaths
 from app.modules.parsers.pdf.ocr_handler import OCRHandler
 from app.modules.parsers.pdf.opencv_layout_analyzer import (
     LayoutRegion,
     LayoutRegionType,
 )
-from app.modules.parsers.pdf.pdf_inspection import extract_pages, textless_pages
+from app.modules.parsers.pdf.pdf_inspection import (
+    TextlessScan,
+    extract_pages,
+    textless_pages,
+)
+from app.services.paid_cache.orphan import RecordGone
 from app.services.resource_governor.kinds import ParseKind
+from app.telemetry.modules.page_ocr_metrics import PAGES_UNREAD
+from app.utils import error_class
 from app.utils.aimodels import is_multimodal_llm
 from app.utils.env_config import env_int
+from app.utils.llm import LLMUnavailableError
+from app.utils.logging_fields import log_event
+from app.utils.spool import SpoolHandle
 
 if TYPE_CHECKING:
-    import logging
-
     from app.config.configuration_service import ConfigurationService
     from app.modules.parsers.pdf.layout_pages import ParsedPageData
 
@@ -37,16 +50,54 @@ DEFAULT_PAGE_OCR_MAX_PAGES = 25
 
 _PARAGRAPH_SPLIT_RE = re.compile(r"\n\s*\n")
 
+# Pages left as parsed, by why. Each page is counted once, under the first cause in this order that applies to it.
+_UNREAD_CAUSES = ("over_cap", "unreadable", "refused", "no_model", "error", "uninspectable")
 
-def _must_propagate(error: Exception) -> bool:
+
+@dataclass(frozen=True)
+class PdfPagesParsed:
+    """The layout parse of a PDF, with the textless pages read by OCR."""
+
+    pages: list[ParsedPageData]
+    # Pages whose text now comes from OCR (fully or partly); [] when none.
+    ocr_pages: list[int] = field(default_factory=list)
+    # Qualifying or uninspectable pages not (fully) read; [] when none. A partly read page is in both lists.
+    unread_pages: list[int] = field(default_factory=list)
+    # The search for these pages was itself contained or could not count the file's characters.
+    detection_failed: bool = False
+
+
+def must_propagate(error: Exception) -> bool:
     """True for the errors that send the record back instead of indexing it without these pages.
 
-    A settings store that did not answer, a parse the pool gave up on, and a parse that waited out its
-    slot are all retried; nothing has been indexed yet, so the pages are read on the next attempt.
+    A settings store that did not answer, a provider that is down, a parse the pool gave up on, a parse that waited out
+    its slot and a record that was deleted are all dealt with by the caller; nothing has been indexed yet, so the pages
+    are read on the next attempt. A page the model refuses is not one of them: that page is listed, the others are read.
     """
     from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
 
-    return isinstance(error, (AISettingsUnavailableError, parse_pool.ParseAbandonedError, RequeueWithoutAttempt))
+    return isinstance(
+        error,
+        (
+            AISettingsUnavailableError,
+            parse_pool.ParseAbandonedError,
+            RequeueWithoutAttempt,
+            LLMUnavailableError,
+            RecordGone,
+        ),
+    )
+
+
+def _textless_pages_of_file(path: str, max_pages: int) -> TextlessScan:
+    """``textless_pages`` of a file on disk, read in the worker (the job carries the path, not the file)."""
+    with open(path, "rb") as f:
+        return textless_pages(f.read(), max_pages)
+
+
+def _extract_pages_of_file(path: str, page_numbers: list[int]) -> bytes:
+    """``extract_pages`` of a file on disk, read in the worker."""
+    with open(path, "rb") as f:
+        return extract_pages(f.read(), page_numbers)
 
 
 def page_ocr_max_pages() -> int:
@@ -86,8 +137,10 @@ def _with_ocr_text(regions: list[LayoutRegion], text_regions: list[LayoutRegion]
     return kept
 
 
-async def _vlm_ocr_handler(config: ConfigurationService, logger: logging.Logger) -> Optional[OCRHandler]:
+async def _vlm_ocr_handler(config: ConfigurationService, logger: logging.Logger) -> OCRHandler | None:
     """The VLM OCR handler the OCR route would use, or None when no OCR provider or multimodal model is set.
+
+    It keeps reading the other pages when the model refuses one (``contain_page_refusals``).
 
     Raises ``AISettingsUnavailableError`` when the settings store does not answer, as the OCR route does.
     """
@@ -106,70 +159,185 @@ async def _vlm_ocr_handler(config: ConfigurationService, logger: logging.Logger)
         configured = any(is_multimodal_llm(c) for c in ai_models.get("llm") or [])
     if not configured:
         return None
-    return OCRHandler(logger, OCRProvider.VLM_OCR.value, config=config)
+    return OCRHandler(logger, OCRProvider.VLM_OCR.value, config=config, contain_page_refusals=True)
 
 
-async def ocr_textless_pages(
-    pdf_bytes: bytes,
-    parsed_data: list[ParsedPageData],
+def _record_id() -> str | None:
+    from app.utils.indexing_timing import current_record_id
+
+    return current_record_id()
+
+
+@dataclass
+class PageOcrPlan:
+    """What detection decided, and the work left once the layout parse is done (``apply``)."""
+
+    scan: TextlessScan
+    handler: OCRHandler | None
+    logger: logging.Logger
+    detection_failed: bool = False
+    # An error that ended the handler's construction without being one the caller deals with.
+    handler_error: BaseException | None = None
+
+    @property
+    def active(self) -> bool:
+        return bool(self.scan.selected)
+
+    async def apply(self, source: bytes | SpoolHandle, pages: list[ParsedPageData]) -> PdfPagesParsed:
+        """Replace the regions of the selected pages of *pages* with their OCR text."""
+        scan, logger = self.scan, self.logger
+        causes: dict[int, str] = {}
+
+        def unread(numbers: list[int], cause: str) -> None:
+            for number in numbers:
+                prior = causes.get(number)
+                if prior is None or _UNREAD_CAUSES.index(cause) < _UNREAD_CAUSES.index(prior):
+                    causes[number] = cause
+
+        by_number = {p.page_number: p for p in pages}
+        extracted = [n for n in scan.selected if n in by_number]
+        unread(scan.over_cap, "over_cap")
+        unread(scan.uninspectable, "uninspectable")
+        replaced: list[int] = []
+        raised: BaseException | None = None
+        failure_classes: list[str] = []
+        if extracted:
+            if self.handler_error is not None:
+                raised = self.handler_error
+            elif self.handler is None:
+                logger.info(
+                    "Page OCR: %d pages without a text layer left as parsed, no VLM OCR provider or multimodal model is configured",
+                    len(extracted),
+                )
+                unread(extracted, "no_model")
+            else:
+                spooled = isinstance(source, SpoolHandle)
+                size = source.size if isinstance(source, SpoolHandle) else len(source)
+                try:
+                    subset = await parse_pool.submit(
+                        _extract_pages_of_file if spooled else extract_pages,
+                        source.path if isinstance(source, SpoolHandle) else source,
+                        extracted, label="page-ocr-extract", size=size, kind=ParseKind.INSPECT,
+                    )
+                    result = await self.handler.process_document(subset)
+                except Exception as e:
+                    # A first death of the parse worker keeps the record's one retry, here as at detection.
+                    if must_propagate(e) or worker_deaths.is_retrying_death(e):
+                        raise
+                    raised = e
+                    result = None
+                if raised is None:
+                    result = result or {}
+                    failure_classes = [str(c) for c in result.get("failure_classes") or []]
+                    for ocr_page in result.get("pages", []):
+                        index = ocr_page.get("page_number")
+                        if not isinstance(index, int) or not 1 <= index <= len(extracted):
+                            continue
+                        page = by_number[extracted[index - 1]]
+                        text_regions = regions_from_markdown(ocr_page.get("markdown", ""), page)
+                        if text_regions:
+                            page.regions = _with_ocr_text(page.regions, text_regions)
+                            replaced.append(page.page_number)
+                    unread(
+                        [extracted[i - 1] for i in result.get("unreadable_pages") or [] if 1 <= i <= len(extracted)],
+                        "unreadable",
+                    )
+                    unread(
+                        [extracted[i - 1] for i in result.get("refused_pages") or [] if 1 <= i <= len(extracted)],
+                        "refused",
+                    )
+        if raised is not None:
+            if isinstance(raised, MultimodalModelNotConfiguredError):
+                unread(extracted, "no_model")
+            else:
+                # Logged once, below, as the failure of every selected page.
+                unread(extracted, "error")
+        for number in causes:
+            PAGES_UNREAD.inc(causes[number])
+        asked = bool(extracted) and (self.handler is not None or self.handler_error is not None)
+        asked = asked and not isinstance(raised, MultimodalModelNotConfiguredError)
+        if asked and not (set(replaced) - set(causes)):
+            record_id = _record_id()
+            if set(extracted) <= set(causes):
+                # Every selected page failed: one ERROR line (an alert), here, where the failure is handled (the pages
+                # stay as parsed). Never the error's text: a model's answer can quote the page.
+                if raised is not None:
+                    error_class.log_failure(
+                        logger, "page_ocr.all_pages_failed", raised, level=logging.ERROR, include_error_text=False,
+                        pages=len(extracted), error_classes=type(raised).__name__, record_id=record_id,
+                    )
+                else:
+                    # Each page failed on its own and the strategy contained it: no one exception, so the line names
+                    # the classes that failed (comma-separated: a log field is a scalar).
+                    log_event(
+                        logger, "page_ocr.all_pages_failed", level=logging.ERROR, outcome="failure",
+                        error_classes=",".join(sorted(set(failure_classes))), pages=len(extracted), record_id=record_id,
+                    )
+            else:
+                # The model answered, but found no text on these pages (a drawing with no words): nothing failed.
+                note: dict[str, Any] = {"pages": len(extracted), "reason": "model_returned_no_text"}
+                if record_id:
+                    note["record_id"] = record_id
+                logger.info("page_ocr.no_text_read", extra=note)
+        ocr_pages = sorted(replaced)
+        unread_pages = sorted(causes)
+        if ocr_pages or unread_pages:
+            logger.info(
+                "Page OCR: read %d of %d pages without a text layer; %d left as parsed",
+                len(ocr_pages), len(scan.selected) + len(scan.over_cap) + len(scan.uninspectable), len(unread_pages),
+                extra={"record_id": _record_id(), "ocr_pages": ocr_pages, "unread_pages": unread_pages},
+            )
+        return PdfPagesParsed(
+            pages=pages, ocr_pages=ocr_pages, unread_pages=unread_pages, detection_failed=self.detection_failed,
+        )
+
+
+async def plan_page_ocr(
+    source: bytes | SpoolHandle,
     config: ConfigurationService,
     logger: logging.Logger,
-) -> list[int]:
-    """Replace the regions of the text-less pages of *parsed_data* with their OCR text; the pages changed.
+) -> PageOcrPlan:
+    """Look for the pages of *source* without a text layer and, only when there are some to read, read the AI settings.
 
-    The pages stay as parsed when nothing is configured or the OCR fails. Raises only what
-    ``_must_propagate`` names (the settings store did not answer, or the parse pool did not run the
-    work), so the record is retried instead of being indexed without these pages.
+    Runs before the layout parse, so that a settings store that does not answer stops the record before the parse.
+    Raises only what ``must_propagate`` names, and a retrying death of the parse worker at detection (so the record
+    keeps its one retry). Every other detection failure is contained and the plan says so.
     """
+    empty = TextlessScan([], [], [], counted=True)
     cap = page_ocr_max_pages()
-    if cap <= 0 or not pdf_bytes:
-        return []
+    if cap <= 0 or not source:
+        return PageOcrPlan(empty, None, logger)
+    spooled = isinstance(source, SpoolHandle)
+    size = source.size if isinstance(source, SpoolHandle) else len(source)
     try:
-        numbers, found = await parse_pool.submit(
-            textless_pages, pdf_bytes, cap, label="page-ocr-detect", size=len(pdf_bytes), kind=ParseKind.INSPECT
+        scan = await parse_pool.submit(
+            _textless_pages_of_file if spooled else textless_pages,
+            source.path if isinstance(source, SpoolHandle) else source,
+            cap, label="page-ocr-detect", size=size, kind=ParseKind.INSPECT,
         )
     except Exception as e:
-        if _must_propagate(e):
+        if must_propagate(e) or worker_deaths.is_retrying_death(e):
             raise
+        if isinstance(e, MemoryError):
+            governor = parse_pool._State.governor
+            if governor is not None:
+                governor.report_memory_incident("page_ocr_detection")
         logger.warning("Could not look for pages without a text layer: %s", type(e).__name__)
-        return []
-    if not numbers:
-        return []
-    by_number = {p.page_number: p for p in parsed_data}
-    numbers = [n for n in numbers if n in by_number]
-    if not numbers:
-        return []
-    if found > cap:
+        return PageOcrPlan(empty, None, logger, detection_failed=True)
+    if not scan.counted:
+        logger.warning("Could not count the characters of the pages, so pages without a text layer were not looked for")
+        return PageOcrPlan(scan, None, logger, detection_failed=True)
+    if scan.over_cap:
         logger.info(
             "Page OCR: %d pages without a text layer, reading the %d with the most drawn content (cap %s=%d)",
-            found, len(numbers), PAGE_OCR_MAX_PAGES_ENV, cap,
+            len(scan.selected) + len(scan.over_cap), len(scan.selected), PAGE_OCR_MAX_PAGES_ENV, cap,
         )
+    if not scan.selected:
+        return PageOcrPlan(scan, None, logger)
     try:
         handler = await _vlm_ocr_handler(config, logger)
-        if handler is None:
-            logger.info(
-                "Page OCR: %d pages without a text layer left as parsed, no VLM OCR provider or multimodal model is configured",
-                len(numbers),
-            )
-            return []
-        subset = await parse_pool.submit(
-            extract_pages, pdf_bytes, numbers, label="page-ocr-extract", size=len(pdf_bytes), kind=ParseKind.INSPECT
-        )
-        result = await handler.process_document(subset)
     except Exception as e:
-        if _must_propagate(e):
+        if must_propagate(e):
             raise
-        logger.warning("Page OCR failed, the pages stay as parsed: %s", type(e).__name__)
-        return []
-    replaced: list[int] = []
-    for ocr_page in (result or {}).get("pages", []):
-        index = ocr_page.get("page_number")
-        if not isinstance(index, int) or not 1 <= index <= len(numbers):
-            continue
-        page = by_number[numbers[index - 1]]
-        text_regions = regions_from_markdown(ocr_page.get("markdown", ""), page)
-        if text_regions:
-            page.regions = _with_ocr_text(page.regions, text_regions)
-            replaced.append(page.page_number)
-    logger.info("Page OCR: read %d of %d pages without a text layer", len(replaced), found)
-    return sorted(replaced)
+        return PageOcrPlan(scan, None, logger, handler_error=e)
+    return PageOcrPlan(scan, handler, logger)

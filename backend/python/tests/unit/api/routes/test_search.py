@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -28,6 +29,7 @@ from app.api.routes.search import (
     search,
 )
 from app.utils.user_messages import action_failed
+from tests.support.ai_mode_config import cloud_mode
 
 
 @pytest.fixture(autouse=True)
@@ -618,6 +620,7 @@ class TestSearchEndpoint:
 
         assert caught.value.status_code == 400
         assert said in caught.value.detail
+        assert "invalid_call" not in caught.value.detail
         retrieval.search_with_filters.assert_not_called()
 
     @pytest.mark.asyncio
@@ -1228,3 +1231,10 @@ class TestSearchLogsNoQueryText:
         ]
         logged = " ".join(str(c) for c in logger.mock_calls)
         assert "nightjar" not in logged
+
+
+@pytest.fixture(autouse=True)
+def _cloud_mode() -> Iterator[None]:
+    """These tests are about the route, not AI modes: the org reads as cloud (`tests/support/ai_mode_config`)."""
+    with cloud_mode():
+        yield

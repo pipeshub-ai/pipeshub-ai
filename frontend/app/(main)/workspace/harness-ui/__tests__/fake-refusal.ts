@@ -1,5 +1,8 @@
-/** What `apiClient` rejects with for a refused harness route: a ProcessedError carrying the response body. */
-export function nodeRefusal(statusCode: number, code: string | null, message = 'Refused') {
+/**
+ * What `apiClient` rejects with for a refused harness route: a ProcessedError carrying the response body.
+ * No `message` is a refusal without words, so the page's own copy shows.
+ */
+export function nodeRefusal(statusCode: number, code: string | null, message = '') {
   return {
     type: 'ERR',
     statusCode,
@@ -25,7 +28,7 @@ const NODE_CLASS: Readonly<Record<number, string>> = {
  * class in `code`, the route's machine code in `reasonCode`, its sentence (a
  * 4xx) or PipesHub's own (a 5xx) in `message`.
  */
-export function relayedRefusal(statusCode: number, reasonCode: string, message = 'Refused') {
+export function relayedRefusal(statusCode: number, reasonCode: string, message = '') {
   const error = { code: NODE_CLASS[statusCode] ?? 'HTTP_INTERNAL_SERVER_ERROR', message, reasonCode };
   return { type: 'ERR', statusCode, message, originalError: { response: { status: statusCode, data: { error } } } };
 }

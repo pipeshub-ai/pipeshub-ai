@@ -55,6 +55,12 @@ def _host_allowed(host: str | None) -> bool:
     return bool(host) and host.lower().removesuffix(".") in _allowed_hosts()
 
 
+def is_allowed_host(host: str | None) -> bool:
+    """Whether WEB_CONNECTOR_ALLOWED_HOSTS lists ``host``: an internal host an admin opened to
+    the connectors, held to link-local and cloud metadata only."""
+    return _host_allowed(host)
+
+
 def _refuse_never_allowed(host: str, ip: IPAddress) -> None:
     if is_never_allowed_address(ip):
         raise UnsafeAddressError(f"{host!r} resolves to a link-local or cloud metadata address")

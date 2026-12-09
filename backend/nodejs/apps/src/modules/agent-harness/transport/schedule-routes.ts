@@ -552,6 +552,7 @@ export function createScheduleRouter(container: Container): Router {
     '/:scheduleId',
     auth.authenticate,
     requireScopes(OAuthScopeNames.AGENT_EXECUTE),
+    requireIdentifiedCaller,
     schedulesOn,
     ValidationMiddleware.validate(updateScheduleSchema),
     handle(async (req, res) => {
@@ -577,6 +578,7 @@ export function createScheduleRouter(container: Container): Router {
     '/:scheduleId/skip',
     auth.authenticate,
     requireScopes(OAuthScopeNames.AGENT_EXECUTE),
+    requireIdentifiedCaller,
     schedulesOn,
     ValidationMiddleware.validate(scheduleActionSchema),
     handle(async (req, res) => {

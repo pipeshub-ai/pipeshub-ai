@@ -234,7 +234,7 @@ async def test_a_failure_is_logged_once(ledger: _Ledger, caplog: pytest.LogCaptu
     _wire(AsyncMock(side_effect=RuntimeError("waiting")))
     await _call()
     await ledger.settle()
-    assert not [r for r in caplog.records if "Abandoned" in r.getMessage()]
+    assert not [r for r in caplog.records if getattr(r, "reason", None) == "abandoned"]
 
     # The caller timed out: the task is the only one left to report it.
     async def late_failure(*_a: object, **_k: object) -> None:
@@ -244,7 +244,9 @@ async def test_a_failure_is_logged_once(ledger: _Ledger, caplog: pytest.LogCaptu
     _wire(late_failure)
     await _call()
     await ledger.settle()
-    assert len([r for r in caplog.records if "Abandoned" in r.getMessage()]) == 1
+    assert [(r.getMessage(), r.reason) for r in caplog.records if getattr(r, "reason", None) == "abandoned"] == [
+        ("docling.parse_failed", "abandoned"),
+    ]
 
 
 @pytest.mark.asyncio

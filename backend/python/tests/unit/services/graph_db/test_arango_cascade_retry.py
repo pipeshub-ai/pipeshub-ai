@@ -28,7 +28,7 @@ def p() -> ArangoHTTPProvider:
     provider = ArangoHTTPProvider(MagicMock(spec=logging.Logger), AsyncMock())
     provider.http_client = AsyncMock()
     provider.get_document = AsyncMock(return_value={"_key": "c1"})
-    provider._collect_connector_entities = AsyncMock(return_value={
+    provider.collect_connector_entities = AsyncMock(return_value={
         "record_keys": ["r1"], "record_group_keys": [], "role_keys": [], "group_keys": [], "virtual_record_ids": [],
     })
     provider._get_all_edge_collections = AsyncMock(return_value=[])
@@ -45,7 +45,7 @@ def p() -> ArangoHTTPProvider:
     provider._delete_stage_states_by_connector_id = AsyncMock(return_value=(0, True))
     provider._count_connector_blocks_and_stage_states = AsyncMock(return_value=0)
     provider._sweep_orphan_type_docs_for_org = AsyncMock(return_value=0)
-    provider._delete_unlinked_taxonomy_nodes = AsyncMock(return_value=0)
+    provider.delete_unlinked_taxonomy_nodes = AsyncMock(return_value=0)
     provider._delete_nodes_by_keys = AsyncMock(return_value=(1, 0))
     provider._delete_isoftype_targets_from_collected = AsyncMock(return_value=(0, []))
     provider.get_existing_keys = AsyncMock(return_value=set())
@@ -139,7 +139,7 @@ async def test_a_second_deleter_that_found_the_records_gone_succeeds(p) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("collection", ["records", "recordGroups", "roles", "groups", "apps"])
 async def test_a_node_that_remains_in_any_collection_fails_and_rolls_back(p, collection) -> None:
-    p._collect_connector_entities.return_value.update(
+    p.collect_connector_entities.return_value.update(
         record_keys=["r1"], record_group_keys=["g1"], role_keys=["ro1"], group_keys=["gr1"],
     )
     p.get_existing_keys = AsyncMock(side_effect=lambda coll, keys, tx=None: {"x"} if coll == collection else set())
@@ -273,8 +273,8 @@ async def test_a_late_write_pass_without_groups_leaves_the_links_alone(p) -> Non
 
 @pytest.mark.asyncio
 async def test_the_sweep_during_the_delete_covers_the_connectors_groups(p) -> None:
-    p._collect_connector_entities.return_value = {
-        **p._collect_connector_entities.return_value, "record_group_keys": ["rg1"],
+    p.collect_connector_entities.return_value = {
+        **p.collect_connector_entities.return_value, "record_group_keys": ["rg1"],
     }
     p.sweep_deleted_connector_writes = AsyncMock(return_value=(0, 0))
 
@@ -336,3 +336,19 @@ async def test_a_late_write_pass_fails_on_an_edge_it_cannot_remove(p) -> None:
 
     assert "ignoreErrors" not in swept_edges
     assert "ignoreErrors: true" in other_edges  # every other standalone caller keeps its behaviour
+
+
+@pytest.mark.asyncio
+async def test_an_edge_collection_that_fails_twice_stops_the_delete_before_any_node(p) -> None:
+    p._delete_edges_by_connector_id = AsyncMock(side_effect=[(3, ["permission"]), (0, ["permission"])])
+    result = await p.delete_connector_instance("c1", "o1")
+    assert result["success"] is False and result["partial"] is True
+    assert p._delete_edges_by_connector_id.await_args_list[1].args[2] == ["permission"]
+    p._delete_nodes_by_keys.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_edge_collection_that_fails_once_is_tried_again_and_the_delete_goes_on(p) -> None:
+    p._delete_edges_by_connector_id = AsyncMock(side_effect=[(3, ["permission"]), (2, [])])
+    result = await p.delete_connector_instance("c1", "o1")
+    assert result["success"] is True and result["deleted_edges_count"] == 5

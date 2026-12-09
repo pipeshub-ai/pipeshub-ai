@@ -171,7 +171,7 @@ before that is not in the given notes.
 
 ## Deviations
 
-- **D4's `forget` tool is not built yet.** A forget must be the person's decision, and deciding it at the turn's
+- **D4's `forget` tool is not built here; ADR-MEM-04 builds it, asked on the approval card instead.** A forget must be the person's decision, and deciding it at the turn's
   end needs either a new store for the request or a journal contract change. The sound design is to have the
   harness's approval card ask the person ("Forget this?") as it does for other destructive tools. That goes through
   the layered approval rules (`harness_core/effects/policy.py`, OWD-7 risk classes), and needs its own design pass.
@@ -190,4 +190,4 @@ before that is not in the given notes.
 
 ## Status
 
-**Accepted** (2026-11-28). D1–D3 and D4's tombstones are built (one PR after ADR-MEM-02, #6776, merges); D4's `forget` tool waits on its approval design (Deviations).
+**Accepted** (2026-11-28). D1–D3 and D4's tombstones are built (one PR after ADR-MEM-02, #6776, merges); D4's `forget` tool is ADR-MEM-04's (`forget_memory`, asked on the approval card).

@@ -399,7 +399,8 @@ class TestFieldsStayWithTheirRun:
         assert len({f["run_id"] for f in seen_a}) == 1 and len({f["run_id"] for f in seen_b}) == 1
         assert seen_a[0]["run_id"] != seen_b[0]["run_id"]
 
-    async def test_a_finalizer_failure_is_one_error_with_the_runs_id(self, records) -> None:
+    async def test_a_finalizer_failure_is_one_error_with_the_runs_id(self, records, monkeypatch) -> None:
+        monkeypatch.setattr("app.connectors.core.sync.sync_runner._IDLE_WRITE_RETRY_DELAYS_S", ())
         gp = _gp()
         gp.update_node = AsyncMock(side_effect=ConnectionError("graph down"))
 

@@ -146,6 +146,24 @@ export class PgIdentityLookup implements IdentityLookup {
     return Promise.resolve();
   }
 
+  /** Any status counts: a poll after a denial or a replay is answered from the row, in its org. */
+  async resolveAgentClaimOrg(claimToken: string): Promise<string | null> {
+    const hash = sha(claimToken);
+    if (hash === null) return null;
+    return inKeyUnit<string | null>(installOrg, false, null, async (k) => {
+      const { rows } = await k.query(
+        '/* pipeshub:oauth.resolve_agent_claim */ SELECT 1 FROM oauth.agent_registrations WHERE org_id = $1 AND claim_token_hash = $2 LIMIT 1',
+        [k.orgId, hash],
+      );
+      return rows.length > 0 ? k.orgId : null;
+    });
+  }
+
+  /** One organisation: the agent registration is already stored in the approver's org. */
+  adoptAgentClaim(_attemptToken: string, _email: string): Promise<void> {
+    return Promise.resolve();
+  }
+
   async resolveClient(clientId: string): Promise<ResolvedClient | null> {
     if (!goodKey(clientId)) return null;
     return inKeyUnit<ResolvedClient | null>(

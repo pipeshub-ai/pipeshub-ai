@@ -1,7 +1,11 @@
 // auth.middleware.ts
 import { Response, NextFunction, Request, RequestHandler } from 'express';
 import jwt from 'jsonwebtoken';
-import { ForbiddenError, UnauthorizedError } from '../errors/http.errors';
+import {
+  ForbiddenError,
+  InternalServerError,
+  UnauthorizedError,
+} from '../errors/http.errors';
 import { orgLifecycle } from '../org-lifecycle';
 import { Logger } from '../services/logger.service';
 import { AuthenticatedServiceRequest, AuthenticatedUserRequest } from './types';
@@ -13,10 +17,14 @@ import {
 } from '../repositories/activity';
 import { getUserRepository } from '../repositories/user';
 import { findSessionRefusal } from '../utils/user-session.utils';
+import { resetLinkRefusal } from '../utils/reset-link-account';
 import { TokenScopes } from '../enums/token-scopes.enum';
 import { OAuthTokenService } from '../../modules/oauth_provider/services/oauth_token.service';
 import { parseScopeString } from '../../modules/oauth_provider/services/scope.validator.service';
-import { withoutRetiredScopes } from '../../modules/oauth_provider/config/scopes.config';
+import {
+  AdminOnlyScopes,
+  withoutRetiredScopes,
+} from '../../modules/oauth_provider/config/scopes.config';
 import { getOrgRepository } from '../repositories/org';
 import {
   getOAuthAppRepository,
@@ -37,8 +45,11 @@ import {
 } from '../services/telemetry/telemetry-impl';
 import { oauthPrincipalKind } from '../../modules/oauth_provider/utils/principal-kind';
 import { makeOrgContext, runWithOrgContext } from '../context/orgContext';
-import { setContextIdentity } from '../context/request-context';
-import { recordAgentCall } from './agent-call-recorder';
+import {
+  setContextIdentity,
+  setContextKnowledgeLimit,
+} from '../context/request-context';
+import { recordAgentCall } from './agent-call-hooks';
 import { admitRequest } from '../../edition';
 import { MCP_PATH } from './rate-limit.middleware';
 import {
@@ -126,7 +137,9 @@ export class AuthMiddleware {
       } else {
         if (method === 'session') method = 'oauth_token';
         if (!this.oauthTokenServiceFactory()) {
-          throw new UnauthorizedError('OAuth authentication is not configured');
+          throw new InternalServerError(
+            'OAuth authentication is not configured',
+          );
         }
         // authenticate oauth token
         await this.authenticateOAuthToken(token, req);
@@ -255,60 +268,64 @@ export class AuthMiddleware {
     }
     const isClientCredentials = principalKind === 'app';
     if (isClientCredentials) {
-      try {
-        const app = await getOAuthAppRepository().findLiveIdentity(
-          payload.client_id,
-        );
-        if (app) {
-          // Absent means the creator, which is how every app behaves until
-          // someone points it at a service account.
-          const resolved = app.tokenIdentityUserId ?? app.createdBy;
-          // An app no person created has nobody for its client_credentials tokens to act as.
-          if (resolved === NO_APP_CREATOR) {
-            throw new UnauthorizedError(
-              'This application does not act as a user',
-            );
-          }
-
-          // The token carries the identity it was minted for. If the
-          // application has been pointed somewhere else since, this token is
-          // not one of its current credentials and is refused.
-          //
-          // Substituting the live identity instead would leave the two halves
-          // of the product disagreeing: Node would authorise the request as
-          // the new identity while the Python services, which read the claim
-          // rather than the record, would go on reading as the previous one.
-          // Refusing fails both closed, because their role check comes back
-          // through here.
-          //
-          // Revoking on change does not make this unnecessary. A grant that
-          // had already loaded the application can insert its row after the
-          // revocation has run, and a revocation that throws leaves every
-          // existing token carrying the old claim.
-          if (
-            typeof payload.createdBy === 'string' &&
-            payload.createdBy !== resolved
-          ) {
-            throw new UnauthorizedError(
-              'This token was issued for an identity the application no longer acts as',
-            );
-          }
-
-          userId = resolved;
-        } else {
-          throw new UnauthorizedError('OAuth app not found or revoked');
+      // A failed read is no verdict on the token: it goes on as it is (the
+      // store's 503/504, else a 500), never as a 401.
+      const app = await getOAuthAppRepository().findLiveIdentity(
+        payload.client_id,
+      );
+      if (app) {
+        // Absent means the creator, which is how every app behaves until
+        // someone points it at a service account.
+        const resolved = app.tokenIdentityUserId ?? app.createdBy;
+        // An app no person created has nobody for its client_credentials tokens to act as.
+        if (resolved === NO_APP_CREATOR) {
+          throw new UnauthorizedError(
+            'This application does not act as a user',
+          );
         }
-      } catch (err) {
-        if (err instanceof UnauthorizedError) {
-          throw err;
+
+        // The token carries the identity it was minted for. If the
+        // application has been pointed somewhere else since, this token is
+        // not one of its current credentials and is refused.
+        //
+        // Substituting the live identity instead would leave the two halves
+        // of the product disagreeing: Node would authorise the request as
+        // the new identity while the Python services, which read the claim
+        // rather than the record, would go on reading as the previous one.
+        // Refusing fails both closed, because their role check comes back
+        // through here.
+        //
+        // Revoking on change does not make this unnecessary. A grant that
+        // had already loaded the application can insert its row after the
+        // revocation has run, and a revocation that throws leaves every
+        // existing token carrying the old claim.
+        if (
+          typeof payload.createdBy === 'string' &&
+          payload.createdBy !== resolved
+        ) {
+          throw new UnauthorizedError(
+            'This token was issued for an identity the application no longer acts as',
+          );
         }
-        this.logger.error('Failed to look up OAuth app owner', err);
-        throw new UnauthorizedError('Failed to look up OAuth app owner');
+
+        userId = resolved;
+      } else {
+        throw new UnauthorizedError('OAuth app not found or revoked');
       }
     }
 
     if (!userId) {
       throw new UnauthorizedError('OAuth token missing user identity');
+    }
+
+    // The organisation a token names must still exist. A personal access token or an OAuth app's token outlives the removal of
+    // its organisation (the people and the tokens stay in place), and would go on reading its models and writing into it.
+    if (
+      !(await this.asVerified(orgId, userId, 'oauth', () =>
+        getOrgRepository().isActive(orgId),
+      ))
+    ) {
+      throw new UnauthorizedError('Organization not found or has been removed');
     }
 
     let email: string | undefined;
@@ -369,17 +386,34 @@ export class AuthMiddleware {
     role =
       user.role === 'admin' && user.kind !== 'service' ? 'admin' : 'member';
 
+    // A personal access token may carry every scope its owner's role allows, admin-only ones included, and it
+    // outlives a demotion (which revokes none). So those count only while its owner is still an admin. Other
+    // tokens are left alone: consent does not cap scopes by the consenting person's role, so a member may hold
+    // team:write from an admin-registered app and use it on routes a member may call.
+    // AdminOnlyScopes is read here, not copied, because a module may add to it at startup.
+    const keepsAdminScopes =
+      role === 'admin' || !isPatClientId(payload.client_id);
+    const grantedScopes = withoutRetiredScopes(tokenScopes).filter(
+      (scope) => keepsAdminScopes || !AdminOnlyScopes.has(scope),
+    );
+    if (
+      grantedScopes.length === 0 &&
+      tokenScopes.some((scope) => AdminOnlyScopes.has(scope)) &&
+      !keepsAdminScopes
+    ) {
+      // Same answer as a token with no scope names: nothing it carries can be used. A token that only ever held
+      // retired scopes keeps authenticating with none, as before.
+      throw new UnauthorizedError(
+        'Token carries no scopes this account may use',
+      );
+    }
+
     if (!accountType && isClientCredentials) {
-      try {
-        const org = await this.asVerified(orgId, userId, 'oauth', () =>
-          getOrgRepository().getAccountType(orgId),
-        );
-        if (org) {
-          accountType = org.accountType;
-        }
-      } catch (err) {
-        this.logger.error('Failed to look up org for OAuth token', err);
-        throw new UnauthorizedError('Failed to look up org for OAuth token');
+      const org = await this.asVerified(orgId, userId, 'oauth', () =>
+        getOrgRepository().getAccountType(orgId),
+      );
+      if (org) {
+        accountType = org.accountType;
       }
     }
 
@@ -399,7 +433,7 @@ export class AuthMiddleware {
       delegatedBy,
       oauthClientId: payload.client_id,
       // A token issued before config:write was retired keeps it in its claim; it no longer counts.
-      oauthScopes: withoutRetiredScopes(tokenScopes),
+      oauthScopes: grantedScopes,
       oauthAudience: payload.aud,
       // The Python services take a personal access token's limit from here,
       // via /api/v1/users/me/role, because its owner can change it after the
@@ -416,6 +450,8 @@ export class AuthMiddleware {
         : {}),
     };
     setContextIdentity({ orgId, userId });
+    // What the token may reach: the reader check holds this request's reads to it, as the AI backend does.
+    setContextKnowledgeLimit(payload.knowledgeLimit);
     // The web app's client name lets an agent run wait for a person to approve a tool call.
     // An OAuth or personal access token is a program, not the web app, so it can't claim it.
     if (
@@ -494,6 +530,29 @@ export class AuthMiddleware {
                 'link_used',
               );
             }
+          }
+        }
+
+        // A lookup error propagates: a removed account's link must not work while it fails.
+        if (userId && orgId && scope === TokenScopes.PASSWORD_RESET) {
+          const refusal = await this.asVerified(
+            orgId,
+            userId,
+            'scoped_jwt',
+            async () =>
+              resetLinkRefusal(
+                await getUserRepository().getLive(orgId, userId),
+                userId,
+                decoded.iat as number | undefined,
+              ),
+          );
+          if (refusal) {
+            throw authRefusal(
+              new UnauthorizedError(
+                'Password reset link expired, please request for a new link',
+              ),
+              refusal,
+            );
           }
         }
 

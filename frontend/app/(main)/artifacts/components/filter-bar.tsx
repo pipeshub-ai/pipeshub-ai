@@ -1,6 +1,7 @@
 'use client';
 
 import { Box, Flex, SegmentedControl } from '@radix-ui/themes';
+import { ShimmerBar } from '@/app/components/data-display/page-skeletons';
 import { FilterDropdown, DateRangePicker, type DateFilterType } from '@/app/components/ui';
 import { useTranslation } from 'react-i18next';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
@@ -45,6 +46,8 @@ export function ArtifactsFilterBar() {
   const dateTo = useArtifactsStore((s) => s.dateTo);
   const ownership = useArtifactsStore((s) => s.ownership);
   const counts = useArtifactsStore((s) => s.counts);
+  // The counts arrive with the first list response; until then (0) would claim an empty account.
+  const countsPending = useArtifactsStore((s) => s.isLoading && s.items.length === 0 && s.counts.all === 0);
   const setArtifactTypes = useArtifactsStore((s) => s.setArtifactTypes);
   const setDateRange = useArtifactsStore((s) => s.setDateRange);
   const setOwnership = useArtifactsStore((s) => s.setOwnership);
@@ -86,11 +89,20 @@ export function ArtifactsFilterBar() {
         <SegmentedControl.Root
           value={ownership}
           onValueChange={(value) => setOwnership(value as ArtifactsOwnership)}
-          size={{ initial: '1', sm: '2' }}
+          size="1"
+          // Same 28px as the Type and Date filters beside it (size 1 alone is 24px).
+          style={{ height: 28 }}
         >
           {ARTIFACTS_OWNERSHIP_TABS.map((tab) => (
             <SegmentedControl.Item key={tab} value={tab}>
-              {t(isMobile ? `artifacts.tabsShort.${tab}` : `artifacts.tabs.${tab}`)} ({counts[tab]})
+              <Flex as="span" align="center" gap="1">
+                {t(isMobile ? `artifacts.tabsShort.${tab}` : `artifacts.tabs.${tab}`)}
+                {countsPending ? (
+                  <ShimmerBar width={18} height={10} radius="999px" />
+                ) : (
+                  <span style={{ color: 'var(--slate-11)' }}>({counts[tab]})</span>
+                )}
+              </Flex>
             </SegmentedControl.Item>
           ))}
         </SegmentedControl.Root>

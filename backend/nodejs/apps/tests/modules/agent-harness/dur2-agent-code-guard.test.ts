@@ -128,6 +128,20 @@ describe('DUR2: which features live workers advertise', () => {
     ]);
   });
 
+  it('a live worker that does not advertise a feature logs the gap as not_advertised, not as no live worker', async () => {
+    const w = world();
+    await w.availability.observe(['chat']);
+    expect(await w.availability.live('vendor_signin')).to.equal(false);
+    expect(w.logger.named('worker.feature_gap')).to.deep.equal([
+      { event: 'worker.feature_gap', feature: 'vendor_signin', reason: 'not_advertised', windowMs: WORKER_FEATURE_WINDOW_MS },
+    ]);
+    expect(await w.availability.live('chat')).to.equal(true);
+    expect(w.metrics.gauge).to.deep.equal([
+      ['vendor_signin', false],
+      ['chat', true],
+    ]);
+  });
+
   it('DUR2-W1: a sighting makes it live; DUR2-W4: past the window it is a gap again, and back', async () => {
     const w = world();
     await w.availability.observe(['agent_code', 'chat']);

@@ -1,5 +1,6 @@
 # ruff: noqa
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 
 from app.sources.client.box.box import BoxClient
 from app.sources.external.box.box import BoxDataSource
@@ -32,7 +33,7 @@ async def main() -> None:
         return
     
     # Create data source and use it
-    box_data_source = BoxDataSource(box_client)
+    box_data_source = BoxDataSource(box_client, ThreadPoolExecutor(max_workers=4, thread_name_prefix="box"))
     
     # Test get current user
     try:

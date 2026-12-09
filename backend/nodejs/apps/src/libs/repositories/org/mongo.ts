@@ -44,6 +44,10 @@ export class MongoOrgRepository implements OrgRepository {
     return Org.countDocuments({ pendingCreate: { $ne: true } });
   }
 
+  async countLive(): Promise<number> {
+    return Org.countDocuments({ isDeleted: { $ne: true } });
+  }
+
   async getLive(orgId: string): Promise<OrgDto | null> {
     const row = await Org.findOne({ _id: orgId, isDeleted: false });
     return row ? dto(row) : null;
@@ -132,10 +136,15 @@ export class MongoOrgRepository implements OrgRepository {
     return dto(org);
   }
 
-  async softDelete(orgId: string): Promise<OrgDto | null> {
+  async softDelete(
+    orgId: string,
+    opts: { deletedByUser?: string } = {},
+  ): Promise<OrgDto | null> {
     const org = await Org.findOne({ _id: orgId, isDeleted: false });
     if (!org) return null;
     org.isDeleted = true;
+    org.deletedAt ??= new Date();
+    if (opts.deletedByUser) org.deletedByUser = opts.deletedByUser;
     await org.save();
     return dto(org);
   }

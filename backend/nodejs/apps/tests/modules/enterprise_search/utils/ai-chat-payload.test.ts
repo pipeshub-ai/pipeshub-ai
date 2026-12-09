@@ -48,10 +48,15 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
       })
     })
 
-    it('adds recordIds only when the turn creates the conversation', () => {
-      const body = { query: 'q', recordIds: ['r1'] }
-      expect(buildAiChatRequest({ kind: 'assistant' }, body, context({ isNewConversation: true })).payload.recordIds).to.deep.equal(['r1'])
-      expect(buildAiChatRequest({ kind: 'assistant' }, body, context()).payload).not.to.have.property('recordIds')
+    it('limits every turn to recordIds through filters.records', () => {
+      const body = { query: 'q', recordIds: ['r1', 'r2'], filters: { apps: ['a1'], records: ['r2', 'r0'] } }
+      for (const isNewConversation of [true, false]) {
+        for (const target of [{ kind: 'assistant' as const }, { kind: 'agent' as const, agentKey: 'k' }]) {
+          const { payload } = buildAiChatRequest(target, body, context({ isNewConversation }))
+          expect(payload.filters).to.deep.equal({ apps: ['a1'], records: ['r2', 'r0', 'r1'] })
+          expect(payload).not.to.have.property('recordIds')
+        }
+      }
     })
 
     it('runs an assistant agent turn on the universal agent with tools and capabilities', () => {
@@ -102,6 +107,28 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
       expect(unknown.payload).not.to.have.property('keywordSearchBudget')
     })
 
+    it('forwards codeVectorScope on assistant, assistant-agent and agent turns', () => {
+      for (const [target, body] of [
+        [{ kind: 'assistant' }, { query: 'q', chatMode: 'internal_search' }],
+        [{ kind: 'assistant' }, { query: 'q', chatMode: 'agent' }],
+        [{ kind: 'agent', agentKey: 'a1' }, { query: 'q' }],
+      ] as const) {
+        for (const scope of ['summary', 'units']) {
+          const { payload } = buildAiChatRequest(target, { ...body, codeVectorScope: scope }, context())
+          expect(payload.codeVectorScope).to.equal(scope)
+        }
+      }
+    })
+
+    it('sends no codeVectorScope when the request has none, or an unknown one', () => {
+      const absent = buildAiChatRequest({ kind: 'assistant' }, { query: 'q', chatMode: 'agent' }, context())
+      expect(absent.payload).not.to.have.property('codeVectorScope')
+      const unknown = buildAiChatRequest(
+        { kind: 'assistant' }, { query: 'q', chatMode: 'agent', codeVectorScope: 'all' }, context(),
+      )
+      expect(unknown.payload).not.to.have.property('codeVectorScope')
+    })
+
     it('sends an agent turn to its own route, escaping the key, with caller context', () => {
       const { path, payload } = buildAiChatRequest(
         { kind: 'agent', agentKey: 'a/b c' },
@@ -150,6 +177,7 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
       )
 
       expect(payload.projectInstructions).to.equal('Answer as the release team.')
+      expect(payload.projectId).to.equal('p1')
       expect(payload.tools).to.deep.equal(['jira.search'])
     })
   })

@@ -4,6 +4,7 @@
  * functions. Creating an organisation runs as the new organisation: its context is bound from the ids `allocateIds` chose,
  * and the administrator, the two default groups and the sign-in configuration are written beside it in the same unit.
  */
+import { markOrgSessionsEnded } from '../../utils/session-ended-marker';
 import { ValidationError } from '../../errors/validation.error';
 import {
   runWithOrgContext,
@@ -91,6 +92,10 @@ export class PgOrgRepository implements OrgRepository, Importable {
   }
   async count(): Promise<number> {
     return getIdentityPort().orgCount(false);
+  }
+
+  async countLive(): Promise<number> {
+    return getIdentityPort().orgCount(true);
   }
 
   async isActive(orgId: string): Promise<boolean> {
@@ -249,15 +254,22 @@ export class PgOrgRepository implements OrgRepository, Importable {
     });
   }
 
-  async softDelete(orgId: string): Promise<OrgDto | null> {
-    return inUnit(undefined, { write: true }, async (k) => {
+  async softDelete(
+    orgId: string,
+    opts: { deletedByUser?: string } = {},
+  ): Promise<OrgDto | null> {
+    const removed = await inUnit(undefined, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const { rows } = await k.query<OrgRow>(
-        `/* pipeshub:identity.org_soft_delete */ UPDATE identity.orgs o SET is_deleted = true, updated_at = $2 WHERE o.org_id = $1 AND NOT o.is_deleted RETURNING ${COLS}`,
-        [k.orgId, new Date()],
+        `/* pipeshub:identity.org_soft_delete */ UPDATE identity.orgs o SET is_deleted = true, updated_at = $2, deleted_at = COALESCE(o.deleted_at, $2), deleted_by_user = coalesce($3, o.deleted_by_user) WHERE o.org_id = $1 AND NOT o.is_deleted RETURNING ${COLS}`,
+        [k.orgId, new Date(), opts.deletedByUser ?? null],
       );
-      return rows[0] ? dto(rows[0]) : null;
+      const row = rows[0] ? dto(rows[0]) : null;
+      // Everyone in a removed organisation loses their session, in the Python services too (once this commits).
+      if (row) k.afterCommit(() => markOrgSessionsEnded(orgId));
+      return row;
     });
+    return removed;
   }
 
   async createWithAdmin(

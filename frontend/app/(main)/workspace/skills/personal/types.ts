@@ -71,6 +71,10 @@ export interface SkillFinding {
   excerpt: string;
 }
 
+/** The server's rules for a skill's name: lowercase kebab-case, at most 64 characters. */
+export const SKILL_NAME_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+export const MAX_SKILL_NAME_LENGTH = 64;
+
 /** Why an imported skill the content scanner flags is held back from agents until its content changes. */
 export const CONTENT_FLAGGED = 'skill_content_flagged';
 
@@ -160,13 +164,20 @@ export interface ImportPreview {
   description: string;
   version: string;
   content: string;
+  /** Text files only; `files` lists every file, binary ones too. */
   resources: Record<string, string>;
+  files?: { path: string; size: number; binary: boolean }[];
+  /** Pass back when saving, so the save stores what was previewed. */
+  digest: string;
   warnings: string[];
   skippedBinaryResources: string[];
   sourceLabel: string;
   /** SEC-SC-04: the content scanner's findings, shown before the import. */
   findings?: SkillFinding[];
 }
+
+/** What a saved import answers: the new skill, and whether agents may use it yet (null: first-party content). */
+export type ImportSaveResult = SkillMetadata & { review: SkillTrustStanding | null };
 
 // ── UI-only state ──
 

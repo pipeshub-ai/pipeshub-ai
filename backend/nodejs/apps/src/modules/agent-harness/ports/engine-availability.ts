@@ -50,3 +50,20 @@ export interface EngineAvailability {
    */
   forget?(): void;
 }
+
+/**
+ * Why the broker could not be asked. `code`: `timeout`, a network code (`ENOTFOUND`, `ECONNREFUSED`, ...),
+ * `http_<status>`, `credential_missing` or `malformed`. `unreachable`: the question never got an answer (no such
+ * host, refused, timed out); an answer that was refused or unreadable is not that.
+ */
+export class BrokerHealthError extends Error {
+  constructor(
+    readonly code: string,
+    readonly unreachable: boolean,
+    message: string,
+    options?: { cause?: unknown },
+  ) {
+    super(message, options);
+    this.name = 'BrokerHealthError';
+  }
+}

@@ -8,6 +8,12 @@ export interface EngineHandlers {
   onExpand: (id: NodeId) => void;
   /** `point` is where the pointer is, in the container's pixels. */
   onHover: (id: NodeId | null, point?: { x: number; y: number }) => void;
+  /** The pointer is on a link (or left it): the page says what kind of link it is. */
+  onHoverEdge: (id: string | null, point?: { x: number; y: number }) => void;
+  /** A link was clicked: the details panel is about it. */
+  onSelectEdge: (id: string) => void;
+  /** A group's "more" row was clicked, by group key. */
+  onShowMore: (group: string) => void;
   /** One frame while the view is moving: `at` is a monotonic ms time, `ms` the frame's duration. */
   onFrame: (at: number, ms: number) => void;
 }
@@ -23,6 +29,8 @@ export interface GraphEngine {
   setModel: (model: GraphModel) => void;
   setQuality: (quality: Quality) => void;
   select: (id: NodeId | null) => void;
+  /** The link the details panel is about: drawn thick and named. */
+  selectEdge: (id: string | null) => void;
   /** The node the view is centred on: drawn larger. */
   setFocus: (id: NodeId | null) => void;
   /** The container moved or changed size (a banner appeared above it): re-read where it is. */

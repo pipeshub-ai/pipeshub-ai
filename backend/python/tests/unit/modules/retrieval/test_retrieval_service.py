@@ -327,6 +327,12 @@ class TestGetEmbeddingModelName:
         emb.model = "text-embed"
         assert retrieval_service.get_embedding_model_name(emb) == "text-embed"
 
+    def test_from_model_id_attr(self, retrieval_service) -> None:
+        # Bedrock's embeddings name their model in ``model_id`` only.
+        emb = MagicMock(spec=["model_id"])
+        emb.model_id = "amazon.titan-embed-text-v2:0"
+        assert retrieval_service.get_embedding_model_name(emb) == "amazon.titan-embed-text-v2:0"
+
     def test_returns_none_no_attr(self, retrieval_service):
         emb = MagicMock(spec=[])
         assert retrieval_service.get_embedding_model_name(emb) is None
@@ -1078,9 +1084,9 @@ class TestGetUserCached:
     @pytest.mark.asyncio
     async def test_cache_miss_fetches_from_db(self, retrieval_service, mock_graph_provider):
         mock_graph_provider.get_user_by_user_id.return_value = {"_key": "user-key", "email": "user@test.com"}
-        result = await retrieval_service._get_user_cached("user1")
+        result = await retrieval_service._get_user_cached("user1", "org-1")
         assert result["email"] == "user@test.com"
-        mock_graph_provider.get_user_by_user_id.assert_called_once_with("user1", raise_on_error=True)
+        mock_graph_provider.get_user_by_user_id.assert_called_once_with("user1", raise_on_error=True, org_id="org-1")
 
     @pytest.mark.asyncio
     async def test_a_failed_lookup_is_an_unavailable_permission_check(
@@ -1093,22 +1099,22 @@ class TestGetUserCached:
 
         mock_graph_provider.get_user_by_user_id.side_effect = RuntimeError("graph down")
         with pytest.raises(PermissionVerificationUnavailableError):
-            await retrieval_service._get_user_cached("user1")
-        assert "user1" not in mod._user_cache
+            await retrieval_service._get_user_cached("user1", "org-1")
+        assert ("user1", "org-1") not in mod._user_cache
 
     @pytest.mark.asyncio
     async def test_a_missing_user_is_none_and_is_not_cached(self, retrieval_service, mock_graph_provider) -> None:
         import app.modules.retrieval.retrieval_service as mod
 
         mock_graph_provider.get_user_by_user_id.return_value = None
-        assert await retrieval_service._get_user_cached("nobody") is None
-        assert "nobody" not in mod._user_cache
+        assert await retrieval_service._get_user_cached("nobody", "org-1") is None
+        assert ("nobody", "org-1") not in mod._user_cache
 
     @pytest.mark.asyncio
     async def test_cache_hit_returns_cached(self, retrieval_service, mock_graph_provider):
         mock_graph_provider.get_user_by_user_id.return_value = {"_key": "user-key", "email": "cached@test.com"}
-        await retrieval_service._get_user_cached("user1")
-        await retrieval_service._get_user_cached("user1")
+        await retrieval_service._get_user_cached("user1", "org-1")
+        await retrieval_service._get_user_cached("user1", "org-1")
         # Should only call DB once (second is cache hit)
         mock_graph_provider.get_user_by_user_id.assert_called_once()
 
@@ -1116,13 +1122,13 @@ class TestGetUserCached:
     async def test_cache_expiry(self, retrieval_service, mock_graph_provider):
         import app.modules.retrieval.retrieval_service as mod
         mock_graph_provider.get_user_by_user_id.return_value = {"_key": "user-key", "email": "old@test.com"}
-        await retrieval_service._get_user_cached("user1")
+        await retrieval_service._get_user_cached("user1", "org-1")
 
         # Manually expire the cache entry
-        mod._user_cache["user1"] = ({"email": "old@test.com"}, time.time() - 400)
+        mod._user_cache[("user1", "org-1")] = ({"email": "old@test.com"}, time.time() - 400)
 
         mock_graph_provider.get_user_by_user_id.return_value = {"_key": "user-key", "email": "new@test.com"}
-        result = await retrieval_service._get_user_cached("user1")
+        result = await retrieval_service._get_user_cached("user1", "org-1")
         assert result["email"] == "new@test.com"
         assert mock_graph_provider.get_user_by_user_id.call_count == 2
 
@@ -1133,10 +1139,10 @@ class TestGetUserCached:
 
         # Fill cache to exactly the limit
         for i in range(mod.MAX_USER_CACHE_SIZE):
-            mod._user_cache[f"user_{i}"] = ({"email": f"u{i}@test.com"}, time.time())
+            mod._user_cache[(f"user_{i}", "org-1")] = ({"email": f"u{i}@test.com"}, time.time())
 
         # Adding one more should trigger eviction
-        await retrieval_service._get_user_cached("new_user")
+        await retrieval_service._get_user_cached("new_user", "org-1")
         # Cache should have evicted the oldest entry: size = MAX + 1 then one removed = MAX
         assert len(mod._user_cache) <= mod.MAX_USER_CACHE_SIZE + 1
 

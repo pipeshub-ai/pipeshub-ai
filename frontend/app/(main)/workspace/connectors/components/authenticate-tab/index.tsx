@@ -24,6 +24,7 @@ import { useFrontendPublicUrl } from '@/lib/hooks/use-frontend-public-url';
 import { joinRedirectUri } from '@/lib/api/frontend-public-url';
 import { ConnectorsApi } from '../../api';
 import { FormField, useFormFieldControl } from '@/app/(main)/workspace/components/form-field';
+import { whenPressEnds } from '@/app/(main)/workspace/components/use-form-validation';
 import {
   nestedConfigFromOAuthRegistrationDoc,
   readAuthValueFromFlatRecord,
@@ -61,6 +62,7 @@ export function AuthenticateTab() {
     instanceNameError,
     setAuthFormValue,
     setInstanceName,
+    setInstanceNameError,
     setSelectedAuthType,
     oauthCredentialBaselineTick,
     connectionCheck,
@@ -249,6 +251,20 @@ export function AuthenticateTab() {
     disableCredentialEditWhenLinked,
   ]);
 
+  // Above the early return below: hooks must run on every render, including while the drawer is closing.
+  const emailVisibilityDocUrl = useMemo(() => {
+    if (!panelConnector || (panelConnector.type !== 'Confluence' && panelConnector.type !== 'Jira')) {
+      return null;
+    }
+    const fromRegistry = registryConnectors.find((c) => c.type === panelConnector.type);
+    const baseUrl = getConnectorDocumentationUrl(
+      fromRegistry ?? panelConnector,
+      connectorSchema?.documentationLinks ?? []
+    );
+    if (!baseUrl) return null;
+    return `${baseUrl}#prerequisite-email-visibility`;
+  }, [panelConnector, registryConnectors, connectorSchema?.documentationLinks]);
+
   if (!connectorSchema || !panelConnector) {
     return null;
   }
@@ -276,16 +292,6 @@ export function AuthenticateTab() {
     redirectPath && frontendPublicUrl ? joinRedirectUri(frontendPublicUrl, redirectPath) : null;
 
   const docLinks = connectorSchema.documentationLinks ?? [];
-
-  const emailVisibilityDocUrl = useMemo(() => {
-    if (!panelConnector || (panelConnector.type !== 'Confluence' && panelConnector.type !== 'Jira')) {
-      return null;
-    }
-    const fromRegistry = registryConnectors.find((c) => c.type === panelConnector.type);
-    const baseUrl = getConnectorDocumentationUrl(fromRegistry ?? panelConnector, docLinks);
-    if (!baseUrl) return null;
-    return `${baseUrl}#prerequisite-email-visibility`;
-  }, [panelConnector, registryConnectors, docLinks]);
 
   const showOAuthConnectionCard =
     isOAuthType(selectedAuthType) &&
@@ -362,6 +368,7 @@ export function AuthenticateTab() {
                       duration: 2500,
                     });
                   } catch {
+                    // eslint-disable-next-line api-errors/no-toast-without-error -- a clipboard write failed in the browser, not an API call
                     addToast({
                       variant: 'error',
                       title: 'Could not copy',
@@ -529,6 +536,12 @@ export function AuthenticateTab() {
               value={instanceName}
               disabled={isCheckingConnection}
               onChange={(e) => setInstanceName(e.target.value)}
+              onBlur={() => {
+                if (!instanceName.trim()) {
+                  // Shown once the press that left the field is over, so the press still lands.
+                  whenPressEnds(() => setInstanceNameError(t('workspace.actions.errors.instanceNameRequired')));
+                }
+              }}
               placeholder={t('workspace.actions.instanceNamePlaceholder', { name: connectorTypeName })}
               aria-invalid={instanceNameError ? true : undefined}
               style={{

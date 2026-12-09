@@ -113,6 +113,8 @@ class QueryContext:
     collection_type: CollectionType = CollectionType.RECORDS
     accessible_connector_ids: list[str] | None = None
     accessible_connector_names: list[str] | None = None  # enum values
+    # The model the query is embedded with; a collection of another model's vectors refuses the search.
+    embedding_model: str | None = None
 
 
 @dataclass(frozen=True)
@@ -200,6 +202,25 @@ class CollectionStrategy(ABC):
         """
         return frozenset()
 
+    def collections_by_org(
+        self,
+        org_ids: Sequence[str],
+        collection_type: CollectionType,
+        managed: Sequence[ManagedCollection],
+    ) -> dict[str, list[str]]:
+        """For each org, the managed collections of this type that can hold its points.
+
+        A walk over every org's points asks this so it reads each collection
+        only for the orgs whose points can be in it. The default is every
+        managed collection of the type for every org, which is right for a
+        layout whose collections are shared by orgs. A strategy that gives
+        each org collections of its own narrows it, and keeps any collection
+        it did not name (one written under an earlier strategy) for every
+        org, since that one may hold any org's points.
+        """
+        names = sorted({m.name for m in managed if m.collection_type == collection_type.value})
+        return {org_id: list(names) for org_id in org_ids}
+
 
 def resolve_write_collection_name(
     strategy: CollectionStrategy, ctx: RecordContext
@@ -229,7 +250,7 @@ def resolve_write_collection_name(
 class CollectionStrategyFactory:
     """String-keyed strategy registry.
 
-    OSS ships only ``single``. Enterprise Edition (or future OSS) code
+    OSS ships only ``single``. Other code (or a future built-in)
     registers additional strategies at import time, so the strategy
     resolver can select one by name without this module knowing it exists.
     """

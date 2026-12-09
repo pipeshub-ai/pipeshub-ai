@@ -40,13 +40,13 @@ describe('mail/middlewares/checkSmtpConfig', () => {
     expect(next.firstCall.args[0]).to.have.property('statusCode', 503)
   })
 
-  it('should call next with error when container is missing', async () => {
+  it('answers 500 (our wiring), not 404, when the container is missing', async () => {
     const next = sinon.stub()
 
     await smtpConfigChecker({} as any, {} as any, next)
 
     expect(next.calledOnce).to.be.true
-    expect(next.firstCall.args[0]).to.be.instanceOf(Error)
+    expect(next.firstCall.args[0]).to.have.property('statusCode', 500)
   })
 
   it('should call next with error when smtp is null', async () => {
@@ -55,7 +55,8 @@ describe('mail/middlewares/checkSmtpConfig', () => {
     await smtpConfigChecker({ container: containerResolving(null) } as any, {} as any, next)
 
     expect(next.calledOnce).to.be.true
-    expect(next.firstCall.args[0]).to.be.instanceOf(Error)
+    expect(next.firstCall.args[0]).to.have.property('statusCode', 400)
+    expect(next.firstCall.args[0].metadata).to.include({ reasonCode: 'smtp_not_configured' })
   })
 
   it('should call next with error when smtp host is missing', async () => {

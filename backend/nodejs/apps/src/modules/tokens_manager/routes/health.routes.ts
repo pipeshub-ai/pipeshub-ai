@@ -23,7 +23,7 @@ import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
-import { userAdminCheck } from '../../user_management/middlewares/userAdminCheck';
+import { platformAdminCheck } from '../../../config';
 import { buildProxyHeaders } from '../controllers/connector.controllers';
 import { configuredLocalStorageReplicaProblem } from '../../storage/utils/replicas';
 import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
@@ -282,6 +282,8 @@ export function createHealthRouter(
   // Resolved here, at startup: from source it shells out to git once.
   const build = getBuildInfo();
   const noteCheck = stateLogger();
+  // Warning sources whose last read failed: probes call this route every few seconds, so warn once, then debug.
+  const failingWarningSources = new Set<string>();
 
   async function getDeploymentConfig() {
     let readFailed = false;
@@ -537,7 +539,11 @@ export function createHealthRouter(
         let timer: NodeJS.Timeout | undefined;
         try {
           return await Promise.race([
-            read,
+            read.then((warning) => {
+              // Only a read that answered clears the failing state; a stall says nothing.
+              failingWarningSources.delete(what);
+              return warning;
+            }),
             new Promise<null>((resolve) => {
               timer = setTimeout(() => {
                 resolve(null);
@@ -545,7 +551,9 @@ export function createHealthRouter(
             }),
           ]);
         } catch (error) {
-          logger.warn('Could not read a health warning source', {
+          const level = failingWarningSources.has(what) ? 'debug' : 'warn';
+          failingWarningSources.add(what);
+          logger[level]('Could not read a health warning source', {
             source: what,
             error,
           });
@@ -648,10 +656,13 @@ export function createHealthRouter(
       const doclingOk = isServiceHealthy(doclingResp);
       const embeddingOk = isServiceHealthy(embeddingResp);
 
-      const extra = serviceHealthChecks().map((check) => ({
-        check,
-        view: check.view(),
-      }));
+      // Only critical added checks: the rest are an admin's, at GET /services/extra.
+      const extra = serviceHealthChecks()
+        .filter((check) => check.critical)
+        .map((check) => ({
+          check,
+          view: check.view(),
+        }));
       // Critical services: query + connector (required for core functionality), and any critical added check
       const overallHealthy =
         aiOk &&
@@ -711,15 +722,41 @@ export function createHealthRouter(
     }
   });
 
+  // Added checks that are not critical, for an admin on the Services page. Kept
+  // out of GET /services, which probes, installers and the app's health gates
+  // read, so one of these never blocks or warns anyone else.
+  router.get(
+    '/services/extra',
+    authMiddleware.authenticate.bind(authMiddleware),
+    requireScopes(OAuthScopeNames.CONFIG_READ),
+    platformAdminCheck,
+    (_req, res) => {
+      const services: Record<string, string> = {};
+      const details: Record<string, string> = {};
+      for (const check of serviceHealthChecks()) {
+        if (check.critical) continue;
+        const view = check.view();
+        services[check.name] = view.status === 'ok' ? 'healthy' : 'unhealthy';
+        if (view.detail !== undefined) details[check.name] = view.detail;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json({
+        services,
+        ...(Object.keys(details).length > 0 ? { details } : {}),
+      });
+    },
+  );
+
   // Whether the vector database has the memory to keep search fast. Kept off
   // GET / because that route is the Helm probe target (5s timeout) and this one
-  // reads every collection's configuration. Admin-only: it reports index sizes.
+  // reads every collection's configuration. Its sizes and vector count cover the
+  // whole instance, so only an instance admin may read it (platformAdminCheck).
   // Advisory: it never changes any service's status.
   router.get(
     '/vector-db/memory',
     authMiddleware.authenticate.bind(authMiddleware),
     requireScopes(OAuthScopeNames.CONFIG_READ),
-    userAdminCheck,
+    platformAdminCheck,
     async (req: AuthenticatedUserRequest, res) => {
       try {
         const resp = await axios.get(

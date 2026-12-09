@@ -23,7 +23,11 @@ import aiohttp
 
 from app.config.constants.http_status_code import HttpStatusCode
 from app.core.org_context import spawn_detached
-from app.exceptions.graph_db_exceptions import GraphQueryError, RecordSchemaNarrowError
+from app.exceptions.graph_db_exceptions import (
+    GraphQueryError,
+    GraphUnavailableError,
+    RecordSchemaNarrowError,
+)
 from app.services.graph_db.arango.record_schema_guard import (
     RecordSchemaGuard,
     is_record_schema_error,
@@ -33,7 +37,7 @@ from app.services.graph_db.common.utils import (
     new_incarnation_id,
     record_incarnation_write,
 )
-from app.utils import error_class
+from app.utils import error_class, graph_call_metrics
 from app.utils.db_query_log import query_ended, query_logged
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
@@ -43,6 +47,8 @@ ARANGO_ERROR_SCHEMA_DUPLICATE = 1207
 # A read answered with one of these found no document: not found, or a key or handle no document can have.
 # 1203 (collection not found) is not one: ArangoDB also answers it for a missing collection.
 _ABSENT_DOCUMENT_ERROR_NUMS = frozenset({ARANGO_ERROR_DOCUMENT_NOT_FOUND, 1205, 1221})
+# Starting, recovering, or behind a proxy that lost it.
+_UNAVAILABLE_STATUSES = frozenset({502, 503, 504})
 
 # Maximum open connections for each event loop's session (aiohttp's default).
 # The client holds one session per loop, so its total is this times the
@@ -76,6 +82,8 @@ class ArangoQueryError(Exception):
 # "[1200]" the per-document checks write.
 _CONFLICT_RE = re.compile(r'"errorNum"\s*:\s*1200\b|\[1200\]')
 _WRITE_CONFLICT_ATTEMPTS = 6
+# Open stream transactions whose write set is remembered; far above the concurrent writers of one process.
+_TRACKED_TRANSACTIONS = 4096
 
 _W = TypeVar("_W")
 _Reply = list[Any] | dict[str, Any]  # per-item answers, or one answer for the whole call
@@ -144,8 +152,17 @@ def describe_arango_error(error: Exception) -> tuple[int | None, str, dict[str, 
     return (nums[0] if nums else None), cls, ({"status": status} if status is not None else {}), True
 
 
+# The operations that change data: a call to one of them is no read of the record whose id it mentions (graph_call_metrics).
+_WRITE_OPS = frozenset({
+    "create_document", "update_document", "delete_document", "batch_insert_documents", "batch_upsert_documents",
+    "batch_delete_documents", "create_edge",
+})
+
+
 def _logged(op: str):  # noqa: ANN202
-    return query_logged("arango", op, describe=describe_arango_error, skip=_SKIP)
+    logged = query_logged("arango", op, describe=describe_arango_error, skip=_SKIP)
+    timed = graph_call_metrics.measured("arango", op, skip=_SKIP, writes=True if op in _WRITE_OPS else None)
+    return lambda method: logged(timed(method))
 
 
 
@@ -316,6 +333,13 @@ class ArangoHTTPClient:
         self.apps_guard: RecordSchemaGuard | None = None
         # The same for the record groups schema.
         self.record_group_guard: RecordSchemaGuard | None = None
+        # The collections each open stream transaction may write, so a call can tell
+        # whether a write it adds would be refused there (errorNum 1652).
+        self._transaction_writes: dict[str, frozenset[str]] = {}
+
+    def transaction_writes(self, txn_id: str) -> frozenset[str] | None:
+        """The collections *txn_id* registered for write, or None for a transaction this client did not begin."""
+        return self._transaction_writes.get(txn_id)
 
     async def _get_session(self) -> aiohttp.ClientSession:
         """
@@ -512,6 +536,10 @@ class ArangoHTTPClient:
 
             result = await resp.json()
             txn_id = result["result"]["id"]
+            if len(self._transaction_writes) >= _TRACKED_TRANSACTIONS:
+                # One the caller never ended; the server has expired it long since.
+                self._transaction_writes.pop(next(iter(self._transaction_writes)), None)
+            self._transaction_writes[txn_id] = frozenset([*write, *(exclusive or [])])
             self.logger.debug(f"Transaction started: {txn_id}")
             return txn_id
 
@@ -534,6 +562,7 @@ class ArangoHTTPClient:
                 error = await resp.text()
                 raise Exception(f"Failed to commit transaction: {error}")
 
+            self._transaction_writes.pop(txn_id, None)
             self.logger.debug(f"Transaction committed: {txn_id}")
 
 
@@ -546,6 +575,7 @@ class ArangoHTTPClient:
             txn_id: Transaction ID returned by begin_transaction
         """
         if self.record_guard is not None and self.record_guard.is_abort_confirmed(txn_id):
+            self._transaction_writes.pop(txn_id, None)
             return  # the server confirmed the abort a schema refusal made; one that did not is sent again here
         url = f"{self.base_url}/_db/{self.database}/_api/transaction/{txn_id}"
 
@@ -557,6 +587,7 @@ class ArangoHTTPClient:
 
             if self.record_guard is not None:
                 self.record_guard.mark_abort_confirmed(txn_id)
+            self._transaction_writes.pop(txn_id, None)
             self.logger.debug(f"Transaction aborted: {txn_id}")
 
 
@@ -583,6 +614,18 @@ class ArangoHTTPClient:
         task = spawn_detached(guard.ensure_wide("1620"), name="record-schema-widen")
         task.add_done_callback(lambda t: t.cancelled() or t.exception())
 
+    async def physical_memory_bytes(self) -> int | None:
+        """The server's memory as it reports it (``GET /_admin/statistics``, ``server.physicalMemory``; it honours
+        ``ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY``); None when the server does not say."""
+        session = await self._get_session()
+        async with session.get(f"{self.base_url}/_admin/statistics", timeout=aiohttp.ClientTimeout(total=5)) as resp:
+            if resp.status != HttpStatusCode.OK.value:
+                # e.g. 403 for a user that may not read the statistics: the caller falls back to its fixed chunk; say so once per call.
+                self.logger.warning("graph.provider.step_failed op=physical_memory_bytes http_status=%s", resp.status)
+                return None
+            value = ((await resp.json()).get("server") or {}).get("physicalMemory")
+            return int(value) if isinstance(value, int) and value > 0 else None
+
     async def list_running_transactions(self) -> list[dict[str, Any]]:
         """The stream transactions running now (``GET /_api/transaction``; per database)."""
         url = f"{self.base_url}/_db/{self.database}/_api/transaction"
@@ -595,6 +638,8 @@ class ArangoHTTPClient:
 
     # ==================== Document Operations ====================
 
+    # Its failures are answered here (None), not raised, so a failed lookup is a sample without an error class.
+    @graph_call_metrics.measured("arango", "get_document", skip=_SKIP)
     async def get_document(
         self,
         collection: str,
@@ -644,7 +689,8 @@ class ArangoHTTPClient:
                 # A 404 with 1203 is a missing collection, and one with any other body (a proxy's page) is not ArangoDB's answer.
                 query_ended(self.logger, "arango", "get_document", started, failed, describe=describe_arango_error, skip=_SKIP)
                 if raise_on_error:
-                    unreadable = GraphQueryError(
+                    # A server that cannot serve now is retried by the indexer; any other answer is our query or deployment.
+                    unreadable = (GraphUnavailableError if resp.status in _UNAVAILABLE_STATUSES else GraphQueryError)(
                         f"Could not read {collection}/{key}: "
                         f"ArangoDB answered {resp.status}"
                     )
@@ -828,10 +874,12 @@ class ArangoHTTPClient:
         batch_size: int = 1000,
         options: dict | None = None,
         max_runtime: float | None = None,
+        client_timeout: float | None = None,
     ) -> list[Any]:
         """``_execute_aql``, bounded on a run's tool call by the call's remaining time (ERR-UX)."""
         return await bounded_read(
-            "graph", self._execute_aql(query, bind_vars, txn_id, batch_size, options, max_runtime)
+            "graph",
+            self._execute_aql(query, bind_vars, txn_id, batch_size, options, max_runtime, client_timeout),
         )
 
     async def _execute_aql(
@@ -842,6 +890,7 @@ class ArangoHTTPClient:
         batch_size: int = 1000,
         options: dict | None = None,
         max_runtime: float | None = None,
+        client_timeout: float | None = None,
     ) -> List[Any]:
         """
         Execute AQL query.
@@ -854,6 +903,9 @@ class ArangoHTTPClient:
             options: Cursor options, e.g. optimizer rules for one query
             max_runtime: Server-side limit in seconds; the server kills the
                 query past it
+            client_timeout: Seconds this client waits for the query and for
+                each further page of its cursor; a server that stops answering
+                cannot hold the caller, where ``max_runtime`` cannot fire.
 
         Returns:
             List[Dict]: Query results
@@ -878,9 +930,10 @@ class ArangoHTTPClient:
             }
 
         headers = {"x-arango-trx-id": txn_id} if txn_id else {}
+        limit = {"timeout": aiohttp.ClientTimeout(total=client_timeout)} if client_timeout is not None else {}
 
         session = await self._get_session()
-        async with session.post(url, json=payload, headers=headers) as resp:
+        async with session.post(url, json=payload, headers=headers, **limit) as resp:
             if resp.status not in [200, 201]:
                 error = await resp.text()
                 raise ArangoQueryError("Query failed", resp.status, error)
@@ -888,23 +941,41 @@ class ArangoHTTPClient:
             result = await resp.json()
             self._check_response_for_errors(result, "Query execution")
             results = result.get("result", [])
+            server_s = self._cursor_seconds(result)
 
-            # Handle cursor for large result sets
-            while result.get("hasMore"):
-                cursor_id = result.get("id")
-                cursor_url = f"{self.base_url}/_db/{self.database}/_api/cursor/{cursor_id}"
+            try:
+                # Handle cursor for large result sets
+                while result.get("hasMore"):
+                    cursor_id = result.get("id")
+                    cursor_url = f"{self.base_url}/_db/{self.database}/_api/cursor/{cursor_id}"
 
-                async with session.put(cursor_url, headers=headers) as cursor_resp:
-                    if cursor_resp.status not in [200, 201]:
-                        error = await cursor_resp.text()
-                        raise ArangoQueryError("Cursor fetch failed", cursor_resp.status, error)
+                    async with session.put(cursor_url, headers=headers, **limit) as cursor_resp:
+                        if cursor_resp.status not in [200, 201]:
+                            error = await cursor_resp.text()
+                            raise ArangoQueryError("Cursor fetch failed", cursor_resp.status, error)
 
-                    result = await cursor_resp.json()
-                    self._check_response_for_errors(result, "Cursor fetch")
-                    results.extend(result.get("result", []))
-
+                        result = await cursor_resp.json()
+                        self._check_response_for_errors(result, "Cursor fetch")
+                        results.extend(result.get("result", []))
+                        server_s = max(server_s, self._cursor_seconds(result))
+            finally:
+                self._note_cursor_time(server_s)      # a failed page keeps the time already reported
             return results
 
+
+    @staticmethod
+    def _cursor_seconds(body: dict) -> float:
+        """``extra.stats.executionTime`` of one cursor reply, in seconds (0 when it has none). The figure describes the query, not the page:
+        a reply repeats it, or carries it only on the last page, so the pages of one cursor are not summed (the largest is the query's)."""
+        seconds = ((body.get("extra") or {}).get("stats") or {}).get("executionTime")
+        return float(seconds) if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) else 0.0
+
+    @staticmethod
+    def _note_cursor_time(seconds: float) -> None:
+        """The server's own time for one cursor, for the call being measured; a retried call adds its attempts up."""
+        call = graph_call_metrics.current_call()
+        if call is not None and seconds > 0:
+            call.note_server(seconds * 1000.0)
 
     # ==================== Batch Operations ====================
 
@@ -1400,7 +1471,8 @@ class ArangoHTTPClient:
             name: Index name, for queries that hint it. An index that already
                 exists on the same fields keeps the name it has.
             in_background: Build without the collection's exclusive lock, so writes go
-                on during the build; queries use the index once it is built.
+                on during the build; queries use the index once it is built
+                (``get_indexes`` says ``isBuilding`` until then).
 
         Returns:
             bool: True if index exists or was created

@@ -37,6 +37,7 @@ def mock_deps():
     logger = logging.getLogger("test.box.comp")
     data_entities_processor = MagicMock()
     data_entities_processor.org_id = "org-box-comp"
+    data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)
     data_entities_processor.on_new_app_users = AsyncMock()
     data_entities_processor.on_new_record_groups = AsyncMock()
     data_entities_processor.on_new_records = AsyncMock()
@@ -374,12 +375,12 @@ class TestGetDateFilters:
 class TestProcessBoxEntry:
     async def test_entry_without_id(self, box_connector):
         entry = {"name": "test.txt", "type": "file"}
-        result = await box_connector._process_box_entry(entry, "user1", "user@test.com", "rg-1")
+        result = await box_connector._process_box_entry(entry, "user1", "user@test.com", "rg-1", ds=box_connector.data_source)
         assert result is None
 
     async def test_entry_without_name(self, box_connector):
         entry = {"id": "123", "type": "file"}
-        result = await box_connector._process_box_entry(entry, "user1", "user@test.com", "rg-1")
+        result = await box_connector._process_box_entry(entry, "user1", "user@test.com", "rg-1", ds=box_connector.data_source)
         assert result is None
 
     async def test_file_entry_success(self, box_connector):
@@ -394,7 +395,7 @@ class TestProcessBoxEntry:
             "modified_at": "2024-01-02T00:00:00Z",
             "path_collection": {"entries": [{"id": "0", "name": "All Files"}, {"id": "10", "name": "Docs"}]},
         }
-        result = await box_connector._process_box_entry(entry, "user1", "user@test.com", "rg-1")
+        result = await box_connector._process_box_entry(entry, "user1", "user@test.com", "rg-1", ds=box_connector.data_source)
         assert result is not None
         assert result.record.record_name == "document.pdf"
         assert result.record.size_in_bytes == 2048
@@ -408,7 +409,7 @@ class TestProcessBoxEntry:
             "type": "folder",
             "path_collection": {"entries": []},
         }
-        result = await box_connector._process_box_entry(entry, "user1", "user@test.com", "rg-1")
+        result = await box_connector._process_box_entry(entry, "user1", "user@test.com", "rg-1", ds=box_connector.data_source)
         assert result is not None
 
     async def test_file_filtered_by_extension(self, box_connector):
@@ -430,7 +431,7 @@ class TestProcessBoxEntry:
             "type": "file",
             "path_collection": {"entries": []},
         }
-        result = await box_connector._process_box_entry(entry, "user1", "user@test.com", "rg-1")
+        result = await box_connector._process_box_entry(entry, "user1", "user@test.com", "rg-1", ds=box_connector.data_source)
         assert result is None
 
 
@@ -438,8 +439,8 @@ class TestProcessBoxEntry:
 # get_filter_options
 # ===========================================================================
 class TestGetFilterOptions:
-    async def test_raises_not_implemented(self, box_connector):
-        with pytest.raises(NotImplementedError):
+    async def test_a_key_with_no_picker_is_refused(self, box_connector):
+        with pytest.raises(ValueError):
             await box_connector.get_filter_options("some_key")
 
 

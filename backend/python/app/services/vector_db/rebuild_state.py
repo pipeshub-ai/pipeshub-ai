@@ -136,6 +136,14 @@ class RebuildJobLock:
         await self._redis.eval(_RELEASE_IF_OWNER_LUA, 1, self.key, self.token)
 
 
+async def job_running(redis: Redis) -> bool:
+    """Whether a vector store rebuild or cleanup holds the job lock."""
+    pg = RebuildJobLock(redis)._pg()
+    if pg is not None:
+        return await pg.lock_owner(JOB_LOCK_KEY) is not None
+    return bool(await redis.exists(JOB_LOCK_KEY))
+
+
 async def get_cleanup_phase(redis: Redis) -> str | None:
     pg = RebuildJobLock(redis)._pg()
     if pg is not None:

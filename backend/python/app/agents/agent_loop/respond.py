@@ -69,22 +69,25 @@ from app.agent_loop_lib.transport.opik_tracing import (
     maybe_start_named_span,
     record_named_span_output,
 )
-from app.agents.agent_loop.error_classification import classify_error, error_detail
+from app.agents.agent_loop.error_classification import _USER_MESSAGES, classify_error, error_detail, model_failure_answer
 from app.agents.agent_loop import parked_turn
 from app.agents.agent_loop.hooks.ask_user_question import _ASK_USER_QUESTION_TOOL_NAMES
 from app.agents.agent_loop.hooks.flow_guard import request_label
 from app.agents.agent_loop.mcp_sign_in import sign_in_part
+from app.agents.agent_loop.not_connected_tools import NEEDED_TOOLS_STATE_KEY
 from app.agents.agent_loop.reasoning_persistence import (
     build_reasoning_payload,
     filter_reasoning_parts,
 )
 from app.agents.agent_loop.tool_approvals import PENDING_MESSAGE, RESUMING
 from app.models.citation_source import count_live_citations
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.agents.qna.helpers import _tool_names_and_results_from_state
 from app.telemetry.event_buffer import record_event
 from app.telemetry.identity import domain_from_email
 from app.telemetry.modules.activity_metrics import record_service_activity
 from app.utils.citations import normalize_citations_and_chunks
+from app.utils.diff_blocks import repair_diff_blocks
 from app.utils.error_class import failure_reason
 from app.utils.log_redaction import redact_error_for_log
 from app.utils.streaming import parse_confidence_from_answer
@@ -133,6 +136,12 @@ class AnswerFinalizer:
         self._context = context
         self._collector = collector
 
+    def _sources_read(self) -> dict[str, Any]:
+        """What the run's tools read, cited or not, for the answer to carry (`sourcesRead`): Node shows another person's
+        answer to a reader only when each record is readable to them. Nothing here reaches the model."""
+        read = sources_read_of_state(self._context.tool_state)
+        return {} if read is None else {"sourcesRead": read}
+
     def _attach_parts(self, completion_data: dict[str, Any], *, final_text: str | None = None, append: bool = False) -> None:
         """Fills `completion_data["parts"]` from `context.transcript_
         collector` — a no-op for `protocol == "legacy"` (`transcript_
@@ -142,6 +151,9 @@ class AnswerFinalizer:
         sent, so the persisted transcript's final segment always matches
         `completion_data["answer"]` (see `TranscriptCollector.
         replace_final_text`)."""
+        # Every way a turn ends passes here; the saved answer keeps the tools it called but couldn't use.
+        if needed := self._context.tool_state.get(NEEDED_TOOLS_STATE_KEY):
+            completion_data["unavailableTools"] = list(needed)
         collector = self._context.transcript_collector
         if collector is None:
             return
@@ -163,6 +175,8 @@ class AnswerFinalizer:
         event_sink: EventSink,
         agent_output: Any = None,
         streamed_answer: str = "",
+        agent_error_code: str | None = None,
+        cut_off_answer: str = "",
         reasoning_turns: list[dict[str, Any]] | None = None,
         agent_confidence: str | None = None,
         agent_cancelled: bool = False,
@@ -179,6 +193,10 @@ class AnswerFinalizer:
         `AgentResult.success`/`.error`/`.output` — an agent-loop run failure
         (e.g. hit `max_turns`, transport error) maps to the same
         error-response shape `respond_node` produces for `state.get("error")`.
+        `agent_error_code` is `AgentResult.error_code` and `cut_off_answer`
+        `TerminalAnswerStreamer.cut_off_answer`: a run that failed because
+        its model call timed out keeps the text that call had shown
+        (`model_failure_answer`).
         `streamed_answer` is `TerminalAnswerStreamer.streamed_answer` — what,
         if anything, was already shown to the client live during the run.
         `reasoning_turns` is `TerminalAnswerStreamer.reasoning_turns` — see
@@ -222,7 +240,9 @@ class AnswerFinalizer:
                 self._context.conversation_id, self._context.run_id,
                 redact_error_for_log(error_msg),
             )
-            return await self._emit_error_response(error_msg, event_sink=event_sink)
+            return await self._emit_error_response(
+                error_msg, event_sink=event_sink, error_code=agent_error_code, cut_off_text=cut_off_answer,
+            )
 
         with maybe_start_named_span(
             enabled=is_opik_configured(),
@@ -332,19 +352,27 @@ class AnswerFinalizer:
             agent_output = streamed
 
         if (not agent_output or not agent_output.strip()) and agent_needs_input:
+            answer = ""
+            if self._context.conversation_id:
+                from app.utils.conversation_tasks import await_and_collect_results
+                from app.utils.streaming import _append_task_markers
+
+                # The files this run made come with its question; no later run collects them.
+                answer = _append_task_markers(answer, await await_and_collect_results(self._context.conversation_id))
             waiting_response: dict[str, Any] = {
-                "answer": "",
+                "answer": answer,
                 "citations": [],
                 "status": "waiting_input",
             }
             waiting_response.update(_tool_names_from_state(state))
-            self._attach_parts(waiting_response, final_text="")
+            waiting_response.update(self._sources_read())
+            self._attach_parts(waiting_response, final_text=answer)
             await self._emit_ask_user_question_fallback(state, event_sink)
             for evt in self._context.formatter.answer_final(
                 self._context, completion_data=waiting_response,
             ):
                 await event_sink.write(evt)
-            state["response"] = ""
+            state["response"] = answer
             state["completion_data"] = waiting_response
             return waiting_response
 
@@ -358,6 +386,7 @@ class AnswerFinalizer:
                 "answerMatchType": "Fallback Response",
             }
             fallback_response.update(_tool_names_from_state(state))
+            fallback_response.update(self._sources_read())
             self._attach_parts(fallback_response, final_text=answer_text)
             for evt in self._context.formatter.answer_delta(
                 self._context, chunk=answer_text, accumulated=answer_text, citations=[],
@@ -381,6 +410,8 @@ class AnswerFinalizer:
         prior_web_records = self._collector.web_records
 
         clean_output, trailer_confidence = parse_confidence_from_answer(agent_output)
+        # Every text part, the saved message and the complete event are built from clean_output.
+        clean_output = repair_diff_blocks(clean_output)
         # `agent_confidence` (from final_answer.confidence, normalized via the
         # Confidence enum → display label) takes precedence over the legacy
         # text-trailer parser when both are present.
@@ -407,6 +438,7 @@ class AnswerFinalizer:
             )
 
             strip_llm_authored_markers_in_parts(parts)
+            _keep_turn_citations_in_parts(parts, ref_mapper, self._context)
             normalized, citations = self._normalize_all_parts_citations(
                 parts,
                 final_results,
@@ -424,7 +456,7 @@ class AnswerFinalizer:
                     break
         else:
             normalized, citations = normalize_citations_and_chunks(
-                clean_output, final_results, self._collector.tool_records,
+                _keep_turn_citations(clean_output, ref_mapper, self._context), final_results, self._collector.tool_records,
                 ref_to_url=ref_to_url,
                 virtual_record_id_to_result=virtual_record_map,
                 web_records=prior_web_records,
@@ -491,6 +523,7 @@ class AnswerFinalizer:
         if reasoning_payload is not None:
             completion_data["reasoning"] = reasoning_payload
         completion_data.update(_tool_names_from_state(state))
+        completion_data.update(self._sources_read())
         if truncated_by in CUT_SHORT_REASONS:
             completion_data["truncatedBy"] = truncated_by
         label = request_label(self._context)
@@ -542,8 +575,10 @@ class AnswerFinalizer:
         prior_web_records = self._collector.web_records
 
         clean_output, _ = parse_confidence_from_answer(streamed_answer)
+        clean_output = repair_diff_blocks(clean_output)  # a diff closed before the stop is saved as it was shown
         completion_data: dict[str, Any] = {"status": "stopped"}
-        self._attach_parts(completion_data, final_text=clean_output)
+        # No answer text yet: the last text streamed was narration before a tool call, and stays.
+        self._attach_parts(completion_data, final_text=clean_output, append=not clean_output)
 
         parts = completion_data.get("parts")
         if parts:
@@ -552,6 +587,7 @@ class AnswerFinalizer:
             )
 
             strip_llm_authored_markers_in_parts(parts)
+            _keep_turn_citations_in_parts(parts, ref_mapper, self._context)
             normalized, citations = self._normalize_all_parts_citations(
                 parts, final_results, self._collector.tool_records,
                 ref_to_url, virtual_record_map, prior_web_records,
@@ -562,7 +598,7 @@ class AnswerFinalizer:
                     break
         else:
             normalized, citations = normalize_citations_and_chunks(
-                clean_output, final_results, self._collector.tool_records,
+                _keep_turn_citations(clean_output, ref_mapper, self._context), final_results, self._collector.tool_records,
                 ref_to_url=ref_to_url,
                 virtual_record_id_to_result=virtual_record_map,
                 web_records=prior_web_records,
@@ -583,6 +619,7 @@ class AnswerFinalizer:
         if reasoning_payload is not None:
             completion_data["reasoning"] = reasoning_payload
         completion_data.update(_tool_names_from_state(state))
+        completion_data.update(self._sources_read())
         label = request_label(self._context)
         if label is not None:
             # What this turn read, recorded on the answer so a later turn on today's loop decides from it (FG2).
@@ -627,27 +664,52 @@ class AnswerFinalizer:
                 await event_sink.write(evt)
             state["ask_user_question_emitted"] = True
 
-    async def _emit_error_response(self, error_msg: str, *, event_sink: EventSink) -> dict[str, Any]:
-        error_code, user_message = classify_error(error_msg)
+    async def _emit_error_response(
+        self, error_msg: str, *, event_sink: EventSink, error_code: str | None = None, cut_off_text: str = "",
+    ) -> dict[str, Any]:
+        from app.agents.agent_loop.private_turn import turn_profile
+
+        profile = turn_profile(self._context)
+        cpu = profile.private and profile.resolved is not None and profile.resolved.mode == "cpu"
+        failure_code = error_code
+        timed_out = model_failure_answer(error_code=error_code, cut_off_text=cut_off_text, cpu=cpu)
+        error_code, user_message = timed_out or classify_error(error_msg)
+        if timed_out is None and error_code == "timeout" and not error_msg.startswith(_MODEL_CALL_FAILED):
+            # Something other than the model call timed out (a tool, an MCP server): no words that blame the model. A
+            # model call's timeout of a type `model_call_failure_kind` does not know keeps the model's words.
+            error_code, user_message = "unknown", _USER_MESSAGES["unknown"]
+        answer, citations = user_message, []
+        if error_code.startswith("answer_cut_off"):
+            # The answer keeps what the model had shown before it stopped; the web app words the cut-off notice from
+            # the code, so the saved answer and a reload show the same thing.
+            answer, citations = self._cut_off_answer(cut_off_text)
+            if not any(ch.isalnum() for ch in answer):
+                # Nothing readable was shown (a rule, a marker the clean-up removed): the turn is a timeout, and an
+                # empty answer would not be saved at all.
+                error_code, answer = model_failure_answer(error_code=failure_code, cut_off_text="", cpu=cpu) or (
+                    error_code, _USER_MESSAGES["unknown"],
+                )
+                citations = []
         error_response = {
-            "answer": user_message,
-            "citations": [],
+            "answer": answer,
+            "citations": citations,
             "confidence": "Low",
             "answerMatchType": "Error",
             "errorCode": error_code,
         }
         # The provider's own reason (a rejected key, a used-up budget), which the web app shows beside its words for
-        # the code: without it the person reads only "the key was rejected", not what the provider said was wrong.
-        detail = error_detail(error_msg)
+        # the code: without it the person reads only "the key was rejected", not what the provider said was wrong. A
+        # model call that timed out, was cut off or never connected carries none: waiting fixes those.
+        detail = error_detail(error_msg) if timed_out is None else None
         if detail:
             error_response["errorDetail"] = detail
         error_response.update(_tool_names_from_state(self._context.tool_state))
-        self._attach_parts(error_response, final_text=user_message)
-        for evt in self._context.formatter.answer_delta(
-            self._context, chunk=user_message, accumulated=user_message, citations=[],
-            raw_length=len(user_message),
-        ):
-            await event_sink.write(evt)
+        self._attach_parts(error_response, final_text=answer)
+        from app.utils.streaming import strip_llm_authored_markers_in_parts
+
+        strip_llm_authored_markers_in_parts(error_response.get("parts"))
+        # Never streamed as answer text: the reason is the asker's (A2-22), and the chat's other readers follow every
+        # streamed frame live. It goes whole in the final frame, and the row saved from it is projected per reader.
         await self._emit_ask_user_question_fallback(self._context.tool_state, event_sink)
         # Graceful error answer, not a transport failure — the run
         # completed WITH an answer (just an apologetic one), so this is
@@ -656,10 +718,32 @@ class AnswerFinalizer:
         # `agent.py::_toolset_config_error_stream`).
         for evt in self._context.formatter.answer_final(self._context, completion_data=error_response):
             await event_sink.write(evt)
-        self._context.tool_state["response"] = user_message
+        self._context.tool_state["response"] = answer
         self._context.tool_state["completion_data"] = error_response
         return error_response
 
+    def _cut_off_answer(self, text: str) -> tuple[str, list[dict[str, Any]]]:
+        """The text a failed model call had shown, with its citations numbered as a stopped answer's are."""
+        from app.utils.streaming import (
+            _strip_llm_authored_markers,
+            strip_partial_confidence_trailer,
+        )
+
+        ref_mapper = self._collector.citation_ref_mapper
+        clean, _ = parse_confidence_from_answer(text)
+        # As a finished answer is: no marker the model wrote, no half-written confidence trailer.
+        clean = _strip_llm_authored_markers(strip_partial_confidence_trailer(clean)).rstrip()
+        return normalize_citations_and_chunks(
+            _keep_turn_citations(clean, ref_mapper, self._context), self._collector.final_results,
+            self._collector.tool_records,
+            ref_to_url=ref_mapper.ref_to_url if ref_mapper is not None else None,
+            virtual_record_id_to_result=self._collector.virtual_records,
+            web_records=self._collector.web_records,
+        )
+
+
+# How the agent kernel starts the error of a failed model call (`Agent.fail(..., error_detail=f"LLM call failed: {e}")`).
+_MODEL_CALL_FAILED = "LLM call failed:"
 
 __all__ = ["AnswerFinalizer"]
 
@@ -727,3 +811,24 @@ def _record_answer_generated(
         )
     except Exception as exc:  # telemetry must never break an answer
         logging.getLogger(__name__).debug("telemetry: answer_generated not recorded: %s", exc)
+
+
+def _keep_turn_citations(text: str, ref_mapper: object, context: Any) -> str:  # noqa: ANN401 - AgentContext
+    """In a Private mode, only citations of this turn's evidence survive in ``text`` (`evidence.py`)."""
+    from app.agents.agent_loop.private_turn import SHOWN_STATE_KEY, turn_profile
+    from app.agents.chat_modes.evidence import accept_turn_citations
+    from app.utils.chat_helpers import CitationRefMapper
+
+    if not text or not turn_profile(context).private:
+        return text
+    mapper = ref_mapper if isinstance(ref_mapper, CitationRefMapper) else CitationRefMapper()
+    kept, accepted, removed = accept_turn_citations(text, mapper, context.tool_state.get(SHOWN_STATE_KEY) or ())
+    if removed:
+        logger.info("citations.private_removed", extra={"kept": accepted, "removed": removed})
+    return kept
+
+
+def _keep_turn_citations_in_parts(parts: list[dict[str, Any]], ref_mapper: object, context: Any) -> None:  # noqa: ANN401
+    for part in parts:
+        if part.get("type") == "text" and part.get("content"):
+            part["content"] = _keep_turn_citations(part["content"], ref_mapper, context)

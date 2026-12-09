@@ -27,3 +27,10 @@ export const RETRY_POLICY: IAxiosRetryConfig = {
     ) &&
     axiosRetry.isSafeRequestError(error),
 };
+
+// The methods RETRY_POLICY retries (axios-retry's isSafeRequestError); retry-policy.test.ts keeps the two equal.
+const SAFE_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+/** Whether a request with this method only reads, so sending it again is harmless. */
+export const isSafeMethod = (method: string): boolean =>
+  SAFE_METHODS.has(method.toUpperCase());

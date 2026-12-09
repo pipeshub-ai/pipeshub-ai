@@ -84,7 +84,7 @@ def test_the_route_links_with_the_skill_stores_scoped_read() -> None:
     from app.api.routes import agent
 
     source = inspect.getsource(agent._create_skill_edges)
-    assert "GraphSkillStore(graph_provider, org_id, user_key)" in source
+    assert "skill_store(graph_provider, org_id, user_key)" in source
     assert "org_id = current_org_id()" in source
     assert "await store.get_status(name, transaction=transaction)" in source
     assert "get_document" not in source

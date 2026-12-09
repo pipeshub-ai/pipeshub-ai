@@ -148,6 +148,7 @@ class OutlookAPIFields:
         "createdDateTime",
         "lastModifiedDateTime",
         "receivedDateTime",
+        "sentDateTime",
         "webLink",
         "from",
         "toRecipients",
@@ -304,6 +305,11 @@ class OutlookSyncPointKeys:
     # Team connector - Group conversations sync point keys
     RECORD_TYPE_GROUP_CONVERSATIONS = "group_conversations"
     SEGMENT_GROUP = "group"
+
+    # Team connector - the accounts the last shared mailbox listing named
+    RECORD_TYPE_SHARED_MAILBOXES = "shared_mailboxes"
+    SEGMENT_SHARED_MAILBOX_INVENTORY = "shared_mailbox_inventory"
+    SHARED_MAILBOX_IDS = "shared_mailbox_ids"
 
 
 class OutlookODataFields:

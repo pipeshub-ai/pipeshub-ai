@@ -43,6 +43,7 @@ from app.harness.mcp_hub.ssrf import address_rule
 from app.utils.env_utils import env_bool
 from app.utils.public_http import UnsafeUrlError, plan_hop
 from app.utils.url_fetcher import (
+    BlockedAddressError,
     FetchError,
     PublicTarget,
     UnresolvableHostError,
@@ -186,6 +187,9 @@ _ADDRESS_NOT_ALLOWED = {
     False: "The MCP server URL is not allowed: it must be a public http(s) URL.",
 }
 _LEFT_ORIGIN = "The MCP server redirected to a different host, which is not allowed."
+_HOST_NOT_FOUND = (
+    "The MCP server's host name couldn't be looked up. Check the server URL; if it is right, try again in a moment."
+)
 # How long a checked address is used before the name is looked up and checked again: a
 # long-lived client must follow a host that moves, and every new answer is checked.
 _RESOLVE_TTL_SECONDS = 300.0
@@ -207,13 +211,21 @@ async def assert_mcp_url_allowed(url: str, *, allow_private: bool) -> PublicTarg
         target = await asyncio.to_thread(
             resolve_public_http_target, url, block_non_global=not allow_private, allow_private=allow_private,
         )
+    except UnresolvableHostError as e:
+        # Still an `MCPUrlBlockedError`, whose callers read this cause (a proxy may resolve the name),
+        # but neither logged nor worded as a refusal: nothing was refused, the lookup failed.
+        logger.info("Outbound request to %s not sent: %s", redact_url(url), e)
+        raise MCPUrlBlockedError(_HOST_NOT_FOUND) from e
     except FetchError as e:
         raise _blocked(url, str(e), _ADDRESS_NOT_ALLOWED[allow_private]) from e
     # With MCP_HUB on (P2.8) the deployment's stricter rule too: a private address only where
     # PIPESHUB_BLOCK_PRIVATE_ADDRESSES / MCP_PRIVATE_NETWORKS allow it.
     rule = address_rule()
     if rule.pinned and (refused := next((ip for ip in target.addresses if rule.refuses(ip)), None)) is not None:
-        raise _blocked(url, f"{refused} is refused with MCP_HUB on", _ADDRESS_NOT_ALLOWED[allow_private])
+        # A refused address like the static check's: `refused_address` reads the cause to say so.
+        raise _blocked(url, f"{refused} is refused with MCP_HUB on", _ADDRESS_NOT_ALLOWED[allow_private]) from BlockedAddressError(
+            f"Blocked unsafe URL address: {refused}",
+        )
     return target
 
 

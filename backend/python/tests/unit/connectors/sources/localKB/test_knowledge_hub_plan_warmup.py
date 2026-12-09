@@ -1,6 +1,7 @@
 """The plan warm-up: one browse of each kind for a sample user, answers dropped."""
 
 import logging
+from collections.abc import Iterator
 from unittest.mock import AsyncMock
 
 import pytest
@@ -11,6 +12,12 @@ from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
 from app.core import org_context
 
 SAMPLE = {"userId": "u-1", "orgId": "org-1", "appId": "app-1", "groupId": "group-1", "recordId": "record-1"}
+
+
+@pytest.fixture(autouse=True)
+def _bound_org() -> Iterator[None]:
+    """No org from the package's fixture: the warm-up binds each sample's own org."""
+    yield
 
 
 @pytest.fixture
@@ -42,6 +49,14 @@ async def test_each_kind_of_place_is_browsed_as_the_ui_does(service) -> None:
         ("recordGroup", "group-1", False), ("recordGroup", "group-1", True),
         ("record", "record-1", False),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_collection_sample_has_no_group_to_browse(service) -> None:
+    service.graph_provider.get_knowledge_hub_warm_samples.return_value = [{**SAMPLE, "groupId": None}]
+    assert await service.warm_browse_plans() == 5
+    places = [(c.kwargs.get("parent_type"), c.kwargs.get("parent_id")) for c in service.get_nodes.await_args_list]
+    assert places == [(None, None), (None, None), ("app", "app-1"), ("app", "app-1"), ("record", "record-1")]
 
 
 @pytest.mark.asyncio

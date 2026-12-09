@@ -10,8 +10,9 @@ import { isAskUserQuestionResumeQuery, loadHistoricalMessages } from '../runtime
 import { cancelStreamForSlot, streamMessageForSlot } from '../streaming';
 import { isToolApprovalResumeQuery } from '../tool-approval';
 import { pickModelInfoFromConversationBundle } from '../utils/apply-conversation-model-info';
+import { failureReason } from '../utils/failure-reason';
 import { CompareApi } from './compare-api';
-import { useCompareStore } from './compare-store';
+import { chatOpenToOthers, useCompareStore } from './compare-store';
 import { MAX_COMPARE_MODELS, type BranchRequest, type CompareTurn } from './types';
 import type { ConversationMessage, ModelInfo, ModelOverride, StreamChatRequest } from '../types';
 
@@ -86,27 +87,55 @@ export function onLeaveChat(mountedAt: string): void {
 }
 
 // Moving from one open chat to another starts that chat with Compare off. A new chat's first send only
-// creates a slot while nothing was open, so it is never a move.
+// creates a slot while nothing was open, so it is never a move. Watched while Compare is on: the chat store
+// can still be loading when this module runs (it reaches this module through the edition's chat extension).
+let stopWatchingMoves: (() => void) | null = null;
 if (typeof window !== 'undefined') {
-  useChatStore.subscribe((state, prev) => {
-    if (state.activeSlotId && prev.activeSlotId && state.activeSlotId !== prev.activeSlotId) onNewChat();
+  useCompareStore.subscribe(({ enabled }) => {
+    if (enabled && !stopWatchingMoves) {
+      stopWatchingMoves = useChatStore.subscribe((state, prev) => {
+        if (state.activeSlotId && prev.activeSlotId && state.activeSlotId !== prev.activeSlotId) onNewChat();
+      });
+    } else if (!enabled && stopWatchingMoves) {
+      stopWatchingMoves();
+      stopWatchingMoves = null;
+    }
   });
 }
 
+/** Answers to a question card or an approval continue the compared turn; any other question moves the chat on. */
+const isNewQuestion = (m: ConversationMessage): boolean =>
+  m.messageType === 'user_query' && !isAskUserQuestionResumeQuery(m.content) && !isToolApprovalResumeQuery(m.content);
+
+const askedAfter = (rows: ConversationMessage[], question: ConversationMessage): boolean =>
+  rows.slice(rows.indexOf(question) + 1).some(isNewQuestion);
+
+const offPage = new Set<number>();
+
 let watching = false;
-/** Leaving the conversation, or losing either slot, must not leave a hidden stream running. */
+/** Losing either slot ends the turn. Merely moving to another chat does not: both streams keep running and the answers wait unchosen. */
 function watchSlots(): void {
   if (watching) return;
   watching = true;
   useChatStore.subscribe((state, prev) => {
     for (const [primary, turn] of Object.entries(useCompareStore.getState().turns)) {
+      // Moving to another chat keeps the turn: both answers must still be there, unchosen, on coming back.
+      // Sending the next message without choosing is what settles it (settleBeforeSend).
       if (!state.slots[primary] || (turn.branchSlotId && !state.slots[turn.branchSlotId])) {
         void dropCompare(primary, { cancelPrimary: false });
-      // A transient null (the page re-resolving the URL) is not a navigation, and the primary keeps
-      // running in the background like any chat; only moving to another chat drops the branch.
-      } else if (state.activeSlotId && state.activeSlotId !== prev.activeSlotId && state.activeSlotId !== primary) {
-        void dropCompare(primary, { cancelPrimary: false });
+        continue;
       }
+      // A question asked from another tab or device arrives with a refresh: the compare is not under it.
+      const rows = state.slots[primary].rawMessages;
+      const before = prev.slots[primary]?.rawMessages;
+      if (!rows || rows === before) continue;
+      const isCompared = (m: ConversationMessage) => m._id === turn.userMessageId;
+      const question = rows.find(isCompared);
+      // A question gone from the refreshed rows has fallen off the latest page. Remembered, since the first such
+      // page may hold only card answers and the new question arrive with a later one.
+      if (!question && before?.some(isCompared)) offPage.add(turn.turnId);
+      const movedOn = question ? askedAfter(rows, question) : offPage.has(turn.turnId) && rows.some(isNewQuestion);
+      if (movedOn) forgetCompare(primary);
     }
   });
 }
@@ -118,6 +147,8 @@ function watchSlots(): void {
  */
 export function applyCompareToRequest(slotId: string, request: StreamChatRequest, displayQuery: string): boolean {
   if (request.agentId) return false;
+  // A Compare left on from another chat never runs in one others read: the send is answered as usual.
+  if (chatOpenToOthers(useChatStore.getState().slots[slotId])) return false;
   const models = getActiveCompareModels();
   if (!models) return false;
   const [primary, second] = models;
@@ -199,7 +230,7 @@ async function startBranch(slotId: string): Promise<void> {
   }
   if (turnOf(slotId)?.turnId !== turnId) {
     // The turn was dropped while the branch was being made; remove what the server just created.
-    void CompareApi.choose(parentConvId, 'primary').catch(() => undefined);
+    void CompareApi.choose(parentConvId, 'primary').catch((error) => warnNotDiscarded(error));
     return;
   }
   const store = useChatStore.getState();
@@ -230,6 +261,25 @@ interface DropOptions {
   cancelPrimary: boolean;
 }
 
+/**
+ * A branch the app discards on its own (the turn was dropped, or there is nothing left to compare) and the server
+ * refused to discard: nobody asked for this, so no toast interrupts the chat, but it is logged rather than swallowed.
+ */
+function warnNotDiscarded(error: unknown): void {
+  console.warn('[compare] Could not discard the branch', error);
+}
+
+/**
+ * Forgets a turn the chat has moved past, without telling the server: a choice discards every branch of the chat,
+ * including one another tab has just started.
+ */
+function forgetCompare(slotId: string): void {
+  const turn = turnOf(slotId);
+  if (!turn) return;
+  removeTurn(slotId);
+  evictBranchSlot(turn.branchSlotId, false);
+}
+
 /** Forgets the compare turn locally, stops the branch and asks the server to discard it. */
 export async function dropCompare(slotId: string, { cancelPrimary }: DropOptions): Promise<void> {
   const turn = turnOf(slotId);
@@ -251,8 +301,16 @@ export function discardCompare(slotId: string): void {
 
 /** Sending the next message without choosing keeps the primary and drops the branch first. */
 export function settleBeforeSend(slotId: string): Promise<void> | null {
-  return !turnOf(slotId) ? null : dropCompare(slotId, { cancelPrimary: false });
+  // dropCompare forgets the turn before the server has the choice, so a second send must wait on the same promise.
+  const pending = settlingBySlot.get(slotId);
+  if (pending) return pending;
+  if (!turnOf(slotId)) return null;
+  const settling = dropCompare(slotId, { cancelPrimary: false }).finally(() => settlingBySlot.delete(slotId));
+  settlingBySlot.set(slotId, settling);
+  return settling;
 }
+
+const settlingBySlot = new Map<string, Promise<void>>();
 
 async function reloadPrimary(slotId: string, convId: string): Promise<void> {
   try {
@@ -290,13 +348,17 @@ export async function chooseAnswer(slotId: string, which: 'primary' | 'branch'):
   if (!turn || turn.choosing || !turn.parentConvId) return false;
   if (which === 'branch' && !turn.branchConvId) return false;
   const { turnId, parentConvId, branchSlotId } = turn;
-  patchTurn(slotId, turnId, { choosing: true, chooseError: null });
+  patchTurn(slotId, turnId, { choosing: true, chooseError: null, chooseReason: undefined });
   try {
     await CompareApi.choose(parentConvId, which === 'primary' ? 'primary' : turn.branchConvId!);
   } catch (error) {
     // 404: the choice already went through (a retry, or another tab); the parent holds the result.
     if (statusOf(error) !== 404) {
-      patchTurn(slotId, turnId, { choosing: false, chooseError: statusOf(error) === 409 ? 'conflict' : 'failed' });
+      patchTurn(slotId, turnId, {
+        choosing: false,
+        chooseError: statusOf(error) === 409 ? 'conflict' : 'failed',
+        chooseReason: failureReason(error),
+      });
       return false;
     }
     await reloadPrimary(slotId, parentConvId);
@@ -388,23 +450,14 @@ export async function restoreCompare(slotId: string): Promise<void> {
     const primaryRows = useChatStore.getState().slots[slotId]?.rawMessages ?? [];
     const questionOf = (b: { userMessageId: string }) =>
       primaryRows.find((m) => m._id === b.userMessageId && m.messageType === 'user_query');
-    // Answers to a question card or an approval continue the compared turn; any other later question moved
-    // the chat on, so a branch left behind (a failed discard, another tab) must not show under it.
+    // A branch left behind (a failed discard, another tab) must not show under a later question.
     const isCurrent = (b: { userMessageId: string }): boolean => {
       const question = questionOf(b);
-      if (!question) return false;
-      return !primaryRows
-        .slice(primaryRows.indexOf(question) + 1)
-        .some(
-          (m) =>
-            m.messageType === 'user_query' &&
-            !isAskUserQuestionResumeQuery(m.content) &&
-            !isToolApprovalResumeQuery(m.content),
-        );
+      return Boolean(question) && !askedAfter(primaryRows, question!);
     };
     const branch = branches.find(isCurrent);
     if (!branch) {
-      void CompareApi.choose(convId, 'primary').catch(() => undefined);
+      void CompareApi.choose(convId, 'primary').catch((error) => warnNotDiscarded(error));
       return;
     }
     const lastQuestion = questionOf(branch)!;
@@ -425,7 +478,7 @@ export async function restoreCompare(slotId: string): Promise<void> {
     const secondKnown = Boolean(first && second && second.modelKey !== first.modelKey);
     if (!answered && !running && !secondKnown) {
       // Nothing to show or rerun on the right: keep the primary, the chat goes on as a single one.
-      void CompareApi.choose(convId, 'primary').catch(() => undefined);
+      void CompareApi.choose(convId, 'primary').catch((error) => warnNotDiscarded(error));
       evictBranchSlot(branchSlotId, false);
       return;
     }

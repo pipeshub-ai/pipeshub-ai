@@ -36,6 +36,7 @@ import { HarnessMajor, pinnedHarnessMajor } from '../domain/rollout';
 import { transportError } from './errors';
 import { RELEASE_DEFAULTS } from '../contracts/generated/core/policy-data';
 import {
+  AgentNotVisibleError,
   HarnessConflictError,
   HarnessForbiddenError,
   HarnessUnavailableError,
@@ -678,7 +679,7 @@ export class AgentHarnessSessionController {
       agentKey: scope.agentKey,
       authorization,
     });
-    if (definition === null) throw new HarnessForbiddenError();
+    if (definition === null) throw new AgentNotVisibleError();
     return listedEngines(definition.engineProfile);
   }
 

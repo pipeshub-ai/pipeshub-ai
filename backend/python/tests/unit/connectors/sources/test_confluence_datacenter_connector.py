@@ -7,16 +7,19 @@ from typing import Any, Optional
 
 import pytest
 
+from app.utils.api_call import ApiCallError
 pytestmark = pytest.mark.confluence_datacenter
 
 from app.config.constants.arangodb import Connectors, ProgressStatus
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.sources.atlassian.confluence_datacenter.connector import (
     CONTENT_EXPAND_PARAMS,
-    PSEUDO_USER_GROUP_PREFIX,
     TIME_OFFSET_HOURS,
     ConfluenceDataCenterConnector,
     ContentListing,
+)
+from app.ee.permission_sync.confluence_datacenter import (  # noqa: E402
+    PSEUDO_USER_GROUP_PREFIX,
 )
 from app.models.entities import (
     AppUser,
@@ -51,6 +54,7 @@ def _make_mock_deps():
     data_entities_processor.on_new_user_groups = AsyncMock()
     data_entities_processor.on_new_records = AsyncMock()
     data_entities_processor.on_new_record_groups = AsyncMock()
+    data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)
     data_entities_processor.on_record_deleted = AsyncMock()
     data_entities_processor.get_all_active_users = AsyncMock(return_value=[])
     data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
@@ -336,13 +340,15 @@ class TestSyncUsers:
         user_response = {
             "results": [
                 {
-                    "userKey": "user-1",
+                    "type": "known", "userKey": "user-1",
                     "displayName": "User One",
                     "email": "user1@example.com",
                 }
             ],
         }
-        mock_ds.get_user_list_v1 = AsyncMock(return_value=_make_mock_response(200, user_response))
+        connector._server_version = (10, 2, 0)
+        connector.data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
+        mock_ds.get_active_users_v1 = AsyncMock(return_value=_make_mock_response(200, user_response))
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
         connector._transform_to_app_user = MagicMock(return_value=AppUser(
             app_name=Connectors.CONFLUENCE,
@@ -364,13 +370,15 @@ class TestSyncUsers:
         user_response = {
             "results": [
                 {
-                    "userKey": "user-no-email",
+                    "type": "known", "userKey": "user-no-email",
                     "displayName": "No Email",
                     "email": "",
                 }
             ],
         }
-        mock_ds.get_user_list_v1 = AsyncMock(return_value=_make_mock_response(200, user_response))
+        connector._server_version = (10, 2, 0)
+        connector.data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
+        mock_ds.get_active_users_v1 = AsyncMock(return_value=_make_mock_response(200, user_response))
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
 
         await connector._sync_users()
@@ -382,7 +390,9 @@ class TestSyncUsers:
     async def test_sync_users_handles_api_failure(self):
         connector = _make_connector()
         mock_ds = MagicMock()
-        mock_ds.get_user_list_v1 = AsyncMock(return_value=_make_mock_response(500, {}))
+        connector._server_version = (10, 2, 0)
+        connector.data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
+        mock_ds.get_active_users_v1 = AsyncMock(return_value=_make_mock_response(500, {}))
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
 
         # Should not raise, just stop
@@ -397,13 +407,15 @@ class TestSyncUsers:
         user_response = {
             "results": [
                 {
-                    "userKey": "user-1",
+                    "type": "known", "userKey": "user-1",
                     "displayName": "Alice",
                     "email": "alice@example.com",
                 }
             ],
         }
-        mock_ds.get_user_list_v1 = AsyncMock(return_value=_make_mock_response(200, user_response))
+        connector._server_version = (10, 2, 0)
+        connector.data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
+        mock_ds.get_active_users_v1 = AsyncMock(return_value=_make_mock_response(200, user_response))
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
         connector._transform_to_app_user = MagicMock(return_value=AppUser(
             app_name=Connectors.CONFLUENCE,
@@ -425,7 +437,7 @@ class TestSyncUsers:
 
         page1_users = [
             {
-                "userKey": f"u{i}",
+                "type": "known", "userKey": f"u{i}",
                 "displayName": f"User {i}",
                 "email": f"u{i}@example.com",
             }
@@ -433,7 +445,7 @@ class TestSyncUsers:
         ]
         page2_users = [
             {
-                "userKey": "u200",
+                "type": "known", "userKey": "u200",
                 "displayName": "User 200",
                 "email": "u200@example.com",
             }
@@ -448,7 +460,9 @@ class TestSyncUsers:
                 return _make_mock_response(200, {"results": page1_users})
             return _make_mock_response(200, {"results": page2_users})
 
-        mock_ds.get_user_list_v1 = AsyncMock(side_effect=mock_user_list)
+        connector._server_version = (10, 2, 0)
+        connector.data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
+        mock_ds.get_active_users_v1 = AsyncMock(side_effect=mock_user_list)
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
         connector._transform_to_app_user = MagicMock(return_value=AppUser(
             app_name=Connectors.CONFLUENCE,
@@ -1387,6 +1401,7 @@ def _make_mock_deps_cov():
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[])
     dep.get_all_app_users = AsyncMock(return_value=[])
@@ -2111,6 +2126,26 @@ class TestCreatePermissionFromPrincipal:
         assert perm is None
 
     @pytest.mark.asyncio
+    async def test_user_key_that_is_a_username_is_not_logged(self, caplog) -> None:
+        # On Data Center the principal id is the user key, which can be the username (docs/logging.md).
+        from tests.support.log_capture import assert_not_logged
+
+        caplog.set_level(logging.DEBUG, logger="test.confluence.coverage")
+        c = _conn()
+        c.data_entities_processor.get_user_by_source_id = AsyncMock(return_value=None)
+        c.data_entities_processor.get_user_group_by_external_id = AsyncMock(return_value=None)
+        pseudo_group = MagicMock()
+        pseudo_group.source_user_group_id = "jsmith"
+        c._create_pseudo_group = AsyncMock(return_value=pseudo_group)
+
+        assert await c._create_permission_from_principal("user", "jsmith", PermissionType.READ) is None
+        perm = await c._create_permission_from_principal(
+            "user", "jsmith", PermissionType.READ, create_pseudo_group_if_missing=True
+        )
+        assert perm is not None and perm.entity_type == EntityType.GROUP
+        assert_not_logged([r for r in caplog.records if r.levelno == logging.DEBUG], "jsmith")
+
+    @pytest.mark.asyncio
     async def test_user_not_found_create_pseudo(self):
         c = _conn()
         c.data_entities_processor.get_user_by_source_id = AsyncMock(return_value=None)
@@ -2405,6 +2440,15 @@ class TestGetAppUsersByEmails:
         assert result[0].email == "a@t.com"
 
     @pytest.mark.asyncio
+    async def test_a_group_naming_the_old_account_does_not_reach_the_new_one_at_its_address(self) -> None:
+        """The group lists account A; the address is linked to account B now. B must not get A's membership."""
+        c = _conn()
+        b = MagicMock(email="a@t.com", source_user_id="key-b")
+        c.data_entities_processor.get_all_app_users = AsyncMock(return_value=[b])
+        assert await c._get_app_users_by_emails(["a@t.com"], {"a@t.com": {"key-a"}}) == []
+        assert await c._get_app_users_by_emails(["a@t.com"], {"a@t.com": {"key-b"}}) == [b]
+
+    @pytest.mark.asyncio
     async def test_exception_propagates(self):
         c = _conn()
         c.data_entities_processor.get_all_app_users = AsyncMock(side_effect=Exception("fail"))
@@ -2548,7 +2592,7 @@ class TestGetSpaceOptions:
         mock_ds = MagicMock()
         mock_ds.get_spaces_v1 = AsyncMock(return_value=_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_space_options(1, 20, None, None)
 
 
@@ -2588,7 +2632,7 @@ class TestGetPageOptions:
         mock_ds = MagicMock()
         mock_ds.get_pages_v1 = AsyncMock(return_value=_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_page_options(1, 20, None, None)
 
 
@@ -2623,7 +2667,7 @@ class TestGetBlogpostOptions:
         mock_ds = MagicMock()
         mock_ds.get_blogposts_v1 = AsyncMock(return_value=_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_blogpost_options(1, 20, None, None)
 
 
@@ -3381,7 +3425,9 @@ class TestSyncUsersCoverage:
     async def test_no_response(self):
         c = _conn()
         ds = MagicMock()
-        ds.get_user_list_v1 = AsyncMock(return_value=None)
+        c._server_version = (10, 2, 0)
+        c.data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
+        ds.get_active_users_v1 = AsyncMock(return_value=None)
         c._get_fresh_datasource = AsyncMock(return_value=ds)
         await c._sync_users()
 
@@ -3389,7 +3435,9 @@ class TestSyncUsersCoverage:
     async def test_error_response(self):
         c = _conn()
         ds = MagicMock()
-        ds.get_user_list_v1 = AsyncMock(return_value=_resp(500))
+        c._server_version = (10, 2, 0)
+        c.data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
+        ds.get_active_users_v1 = AsyncMock(return_value=_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=ds)
         await c._sync_users()
 
@@ -3397,7 +3445,9 @@ class TestSyncUsersCoverage:
     async def test_empty_results(self):
         c = _conn()
         ds = MagicMock()
-        ds.get_user_list_v1 = AsyncMock(return_value=_resp(200, {"results": []}))
+        c._server_version = (10, 2, 0)
+        c.data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
+        ds.get_active_users_v1 = AsyncMock(return_value=_resp(200, {"results": []}))
         c._get_fresh_datasource = AsyncMock(return_value=ds)
         await c._sync_users()
 
@@ -3550,6 +3600,7 @@ def _make_mock_deps_fullcov():
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.on_record_content_update = AsyncMock()
     dep.on_updated_record_permissions = AsyncMock()

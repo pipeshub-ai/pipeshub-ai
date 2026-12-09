@@ -76,11 +76,11 @@ async def test_a_repository_text_file_the_labels_cannot_route_is_read_as_code(ex
     assert processor.process_code_document.call_args.kwargs["extension"] == ext
 
     # The service path plans the code file first: only a record read as a code file gets there.
-    plan = MagicMock(route=CodeFileRoute.SKIP)
-    with patch("app.events.events.plan_code_file", return_value=plan) as planner:
+    # The plan before the dedup finds nothing to refuse; the service path's own plan is a skip, and it hands that on.
+    plans = [MagicMock(route=CodeFileRoute.CODE), MagicMock(route=CodeFileRoute.SKIP)]
+    with patch("app.events.events.plan_code_file", side_effect=plans) as planner:
         processor, _ = await _dispatch(ext, mime, name, "CODE_FILE", _CODE, service=True)
-    planner.assert_called_once()
-    assert planner.call_args.kwargs["repository_file"] is True
+    assert all(call.kwargs["repository_file"] is True for call in planner.call_args_list)
     assert processor.routed == ["process_code_document"]
 
 

@@ -1,5 +1,6 @@
 """Unit tests for app.services.redis.cluster_provider.ClusterRedisProvider."""
 
+import gc
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -17,7 +18,7 @@ def _config(**overrides) -> RedisConnectionConfig:
 
 @pytest.fixture
 def mock_cluster_cls():
-    with patch("app.services.redis.cluster_provider.RedisCluster") as mock_cls:
+    with patch("app.services.redis.cluster_provider._InitializedCluster") as mock_cls:
         mock_cls.side_effect = lambda **kwargs: MagicMock(**{"aclose": AsyncMock()})
         yield mock_cls
 
@@ -392,6 +393,19 @@ class TestClose:
         c1.aclose.assert_awaited_once()
         c2.aclose.assert_awaited_once()
 
+    @pytest.mark.asyncio
+    async def test_dropped_clients_are_not_kept(self, mock_cluster_cls: MagicMock) -> None:
+        """A caller that drops its own client must not leave it held by the provider for the life of the process."""
+        provider = ClusterRedisProvider(_config())
+        for _ in range(200):
+            provider.create_client()
+            provider.create_pubsub_client()
+        gc.collect()
+
+        # Only the provider's own per-thread client (the pub/sub endpoint lookup made it) is still held.
+        assert len(provider._created_clients) == len(provider._clients) == 1
+        assert len(provider._pubsub_clients) == 0
+
 
 class TestModeAndCluster:
     def test_is_cluster_true(self, mock_cluster_cls):
@@ -401,3 +415,30 @@ class TestModeAndCluster:
     def test_mode_is_cluster(self, mock_cluster_cls):
         provider = ClusterRedisProvider(_config())
         assert provider.mode == "cluster"
+
+
+class TestClientsLoadTheTopologyFirst:
+    async def test_a_command_waits_for_the_topology_before_it_is_routed(self, monkeypatch) -> None:
+        """redis-py routes a command before it initializes; on a cold client concurrent first commands were sent
+        unkeyed, and the reload after their MOVED closed connections in use (a won SET NX was re-sent and lost)."""
+        from redis.asyncio.cluster import RedisCluster
+
+        from app.services.redis import cluster_provider
+
+        order: list[str] = []
+
+        async def initialize(self, *args, **kwargs) -> object:
+            order.append("initialize")
+            return self
+
+        async def execute_command(self, *args, **kwargs) -> bool:
+            order.append(f"route {args[0]}")
+            return True
+
+        monkeypatch.setattr(RedisCluster, "initialize", initialize)
+        monkeypatch.setattr(RedisCluster, "execute_command", execute_command)
+        client = ClusterRedisProvider(_config(cluster_endpoints=["n1:7000"])).create_client()
+
+        assert isinstance(client, cluster_provider._InitializedCluster)
+        assert await client.execute_command("SET", "k", "v", nx=True) is True
+        assert order == ["initialize", "route SET"]
