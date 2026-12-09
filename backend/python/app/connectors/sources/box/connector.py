@@ -3125,6 +3125,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     elif settled:
                         unfound.add(folder_id)
             found[folder_id] = place
+            if place is not None:  # found since the run began (a walk met it): it no longer waits for its owner
+                self._chosen_pending_owners.pop(folder_id, None)
         if unwalked and unfound != kept:
             await self._save_unfound(key, unwalked, unfound)
         await self.remember_browsed_owners(named)
@@ -3659,7 +3661,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         positions = [str(n) for n, value in enumerate(values, start=1) if parse(value) in wanted]
         return ("entry " if len(positions) == 1 else "entries ") + ", ".join(positions)
 
-    def _held_message(self, scope: BoxScope) -> str:
+    def _held_message(self, scope: BoxScope, not_found: Sequence[str] | None = None) -> str:
+        """``not_found``: the chosen folders to tell as not found; ``_not_found_folders`` by default."""
         parts = []
         if scope.owners.missing:
             parts.append(
@@ -3669,7 +3672,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 "and some access removed in Box may still show in PipesHub. Check the user IDs and logins in the owner "
                 "filter."
             )
-        if not_found := self._not_found_folders(scope):
+        if not_found := self._not_found_folders(scope) if not_found is None else not_found:
             parts.append(
                 f"Folders: {self._entries(FOLDER_FILTER, not_found)} of the folder filter were not found. "
                 "A folder is found once the app can read it as its owner in Box. Until every folder it names is found, "
@@ -3724,7 +3727,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 message=self._held_message(scope),
             ) if scope.owners.missing or self._not_found_folders(scope) else None)
         await self._report_owners_held(scope)
-        await self._report_folders_held(scope, await self._pending_owner_folders(scope))
+        await self._report_folders_held(scope, await self._pending_owner_folders(scope), looked=full)
 
     async def _report_owners_held(self, scope: BoxScope) -> None:
         missing = scope.owners.missing
@@ -3746,11 +3749,15 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         if await self._walk_state.save_owner_scope(state):
             self._owner_state = state
 
-    async def _report_folders_held(self, scope: BoxScope, pending: dict[str, str] | None = None) -> None:
+    async def _report_folders_held(
+        self, scope: BoxScope, pending: dict[str, str] | None = None, *, looked: bool = True,
+    ) -> None:
         """The folders of the folder filter's In not found: told once, and again only when that set changes. Those
         found whose owner the owner filter leaves out: each told once while it stays so. Those whose owner has not
         signed in to PipesHub yet (``pending``; None when that is unknown this run), found or held for that owner: each
-        told once, as a soft note, never as not found, while it stays so."""
+        told once, as a soft note, never as not found, while it stays so. ``looked``: this run looked for the folders
+        not found among the users no walk reads (a full sync). A run that did not keeps a folder told as waiting for
+        its owner, and still not found, as waiting: its owner may not have been kept, and only that look finds them."""
         path = self._folders_told_path()
         try:
             state = await self.config_service.get_config(path, use_cache=False, keep_in_cache=False, raise_on_error=True)
@@ -3764,13 +3771,18 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         left_out = sorted(self._chosen_left_out & set(scope.folders.folder_ids) - set(scope.folders.missing))
         # When the active PipesHub users could not be read, what was told of the folders waiting for an owner stands.
         waiting: list[str] = told_pending if pending is None else sorted(pending)
+        if not looked:
+            still = set(told_pending) & set(now)
+            now = [f for f in now if f not in still]
+            waiting = sorted(set(waiting) | still)
         if told == now and told_left_out == left_out and told_pending == waiting:
             return
         name = self.connector_instance_name or 'Box'
         warning = (NotificationType.CONNECTOR_WARNING, NotificationSeverity.WARNING)
         notices: list[tuple[str, str, NotificationType, NotificationSeverity]] = []
         if now and told != now:
-            notices.append((f"{name}: folders in the folder filter were not found", self._held_message(scope), *warning))
+            notices.append((f"{name}: folders in the folder filter were not found", self._held_message(scope, now),
+                            *warning))
         newly_pending = sorted(set(waiting) - set(told_pending))
         if pending and newly_pending:
             notices.append((f"{name}: folders waiting for their owner to sign in to PipesHub",

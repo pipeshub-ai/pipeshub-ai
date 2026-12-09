@@ -601,14 +601,15 @@ def item_codes(connector: BoxConnector) -> list[str]:
 
 async def eve_picked(
     box_api: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, *extra_folders: str,
-    hint: bool = False, browsed: bool = False, others: Sequence[str] = (),
+    hint: bool = False, browsed: bool = False, others: Sequence[str] = (), shared_with: str | None = None,
 ) -> BoxConnector:
     """eve is an active Box user who has not signed in to PipesHub (her email is no active PipesHub user), so no full
     sync walks her. She owns Proj/readme.md. The company is synced with no filter, then In on Proj (plus
     ``extra_folders``) is applied by a full sync. Picked with no owner kept (a pick from before the folder browser kept
     them), Proj leaves no owner hint; with ``browsed``, the folder browser listed it from eve's All Files and kept her
     as its owner (``remember_browsed_owners``); with ``hint``, the owner hint a typed ID or path leaves
-    (``remember_picked_owner``). ``others``: more Box users who have not signed in to PipesHub either."""
+    (``remember_picked_owner``). ``others``: more Box users who have not signed in to PipesHub either. ``shared_with``:
+    a user eve shares Proj with once it is picked, before the full sync that applies the filter."""
     company(box_api, db)
     box_api.add_user(EVE, "eve@acme.test", "Eve")
     for other in others:
@@ -620,6 +621,8 @@ async def eve_picked(
     if browsed:
         listing = await connector.get_filter_options(SyncFilterKey.FOLDER_IDS.value, limit=200)
         assert PROJ in [o.id for o in listing.options]
+    if shared_with:
+        box_api.collaborate(PROJ, shared_with)
     set_filters(connector, folder_ids=listed("in", PROJ, *extra_folders))
     again_as_a_full_sync(checkpoints)
     if hint:
@@ -695,6 +698,51 @@ class TestIncludeByFolderPendingOwner:
         assert set(db.records) == EVERYTHING and db.deleted_records == []
         assert pending_notices(connector) == [] and folder_notices(connector) == []
         assert SCOPE_HELD_ITEM not in item_codes(connector)
+
+    async def test_its_owner_not_kept_it_still_holds_on_later_runs_and_is_never_told_as_not_found(
+        self, box_api, db, checkpoints, monkeypatch,
+    ) -> None:
+        """The full sync's look among the users no walk reads finds eve as Proj's owner, but keeping her fails. An
+        incremental run, which does not look, keeps Proj as waiting for her, not as a folder not found; the next full
+        sync looks again and keeps her."""
+        save = checkpoints.update_sync_point
+
+        async def refusing_owners(key: str, data: dict[str, Any]) -> None:
+            if key.endswith(BoxConnector.BROWSED_OWNERS_KEY):
+                raise RuntimeError("store down")
+            await save(key, data)
+
+        monkeypatch.setattr(checkpoints, "update_sync_point", refusing_owners)
+        connector = await eve_picked(box_api, db, checkpoints)
+        assert len(pending_notices(connector)) == 1 and EVE not in (await connector._read_browsed_owners()).values()
+        monkeypatch.undo()
+        connector.notify = AsyncMock()
+
+        await connector.run_sync()
+
+        assert folder_notices(connector) == [] and pending_notices(connector) == []
+        assert checkpoints.kv[FOLDERS_TOLD] == {"told": [], "left_out": [], "pending": [PROJ]}
+        assert set(db.records) == EVERYTHING and db.deleted_records == []
+
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+
+        assert folder_notices(connector) == [] and pending_notices(connector) == []
+        assert SCOPE_HELD_ITEM not in item_codes(connector)
+        assert (await connector._read_browsed_owners())[PROJ] == EVE
+
+    async def test_found_by_the_walk_after_it_was_held_the_note_says_no_action_is_needed(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """Picked from eve's All Files, Proj is held for her when the run begins; she shares it with alice, whose walk
+        writes it, so it is found after the walk and the filter applies. The note says so, not that it removes nothing."""
+        connector = await eve_picked(box_api, db, checkpoints, browsed=True, shared_with=ALICE)
+
+        assert checkpoints.kv[FOLDERS_MARK] == {"applied": '{"exclude": false, "folders": ["400"]}'}
+        assert folder_notices(connector) == [] and SCOPE_HELD_ITEM not in item_codes(connector)
+        [note] = pending_notices(connector)
+        assert "eve@acme.test" in note["message"] and "No action is needed" in note["message"]
+        assert "removes nothing" not in note["message"]
 
     async def test_picked_from_the_browser_it_is_read_as_its_owner_alone(self, box_api, db, checkpoints) -> None:
         """The folder browser offered Proj from eve's All Files and kept her as its owner: the full sync reads Proj as
