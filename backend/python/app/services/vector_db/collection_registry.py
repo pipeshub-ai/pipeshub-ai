@@ -605,7 +605,8 @@ class CollectionRegistry:
         existing = await self._manifest_store.get(name, fresh=True, raise_if_unreadable=True)
         # No entry is an index the manifest never named: judged like an entry that names no model. Recording the new
         # model would relabel vectors of the old one: the write is refused instead.
-        if not same_embedder(existing.embedding_model if existing else None, ctx.embedding_model) and await self._holds_points(name):
+        stored = existing.embedding_model if existing else None
+        if not same_embedder(stored, ctx.embedding_model) and await self._holds_points(name):
             raise EmbedderMismatchError(name)
         await self._manifest_store.record(
             ManagedCollection(
@@ -616,6 +617,22 @@ class CollectionRegistry:
                 embedding_model=ctx.embedding_model,
             )
         )
+        if stored and not same_embedder(stored, ctx.embedding_model):
+            # Relabelled while empty, so like a drop: a new epoch after the new model is recorded. A batch of the old model
+            # accepted before it cannot confirm and its points are swept; one accepted after it reads the new model first
+            # (check_writer_model) and is refused.
+            # shortcut: a provider that does not witness its weights is not confirmed after a write, so its batch written between
+            # its model check and this relabel stays; confirm those writes too if such providers share a collection across a switch.
+            epochs = self._pins().epochs
+            await epochs.confirm_reset(await epochs.begin_reset(name))
+
+    async def check_writer_model(self, name: str, model: str | None) -> None:
+        """Raise ``EmbedderMismatchError`` when the manifest names another model for the collection. Read fresh right
+        before each batch is written: the check in ``ensure_collection`` is cached, and the collection may have been
+        relabelled for another model since."""
+        existing = await self._manifest_store.get(name, fresh=True, raise_if_unreadable=True)
+        if existing is not None and existing.embedding_model and not same_embedder(existing.embedding_model, model):
+            raise EmbedderMismatchError(name)
 
     async def _holds_points(self, name: str) -> bool:
         info = await self._vector_db_service.get_collection_info(name)
