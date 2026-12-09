@@ -81,7 +81,8 @@ if [[ $EUID -ne 0 ]] && \
               HARNESS_ENGINE_IMAGE_REGISTRY PIPESHUB_ENGINES_WITHOUT_GVISOR ENGINES_DOCTOR_WAIT_SECS PG_MONITOR_PASSWORD \
               PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT PIPESHUB_AI_MODE HF_TOKEN LOCAL_LLM_SLOTS LOCAL_LLM_CTX \
               LOCAL_LLM_THREADS LOCAL_LLM_GID LOCAL_LLM_API_KEY_FILE LOCAL_LLM_MODEL_FILE LOCAL_LLM_MODELS_DIR \
-              LOCAL_LLM_MEMORY_LIMIT; do
+              LOCAL_LLM_MEMORY_LIMIT EMBEDDING_SERVER_RUNTIME EMBEDDING_SERVER_MAX_SEQ_LENGTH EMBEDDING_SERVER_RERANK_THREADS \
+              EMBEDDING_SERVER_THREADS; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -1002,6 +1003,28 @@ local_llm_resident_mb() {
   esac
 }
 
+# The CPU embedder (OpenVINO int8 weights, a 384-token window, the cores the same-host model server and the reranker
+# leave, at least 2), for a new install only: one with no .env yet, as the security profile reads it. The runtime
+# decides the stored vectors' precision, so changing it on an existing install means re-indexing; an existing install
+# is never switched here. The embedding server also never runs more threads than its container's CPUs.
+cpu_embedder_for_new_install() { # args: env_existed(true|false; anything else counts as true) host_cores model_server_threads(on this host, 0 if none)
+  local rerank left llm="${3:-0}"
+  if [[ "$1" != false ]]; then
+    info "Embedder runtime left as it is: changing it on an existing install means re-indexing (EMBEDDING_SERVER_RUNTIME)."
+    return 0
+  fi
+  ai_mode_set_env EMBEDDING_SERVER_RUNTIME "${EMBEDDING_SERVER_RUNTIME:-openvino}"
+  ai_mode_set_env EMBEDDING_SERVER_MAX_SEQ_LENGTH "${EMBEDDING_SERVER_MAX_SEQ_LENGTH:-384}"
+  rerank="${EMBEDDING_SERVER_RERANK_THREADS:-4}"
+  ai_mode_set_env EMBEDDING_SERVER_RERANK_THREADS "$rerank"
+  [[ "$rerank" =~ ^[1-9][0-9]*$ ]] || rerank=4
+  # An unreadable model server size reserves every core, so the embedder never oversubscribes it.
+  [[ "$llm" =~ ^[0-9]+$ ]] || llm="$2"
+  # Indexing must not slow a chat turn: the model server's threads and the reranker's are left free.
+  left=$(( $2 - 10#$llm - rerank ))  # 10#: a leading zero ("08") is not octal
+  ai_mode_set_env EMBEDDING_SERVER_THREADS "${EMBEDDING_SERVER_THREADS:-$(( left > 2 ? left : 2 ))}"
+}
+
 # Writes KEY=VALUE to .env and to the shell's copy: .env was sourced with `set -a`, and Compose prefers the exported
 # value to --env-file's, so a changed setting written to .env alone would not reach this launch.
 ai_mode_set_env() { # args: key value
@@ -1010,7 +1033,7 @@ ai_mode_set_env() { # args: key value
   persist_env_var "$1" "$2"
 }
 
-apply_ai_mode() {
+apply_ai_mode() { # args: env_existed(true|false), as security_profile_choice takes it
   local mode="$CLI_AI_MODE" url="$CLI_MODEL_URL" key threads cpus key_file gid
   if [[ -z "$mode" ]]; then
     # No --ai-mode: the mode this install was given is applied again, with the model server it was given.
@@ -1088,6 +1111,8 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
     # The app sends this key to that URL alone; .env is 0600. Without --model-key-file the saved key stays.
     ai_mode_set_env PIPESHUB_LOCAL_LLM_URL "$url"
     [[ -n "$CLI_MODEL_KEY" ]] && ai_mode_set_env LOCAL_LLM_API_KEY "$CLI_MODEL_KEY"
+    # The embedder still runs here on the CPU; the model server is on another machine, so it takes no core of this one.
+    [[ "$mode" == cpu ]] && cpu_embedder_for_new_install "${1:-true}" "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)" 0
     local root="${url%/}"; root="${root%/v1}"
     if curl -fsS --max-time 5 "${root}/health" >/dev/null 2>&1; then
       success "The model server at ${url} answers its health check"
@@ -1129,6 +1154,7 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
   # The limit accepted above, kept for later runs and for a plain `docker compose up`; without the space Compose allows
   # before the unit ("12 G"), which would break the .env this script sources.
   [[ -n "${LOCAL_LLM_MEMORY_LIMIT:-}" ]] && ai_mode_set_env LOCAL_LLM_MEMORY_LIMIT "${LOCAL_LLM_MEMORY_LIMIT// /}"
+  cpu_embedder_for_new_install "${1:-true}" "$cpus" "${LOCAL_LLM_THREADS:-$threads}"
   # The helper does not read .env: it is given the directory Compose mounts, in the printed command and the download.
   local models_dir="${LOCAL_LLM_MODELS_DIR:-./local-ai/models}"
   if $FLAG_PRINT_ENV_ONLY; then
@@ -1139,6 +1165,52 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
       "$LOCAL_LLM_MODEL_FILE") || die "The local model could not be downloaded or checked; see above. Run the install again when it can be."
   fi
   success "AI mode: cpu, with a local chat model at http://local-llm:8080/v1 (add it in Workspace -> AI Models, declared local)"
+}
+
+# A Private AI mode loads its models only from the model volume (app/ai_mode/prefetch.py): fetch them with the app
+# image before the stack starts, so the first embed does not fail. Skipped when the volume already holds them.
+# Exit 2 from the prefetch: the rest is there, but the saved embedding model could not be looked up (the settings
+# store is not running), so it is reported, not certified. Only a new install's store is known to hold none, so an
+# existing one says so (false): unset, the prefetch would take no stack and cover the default model.
+# Args: --build for a source install, so the fetch runs this checkout's code, not an older local image.
+manual_prefetch_command() { # the fetch an operator runs by hand, through the image's entrypoint and not held offline
+  printf "docker compose -p %s run --rm --no-deps --entrypoint /usr/local/bin/docker-entrypoint.sh -e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c '%s'" \
+    "$PROJECT_NAME" "cd /app/python && python -m app.ai_mode.prefetch"
+}
+
+prefetch_private_models() {
+  local mode rc=0 new_install=false fetch="cd /app/python && python -m app.ai_mode.prefetch"
+  [[ "${_ai_mode_env_existed:-true}" != false ]] || new_install=true
+  # The service's own entrypoint starts the app whatever the command: the image's runs the command given, after it
+  # hands the model volume to the app user and drops to that user.
+  local run=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" run --rm --no-deps
+    --entrypoint /usr/local/bin/docker-entrypoint.sh "$@" -e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE=
+    -e "PIPESHUB_PREFETCH_NEW_INSTALL=${new_install}" pipeshub-ai sh -c)
+  mode="$(ai_mode_floor)"
+  [[ -n "$mode" && "$mode" != cloud ]] || return 0
+  "${run[@]}" "$fetch --check" >/dev/null 2>&1 || rc=$?
+  if [[ "$rc" == 0 ]]; then
+    success "AI mode ${mode}: its models are already in the model volume"
+    return 0
+  fi
+  if [[ "$rc" != 2 ]]; then
+    info "AI mode ${mode}: fetching its models into the model volume (about 3 to 5 GB, once)..."
+    rc=0
+    "${run[@]}" "$fetch" || rc=$?
+    if [[ "$rc" == 0 ]]; then
+      success "AI mode ${mode}: models fetched"
+      return 0
+    fi
+  fi
+  if [[ "$rc" == 2 ]]; then
+    warn "AI mode ${mode}: the pinned models are in the model volume, but the saved embedding model was not checked: the settings store is not running. If the app then logs ai_mode.model_missing, run the command it names."
+    return 0
+  fi
+  die "Could not fetch the AI mode's models (this needs a route to huggingface.co); the stack was not started.
+  Where huggingface.co is reachable, re-run install.sh, or run:
+    $(manual_prefetch_command)
+  Air-gapped: run '${fetch}' on a connected machine with HF_HOME set to an empty folder, copy that folder into
+  the volume ${PROJECT_NAME}_pipeshub_hf_cache, then re-run install.sh (it checks the volume and downloads nothing)."
 }
 
 # Derive the COMPOSE_PROFILES that the *currently configured* services require,
@@ -3938,13 +4010,14 @@ if ! ${SKIP_WIZARD:-false}; then
   # model endpoints reach internal addresses again without anyone noticing.
   PIPESHUB_BLOCK_PRIVATE_ADDRESSES="$(get_existing_val PIPESHUB_BLOCK_PRIVATE_ADDRESSES "${PIPESHUB_BLOCK_PRIVATE_ADDRESSES:-}")"
 
-  # And every Private AI mode setting --ai-mode wrote or the admin set since: the mode and its switch, and the model
-  # server's URL, key, key file, group and size. Saved values only, so that changing the mode takes --ai-mode;
-  # apply_ai_mode applies it again.
+  # And every Private AI mode setting --ai-mode wrote or the admin set since: the mode and its switch, the model
+  # server's URL, key, key file, group and size, and the embedder the stored vectors were indexed with (changing it
+  # means re-indexing). Saved values only, so that changing the mode takes --ai-mode; apply_ai_mode applies it again.
   AI_MODE_ENV_LINES=""
   for _k in PIPESHUB_AI_MODE PIPESHUB_PRIVATE_AI_MODES PIPESHUB_LOCAL_LLM_URL LOCAL_LLM_API_KEY LOCAL_LLM_API_KEY_FILE \
             LOCAL_LLM_GID LOCAL_LLM_MODEL_FILE LOCAL_LLM_MODELS_DIR LOCAL_LLM_SLOTS LOCAL_LLM_CTX LOCAL_LLM_THREADS \
-            LOCAL_LLM_MEMORY_LIMIT; do
+            LOCAL_LLM_MEMORY_LIMIT EMBEDDING_SERVER_RUNTIME EMBEDDING_SERVER_MAX_SEQ_LENGTH EMBEDDING_SERVER_RERANK_THREADS \
+            EMBEDDING_SERVER_THREADS; do
     if [[ -f "$ENV_FILE" ]] && grep -qE "^${_k}=" "$ENV_FILE"; then
       AI_MODE_ENV_LINES="${AI_MODE_ENV_LINES}${_k}=$(get_existing_val "$_k" "")"$'\n'
     fi
@@ -4227,6 +4300,10 @@ PIPESHUB_SIGNED_URL_CACHE_SECONDS=0
 # arguments together) before it is stopped as a runaway. Blank keeps the
 # built-in 1000000; 0 removes the limit.
 PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS=
+# Model turns one agent chat may take before it answers (deep research has its
+# own cap). Blank keeps the built-in 15 and 30; at most 200.
+PIPESHUB_AGENT_MAX_TURNS=
+PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH=
 
 # ── Agent harness ────────────────────────────────────────────────────────────
 # The agent harness (Beta) and its switch (ADR-OPS-06), on by default: true starts the worker and its gateways,
@@ -4589,7 +4666,9 @@ if [[ "$DATA_STORE" == "neo4j" ]]; then
   fi
 fi
 
-apply_ai_mode
+_ai_mode_env_existed="$ENV_EXISTS"
+${INSTALL_SEPARATE:-false} && _ai_mode_env_existed=false
+apply_ai_mode "$_ai_mode_env_existed"
 # Repair COMPOSE_PROFILES if it disagrees with the configured services. Without
 # this, reusing an .env written by an older installer (or hand-edited) can start
 # the app while leaving its graph DB / broker container down, so the health
@@ -4717,6 +4796,12 @@ if $FLAG_PRINT_ENV_ONLY; then
   if [[ -n "$_ca_bundle_step" ]]; then
     warn "${_ca_image} is not on this host, so the CA bundle is not built yet. Once the image is pulled or loaded, build it first:"
     printf "\n  ${BOLD}%s${RESET}\n\n" "$_ca_bundle_step"
+  fi
+  _pf_mode="$(ai_mode_floor)"
+  if [[ -n "$_pf_mode" && "$_pf_mode" != cloud ]]; then
+    # process_monitor.sh holds the hub clients offline in a Private mode: without its models in the volume, the first embed fails.
+    info "AI mode ${_pf_mode} loads its models only from the model volume. First fetch them (needs a route to huggingface.co; about 3 to 5 GB, once):"
+    printf "\n  ${BOLD}%s${RESET}\n\n" "$(manual_prefetch_command)"
   fi
   info "Run the following to start PipesHub:"
   printf "\n  ${BOLD}COMPOSE_PROFILES=%s \\\\\n    docker compose %s -p %s up -d%s${RESET}\n\n" \
@@ -6150,6 +6235,7 @@ if $_USE_BUILD; then
   persist_requested_image_source
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch build; fi
+  prefetch_private_models --build
   prepare_local_model_server
   if ! compose_up_with_mongo_heal "up --build" --build; then
     die "Fix the error above and re-run install.sh."
@@ -6204,6 +6290,7 @@ else
   persist_requested_image_source
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch; fi
+  prefetch_private_models
   info "Starting containers..."
   prepare_local_model_server
   if ! compose_up_with_mongo_heal "up"; then

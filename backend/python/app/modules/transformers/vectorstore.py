@@ -156,7 +156,6 @@ from app.services.vector_db.membership import (
     mark_scope_stale,
     reset_membership_context,
     resolve_virtual_record_state,
-    rewrite_or_delete_virtual_record,
     scope_fields_for_state,
     scope_org_id,
     set_membership_context,
@@ -195,7 +194,7 @@ from app.utils.embedding_retry import (
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
 from app.utils.error_class import innermost_type, log_failure, mark_error
 from app.utils.image_utils import normalize_image_to_base64
-from app.utils.indexing_timing import note, stage
+from app.utils.indexing_timing import note, note_embed_started, stage
 from app.utils.llm import (
     LLMUnavailableError,
     ModelNotAllowedError,
@@ -1372,6 +1371,7 @@ class _BatchEmbedding:
     service_name: str
     gateway: EmbeddingGateway | None
     dimension: int  # of the vectors this embedder returns: what a reservation for the batch is sized with
+    model: str | None = None  # the name the collection's manifest knows the embedder by
 
     @property
     def gate(self) -> BulkGate | None:
@@ -1703,6 +1703,8 @@ def _membership_walk_wanted(app: dict | None) -> bool:
 class VectorStore(Transformer):
     # The embedding model's input window, once known; None until then and under policy A.
     model_window: _Window | None = None
+    # Releases an abandoned virtual record (points, stored content, mapping row); bound by the sink orchestrator.
+    release_abandoned_virtual_record: Callable[[str, str], Awaitable[Any]] | None = None
     # The newest settings read whose limits were applied to the registry (see ``_refresh_embedding_settings``).
     _limits_applied_seq: int = 0
 
@@ -2686,13 +2688,7 @@ class VectorStore(Transformer):
                 # Deletes only when no record references the VRID, behind its own
                 # confirming re-read.
                 await _require_lease("the release of an orphaned virtual record")
-                await rewrite_or_delete_virtual_record(
-                    self.vector_db_service,
-                    self.collection_locator,
-                    self.graph_provider,
-                    virtual_record_id,
-                    self.logger,
-                )
+                await self._release_abandoned(org_for_filter(), virtual_record_id)
                 return
 
             await sync_vector_membership(
@@ -2991,9 +2987,9 @@ class VectorStore(Transformer):
         self.region_name = (
             configuration.get("region") if configuration else None
         )
-        # Ollama / OpenAI-compatible / LM Studio multimodal providers need the
-        # configured endpoint to reach the right server.
-        self.base_url = configuration.get("endpoint") if configuration else None
+        from app.services.embeddings.multimodal.factory import configured_base_url
+
+        self.base_url = configured_base_url(provider, configuration)
         self.locality = locality
         if provider == EmbeddingProvider.AWS_BEDROCK.value and configuration:
             self.aws_access_key_id = configuration.get("awsAccessKeyId")
@@ -3032,13 +3028,17 @@ class VectorStore(Transformer):
         # while any record, in any org, still names this VRID. A same-content
         # record on another VRID is no reason to keep them; that kept them forever.
         await _require_lease("the release of an orphaned virtual record")
-        await rewrite_or_delete_virtual_record(
-            self.vector_db_service,
-            self.collection_locator,
-            self.graph_provider,
-            virtual_record_id,
-            self.logger,
-        )
+        await self._release_abandoned(org_id, virtual_record_id)
+
+    async def _release_abandoned(self, org_id: str, virtual_record_id: str) -> None:
+        """Release a copy whose record is gone through the one release owner: points, stored content, then the mapping row."""
+        release = self.release_abandoned_virtual_record
+        if release is None:
+            self.logger.error(
+                "No release owner is wired, so virtual record %s was left for the orphan sweeper", virtual_record_id
+            )
+            return
+        await release(org_id, virtual_record_id)
 
     def _precision_guard(self) -> PrecisionGuard:
         guard = getattr(self, "_guard", None)
@@ -3233,6 +3233,7 @@ class VectorStore(Transformer):
         if limiter is not None:
             results = await embed_admission.embed_images_admitted(limiter, provider, image_base64s)
         else:
+            note_embed_started()
             results = await provider.embed_images(image_base64s)
         return self._build_image_points(image_chunks, results)
 
@@ -3330,6 +3331,7 @@ class VectorStore(Transformer):
             service_name=self.embedding_provider or EmbeddingProvider.DEFAULT.value,
             gateway=None if local else get_embedding_gateway(),
             dimension=self.embedding_size or 0,
+            model=self.model_name,
         )
 
     async def _embed_once(
@@ -3367,6 +3369,8 @@ class VectorStore(Transformer):
                 if gate is not None
                 else contextlib.nullcontext()
             ):
+                # Admitted and through the gate: the record's lead time ends at its first request, not at a wait before it.
+                note_embed_started()
                 # Gated: the client must not sleep through its own backoff while holding the permit;
                 # the caller retries, and sleeps with the permit released.
                 if isinstance(embedder, EmbeddingServerEmbeddings):
@@ -3681,6 +3685,7 @@ class VectorStore(Transformer):
         try:
             await self._write_embedded_batch(
                 documents, sparse, dense_embeddings, witnessed, reservation, record_id, collection_name, guard, fence,
+                batch_settings.model,
             )
         finally:
             if reservation is not None:
@@ -3719,9 +3724,11 @@ class VectorStore(Transformer):
         collection_name: str,
         guard: Any,  # noqa: ANN401 - the precision guard
         fence: Fence,
+        model: str | None,
     ) -> None:
 
-        # The precision of this batch is compared with the index's, right before anything is written.
+        # The model of this batch is compared with the collection's, and its precision with the index's, right before anything is written.
+        await self.collection_registry.check_writer_model(collection_name, model)
         batch_precision: str | None = None
         if witnessed:
             batch_precision, batch_fallback = witnessed[-1]

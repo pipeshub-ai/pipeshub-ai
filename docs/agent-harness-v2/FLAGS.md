@@ -733,15 +733,15 @@ so C-16 can tell "not a flag" from "forgotten".
 | `PIPESHUB_SKILLS_PRELOAD_BODY_THRESHOLD` | env | tuning: the relevance above which a skill's body is preloaded into the prompt (float, default 0.75) |
 | `PIPESHUB_SKILLS_PRELOAD_MENTION_THRESHOLD` | env | tuning: the relevance above which a skill is mentioned in the prompt (float, default 0.4) |
 | `PIPESHUB_SKILLS_CATALOG_RENDER_LIMIT` | env | tuning: how many skills the catalog lists in a prompt (int, default 40) |
-| `PIPESHUB_SKILLS_MAX_RESOURCE_FILE_BYTES` | env | limit: the largest bundled resource file a skill may hold (bytes, default 1 MiB) |
-| `PIPESHUB_SKILLS_MAX_RESOURCE_BYTES` | env | limit: the most bundled resource bytes one skill may hold (bytes, default 5 MiB) |
+| `PIPESHUB_SKILLS_MAX_RESOURCE_FILE_BYTES` | env | limit: the largest bundled resource file a skill may hold (bytes, default 25 MiB, also the most it can be set to: a run's skill bundle quota) |
+| `PIPESHUB_SKILLS_MAX_RESOURCE_BYTES` | env | limit: the most bundled resource bytes one skill may hold, SKILL.md included (bytes, default 50 MiB, also the most it can be set to: a run's skill bundle quota) |
 | `HARNESS_MODEL_OUTPUT_LIMIT` | env | tuning: tokens one model call may produce (P4.17): agent turns and engine calls through the model gateway (default 32768; structured calls and summaries 8192 under it), also the switch for the repetition cut; 0: no limit sent and no cut (the provider's own maximum, as before); 1-4095 reads as 4096 |
 | `HARNESS_DEEP_ROUTING_THRESHOLDS` | env | tuning: when a durable loop run that may hand off has outgrown a chat reply (DEEPROUTE), as toolCalls=12,turns=6,contextShare=0.5,spendShare=0.3 (the defaults; a key left out keeps its default, 0 turns that one off; one the worker cannot read is logged and the defaults apply) |
 | `PIPESHUB_SKILLS_CATALOG_RENDER_LIMIT` | env | tuning: how many skills the prompt's skill catalog lists (default 40) |
 | `PIPESHUB_SKILLS_PRELOAD_BODY_THRESHOLD` | env | tuning: the similarity at which a skill's body is preloaded into a run (default 0.75) |
 | `PIPESHUB_SKILLS_PRELOAD_MENTION_THRESHOLD` | env | tuning: the similarity at which a skill is mentioned to a run (default 0.4) |
-| `PIPESHUB_SKILLS_MAX_RESOURCE_FILE_BYTES` | env | limit: the largest resource file a skill may bundle (default 1 MiB) |
-| `PIPESHUB_SKILLS_MAX_RESOURCE_BYTES` | env | limit: all of a skill's bundled resources together (default 5 MiB) |
+| `PIPESHUB_SKILLS_MAX_RESOURCE_FILE_BYTES` | env | limit: the largest resource file a skill may bundle (default 25 MiB, at most 25 MiB) |
+| `PIPESHUB_SKILLS_MAX_RESOURCE_BYTES` | env | limit: all of a skill's bundled resources together, SKILL.md included (default 50 MiB, at most 50 MiB) |
 | `PIPESHUB_SKILL_VECTOR_CACHE_SIZE` | env | tuning: how many skill embeddings the process caches (default 4096) |
 | `HARNESS_HTTP_HEADER_TIMEOUT_S` | env | tuning (C6.40, SEC-DOS-04): seconds a client of a Python harness listener (tool gateway, model gateway, egress proxy, sandbox broker) has to send a request head, from its first byte or from connecting (default 15) |
 | `HARNESS_HTTP_REQUEST_TIMEOUT_S` | env | tuning (C6.40, SEC-DOS-04): seconds a client of a Python harness listener has to send a whole request, plus the time its bytes take at HARNESS_HTTP_MIN_BODY_BYTES_PER_S; a response is never timed (default 60) |

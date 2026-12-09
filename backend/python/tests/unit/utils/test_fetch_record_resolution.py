@@ -475,6 +475,24 @@ class TestParseNow:
         assert result["unavailable_reasons"]["rec-1"] == NOT_INDEXED_YET
         assert docs.polls == 0
 
+    @pytest.mark.parametrize("asking", [True, False])
+    async def test_chat_content_says_it_is_never_indexed_not_to_try_again(self, asking) -> None:
+        from app.utils.not_indexed import not_indexed_note
+
+        chat_attachment = {"recordType": "FILE", "connectorName": "ATTACHMENTS", "connectorId": "attachments_org-1", "origin": "UPLOAD"}
+        docs = _Docs({"rec-1": [_row("NOT_STARTED", **chat_attachment)]})
+        asker, send = _asker() if asking else (None, None)
+
+        result = await _parse_fetch(["rec-1"], docs, asker)
+
+        if send is not None:
+            send.assert_not_awaited()
+        entry = result["not_indexed_records"]["rec-1"]
+        assert entry["status"] == "CHAT_CONTENT"
+        note = not_indexed_note(entry["status"], preparing=entry.get("preparing"))
+        assert "never indexed" in note
+        assert "still being indexed" not in note and "try again" not in note and "asking again shortly" not in note
+
     async def test_a_record_with_an_indexed_copy_is_read_normally(self, stored_content) -> None:  # R8
         docs = _Docs({"rec-1": [_row("QUEUED", hasIndexedCopy=True, virtualRecordId="vr-1")]})
         asker, send = _asker()

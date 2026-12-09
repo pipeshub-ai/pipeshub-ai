@@ -836,6 +836,24 @@ class TestUserDeleted:
         graph_provider.batch_upsert_nodes.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_a_failed_skill_erasure_still_removes_the_credentials_and_then_raises(self) -> None:
+        graph_provider = AsyncMock()
+        graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "key-1", "orgId": "org-1", "email": "a@b.com"})
+        svc = _make_entity_service(graph_provider=graph_provider)
+        steps = ("_remove_mcp_data", "_remove_personal_toolsets", "_remove_api_toolset_data", "_remove_personal_oauth_apps")
+        cleanup = {name: AsyncMock() for name in steps}
+        for name, step in cleanup.items():
+            setattr(svc, name, step)
+        down = RuntimeError("skill file storage unreachable")
+        with (
+            patch("app.services.messaging.kafka.handlers.entity.erase_skill_author", AsyncMock(side_effect=down)),
+            pytest.raises(RuntimeError, match="unreachable"),
+        ):
+            await svc.process_event("userDeleted", {"orgId": "org-1", "userId": "u-1", "email": "a@b.com"})
+        for step in cleanup.values():
+            step.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_user_not_found_returns_false(self):
         graph_provider = AsyncMock()
         graph_provider.get_user_by_email = AsyncMock(return_value=None)

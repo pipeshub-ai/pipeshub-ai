@@ -73,17 +73,20 @@ class ClientOptions:
     """
 
     decode_responses: bool = True
-    # Maps to the pool size when ``blocking=True`` (standalone builds a
-    # ``BlockingConnectionPool``). A consumer that parks one connection in
-    # ``XREADGROUP BLOCK`` while acking and claiming on the same client needs
-    # headroom here; redis-py's own default pool is effectively unbounded, so
-    # anything that previously relied on that must size this explicitly.
+    # The pool size when ``blocking=True``; any other standalone client gets
+    # redis-py's default size (100). Both queue when full rather than raise. A
+    # consumer that parks one connection in ``XREADGROUP BLOCK`` while acking
+    # and claiming on the same client needs headroom here.
     max_connections: int = 10
     socket_timeout_seconds: float = 5.0
     socket_connect_timeout_seconds: float = 5.0
     health_check_interval_seconds: int = 30
     retry_attempts: int = 3
     blocking: bool = False
+    # How long a command waits for a free connection when the client's pool is
+    # full, before the pool raises (every standalone client queues, see
+    # ``StandaloneRedisProvider``).
+    pool_timeout_seconds: float = 5.0
 
 
 @dataclass

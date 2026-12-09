@@ -730,3 +730,93 @@ def test_a_direct_transport_for_a_cloud_model_sends_through_the_guarded_client()
     client = transport._client._client
     assert any(getattr(hook, guard.GUARD_MARKER, None) is True for hook in client.event_hooks["request"])
 
+
+
+def _speech_entry(provider: str, endpoint: str | None = None) -> dict[str, Any]:
+    configuration: dict[str, Any] = {"model": "m", "apiKey": "k"}
+    if endpoint is None:
+        return {"provider": provider, "configuration": configuration}
+    return {"provider": provider, "locality": "local", "configuration": {**configuration, "endpoint": endpoint}}
+
+
+def _media_call(kind: str, provider: str, entry: dict[str, Any]) -> Any:  # noqa: ANN401
+    from app.utils.aimodels import (
+        get_image_generation_model,
+        get_stt_model,
+        get_tts_model,
+    )
+
+    if kind == "tts":
+        return get_tts_model(provider, entry).synthesize("hello")
+    if kind == "stt":
+        return get_stt_model(provider, entry).transcribe(b"audio", mime="audio/wav")
+    return get_image_generation_model(provider, entry).generate("a cat")
+
+
+@pytest.fixture
+def via_proxy(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Every send the media adapters' own httpx clients make, through the environment's proxy or directly."""
+    from app.utils import aimodels
+
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+        monkeypatch.setenv(name, "http://proxy.example:3128")
+    for name in ("NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    sent: list[bool] = []
+
+    async def record(self: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        sent.append(isinstance(self._pool, httpcore.AsyncHTTPProxy))
+        return httpx.Response(500, json={}, request=request)
+
+    async def as_wav(audio: bytes) -> bytes:
+        return audio
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", record)
+    monkeypatch.setattr(aimodels, "_transcode_to_wispr_wav", as_wav)
+    return sent
+
+
+SPEECH_SERVER = "http://speech.internal:8080"
+LOCAL_MEDIA = [("tts", "gemini"), ("stt", "gemini"), ("stt", "wispr")]
+CLOUD_MEDIA = [*LOCAL_MEDIA, ("stt", "openRouter"), ("image", "openRouter")]
+
+
+@pytest.mark.parametrize(("kind", "provider"), LOCAL_MEDIA)
+async def test_a_local_media_model_is_never_reached_through_a_proxy_in_a_private_mode(
+    kind: str, provider: str, via_proxy: list[bool],
+) -> None:
+    runtime.remember_config_service(config := ModeConfig("cloud"))
+    entry = _speech_entry(provider, SPEECH_SERVER)
+    with contextlib.suppress(RuntimeError):
+        await _media_call(kind, provider, entry)
+    assert via_proxy == [True]  # cloud mode keeps the environment's proxy
+    config.set_mode("cpu")
+    with pytest.raises(LocalityRefused, match="proxy"):
+        await _media_call(kind, provider, entry)
+    assert via_proxy == [True]
+
+
+@pytest.mark.parametrize(("kind", "provider"), LOCAL_MEDIA)
+async def test_a_local_media_model_is_reached_directly_in_a_private_mode(
+    kind: str, provider: str, via_proxy: list[bool], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NO_PROXY", "speech.internal")
+    runtime.remember_config_service(config := ModeConfig("cpu"))  # noqa: F841 - held: the runtime keeps a weak ref
+    with contextlib.suppress(RuntimeError):
+        await _media_call(kind, provider, _speech_entry(provider, SPEECH_SERVER))
+    assert via_proxy == [False]
+
+
+@pytest.mark.parametrize(("kind", "provider"), CLOUD_MEDIA)
+async def test_a_cloud_media_request_after_the_switch_to_a_private_mode_is_refused(
+    kind: str, provider: str, via_proxy: list[bool],
+) -> None:
+    runtime.remember_config_service(config := ModeConfig("cloud"))
+    entry = _speech_entry(provider)
+    with contextlib.suppress(RuntimeError):
+        await _media_call(kind, provider, entry)
+    assert len(via_proxy) == 1
+    config.set_mode("cpu")
+    with pytest.raises(LocalityRefused, match="not on this network"):
+        await _media_call(kind, provider, entry)
+    assert len(via_proxy) == 1
