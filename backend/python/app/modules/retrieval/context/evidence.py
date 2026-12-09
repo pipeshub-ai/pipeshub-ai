@@ -105,6 +105,8 @@ class SelectedEvidence:
     # The rerank's outcome, counts only: documents sent, scored, unscored (kept in retrieval order), timeouts, errors,
     # and loading (the reranker was still loading its model, so nothing was scored).
     rerank: dict[str, int] = field(default_factory=dict)
+    # The token budget the units were cut to; None when no token cut was made.
+    evidence_tokens: int | None = None
 
 
 @cache
@@ -394,6 +396,7 @@ async def select_evidence(
     result.counts["before_budget"] = len(ranked)
     if plan.evidence_tokens is not None:
         ranked = _within_budget(ranked, records, plan.evidence_tokens, plan.query)
+        result.evidence_tokens = plan.evidence_tokens
     result.units = ranked
     result.counts["kept"] = len(ranked)
     logger.info(
