@@ -5,9 +5,10 @@
 
 Both also cover the embedder the app will use when it is not the pinned one: the saved embedding entry's model when
 the bundled server runs it, else the default model the app falls back to with none saved (``embedder_in_use``).
-Settings that cannot be read within a few seconds count as none saved only on a new install, whose store holds none
-yet (``PIPESHUB_PREFETCH_NEW_INSTALL=true``, set by the installer). Anywhere else the saved model is unknown: both
-cover the rest and exit 2, which certifies nothing about the embedder.
+Settings that cannot be read within a few seconds count as none saved unless the caller says a store should hold
+some: the installer passes ``PIPESHUB_PREFETCH_NEW_INSTALL=false`` for an existing install, and there both cover the
+rest and exit 2, which certifies nothing about the embedder. ``true`` (a new install, whose store holds none yet) and
+no value (a CI job or an image build, with no stack at all) cover the default model the app falls back to.
 
 A Private mode makes no call to a public model hub at run time: ``process_monitor.sh`` turns the hub clients offline
 (``HF_HUB_OFFLINE=1``), so the embedder, the reranker and Docling's layout and table models must already be in
@@ -74,7 +75,8 @@ _MODULE_FILES: Final = {
 }
 # A store that answers does so in milliseconds; one not started yet is given up on quickly.
 SETTINGS_READ_TIMEOUT_S: Final = 3.0
-# Set to true by the installer when it writes a new install's first .env: its settings store holds none yet.
+# The installer sets it: true for a new install (its settings store holds none yet), false for an existing one (a
+# store should answer). Unset means no stack is known (a CI job, an image build): no store is needed.
 NEW_INSTALL_ENV: Final = "PIPESHUB_PREFETCH_NEW_INSTALL"
 # The exit status when every other model is there but the saved embedder could not be looked up.
 UNRESOLVED_EXIT: Final = 2
@@ -162,16 +164,16 @@ def _saved_settings() -> object:
 
 def embedder() -> str | None:
     """The model the app embeds with (``embedder_in_use``) when the bundled server runs it, else None. Settings that
-    cannot be read count as none saved (the app's fallback, ``fallback_embedding_model``) only on a new install;
-    otherwise raises ``UnresolvedSettings``."""
+    cannot be read count as none saved (the app's fallback, ``fallback_embedding_model``) unless the caller declared an
+    existing install (``PIPESHUB_PREFETCH_NEW_INSTALL=false``); there this raises ``UnresolvedSettings``."""
     try:
         settings = _saved_settings()
     except Exception as error:
-        if (os.getenv(NEW_INSTALL_ENV) or "").strip().lower() != "true":
+        if (os.getenv(NEW_INSTALL_ENV) or "").strip().lower() == "false":
             raise UnresolvedSettings("the saved AI model settings cannot be read") from error
         settings = None
         print(  # noqa: T201 - CLI
-            "INFO the saved AI model settings cannot be read yet (a new install starts its store later): "
+            "INFO no AI model settings can be read (a new install, or no stack here): "
             "the default embedding model is covered too",
             file=sys.stderr,
         )

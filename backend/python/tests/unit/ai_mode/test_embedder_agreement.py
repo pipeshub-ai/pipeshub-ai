@@ -102,12 +102,16 @@ def test_the_prefetch_covers_what_the_app_builds(n: int) -> None:
     assert embedder_in_use(settings) == real
 
 
-def test_unreadable_settings_mean_the_fallback_on_a_new_install_only(monkeypatch) -> None:
+def test_unreadable_settings_mean_the_fallback_unless_an_existing_install_is_declared(monkeypatch) -> None:
     def boom() -> object:
         raise TimeoutError
-    monkeypatch.delenv(prefetch.NEW_INSTALL_ENV, raising=False)
     with patch.object(prefetch, "_saved_settings", boom):
+        monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "false")
         with pytest.raises(prefetch.UnresolvedSettings):
             prefetch.embedder()
-        monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "true")
-        assert prefetch.embedder() == DEFAULT_EMBEDDING_MODEL
+        for declared in ("true", None):
+            if declared is None:
+                monkeypatch.delenv(prefetch.NEW_INSTALL_ENV, raising=False)
+            else:
+                monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, declared)
+            assert prefetch.embedder() == DEFAULT_EMBEDDING_MODEL

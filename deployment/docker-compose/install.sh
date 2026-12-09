@@ -1143,10 +1143,11 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
 # A Private AI mode loads its models only from the model volume (app/ai_mode/prefetch.py): fetch them with the app
 # image before the stack starts, so the first embed does not fail. Skipped when the volume already holds them.
 # Exit 2 from the prefetch: the rest is there, but the saved embedding model could not be looked up (the settings
-# store is not running), so it is reported, not certified. Only a new install's store is known to hold none.
+# store is not running), so it is reported, not certified. Only a new install's store is known to hold none, so an
+# existing one says so (false): unset, the prefetch would take no stack and cover the default model.
 # Args: --build for a source install, so the fetch runs this checkout's code, not an older local image.
 prefetch_private_models() {
-  local mode rc=0 new_install="" fetch="cd /app/python && python -m app.ai_mode.prefetch"
+  local mode rc=0 new_install=false fetch="cd /app/python && python -m app.ai_mode.prefetch"
   [[ "${_ai_mode_env_existed:-true}" != false ]] || new_install=true
   # The service's own entrypoint starts the app whatever the command: the image's runs the command given, after it
   # hands the model volume to the app user and drops to that user.

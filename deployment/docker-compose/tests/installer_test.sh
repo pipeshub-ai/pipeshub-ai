@@ -3543,7 +3543,7 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   check "a new install says so to the prefetch" "$(cat "$CALLS")" "-e PIPESHUB_PREFETCH_NEW_INSTALL=true pipeshub-ai"
   for existed in true ""; do
     out="$(FLOOR=cpu; CHECK_RC=0; _ai_mode_env_existed=$existed; run)"
-    check "an existing install ('$existed') does not" "$(cat "$CALLS")" "-e PIPESHUB_PREFETCH_NEW_INSTALL= pipeshub-ai"
+    check "an existing install ('$existed') says it is one" "$(cat "$CALLS")" "-e PIPESHUB_PREFETCH_NEW_INSTALL=false pipeshub-ai"
   done
   # Order: after the images are pulled or built, before every start of the stack; never in --print-env-only.
   n=0

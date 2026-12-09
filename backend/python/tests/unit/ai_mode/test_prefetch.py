@@ -256,16 +256,37 @@ def test_the_embedder_covered_is_the_one_the_app_resolves(saved_settings, settin
     assert prefetch.embedder() == used
 
 
-def test_settings_that_cannot_be_read_count_as_none_saved_only_on_a_new_install(saved_settings, monkeypatch) -> None:
-    saved_settings["settings"] = TimeoutError("store not started")
-    with pytest.raises(prefetch.UnresolvedSettings):
-        prefetch.embedder()
-    monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "true")
+@pytest.mark.parametrize("declared", ["true", None], ids=["new-install", "no-stack-ci-or-image-build"])
+def test_settings_that_cannot_be_read_count_as_none_saved_where_no_store_is_expected(
+    declared: str | None, saved_settings, monkeypatch
+) -> None:
+    saved_settings["settings"] = TimeoutError("no store")
+    if declared is not None:
+        monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, declared)
     assert prefetch.embedder() == DEFAULT_EMBEDDING_MODEL
 
 
-def test_an_existing_install_whose_settings_cannot_be_read_is_not_certified(hub, saved_settings, capsys) -> None:
+def test_the_ci_and_image_build_download_needs_no_settings_store(saved_settings, monkeypatch) -> None:
+    """The workflow's `python -m app.ai_mode.prefetch`, with no stack and nothing declared, downloads and exits 0."""
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+    saved_settings["settings"] = TimeoutError("no store in CI")
+    with patch.object(prefetch, "fetch"), patch.object(prefetch, "missing", return_value=[]):
+        assert prefetch.main([]) == 0
+
+
+def test_an_existing_install_needs_its_settings(saved_settings, monkeypatch) -> None:
+    monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "false")
+    saved_settings["settings"] = TimeoutError("store stopped")
+    with pytest.raises(prefetch.UnresolvedSettings):
+        prefetch.embedder()
+
+
+def test_an_existing_install_whose_settings_cannot_be_read_is_not_certified(
+    hub, saved_settings, capsys, monkeypatch
+) -> None:
     """Its saved embedder is unknown: the check covers the rest and exits 2, never 0, and a gap still exits 1."""
+    monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "false")
     _fill(hub)
     saved_settings["settings"] = TimeoutError("store stopped")
     assert prefetch.main(["--check"]) == prefetch.UNRESOLVED_EXIT
@@ -276,6 +297,7 @@ def test_an_existing_install_whose_settings_cannot_be_read_is_not_certified(hub,
 
 
 def test_the_fetch_on_unreadable_settings_fetches_the_rest_and_certifies_nothing(saved_settings, monkeypatch) -> None:
+    monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "false")
     monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
     saved_settings["settings"] = TimeoutError("store stopped")
@@ -364,5 +386,5 @@ def test_a_store_not_started_yet_logs_no_error_and_says_so_once(monkeypatch, cap
     printing = [h for h in quiet.handlers if isinstance(h, logging.StreamHandler) and h.stream in (sys.stderr, sys.stdout)]
     assert printing == [], quiet.handlers
     err = capsys.readouterr().err
-    assert err.count("INFO the saved AI model settings cannot be read yet") == 1
+    assert err.count("INFO no AI model settings can be read") == 1
     assert "ERROR" not in err and "Failed to get config" not in err
