@@ -24,7 +24,7 @@ from app.ai_mode.tokens import estimate_tokens
 from app.modules.agents.qna.turn_outcome import UNANSWERED_ANSWER, replayed_answer
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
 
 def turn_message(words: str, evidence: str) -> str:
@@ -95,4 +95,26 @@ def private_history_messages(
     return messages
 
 
-__all__ = ["kept_from", "private_history_messages", "turn_message"]
+def recent_history_messages(
+    previous_conversations: Sequence[Mapping[str, Any]],
+    *,
+    history_tokens: int | None,
+    history_low_tokens: int | None,
+    max_tokens: int,
+    keep_last: int,
+    count: Callable[[list[Message]], int],
+) -> list[Message]:
+    """The replayed history (`private_history_messages`) cut to ``max_tokens`` by ``count``: oldest turns dropped
+    first, the last ``keep_last`` turns always kept whole. For a turn whose evidence needs the room (a whole-record
+    read); every other turn replays `private_history_messages` unchanged."""
+    messages = private_history_messages(
+        previous_conversations, history_tokens=history_tokens, history_low_tokens=history_low_tokens,
+    )
+    floor = max(0, len(messages) - 2 * keep_last)
+    start = 0
+    while start < floor and count(messages[start:]) > max_tokens:
+        start += 2
+    return messages[start:]
+
+
+__all__ = ["kept_from", "private_history_messages", "recent_history_messages", "turn_message"]

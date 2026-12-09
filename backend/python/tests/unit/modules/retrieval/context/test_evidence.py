@@ -23,6 +23,7 @@ from app.modules.retrieval.context.evidence import (
     RENDER_SLACK_TOKENS,
     RERANK_MS_PER_DOCUMENT,
     RERANK_SCORE_KEY,
+    TEXT_CUT_KEY,
     EvidencePlan,
     evidence_tokens_of,
     floor_for,
@@ -350,6 +351,7 @@ class TestTokenBudget:
         assert 0 < len(shown["content"]) < len(quote["content"]) and quote["content"].startswith(shown["content"])
         assert kept["hit_block_scores"] == {7: 0.9}
         assert evidence_tokens_of(chosen.units, records) <= 300
+        assert kept[TEXT_CUT_KEY] is True, "its block was cut: coverage must not count it as shown whole"
 
     @pytest.mark.asyncio
     async def test_a_tables_summary_too_large_for_the_room_is_shortened_beside_its_matched_row(self) -> None:
@@ -383,6 +385,14 @@ class TestTokenBudget:
         assert 0 < len(shown["content"]) < len(long_row) and long_row.startswith(shown["content"])
         assert len(summary) < len(ddl) and ddl.startswith(summary)
         assert evidence_tokens_of(chosen.units, records) <= 300
+        assert kept[TEXT_CUT_KEY] is True
+
+    @pytest.mark.asyncio
+    async def test_a_passage_that_fits_whole_carries_no_cut_mark(self) -> None:
+        records = {"a": _record("a")}
+        chosen = await select_evidence([_unit("a", 1, "Spring tides peak at 4.2 m.", 0.9)], readable={"a": {}},
+                                       records=records, plan=_plan(evidence_tokens=300))
+        assert TEXT_CUT_KEY not in chosen.units[0]
 
     @pytest.mark.asyncio
     async def test_a_cut_prefers_a_search_hit_among_blocks_that_match_alike(self) -> None:

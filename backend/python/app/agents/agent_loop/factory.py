@@ -596,7 +596,10 @@ class PipesHubAgentFactory:
         configured_window = _turn_window(chat_profile, context.configured_context_window, context.context_length)
 
         def _private(transport: "LLMTransport") -> "LLMTransport":
-            return with_text_tool_calls(transport, lambda: shown_record_ids(context)) if chat_profile.private else transport
+            # Only the fixed-tool profiles (cpu, gpu_small) take a call written as text; gpu_large's standard profile
+            # runs as before.
+            fixed_tools = chat_profile.private and chat_profile.tools is not None
+            return with_text_tool_calls(transport, lambda: shown_record_ids(context)) if fixed_tools else transport
 
         def _langchain_transport() -> LangChainTransport:
             return LangChainTransport(
