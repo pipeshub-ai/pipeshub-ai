@@ -64,7 +64,7 @@ else
 fi
 
 # --- credentials + config write ---
-write_credentials "http://localhost:3000" "test-token-value" "refresh-value" "token"
+write_credentials "http://localhost:3000" "test-token-value" "token"
 mode="$(stat -c '%a' "${CREDENTIALS_FILE}" 2>/dev/null || stat -f '%OLp' "${CREDENTIALS_FILE}")"
 if [[ "$mode" == "600" ]]; then
   pass "credentials file mode 600"
@@ -189,7 +189,7 @@ fi
 
 # --- OAuth scopes cover the read-only tools ---
 missing_scopes=()
-for scope in semantic:write connector:read kb:read user:read team:read agent:read code:read; do
+for scope in semantic:write connector:read kb:read user:read usergroup:read team:read agent:read code:read; do
   if [[ " ${OAUTH_SCOPES} " != *" ${scope} "* ]]; then
     missing_scopes+=("$scope")
   fi
@@ -243,6 +243,82 @@ if grep -n -- '--token' "${ROOT}/scripts/run.sh" "${ROOT}/scripts/setup.sh" \
 else
   pass "the scripts pass secrets through the environment or a private file"
 fi
+
+# --- password sign-in creates a personal access token (against a fake PipesHub) ---
+# Runs setup.sh with MODE against tests/fake_pipeshub.py. Sets PW_STATUS,
+# PW_OUT, PW_LOG and PW_TMP (setup's temp dir, which must end up empty).
+run_password_setup() {
+  local mode="$1" port_file
+  PW_TMP="$(mktemp -d)"
+  PW_LOG="${PW_TMP}.log"
+  port_file="${PW_TMP}.port"
+  rm -f "${CREDENTIALS_FILE}"
+  python3 "${ROOT}/tests/fake_pipeshub.py" "$port_file" "$PW_LOG" "$mode" &
+  local server_pid=$!
+  for _ in $(seq 50); do [[ -s "$port_file" ]] && break; sleep 0.1; done
+  PW_STATUS=0
+  PW_OUT="$(TMPDIR="$PW_TMP" PIPESHUB_PASSWORD='correct-horse-battery' \
+    bash "${ROOT}/scripts/setup.sh" --url "http://localhost:$(cat "$port_file")" \
+      --auth password --email dev@example.com --non-interactive --skip-mcp-check 2>&1)" || PW_STATUS=$?
+  kill "$server_pid" 2>/dev/null || true
+  wait "$server_pid" 2>/dev/null || true
+  rm -f "$port_file"
+}
+
+run_password_setup ok
+if [[ "$PW_STATUS" -eq 0 ]] \
+  && grep -Fq 'pat_fake-personal-access-token' "${CREDENTIALS_FILE}" \
+  && grep -Fq 'PIPESHUB_AUTH_METHOD=password' "${CREDENTIALS_FILE}" \
+  && ! grep -Eq 'session-jwt-for-test|session-refresh|correct-horse|REFRESH' "${CREDENTIALS_FILE}"; then
+  pass "password sign-in stores only the new personal access token"
+else
+  fail "password sign-in stores only the new personal access token (status ${PW_STATUS}): ${PW_OUT}"
+fi
+if OAUTH_SCOPES="$OAUTH_SCOPES" python3 - "$PW_LOG" <<'PY'
+import json, os, sys
+reqs = [json.loads(line) for line in open(sys.argv[1])]
+create = [r for r in reqs if r["method"] == "POST" and r["path"] == "/api/v1/personal-access-tokens"]
+assert len(create) == 1, create
+body = create[0]["body"]
+expected = [s for s in os.environ["OAUTH_SCOPES"].split() if s != "code:read"]
+assert body["scopes"] == expected, body["scopes"]
+assert body["expiryDays"] == 30, body
+assert body["name"].startswith("Omnigent kit on ") and len(body["name"]) <= 100, body["name"]
+for r in reqs:
+    if r["path"].startswith("/api/v1/personal-access-tokens"):
+        assert r["authorization"] == "Bearer session-jwt-for-test", r
+PY
+then
+  pass "the token gets the kit's scopes the account can give, and 30 days"
+else
+  fail "the token gets the kit's scopes the account can give, and 30 days"
+fi
+if [[ -z "$(ls -A "$PW_TMP")" ]] && ! grep -Eq 'session-jwt-for-test|pat_fake|correct-horse' <<<"$PW_OUT" \
+  && grep -Fq "leaving it out" <<<"$PW_OUT" && grep -Fq "Revoke it any time" <<<"$PW_OUT"; then
+  pass "password sign-in leaves no secret files and prints no secret"
+else
+  fail "password sign-in leaves no secret files and prints no secret: $(ls -A "$PW_TMP") ${PW_OUT}"
+fi
+rm -rf "$PW_TMP" "$PW_LOG"
+
+run_password_setup pat-refused
+if [[ "$PW_STATUS" -ne 0 && ! -e "${CREDENTIALS_FILE}" && -z "$(ls -A "$PW_TMP")" ]] \
+  && grep -Fq 'Personal access tokens are turned off' <<<"$PW_OUT"; then
+  pass "a refused token creation fails setup with the server's reason and writes nothing"
+else
+  fail "a refused token creation fails setup with the server's reason and writes nothing (status ${PW_STATUS}): ${PW_OUT}"
+fi
+rm -rf "$PW_TMP" "$PW_LOG"
+
+run_password_setup sso
+if [[ "$PW_STATUS" -ne 0 && ! -e "${CREDENTIALS_FILE}" && -z "$(ls -A "$PW_TMP")" ]] \
+  && grep -Fq 'SSO' <<<"$PW_OUT"; then
+  pass "an SSO or multi-step account is told to use a token"
+else
+  fail "an SSO or multi-step account is told to use a token (status ${PW_STATUS}): ${PW_OUT}"
+fi
+rm -rf "$PW_TMP" "$PW_LOG"
+write_credentials "http://localhost:3000" "test-token-value" "token"
 
 # --- AGENTS.md search-then-read routing ---
 if grep -Fq '## Default: search, then read' "${AGENT_DIR}/AGENTS.md" \

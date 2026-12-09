@@ -54,7 +54,7 @@ PipesHub contains private data, so `/mcp` requires a credential.
 | Method | When to use | How |
 | --- | --- | --- |
 | Personal access token | Fastest / portable | In PipesHub, **Personal settings → Developer settings → Personal access tokens → New token**, keep the default scopes, then paste it into `setup.sh` or set `PIPESHUB_MCP_TOKEN` |
-| Password login | **No longer works** with current PipesHub, whose `/mcp` refuses sign-in session tokens (setup ends with MCP auth failed, HTTP 401). Use a personal access token | `setup.sh --auth password --email you@example.com` |
+| Password sign-in | Quickest start with an email-and-password account: setup creates the personal access token for you | `setup.sh --auth password --email you@example.com` |
 | OAuth client credentials | CI / service accounts | Set `PIPESHUB_CLIENT_ID` and `PIPESHUB_CLIENT_SECRET` |
 
 Examples:
@@ -63,6 +63,9 @@ Examples:
 # Token from the environment (non-interactive)
 PIPESHUB_MCP_TOKEN='...' ./scripts/setup.sh --url http://localhost:3000 --auth token --non-interactive
 
+# Email and password: setup creates a 30-day personal access token for this agent
+PIPESHUB_PASSWORD='...' ./scripts/setup.sh --url http://localhost:3000 --auth password --email you@example.com --non-interactive
+
 # OAuth app for CI
 PIPESHUB_CLIENT_ID='...' PIPESHUB_CLIENT_SECRET='...' \
   ./scripts/setup.sh --url http://localhost:3000 --auth oauth --non-interactive
@@ -70,8 +73,13 @@ PIPESHUB_CLIENT_ID='...' PIPESHUB_CLIENT_SECRET='...' \
 
 Notes:
 
-- Password login doesn't work with current PipesHub: `/mcp` refuses the sign-in
-  session token it produces. Use a personal access token or an OAuth app.
+- Password sign-in never stores your password or your sign-in session. `/mcp`
+  refuses sign-in sessions, so setup uses the session once to create a personal
+  access token named "Omnigent kit on <computer> <date>", with the scopes below
+  (less any your account can't give) and a 30-day expiry, and stores only that
+  token. Each run of setup creates a new one; revoke old ones under **Personal
+  settings → Developer settings → Personal access tokens**. It doesn't work for
+  accounts that sign in with SSO or a one-time code: create a token in the UI.
 - OAuth `client_credentials` results use the **OAuth app owner's** permissions,
   not each end user's identity.
 - A personal access token's default scopes cover every tool this agent uses
@@ -79,8 +87,9 @@ Notes:
   `agent:execute` for agents) when you create the token if you want those.
   Tokens last 7, 30, 90 or 365 days, and **Change access** on a token limits it
   to the sources you pick.
-- OAuth `client_credentials` scopes requested for the read-only tools:
-  `semantic:write connector:read kb:read user:read team:read agent:read code:read`.
+- Scopes for the read-only tools, requested by OAuth `client_credentials` and
+  given to the token password sign-in creates:
+  `semantic:write connector:read kb:read user:read usergroup:read team:read agent:read code:read`.
   Add `conversation:chat agent:execute` for chat and org agents (`OAUTH_SCOPES=...`).
 - Omnigent does not yet sign in to MCP servers through the browser. That is
   proposed in [omnigent-ai/omnigent#4400](https://github.com/omnigent-ai/omnigent/pull/4400),
@@ -245,7 +254,7 @@ sample data, add the Demo connector; see
 | `--harness goose-native` rejects AGENT path | Global/default harness is a native TUI | Pass an SDK harness: `--harness antigravity` / `claude-sdk` / `codex` |
 | Antigravity protobuf gencode/runtime mismatch | Omnigent 0.8.1 pins `protobuf<7`, but Antigravity gencode needs `>=7.35` | After `uv tool install 'omnigent[antigravity]==0.8.1'`, run: `uv pip install --python ~/.local/share/uv/tools/omnigent/bin/python 'protobuf==7.35.1'` then re-run (fresh session) |
 | Banner shows wrong harness (e.g. Ollama) after passing `--harness` | Auto-resumed old conversation | `run.sh` passes `--no-session` by default; quit and re-run |
-| MCP auth failed (HTTP 401) right after a password login | `/mcp` refuses sign-in session tokens | Use a personal access token, or an OAuth app |
+| `access token expired; run ./scripts/setup.sh` | Personal access tokens don't refresh | Run setup again (password sign-in makes a new token), or paste a new token |
 | GET `/mcp` returns 405 | Expected for stateless MCP | Use POST JSON-RPC (the scripts do) |
 
 ## Omnigent-side work

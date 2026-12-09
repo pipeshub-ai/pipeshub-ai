@@ -13,9 +13,11 @@ CONFIG_FILE="${CONFIG_FILE:-${AGENT_DIR}/config.yaml}"
 # Space-separated MCP tools that setup/run preflight must see: search and
 # reading a record, which a personal access token's default scopes cover.
 REQUIRED_TOOLS="${REQUIRED_TOOLS:-pipeshub_search pipeshub_get_record_content}"
-# OAuth client_credentials scopes for the agent's read-only tools. Add
-# conversation:chat and agent:execute to use pipeshub_chat and org agents.
-OAUTH_SCOPES="${OAUTH_SCOPES:-semantic:write connector:read kb:read user:read team:read agent:read code:read}"
+# Scopes for the agent's read-only tools: requested by OAuth client_credentials
+# and given to the token password sign-in creates. Add conversation:chat and
+# agent:execute to use pipeshub_chat and org agents. usergroup:read is for
+# pipeshub_directory on PipesHub releases whose MCP server still asks for it.
+OAUTH_SCOPES="${OAUTH_SCOPES:-semantic:write connector:read kb:read user:read usergroup:read team:read agent:read code:read}"
 MIN_OMNIGENT_VERSION="${MIN_OMNIGENT_VERSION:-0.7.0}"
 
 die() {
@@ -77,8 +79,7 @@ mcp_url_from_origin() {
 write_credentials() {
   local origin="$1"
   local token="$2"
-  local refresh_token="${3:-}"
-  local auth_method="${4:-token}"
+  local auth_method="${3:-token}"
 
   mkdir -p "${LOCAL_DIR}"
   umask 077
@@ -89,9 +90,6 @@ write_credentials() {
     printf 'PIPESHUB_MCP_URL=%q\n' "$(mcp_url_from_origin "$origin")"
     printf 'PIPESHUB_MCP_TOKEN=%q\n' "$token"
     printf 'PIPESHUB_AUTH_METHOD=%q\n' "$auth_method"
-    if [[ -n "$refresh_token" ]]; then
-      printf 'PIPESHUB_REFRESH_TOKEN=%q\n' "$refresh_token"
-    fi
   } >"$tmp"
   mv "$tmp" "${CREDENTIALS_FILE}"
   chmod 600 "${CREDENTIALS_FILE}"
