@@ -13,10 +13,13 @@ import { useCurrentPlan } from '../use-current-plan';
 
 const pro = { status: 'active', license: { type: 'pro' } } as unknown as LicenseStatusView;
 
-// A cache of its own per test, so no answer carries over.
+// A cache of its own per test, so no answer carries over; retries 10 ms apart, so a test sees them.
 const wrapper = ({ children }: { children: React.ReactNode }) => (
-  <SWRConfig value={{ provider: () => new Map() }}>{children}</SWRConfig>
+  <SWRConfig value={{ provider: () => new Map(), errorRetryInterval: 10 }}>{children}</SWRConfig>
 );
+
+const failure = (statusCode: number) => Object.assign(new Error('failed'), { statusCode });
+const settle = () => act(() => new Promise((done) => setTimeout(done, 300)));
 
 const render = () => renderHook(() => ({ plan: useCurrentPlan(), swr: useSWRConfig() }), { wrapper });
 
@@ -40,6 +43,22 @@ describe('useCurrentPlan', () => {
     const { result } = render();
 
     await waitFor(() => expect(getStatus).toHaveBeenCalled());
+    expect(result.current.plan).toBeUndefined();
+  });
+
+  it('tries a failed read again', async () => {
+    getStatus.mockRejectedValue(failure(503));
+    render();
+
+    await waitFor(() => expect(getStatus.mock.calls.length).toBeGreaterThan(1));
+  });
+
+  it('does not retry a 401, which already went through a token refresh and a replay', async () => {
+    getStatus.mockRejectedValue(failure(401));
+    const { result } = render();
+
+    await settle();
+    expect(getStatus).toHaveBeenCalledTimes(1);
     expect(result.current.plan).toBeUndefined();
   });
 

@@ -34,8 +34,12 @@ const fetchPlan = async (): Promise<CurrentPlan> => planOf(await LicenseApi.getS
 
 // Read again every 5 minutes, as the license notice is (its short dedupe window lets every tick fetch): a key
 // ends or starts on its own dates. The poll stops while the last read failed, so a failed read is retried
-// with SWR's backoff instead.
-const PLAN_POLICY = { ...LICENSE_NOTICE_POLICY, shouldRetryOnError: true };
+// with SWR's backoff instead, except a 401: it has already been through a token refresh and a replay, and
+// retrying it would refresh again each time (the app's own rule, in the main layout's SWR config).
+const PLAN_POLICY = {
+  ...LICENSE_NOTICE_POLICY,
+  shouldRetryOnError: (error: { statusCode?: number } | undefined) => error?.statusCode !== 401,
+};
 
 /**
  * For admins (the license status is theirs only): undefined until known, and while it can't be read, so
