@@ -147,6 +147,17 @@ async def chat_profile(config_service: Any, org_id: str | None, model_key: str |
     return ChatProfile(resolved, await budget_for(resolved, model_key, CapsBudgetProbe(config_service)))
 
 
+async def budget_for_model(profile: ChatProfile, config_service: Any, model_key: str | None) -> ChatProfile:  # noqa: ANN401
+    """``profile`` budgeted for the model the turn runs on, once the route has chosen it (a saved agent's own model,
+    or one picked by name): the endpoint probed when the mode was resolved may be another model's. Cloud keeps
+    ``profile``."""
+    if not profile.private:
+        return profile
+    from app.ai_mode.probe import CapsBudgetProbe
+
+    return ChatProfile(profile.resolved, await budget_for(profile.resolved, model_key, CapsBudgetProbe(config_service)))
+
+
 _bound: contextvars.ContextVar[ChatProfile | None] = contextvars.ContextVar("chat_profile", default=None)
 
 

@@ -42,6 +42,7 @@ from app.agents.chat_modes.private_mode import (
     AGENTS_OFF_CODE,
     AGENTS_OFF_MESSAGE,
     ChatProfile,
+    budget_for_model,
     chat_profile,
 )
 from app.agents.engine_settings import (
@@ -3523,6 +3524,11 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 llm = llm_result[0]
                 llm_config = llm_result[1]
                 is_multimodal_llm = llm_config.get("isMultimodal", False)
+                # The mode was budgeted for the requested model; the agent may run another (its own, or one named).
+                run_profile = mode_profile
+                run_model_key = llm_config.get("modelKey") or model_key
+                if run_model_key != chat_query.modelKey:
+                    run_profile = await budget_for_model(mode_profile, services["config_service"], run_model_key)
 
                 # Get and filter toolsets — gated on the `ENABLE_ACTIONS` platform flag:
                 # when disabled, this is forced empty so `PipesHubToolLoader` (which only
@@ -3940,7 +3946,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     stage_timer=timer,
                     cancellation_registry=cancellation_registry,
                     entity_vector_store=entity_vector_store,
-                    chat_profile=mode_profile,
+                    chat_profile=run_profile,
                 )
 
                 # Close the bridge with this generator so its producer task is
