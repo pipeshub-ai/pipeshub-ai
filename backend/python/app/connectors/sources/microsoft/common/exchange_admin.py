@@ -258,7 +258,9 @@ class ExchangeAdminClient:
     async def folders(self, mailbox_id: str) -> dict[bytes, ExchangeFolder]:
         """Every folder of a mailbox's own folder tree (the archive is not in it), by entry id."""
         folders = {}
-        for row in await self._invoke("Get-MailboxFolderStatistics", Identity=mailbox_id, FolderScope="All"):
+        for row in await self._invoke(
+            "Get-MailboxFolderStatistics", Identity=mailbox_id, FolderScope="All", ResultSize="Unlimited",
+        ):
             store_id = row.get("FolderId")
             if not store_id:
                 continue

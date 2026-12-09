@@ -572,19 +572,24 @@ class TestFolderPermissions:
         assert readers(db) == {HELP_INBOX: [BO], HELP_SUB: [BO], HELP_PROJECTS: [BO]}
         assert all(db.record_groups[f].permission_model == PermissionModel.RECORD_GROUP_LEVEL for f in readers(db))
 
-    async def test_a_failed_folder_permission_read_grants_only_the_mailbox_audience(self, connector, api, db, exchange) -> None:  # noqa: F811
+    async def test_a_failed_folder_permission_read_keeps_every_folders_stored_access(self, connector, api, db, exchange) -> None:  # noqa: F811
         grant_exchange_role(api)
         serve_tenant(api)
         serve_help_folders(api, exchange)
         exchange.permissions[HELP] = [mailbox_permission(BO)]
         exchange.folder_permissions[(HELP, HELP_INBOX)] = [*NO_ONE, folder_permission("Ana", "Reviewer")]
-        exchange.folder_permissions[(HELP, HELP_PROJECTS)] = graph_error(503, "ServiceUnavailable")
+        await connector.run_sync()
+        assert readers(db)[HELP_INBOX] == [ANA, BO]
 
+        exchange.folder_permissions[(HELP, HELP_INBOX)] = NO_ONE
+        exchange.folder_permissions[(HELP, HELP_PROJECTS)] = graph_error(503, "ServiceUnavailable")
         await connector.run_sync()
 
-        assert readers(db) == {HELP_INBOX: [BO], HELP_SUB: [BO], HELP_PROJECTS: [BO]}
+        # Ana keeps the Inbox: the read that would withdraw it failed.
+        assert readers(db) == {HELP_INBOX: [ANA, BO], HELP_SUB: [BO], HELP_PROJECTS: [BO]}
+        assert all(db.record_groups[f].permission_model is None for f in readers(db))
         assert "h1" in db.records
-        assert connector.full_sync_coverage().complete is True  # nothing is removed, so the run stays whole
+        assert connector.full_sync_coverage().complete is False
 
     async def test_someone_without_a_mailbox_is_not_let_in(self, connector, api, db, exchange) -> None:  # noqa: F811
         grant_exchange_role(api)
@@ -747,20 +752,26 @@ class TestUserMailboxDelegation:
 
         await connector.run_sync()
 
-        written = [(g, grants) for g, grants in db.record_group_writes if g.external_group_id == "old-sub"]
-        assert written and written[-1][0].inherit_permissions is False
-        assert sorted((p.email, p.type) for p in written[-1][1]) == [(ANA, PermissionType.OWNER)]
+        # Only its inherit edges go: written as a group, a full sync would count it as seen and keep it.
+        assert (old.id, "recordGroups", "inheritPermissions", "recordGroups") in db.deleted_edges
+        assert not [g for g, _ in db.record_group_writes if g.external_group_id == "old-sub"]
 
-    async def test_a_failed_full_access_read_grants_only_the_owner_and_reads_no_folder(self, connector, api, db, exchange) -> None:  # noqa: F811
+    async def test_a_failed_full_access_read_keeps_the_stored_access_and_reads_no_folder(self, connector, api, db, exchange) -> None:  # noqa: F811
         grant_exchange_role(api)
         serve_tenant(api)
-        exchange.permissions["u-ana"] = graph_error(503, "ServiceUnavailable")
+        exchange.permissions["u-ana"] = [mailbox_permission(BO)]
+        exchange.folders["u-ana"] = [exchange_folder(INBOX, folder_type="Inbox")]
         exchange.folder_permissions[("u-ana", INBOX)] = [*NO_ONE, folder_permission("Cy", "Reviewer")]
+        await connector.run_sync()
+        stored = (mailbox_grants(db, "u-ana"), folder_grants(db, INBOX))
+        exchange.calls.clear()
 
+        exchange.permissions["u-ana"] = graph_error(503, "ServiceUnavailable")
         await connector.run_sync()
 
-        assert folder_grants(db, INBOX) == [(ANA, PermissionType.OWNER)]
-        assert not any(p.get("Identity") == "u-ana" for name, p, _ in exchange.calls if name.startswith("Get-MailboxFolder"))
+        assert (mailbox_grants(db, "u-ana"), folder_grants(db, INBOX)) == stored
+        assert (BO, PermissionType.READ) in stored[0] and (CY, PermissionType.READ) in stored[1]
+        assert not any(p.get("Identity", "").startswith("u-ana:") for name, p, _ in exchange.calls if name.startswith("Get-MailboxFolder"))
         assert connector.full_sync_coverage().complete is False
 
     async def test_without_the_exchange_permission_only_the_owner_is_granted(self, connector, api, db, exchange) -> None:  # noqa: F811

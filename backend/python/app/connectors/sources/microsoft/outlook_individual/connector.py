@@ -692,16 +692,16 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         )
         token = _shared_mailbox.set(address)
         try:
-            result = await self._process_user_emails(org_id, mailbox)
-            self.logger.info(f"Shared mailbox {address}: {result}")
+            await self._process_user_emails(org_id, mailbox)
+            self.logger.info("A picked shared mailbox was synced")
         except Exception as e:
             if getattr(self, "_token_renewal_failed", False):
                 raise
             self._skipped["shared mailboxes"] += 1
             if isinstance(e, _Refused):
-                self.logger.warning(f"Shared mailbox {address} is not synced: no access to it, or it does not exist: {e}")
+                self.logger.warning(f"A picked shared mailbox is not synced: no access to it, or it does not exist: {e}")
             else:
-                self.logger.error(f"Shared mailbox {address} was not synced: {e}")
+                self.logger.error(f"A picked shared mailbox was not synced: {e}")
                 self._full_sync_incomplete = True
         finally:
             _shared_mailbox.reset(token)
@@ -782,7 +782,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                     if _shared_mailbox.get() is not None and isinstance(e, _Refused):
                         # A folder of a shared mailbox the user may not read: not seen, so a full
                         # sync removes its stored mail, as Outlook would not show it either.
-                        self.logger.warning(f"Folder {folder_name} of {user.email} is not readable by the user; skipped")
+                        self.logger.warning(f"Folder {folder_name} is not readable by the user; skipped")
                         folder_results.append(f"{folder_name}: not readable")
                         continue
                     self.logger.error(f"Error processing folder {folder_name}: {e}")
@@ -951,8 +951,20 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             # the ones stored below it are kept as they are (a full sync does not unlink them).
             self.logger.warning(f"Subfolders of '{parent_folder_name}' are not listed for the user; skipped: {e}")
             if self._full_sync_running():
-                # Only this folder's stored subtree is kept, not the whole run left incomplete.
-                self._folders_maybe_present.add(parent_folder_id)
+                # Only the stored subfolders are kept, not the whole run left incomplete. Not this folder:
+                # its own mail is read, so mail gone from it is still removed.
+                try:
+                    children = await self.data_entities_processor.get_nodes_by_filters(
+                        CollectionNames.RECORD_GROUPS.value,
+                        {"connectorId": self.connector_id, "parentExternalGroupId": parent_folder_id},
+                        return_fields=["externalGroupId"],
+                        raise_on_error=True,
+                    )
+                except Exception as lookup_error:
+                    self.logger.warning(f"Could not look up the stored subfolders of '{parent_folder_name}': {lookup_error}")
+                    self._folder_listing_complete = False
+                    return []
+                self._folders_maybe_present.update(c["externalGroupId"] for c in children if c.get("externalGroupId"))
                 self._hold_folders_maybe_present = True
             else:
                 # Its stored subfolders are missing from this listing: none is removed.
@@ -1185,7 +1197,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         if not folders:
             raise _Refused(f"Failed to get folders page 1: {root_error}")
         self.logger.info(
-            f"Mailbox {_shared_mailbox.get()}: no access to its folder list; "
+            "A shared mailbox: no access to its folder list; "
             f"{len(folders)} standard folder(s) open: {', '.join(f.display_name or '?' for f in folders.values())}"
         )
         return list(folders.values())

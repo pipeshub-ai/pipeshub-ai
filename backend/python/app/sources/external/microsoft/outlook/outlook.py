@@ -9865,7 +9865,7 @@ class OutlookCalendarContactsDataSource:
                 error=f"Outlook API call failed: {str(e)}",
             )
 
-    async def users_translate_exchange_ids(self, user_id: str, input_ids: List[str]) -> OutlookCalendarContactsResponse:
+    async def users_translate_exchange_ids(self, user_id: str, input_ids: list[str]) -> OutlookCalendarContactsResponse:
         """The MAPI entry ids of up to 1000 Graph (REST) item or folder ids of one mailbox.
         Outlook operation: POST /users/{user-id}/translateExchangeIds
         """

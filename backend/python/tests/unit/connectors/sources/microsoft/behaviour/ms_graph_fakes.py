@@ -492,6 +492,12 @@ class FakeRecordsDb:
     async def get_record_group_by_external_id(self, connector_id: str, external_id: str) -> object | None:
         return self.record_groups.get(external_id)
 
+    async def delete_edges_between_collections(
+        self, from_id: str, from_collection: str, edge_collection: str, to_collection: str, connector_id: str | None = None,
+    ) -> None:
+        """Noted, not modelled: the fake keeps no edges."""
+        self.__dict__.setdefault("deleted_edges", []).append((from_id, from_collection, edge_collection, to_collection))
+
     async def on_new_app_users(self, users: list[Any]) -> None:
         self.app_users.extend(users)
 

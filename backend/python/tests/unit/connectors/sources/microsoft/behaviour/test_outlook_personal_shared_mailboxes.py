@@ -229,8 +229,11 @@ class TestOutlookPersonalSharedMailboxes:
 
         await run_full_sync(personal, self.db)
 
-        # The folder may still be there, so the sweep keeps it and its mail as stored.
+        # The subfolder may still be there, so the sweep keeps it and its mail as stored. Not the Inbox's own
+        # mail: it was read, so mail gone from it is still removed.
         assert "help-vip" in self.db.kept_record_groups
+        assert self.db.records["v1"].id in self.db.kept_records
+        assert self.db.records["h1"].id not in self.db.kept_records
 
     async def test_a_refusal_after_the_first_delta_page_keeps_the_mail_and_marks_the_run_incomplete(
         self, personal, personal_api,

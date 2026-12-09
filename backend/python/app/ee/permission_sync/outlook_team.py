@@ -14,10 +14,10 @@ licence key a company-wide connector reads no group members and grants no group 
 licence gate).
 """
 
+import base64
+
 from msgraph.generated.models.group import Group  # type: ignore
 from msgraph.generated.models.user import User  # type: ignore
-
-import base64
 
 from app.connectors.sources.microsoft.common.exchange_admin import (
     FOLDER_VISIBLE,
@@ -139,7 +139,8 @@ class OutlookPermissionsMixin:
         entry_of = await self._folder_entry_ids(mailbox_id, folder_ids)
 
         needed: set[bytes] = set()
-        for entry in entry_of.values():
+        for start in entry_of.values():
+            entry = start
             while entry in tree and entry not in needed:
                 needed.add(entry)
                 entry = tree[entry].parent_entry_id
@@ -198,7 +199,7 @@ class OutlookPermissionsMixin:
                 groups.append((await self._account_ids((trustee,)), granted))
             else:
                 explicit[trustee.object_id] = granted
-        return _FolderRights(explicit, groups, default, unknown)
+        return _FolderRights(explicit, groups, default, unknown=unknown)
 
     async def _get_group_members(self, group_id: str) -> list[User]:
         """Get members of a specific group with pagination."""
@@ -280,7 +281,7 @@ class _FolderRights:
 
     def __init__(
         self, explicit: dict[str, frozenset[str]], groups: list[tuple[set[str], frozenset[str]]],
-        default: frozenset[str], unknown: bool,
+        default: frozenset[str], *, unknown: bool,
     ) -> None:
         self.explicit, self.groups, self.default, self.unknown = explicit, groups, default, unknown
 
