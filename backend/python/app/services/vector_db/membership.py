@@ -37,8 +37,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import weakref
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from typing import (
@@ -47,6 +48,7 @@ from typing import (
     AsyncIterator,
     Awaitable,
     Callable,
+    Iterator,
     Mapping,
     Optional,
     Protocol,
@@ -232,6 +234,65 @@ def _vrid_lock(virtual_record_id: str) -> asyncio.Lock:
         lock = asyncio.Lock()
         _vrid_locks[key] = lock
     return lock
+
+
+class _WriteCount:
+    """How many payload writes of a VRID's existing points this process started or finished while someone watched."""
+
+    __slots__ = ("value", "__weakref__")
+
+    def __init__(self) -> None:
+        self.value = 0
+
+
+# Weakly held like the locks: an entry lives only while a ``MembershipWriteMark`` holds it, so the map does not grow with
+# every VRID ever written. Keyed by VRID alone, not by loop, so a write from any loop of the process is seen; the main loop
+# and the worker-thread loop both reach it, hence the thread lock.
+_vrid_write_counts: "weakref.WeakValueDictionary[str, _WriteCount]" = weakref.WeakValueDictionary()
+_vrid_write_counts_lock = threading.Lock()
+
+
+@dataclass(frozen=True)
+class MembershipWriteMark:
+    """The write count of one VRID at a point in time; ``written_since`` says whether this process wrote its points after."""
+
+    count: _WriteCount
+    seen: int
+
+    def written_since(self) -> bool:
+        return self.count.value != self.seen
+
+
+def membership_write_mark(virtual_record_id: str) -> MembershipWriteMark:
+    with _vrid_write_counts_lock:
+        count = _vrid_write_counts.get(virtual_record_id)
+        if count is None:
+            count = _WriteCount()
+            _vrid_write_counts[virtual_record_id] = count
+        return MembershipWriteMark(count, count.value)
+
+
+def _count_writes(virtual_record_ids: Sequence[str]) -> None:
+    with _vrid_write_counts_lock:
+        for virtual_record_id in virtual_record_ids:
+            count = _vrid_write_counts.get(virtual_record_id)
+            if count is not None:
+                count.value += 1
+
+
+@contextmanager
+def counted_membership_write(virtual_record_ids: Sequence[str]) -> Iterator[None]:
+    """Wrap every payload write of these VRIDs' existing points, so a mark taken before it ends sees it.
+
+    Counted when it starts and again when it ends (whatever the outcome), so a write that started before a mark and lands after
+    it is seen too. Deletes and upserts need no count: a delete leaves no stale value on a point that remains, and the only
+    write that adds points to a VRID being first indexed (the one case that holds a mark) is that index's own upsert.
+    """
+    _count_writes(virtual_record_ids)
+    try:
+        yield
+    finally:
+        _count_writes(virtual_record_ids)
 
 
 def _record_key(item: Any) -> Optional[str]:
@@ -715,10 +776,11 @@ async def write_scope_fields(
         for vrid in ids:
             found |= await orgs_holding_points(vector_db, collections, vrid)
         orgs = sorted(found)
-    for org in orgs:
-        filt = await vector_db.filter_collection(must={"virtualRecordId": ids, "orgId": org})
-        for name in collections:
-            await vector_db.set_payload(name, fields.to_payload(), filt)
+    with counted_membership_write(ids):
+        for org in orgs:
+            filt = await vector_db.filter_collection(must={"virtualRecordId": ids, "orgId": org})
+            for name in collections:
+                await vector_db.set_payload(name, fields.to_payload(), filt)
 
 
 async def mark_scope_stale(vector_db, locator: CollectionLocator, virtual_record_id: str, logger) -> None:  # noqa: ANN001
@@ -808,7 +870,8 @@ async def write_membership_batch_locked(
     # refresh: the connector purge re-reads the matched set after each write to
     # decide when it is done, so a rewritten point must stop matching
     # immediately. Per-record membership writes do not pass it.
-    await vector_db.set_payload(collection_name, payload, filt, refresh=True)
+    with counted_membership_write(ordered):
+        await vector_db.set_payload(collection_name, payload, filt, refresh=True)
 
     if logger is not None:
         logger.debug(
@@ -830,13 +893,14 @@ async def sync_vector_membership(
     logger,
     *,
     written: Mapping[str, Mapping[str, Any]] | None = None,
+    since: MembershipWriteMark | None = None,
 ) -> None:
     """Recompute both arrays from graph and merge them onto all chunks of a VRID.
 
-    ``written`` is the payload (``vector_point_payload``) a write just stamped on every point of the VRID, by collection.
-    When the graph, read under the lock, resolves exactly that for exactly those collections, nothing is written.
-    Residual: a sync that rewrote some points meanwhile, for a graph change undone before this read, leaves them split until
-    the sync queued for the undo runs.
+    ``written`` is the payload (``vector_point_payload``) a write just stamped on every point of the VRID, by collection, and
+    ``since`` the VRID's write mark taken before that write. When this process wrote none of the VRID's points after the mark
+    and the graph, read under the lock, resolves exactly ``written`` for exactly those collections, nothing is written. A
+    write in between (a move's sync between two batches, a stale marker) may have changed some points, so the sync writes.
     """
     if not virtual_record_id or vector_db is None or locator is None:
         return
@@ -844,7 +908,7 @@ async def sync_vector_membership(
     async with asyncio.timeout(MEMBERSHIP_LOCK_TIMEOUT_SECONDS):
         async with lock:
             await _sync_vector_membership_locked(
-                vector_db, locator, graph_provider, virtual_record_id, logger, written=written
+                vector_db, locator, graph_provider, virtual_record_id, logger, written=written, since=since
             )
 
 
@@ -867,6 +931,7 @@ async def _sync_vector_membership_locked(
     logger,
     *,
     written: Mapping[str, Mapping[str, Any]] | None = None,
+    since: MembershipWriteMark | None = None,
 ) -> Optional[list[str]]:
     """Body of :func:`sync_vector_membership`; caller already holds the VRID lock.
 
@@ -943,8 +1008,9 @@ async def _sync_vector_membership_locked(
             "not be derived from the graph",
             virtual_record_id,
         )
-    if written is not None and set(collections) == set(written) and all(
-        _holds(written[name], {**payload, **(scope.to_payload() if scope is not None else {})}) for name in collections
+    if (
+        written is not None and since is not None and not since.written_since() and set(collections) == set(written)
+        and all(_holds(written[name], {**payload, **(scope.to_payload() if scope is not None else {})}) for name in collections)
     ):
         if logger is not None:
             log_event(logger, "membership.resync_skipped", level=logging.DEBUG,
@@ -957,8 +1023,9 @@ async def _sync_vector_membership_locked(
     filt = await vector_db.filter_collection(
         must={"orgId": org_id, "virtualRecordId": virtual_record_id}
     )
-    for collection_name in collections:
-        await vector_db.set_payload(collection_name, payload, filt)
+    with counted_membership_write([virtual_record_id]):
+        for collection_name in collections:
+            await vector_db.set_payload(collection_name, payload, filt)
     if logger is not None:
         # Counts at info, contents at debug: the backfill runs this for every
         # VRID in the corpus, and full arrays at info would drown the log.

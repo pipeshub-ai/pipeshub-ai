@@ -156,7 +156,9 @@ from app.services.vector_db.filters import OrgRequired, org_for_filter
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.membership import (
     STALE_SCOPE,
+    MembershipWriteMark,
     mark_scope_stale,
+    membership_write_mark,
     reset_membership_context,
     resolve_virtual_record_state,
     scope_fields_for_state,
@@ -2726,6 +2728,7 @@ class VectorStore(Transformer):
         *,
         coverage: WriteCoverage | None = None,
         written: dict[str, Any] | None = None,
+        since: MembershipWriteMark | None = None,
     ) -> None:
         """Re-apply membership from graph once the points for this VRID exist.
 
@@ -2749,10 +2752,11 @@ class VectorStore(Transformer):
         wrote if that lookup ever came back empty for an unrelated reason — far
         more blast radius than the stale membership this method otherwise risks.
 
-        ``coverage`` says what the caller's write covered (see ``WriteCoverage``) and ``written`` the payload its upsert
-        stamped (``vector_point_payload``). When the write covered every point of this VRID, the sync is told what the upsert
-        stamped, and writes nothing if the graph, read under the VRID lock, still resolves exactly that; otherwise it writes.
-        A sync that ran between two batches may have rewritten some points since, which this does not see.
+        ``coverage`` says what the caller's write covered (see ``WriteCoverage``), ``written`` the payload its upsert stamped
+        (``vector_point_payload``) and ``since`` the VRID's write mark taken before the bind. When the write covered every point
+        of this VRID, the sync is told what the upsert stamped, and writes nothing if this process wrote none of these points
+        after the mark (a sync between two batches would have) and the graph, read under the VRID lock, still resolves exactly
+        that; otherwise it writes.
         """
         full = coverage is not None and coverage.full and coverage.vrid == virtual_record_id
         written_by_collection = {coverage.collection: written} if full and written is not None else None
@@ -2777,6 +2781,7 @@ class VectorStore(Transformer):
                 virtual_record_id,
                 self.logger,
                 written=written_by_collection,
+                since=since,
             )
         except LeaseLost:
             raise
@@ -4522,6 +4527,7 @@ class VectorStore(Transformer):
         if titles is None:
             titles = table_titles(blocks, block_groups)
 
+        since = membership_write_mark(virtual_record_id)  # before the bind: any later write of these points is seen
         with stage("graph.membership"):
             tokens = await self._bind_membership(virtual_record_id, record)
         written = vector_point_payload({}, "")  # the membership and scope every point of this run is stamped with
@@ -4966,7 +4972,9 @@ class VectorStore(Transformer):
                 await self._cleanup_orphaned_embeddings_if_needed(
                     record_id, virtual_record_id, org_id, record
                 )
-                await self._resync_membership_after_write(virtual_record_id, record_id, coverage=coverage, written=written)
+                await self._resync_membership_after_write(
+                    virtual_record_id, record_id, coverage=coverage, written=written, since=since,
+                )
             return True
 
         except (IndexingError, VectorStoreError, DocumentProcessingError, EmbeddingError, NonRetryableError, RecordBusy):

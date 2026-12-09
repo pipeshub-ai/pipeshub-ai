@@ -248,6 +248,24 @@ async def test_the_old_copys_points_lose_their_membership_at_the_commit_not_afte
 
 
 @pytest.mark.asyncio
+async def test_taking_the_old_copys_membership_off_is_a_counted_membership_write() -> None:
+    """A first index of the old copy's virtual record that holds a write mark must see this write, or its resync may skip."""
+    from unittest.mock import AsyncMock, patch
+
+    from app.services.vector_db.membership import membership_write_mark
+
+    g = FakeGraph({"A": rec("Y", "COMPLETED")})
+    swap, vs = committer(g)
+    vs.vector_db_service.set_payload = AsyncMock()
+    vs.collection_locator.all_collections = AsyncMock(return_value=["c1"])
+    mark = membership_write_mark(run().old_vrid)
+    with patch("app.modules.transformers.swap_commit.org_for_filter", return_value="o"), \
+         patch("app.modules.transformers.swap_commit.mark_scope_stale", AsyncMock()):
+        await swap._retire_membership(run())
+    assert mark.written_since()
+
+
+@pytest.mark.asyncio
 async def test_a_holder_that_remains_keeps_the_membership_of_the_old_copy() -> None:
     from unittest.mock import AsyncMock, patch
 

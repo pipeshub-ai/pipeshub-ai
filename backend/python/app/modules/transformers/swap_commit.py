@@ -47,6 +47,7 @@ from app.services.vector_db.const.const import (
 )
 from app.services.vector_db.filters import org_for_filter
 from app.services.vector_db.membership import (
+    counted_membership_write,
     mark_scope_stale,
     sync_vector_membership,
 )
@@ -344,7 +345,8 @@ class SwapCommitter:
         cleared_failure: Exception | None = None
         try:
             for collection in await vs.collection_locator.all_collections(fresh=True, strict=True):
-                await db.set_payload(collection, empty, flt)
+                with counted_membership_write([swap.old_vrid]):
+                    await db.set_payload(collection, empty, flt)
             await mark_scope_stale(db, vs.collection_locator, swap.old_vrid, self.logger)
         except Exception as exc:  # partway: a record that attached meanwhile may have lost its membership in the collections already cleared
             cleared_failure = exc

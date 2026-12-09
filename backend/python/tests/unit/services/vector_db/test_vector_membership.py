@@ -1716,6 +1716,13 @@ def _vdb() -> AsyncMock:
     return vdb
 
 
+def _mark():  # noqa: ANN202
+    """vr-1's write mark, taken before the write the test then describes with ``written``."""
+    from app.services.vector_db.membership import membership_write_mark
+
+    return membership_write_mark("vr-1")
+
+
 class TestResyncSkipsWhatTheUpsertWrote:
     """The resync after a first full index is given what its upsert stamped on every point. It writes nothing when the
     graph, read under the VRID lock, still resolves exactly that; any difference is written as before."""
@@ -1724,8 +1731,74 @@ class TestResyncSkipsWhatTheUpsertWrote:
     async def test_unchanged_membership_writes_nothing(self) -> None:
         vdb = _vdb()
         written = {"records": _as_upserted(["c1"], ["g1"])}
-        await sync_vector_membership(vdb, _loc(), _one_record("g1"), "vr-1", MagicMock(), written=written)
+        await sync_vector_membership(vdb, _loc(), _one_record("g1"), "vr-1", MagicMock(), written=written, since=_mark())
         vdb.set_payload.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_without_a_write_mark_it_writes(self) -> None:
+        vdb = _vdb()
+        written = {"records": _as_upserted(["c1"], ["g1"])}
+        await sync_vector_membership(vdb, _loc(), _one_record("g1"), "vr-1", MagicMock(), written=written, since=None)
+        vdb.set_payload.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_write_of_the_points_after_the_mark_is_written_over(self) -> None:
+        # Another sync wrote vr-1's points after the mark (a move's, between two batches): some points may hold what it wrote,
+        # so the resync writes even though the graph is back to what the upsert stamped.
+        vdb, mark = _vdb(), _mark()
+        await sync_vector_membership(vdb, _loc(), _one_record("g1"), "vr-1", MagicMock())
+        written = {"records": _as_upserted(["c1"], ["g1"])}
+        await sync_vector_membership(vdb, _loc(), _one_record("g1"), "vr-1", MagicMock(), written=written, since=mark)
+        assert vdb.set_payload.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_a_write_that_started_before_the_mark_and_landed_after_it_is_written_over(self) -> None:
+        # A sync is counted and sends its set_payload; the index then takes its mark, and the slow write lands old values on
+        # points after the mark. The count taken when the write ends makes the resync see it.
+        import asyncio
+
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_set_payload(*_args, **_kwargs) -> None:
+            entered.set()
+            await release.wait()
+
+        slow = _vdb()
+        slow.set_payload = AsyncMock(side_effect=slow_set_payload)
+        straddling = asyncio.create_task(
+            sync_vector_membership(slow, _loc(), _one_record("g1"), "vr-2-straddle", MagicMock()),
+        )
+        await entered.wait()
+        from app.services.vector_db.membership import membership_write_mark
+
+        mark = membership_write_mark("vr-2-straddle")
+        release.set()
+        await straddling
+        vdb = _vdb()
+        written = {"records": _as_upserted(["c1"], ["g1"])}
+        await sync_vector_membership(vdb, _loc(), _one_record("g1"), "vr-2-straddle", MagicMock(), written=written, since=mark)
+        vdb.set_payload.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_writes_of_other_virtual_records_do_not_count(self) -> None:
+        vdb, mark = _vdb(), _mark()
+        await sync_vector_membership(vdb, _loc(), _one_record("g1"), "vr-2", MagicMock())
+        written = {"records": _as_upserted(["c1"], ["g1"])}
+        await sync_vector_membership(vdb, _loc(), _one_record("g1"), "vr-1", MagicMock(), written=written, since=mark)
+        assert vdb.set_payload.await_count == 1  # vr-2's sync only
+
+    def test_the_write_counts_live_only_as_long_as_a_mark(self) -> None:
+        import gc
+
+        from app.services.vector_db import membership
+
+        mark = membership.membership_write_mark("vr-held")
+        membership._count_writes(["vr-held", "vr-unwatched"])
+        assert mark.written_since()
+        assert "vr-unwatched" not in membership._vrid_write_counts
+        del mark
+        gc.collect()
+        assert "vr-held" not in membership._vrid_write_counts
 
     @pytest.mark.asyncio
     async def test_without_what_was_written_it_writes_as_before(self) -> None:
@@ -1742,7 +1815,7 @@ class TestResyncSkipsWhatTheUpsertWrote:
     async def test_any_difference_is_written(self, connectors, groups, roots) -> None:
         vdb = _vdb()
         written = {"records": _as_upserted(connectors, groups, roots)}
-        await sync_vector_membership(vdb, _loc(), _one_record("g1"), "vr-1", MagicMock(), written=written)
+        await sync_vector_membership(vdb, _loc(), _one_record("g1"), "vr-1", MagicMock(), written=written, since=_mark())
         vdb.set_payload.assert_awaited_once()
         assert vdb.set_payload.await_args.args[1] == {
             CONNECTOR_IDS_FIELD: ["c1"], RECORD_GROUP_IDS_FIELD: ["g1"], ROOT_RECORD_GROUP_IDS_FIELD: [],
@@ -1753,7 +1826,7 @@ class TestResyncSkipsWhatTheUpsertWrote:
         # The filters read these arrays as has-any, so the same ids in another order are the same membership.
         vdb = _vdb()
         written = {"records": _as_upserted(["c1"], ["g2", "g1"])}
-        await sync_vector_membership(vdb, _loc(), _one_record("g1", "g2"), "vr-1", MagicMock(), written=written)
+        await sync_vector_membership(vdb, _loc(), _one_record("g1", "g2"), "vr-1", MagicMock(), written=written, since=_mark())
         vdb.set_payload.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -1767,7 +1840,7 @@ class TestResyncSkipsWhatTheUpsertWrote:
         )
         written = {"records": _as_upserted(bound.connector_ids, bound.record_group_ids, bound.root_record_group_ids)}
         vdb = _vdb()
-        await sync_vector_membership(vdb, _loc(), _one_record("g1", "g-shared"), "vr-1", MagicMock(), written=written)
+        await sync_vector_membership(vdb, _loc(), _one_record("g1", "g-shared"), "vr-1", MagicMock(), written=written, since=_mark())
         assert vdb.set_payload.await_args.args[1][RECORD_GROUP_IDS_FIELD] == ["g1", "g-shared"]
 
     @pytest.mark.asyncio
@@ -1791,7 +1864,7 @@ class TestResyncSkipsWhatTheUpsertWrote:
         assert bound.connector_ids == ["c1", "c2"]
         written = {"records": _as_upserted(bound.connector_ids, bound.record_group_ids, bound.root_record_group_ids)}
         vdb = _vdb()
-        await sync_vector_membership(vdb, _loc(), gp, "vr-1", MagicMock(), written=written)
+        await sync_vector_membership(vdb, _loc(), gp, "vr-1", MagicMock(), written=written, since=_mark())
         payload = vdb.set_payload.await_args.args[1]
         assert (payload[CONNECTOR_IDS_FIELD], payload[RECORD_GROUP_IDS_FIELD]) == (["c1"], ["g1"])
 
@@ -1812,7 +1885,7 @@ class TestResyncSkipsWhatTheUpsertWrote:
         gp.get_edges_from_node = AsyncMock(side_effect=edges_from)
         vdb, logger = _vdb(), MagicMock()
         written = {"records": _as_upserted(["c1"], ["thread-1"], ["channel-1"])}
-        await sync_vector_membership(vdb, _loc(), gp, "vr-1", logger, written=written)
+        await sync_vector_membership(vdb, _loc(), gp, "vr-1", logger, written=written, since=_mark())
         vdb.set_payload.assert_not_awaited()
         assert any("rootRecordGroupIds untouched" in str(c.args[0]) for c in logger.warning.call_args_list)
 
@@ -1820,7 +1893,7 @@ class TestResyncSkipsWhatTheUpsertWrote:
     async def test_every_collection_is_written_when_the_upsert_covered_only_one(self) -> None:
         vdb = _vdb()
         written = {"records": _as_upserted(["c1"], ["g1"])}
-        await sync_vector_membership(vdb, _loc(("records", "records_2")), _one_record("g1"), "vr-1", MagicMock(), written=written)
+        await sync_vector_membership(vdb, _loc(("records", "records_2")), _one_record("g1"), "vr-1", MagicMock(), written=written, since=_mark())
         assert [c.args[0] for c in vdb.set_payload.await_args_list] == ["records", "records_2"]
 
     @pytest.mark.asyncio
@@ -1833,7 +1906,7 @@ class TestResyncSkipsWhatTheUpsertWrote:
         written = {"records": _as_upserted(["conn-private"], ["group-private"])}
         with caplog.at_level(logging.DEBUG, logger="test.membership.resync"):
             await sync_vector_membership(
-                _vdb(), _loc(), _one_record("group-private", connector="conn-private"), "vr-1", logger, written=written,
+                _vdb(), _loc(), _one_record("group-private", connector="conn-private"), "vr-1", logger, written=written, since=_mark(),
             )
         skipped = [r for r in caplog.records if r.getMessage() == "membership.resync_skipped"]
         assert len(skipped) == 1
@@ -1859,7 +1932,7 @@ class TestResyncSkipWithScopeFields:
     async def test_an_unchanged_stamp_and_membership_write_nothing(self, fields) -> None:
         vdb = _vdb()
         written = {"records": _as_upserted(["c1"], ["g1"], scope=fields)}
-        await sync_vector_membership(vdb, _loc(), _one_record("g1"), "vr-1", MagicMock(), written=written)
+        await sync_vector_membership(vdb, _loc(), _one_record("g1"), "vr-1", MagicMock(), written=written, since=_mark())
         vdb.set_payload.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -1880,6 +1953,6 @@ class TestResyncSkipWithScopeFields:
             bound = replace(fields, **{k: Stamp(v) if k == "stamp" else v for k, v in change.items()})
         vdb = _vdb()
         written = {"records": _as_upserted(["c1"], ["g1"], scope=bound)}
-        await sync_vector_membership(vdb, _loc(), _one_record("g1"), "vr-1", MagicMock(), written=written)
+        await sync_vector_membership(vdb, _loc(), _one_record("g1"), "vr-1", MagicMock(), written=written, since=_mark())
         payloads = [c.args[1] for c in vdb.set_payload.await_args_list]
         assert payloads == [fields.to_payload(), {CONNECTOR_IDS_FIELD: ["c1"], RECORD_GROUP_IDS_FIELD: ["g1"], ROOT_RECORD_GROUP_IDS_FIELD: []}]

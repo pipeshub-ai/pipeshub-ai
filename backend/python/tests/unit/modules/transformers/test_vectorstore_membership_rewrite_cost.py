@@ -3,8 +3,8 @@
 A first index binds the record's membership (connectorIds, recordGroupIds, rootRecordGroupIds) before it embeds, and every
 point is upserted with it. The resync after the write recomputes the membership from the graph. When the write covered the
 whole record (``WriteCoverage.full``) and the graph still says what the points were written with, the filtered
-``set_payload`` rewrites every point with what it already holds. When the graph changed in between, the rewrite is what
-corrects the points, and it must stay.
+``set_payload`` rewrites every point with what it already holds. When the graph changed in between, or another write of the
+record's points happened after the index took its write mark, the rewrite is what corrects the points, and it must stay.
 
 The real ``index_documents``, ``_bind_membership`` and ``_resync_membership_after_write`` run over the in-memory vector
 service; the graph is a dict.
@@ -180,21 +180,22 @@ async def test_a_move_and_its_sync_between_two_batches_leave_every_point_in_the_
 
 
 @pytest.mark.asyncio
-async def test_a_move_and_a_move_back_between_batches_end_in_the_first_group_without_a_resync_write() -> None:
-    # Fails on main (3 writes): both moves' syncs ran, the graph is back to what was upserted, so the resync has nothing to write.
+async def test_a_move_and_a_move_back_between_batches_are_written_over_by_the_resync() -> None:
+    # Guard: both moves' syncs wrote the record's points after the index took its write mark, so the resync writes even though
+    # the graph is back to what was upserted.
     graph = MembershipGraph()
     chain, calls = await _chain(graph)
     graph.before_upsert[2] = _move_with_its_sync(chain, graph, "rg-2", "rg-1")
     await _first_index(chain)
-    assert calls["set_payload"] == 2  # the two moves' syncs only
+    assert calls["set_payload"] == 3  # the two moves' syncs, then the resync
     assert _memberships(chain) == {(("conn-1",), ("rg-1",), ("rg-root",))}
 
 
 @pytest.mark.asyncio
-async def test_a_move_back_whose_sync_is_still_queued_leaves_the_points_split_until_that_sync_runs() -> None:
-    # Known limitation, pinned: the move's sync rewrote the first batch to rg-2 before the second batch landed; the move back
-    # happened, but its sync event is still queued when the resync reads the graph. The graph again says what was upserted, so
-    # the resync writes nothing and the first batch keeps rg-2 until the queued sync runs (main's resync rewrote it at once).
+async def test_a_move_back_whose_sync_is_still_queued_leaves_no_point_split() -> None:
+    # The move's sync rewrote the first batch to rg-2 before the second batch landed; the move back happened, but its sync event
+    # is still queued when the resync reads the graph. The graph again says what was upserted, but the move's sync wrote these
+    # points after the index's write mark, so the resync writes rg-1 over every point rather than leaving the first batch on rg-2.
     graph = MembershipGraph()
     chain, calls = await _chain(graph)
     move = _move_with_its_sync(chain, graph, "rg-2")
@@ -205,9 +206,7 @@ async def test_a_move_back_whose_sync_is_still_queued_leaves_the_points_split_un
 
     graph.before_upsert[2] = move_then_back_with_its_sync_queued
     await _first_index(chain)
-    assert calls["set_payload"] == 1  # the first move's sync only
-    assert _memberships(chain) == {(("conn-1",), ("rg-2",), ("rg-root",)), (("conn-1",), ("rg-1",), ("rg-root",))}
-    await sync_vector_membership(chain.db, chain.store.collection_locator, graph, VRID, None)  # the queued sync
+    assert calls["set_payload"] == 2  # the first move's sync, then the resync
     assert _memberships(chain) == {(("conn-1",), ("rg-1",), ("rg-root",))}
 
 
@@ -249,10 +248,9 @@ async def test_a_resync_without_full_coverage_of_this_record_writes_even_when_no
 
 
 @pytest.mark.asyncio
-async def test_a_stale_marker_set_between_the_upsert_and_the_resync_stays_until_the_next_sync(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Documents a known limitation (fails on main, which rewrites the stamp): a sync that marked the points' scope stale after
-    # the upsert is not repaired by the resync when the graph still resolves what was upserted. The marker stays until the next
-    # sync of this VRID; meanwhile the points are read through the legacy filter, so results stay correct.
+async def test_a_stale_marker_set_between_the_upsert_and_the_resync_is_written_over_by_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Guard: marking the points' scope stale is a write of them after the index's write mark, so the resync writes the stamp
+    # again even though the graph still resolves what was upserted.
     from app.modules.transformers import vectorstore
     from app.services.permissions.scope_fields import ScopeFields
     from app.services.vector_db import membership
@@ -272,7 +270,7 @@ async def test_a_stale_marker_set_between_the_upsert_and_the_resync_stays_until_
     chain.store._cleanup_orphaned_embeddings_if_needed = cleanup_then_mark_stale  # type: ignore[method-assign]
     await _first_index(chain)
     stamps = {ScopeFields.from_payload(p.payload) for p in chain.db.collections[COLL].values()}
-    assert stamps == {ScopeFields.stale()}
+    assert stamps == {ScopeFields.container()}
 
 
 @pytest.mark.asyncio
