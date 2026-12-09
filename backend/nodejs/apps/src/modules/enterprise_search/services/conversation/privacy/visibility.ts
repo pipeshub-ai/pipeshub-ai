@@ -5206,14 +5206,13 @@ export async function whyNotWidenable(
         : consentAt(behind, at) !== undefined &&
           consentCovers(behind, at, reader));
     // Someone else's answer they can't open themselves reached them only through a share, held now or stopped since.
+    // One that names no asker (the previous release wrote none) is its chat owner's, as the chat read says.
+    const askedBy = judge.askerOf(behind);
     const someoneElses =
-      othersOnly &&
-      !first &&
-      isLabelledType(behind) &&
-      idOf(behind.requestedBy) !== sharer;
+      othersOnly && !first && isLabelledType(behind) && askedBy !== sharer;
     first = false;
     if (mine && outcome !== 'pass' && (sharedWithThem || someoneElses)) {
-      const by = idOf(behind.requestedBy);
+      const by = askedBy;
       return {
         ok: false,
         code: 'SHARE_BUILT_ON_SHARED',
