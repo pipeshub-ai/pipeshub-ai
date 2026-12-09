@@ -76,6 +76,7 @@
       "messageType": "tool_call",
       "content": "",
       "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
       "tools": [
         {
           "toolName": "ask_user_question",
@@ -146,6 +147,7 @@
       "messageType": "bot_response",
       "content": "",
       "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
       "citations": [],
       "followUpQuestions": [],
       "parts": [

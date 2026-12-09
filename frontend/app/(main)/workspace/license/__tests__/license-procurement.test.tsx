@@ -36,8 +36,14 @@ const api = vi.hoisted(() => ({
   portal: vi.fn(),
 }));
 vi.mock('../api', async (importOriginal) => ({ ...(await importOriginal<typeof import('../api')>()), LicenseApi: api }));
+const revalidate = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/api/swr-cache', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/swr-cache')>()),
+  revalidateSwrNamespace: revalidate,
+}));
 
 import LicensePage from '../page';
+import { SWR_NS } from '@/lib/api/swr-cache';
 import type { InstallResult, LicenseStatusView, LicenseView, SubscriptionView } from '../types';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -239,11 +245,11 @@ describe('License page: the 14-day trial', () => {
     // A paid key is pasted and answered while the trial's answer is still on its way.
     type('License key', JSON.stringify({ license: { licenseId: 'lic-paid' }, signature: 'sig' }));
     click('Install key');
-    expect(await screen.findByText('Pro')).toBeTruthy();
+    expect(await screen.findByText('Business')).toBeTruthy();
     api.getStatus.mockResolvedValue(installed('pro').status);
     answerTrial(installed('trial'));
     await waitFor(() => expect(api.getStatus).toHaveBeenCalledTimes(2));
-    expect(await screen.findByText('Pro')).toBeTruthy();
+    expect(await screen.findByText('Business')).toBeTruthy();
     expect(screen.queryByText('Trial')).toBeNull();
   });
 
@@ -498,5 +504,16 @@ describe('License page: the subscription', () => {
     api.subscription.mockResolvedValue({ subscription: sub(), revoked: false, keyUpdated: true });
     renderPage();
     await waitFor(() => expect(api.getStatus).toHaveBeenCalledTimes(2));
+    // The sidebar and General settings name the plan from their own cached read: it is refreshed too.
+    await waitFor(() => expect(revalidate).toHaveBeenCalledWith(SWR_NS.licenseStatus));
+    expect(revalidate).toHaveBeenCalledWith(SWR_NS.licenseNotice);
+  });
+
+  it('leaves the cached plan alone when the subscription read installed nothing', async () => {
+    api.subscription.mockResolvedValue({ subscription: sub(), revoked: false, keyUpdated: false });
+    renderPage();
+    // The subscription's answer is on screen, so the read has finished.
+    await screen.findByRole('button', { name: 'Manage subscription' });
+    expect(revalidate).not.toHaveBeenCalledWith(SWR_NS.licenseStatus);
   });
 });

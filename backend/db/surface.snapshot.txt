@@ -2717,6 +2717,7 @@ index identity.users_by_kind on identity.users unique=false exclusion=false vali
 index identity.users_org_id_email_key on identity.users unique=true exclusion=false valid=true def=c5018e3e96b3e1d8f69c9dcaec17494a
 index identity.users_org_id_slug_key on identity.users unique=true exclusion=false valid=true def=56898807ee2b6fc8735919970641f96f
 index identity.users_pkey on identity.users unique=true exclusion=false valid=true def=de515c6449b4090672c06a0b8d8ce9fb
+index identity.users_removed_by_time on identity.users unique=false exclusion=false valid=true def=bf04cf60aacc7cb7b26572d8b3b8aa8a
 index integrations.slack_threads_by_conversation on integrations.slack_threads unique=false exclusion=false valid=true def=5ad4fcb8a5604ad31237582bfd351e33
 index integrations.slack_threads_pkey on integrations.slack_threads unique=true exclusion=false valid=true def=6e98f4cafab310f91b4f56efc8aca468
 index integrations.slack_threads_updated on integrations.slack_threads unique=false exclusion=false valid=true def=a11e2b767c5d4c311678a2fb50c16ee4

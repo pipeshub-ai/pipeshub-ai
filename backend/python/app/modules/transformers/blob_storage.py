@@ -52,13 +52,11 @@ from app.modules.transformers.stored_write import (
 from app.modules.transformers.transformer import TransformContext, Transformer
 from app.services.cache.interface import ISignedUrlCache, NoopSignedUrlCache
 from app.services.cache.redis_signed_url_cache import RedisSignedUrlCache
-from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.redis.config import ClientOptions, RedisConnectionConfig
 from app.services.redis.connection_provider_factory import get_redis_provider
 from app.services.resource_governor.feedback import get_default_downstream_feedback
 from app.services.vector_db.membership import (
-    EMPTY_CONFIRM_DELAY_SECONDS,
     remaining_record_keys,
 )
 from app.telemetry.modules.record_storage_metrics import (
@@ -627,6 +625,14 @@ def _storage_error_detail(body: object) -> str | None:
     if isinstance(body, str) and body.strip():
         return body.strip()[:300]
     return None
+
+
+def _storage_error_text_detail(text: str) -> str | None:
+    """``_storage_error_detail`` of an error body read as text: its JSON reason, else the text itself."""
+    try:
+        return _storage_error_detail(json.loads(text))
+    except ValueError:
+        return _storage_error_detail(text)
 
 
 # Failures that can be retried only when the request is idempotent: the
@@ -2808,14 +2814,19 @@ class BlobStorage(Transformer):
         extension: str,
         content_type: str,
         binary_data: bytes,
+        *,
+        document_path: str | None = None,
     ) -> tuple[str | None, int | None]:
-        """Upload a raw binary file (e.g. PDF) to storage for later retrieval via the buffer endpoint."""
+        """Upload a raw binary file (e.g. PDF) to storage for later retrieval via the buffer endpoint.
+
+        ``document_path`` files it somewhere other than ``attachments/<record_id>``."""
         import os
 
         try:
             headers, nodejs_endpoint, storage_type = await self._get_auth_and_config(org_id)
             file_size_bytes = len(binary_data)
             doc_name_no_ext = os.path.splitext(file_name)[0]
+            document_path = document_path or f"attachments/{record_id}"
 
             # Single session for all HTTP steps in this upload (local: one POST; cloud: placeholder + signed URL + PUT).
             async with _borrowed_session() as session:
@@ -2829,7 +2840,7 @@ class BlobStorage(Transformer):
                             "file", binary_data, filename=file_name, content_type=content_type
                         )
                         form_data.add_field("documentName", doc_name_no_ext)
-                        form_data.add_field("documentPath", f"attachments/{record_id}")
+                        form_data.add_field("documentPath", document_path)
                         form_data.add_field("isVersionedFile", "false")
                         form_data.add_field("extension", extension)
                         form_data.add_field("recordId", record_id)
@@ -2856,7 +2867,7 @@ class BlobStorage(Transformer):
                     # S3/cloud: placeholder → signed URL → raw upload
                     placeholder_data = {
                         "documentName": doc_name_no_ext,
-                        "documentPath": f"attachments/{record_id}",
+                        "documentPath": document_path,
                         "extension": extension,
                         "isVersionedFile": False,
                         "recordId": record_id,
@@ -3116,27 +3127,6 @@ class BlobStorage(Transformer):
             result["updatedAt"] = doc["updatedAt"]
         return result
 
-    async def _records_still_using_vrid(self, virtual_record_id: str) -> list[str]:
-        """Records (any connector, the trash included) referencing *virtual_record_id*.
-
-        A restore reads this content back, and the trash purge releases it once
-        no record holds it. Same rule as the vector cleanup otherwise: raise
-        rather than read a failed lookup as "unreferenced", and confirm an empty
-        answer once after a short pause so a lagging replica cannot turn into a
-        deleted blob.
-        """
-        raw = await self.graph_provider.get_records_by_virtual_record_id(
-            virtual_record_id, raise_on_error=True, visibility=RecordVisibility.ALL
-        )
-        remaining = remaining_record_keys(raw)
-        if not remaining:
-            await asyncio.sleep(EMPTY_CONFIRM_DELAY_SECONDS)
-            raw = await self.graph_provider.get_records_by_virtual_record_id(
-                virtual_record_id, raise_on_error=True, visibility=RecordVisibility.ALL
-            )
-            remaining = remaining_record_keys(raw)
-        return remaining
-
     async def _delete_replaced_document(
         self, org_id: str, document_id: str, virtual_record_id: str,
     ) -> None:
@@ -3162,82 +3152,6 @@ class BlobStorage(Transformer):
                 "Could not delete replaced storage doc %s (vrid %s): %s",
                 document_id, virtual_record_id, exc,
             )
-
-    async def delete_storage_docs_for_vrid(self, org_id: str, virtual_record_id: str) -> None:
-        """Delete every storage document of an abandoned virtualRecordId (its
-        record and metadata documents, wherever filed, and its content
-        revisions) and then its graph mapping node.
-
-        Called when VRID reconciliation isolates a record with a new VRID and
-        the old one is no longer needed.  Safe to call when the mapping or the
-        documents have already been removed — every step is idempotent.
-
-        Content is deduplicated across connectors, so other records can still
-        hold this VRID and read these very documents; nothing is deleted while
-        any record references it, one in the trash included.
-
-        Raises on transient failures (HTTP errors, connection issues, a graph
-        that cannot be read) so the caller's retry loop can re-attempt the
-        entire cleanup; giving up leaves the documents in place.
-        """
-        if not self.graph_provider:
-            self.logger.warning(
-                "No graph provider — cannot clean up storage docs for abandoned VRID %s",
-                virtual_record_id,
-            )
-            return
-
-        remaining = await self._records_still_using_vrid(virtual_record_id)
-        if remaining:
-            self.logger.info(
-                "Keeping storage docs for VRID %s: still used by %d record(s)",
-                virtual_record_id, len(remaining),
-            )
-            return
-
-        collection_name = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
-
-        try:
-            mapping = await self.graph_provider.get_document(
-                virtual_record_id, collection_name
-            )
-        except Exception as exc:
-            self.logger.warning(
-                "Failed to look up VRID mapping for cleanup (%s): %s",
-                virtual_record_id, exc,
-            )
-            raise
-
-        # By virtual record id, not by the ids on the mapping: that also finds
-        # documents the mapping never pointed at, such as content revisions.
-        # A failure keeps the mapping node so a retry can find them.
-        try:
-            purged = await self.purge_virtual_record_documents(org_id, virtual_record_id)
-        except Exception as exc:
-            self.logger.error(
-                "Failed to delete storage docs for abandoned VRID %s: %s",
-                virtual_record_id, exc,
-            )
-            raise
-        self.logger.info(
-            "Deleted %d storage doc(s) for abandoned VRID %s", purged, virtual_record_id,
-        )
-
-        if not mapping:
-            return
-        try:
-            await self.graph_provider.remove_nodes_by_field(
-                collection_name, "_key", field_value=virtual_record_id,
-            )
-            self.logger.info(
-                "Removed VRID mapping node for abandoned %s", virtual_record_id,
-            )
-        except Exception as exc:
-            self.logger.warning(
-                "Failed to remove VRID mapping node for %s: %s",
-                virtual_record_id, exc,
-            )
-            raise
 
     VIRTUAL_RECORD_LOOKUP_CHUNK_SIZE = 500
 
@@ -4307,7 +4221,12 @@ class BlobStorage(Transformer):
                             "❌ Versioned artifact upload failed. Status: %d, Response: %s",
                             response.status, error_text,
                         )
-                        raise Exception(f"Local upload failed with status {response.status}")
+                        # Typed, so a refusal of this file (a type the store does not take) is told apart from an
+                        # outage: the harness skips the file instead of failing the run on it.
+                        raise _storage_status_error(
+                            response.status, f"Local upload failed with status {response.status}",
+                            _storage_error_text_detail(error_text),
+                        )
                     response_data = await response.json()
                     document_id = response_data.get("_id")
                     if not document_id:
@@ -4510,9 +4429,11 @@ class BlobStorage(Transformer):
                         "❌ Artifact version upload failed. Status: %d, Response: %s",
                         response.status, error_text,
                     )
-                    if response.status == HttpStatusCode.BAD_REQUEST.value and "cannot be versioned" in error_text.lower():
-                        raise Exception("This document cannot be versioned")
-                    raise Exception(f"Failed to upload artifact version (status: {response.status})")
+                    # A 400 "cannot be versioned" is a refusal like any other 4xx: typed, so the harness skips the file.
+                    raise _storage_status_error(
+                        response.status, f"Failed to upload artifact version (status: {response.status})",
+                        _storage_error_text_detail(error_text),
+                    )
                 try:
                     response_data = await response.json()
                 except aiohttp.ContentTypeError:
