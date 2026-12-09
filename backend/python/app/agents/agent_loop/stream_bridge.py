@@ -66,6 +66,7 @@ from app.agents.chat_modes.setup import (
     TurnScopeRefused,
     apply_prefetch,
     prepare_chat_state,
+    read_whole_target,
     start_prefetch,
 )
 from app.api.middlewares.identified_caller import loop_caller_refusal
@@ -327,8 +328,8 @@ class GoalShaping(Protocol):
         """Called just before `create()`, so work can overlap it."""
         ...
 
-    async def apply(self, context: AgentContext, goal: Any, runtime: Any) -> None:  # noqa: ANN401
-        """Called with `create()`'s goal and runtime, before the agent runs."""
+    async def apply(self, context: AgentContext, goal: Any, runtime: Any, agent: Any = None) -> None:  # noqa: ANN401
+        """Called with `create()`'s goal, runtime and agent, before the agent runs."""
         ...
 
 
@@ -446,7 +447,7 @@ async def _stream_run(
             if stage_timer:
                 stage_timer.mark("factory.create")
             if shaping is not None:
-                await shaping.apply(context, goal, _runtime)
+                await shaping.apply(context, goal, _runtime, agent)
 
             if clarifying_questions:
                 # Too ambiguous to safely reorganize into a Goal — skip
@@ -833,9 +834,10 @@ class _ChatTurn:
             graph_provider=self._graph, is_multimodal_llm=self._multimodal, log=self._log,
         )
 
-    async def apply(self, context: AgentContext, goal: Any, runtime: Any) -> None:  # noqa: ANN401
+    async def apply(self, context: AgentContext, goal: Any, runtime: Any, agent: Any = None) -> None:  # noqa: ANN401
         prefetched = await self._prefetch if self._prefetch is not None else None
         apply_prefetch(context, goal, prefetched, registry=runtime.tool_registry, log=self._log)
+        await read_whole_target(context, goal, log=self._log, agent=agent)
         # After the merge, so the frame reports what reached the model; emitted even when the
         # prefetch was skipped or found nothing, so a consumer can tell those apart.
         await emit_prefetch_retrieval_context(context, scheduled=self._prefetch is not None, result=prefetched)

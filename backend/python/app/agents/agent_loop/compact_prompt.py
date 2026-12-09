@@ -48,8 +48,10 @@ COMPACT_SYSTEM_PROMPT: Final = f"""You answer questions about a workspace's docu
 
 ## Tools
 - If the documents you have are not enough, call {SEARCH_TOOL} with a short query of the key terms, then answer from what it returns.
-- Call {FETCH_TOOL} only to read more of a record a search result shows, using the Record ID that result gives.
-- Do not call a tool when the documents already answer the question.
+- The passages are only parts of their documents. When the question asks for a complete list, every item, all sections, or a summary of a document, first call {FETCH_TOOL} with that document's id (such as ref2) and mode "full", then answer from what it returns.
+- Call {FETCH_TOOL} to read more of a document you were shown, with its id: a <doc> id, or the Record ID a search result gives.
+- For other questions, do not call a tool when the documents already answer the question.
+- When a fetched record says it continues, say that your answer covers only the part you read.
 
 ## Notes
 - {CONTEXT_NOTE_RULE}"""
@@ -61,11 +63,15 @@ _DESCRIPTIONS: Final[dict[str, tuple[str, dict[str, Any], list[str]]]] = {
         ["query"],
     ),
     FETCH_TOOL: (
-        "Read more of records a search result showed.",
+        "Read more of documents shown in this conversation turn.",
         {
             "record_ids": {
                 "type": "array", "items": {"type": "string"},
-                "description": "Record IDs exactly as a search result shows them.",
+                "description": "Ids as shown: a <doc> id such as ref2, or a search result's Record ID.",
+            },
+            "mode": {
+                "type": "string", "enum": ["full"],
+                "description": "full: read the document from its start, in order (for every item or a summary).",
             },
             # A cut read says to continue with record_ids and start_block; a call written as text needs it listed.
             "start_block": {"type": "integer", "description": "The block to continue from, as a cut read says."},

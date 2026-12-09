@@ -140,6 +140,37 @@ class TestWithinTheTurnsBudget:
         assert "rec-s" not in context.full_records_fetched
         assert "rec-s" not in context.tool_state.get("full_records_fetched", set())
 
+    async def test_many_unavailable_records_keep_the_result_within_the_reserve(self) -> None:
+        from app.agents.actions.knowledge_graph.ops.fetch import execute_fetch_record
+
+        context = _private_context()
+        missing = [f"{i:08d}-aaaa-bbbb-cccc-{i:012d}" for i in range(200)]
+        structured = MagicMock()
+        structured.coroutine = AsyncMock(return_value={
+            "ok": True, "records": [_text_record("s", 3, 40)], "not_available_ids": missing,
+        })
+        with patch("app.utils.fetch_full_record.create_fetch_full_record_tool", return_value=structured):
+            output, _ = await execute_fetch_record(
+                context=context, virtual_records={}, citation_ref_mapper=None,
+                record_ids=["rec-s", *missing], reason="read it",
+            )
+        text = str(output.data)
+        assert estimate_tokens(text) <= CPU.fetch_tokens
+        assert "200 of the records asked for are not available" in text and _shown(text, "s")
+
+    async def test_a_whole_read_the_token_cut_shortened_reports_only_the_blocks_kept(self) -> None:
+        from app.agents.agent_loop import private_turn
+        from app.agents.agent_loop.private_turn import PARTIAL_READ_STATE_KEY
+
+        real = private_turn.fetch_text_within
+        context = _private_context()
+        context.include_retrieval_context = True
+        with patch.object(private_turn, "fetch_text_within", lambda text, tokens, tail="": real(text, 200, "")):
+            await _fetch(context, [_text_record("s", 30, 40)], whole_record=True)
+        [entry] = context.tool_state["fetch_render_outcomes"]["rec-s"]
+        assert 0 < len(entry["shownBlocks"]) < 30 and entry["complete"] is False
+        assert context.tool_state.get(PARTIAL_READ_STATE_KEY) is True
+
 class TestWhatComesFirst:
     async def test_passages_shown_this_turn_and_query_hits_then_neighbours_then_headings(self) -> None:
         record = _with_headings(_text_record("b", 400, 60), 0, 200, 399)
