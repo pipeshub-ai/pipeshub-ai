@@ -24,6 +24,7 @@ import weakref
 from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
 from app.connectors.core.sync.run_context import get_run_sync_id
 from app.core.org_context import bound_org_id, for_org
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -255,6 +256,9 @@ class SourceAccounts:
         # The accounts listed with each address in the sync run under way (``get_run_sync_id``), so a listing paged
         # over several calls is judged as one: an address whose accounts fall on different pages is no change of hands.
         self._run: tuple[str | None, dict[str, set[str]]] = (None, {})
+        # Whether that run's listing was a full one (a full sync with no gap): only a full listing proves an account
+        # is gone. An incremental listing names only what changed, so it never judges an address left open.
+        self._run_full = False
         self._pending: set[str] = set()   # addresses of that run whose remembered accounts were not listed yet
         self._link_users: dict[str, set[str]] = {}   # address -> the PipesHub users linked with it, as last read
         self._open: dict[int, dict[str, list[str]]] = {}   # a listing left open, saved: address -> accounts listed so far
@@ -456,10 +460,18 @@ class SourceAccounts:
         else:
             if self._run[0] != run:
                 self._run = (run, {})    # the previous run's accounts go: one run's listing is held at a time
+                self._run_full = False
+            self._run_full = self._run_full or self._listing_is_full()
             seen = self._run[1]
         for account, email in listed:
             seen.setdefault(email, set()).add(account)
         return run, seen
+
+    def _listing_is_full(self) -> bool:
+        """A full sync of this connector is running and has noted no gap. A connector that cannot tell runs none."""
+        full_sync_run = getattr(self.processor, "_full_sync_run", None)
+        seen = full_sync_run(self.connector_id) if callable(full_sync_run) else None
+        return isinstance(seen, FullSyncSeen) and not seen.has_gap
 
     @property
     def lock(self) -> asyncio.Lock:
@@ -657,6 +669,13 @@ class SourceAccounts:
         the next listing before it starts; a failed read or save raises, so no grant is written unjudged."""
         fence = grant_fence()
         if not self._pending:
+            fence.unsettled.discard(self)
+            return
+        if not self._run_full:
+            # An incremental listing: an account it did not list may still be there. Saved open with what it listed,
+            # for a full listing to judge; until then the earlier account keeps its grants (fail-open for removal).
+            await self.hold_open()
+            self._pending.clear()
             fence.unsettled.discard(self)
             return
         # Under this connector's own org, whichever path asked (``settle_listings`` never asks across bound orgs).

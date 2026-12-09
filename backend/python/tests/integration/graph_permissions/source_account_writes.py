@@ -428,20 +428,22 @@ async def a_shared_address_split_over_pages_is_no_change_of_hands(processor: Any
       grant stays where it was;
     - ana's account on a later page than a new account with ana's address, with a sync point saved between the pages:
       nothing is removed either;
-    - cal's account gone and two new accounts with cal's address on two pages: a change of hands, judged once the listing is whole
-      (before the run's next grant write), so cal's earlier grant reaches nobody."""
+    - cal's account gone and two new accounts with cal's address on two pages: an incremental listing judges nothing (it may just
+      not have listed cal's account); a full one is a change of hands, judged once the listing is whole (before the run's next
+      grant write), so cal's earlier grant reaches nobody."""
     from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync_id
 
     removed = _spy_removals(processor)
     first, second = account(connector_id, emails, "s-d1"), account(connector_id, emails, "s-d2").model_copy(update={"email": emails["dup"].upper()})
 
-    async def run(*pages: list[AppUser], checkpoint: bool = False) -> None:
+    async def run(*pages: list[AppUser], checkpoint: bool = False, full: bool = True) -> None:
         from app.connectors.core.base.sync_point.sync_point import (
             SyncDataPointType,
             SyncPoint,
         )
 
         token = set_run_sync_id(str(uuid.uuid4()))
+        seen = processor.begin_full_sync_run(connector_id) if full else None
         try:
             for n, page in enumerate(pages):
                 await processor.on_new_app_users(page)
@@ -449,6 +451,8 @@ async def a_shared_address_split_over_pages_is_no_change_of_hands(processor: Any
                     await SyncPoint(connector_id, org_id, SyncDataPointType.USERS, processor.data_store_provider).update_sync_point(
                         "users", {"page": n})
         finally:
+            if seen is not None:
+                processor.end_full_sync_run(connector_id, seen)
             reset_run_sync_id(token)
 
     await run([first, account(connector_id, emails, "s-ana")], [second, account(connector_id, emails, "s-cal")])
@@ -469,6 +473,11 @@ async def a_shared_address_split_over_pages_is_no_change_of_hands(processor: Any
     await processor.on_new_records([(_record(connector_id, org_id, "after"), [grant(emails["ben"], None)])])   # the run's next grant write
     assert removed == [], "accounts of one address on different pages of one run are no change of hands"
     assert await _holders(provider, records) == held and await readers(records, people, allowed) == read
+
+    await run([account(connector_id, emails, "s-cal2", "cal")], [account(connector_id, emails, "s-cal3", "cal")], full=False)
+    await processor.on_new_records([(_record(connector_id, org_id, "after1"), [grant(emails["ben"], None)])])
+    assert removed == [], "an incremental listing judges nothing it did not list: cal's account may still be there"
+    assert (await readers(records, people, allowed))["cal"] == {"cal"}
 
     await run([account(connector_id, emails, "s-cal2", "cal")], [account(connector_id, emails, "s-cal3", "cal")])
     assert removed == [], "nothing is removed while the listing may go on"

@@ -24,6 +24,7 @@ from app.connectors.core.base.data_processor.source_accounts import (
     source_accounts_key,
 )
 from app.connectors.core.base.sync_point.sync_point import SyncDataPointType, SyncPoint
+from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
 from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync_id
 from app.core.org_context import for_org
 from app.models.entities import AppUser
@@ -249,13 +250,15 @@ async def test_a_shared_address_split_over_the_pages_of_one_run_is_no_change_of_
     assert [c for c in directory.calls if c[0] == "remove"] == []
 
 
-async def _pages(directory: _Directory, accounts: SourceAccounts, run: str, *pages: list[AppUser]) -> None:
-    """One sync run whose user listing comes a page per call."""
+async def _pages(directory: _Directory, accounts: SourceAccounts, run: str, *pages: list[AppUser], full: bool = True) -> None:
+    """One sync run whose user listing comes a page per call: a full sync's (every user listed), or an incremental one."""
     token = set_run_sync_id(run)
+    directory.processor._full_sync_run = (lambda _c: FullSyncSeen()) if full else (lambda _c: None)
     try:
         for page in pages:
             await _admit(directory, accounts, page)
     finally:
+        directory.processor._full_sync_run = lambda _c: None
         reset_run_sync_id(token)
 
 
@@ -361,8 +364,9 @@ async def test_a_sync_point_saved_between_pages_keeps_an_account_on_the_later_pa
 
 @pytest.mark.asyncio
 async def test_a_listing_left_open_survives_a_restart_after_its_sync_point(world) -> None:
-    """The sync point moves past the listing and the process stops before any grant write: the next process's listing
-    resumes judging the address from what was saved, and its next grant write takes the earlier account's grants."""
+    """The sync point moves past the listing and the process stops before any grant write. The next process's incremental
+    listing, which does not name the earlier account, judges nothing: it may simply not have listed it. The next full
+    listing without it takes the earlier account's grants, once."""
     directory, accounts, config = world
     await _admit(directory, accounts, [_user("dave@x.com", "acc-old")])
     directory.calls.clear()
@@ -370,14 +374,37 @@ async def test_a_listing_left_open_survives_a_restart_after_its_sync_point(world
     await _sync_point(directory, "another-connector").update_sync_point("users", {"cursor": "1"})
     await _sync_point(directory).update_sync_point("users", {"cursor": "2"})
     assert [c for c in directory.calls if c[0] == "remove"] == [], "saved, not judged, at the sync point"
+    grant_fence().unsettled.discard(accounts)   # the process stops: what it held in memory is gone
 
     restarted = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
-    await _pages(directory, restarted, "r2", [_user("bo@x.com", "acc-bo")])   # an incremental listing: dave not in it
+    await _pages(directory, restarted, "r2", [_user("bo@x.com", "acc-bo")], full=False)
+    await _grant_write()
+    assert [c for c in directory.calls if c[0] == "remove"] == [], "an incremental listing judges nothing it left out"
+    assert _saved(config)["open"] == {"dave@x.com": ["acc-b"]}, "still open, for a full listing"
+
+    again = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+    await _pages(directory, again, "r3", [_user("bo@x.com", "acc-bo")], [_user("dave@x.com", "acc-b")])
     await _grant_write()
 
     assert [c for c in directory.calls if c[0] == "remove"] == [("remove", "dave@x.com")]
     assert _saved(config)["reused"]["dave@x.com"] == "acc-b"
     assert not _saved(config).get("open"), "judged: nothing left open"
+
+
+@pytest.mark.asyncio
+async def test_an_incremental_listing_never_judges_an_account_it_did_not_list(world) -> None:
+    directory, accounts, config = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-a")])
+    directory.calls.clear()
+    await _pages(directory, accounts, "r1", [_user("dave@x.com", "acc-b")], full=False)
+    await _grant_write()
+    await _pages(directory, accounts, "r2", [_user("bo@x.com", "acc-bo")], full=False)
+    await _grant_write()
+
+    assert [c for c in directory.calls if c[0] == "remove"] == []
+    assert _saved(config)["open"] == {"dave@x.com": ["acc-b"]}
+    await accounts.ensure_loaded()
+    assert accounts.admits("dave@x.com", "acc-a"), "the earlier account keeps its grants until a full listing"
 
 
 @pytest.mark.asyncio
@@ -388,6 +415,7 @@ async def test_a_listing_resumed_after_a_restart_keeps_an_account_it_lists(world
     await _pages(directory, accounts, "r1", [_user("dave@x.com", "acc-b")])
     await _sync_point(directory).update_sync_point("users", {"cursor": "1"})
 
+    grant_fence().unsettled.discard(accounts)   # the process stops
     restarted = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
     await _pages(directory, restarted, "r2", [_user("dave@x.com", "acc-a")])
     await _grant_write()
