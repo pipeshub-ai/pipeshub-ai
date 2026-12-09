@@ -19,6 +19,8 @@ import { AGUI, AguiFrame } from './frames';
 
 const CITATIONS_EVENT = 'x.pipeshub.citations.recorded';
 const RESULT_FIELDS = ['resultPreview', 'resultSummary', 'resultView'];
+// What a step keeps of a withheld call: what it did and how many, never the page, file or record it names.
+const STEP_FIELDS = ['action', 'count'];
 const ID_KEYS = ['recordId', 'record_id', 'id', '_key'];
 
 type Json = Record<string, unknown>;
@@ -93,6 +95,18 @@ export function addCallRecords(
   return added;
 }
 
+/** `value` with its `step` reduced to what it did and how many. */
+function withBareStep<T extends Json>(value: T): T {
+  const step = value['step'];
+  if (!isObject(step)) return value;
+  return {
+    ...value,
+    step: Object.fromEntries(
+      Object.entries(step).filter(([key]) => STEP_FIELDS.includes(key)),
+    ),
+  };
+}
+
 export class OwnerRecords {
   constructor(
     private readonly access: CitationAccess,
@@ -141,9 +155,11 @@ export class OwnerRecords {
   /** The owner's frame with what they can no longer read left out. */
   frame(frame: AguiFrame): AguiFrame {
     switch (frame.type) {
+      case AGUI.TOOL_CALL_ARGS:
+        return this.withheld(frame['toolCallId']) ? withBareStep(frame) : frame;
       case AGUI.TOOL_CALL_RESULT: {
         if (!this.withheld(frame['toolCallId'])) return frame;
-        const { resultView: _view, ...kept } = frame;
+        const { resultView: _view, ...kept } = withBareStep(frame);
         return { ...kept, content: '', resultSummary: null };
       }
       case AGUI.STATE_DELTA: {
@@ -176,6 +192,20 @@ export class OwnerRecords {
       default:
         return frame;
     }
+  }
+
+  /**
+   * A tool's line in the activity panel: a withheld call keeps its name and status, and loses its outcome line,
+   * its failure's detail and what its step names.
+   */
+  tool<T extends { toolCallId: string }>(tool: T): T {
+    if (!this.withheld(tool.toolCallId)) return tool;
+    const { outcome: _outcome, ...kept }: Json = withBareStep(
+      tool as unknown as Json,
+    );
+    const failure = kept['failure'];
+    if (isObject(failure)) kept['failure'] = { code: failure['code'] };
+    return kept as unknown as T;
   }
 
   /** A step's detail without its result when its call read what the owner may no longer read. */

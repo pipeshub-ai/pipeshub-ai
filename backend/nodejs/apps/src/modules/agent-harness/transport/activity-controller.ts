@@ -38,6 +38,7 @@ export class RunActivityController {
       run,
       responseSink(res),
       req.context?.requestId,
+      req.headers.authorization,
     );
     res.on('close', () => {
       handle.close('client_closed');

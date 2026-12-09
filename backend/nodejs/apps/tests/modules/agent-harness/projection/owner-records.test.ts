@@ -194,6 +194,45 @@ describe('owner records', () => {
     expect(owner.frame(other)).to.equal(other);
   });
 
+  it("a withheld call's panel line and step say what it did, never what it named or found", () => {
+    const tool = {
+      toolCallId: 'c-search',
+      name: 'search',
+      status: 'completed',
+      outcome: { kind: 'summary', text: 'gone text' },
+      failure: { code: 'E', detail: 'gone text' },
+      step: { action: 'search', target: 'pay', title: 'Salaries', count: 3 },
+    };
+    expect(owner.tool(tool)).to.deep.equal({
+      toolCallId: 'c-search',
+      name: 'search',
+      status: 'completed',
+      failure: { code: 'E' },
+      step: { action: 'search', count: 3 },
+    });
+    const kept = { ...tool, toolCallId: 'c-names' };
+    expect(owner.tool(kept)).to.equal(kept);
+    expect(owner.tool({ toolCallId: 'c-search', name: 'n' })).to.deep.equal({
+      toolCallId: 'c-search',
+      name: 'n',
+    });
+    expect(
+      owner.frame({
+        type: 'TOOL_CALL_ARGS',
+        toolCallId: 'c-search',
+        delta: '{}',
+        step: { action: 'fetch', title: 'Salaries' },
+      }),
+    ).to.deep.equal({
+      type: 'TOOL_CALL_ARGS',
+      toolCallId: 'c-search',
+      delta: '{}',
+      step: { action: 'fetch' },
+    });
+    const args = { type: 'TOOL_CALL_ARGS', toolCallId: 'c-names', delta: '{}' };
+    expect(owner.frame(args)).to.equal(args);
+  });
+
   it("drops an opened step's result only when its call is withheld", () => {
     const detail = {
       toolCallId: 'c-search',

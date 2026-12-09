@@ -456,7 +456,7 @@ describe('agent-harness activity panel routes over HTTP (UX5)', () => {
     expect((await world.get(step('c-send'), 'owner')).status, 'the panel is off').to.equal(404);
   });
 
-  it("an opened step shows its result only while the owner can still read every record its call read", async () => {
+  it("an opened step and its panel line show its result only while the owner can still read every record its call read", async () => {
     const journal = activityScenario(new ActivityJournal(RUN_ID, SESSION, ORG));
     journal.add('x.pipeshub.tool.result_presented', {
       callId: 'c-send',
@@ -473,15 +473,28 @@ describe('agent-harness activity panel routes over HTTP (UX5)', () => {
     const opened = async (): Promise<Record<string, unknown>> =>
       ((await (await world.get(step('c-send'), 'owner')).json()) as { step: Record<string, unknown> }).step;
 
+    const line = async (): Promise<Record<string, unknown>> => {
+      const sse = new SseReader(await world.get(ACTIVITY, 'owner'));
+      const tool = snapshotOf(await sse.next()).tools.find((t) => t.toolCallId === 'c-send')!;
+      await sse.cancel();
+      return tool as unknown as Record<string, unknown>;
+    };
+
     expect(await opened()).to.deep.include({ resultPreview: 'Carol earns 185000', resultSummary: 'Salary of Carol' });
+    expect(await line()).to.deep.include({ outcome: { kind: 'summary', text: 'Salary of Carol' } });
     expect(records.queries.at(-1)).to.deep.equal({ authorization: 'Bearer owner', sources: [{ kind: 'indexed', recordId: 'rec-pay' }] });
 
     records.revoke('Bearer owner', 'rec-pay');
     const lost = await opened();
     expect(lost).to.include({ toolCallId: 'c-send' });
     for (const field of ['resultPreview', 'resultSummary', 'resultView']) expect(lost, field).to.not.have.property(field);
+    const revoked = await line();
+    expect(revoked, 'the panel line names no outcome').to.not.have.property('outcome');
+    expect(revoked).to.include({ toolCallId: 'c-send' });
+    expect(JSON.stringify(revoked)).to.not.include('Carol');
 
     records.grant('Bearer owner', 'rec-pay').failWith = 'unavailable';
     expect(JSON.stringify(await opened()), 'a check that cannot be made withholds').to.not.include('185000');
+    expect(JSON.stringify(await line()), 'nor the panel line').to.not.include('Carol');
   });
 });
