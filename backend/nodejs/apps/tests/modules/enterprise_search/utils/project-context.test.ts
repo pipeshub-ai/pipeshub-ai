@@ -10,6 +10,7 @@ import {
   applyProjectScope,
   loadProjectForSession,
   resolveProjectLink,
+  newChatProjectVisibility,
   PROJECT_ID_UNASSIGNED,
 } from '../../../../src/modules/enterprise_search/utils/project-context'
 import {
@@ -580,6 +581,23 @@ describe('project-context', () => {
       await accessibleProjectIdsFor(ORG_ID, USER_ID, { resolveTeamIds: async () => ['team-1'] })
 
       expect(idsStub.firstCall.args[2]).to.deep.equal(['team-1'])
+    })
+  })
+
+  describe('newChatProjectVisibility', () => {
+    it('is the visibility the send asks for, whatever the project shows by default', () => {
+      for (const chatSharing of [undefined, 'private', 'members']) {
+        expect(newChatProjectVisibility('project', chatSharing)).to.equal('project')
+        expect(newChatProjectVisibility('private', chatSharing)).to.equal('private')
+      }
+    })
+
+    it("else the project's default: one that shows its chats to members starts them visible, any other private", () => {
+      expect(newChatProjectVisibility(undefined, 'members')).to.equal('project')
+      expect(newChatProjectVisibility('everyone', 'members')).to.equal('project')
+      expect(newChatProjectVisibility(undefined, 'private')).to.equal('private')
+      expect(newChatProjectVisibility(undefined, undefined)).to.equal('private')
+      expect(newChatProjectVisibility(42, 'other')).to.equal('private')
     })
   })
 })
