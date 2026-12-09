@@ -22,7 +22,12 @@ from app.models.entities import (
 )
 from app.modules.authz.chat_content_access import is_chat_content
 from app.modules.demo_data.access import excluded_demo_connector_ids
-from app.modules.pipeline.parse_now import CHAT_CONTENT, READY, max_per_call, parse_outcome
+from app.modules.pipeline.parse_now import (
+    CHAT_CONTENT,
+    READY,
+    max_per_call,
+    parse_outcome,
+)
 from app.modules.transformers.blob_storage import BlobStorage
 from app.services.featureflag.platform_settings import parse_now_wait_seconds
 from app.services.graph_db.common.record_visibility import (
