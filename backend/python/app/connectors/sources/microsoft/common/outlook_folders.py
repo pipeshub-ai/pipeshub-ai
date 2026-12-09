@@ -417,7 +417,11 @@ class OutlookFolderInventoryMixin:
             # Only a full sync gets here (its prep cleared the inventory). Its sweep would unlink
             # the stored mail of these folders, which an incremental run keeps.
             try:
-                held = {fid for fid in sorted(self._folders_maybe_present) if await self._keep_stored_folder_tree(fid)}
+                # A folder listed this run (moved under a parent that did list) is read in full, not held.
+                held = {
+                    fid for fid in sorted(self._folders_maybe_present - current_folder_ids)
+                    if await self._keep_stored_folder_tree(fid)
+                }
             except Exception as e:
                 self.logger.warning(f"Could not keep the stored folders Graph did not return for {user.source_user_id}: {e}")
                 kept = set(self._folders_maybe_present)
