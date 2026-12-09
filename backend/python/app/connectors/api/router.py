@@ -7560,12 +7560,18 @@ async def _update_oauth_infrastructure_fields(
 
     Updates the config dict in-place with missing infrastructure fields.
 
+    Every OAuth app is saved through here, after the fields sent are merged into the stored
+    ones: the destinations of the app as it is saved are checked first (400), so one an update
+    kept from the stored app (it did not send it) is refused, not kept.
+
     Args:
         oauth_config: OAuth config dictionary to update
         connector_type: Type of connector
         config_service: Configuration service for endpoints
         base_url: Base URL for OAuth redirects
     """
+    _check_oauth_app_urls(connector_type, oauth_config.get(OAuthConfigKeys.CONFIG) or {})
+
     from app.connectors.core.registry.oauth_config_registry import (
         get_oauth_config_registry,
     )

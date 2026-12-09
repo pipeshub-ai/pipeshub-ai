@@ -149,13 +149,14 @@ class GuardedResolver(AbstractResolver):
 
 async def _guard_request(
     request: ClientRequest, handler: ClientHandlerType, *, allow_private: bool = False, public_https_only: bool = False,
+    https_only: bool = False,
 ) -> ClientResponse:
     """Runs for every request the session sends, redirects included. aiohttp connects to an IP
     literal without asking the resolver, so literals are checked here."""
     parts = urlsplit(str(request.url))
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise UnsafeAddressError(f"Only http and https URLs can be fetched, not {parts.scheme!r}")
-    if public_https_only and parts.scheme != "https":
+    if (public_https_only or https_only) and parts.scheme != "https":
         # A 307 keeps the POST body, which can carry the client secret and a code or token.
         raise UnsafeAddressError(f"Only https URLs can be fetched here, not {parts.scheme!r}")
     try:
@@ -166,7 +167,9 @@ async def _guard_request(
     return await handler(request)
 
 
-def guarded_session_kwargs(*, allow_private: bool = False, public_https_only: bool = False) -> dict[str, object]:
+def guarded_session_kwargs(
+    *, allow_private: bool = False, public_https_only: bool = False, https_only: bool = False,
+) -> dict[str, object]:
     """The ``aiohttp.ClientSession`` arguments that keep its requests, and the redirects it
     follows, on public addresses.
 
@@ -178,6 +181,9 @@ def guarded_session_kwargs(*, allow_private: bool = False, public_https_only: bo
     redirects included, must be https to a public address, and ``WEB_CONNECTOR_ALLOWED_HOSTS``
     (internal hosts an admin opened to the Web connector) does not apply. It overrides
     ``allow_private``.
+
+    ``https_only`` holds every request, redirects included, to https and leaves the address rule
+    as it is: for a session whose requests carry a secret, such as an OAuth client's.
     """
     allow_private = allow_private and not public_https_only
     return {
@@ -185,7 +191,9 @@ def guarded_session_kwargs(*, allow_private: bool = False, public_https_only: bo
             resolver=GuardedResolver(allow_private=allow_private, allowed_hosts=not public_https_only)
         ),
         "middlewares": (
-            functools.partial(_guard_request, allow_private=allow_private, public_https_only=public_https_only),
+            functools.partial(
+                _guard_request, allow_private=allow_private, public_https_only=public_https_only, https_only=https_only,
+            ),
         ),
     }
 
