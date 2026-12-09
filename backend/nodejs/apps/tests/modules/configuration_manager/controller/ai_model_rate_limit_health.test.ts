@@ -6,6 +6,8 @@ import sinon from 'sinon'
 import * as cmConfig from '../../../../src/modules/configuration_manager/config/config'
 import * as encryptorModule from '../../../../src/libs/encryptor/encryptor'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
+import * as accessLogModule from '../../../../src/libs/middlewares/access-log.middleware'
+import { Logger } from '../../../../src/libs/services/logger.service'
 import { updateAIModelProvider } from '../../../../src/modules/configuration_manager/controller/cm_controller'
 import { isRateLimitOnlyUpdate } from '../../../../src/modules/configuration_manager/utils/ai-model-rate-limit'
 import { AIModelsConfig } from '../../../../src/modules/configuration_manager/types/ai-models.types'
@@ -117,9 +119,20 @@ describe('AI model rateLimit: the health check on update', () => {
       ...document,
       embedding: (document.embedding ?? []).map((m) => ({ ...m, isDefault: m.modelKey === 'emb-2' })),
     }))
+    const mark = sinon.spy(accessLogModule, 'markRequestError')
+    const warn = sinon.stub(Logger.prototype, 'warn')
     const { res, next } = await update(store, 'emb-1', { model: 'text-embedding-3-small', rateLimit: { requestsPerMinute: 600 } }, true)
-    // answered here in the documented 409 shape ({status, message}), not through the error middleware
+    // answered here in the documented 409 shape ({status, message}), not through the error middleware,
+    // so the route marks the access line and logs the refusal itself, without any stored value
     expect(next.called).to.equal(false)
+    expect(mark.calledOnceWith(res, 'conflict')).to.equal(true)
+    const refusal = warn.getCalls().filter((call) => call.args[0] === 'ai_model.rate_limit_save.conflict')
+    expect(refusal).to.have.length(1)
+    expect(refusal[0]!.args[1]).to.deep.equal({
+      model_type: 'embedding',
+      provider: 'openAI',
+      reason: 'active_embedding_changed',
+    })
     expect(res.statusCode).to.equal(409)
     expect(res.body).to.deep.equal({
       status: 'error',
