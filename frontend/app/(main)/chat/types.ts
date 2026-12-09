@@ -2106,6 +2106,8 @@ export interface FailedLoad {
   at: number;
   /** The next one is under way. `isInitialized` stays as it is, so what is drawn stays drawn. */
   trying?: boolean;
+  /** The last one was the server saying it is busy (429): it is tried again, and the network is not to blame. */
+  busy?: boolean;
 }
 
 /**
