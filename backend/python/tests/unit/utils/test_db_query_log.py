@@ -266,3 +266,22 @@ def test_caller_origin_falls_back_to_the_inherited_one() -> None:
         assert _origin_of_my_caller(("",)) is inherited  # every frame skipped: the inherited origin
     finally:
         dql.CALLER_FRAME.reset(token)
+
+
+_FORWARDING = """
+def execute_query(skip):
+    return _origin_of_my_caller(skip)
+
+def provider(skip):
+    return execute_query(skip)
+"""
+
+
+@pytest.mark.parametrize(("module", "named"), [
+    ("app.services.graph_db.neo4j.fake_provider", "provider"),  # a graph provider's forwarder: named after its caller
+    ("app.connectors.sources.fake.connector", "execute_query"),  # the same name elsewhere is a caller of its own
+])
+def test_a_forwarder_is_walked_through_only_in_a_graph_provider(module: str, named: str) -> None:
+    scope: dict[str, object] = {"__name__": module, "_origin_of_my_caller": _origin_of_my_caller}
+    exec(compile(_FORWARDING, f"<{module}>", "exec"), scope)  # frames whose module is ``module``
+    assert scope["provider"](("tests.unit.utils.no_such_module",)).f_code.co_name == named
