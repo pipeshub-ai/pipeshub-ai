@@ -373,7 +373,7 @@ jobs:
           - suite: vector
             backend: redis
             compose: integration/docker-compose.integration.vector-db.yml
-            services: redis-vector-it
+            services: redis-vector-it redis-coordination-it
             # tests/integration/coordination: the membership token on this Redis (its file names carry "redis", which `-k` selects)
             tests: tests/integration/vector_db tests/integration/test_multimodal_indexing.py tests/integration/coordination
             select: redis
@@ -491,8 +491,10 @@ jobs:
       QDRANT_GRPC_PORT: '6334'
       OPENSEARCH_HOST: localhost
       REDIS_VECTOR_HOST: localhost
-      # The coordination tests (membership token) on the redis-vector-it service (host port 6399).
-      REDIS_RUNTIME_TEST_URL: localhost:6399
+      # The coordination tests (membership token) run on a Redis of their own, redis-coordination-it (host port 6401): they change its
+      # memory limit and eviction policy. COORDINATION_REDIS_DISPOSABLE says the server may be changed and emptied of the test's keys.
+      REDIS_RUNTIME_TEST_URL: localhost:6401
+      COORDINATION_REDIS_DISPOSABLE: '1'
 
     steps:
       - name: Checkout code

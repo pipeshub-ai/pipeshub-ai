@@ -4,6 +4,7 @@ A token that was lost, changed or cannot be read never confirms, a bump never cr
 confirm. The ``bump_before_write`` scope sends one bump per virtual record, retries twice, and writes the refused mark once when the
 store does not take it."""
 
+# ruff: noqa: ANN401
 from __future__ import annotations
 
 import asyncio
@@ -376,7 +377,7 @@ async def test_without_a_registered_configuration_redis_cannot_be_found_and_noth
     from app.services.redis import connection_provider_factory as factory
 
     monkeypatch.undo()  # the autouse fake store out of the way: ask the real factory function
-    monkeypatch.setattr(seq, "_config_service", None)
+    monkeypatch.setattr(seq._wiring, "config_service", None)
     monkeypatch.setattr(factory, "uses_pg_state", lambda: False)
     monkeypatch.setattr(factory, "get_redis_provider", lambda *a, **k: pytest.fail("the environment was consulted"))
     with pytest.raises(seq.NoRedisConfigSource):
@@ -413,9 +414,9 @@ async def test_a_registration_with_a_missing_part_does_not_undo_a_good_one(caplo
     graph, config = MagicMock(), MagicMock()
     seq.register(graph, config)
     seq.register(None, None)
-    assert seq._graph is graph and seq._config_service is config
+    assert seq._wiring.graph is graph and seq._wiring.config_service is config
     seq.register(None, MagicMock())
-    assert seq._graph is graph, "a graph of None replaced a registered one"
+    assert seq._wiring.graph is graph, "a graph of None replaced a registered one"
     assert any("registration already held stays" in r.getMessage() for r in caplog.records)
 
 
@@ -425,7 +426,7 @@ async def test_the_skip_is_refused_when_the_tokens_would_live_in_each_processs_o
 ) -> None:
     monkeypatch.setenv(seq.ENV_RESYNC_SKIP, "on")
     monkeypatch.setenv("REDIS_MODE", mode)
-    monkeypatch.setattr(seq, "_inprocess_logged", False)
+    monkeypatch.setattr(seq._wiring, "inprocess_logged", False)
     assert seq.resync_skip_enabled() is (not refused)
     assert any("keeps the membership tokens per process" in r.getMessage() for r in caplog.records) is refused
 
@@ -435,3 +436,65 @@ async def test_with_in_process_redis_no_token_is_opened_and_the_store_is_not_cal
     monkeypatch.setenv("REDIS_MODE", "inprocess")
     assert await seq.open_first_index_token("v1") is None
     assert seq.membership_seq().calls == []  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(("skip", "blocked"), [("on", True), ("off", False)])
+async def test_a_refused_bump_whose_mark_write_also_fails_blocks_the_write_only_while_the_skip_is_on(
+    monkeypatch: pytest.MonkeyPatch, mark_graph: InMemoryMarkGraph, skip: str, blocked: bool
+) -> None:
+    monkeypatch.setenv(seq.ENV_RESYNC_SKIP, skip)
+    monkeypatch.setenv("REDIS_MODE", "standalone")
+    seq.membership_seq().fail_bump = True  # type: ignore[attr-defined]
+    mark_graph.fail_write = True
+    ran: list[int] = []
+    if blocked:
+        with pytest.raises(seq.MembershipFenceUnavailable):
+            async with seq.bump_before_write(["v1"]):
+                ran.append(1)
+        assert ran == []
+    else:
+        async with seq.bump_before_write(["v1"]):
+            ran.append(1)
+        assert ran == [1]
+
+
+async def test_a_refused_bump_whose_mark_landed_does_not_block_the_write(monkeypatch: pytest.MonkeyPatch, mark_graph: InMemoryMarkGraph) -> None:
+    monkeypatch.setenv(seq.ENV_RESYNC_SKIP, "on")
+    monkeypatch.setenv("REDIS_MODE", "standalone")
+    seq.membership_seq().fail_bump = True  # type: ignore[attr-defined]
+    async with seq.bump_before_write(["v1"]):
+        pass
+    assert len(mark_graph.writes) == 1
+
+
+async def test_a_mark_write_that_hangs_is_cut_and_counts_as_failed(monkeypatch: pytest.MonkeyPatch, mark_graph: InMemoryMarkGraph) -> None:
+    monkeypatch.setattr(seq, "MARK_READ_TIMEOUT_S", 0.05)
+
+    async def slow(*a: Any, **k: Any) -> bool:
+        await asyncio.sleep(5)
+        return True
+
+    mark_graph.batch_upsert_nodes = slow  # type: ignore[method-assign]
+    assert await asyncio.wait_for(seq.write_refused_mark(), 3) is None
+
+
+async def test_an_unreadable_redis_configuration_is_a_refused_bump_not_a_bump_to_the_environment_database(
+    monkeypatch: pytest.MonkeyPatch, mark_graph: InMemoryMarkGraph
+) -> None:
+    seen: list[bool] = []
+
+    async def get_redis_config(*, raise_on_error: bool = False) -> SimpleNamespace:
+        seen.append(raise_on_error)
+        raise ConnectionError("the configuration store is unreachable")
+
+    cfg = SimpleNamespace(get_redis_config=get_redis_config)
+    monkeypatch.undo()
+    monkeypatch.setattr(seq._wiring, "config_service", cfg)
+    monkeypatch.setattr(seq._wiring, "graph", mark_graph)
+    from app.services.redis import connection_provider_factory as factory
+
+    monkeypatch.setattr(factory, "uses_pg_state", lambda: False)
+    async with seq.bump_before_write(["v1"]):
+        pass
+    assert seen and all(seen), "the configuration was read in a way that falls back to the environment"
+    assert len(mark_graph.writes) == 1

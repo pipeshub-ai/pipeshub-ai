@@ -5,12 +5,16 @@ process older than the bumps shows a wrong skip, which is why the release order 
 from __future__ import annotations
 
 import os
+from typing import TYPE_CHECKING
 
 import pytest
 
 from app.services.vector_db import membership_seq as seq
 from tests.support import membership_two_process as tp
 from tests.support.require_service import missing
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 _real_membership_seq = seq.membership_seq
@@ -25,12 +29,18 @@ def _redis() -> tuple[str, int]:
 
 
 @pytest.fixture
-def world(monkeypatch: pytest.MonkeyPatch):
+def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[tp.TwoProcessWorld]:
+    import redis
+
     monkeypatch.setattr(seq, "membership_seq", _real_membership_seq)
     monkeypatch.delenv("REDIS_MODE", raising=False)
-    w = tp.TwoProcessWorld(_redis())
+    host, port = _redis()
+    w = tp.TwoProcessWorld((host, port))
     yield w
     w.close()
+    # the one key this world opened, and nothing else
+    with redis.Redis(host=host, port=port) as r:
+        r.delete(f"membership-token:{w.vrid}")
 
 
 async def test_a_restoring_sync_that_fails_after_its_bump_never_lets_the_first_run_skip(world: tp.TwoProcessWorld) -> None:

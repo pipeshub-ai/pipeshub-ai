@@ -28,7 +28,8 @@ import random
 import uuid
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Any, Protocol
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Protocol
 
 from app.config.constants.arangodb import CollectionNames
 from app.telemetry.backend import METRICS_BACKEND
@@ -36,7 +37,10 @@ from app.telemetry.backend import METRICS_BACKEND
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 
+    from app.config.configuration_service import ConfigurationService
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.services.pg_state import PgState
+    from app.services.redis.connection_provider import IRedisConnectionProvider
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +56,18 @@ CONFIRMED_KEY_TTL_S = 600
 OPENED_TOKEN_PREFIX = "b:"
 BUMPED_PREFIX = "s:"
 
+@dataclass
+class _Wiring:
+    """What this process registered (``register``) and which one-time log lines it has written: one object, so nothing is a module global."""
+
+    graph: IGraphDBProvider | None = None
+    config_service: ConfigurationService | None = None
+    no_writer_logged: bool = False
+    inprocess_logged: bool = False
+
+
+_wiring = _Wiring()
+
 #: The closed label sets of the three counters (the operators' exporter serves only these values).
 RESYNC_OUTCOMES = frozenset(
     {"skipped", "changed", "store_unknown", "refused_mark", "differs", "not_opened", "deferred", "mark_timeout"}
@@ -63,9 +79,11 @@ class _Counted:
     """A counter on the telemetry backend that also keeps its own totals, which the operators' exporter reads (``metrics_snapshot``): the
     backend's registry is pushed to the collector only, and the shipped Prometheus scrapes the exporter."""
 
-    def __init__(self, name: str, help_text: str, labels: Sequence[str]) -> None:
+    def __init__(self, name: str, help_text: str, labels: Sequence[str], initial: Sequence[tuple[str, ...]] = ((),)) -> None:
         self._counter = METRICS_BACKEND.counter(name, help_text, labels)
-        self.totals: dict[tuple[str, ...], float] = {}
+        # Every series the counter can have starts at 0, so the exporter serves a baseline before the first event: an ``increase()`` over a
+        # series that first appears at 1 and stays there is 0, and the alert on it would never fire.
+        self.totals: dict[tuple[str, ...], float] = dict.fromkeys(initial, 0.0)
 
     def inc(self, *labels: str, value: float = 1.0) -> None:
         self._counter.inc(*labels, value=value)
@@ -76,6 +94,7 @@ membership_resync = _Counted(
     "pipeshub_membership_resync_total",
     "Post-write membership resyncs of first-index records, by outcome",
     ["outcome"],
+    sorted((o,) for o in RESYNC_OUTCOMES),
 )
 bump_failed = _Counted(
     "pipeshub_membership_seq_bump_failed_total",
@@ -86,12 +105,13 @@ refused_mark_writes = _Counted(
     "pipeshub_membership_refused_mark_total",
     "Writes of the refused mark after a refused bump, by result",
     ["result"],
+    sorted((r,) for r in MARK_RESULTS),
 )
 
 
-def metrics_snapshot() -> dict[str, list[list[Any]]]:
+def metrics_snapshot() -> dict[str, list[list[object]]]:
     """This process's totals of the three counters, as the operators' exporter takes them (``{name: [[labels], value], ...}``)."""
-    out: dict[str, list[list[Any]]] = {}
+    out: dict[str, list[list[object]]] = {}
     for name, counter in (
         ("pipeshub_membership_resync_total", membership_resync),
         ("pipeshub_membership_seq_bump_failed_total", bump_failed),
@@ -102,21 +122,17 @@ def metrics_snapshot() -> dict[str, list[list[Any]]]:
     return out
 
 
-_inprocess_logged = False
-
-
 def resync_skip_enabled() -> bool:
     """Whether a first-index run may open a token and skip its resync: ``VECTOR_MEMBERSHIP_RESYNC_SKIP`` says on, and the tokens are
     shared. With ``REDIS_MODE=inprocess`` they live in each process's own memory, so a bump made by another process (a second worker,
     ``scope_projection``) would never be seen: the skip is refused there, with a log line once."""
-    global _inprocess_logged
     if os.getenv(ENV_RESYNC_SKIP, "off").strip().lower() not in {"1", "true", "yes", "on"}:
         return False
     from app.services.redis.connection_provider_factory import default_redis_mode
 
     if default_redis_mode() == "inprocess":
-        if not _inprocess_logged:
-            _inprocess_logged = True
+        if not _wiring.inprocess_logged:
+            _wiring.inprocess_logged = True
             logger.warning("%s is on but REDIS_MODE=inprocess keeps the membership tokens per process: the skip stays off", ENV_RESYNC_SKIP)
         return False
     return True
@@ -153,12 +169,12 @@ class RedisMembershipSeq:
     """The key in Redis. Every command touches one key, so it runs on a cluster; a Redis that serves reads but refuses writes fails the
     open, the bump and the confirm (the confirm is a script that writes), which refuses the skip."""
 
-    def __init__(self, provider_for: Callable[[], Awaitable[Any]]) -> None:
+    def __init__(self, provider_for: Callable[[], Awaitable[IRedisConnectionProvider]]) -> None:
         # a client belongs to one event loop, and the provider is resolved from the stored Redis configuration, so both are asked each call
         self._provider_for = provider_for
 
     @staticmethod
-    def _key(provider: Any, vrid: str) -> str:
+    def _key(provider: IRedisConnectionProvider, vrid: str) -> str:
         return f"{provider.key_namespace}membership-token:{vrid}"
 
     async def open_token(self, vrid: str) -> str | None:
@@ -183,7 +199,7 @@ class RedisMembershipSeq:
 class PgMembershipSeq:
     """The key in ``pg_state`` (``REDIS_MODE=postgres``): each method is one statement (see ``PgState.mtoken_*``)."""
 
-    def __init__(self, state: Any = None) -> None:
+    def __init__(self, state: PgState | None = None) -> None:
         if state is None:
             from app.services.pg_state import PgState
 
@@ -201,18 +217,14 @@ class PgMembershipSeq:
         await self._state.mtoken_bump(sorted(set(vrids)), uuid.uuid4().hex)
 
 
-_config_service: Any = None
-
-
-def set_redis_config_source(config_service: Any) -> None:
+def set_redis_config_source(config_service: ConfigurationService | None) -> None:
     """Register where the Redis connection comes from: its stored configuration (host and credentials are kept there, not in the
     environment). Called with the mark writer, where a vector store is wired. There is no other way to find Redis: without a source
     registered, ``membership_seq()`` raises when Redis is the store."""
-    global _config_service
-    _config_service = config_service
+    _wiring.config_service = config_service
 
 
-def register(graph_provider: IGraphDBProvider | None, config_service: Any) -> None:
+def register(graph_provider: IGraphDBProvider | None, config_service: ConfigurationService | None) -> None:
     """The one wiring call: tell this process where the refused mark lives (the graph) and where Redis is configured. Every object that
     can reach a bump point calls it when it is built (``VectorStore`` and ``IndexingPipeline``), so a process that can bump has both."""
     # A later object built without one of them (a test double, a tool) must not undo what a good one registered: that would turn every
@@ -225,17 +237,22 @@ def register(graph_provider: IGraphDBProvider | None, config_service: Any) -> No
         set_redis_config_source(config_service)
 
 
+class MembershipFenceUnavailable(RuntimeError):
+    """A bump was refused and the refused mark could not be written either, so nothing tells a first-index run in flight that membership
+    is about to change. Raised before the write it would have fenced, only while the skip is on; the caller's own failure path retries."""
+
+
 class NoRedisConfigSource(RuntimeError):
     """A membership token store was asked for before any process wiring registered where Redis is configured."""
 
 
-async def _redis_provider(source: Any) -> Any:
+async def _redis_provider(source: ConfigurationService) -> IRedisConnectionProvider:
     from app.services.redis.config import RedisConnectionConfig
     from app.services.redis.connection_provider_factory import (
         get_prepared_redis_provider,
     )
 
-    return await get_prepared_redis_provider(RedisConnectionConfig.from_redis_config(await source.get_redis_config()))
+    return await get_prepared_redis_provider(RedisConnectionConfig.from_redis_config(await source.get_redis_config(raise_on_error=True)))
 
 
 def membership_seq() -> MembershipSeqStore:
@@ -245,28 +262,23 @@ def membership_seq() -> MembershipSeqStore:
 
     if uses_pg_state():
         return PgMembershipSeq()
-    source = _config_service
+    source = _wiring.config_service
     if source is None:
         raise NoRedisConfigSource("no Redis configuration source is registered for the membership token store")
     return RedisMembershipSeq(lambda: _redis_provider(source))
 
 
 # ---- the refused mark -----------------------------------------------------------------------------------------------------------
-_graph: IGraphDBProvider | None = None
-_no_writer_logged = False
-
-
 def set_refused_mark_writer(graph_provider: IGraphDBProvider | None) -> None:
     """Register the graph provider that stores the refused mark. Called where a vector store is wired to its graph provider, so every
     process that can run a bump point has one."""
-    global _graph
-    _graph = graph_provider
+    _wiring.graph = graph_provider
 
 
 async def refused_mark() -> str | None:
     """The current refused mark (a key seek on the primary), or None when no mark was ever written. Raises on a read error, which the
     caller treats as "no skip"."""
-    graph = _graph
+    graph = _wiring.graph
     if graph is None:
         raise RuntimeError("no refused-mark graph provider is registered")
     doc = await graph.get_document(REFUSED_MARK_ID, CollectionNames.SYNC_POINTS.value, raise_on_error=True)
@@ -277,17 +289,17 @@ async def refused_mark() -> str | None:
 async def write_refused_mark() -> str | None:
     """Write a fresh uuid as the mark (one write, however many virtual records the refused bump named). Returns it, or None when the
     write did not land; it never raises."""
-    global _no_writer_logged
-    graph = _graph
+    graph = _wiring.graph
     if graph is None:
-        if not _no_writer_logged:
-            _no_writer_logged = True
+        if not _wiring.no_writer_logged:
+            _wiring.no_writer_logged = True
             logger.error("A membership token bump was refused and no refused-mark writer is registered: skips of in-flight records are not stopped")
         refused_mark_writes.inc("failed")
         return None
     mark = uuid.uuid4().hex
     try:
-        ok = await graph.batch_upsert_nodes([{"id": REFUSED_MARK_ID, "mark": mark}], CollectionNames.SYNC_POINTS.value)
+        async with asyncio.timeout(MARK_READ_TIMEOUT_S):
+            ok = await graph.batch_upsert_nodes([{"id": REFUSED_MARK_ID, "mark": mark}], CollectionNames.SYNC_POINTS.value)
     except Exception as exc:
         logger.error("The membership refused mark was not written: %s", type(exc).__name__)
         refused_mark_writes.inc("failed")
@@ -306,7 +318,8 @@ _sent: ContextVar[set[str] | None] = ContextVar("membership_bumps_sent", default
 
 
 async def _publish(vrids: list[str], orgs: Sequence[str] | None) -> None:
-    """Two tries of 0.5 s; if the store does not take it, count it and write the refused mark. Never raises (but for cancellation)."""
+    """Two tries of 0.5 s; if the store does not take it, count it and write the refused mark. Raises only ``MembershipFenceUnavailable``
+    (with the skip on, when the mark could not be written either) and cancellation."""
     for attempt in range(BUMP_TRIES):
         try:
             async with asyncio.timeout(STORE_CALL_TIMEOUT_S):
@@ -321,11 +334,16 @@ async def _publish(vrids: list[str], orgs: Sequence[str] | None) -> None:
         # a graph that keeps its nodes per organisation holds one mark per org: the one of each org whose points are written
         from app.core.org_context import for_org
 
+        written = []
         for org in orgs:
             with for_org(org, job="membership_refused_mark"):
-                await write_refused_mark()
+                written.append(await write_refused_mark())
     else:
-        await write_refused_mark()
+        written = [await write_refused_mark()]
+    if resync_skip_enabled() and not all(written):
+        # Both fences failed: a run that opened before this change could still pass both skip checks. With the skip on the write does not
+        # go ahead unfenced (with it off nothing reads either fence, and the write goes on as it always did).
+        raise MembershipFenceUnavailable("a membership token bump was refused and the refused mark was not written")
 
 
 @asynccontextmanager

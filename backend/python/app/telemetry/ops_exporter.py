@@ -1279,6 +1279,22 @@ class OpsExporter:
             server.server_close()
 
 
+def publish_counters_at_exit(service: str, metrics: Callable[[], dict[str, list[list[Any]]]]) -> bool:
+    """For a short-lived process with no exporter of its own (a command-line job that writes membership): when ``PIPESHUB_METRICS_ENABLED``
+    is on, write its counters as a snapshot and fold it into the container's carry at once, so the service's exporter counts them after
+    the job has gone. True when they were published."""
+    if os.environ.get("PIPESHUB_METRICS_ENABLED", "").strip().lower() not in ("1", "true", "yes", "on"):
+        return False
+    run_dir = Path(os.environ.get("PIPESHUB_RUN_DIR", DEFAULT_RUN_DIR))
+    writer = SnapshotWriter(run_dir, service, lambda: ({}, metrics()))
+    if not writer.write():
+        return False
+    writer.retire()
+    with contextlib.suppress(Exception):
+        SignalCollector(run_dir).retire(writer.path)
+    return True
+
+
 def exporter_from_env(governor: ResourceGovernor, service: str, identity: Callable[[], Mapping[str, Any]] | None = None) -> OpsExporter | None:
     """An exporter for *governor* when ``PIPESHUB_METRICS_ENABLED`` is true, else ``None`` (the default).
 

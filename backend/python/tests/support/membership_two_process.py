@@ -7,6 +7,7 @@ skips when it must not, and that every point ends at what the graph says.
 
 The graph, the point map and the mark live in a ``multiprocessing.Manager`` so both processes see them; the point map has a per-call
 delay so the interleavings are real."""
+# ruff: noqa: ANN401
 from __future__ import annotations
 
 import asyncio

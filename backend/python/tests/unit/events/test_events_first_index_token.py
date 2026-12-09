@@ -4,8 +4,10 @@ Driven through ``EventProcessor.on_event`` with spies: the refused mark is read 
 only then does the first write that names the vrid happen. Runs that are not a first index (a stored vrid, a marker, a reindex, an
 update, a twin, a resume) open nothing; with the skip off nothing is read or opened at all."""
 
+# ruff: noqa: ANN202, ANN401
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -215,10 +217,8 @@ async def test_a_pdf_whose_page_count_is_measured_late_is_a_deferred_run_and_ope
     ep._gate_page_limit = AsyncMock(return_value=SimpleNamespace(
         settled=False, md5=None, skip_over_limit_twins=False, late_check=AsyncMock(return_value=False) if late_check else None, inspected=None,
     ))
-    try:
+    with contextlib.suppress(Exception):  # what follows the mint is not under test
         await _drain(ep.on_event(event))
-    except Exception:
-        pass
     assert calls and calls[0]["deferred"] is deferred, calls
     if deferred:
         assert "open" not in spied.order

@@ -922,6 +922,18 @@ async def _resync_may_be_skipped(
     if not _bound_state_unchanged(expected, state, collections, scope, org_id, vrid, written_collection):
         count("differs")
         return False
+    # The token first, the mark after it: a refused bump anywhere moves the mark before its writer writes anything, so a mark that still
+    # equals the one this run read, read after the confirm, means no refused bump landed before the decision. (Read before the confirm,
+    # a refused bump could land between the two reads.)
+    try:
+        async with asyncio.timeout(membership_seq.STORE_CALL_TIMEOUT_S):
+            confirmed = await membership_seq.membership_seq().confirm_token(vrid, expected.sync_token)
+    except Exception:
+        count("store_unknown")
+        return False
+    if not confirmed:
+        count("changed")
+        return False
     try:
         async with asyncio.timeout(membership_seq.MARK_READ_TIMEOUT_S):
             current = await membership_seq.refused_mark()
@@ -933,15 +945,6 @@ async def _resync_may_be_skipped(
         return False
     if current is None or current != expected.refused_mark:
         count("refused_mark")
-        return False
-    try:
-        async with asyncio.timeout(membership_seq.STORE_CALL_TIMEOUT_S):
-            confirmed = await membership_seq.membership_seq().confirm_token(vrid, expected.sync_token)
-    except Exception:
-        count("store_unknown")
-        return False
-    if not confirmed:
-        count("changed")
         return False
     count("skipped")
     if logger is not None:

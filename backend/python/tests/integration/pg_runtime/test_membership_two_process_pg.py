@@ -1,5 +1,6 @@
 """The two-process schedules of ``tests/integration/coordination/test_membership_two_process.py`` with the token in PostgreSQL
 (``REDIS_MODE=postgres``): the same cases, the key in ``platform.kv_entries``."""
+# ruff: noqa: ANN201
 from __future__ import annotations
 
 import os

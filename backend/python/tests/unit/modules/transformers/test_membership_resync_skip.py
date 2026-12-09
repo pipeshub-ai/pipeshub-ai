@@ -4,6 +4,7 @@ Drives the real ``sync_vector_membership`` (and ``VectorStore._resync_membership
 store, an in-memory token store and an in-memory refused-mark graph. A skip writes nothing and sends no bump; every doubt writes, with
 exactly one bump."""
 
+# ruff: noqa: ANN401
 from __future__ import annotations
 
 import asyncio

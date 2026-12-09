@@ -493,9 +493,9 @@ def _membership_seq_is_per_test(monkeypatch: pytest.MonkeyPatch) -> Iterator[Non
 
     store = InMemoryMembershipSeq()
     monkeypatch.setattr(membership_seq, "membership_seq", lambda: store)
-    monkeypatch.setattr(membership_seq, "_graph", None)
-    monkeypatch.setattr(membership_seq, "_config_service", None)
-    monkeypatch.setattr(membership_seq, "_no_writer_logged", False)
+    monkeypatch.setattr(membership_seq._wiring, "graph", None)
+    monkeypatch.setattr(membership_seq._wiring, "config_service", None)
+    monkeypatch.setattr(membership_seq._wiring, "no_writer_logged", False)
     yield
 
 

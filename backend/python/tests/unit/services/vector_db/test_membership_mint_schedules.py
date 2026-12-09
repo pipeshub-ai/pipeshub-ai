@@ -9,6 +9,7 @@ the process is older than the bumps, duplicate bumps; and store events: the key 
 faults of the first list are residuals the design states; every other world must give no bad skip.
 
 The seeds are fixed (``MEMBERSHIP_SCHEDULE_SEED``, ``MEMBERSHIP_SCHEDULE_WORLDS`` override them), so a failure reproduces."""
+# ruff: noqa: ANN202, ANN401
 from __future__ import annotations
 
 import asyncio

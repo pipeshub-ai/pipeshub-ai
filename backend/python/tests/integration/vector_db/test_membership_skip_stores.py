@@ -2,6 +2,7 @@
 while the record was being written still lands (``QA_STORES=memory,qdrant,redis,opensearch``).
 
 The graph is a stand-in that serves one record and the refused mark; the token store is the in-memory one. The store under test is real."""
+# ruff: noqa: ANN202, ANN401, F401, F811
 from __future__ import annotations
 
 import os
@@ -12,7 +13,7 @@ import pytest
 
 from app.modules.indexing.embed_resume import end_attempt, mark_fresh_vrid
 from app.services.vector_db import membership_seq as seq
-from tests.integration.vector_db.test_pointed_blocks_stores import (  # noqa: F401  (store_svc is a fixture)
+from tests.integration.vector_db.test_pointed_blocks_stores import (
     container,
     drop_col,
     make_col,
@@ -116,7 +117,7 @@ async def _index_first(svc: Any, col: str, graph: _Graph, *, change_during_write
     return calls
 
 
-async def test_a_first_index_that_changed_nothing_rewrites_no_membership(store_svc: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+async def test_a_first_index_that_changed_nothing_rewrites_no_membership(store_svc: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     outcomes = RecordingCounter()
     monkeypatch.setattr(seq, "membership_resync", outcomes)
     svc, col = store_svc, await make_col(store_svc)
@@ -132,7 +133,7 @@ async def test_a_first_index_that_changed_nothing_rewrites_no_membership(store_s
 
 @pytest.mark.parametrize("skip", ["on", "off"])
 async def test_a_membership_change_made_during_the_write_still_lands(
-    store_svc: Any, monkeypatch: pytest.MonkeyPatch, skip: str  # noqa: F811
+    store_svc: Any, monkeypatch: pytest.MonkeyPatch, skip: str
 ) -> None:
     """With the skip off this is today's resync, so a store that fails it fails it with or without the token. On OpenSearch it needs the
     refresh before an update-by-query (a separate fix; this arm fails without it)."""
@@ -147,7 +148,7 @@ async def test_a_membership_change_made_during_the_write_still_lands(
         await drop_col(svc, col)
 
 
-async def test_with_the_skip_off_the_first_index_resyncs_as_before(store_svc: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+async def test_with_the_skip_off_the_first_index_resyncs_as_before(store_svc: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(seq.ENV_RESYNC_SKIP, "off")
     svc, col = store_svc, await make_col(store_svc)
     try:

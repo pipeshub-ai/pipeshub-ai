@@ -5,12 +5,14 @@ they need none; a new writer fails it until it is bumped or listed. Behaviour te
 ``VectorStore.apply`` (before the rekey and the kept-point refresh), the decline paths of the sync, the batch write, the rewrite job's
 batches, and that no flag gates any of it."""
 
+# ruff: noqa: ANN401
 from __future__ import annotations
 
 import ast
+import functools
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -24,6 +26,9 @@ from app.services.vector_db.membership import (
     write_membership_batch_locked,
 )
 from app.services.vector_db.scope_rewrite import ScopeRewriteJob
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 APP = Path(__file__).resolve().parents[4] / "app"
 WRITERS = {"set_payload", "update_payloads_by_ids", "update_payload_by_ids", "overwrite_payload", "swap_array_value"}
@@ -64,17 +69,29 @@ def _app_files() -> list[Path]:
     return [p for p in APP.rglob("*.py") if not str(p.relative_to(root)).startswith(ADAPTER_DIRS)]
 
 
+@functools.cache
+def _texts() -> dict[str, str]:
+    """Every file of the walk, read once: (path relative to backend/python) -> source."""
+    return {str(p.relative_to(APP.parent)): p.read_text(encoding="utf-8-sig") for p in _app_files()}
+
+
+def _parsed_files_naming(*needles: str) -> Iterator[tuple[str, ast.Module]]:
+    """The files whose source names one of ``needles`` (a substring check first: parsing every file of ``app/`` is what made the walks slow)."""
+    for rel, text in _texts().items():
+        if any(n in text for n in needles):
+            yield rel, ast.parse(text)
+
+
 def test_the_walk_sees_the_app_tree() -> None:
     assert (APP / "services" / "vector_db" / "membership.py").is_file() and len(_app_files()) > 500
 
 
 def test_every_payload_writer_is_bumped_or_listed() -> None:
     unbumped: list[str] = []
-    for path in _app_files():
-        rel = str(path.relative_to(APP.parent))
+    for rel, tree in _parsed_files_naming(*WRITERS):
         if rel in NO_BUMP_NEEDED:
             continue
-        for call, bumped in _writer_calls(ast.parse(path.read_text(encoding="utf-8-sig"))):
+        for call, bumped in _writer_calls(tree):
             if not bumped:
                 unbumped.append(f"{rel}:{call.lineno} {call.func.attr}")  # type: ignore[attr-defined]
     assert not unbumped, "payload writes outside a bump_before_write block:\n" + "\n".join(unbumped)
@@ -113,7 +130,7 @@ def test_every_vector_store_registers_the_refused_mark_writer() -> None:
     graph = MagicMock()
     seq.set_refused_mark_writer(None)
     VectorStore(MagicMock(), MagicMock(), graph, MagicMock(), MagicMock())
-    assert seq._graph is graph
+    assert seq._wiring.graph is graph
 
 
 # ---- order -------------------------------------------------------------------------------------------------------------------------
@@ -279,7 +296,7 @@ async def test_no_flag_gates_a_bump(monkeypatch: pytest.MonkeyPatch) -> None:
 
 # ---- every process that can reach a bump point has a config source and a mark writer --------------------------------------------------
 def _registered(graph: object, config: object) -> None:
-    assert seq._graph is graph and seq._config_service is config
+    assert seq._wiring.graph is graph and seq._wiring.config_service is config
 
 
 def test_a_vector_store_registers_the_graph_and_the_config_source() -> None:
@@ -320,15 +337,14 @@ def test_the_entry_points_that_reach_bump_points_get_their_vector_db_from_the_pi
 
 def test_nothing_that_can_bump_is_built_without_a_pipeline_or_a_store() -> None:
     """Every constructor of a scope job or sweep outside ``app/services/vector_db`` passes ``pipeline.vector_db_service``."""
-    offenders: list[str] = []
-    for path in _app_files():
-        rel = str(path.relative_to(APP.parent))
-        if rel.startswith("app/services/vector_db/"):
-            continue
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"ScopeRewriteJob", "ScopeSweep", "ScopeBackfill"}:
-                if "pipeline.vector_db_service" not in ast.unparse(node):
-                    offenders.append(f"{rel}:{node.lineno}")
+    offenders = [
+        f"{rel}:{node.lineno}"
+        for rel, tree in _parsed_files_naming("ScopeRewriteJob", "ScopeSweep", "ScopeBackfill")
+        if not rel.startswith("app/services/vector_db/")
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"ScopeRewriteJob", "ScopeSweep", "ScopeBackfill"}
+        and "pipeline.vector_db_service" not in ast.unparse(node)
+    ]
     assert not offenders, offenders
 
 
@@ -411,9 +427,7 @@ def _enclosing_functions(tree: ast.AST) -> dict[ast.AST, str]:
 
 def test_every_upsert_site_is_known() -> None:
     found: set[tuple[str, str]] = set()
-    for path in _app_files():
-        rel = str(path.relative_to(APP.parent))
-        tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+    for rel, tree in _parsed_files_naming("upsert_points"):
         owner = _enclosing_functions(tree)
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "upsert_points":

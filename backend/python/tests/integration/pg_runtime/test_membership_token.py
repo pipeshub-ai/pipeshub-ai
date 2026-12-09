@@ -8,6 +8,7 @@ import asyncio
 
 import pytest
 
+from app.core.db.errors import DbError
 from app.services import pg_state
 from app.services.pg_runtime import RuntimeDb
 from app.services.pg_state import PgState
@@ -63,11 +64,11 @@ async def test_a_read_only_session_fails_the_confirm(runtime, uid, monkeypatch) 
     vrid = f"v-{uid}"
     await state.mtoken_open(vrid, "t", 60)
 
-    async def read_only(*, write: bool = True):
+    async def read_only(*, write: bool = True):  # noqa: ANN202
         return (await runtime.db()).runtime_uow(write=False)
 
     monkeypatch.setattr(state, "_tx", read_only)
-    with pytest.raises(Exception):
+    with pytest.raises(DbError):
         await state.mtoken_confirm(vrid, "b:t")
 
 
