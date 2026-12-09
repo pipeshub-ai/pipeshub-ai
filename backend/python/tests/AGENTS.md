@@ -32,11 +32,12 @@ flowchart LR
 | `support/log_capture.py` | `assert_not_logged`, `assert_text_free`, `failure_line`, `assert_not_logged_mock` |
 | `support/graph_read_errors.py` | Graph errors whose text carries a host, a query and content, and their `SENTINELS` |
 | `support/eventually.py` | `until(predicate)` and `done_without_waiting(coro)`: wait without a fixed sleep |
+| `support/page_ocr_model.py`, `support/page_ocr_fixtures.py` | A configured multimodal model whose answer per page a test chooses (`ai_config`, `fake_vlm`), and the PDFs with pages without a text layer that the page OCR tests and the cost job use |
 | `support/` (the rest) | Shared fakes and worlds: graph, vector, Redis, Kafka, config, LLM server, storage |
 | `hang_dump.py` | Keeps the `faulthandler_timeout` stack dump armed through a failed test's teardown |
 | `unit/core/test_org_context_guards.py`, `org_context_baseline.json` | Per-file ratchet over all of `app/`: direct org reads and bare `create_task` |
 | `unit/schema/` | Schema parity and no-new-field checks across the graph backends |
-| `unit/test_sys_modules_guard.py`, `unit/test_log_capture_support.py`, `unit/test_fresh_module.py` | Tests of the helpers above |
+| `unit/test_sys_modules_guard.py`, `unit/test_log_capture_support.py`, `unit/test_fresh_module.py`, `unit/test_page_ocr_model_support.py`, `unit/modules/parsers/test_page_ocr_fixtures.py` | Tests of the helpers above |
 | `integration/` | Real services; each folder's tests skip when their service is missing |
 | `permissions/`, `perf/`, `evals/` | Permission conformance (`permission-conformance.yml`), benchmarks (`perf-*.yml`), answer-quality evals (`evals/README.md`) |
 

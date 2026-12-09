@@ -189,6 +189,7 @@ from app.services.vector_db.strategy import (
     RecordContext,
     resolve_write_collection_name,
 )
+from app.telemetry.modules.page_ocr_metrics import PARSE_NOTE_WRITE_FAILED
 from app.utils.cpu_offload import offload_if_large
 from app.utils.error_class import log_failure
 from app.utils.file_signatures import SIGNATURE_BYTES, match_metadata_file_signature
@@ -264,6 +265,20 @@ def _parsed_like(twin: dict[str, Any]) -> dict[str, str]:
     """A duplicate shares its twin's parse, so it takes a finished twin's parsing status."""
     status = twin.get("parsingStatus")
     return {"parsingStatus": status} if status in _PARSE_DONE else {}
+
+
+def _parse_note_like(twin: Mapping[str, Any], doc: Mapping[str, Any]) -> dict[str, str | None]:
+    """A copy of a finished twin says what its twin's parse says about how the file was read (pages not read, read as text).
+
+    The twin's parse note is copied; with none on the twin, a parse note the copy kept from an earlier parse of its own is
+    cleared. Any other note on the copy stays.
+    """
+    note = twin.get(INDEXING_NOTE_FIELD)
+    if is_clearable_parse_note(note):
+        return {INDEXING_NOTE_FIELD: note}
+    if is_clearable_parse_note(doc.get(INDEXING_NOTE_FIELD)):
+        return {INDEXING_NOTE_FIELD: None}
+    return {}
 
 
 def _is_meaningful_block_data(data: Any) -> bool:  # noqa: ANN401 - a block's data is any JSON value
@@ -978,6 +993,10 @@ class EventProcessor:
                     return
             except Exception as error:  # fall back to the plain write
                 self.logger.warning("Could not record the page count of %s with its status: %s", record_id, error)
+            if note is not None:
+                # The conditional write did not land, so this parse's note is not on the record; the next indexing writes it again.
+                PARSE_NOTE_WRITE_FAILED.inc("service")
+                self.logger.warning("parse.note_write_failed", extra={"record_id": record_id, "where": "service"})
             fields.pop(INDEXING_NOTE_FIELD, None)
         await self.update_record_fields(record_doc, fields)
 
@@ -1271,7 +1290,10 @@ class EventProcessor:
 
         Documents are searchable after step 2 regardless of what classification does.
         """
-        from app.events.processor import convert_record_dict_to_record
+        from app.events.processor import (
+            convert_record_dict_to_record,
+            stamp_parse_outcome,
+        )
         from app.modules.transformers.transformer import (
             TransformContext,
         )
@@ -1387,6 +1409,8 @@ class EventProcessor:
                 **cleared_fields(),
                 "extractionStatus": ProgressStatus.NOT_STARTED.value,
                 "isDirty": False,
+                # Nothing was read by OCR into an empty copy, whatever an earlier parse of this record was.
+                "isVLMOcrProcessed": False,
             }
             swap_run = None if store_only else keep_old_copy.current_swap(record_id, virtual_record_id)
             swap_committer = getattr(self.sink_orchestrator or getattr(self.processor, "sink_orchestrator", None), "swap", None)
@@ -1427,6 +1451,8 @@ class EventProcessor:
         record.block_containers = block_container
         record.virtual_record_id = virtual_record_id
         record.org_id = org_id
+        # Read whole by OCR only when the parsing service says its OCR parser did; page OCR on a text PDF is not that.
+        stamp_parse_outcome(record, whole_document_ocr=bool((parse_result.metadata or {}).get("ocr_provider")))
 
         ctx = TransformContext(
             record=record,
@@ -2617,6 +2643,9 @@ class EventProcessor:
                         **_parsed_like(twin),
                         "processingStartedAt": None,
                         "lastIndexTimestamp": indexed_at,
+                        # The copy was read the way its twin was.
+                        "isVLMOcrProcessed": twin.get("isVLMOcrProcessed") is True,
+                        **_parse_note_like(twin, doc),
                         # EMPTY duplicates never ran extraction, so this can be
                         # missing/None on the source record — don't propagate None.
                         "extractionStatus": (
