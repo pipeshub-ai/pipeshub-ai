@@ -415,6 +415,9 @@ async def test_a_membership_change_while_the_summary_is_embedded_does_not_leave_
         loaded.graph.stamps.node_map = {
             **nodes, **{i: replace(n, rule="RESTRICTED", granted=True) for i, n in nodes.items() if n.kind == "record" and n.vrid == v}}
         payload = vector_point_payload({"orgId": ORG, "virtualRecordId": v}, "summary")  # the stamp bound before the change
+        # What the write binds is checked here, before the resync below can overwrite it: an empty or another record's membership
+        # would otherwise be repaired by the resync and go unnoticed.
+        assert ScopeFields.from_payload(payload) == before
         await vdb.upsert_points(COLL, [VectorPoint(id="summary-point", dense_vector=[0.0] * 8, payload={**payload, "metadata": {"orgId": ORG, "virtualRecordId": v}})])
 
     store = await _summary_store(vdb, loaded, embed_and_write)
