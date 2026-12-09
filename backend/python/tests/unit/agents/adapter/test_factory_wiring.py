@@ -652,3 +652,40 @@ class TestOneBuildLinePerTurn:
         assert [n for n in agent.spec.tool_names if n.endswith("_agent")] == ["coding_agent"]
         builds = [log_record_fields(r) for r in caplog.records if r.getMessage() == "agent.build.end"]
         assert [b["domain_agents"] for b in builds] == [1]
+
+
+class TestAPrivateTurnsWindow:
+    """Whatever window a caller passes (a saved agent passes the model's stored context length), a Private turn's
+    model is shaped for its profile's window; Cloud keeps the caller's."""
+
+    @staticmethod
+    def _profile(mode: str):  # noqa: ANN205
+        from app.agents.chat_modes.private_mode import ChatProfile
+        from app.ai_mode.budget import STARTING_BUDGETS
+        from app.ai_mode.contract import load_contract
+        from app.ai_mode.resolver import ResolvedMode
+
+        import dataclasses
+
+        contract = load_contract()
+        budget = STARTING_BUDGETS[mode]
+        if budget.max_prompt_tokens is None:  # gpu_large: the endpoint probe sets it (an 8K slot here)
+            budget = dataclasses.replace(budget, max_prompt_tokens=6_000, max_output_tokens=2_000)
+        return ChatProfile(
+            ResolvedMode(mode, contract.policy(mode), "stored", False, None, contract.version, {}), budget,
+        )
+
+    @pytest.mark.parametrize("mode", ["cpu", "gpu_small", "gpu_large"])
+    def test_a_stored_window_larger_than_the_budget_is_capped(self, mode: str) -> None:
+        from app.agents.agent_loop.factory import _turn_window
+
+        profile = self._profile(mode)
+        assert _turn_window(profile, 131_072, 131_072) == profile.window(131_072) < 131_072
+        assert _turn_window(profile, None, 131_072) == profile.window(131_072)
+
+    def test_cloud_keeps_the_callers_window(self) -> None:
+        from app.agents.agent_loop.factory import _turn_window
+        from app.agents.chat_modes.private_mode import CLOUD_PROFILE
+
+        assert _turn_window(CLOUD_PROFILE, 131_072, 64_000) == 131_072
+        assert _turn_window(CLOUD_PROFILE, None, 64_000) is None
