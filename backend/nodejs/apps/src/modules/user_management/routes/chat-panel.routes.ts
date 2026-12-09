@@ -1,6 +1,7 @@
 import { NextFunction, Response, Router } from 'express';
 import { Container } from 'inversify';
 import { z } from 'zod';
+import { currentOrgContext } from '../../../libs/context/orgContext';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
@@ -57,7 +58,7 @@ export function addChatPanelRoutes(router: Router, container: Container): void {
           .json(
             await work(
               kv,
-              String(req.user?.orgId),
+              String(currentOrgContext().orgId),
               String(req.user?.userId),
               req.body,
             ),

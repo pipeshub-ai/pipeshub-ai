@@ -3,6 +3,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import { Container } from 'inversify'
 import { createUserRouter } from '../../../../src/modules/user_management/routes/users.routes'
+import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext'
 
 /** A key-value store in a Map, with the KeyValueStoreService calls the preference makes; like it, strings only. */
 function fakeKv() {
@@ -51,7 +52,10 @@ describe('GET/PATCH /users/me/chat-panel', () => {
     const stack = route(method)
     const res: any = { status: sinon.stub().returnsThis(), json: sinon.stub().returnsThis() }
     const next = sinon.stub()
-    await stack[stack.length - 1].handle({ user: { orgId, userId }, body }, res, next)
+    // authenticate binds the caller's org; the handler reads it from there.
+    await runWithOrgContext(makeOrgContext({ orgId, userId, kind: 'user', source: 'test' }), () =>
+      stack[stack.length - 1].handle({ user: { orgId, userId }, body }, res, next),
+    )
     expect(next.called, String(next.firstCall?.args[0])).to.be.false
     return res.json.firstCall.args[0]
   }
