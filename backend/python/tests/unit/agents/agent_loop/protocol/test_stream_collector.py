@@ -306,7 +306,9 @@ class TestRunDeadline:
         with caplog.at_level(logging.WARNING, logger="app.agents.agent_loop.protocol.stream_collector"):
             await asyncio.wait_for(collect_stream_outcome(stream, deadline_s=0.05), timeout=5)
 
-        assert [r for r in caplog.records if "chat.run_deadline" in r.getMessage()]
+        records = [r for r in caplog.records if r.getMessage() == "chat.run_deadline"]
+        assert len(records) == 1
+        assert (records[0].deadline_s, records[0].answered, records[0].failed) == (0.05, False, False)
 
     async def test_a_timeout_raised_by_the_stream_itself_is_not_the_deadline(self) -> None:
         class _Raises(_Stream):
