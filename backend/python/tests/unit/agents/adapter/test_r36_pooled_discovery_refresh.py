@@ -18,17 +18,18 @@ import pytest
 from app.agents.agent_loop.mcp_session import MCPSessionManager
 from app.agents.agent_loop.mcp_tool_loader import MCPToolProvider
 from app.agents.mcp.errors import MCPHttpStatusError
+from tests.support.in_memory_config import InMemoryConfigService
 
 LISTED: tuple[Any, Any, Any] = (["tool"], None, None)
 
 
 def _server(auth_mode: str = "oauth") -> SimpleNamespace:
-    return SimpleNamespace(instance_id="inst-1", name="oa", owner_id="u-1", instance={"authMode": auth_mode},
+    return SimpleNamespace(instance_id="inst-1", name="oa", owner_id="u-1", instance={"_id": "inst-1", "authMode": auth_mode},
                            auth={"oauthTokens": {"access_token": "old"}}, replaced_auth=[])
 
 
 def _manager() -> MCPSessionManager:
-    context = SimpleNamespace(logger=None, tool_state={}, config_service=object(), org_id="org-1")
+    context = SimpleNamespace(logger=None, tool_state={}, config_service=InMemoryConfigService(), org_id="org-1")
     return MCPSessionManager(context)  # type: ignore[arg-type]
 
 

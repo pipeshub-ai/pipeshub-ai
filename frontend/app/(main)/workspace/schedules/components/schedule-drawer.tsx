@@ -781,7 +781,8 @@ function AgentPicker({
       </Text>
       <Select.Root value={value} onValueChange={onChange}>
         <Select.Trigger aria-labelledby={`${id}-agent-label`} />
-        <Select.Content container={container}>
+        {/* popper: the default item-aligned mode places the menu against the window, not the drawer it is portaled into. */}
+        <Select.Content position="popper" container={container}>
           <Select.Item value={ASSISTANT}>{t('schedules.assistant')}</Select.Item>
           {agents.map((agent) => (
             <Select.Item key={agent.id} value={agent.id}>

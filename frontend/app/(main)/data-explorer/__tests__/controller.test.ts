@@ -155,6 +155,35 @@ describe('ExplorerController', () => {
     expect(lost).toHaveBeenCalled();
   });
 
+  it('a second double click collapses what the expansion brought, its group pages too', async () => {
+    const { c } = make();
+    await c.open('records', 'r1');
+    await c.toggle('records/r1');
+    const gid = groupId('records/r1', 'permission', 'in');
+    await c.expandGroup(gid);
+    expect(c.getSnapshot().counts.nodes).toBe(102);
+    await c.toggle('records/r1');
+    expect(c.graph.order).toBe(1);                           // only r1 is left
+    expect(c.getSnapshot().groups).toEqual({});
+    await c.toggle('records/r1');                            // and a third expands again
+    expect(c.graph.hasNode('files/f1')).toBe(true);
+  });
+
+  it('collapsing keeps what was in view before and what links elsewhere', async () => {
+    const { c } = make();
+    await c.search('users', undefined, 10);                  // u000..u009 were there first
+    await c.open('records', 'r1');
+    await c.expand('records/r1');
+    await c.expandGroup(groupId('records/r1', 'permission', 'in'));
+    addPage(c.graph, [node('teams', 't1')], [{ id: 'm', collection: 'member', from: 'users/u050', to: 'teams/t1', props: {} }]);
+    c.collapse('records/r1');
+    expect(c.graph.hasNode('users/u000')).toBe(true);
+    expect(c.graph.hasNode('users/u050')).toBe(true);        // also a member of t1
+    expect(c.graph.hasNode('users/u051')).toBe(false);
+    expect(c.graph.hasNode('files/f1')).toBe(false);
+    expect(c.getSnapshot().counts.nodes).toBe(13);           // r1, t1, u050 and the ten searched
+  });
+
   it('hides nodes and the groups left without an anchor', async () => {
     const { c } = make();
     await c.open('records', 'r1');

@@ -52,7 +52,7 @@ async def _shared_vrid_update(count: object, pages: int) -> World:
     world.inspected(pages)
     # Another record holds the same virtual record id, so an update would isolate this one under a new id.
     world.gp.get_records_by_virtual_record_id = AsyncMock(return_value=[{"id": "rec-1"}, {"id": "rec-2"}])
-    world.rewrite = world.stack.enter_context(patch.object(world.ep, "_rewrite_or_delete_vrid_vectors", new_callable=AsyncMock))
+    world.rewrite = world.stack.enter_context(patch.object(world.ep, "_release_abandoned_vrid", new_callable=AsyncMock))
     await world.run(event_type=UPDATE)
     return world
 
@@ -74,7 +74,7 @@ async def test_a_file_within_the_limit_after_a_count_outage_still_takes_the_norm
     world = await _shared_vrid_update(count, 20)
     assert world.indexed
     assert world.graph.record["virtualRecordId"] != VRID
-    world.rewrite.assert_awaited_once_with(VRID)
+    world.rewrite.assert_awaited_once_with("org-1", VRID)
 
 
 @pytest.mark.asyncio
@@ -412,9 +412,8 @@ def _service_world(record: dict, *, shared: bool) -> tuple[World, dict]:
     if shared:
         world.gp.get_records_by_virtual_record_id = AsyncMock(return_value=[{"id": "rec-1"}, {"id": "rec-2"}])
     world.rewrite = world.stack.enter_context(
-        patch.object(world.ep, "_rewrite_or_delete_vrid_vectors", new_callable=AsyncMock)
+        patch.object(world.ep, "_release_abandoned_vrid", new_callable=AsyncMock)
     )
-    world.cleanup = world.stack.enter_context(patch.object(world.ep, "_spawn_abandoned_vrid_cleanup"))
     seen: dict = {}
 
     async def fake(**kwargs: object):  # noqa: ANN202 - stands in for the parsing service: it reports 600 pages
@@ -440,7 +439,6 @@ async def test_a_service_keep_on_a_shared_virtual_record_id_never_leaves_it() ->
     assert record["virtualRecordId"] == VRID and record["indexingStatus"] == COMPLETED
     assert record["indexingNote"] == PDF_PAGE_LIMIT_NOTE
     world.rewrite.assert_not_awaited()
-    world.cleanup.assert_not_called()
     world.unindex.assert_not_awaited()
 
 
@@ -473,7 +471,7 @@ async def test_a_service_keep_in_keep_old_copy_mode_stays_on_the_old_copy_and_dr
     assert not world.refused
     assert record["virtualRecordId"] == VRID and record["indexingStatus"] == COMPLETED
     assert PENDING_VIRTUAL_RECORD_ID not in record
-    assert world.cleanup.call_args.args[1] == "v-pending"
+    assert world.rewrite.await_args.args[1] == "v-pending"
 
 
 @pytest.mark.asyncio
@@ -482,10 +480,10 @@ async def test_an_early_keep_drops_the_pending_copy_an_earlier_attempt_named() -
 
     world = World(searchable(indexingStatus="QUEUED", **{PENDING_VIRTUAL_RECORD_ID: "v-pending"}))
     world.count(600)
-    cleanup = world.stack.enter_context(patch.object(world.ep, "_spawn_abandoned_vrid_cleanup"))
+    cleanup = world.stack.enter_context(patch.object(world.ep, "_release_abandoned_vrid", new_callable=AsyncMock))
     await world.run(UPDATE)
     assert PENDING_VIRTUAL_RECORD_ID not in world.graph.record
-    assert cleanup.call_args.args[1] == "v-pending"
+    assert cleanup.await_args.args[1] == "v-pending"
 
 
 @pytest.mark.asyncio
@@ -632,8 +630,7 @@ async def test_a_routing_recount_over_the_limit_keeps_a_keep_eligible_record_on_
     world.inspected(None)
     if shared:
         world.gp.get_records_by_virtual_record_id = AsyncMock(return_value=[{"id": "rec-1"}, {"id": "rec-2"}])
-    world.stack.enter_context(patch.object(world.ep, "_rewrite_or_delete_vrid_vectors", new_callable=AsyncMock))
-    world.stack.enter_context(patch.object(world.ep, "_spawn_abandoned_vrid_cleanup"))
+    world.stack.enter_context(patch.object(world.ep, "_release_abandoned_vrid", new_callable=AsyncMock))
     with patch("app.modules.parsers.pdf.page_count.count_pdf_pages", new=_counts(Unavailable(), Unavailable(), 600)):
         with patch("app.events.events.content_revision", return_value=REV):
             await world.run(UPDATE)
