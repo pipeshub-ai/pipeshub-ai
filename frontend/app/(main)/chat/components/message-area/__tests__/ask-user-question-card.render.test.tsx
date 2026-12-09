@@ -237,12 +237,14 @@ describe('AskUserQuestionCard', () => {
     expect(screen.getByRole('textbox').getAttribute('maxlength')).toBe('1000');
   });
 
-  it('gives every button in the action row the same 44 px height, centred on one line', () => {
+  it('gives every button in the action row the same size (44 px only on touch screens), centred on one line', () => {
     renderInTheme(<AskUserQuestionCard payload={payload()} initialAnswers={{}} status="pending" active onSubmit={vi.fn()} />);
 
     const names = ['Back', 'Skip all', 'Skip', 'Next'];
     for (const name of names) {
-      expect(screen.getByRole('button', { name }).style.minHeight, name).toBe('44px');
+      const button = screen.getByRole('button', { name });
+      expect(button.classList.contains('touch-size'), name).toBe(true);
+      expect(button.style.minHeight, name).toBe('');
     }
     const actions = screen.getByTestId('ask-card-actions');
     expect(actions.className).toContain('rt-r-ai-center');

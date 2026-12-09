@@ -15,7 +15,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useInteractionFocus } from '../../hooks/use-interaction-focus';
-import { activeCardStyle, TARGET } from './approval-card';
+import { activeCardStyle } from './approval-card';
 import { cardWords, groundingCardOf } from './grounding-card';
 import { isAskUserQuestionTool } from '../../utils/tool-display';
 import { useMinutesLeft } from './use-minutes-left';
@@ -1116,7 +1116,7 @@ export function AskUserQuestionCard({
         )}
 
         <Flex align="center" justify="between" gap="3" wrap="wrap">
-          <Button type="button" variant="soft" onClick={handleBack} disabled={step === 0 || sending} style={TARGET}>
+          <Button type="button" variant="soft" onClick={handleBack} disabled={step === 0 || sending} className="touch-size">
             {t('askUserQuestion.back')}
           </Button>
           {submitHeld ? (
@@ -1126,7 +1126,7 @@ export function AskUserQuestionCard({
           ) : null}
           <Flex align="center" gap="2" wrap="wrap" data-testid="ask-card-actions">
             {total > 1 ? (
-              <Button type="button" variant="outline" color="gray" onClick={handleSkipAll} disabled={sending || locked || held} style={TARGET}>
+              <Button type="button" variant="outline" color="gray" onClick={handleSkipAll} disabled={sending || locked || held} className="touch-size">
                 {t('askUserQuestion.skipAll')}
               </Button>
             ) : null}
@@ -1136,7 +1136,7 @@ export function AskUserQuestionCard({
               color="gray"
               onClick={handleSkip}
               disabled={sending || locked || (held && isLast)}
-              style={TARGET}
+              className="touch-size"
             >
               {t('askUserQuestion.skip')}
             </Button>
@@ -1145,7 +1145,7 @@ export function AskUserQuestionCard({
                 type="button"
                 onClick={handleContinue}
                 disabled={locked || !stepValid || sending}
-                style={TARGET}
+                className="touch-size"
               >
                 {t('askUserQuestion.next')}
               </Button>
@@ -1154,7 +1154,7 @@ export function AskUserQuestionCard({
                 type="button"
                 onClick={handleSubmit}
                 disabled={locked || held || !stepValid || sending}
-                style={TARGET}
+                className="touch-size"
               >
                 {t('askUserQuestion.submit')}
               </Button>
