@@ -1029,7 +1029,12 @@ export function ChatInput({
     () => (draftConvId ? { ...(repoSessionAgent ? { agentId: repoSessionAgent } : {}), sessionId: draftConvId } : null),
     [draftConvId, repoSessionAgent],
   );
-  const repoMenuEnabled = variant !== 'widget' && (activeConversationHarness === 'durable' || firstTurnOnHarness) && !notOwner;
+  // Never in a chat a build always runs on the classic chat: the harness would not serve it.
+  const repoMenuEnabled =
+    variant !== 'widget' &&
+    (activeConversationHarness === 'durable' || firstTurnOnHarness) &&
+    !notOwner &&
+    !composerInput.classicOnly;
   const repoMenu = useRepositoryMenu({
     enabled: repoMenuEnabled,
     session: repoSession,

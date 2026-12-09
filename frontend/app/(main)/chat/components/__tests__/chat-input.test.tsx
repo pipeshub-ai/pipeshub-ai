@@ -2782,19 +2782,40 @@ describe('CTL-7: the "New agent harness" switch in the + menu', () => {
     expect(screen.queryByTestId('harness-switch-hint')).toBeNull();
   });
 
-  it('is absent where a build says the chat always runs on the classic chat', () => {
-    useFeatureFlagsStore.setState({ agentHarness: ON });
-    const plain = chatSlots.useComposerInput;
-    const input = vi.spyOn(chatSlots, 'useComposerInput').mockImplementation((opts) => ({ ...plain(opts), classicOnly: true }));
-    try {
-      renderInput();
-      openPlusMenu();
-      expect(screen.getByText('Attach files')).toBeTruthy();
-      expect(harnessSwitch()).toBeNull();
-    } finally {
-      input.mockRestore();
-    }
-  });
+  for (const phone of [false, true]) {
+    it(`is absent where a build says the chat always runs on the classic chat, with every harness-only row${phone ? ', on a phone' : ''}`, () => {
+      useFeatureFlagsStore.setState({ agentHarness: ON });
+      // Agent mode: a new chat's first message goes to the harness, so the repository and run-gate rows are offered.
+      useChatStore.setState({ settings: { ...useChatStore.getState().settings, queryMode: 'agent' } });
+      device.isMobile = phone;
+      // On a phone the + opens its sheet on a tap.
+      const openMenu = () =>
+        phone ? fireEvent.click(screen.getByRole('button', { name: 'Attach files and capabilities' })) : openPlusMenu();
+      const harnessRows = () => [
+        harnessSwitch() !== null,
+        screen.queryByText('Work on a repository') !== null,
+        screen.queryByText('Dry run') !== null,
+        screen.queryByText('Approve plan first') !== null,
+        screen.queryByText('Check the result') !== null,
+      ];
+      // A new chat the harness will run offers them all, as a positive control.
+      const view = renderInput();
+      openMenu();
+      expect(harnessRows()).toEqual([true, true, true, true, true]);
+      view.unmount();
+      const plain = chatSlots.useComposerInput;
+      const input = vi.spyOn(chatSlots, 'useComposerInput').mockImplementation((opts) => ({ ...plain(opts), classicOnly: true }));
+      try {
+        renderInput();
+        openMenu();
+        expect(screen.getByText('Attach files')).toBeTruthy();
+        expect(harnessRows()).toEqual([false, false, false, false, false]);
+      } finally {
+        input.mockRestore();
+        device.isMobile = false;
+      }
+    });
+  }
 
   for (const answer of ['killSwitch', 'infraNotReady'] as const) {
     it(`${answer} + Labs on: stays, off and disabled, and says new runs are paused (ADR-OPS-08)`, () => {
