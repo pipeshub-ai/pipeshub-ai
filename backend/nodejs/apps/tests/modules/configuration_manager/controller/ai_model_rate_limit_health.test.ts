@@ -8,7 +8,6 @@ import * as encryptorModule from '../../../../src/libs/encryptor/encryptor'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { updateAIModelProvider } from '../../../../src/modules/configuration_manager/controller/cm_controller'
 import { isRateLimitOnlyUpdate } from '../../../../src/modules/configuration_manager/utils/ai-model-rate-limit'
-import { ConflictError } from '../../../../src/libs/errors/http.errors'
 import { AIModelsConfig } from '../../../../src/modules/configuration_manager/types/ai-models.types'
 
 // Saving a limit must work while the provider is limiting requests, so a save that changes only `rateLimit` is
@@ -119,10 +118,13 @@ describe('AI model rateLimit: the health check on update', () => {
       embedding: (document.embedding ?? []).map((m) => ({ ...m, isDefault: m.modelKey === 'emb-2' })),
     }))
     const { res, next } = await update(store, 'emb-1', { model: 'text-embedding-3-small', rateLimit: { requestsPerMinute: 600 } }, true)
-    // handed to the error middleware as a conflict (which logs it and answers 409), not answered here
-    expect(next.calledOnce).to.equal(true)
-    expect(next.firstCall.args[0]).to.be.instanceOf(ConflictError)
-    expect(res.body).to.equal(undefined)
+    // answered here in the documented 409 shape ({status, message}), not through the error middleware
+    expect(next.called).to.equal(false)
+    expect(res.statusCode).to.equal(409)
+    expect(res.body).to.deep.equal({
+      status: 'error',
+      message: 'The embedding model changed while this was being saved. Reload it and try again.',
+    })
     expect(checks()).to.deep.equal([]) // no probe was run, and none could have approved a re-activation
     const after = store.snapshot().embedding ?? []
     expect(after.find((m) => m.modelKey === 'emb-2')?.isDefault).to.equal(true) // the other request's choice stands
