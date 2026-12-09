@@ -176,6 +176,20 @@ def _graph() -> tuple[list, list]:
         for i in range(readable):
             nodes.append(rec(f"{folder}-v{i}", "v", **_r(a)))
             edges += [nr(folder, f"{folder}-v{i}"), ip(f"{folder}-v{i}", folder)]
+
+    # a record that a flat page lists through a declared group it belongs to, hanging below a group that hides its children (the open check's
+    # walk from the App passes that group, the browse's does not), with a child that is no member: the row's arrow must be what opening it lists.
+    a = "ae-hid"
+    nodes += [
+        app(a, "Hid", connector=DRIVE, app_group="G"), rg("ae-hg", "g", hideChildren=True, **_g(a)),
+        rg("ae-hd", "d", permissionModel=RGL, **_g(a)),
+        rec("ae-hv", "v", **_r(a)), rec("ae-hc", "c", **_r(a)),
+    ]
+    edges += [
+        user_app(USER_U, a), nr(a, "ae-hg"), ip("ae-hg", a), nr("ae-hg", "ae-hv"), ip("ae-hv", "ae-hg"),
+        nr("ae-hv", "ae-hc"), ip("ae-hc", "ae-hv"),
+        nr(a, "ae-hd"), perm(GROUP_G, "ae-hd", grant_type="GROUP"), bt("ae-hv", "ae-hd"),
+    ]
     return nodes, edges
 
 
@@ -323,3 +337,11 @@ async def test_in_an_open_app_a_live_filed_record_gives_an_arrow(arrows_graph, p
         assert await _browse(provider, "ae-open", "ae-of1", "record") == []
         return
     assert rows == {"ae-of1": True, "ae-of2": False}
+
+
+async def test_a_flat_rows_arrow_is_what_opening_it_lists_below_a_group_that_hides_its_children(arrows_graph, provider) -> None:
+    flat = {r["id"]: r for r in await _browse(provider, "ae-hid", "ae-hid", "app", flatten=True)}
+    assert "ae-hv" in flat, sorted(flat)      # the world is the shape it is meant to be: the page lists the record
+    listed = await _browse(provider, "ae-hid", "ae-hv", "record")
+
+    assert flat["ae-hv"]["hasChildren"] == bool(listed), (flat["ae-hv"]["hasChildren"], [c["id"] for c in listed])

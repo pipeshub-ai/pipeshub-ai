@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import os
+import warnings
 import zlib
 from collections import Counter
 from typing import TYPE_CHECKING, Any
@@ -14,6 +15,7 @@ import asyncpg
 import pytest
 
 from app.connectors.sources.localKB.handlers.kh_merge import key_for
+from app.core.db.uow import reads_only
 from app.core.org_context import OrgContext, bind
 from app.exceptions.graph_db_exceptions import KnowledgeHubListingNotReady
 from app.services.graph_db.postgres import kh_browse, kh_listing
@@ -31,13 +33,16 @@ from tests.permissions.kh_layer import (
     children_of,
     counts_from_the_second_page,
     cursor_in_the_clear,
+    is_stranger,
     listing,
 )
 from tests.permissions.kh_layer import _Config as _KhConfig
+from tests.permissions.kh_stub_worlds import WORLDS as STUB_WORLDS
 from tests.permissions.kh_worlds import (
     APPCHAIN,
     CHAIN,
     CHAINLINK,
+    DECLMEMBERSTUB,
     DECLPAG,
     FOLDERSTUB,
     KH_WORLDS,
@@ -55,6 +60,7 @@ from tests.permissions.kh_worlds import (
 )
 from tests.permissions.scenario import load_all
 
+from .pg_support import window_classes
 from .test_conformance import PgLayer
 from .test_kg_read import KgLayer, _admin, _hex, flip
 
@@ -65,6 +71,9 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(3600)]
 
 CHUNK = 25
 GENERATED_WORLDS = 12      # per generator and state on a pull request (the not-current state asks the walk about every row); a nightly run sets PERM_GEN_WORLDS
+# The generated worlds of a generator and state are checked in this many cases of consecutive worlds. One adversarial world opens some 2,900 pages
+# (11 viewers, up to 300 opens each), minutes of work on the walk, so twelve of them in one case ran past the case's timeout and checked nothing.
+GENERATED_PARTS = 6
 logging.getLogger("neo4j.notifications").setLevel(logging.ERROR)
 
 
@@ -124,6 +133,7 @@ class KhPgLayer(KgLayer):
         self.not_current = not_current
         self.copied = copied
         self.not_ready = 0
+        self.refused: list = []      # the worlds the listing refused as not copied, in order
         self.hide_first_app = False
         self.copies: dict = {}      # world -> (connectors promoted, connectors) of its own copy
         self.name = f"postgres-kg-{'copied' if copied else 'walk' if not_current else 'kg'}"
@@ -169,15 +179,35 @@ async def check(layer: KhPgLayer, world, scenario: str) -> list[KhFinding]:
     """``check_world`` as the product runs a request: under the world's own org."""
     with bind(OrgContext((await layer._ns(world)).org, None, "job", "job:test", "t")):
         try:
-            found = await check_world(layer, world, scenario, browse_apps=True)
-            for viewer in world.users():      # the order of the whole listing is the merge's (a string by UTF-16 code unit): what pages and cursors are cut by
-                keys = [key_for(r, descending=False) for r in (await listing(layer, world, viewer)).rows]
+            listed: dict[str, list[dict[str, Any]]] = {}
+            found = await check_world(layer, world, scenario, browse_apps=True, listed=listed)
+            for viewer, rows in listed.items():      # the order of the whole listing is the merge's (a string by UTF-16 code unit): what pages and cursors are cut by
+                keys = [key_for(r, descending=False) for r in rows]
                 if keys != sorted(keys):
                     found.append(KhFinding(scenario, viewer, "order", f"rows out of the merge's order: {[k.value for k in keys][:8]}"))
             return found
         except KnowledgeHubListingNotReady:      # a world the projection refuses (a value the typed graph has no column for) is never copied: the listing says so, and the layer counts it
             layer.not_ready += 1
+            layer.refused.append(world)
             return []
+
+
+# The golden worlds the listing refuses as not copied, by scenario, and why. Any other refused world fails the golden tests, so a world is never
+# skipped silently: its rows, counts and browse would go unchecked on PostgreSQL while the access check still ran it.
+KNOWN_REFUSED = {
+    "RULE-H09": "an access rule no connector writes (WEIRD), which the typed graph has no value for",
+}
+
+
+def _refused_golden(layer: KhPgLayer) -> list[str]:
+    """The scenarios of the golden worlds the layer refused, reported on every run and held to ``KNOWN_REFUSED``."""
+    names: dict = {}
+    for s in load_all():
+        names.setdefault(s.final_world(), s.id)
+    refused = sorted(names.get(w, "a knowledge-hub world") for w in layer.refused)
+    if refused:
+        warnings.warn(f"{layer.name}: {len(refused)} golden worlds refused as not copied: {', '.join(refused)}", stacklevel=2)
+    return refused
 
 
 def _describe(found: list[KhFinding]) -> str:
@@ -199,7 +229,30 @@ async def test_golden_and_adversarial_worlds_list_what_the_viewer_may_read(kh_la
             bad += _bad(await check(kh_layer, world, f"golden-{start + offset}"))
         await kh_layer.release(chunk)
     assert not bad, f"{kh_layer.name}\n{_describe(bad)}"
-    print(f"{kh_layer.name}: {len(worlds)} golden worlds, {kh_layer.not_ready} refused as not copied, promoted {dict(kh_layer.promoted)}")
+    refused = _refused_golden(kh_layer)
+    print(f"{kh_layer.name}: {len(worlds)} golden worlds, {len(refused)} refused as not copied ({', '.join(refused)}), promoted {dict(kh_layer.promoted)}")
+    assert set(refused) <= set(KNOWN_REFUSED), f"{kh_layer.name}: golden worlds refused as not copied, so never listed: {sorted(set(refused) - set(KNOWN_REFUSED))}"
+
+
+@pytest.mark.parametrize("kh_layer", ["current"], indirect=True)
+async def test_every_world_lists_the_same_when_each_window_is_decided_by_the_classes_it_holds(kh_layer, monkeypatch) -> None:
+    """The whole-connector class threshold at 0: every connector of every golden, adversarial and generated world is listed a window at a time, each window decided by
+    the classes it holds (``kh_listing.WindowClasses``), and every viewer's listing, paged to its end, is still exactly what the oracle admits, in the merge's order."""
+    from tests.permissions.gen import adversarial
+    monkeypatch.setattr(adversarial, "RULES", [r for r in adversarial.RULES if r != "INHERITED"])
+    monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    seen = window_classes(monkeypatch)
+    worlds = [*dict.fromkeys(s.final_world() for s in load_all()), *KH_WORLDS, *(w for kind in sorted(gen.GENERATORS) for seed in gen.seeds()
+                                                                                 for w in gen.generate(kind, seed, int(os.environ.get("PERM_GEN_WORLDS", GENERATED_WORLDS))))]
+    bad: list[KhFinding] = []
+    for start in range(0, len(worlds), CHUNK):
+        chunk = worlds[start:start + CHUNK]
+        await kh_layer.preload(chunk)
+        for offset, world in enumerate(chunk):
+            bad += _bad(await check(kh_layer, world, f"world-{start + offset}"))
+        await kh_layer.release(chunk)
+    assert not bad, f"{kh_layer.name} by window classes\n{_describe(bad)}"
+    assert seen["windows"] > 0, seen
     assert kh_layer.not_ready * 10 <= len(worlds), f"{kh_layer.not_ready} of {len(worlds)} worlds were refused as not copied"
 
 
@@ -223,6 +276,8 @@ async def test_golden_and_adversarial_worlds_count_from_the_counters_what_the_vi
         await layer.release(list(layer._prefix))
     assert seeded, "no connector was counted whole: the counters were never read"
     assert not bad, f"{layer.name} with counters\n{_describe(bad)}"
+    refused = _refused_golden(layer)
+    assert set(refused) <= set(KNOWN_REFUSED), f"{layer.name} with counters: golden worlds refused as not copied, so never listed: {sorted(set(refused) - set(KNOWN_REFUSED))}"
 
 
 @pytest.mark.parametrize("kh_layer", ["current", "not_current"], indirect=True)
@@ -263,28 +318,37 @@ async def test_a_name_search_by_the_trigram_index_lists_what_the_walk_lists_in_e
     assert sum(used) > 100, f"the trigram index read only {sum(used)} of {len(used)} searches"
 
 
-@pytest.mark.parametrize("kind", sorted(gen.GENERATORS))
-async def test_generated_worlds_list_what_the_viewer_may_read(kh_layer, kind: str, monkeypatch) -> None:
+@pytest.mark.parametrize(("kind", "part"), [(kind, part) for kind in sorted(gen.GENERATORS) for part in range(GENERATED_PARTS)],
+                         ids=[f"{kind}-{part + 1}of{GENERATED_PARTS}" for kind in sorted(gen.GENERATORS) for part in range(GENERATED_PARTS)])
+async def test_generated_worlds_list_what_the_viewer_may_read(kh_layer, kind: str, part: int, monkeypatch) -> None:
     # The typed graph takes the four access rules a connector writes; the adversarial generator also writes INHERITED, which no connector does and which the projection refuses (the connector is then never
     # copied and the listing refuses it). The worlds are generated without it, so that every adversarial shape is listed.
     from tests.permissions.gen import adversarial
     monkeypatch.setattr(adversarial, "RULES", [r for r in adversarial.RULES if r != "INHERITED"])
     for seed in gen.seeds():
-        worlds = gen.generate(kind, seed, int(os.environ.get("PERM_GEN_WORLDS", GENERATED_WORLDS)))
+        every = gen.generate(kind, seed, int(os.environ.get("PERM_GEN_WORLDS", GENERATED_WORLDS)))
+        first = part * len(every) // GENERATED_PARTS      # this case's consecutive worlds; the parts hold each world once
+        worlds = every[first:(part + 1) * len(every) // GENERATED_PARTS]
+        refused = kh_layer.not_ready
         bad: list[KhFinding] = []
         for start in range(0, len(worlds), CHUNK):
             chunk = worlds[start:start + CHUNK]
             await kh_layer.preload(chunk)
             for offset, world in enumerate(chunk):
-                bad += _bad(await check(kh_layer, world, f"{kind}-{seed}-{start + offset}"))
+                bad += _bad(await check(kh_layer, world, f"{kind}-{seed}-{first + start + offset}"))
             await kh_layer.release(chunk)
-        print(f"{kh_layer.name} {kind} seed {seed}: {len(worlds)} worlds, {kh_layer.not_ready} refused as not copied so far")
+        refused = kh_layer.not_ready - refused
+        print(f"{kh_layer.name} {kind} seed {seed}: worlds {first}-{first + len(worlds) - 1}, {refused} refused as not copied")
+        if refused:      # reported in the warnings summary of every run, not only under -s
+            warnings.warn(f"{kh_layer.name} {kind} seed {seed} worlds {first}-{first + len(worlds) - 1}: {refused} refused as not copied", stacklevel=2)
         assert not bad, f"{kh_layer.name} {kind} seed {seed}\n{_describe(bad)}"
-        assert kh_layer.not_ready * 10 <= len(worlds), f"{kh_layer.not_ready} of {len(worlds)} {kind} worlds were refused as not copied"
+        assert refused * 10 <= len(worlds), f"{refused} of {len(worlds)} {kind} worlds were refused as not copied"
 
 
 async def _root_rows(layer: KhPgLayer, world, viewer: str) -> list[str] | None:
-    """Every page of the service's All Records (``get_nodes`` with no parent, flattened), by cursor; None when a page fails."""
+    """Every page of the service's All Records (``get_nodes`` with no parent, flattened), by cursor; None when a page fails. A viewer whose own
+    user node is not of this org (``is_stranger``) is refused with 404 on the first page: nothing listed, so the flat listing must be empty
+    too. A 404 for any other viewer is a failure (None)."""
     from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
         KnowledgeHubService,
     )
@@ -295,7 +359,14 @@ async def _root_rows(layer: KhPgLayer, world, viewer: str) -> list[str] | None:
     rows: list[str] = []
     cursor = None
     for _ in range(200):
-        page = await service.get_nodes(user_id=ns.id(viewer), org_id=ns.org, flattened=True, limit=BIG_PAGE, sort_by="name", sort_order="asc", cursor=cursor)
+        with reads_only():
+            page = await service.get_nodes(user_id=ns.id(viewer), org_id=ns.org, flattened=True, limit=BIG_PAGE, sort_by="name", sort_order="asc", cursor=cursor)
+        if not rows and not cursor:      # the first page: a stranger (no node in the world's org) is answered 404 "User not found", and nobody else is
+            refused = not page.success and (page.errorCode, page.error) == (404, "User not found")
+            if refused != is_stranger(world, viewer):
+                return None      # a member refused, or a stranger found: never equal to the flat listing
+            if refused:
+                return []
         if not page.success:
             return None
         rows += [ns.local(i.id) for i in page.items]
@@ -344,6 +415,26 @@ async def test_a_stub_is_listed_under_a_declaration_exactly_when_opening_it_list
     print(f"{kh_layer.name} STUBREACH: d lists {under_d}, s lists {under_s}")
 
 
+async def test_a_stub_filed_elsewhere_under_a_declared_group_is_listed_where_opening_it_lists_a_member(kh_layer) -> None:
+    """DECLMEMBERSTUB: d, a declared group u is granted below a seed, lists its stub s (filed in a group u cannot read) with an arrow, and opening s lists r."""
+    await kh_layer.preload([DECLMEMBERSTUB])
+    with bind(OrgContext((await kh_layer._ns(DECLMEMBERSTUB)).org, None, "job", "job:test", "t")):
+        bad = _bad(await check_world(kh_layer, DECLMEMBERSTUB, "declmemberstub", browse_apps=True))
+        assert await children_of(kh_layer, DECLMEMBERSTUB, "u", "d", "recordGroup") == {"s": True}
+        assert await children_of(kh_layer, DECLMEMBERSTUB, "u", "s", "record") == {"r": False}
+    assert not bad, _describe(bad)
+
+
+@pytest.mark.parametrize("name", sorted(STUB_WORLDS))
+async def test_a_stub_only_the_check_opens_is_listed_exactly_where_opening_it_lists_something(kh_layer, name) -> None:
+    """the worlds of `tests/permissions/kh_stub_worlds.py` held to the oracle on PostgreSQL, in the state of the copy this layer is in."""
+    world = STUB_WORLDS[name]
+    await kh_layer.preload([world])
+    bad = _bad(await check(kh_layer, world, f"stub-{name}"))
+    assert not bad, f"{kh_layer.name}\n{_describe(bad)}"
+    assert kh_layer.not_ready == 0, "the world was refused as not copied"
+
+
 async def test_a_connector_with_no_copy_is_refused_not_listed_as_empty(pg_provider, pg_db) -> None:
     """The listing of a connector the typed graph has never copied raises the refusal the service answers as an empty page marked ``preparing`` (ask again in a moment)."""
     from app.connectors.sources.localKB.handlers.kh_search import search_page
@@ -353,7 +444,7 @@ async def test_a_connector_with_no_copy_is_refused_not_listed_as_empty(pg_provid
         await PgLayer.preload(lay, [world])      # stored, never copied
         ns = await lay._ns(world)
         viewer = world.users()[0]
-        with bind(OrgContext(ns.org, None, "job", "job:test", "t")), pytest.raises(KnowledgeHubListingNotReady):
+        with bind(OrgContext(ns.org, None, "job", "job:test", "t")), reads_only(), pytest.raises(KnowledgeHubListingNotReady):
             await search_page(pg_provider, user_key=ns.id(viewer), user_id=ns.id(viewer), org_id=ns.org, limit=5, secret=None)
     finally:
         await lay.release(list(lay._prefix))
@@ -438,7 +529,8 @@ async def _flat_pages(layer: KhPgLayer, world, viewer: str, node: str, parent_ty
     for _ in range(100):
         args = {"user_id": ns.id(viewer), "org_id": ns.org, "parent_id": ns.id(node), "parent_type": parent_type, "limit": 50, "sort_by": "name", "sort_order": "asc",
                 "flattened": True, "depth": depth}
-        page = await service.get_nodes(**args, **({"cursor": cursor} if cursor else {}))
+        with reads_only():
+            page = await service.get_nodes(**args, **({"cursor": cursor} if cursor else {}))
         if not page.success:
             return None
         rows |= {ns.local(i.id): i for i in page.items}
@@ -540,6 +632,29 @@ async def test_a_chain_top_nothing_else_lists_is_listed_under_the_app(kh_layer) 
         assert await children_of(kh_layer, UNPLACED, "u", "open", "recordGroup") == {"r2": False}, kh_layer.name
     bad = _bad(await check(kh_layer, UNPLACED, "unplaced"))
     assert not bad, _describe(bad)
+
+
+@pytest.mark.parametrize("variant", ["accounts", "withdrawn"])
+async def test_linked_source_accounts_list_what_the_viewer_may_read(kh_layer, monkeypatch, variant: str) -> None:
+    """The worlds that link a user to a source account, the account stored as a SourceAccount node (listed, or withdrawn: it gives nothing): the
+    rows, totals, counts, facets and arrows are still the oracle's, from kg and from the walk."""
+    from tests.permissions.gen import adversarial
+    monkeypatch.setattr(adversarial, "RULES", [r for r in adversarial.RULES if r != "INHERITED"])      # as test_generated_worlds_list_what_the_viewer_may_read
+    kh_layer.variant = variant
+    # every linked scenario and proptest world, and one large adversarial world (about 200 nodes, a minute or more each) with the accounts listed:
+    # a withdrawn account gives nothing in any world, and the scenario and proptest worlds already hold that case
+    worlds = [*dict.fromkeys(w for w in (*(s.final_world() for s in load_all()), *KH_WORLDS) if w.links),
+              *(w for _, w in gen.linked(6, adversarial=1 if variant == "accounts" else 0))]
+    assert worlds
+    bad: list[KhFinding] = []
+    for start in range(0, len(worlds), CHUNK):
+        chunk = worlds[start:start + CHUNK]
+        await kh_layer.preload(chunk)
+        for offset, world in enumerate(chunk):
+            bad += _bad(await check(kh_layer, world, f"linked-{start + offset}"))
+        await kh_layer.release(chunk)
+    assert not bad, f"{kh_layer.name}+{variant}\n{_describe(bad)}"
+    assert kh_layer.not_ready * 10 <= len(worlds), f"{kh_layer.not_ready} of {len(worlds)} worlds were refused as not copied"
 
 
 async def test_a_group_that_carries_access_only_is_no_row_and_each_record_under_it_is_listed_once(kh_layer) -> None:

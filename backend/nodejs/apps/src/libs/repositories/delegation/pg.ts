@@ -201,6 +201,20 @@ export class PgDelegationRepository
     });
   }
 
+  async revokeAllForSubject(
+    orgId: string,
+    subjectUserId: string,
+  ): Promise<number> {
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rowCount } = await k.query(
+        '/* pipeshub:oauth.delegation_revoke_all_for_subject */ DELETE FROM oauth.service_account_delegations WHERE org_id = $1 AND subject_user_id = $2',
+        [orgId, idOrNone(subjectUserId)],
+      );
+      return rowCount ?? 0;
+    });
+  }
+
   async recordEvent(event: NewDelegationEvent): Promise<void> {
     const e = stripNul(event, 'delegation', 'event');
     await inUnit(undefined, { write: true }, async (k) => {

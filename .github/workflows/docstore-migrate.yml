@@ -91,7 +91,7 @@ jobs:
           echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
           curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors https://pgp.mongodb.com/server-8.0.asc | sudo gpg --dearmor -o /usr/share/keyrings/mongodb-server-8.0.gpg
           echo "deb [signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg] https://repo.mongodb.org/apt/ubuntu $(lsb_release -cs)/mongodb-org/8.0 multiverse" | sudo tee /etc/apt/sources.list.d/mongodb-org-8.0.list
-          sudo apt-get update -qq
+          sudo apt-get update -qq -o Acquire::Retries=5
           sudo apt-get install -y -qq -o Acquire::Retries=5 "postgresql-${{ matrix.pg }}" "postgresql-${{ matrix.pg }}-pgvector" pgbouncer mongodb-org-server mongodb-mongosh
           sudo systemctl stop postgresql || true
           python -m venv "$RUNNER_TEMP/migrate-venv"
@@ -198,7 +198,7 @@ jobs:
                 --expect-suite 'docstore-migrate: identity collections=8' \
                 --expect-suite 'docstore-migrate: organisations=1' \
                 --expect-suite 'docstore-migrate: bulk copy=3' \
-                --expect-suite 'docstore-migrate: conversation collections=5' \
+                --expect-suite 'docstore-migrate: conversation collections=6' \
                 --expect-suite 'docstore-migrate: content mappings=2' \
                 --expect-suite 'docstore-migrate: content, OAuth and platform data=18' \
                 --expect-suite 'docstore-migrate: carriers on PostgreSQL=11' \

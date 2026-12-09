@@ -549,3 +549,60 @@ def test_a_real_code_file_moves_code_changed_at_and_so_does_one_that_stops_or_st
     assert third > second
     push(repo, **{"b.py": "b = 2\n"})  # and back
     assert repo.commit()["codeChangedAt"] > third
+
+
+def test_a_commit_that_only_marks_code_in_gitattributes_is_a_code_change(repo, monkeypatch):
+    _clock(monkeypatch)
+    push(repo, **{"gen/api.py": "def call(x):\n    return x\n", "src/app.py": "x = 1\n"})
+    before = repo.commit()["codeChangedAt"]
+    push(repo, **{".gitattributes": "gen/** linguist-generated\n"})  # gen/api.py stops being a code record without a byte of it changing
+    meta = repo.commit()
+    assert meta["codeChangedAt"] == meta["committedAt"] > before
+
+
+def test_a_commit_that_only_marks_markdown_in_gitattributes_is_not_a_code_change(repo, monkeypatch):
+    _clock(monkeypatch)
+    push(repo, **{"docs/inventory.md": "# inventory\n", "src/app.py": "x = 1\n"})
+    before = repo.commit()["codeChangedAt"]
+    push(repo, **{".gitattributes": "docs/** linguist-generated\n"})
+    assert repo.commit()["codeChangedAt"] == before  # no code record moves: a build owed here would never come
+
+
+def test_editing_a_marked_code_file_is_not_a_code_change(repo, monkeypatch):
+    _clock(monkeypatch)
+    push(repo, **{".gitattributes": "gen/** linguist-generated\n", "gen/api.py": "def call(x):\n    return x\n", "src/app.py": "x = 1\n"})
+    before = repo.commit()["codeChangedAt"]
+    push(repo, **{"gen/api.py": "def call(x):\n    return x + 1\n"})  # the sync gives it no record, so no build would ever be asked for
+    assert repo.commit()["codeChangedAt"] == before
+
+
+def test_a_commit_that_keeps_the_rules_does_not_judge_the_files_it_carries_over_again(repo, monkeypatch):
+    from app.modules.parsers.code_parser.gitattributes import LinguistExclusions
+
+    _clock(monkeypatch)
+    push(repo, **{".gitattributes": "gen/** linguist-generated\n", "gen/api.py": "def f():\n    return 1\n", "a.py": "a = 1\n", "b.py": "b = 1\n"})
+    repo.commit()
+    asked: list[str] = []
+    real = LinguistExclusions.excludes
+    monkeypatch.setattr(LinguistExclusions, "excludes", lambda self, rel: asked.append(rel) or real(self, rel))
+    push(repo, **{"a.py": "a = 2\n"})
+    assert repo.commit()["codeChangedAt"]
+    assert set(asked) == {"a.py"}  # the staged file only: under the same rules every carried file is what it was
+
+
+def test_a_commit_that_removes_the_gitattributes_brings_marked_code_back_as_a_change(repo, monkeypatch):
+    _clock(monkeypatch)
+    push(repo, **{".gitattributes": "gen/** linguist-generated\n", "gen/api.py": "def call(x):\n    return x\n", "src/app.py": "x = 1\n"})
+    before = repo.commit()["codeChangedAt"]
+    repo.diff([], False, [".gitattributes"])
+    meta = repo.commit()
+    assert meta["codeChangedAt"] == meta["committedAt"] > before
+
+
+def test_unsetting_a_mark_on_code_the_path_rule_leaves_out_is_a_code_change(repo, monkeypatch):
+    _clock(monkeypatch)
+    push(repo, **{"third_party/lib.py": "def helper():\n    return 1\n", "src/app.py": "x = 1\n"})
+    before = repo.commit()["codeChangedAt"]
+    push(repo, **{".gitattributes": "third_party/** -linguist-vendored\n"})  # the repository says it is source
+    meta = repo.commit()
+    assert meta["codeChangedAt"] == meta["committedAt"] > before

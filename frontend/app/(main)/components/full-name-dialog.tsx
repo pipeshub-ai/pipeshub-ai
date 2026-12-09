@@ -13,6 +13,7 @@ import {
   Spinner,
 } from '@radix-ui/themes';
 import { DialogHeading } from '@/app/components/ui/dialog-heading';
+import { getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
 import { ProfileApi, getUserIdFromToken, getUserEmailFromToken } from '@/app/(main)/workspace/profile/api';
 
 // ========================================
@@ -87,8 +88,9 @@ export function FullNameDialog({ open, onSuccess }: FullNameDialogProps) {
       });
 
       onSuccess(trimmed);
-    } catch {
-      setError(t('fullNameDialog.saveFailed'));
+    } catch (err) {
+      // The server's reason when it wrote one for a reader (a name it refused), else the generic line.
+      setError(isProcessedError(err) ? getUserFacingErrorMessage(err, t('fullNameDialog.saveFailed')) : t('fullNameDialog.saveFailed'));
     } finally {
       setIsSubmitting(false);
     }

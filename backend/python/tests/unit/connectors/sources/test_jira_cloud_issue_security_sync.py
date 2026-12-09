@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import AccessRule
-from app.connectors.sources.atlassian.core.jira_issue_security import (
+from app.ee.permission_sync.jira_issue_security import (
     LEVEL_MEMBERS_UNREAD,
     UNREADABLE_AUTH,
     UNREADABLE_PERMISSION,
@@ -67,12 +67,16 @@ def _resp(status: int = 200, body: object = None) -> MagicMock:
 
 def _connector() -> JiraConnector:
     dep = MagicMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.org_id = "org-1"
     for name in ("on_new_records", "on_record_content_update", "on_new_record_groups"):
         setattr(dep, name, AsyncMock())
     dep.get_record_by_external_id = AsyncMock(return_value=None)
     dep.get_record_group_by_external_id = AsyncMock(return_value=None)
     dep.get_records_by_parent = AsyncMock(return_value=[])  # no comment records stored
+    # Read when the field list is unknown, to keep the sprints and points stored: a stored ticket reads back
+    # (an untyped stand-in, so nothing is kept). None would mean a stored ticket that cannot be built.
+    dep.get_typed_record_by_external_id = AsyncMock(return_value=MagicMock())
     cs = MagicMock()
     cs.get_config = AsyncMock()
     c = JiraConnector(logging.getLogger("test.jira.sec"), dep, MagicMock(), cs, "conn-sec", "team", "user-1")
@@ -567,7 +571,7 @@ async def test_leveled_issue_jql_is_level_is_not_empty() -> None:
 
 @pytest.mark.asyncio
 async def test_the_failure_counter_is_not_reset_before_the_reread() -> None:
-    """R2-2: an issue that failed in the main walk still blocks saving the digests."""
+    """an issue that failed in the main walk still blocks saving the digests."""
     async def fail_in_main_walk(c: JiraConnector, calls: list) -> None:
         if len(calls) == 1:
             c._issue_build_failures += 1
@@ -580,7 +584,7 @@ async def test_the_failure_counter_is_not_reset_before_the_reread() -> None:
 
 @pytest.mark.asyncio
 async def test_a_stub_of_a_leveled_ancestor_takes_its_level_s_group() -> None:
-    """R2-1: browsing lists stubs, so a stub must carry its issue's level, not the open project rule. It takes the level's
+    """browsing lists stubs, so a stub must carry its issue's level, not the open project rule. It takes the level's
     group, so a holder leaving the level loses it with the group's write."""
     c = _connector()
     c._issue_security[PROJECT_ID] = _present()
@@ -1381,6 +1385,30 @@ class TestStoriesUnderTheirEpic:
         assert c._parents_to_retry == {"2001"}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("filed_under", ["2001", None])
+    async def test_unlicensed_a_story_stays_where_it_was_filed_and_its_epic_is_not_retried(self, filed_under) -> None:
+        """Unlicensed, the Browse holders are not read by design (``browse_holders`` None): that is not a failed epic
+        read. Queued for retry, the epic would make every later unlicensed sync re-read all its children."""
+        c = _connector()
+        c._get_fresh_datasource = AsyncMock()
+        unlicensed = IssueSecurityContext(knowledge=SchemeKnowledge.NONE, enforce=False, unlicensed=True,
+                                          browse_holders=None)
+        stored = MagicMock(id="rid", version=1, source_updated_at=0, is_placeholder=False,
+                           parent_external_record_id=filed_under)
+        story = await _story_record(c, [_epic(), _story()], context=unlicensed, existing=stored)
+        assert story.parent_external_record_id == filed_under
+        assert c._parents_to_retry == set()
+
+    @pytest.mark.asyncio
+    async def test_unlicensed_a_failed_epic_read_is_still_retried(self) -> None:
+        c = _connector()
+        c._get_fresh_datasource = AsyncMock(return_value=_bulk_fetch(_resp(500)))
+        unlicensed = IssueSecurityContext(knowledge=SchemeKnowledge.NONE, enforce=False, unlicensed=True,
+                                          browse_holders=None)
+        await _story_record(c, [_story()], context=unlicensed)
+        assert c._parents_to_retry == {"2001"}
+
+    @pytest.mark.asyncio
     async def test_an_epic_read_later_in_the_sync_replaces_a_failed_read(self) -> None:
         c = _connector()
         c._get_fresh_datasource = AsyncMock(return_value=_bulk_fetch(_resp(500)))
@@ -2112,7 +2140,7 @@ async def _roles_at(points: _KeptSyncPoints, now_ms: int, *, roles: dict | None)
     c.issues_sync_point = points
     c.notify = AsyncMock()
     c._app_roles_forbidden, c._app_roles_mapping = roles is None, roles or {}
-    with patch("app.connectors.sources.atlassian.jira_cloud.connector.get_epoch_timestamp_in_ms", return_value=now_ms):
+    with patch("app.ee.permission_sync.jira_cloud.get_epoch_timestamp_in_ms", return_value=now_ms):
         await c._read_level_roles()
     return c
 
@@ -2774,6 +2802,23 @@ class TestAnonymousBrowseReachesEveryone:
         c._read_anonymously = AsyncMock(side_effect=answers)
         await c._admit_everyone_to_public_projects(self.PUBLIC + other, written_in_full=True)
         assert c.data_entities_processor.withdraw_team_app_edge.await_count == int(closed)
+        c.data_entities_processor.open_app_to_org_team.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("hours_ago", [1, 25], ids=["fresh", "a_day_old"])
+    async def test_an_unlicensed_sync_leaves_the_confirmation_as_saved(self, hours_ago: float) -> None:
+        """Without a licence key every project comes back with no grants and the edge stays as stored, so the saved
+        confirmation stays too: zeroed, the first licensed sync would close the open edge before reading a project,
+        and a day-old one would tell the owner of a closing that did not happen."""
+        c = self._gated(confirmed_hours_ago=hours_ago)
+        c.data_entities_processor.skips_permission_writes = AsyncMock(return_value=True)
+        saved = dict(c.stored[ANONYMOUS_GATE_KEY])
+        await c._expire_org_gate()
+        await c._admit_everyone_to_public_projects([(self.PUBLIC[0][0], [])], written_in_full=True)
+        await c._settle_org_gate(set())
+        assert c.stored[ANONYMOUS_GATE_KEY] == saved
+        c.issues_sync_point.update_sync_point.assert_not_awaited()
+        c.notify_and_wait.assert_not_awaited()
         c.data_entities_processor.open_app_to_org_team.assert_not_awaited()
 
     @pytest.mark.asyncio

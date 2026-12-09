@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Protocol
 if TYPE_CHECKING:
     from app.agents.actions.code_graph.ops import RecordAccess
 
-    from .models import Candidates, ExpandQuery, ResolveRequest
+    from .models import Candidates, ExpandQuery, PathRequest, ResolveRequest
 
 
 class GraphSource(Protocol):
@@ -21,4 +21,9 @@ class GraphSource(Protocol):
         self, req: ResolveRequest, connector_id: str, group_id: str, access: RecordAccess,
     ) -> str | None:
         """The node id of the symbol, or of a file's first symbol, ``req`` names; the policy still judges it."""
+        ...
+
+    async def path(self, req: PathRequest, access: RecordAccess) -> tuple[Candidates | None, bool, bool]:
+        """The hops from ``req.fromId`` to ``req.toId`` (or back: the first flag), or ``None`` when none was found;
+        the second flag says the search stopped at a limit, so ``None`` does not prove there is none."""
         ...

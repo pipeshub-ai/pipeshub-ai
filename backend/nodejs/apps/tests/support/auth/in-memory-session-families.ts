@@ -40,4 +40,25 @@ export class InMemorySessionFamilies implements SessionFamilyRepository {
     row.revokedReason = reason;
     return Promise.resolve(true);
   }
+
+  revokeForUser(orgId: string, userId: string, reason: string, at: Date): Promise<number> {
+    let n = 0;
+    for (const row of this.rows.values()) {
+      if (row.orgId !== orgId || row.userId !== userId || row.revokedAt !== null) continue;
+      row.revokedAt = at;
+      row.revokedReason = reason;
+      n += 1;
+    }
+    return Promise.resolve(n);
+  }
+
+  deleteForUser(orgId: string, userId: string): Promise<number> {
+    let n = 0;
+    for (const [key, row] of this.rows) {
+      if (row.orgId !== orgId || row.userId !== userId) continue;
+      this.rows.delete(key);
+      n += 1;
+    }
+    return Promise.resolve(n);
+  }
 }

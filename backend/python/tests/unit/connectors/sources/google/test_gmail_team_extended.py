@@ -159,6 +159,7 @@ def connector():
 
         logger = _make_logger()
         dep = AsyncMock()
+        dep.skips_permission_writes = AsyncMock(return_value=False)  # licensed
         dep.org_id = "org-123"
         dep.on_new_records = AsyncMock()
         dep.on_new_app_users = AsyncMock()
@@ -1072,6 +1073,7 @@ class TestCreateConnector:
 
         mock_sp.return_value = AsyncMock()
         processor = MagicMock()
+        processor.skips_permission_writes = AsyncMock(return_value=False)  # licensed
         processor.org_id = "org-1"
 
         result = await GoogleGmailTeamConnector.create_connector(
@@ -1084,3 +1086,28 @@ class TestCreateConnector:
             data_entities_processor=processor,
         )
         assert result is not None
+
+
+# ===========================================================================
+# Mailboxes synced side by side write their records one at a time
+# ===========================================================================
+
+class TestMailboxWriteLock:
+    async def test_every_mailbox_shares_the_connector_write_lock(self, connector: MagicMock) -> None:
+        connector._create_user_gmail_client = AsyncMock(return_value=MagicMock())
+        built: list[dict] = []
+
+        class _Sync:
+            def __init__(self, **kwargs: object) -> None:
+                built.append(kwargs)
+                self.stats: dict = {}
+
+            async def run(self) -> None:
+                return None
+
+        with patch("app.connectors.sources.google.gmail.team.connector.GmailMailboxSync", _Sync):
+            await connector._run_sync_with_yield("a@ex.com")
+            await connector._run_sync_with_yield("b@ex.com")
+        locks = [kwargs["write_lock"] for kwargs in built]
+        assert locks[0] is not None
+        assert locks[0] is locks[1] is connector._mailbox_write_lock

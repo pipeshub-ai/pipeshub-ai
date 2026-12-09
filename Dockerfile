@@ -68,6 +68,12 @@ RUN --mount=type=cache,target=/root/.npm,sharing=locked \
     npm ci --ignore-scripts
 
 COPY backend/nodejs/apps/src ./src
+# The licence public keys the image trusts, written into the source before it is compiled. Release builds pass
+# both (release-publish.yml) and fail without a key; other builds pass neither and read the key from env at run time.
+ARG PIPESHUB_LICENSE_PUBLIC_KEYS=""
+ARG PIPESHUB_LICENSE_KEYS_REQUIRED=""
+COPY backend/nodejs/apps/docker/pin-license-keys.js ./docker/
+RUN node docker/pin-license-keys.js src/ee/modules/license/license-trust.ts
 RUN npm run build && \
     # Prune dev dependencies after build
     npm prune --production && \
@@ -95,9 +101,14 @@ RUN --mount=type=cache,target=/root/.npm,sharing=locked \
 
 COPY frontend/ ./
 
+# V8's default heap scales with the build host's memory (about 2 GB in an 8 GB
+# container), and `next build` outgrew it and died with "JavaScript heap out of
+# memory". A fixed limit makes the build behave the same on every host; raise it
+# with --build-arg FRONTEND_BUILD_HEAP_MB=... if needed.
+ARG FRONTEND_BUILD_HEAP_MB=4096
 # Force static export for container builds by setting the env flag that
 # `frontend-new/next.config.mjs` already uses to enable `output: 'export'`.
-RUN ELECTRON_STATIC=1 npm run build && \
+RUN NODE_OPTIONS="--max-old-space-size=${FRONTEND_BUILD_HEAP_MB}" ELECTRON_STATIC=1 npm run build && \
     mkdir -p /out && \
     cp -a out/. /out/
 
@@ -215,9 +226,9 @@ LABEL ai.pipeshub.sandbox-plane.version="2"
 
 # What this image can run, for the installer and the chart to choose by (an image without the label predates them all
 # and gets the upstream layout): the sandbox broker and egress proxy, SECRET_KEY read from a file, the agent harness,
-# the engine image build files under /app/engine-src.
+# the engine image build files under /app/engine-src, and the Private AI modes (model calls held to local models).
 # release_tooling_test.sh keeps install.sh's list equal to this one.
-LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files"
+LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode"
 
 # Which build this image is; each service returns it from /health. Declared
 # last so a new commit rebuilds only these layers. With no build args the

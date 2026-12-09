@@ -5,12 +5,13 @@ import useSWR from 'swr';
 import { Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/store/toast-store';
-import { isProcessedError } from '@/lib/api/api-error';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { SWR_POLICY } from '@/lib/api/swr-cache';
 import { DestructiveTypedConfirmationDialog } from '@/app/(main)/workspace/components';
 import { AI_MODEL_KEYS, AIModelsApi } from '../api';
 import type { AIModelProvider, CapabilitySection, ConfiguredModel } from '../types';
 import { CAPABILITY_TO_MODEL_TYPE } from '../types';
+import { readConfiguredModels } from '../configured-models';
 import type { MainSection } from '../store';
 import { ModelConfigDialog, type ModelConfigSaveResult } from '../components/model-config-dialog';
 import { RotateCredentialsDialog } from '../components/rotate-credentials-dialog';
@@ -57,8 +58,10 @@ export function useAiModelsManager({
     const list = registry.data?.providers ?? EMPTY_PROVIDERS;
     return orderProviders ? orderProviders(list) : list;
   }, [registry.data, orderProviders]);
-  const configuredModels =
-    (models.data?.models as unknown as Record<string, ConfiguredModel[]> | undefined) ?? EMPTY_MODELS;
+  const configuredModels = useMemo(
+    () => (models.data?.models ? readConfiguredModels(models.data.models) : EMPTY_MODELS),
+    [models.data],
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [mainSection, setMainSection] = useState<MainSection>('providers');
   const [capabilitySection, setCapabilitySection] = useState<CapabilitySection>(initialCapabilitySection);
@@ -85,12 +88,12 @@ export function useAiModelsManager({
 
   useEffect(() => {
     if (!registry.error) return;
-    toast.error(t(providerErrorKey));
+    toastApiFailure(registry.error, t(providerErrorKey));
     onProvidersLoaded?.(EMPTY_PROVIDERS);
   }, [registry.error]);
 
   useEffect(() => {
-    if (models.error) toast.error(t(modelsErrorKey));
+    if (models.error) toastApiFailure(models.error, t(modelsErrorKey));
   }, [models.error]);
 
   // Explicit Refresh only: writes through AIModelsApi refresh the cache themselves.
@@ -126,8 +129,8 @@ export function useAiModelsManager({
     try {
       await AIModelsApi.setDefault(modelType, modelKey);
       toast.success(t(setDefaultSuccessKey));
-    } catch {
-      toast.error(t(setDefaultErrorKey));
+    } catch (error: unknown) {
+      toastApiFailure(error, t(setDefaultErrorKey));
     }
   }, [setDefaultErrorKey, setDefaultSuccessKey, t]);
 
@@ -145,10 +148,8 @@ export function useAiModelsManager({
       setDeleteDialogOpen(false);
       setDeleteTarget(null);
     } catch (error: unknown) {
-      const detail = isProcessedError(error) && error.message.trim() ? error.message.trim() : undefined;
-      toast.error(t('workspace.aiModels.toastDeleteError'), {
-        ...(detail ? { description: detail } : {}),
-      });
+      // A quiet call: the reason and reference show here; technical text never does.
+      toastApiFailure(error, t('workspace.aiModels.toastDeleteError'));
     } finally {
       setIsDeleting(false);
     }

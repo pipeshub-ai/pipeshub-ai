@@ -69,6 +69,7 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 
 __all__ = [
+    "DedicatedPool",
     "ParseWorkerError",
     "parse_pool_workers",
     "pool_stats",
@@ -77,6 +78,7 @@ __all__ = [
     "should_offload",
     "shutdown_parse_pool",
     "submit",
+    "submit_dedicated",
 ]
 
 _logger = logging.getLogger(__name__)
@@ -137,6 +139,8 @@ class _State:
     pool: _ParsePool | LanePool | None = None
     # Chat attachments under PARSE_LANES=on: a pool of their own, outside the budget.
     interactive_pool: LanePool | None = None
+    # Pools of their own for one kind of interactive job (``submit_dedicated``), by name.
+    dedicated: dict[str, _ParsePool] = {}
     lock = threading.Lock()
 
 
@@ -408,6 +412,9 @@ class _Lane:
             raise self._crashed(job) from exc
         if ok:
             return payload
+        if isinstance(payload, MemoryError):
+            # The heap that ran out stays fragmented in that process; the next job gets a fresh one.
+            self._drop_worker()
         payload.add_note(f"Raised in a parse worker:\n{remote_traceback}")
         raise payload
 
@@ -463,8 +470,14 @@ class _ParsePool:
             threading.Thread(target=self._make_lane().serve, name=f"parse-pool-{i}", daemon=True)
             for i in range(workers)
         ]
-        for thread in self._threads:
-            thread.start()
+        for started, thread in enumerate(self._threads):
+            try:
+                thread.start()
+            except BaseException:
+                # No one will own this pool: the lanes already serving would wait on its queue for ever.
+                self._threads = self._threads[:started]
+                self.shutdown()
+                raise
 
     def _make_lane(self) -> _Lane:
         return _Lane(self)
@@ -628,6 +641,72 @@ async def submit(
             held.release()
 
 
+@dataclass(frozen=True)
+class DedicatedPool:
+    """A pool of *workers* lanes kept for one kind of job, by *name*.
+
+    For work a person waits on that is slow enough to hold a lane for seconds (a chat deck): on the shared pool,
+    which is often one lane wide, it would queue every other upload in the process behind it.
+    """
+
+    name: str
+    workers: int
+
+
+def _dedicated_pool(spec: DedicatedPool) -> _ParsePool:
+    with _State.lock:
+        pool = _State.dedicated.get(spec.name)
+        if pool is None:
+            pool = _State.dedicated[spec.name] = _ParsePool(max(1, spec.workers))
+            _logger.info("Parse pool %s ready: up to %d worker process(es)", spec.name, pool.workers)
+        return pool
+
+
+async def submit_dedicated(
+    spec: DedicatedPool,
+    fn: Callable[..., T],
+    *args: object,
+    label: str = "",
+    size: int = 0,
+    timeout: float | None = None,
+    kind: object | None = None,
+    admission_timeout: float | None = None,
+) -> T:
+    """Run ``fn(*args)`` in a worker of the pool *spec* names, never in this process.
+
+    The same lanes as ``submit``, with the same admission charge for *kind*, but in a pool of its own whatever
+    ``PARSE_LANES`` and ``PARSE_ADMISSION`` say: no other caller's job queues ahead of it, and it queues ahead of no
+    one else's. Cancelling the awaiting coroutine kills the job's worker. Raises ``ParseWorkerError`` when this
+    process has no workers (no governor, not POSIX), and as ``submit`` does when the worker dies or overruns.
+    *admission_timeout* bounds the wait for capacity on its own (``ParseAdmissionTimeout`` past it), so a caller with
+    a deadline can tell a job that never started from one that ran too long; it defaults to *timeout*.
+    """
+    if parse_pool_workers() <= 0:
+        raise ParseWorkerError(PARSE_WORKER_UNAVAILABLE, "no_worker")
+    permit = class_pools.lane_permit(kind) if wiring.classes_enabled() else None
+    wait_s = admission_timeout if admission_timeout is not None else timeout or _LANE_WAIT_S
+    try:
+        held = await reserve_or_adopt(permit, _lane_demand(kind, size), deadline_s=wait_s)
+    except AdmissionTimeout as exc:
+        raise _capacity_timeout(wait_s) from exc
+    try:
+        pool = _dedicated_pool(spec)
+    except BaseException:
+        # The job never reached a queue, so its future will never finish to release the permit.
+        if held is not None:
+            held.release()
+        raise
+    job = _Job(fn, args, label, size, timeout, require_worker=True, kind=kind)
+    if held is not None:
+        job.future.add_done_callback(lambda _f, p=held: p.release())
+    try:
+        return await pool.submit(job)
+    except _PoolClosed:
+        if held is not None:
+            held.release()
+        raise ParseWorkerError(PARSE_WORKER_UNAVAILABLE, "pool_closed") from None
+
+
 class _OneShotPool:
     """Stands in for a pool so a lane can run a single job on a worker of its own."""
 
@@ -720,10 +799,13 @@ def shutdown_parse_pool() -> bool:
     with _State.lock:
         pool, _State.pool = _State.pool, None
         interactive, _State.interactive_pool = _State.interactive_pool, None
+        dedicated, _State.dedicated = list(_State.dedicated.values()), {}
+    for each in dedicated:
+        each.shutdown()
     if interactive is not None:
         interactive.shutdown()
     if pool is None:
-        return interactive is not None or closed_classes
+        return interactive is not None or closed_classes or bool(dedicated)
     pool.shutdown()
     return True
 

@@ -60,6 +60,7 @@ def _make_mock_deps():
     logger = logging.getLogger("test.outlook")
     data_entities_processor = MagicMock()
     data_entities_processor.org_id = "org-outlook-1"
+    data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)  # licensed
     data_entities_processor.on_new_app_users = AsyncMock()
     data_entities_processor.on_new_user_groups = AsyncMock()
     data_entities_processor.on_new_records = AsyncMock()
@@ -468,6 +469,8 @@ class TestRunSync:
         connector.external_users_client = MagicMock()
         connector._reinitialize_client_if_needed = AsyncMock()
 
+        connector._list_shared_mailboxes = AsyncMock(return_value=None)
+        connector._known_shared_mailbox_ids = AsyncMock(return_value=set())
         mock_users = [MagicMock(email="user@example.com", source_user_id="su1")]
         connector._sync_users = AsyncMock(return_value=mock_users)
         connector._sync_user_groups = AsyncMock(return_value=[])
@@ -2460,6 +2463,7 @@ def _make_mock_deps_fullcov():
     logger = logging.getLogger("test.outlook.full")
     data_entities_processor = MagicMock()
     data_entities_processor.org_id = "org-outlook-1"
+    data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)  # licensed
     data_entities_processor.on_new_app_users = AsyncMock()
     data_entities_processor.on_new_user_groups = AsyncMock()
     data_entities_processor.on_new_records = AsyncMock()
@@ -4072,9 +4076,8 @@ class TestGetGroupOptions:
             side_effect=RuntimeError("connection timeout")
         )
 
-        result = await connector._get_group_options(1, 20, None)
-        assert result.success is False
-        assert "connection timeout" in result.message
+        with pytest.raises(RuntimeError, match="connection timeout"):
+            await connector._get_group_options(1, 20, None)
 
     @pytest.mark.asyncio
     async def test_has_more_with_next_link(self):
@@ -6095,6 +6098,8 @@ class TestRunSyncGroupsIsolation:
         connector.external_outlook_client = MagicMock()
         connector.external_users_client = MagicMock()
         connector._reinitialize_client_if_needed = AsyncMock()
+        connector._list_shared_mailboxes = AsyncMock(return_value=None)
+        connector._known_shared_mailbox_ids = AsyncMock(return_value=set())
         connector._sync_users = AsyncMock(return_value=[MagicMock(email="u@test.com")])
         connector._sync_user_groups = AsyncMock(side_effect=Exception("Group.Read.All missing"))
         connector._sync_group_conversations = AsyncMock()

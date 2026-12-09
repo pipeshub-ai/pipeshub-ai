@@ -36,7 +36,7 @@ nothing unless every one passed.
 | Stage | What happens | What it proves |
 |-------|--------------|----------------|
 | Resolve | The tag is parsed as semver, and the epochs in `backend/db/released_heads.json` must equal the tree's migration heads (on a tag push, a manual run with **promote**, or a manual run of a pre-release version) | A typo cannot publish `pipeshubai/pipeshub-ai:oops`; a release cannot ship without recording its migration heads |
-| Build | Both variants built for amd64 and arm64, pushed under a **candidate** tag | The image builds reproducibly from the tag |
+| Build | Both variants built for amd64 and arm64, pushed under a **candidate** tag, with the licence public keys from the repository variable `PIPESHUB_LICENSE_PUBLIC_KEYS` (PEM blocks, several while a key is rotated) written in by `backend/nodejs/apps/docker/pin-license-keys.js` | The image builds reproducibly from the tag, and trusts only PipesHub's licence keys. Without the variable, a build fails once the licence is enforced (`LICENSE_ENFORCED` in `license-policy.ts`); until then it builds as before, reading the key from its environment, and warns in the build log |
 | Verify | First-run install, then upgrade from the previous release — both variants, on amd64 and arm64 | A user can install it, and an existing user can move to it, on either architecture |
 | Security | The harness security gate on the tag's commit (below) | No known security regression, leaked canary or denylisted dependency ships |
 | Promote | Candidate copied by digest onto the release tags | `:latest` only ever points at an image that passed |

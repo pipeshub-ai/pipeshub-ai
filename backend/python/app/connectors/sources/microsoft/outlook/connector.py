@@ -17,7 +17,6 @@ from msgraph.generated.models.group import Group  # type: ignore
 from msgraph.generated.models.mail_folder import MailFolder  # type: ignore
 from msgraph.generated.models.message import Message  # type: ignore
 from msgraph.generated.models.post import Post  # type: ignore
-from msgraph.generated.models.user import User  # type: ignore
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
@@ -40,6 +39,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     not_downloadable,
     not_found_at_source,
     raise_for_stream_fetch,
@@ -87,6 +87,7 @@ from app.connectors.sources.microsoft.common.apps import OutlookApp
 from app.connectors.sources.microsoft.common.content_type_utils import (
     attachment_metadata_from_graph,
 )
+from app.connectors.sources.microsoft.common.exchange_admin import ExchangeAdminClient, SharedMailbox
 from app.connectors.sources.microsoft.common.msgraph_client import (
     RecordUpdate,
     UserListing,
@@ -121,6 +122,9 @@ from app.connectors.sources.microsoft.common.outlook_folders import (
     close_graph_client,
     graph_stream_error,
     iter_graph_stream,
+    mail_author,
+    mail_sender,
+    mail_sent_at,
     mail_thread_ref,
     notify_sync_outcome,
     open_graph_stream,
@@ -132,6 +136,7 @@ from app.connectors.sources.microsoft.common.outlook_folders import (
     unsynced_attachment_kind,
 )
 from app.connectors.sources.microsoft.common.sign_in_errors import describe_sign_in_error
+from app.ee.permission_sync.outlook_team import OutlookPermissionsMixin
 from app.models.entities import (
     AppUser,
     AppUserGroup,
@@ -141,6 +146,7 @@ from app.models.entities import (
     RecordGroup,
     RecordGroupType,
     RecordType,
+    SourcePerson,
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.microsoft.microsoft import (
@@ -279,6 +285,16 @@ class OutlookUserListing(UserListing):
             default_operator=MultiselectOperator.IN.value
         ))
         .add_filter_field(FilterField(
+            name=SyncFilterKey.SHARED_MAILBOXES.value,
+            display_name="Shared Mailboxes",
+            filter_type=FilterType.MULTISELECT,
+            category=FilterCategory.SYNC,
+            description="Select shared mailboxes to sync. Leave empty to sync all shared mailboxes. "
+            "Needs the Exchange.ManageAsApp permission.",
+            option_source_type=OptionSourceType.DYNAMIC,
+            default_operator=MultiselectOperator.IN.value
+        ))
+        .add_filter_field(FilterField(
             name=SyncFilterKey.RECEIVED_DATE.value,
             display_name="Received Date",
             description="Filter emails by received date. Defaults to last 90 days.",
@@ -314,7 +330,7 @@ class OutlookUserListing(UserListing):
         ))
     )\
     .build_decorator()
-class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
+class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, BaseConnector):
     """Microsoft Outlook connector for syncing emails and attachments."""
 
     FOLDER_FILTER_KEYS = (SyncFilterKey.FOLDERS, SyncFilterKey.CUSTOM_FOLDERS)
@@ -348,6 +364,9 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
         self._user_cache: dict[str, str] = {}  # email -> source_user_id mapping
         self._user_cache_timestamp: int | None = None
         self._users_trusted = True  # whether the last user listing of the sync could be trusted
+        self._user_email_by_id: dict[str, str] = {}  # source_user_id -> email, enabled non-guest users of the listing
+        self._shared_mailbox_ids: set[str] = set()
+        self._exchange: ExchangeAdminClient | None = None  # open during a sync that lists shared mailboxes
         self._user_cache_ttl: int = 3600  # 1 hour TTL in seconds
 
         # Group cache for web URL construction
@@ -370,7 +389,7 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
         self.sync_filters: FilterCollection = FilterCollection()
         self.indexing_filters: FilterCollection = FilterCollection()
         # What this run skipped after errors, for its one summary notification.
-        self._skipped: dict[str, int] = {"mailboxes": 0, "folders": 0, "groups": 0}
+        self._skipped: dict[str, int] = {"mailboxes": 0, "shared mailboxes": 0, "folders": 0, "groups": 0}
 
 
     async def init(self) -> bool:
@@ -478,6 +497,8 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
         except ConnectorInitError:
             raise
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"Connection test failed: {e}")
             return False
 
@@ -562,6 +583,7 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
 
     async def run_sync(self) -> None:
         """Run full Outlook sync - users, groups, emails and attachments."""
+        self._exchange = None
         try:
             org_id = self.data_entities_processor.org_id
             self.logger.info("Starting Outlook sync...")
@@ -578,10 +600,15 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
             # Set when a mailbox, folder, mail or group is skipped after an error; see
             # full_sync_coverage.
             self._full_sync_incomplete = False
-            self._skipped = {"mailboxes": 0, "folders": 0, "groups": 0, "mails": 0}
+            self._skipped = {"mailboxes": 0, "shared mailboxes": 0, "folders": 0, "groups": 0, "mails": 0}
 
             # Recover from an idle-closed HTTP transport before the first Graph call.
             await self._reinitialize_client_if_needed()
+
+            # Listed before the users: a shared mailbox whose account is enabled is also a listed user, and is
+            # synced only as a shared mailbox.
+            shared_mailboxes = await self._list_shared_mailboxes()
+            self._shared_mailbox_ids = await self._known_shared_mailbox_ids(shared_mailboxes)
 
             # Sync users and get list of users to process
             users_to_sync = await self._sync_users()
@@ -607,6 +634,9 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
             async for status in self._process_users(org_id, users_to_sync):
                 self.logger.info(status)
 
+            # Before the check below: shared mailboxes are synced even when every user mailbox failed.
+            await self._process_shared_mailboxes(org_id, shared_mailboxes)
+
             if users_to_sync and self._skipped["mailboxes"] == len(users_to_sync):
                 raise Exception(f"All {len(users_to_sync)} mailboxes failed to sync")
 
@@ -617,6 +647,96 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
             self.logger.error(f"Error during Outlook sync: {e}")
             await notify_sync_outcome(self, e, self._skipped)
             raise
+        finally:
+            if self._exchange is not None:
+                await self._exchange.close()
+                self._exchange = None
+
+    async def _list_shared_mailboxes(self) -> list[SharedMailbox] | None:
+        """The tenant's shared mailboxes, or None when they are not synced this run.
+
+        Shared mailboxes are set up by giving the app the ``Exchange.ManageAsApp`` permission; without it they
+        are not synced and the run stays complete. A failed read marks the run incomplete, so the mail of the
+        shared mailboxes synced before is not unlinked.
+        """
+        try:
+            # Signed in with the Graph client's credential: the same client secret works for Exchange.
+            self._exchange = exchange = ExchangeAdminClient(
+                self.external_client.get_client().credential, self.credentials.tenant_id, self.resilience
+            )
+            if not await exchange.has_app_access():
+                self.logger.info("Shared mailboxes are not synced: the app has no Exchange.ManageAsApp permission")
+                return None
+            mailboxes = await exchange.shared_mailboxes()
+        except Exception as e:
+            self.logger.error(f"Could not list shared mailboxes; none are synced this run: {e}", exc_info=True)
+            self._skipped["shared mailboxes"] += 1
+            self._full_sync_incomplete = True
+            return None
+        self.logger.info(f"Found {len(mailboxes)} shared mailboxes")
+        return mailboxes
+
+    async def _known_shared_mailbox_ids(self, mailboxes: list[SharedMailbox] | None) -> set[str]:
+        """Ids of the accounts that are shared mailboxes, so none is synced as its own user's mailbox.
+
+        An account stays a shared mailbox when Exchange can't be read (or the app lost its permission), so the
+        ids from the last listing are used then: synced as a user's mailbox, its owner grant would replace its
+        holders' access. They are kept in a sync point that a full sync keeps too. This only classifies: a failed
+        listing marks the run incomplete, so stored mail keeps its access; without the permission, shared
+        mailboxes are not synced and a full sync unlinks their mail, as when the filter leaves one out.
+        """
+        key = generate_record_sync_point_key(
+            OutlookSyncPointKeys.RECORD_TYPE_SHARED_MAILBOXES, OutlookSyncPointKeys.SEGMENT_SHARED_MAILBOX_INVENTORY, "all",
+        )
+        if mailboxes is None:
+            stored = await self.email_delta_sync_point.read_sync_point(key) or {}
+            return set(stored.get(OutlookSyncPointKeys.SHARED_MAILBOX_IDS) or [])
+        ids = {mailbox.object_id for mailbox in mailboxes}
+        await self.email_delta_sync_point.update_sync_point(
+            key, {"keepOnFullSync": True, OutlookSyncPointKeys.SHARED_MAILBOX_IDS: sorted(ids)},
+        )
+        return ids
+
+    async def _process_shared_mailboxes(self, org_id: str, mailboxes: list[SharedMailbox] | None) -> None:
+        """Sync each shared mailbox like a user's, granted to its Full Access holders instead of an owner.
+
+        A mailbox whose access could not be read is not synced this run, and the run is marked incomplete:
+        its stored mail keeps its stored access. The Shared Mailboxes filter picks which are synced; the Users
+        filter does not apply to them.
+        """
+        mailboxes_filter = self.sync_filters.get(SyncFilterKey.SHARED_MAILBOXES)
+        if mailboxes and mailboxes_filter and not mailboxes_filter.is_empty():
+            selected = {a.lower() for a in mailboxes_filter.get_value()}
+            exclude = mailboxes_filter.get_operator() == MultiselectOperator.NOT_IN
+            total = len(mailboxes)
+            mailboxes = [m for m in mailboxes if (m.address.lower() in selected) != exclude]
+            self.logger.info(f"Shared Mailboxes filter applied: {len(mailboxes)} of {total} selected")
+        if not mailboxes:
+            return
+        if not self._users_trusted:
+            # Grants name only listed accounts, so a listing that may be cut would drop people's access.
+            self.logger.warning("User listing is not trusted; shared mailboxes keep their stored access this run")
+            self._skipped["shared mailboxes"] += len(mailboxes)
+            self._full_sync_incomplete = True
+            return
+        for i, mailbox in enumerate(mailboxes):
+            try:
+                grants = await self._shared_mailbox_grants(self._exchange, mailbox)
+                owner = AppUser(
+                    app_name=Connectors.OUTLOOK,
+                    connector_id=self.connector_id,
+                    source_user_id=mailbox.object_id,
+                    email=mailbox.address,
+                    full_name=mailbox.name,
+                )
+                result = await self._process_user_emails(org_id, owner, grants=grants)
+                self.logger.info(f"Shared mailbox {i+1}/{len(mailboxes)} ({mailbox.object_id}): {result}")
+            except Exception as e:
+                self.logger.error(f"Shared mailbox {mailbox.object_id} was not synced: {e}", exc_info=True)
+                self._skipped["shared mailboxes"] += 1
+                self._full_sync_incomplete = True
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that skipped a mailbox, folder, mail or group after an error did not
@@ -645,7 +765,8 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
             for user in all_active_users:
                 if user.email and user.email.lower() in email_to_source_id:
                     user.source_user_id = email_to_source_id[user.email.lower()]
-                    users_to_sync.append(user)
+                    if user.source_user_id not in self._shared_mailbox_ids:
+                        users_to_sync.append(user)
 
             # Apply user filter
             users_filter = self.sync_filters.get(SyncFilterKey.USERS)
@@ -671,6 +792,7 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
 
             # Sync all enterprise users to database
             await self.data_entities_processor.on_new_app_users(all_enterprise_users)
+            self._user_email_by_id = {u.source_user_id: u.email for u in all_enterprise_users if u.email}
             self._users_trusted = await self._withdraw_disabled_app_users(all_enterprise_users)
             if self._users_trusted:
                 await self._populate_user_cache(all_enterprise_users)
@@ -949,13 +1071,7 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
 
                     # Add group mailbox RecordGroup to batch with group permission
                     if group_record_group:
-                        # Create group-level permission for the Microsoft 365 group
-                        group_permission = Permission(
-                            external_id=group_id,
-                            type=PermissionType.READ,
-                            entity_type=EntityType.GROUP
-                        )
-                        group_record_groups_batch.append((group_record_group, [group_permission]))
+                        group_record_groups_batch.append((group_record_group, await self._group_mailbox_grants(group_id)))
 
                     # Process batch if size reached
                     if len(user_groups_batch) >= batch_size:
@@ -1086,71 +1202,6 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
         except Exception as e:
             self.logger.error(f"Error getting Microsoft 365 groups: {e}", exc_info=True)
             raise
-
-    async def _get_group_members(self, group_id: str) -> list[User]:
-        """Get members of a specific group with pagination."""
-        try:
-            if not self.external_users_client:
-                raise Exception("External Users Groups client not initialized")
-
-            all_members = []
-            next_url = None
-            page_num = 1
-
-            while True:
-                response = await self.external_users_client.groups_list_transitive_members(
-                    group_id=group_id,
-                    next_url=next_url,
-                    select=OutlookAPIFields.GROUP_MEMBER_SELECT_FIELDS
-                )
-
-                if not response.success:
-                    # Raise: the member list replaces every membership edge, so a partial
-                    # one would revoke the missing members' access for this run.
-                    raise Exception(f"Failed to get members page {page_num} for group {group_id}: {response.error}")
-
-                # response.data is DirectoryObjectCollectionResponse with .value containing list[User]
-                members_page = response.data.value if response.data.value else []
-                all_members.extend(members_page)
-
-                # Check for next page
-                next_url = response.data.odata_next_link if response.data.odata_next_link else None
-                if not next_url:
-                    break
-
-                page_num += 1
-
-            return all_members
-
-        except Exception as e:
-            self.logger.error(f"Error getting group members for {group_id}: {e}")
-            raise
-
-    async def _get_user_groups(self, user_id: str) -> list[Group]:
-        """Get groups that a user is a member of (cached for performance).
-
-        Returns:
-            List of Pydantic Group objects
-        """
-        try:
-            if not self.external_users_client:
-                return []
-
-            # Use the existing groups_list_member_of method
-            response = await self.external_users_client.groups_list_member_of(
-                group_id=user_id,  # Note: This method name is misleading, it actually takes user_id
-                select=OutlookAPIFields.USER_GROUP_SELECT_FIELDS
-            )
-
-            if not response.success:
-                return []
-
-            # response.data is DirectoryObjectCollectionResponse with .value containing list[Group]
-            return response.data.value if response.data.value else []
-
-        except Exception as e:
-            self.logger.error(f"Error getting user groups for {user_id}: {e}")
-            return []
 
     def _transform_group_to_record_group(self, group: Group) -> RecordGroup | None:
         """
@@ -1525,9 +1576,7 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
 
             record_id = existing_record.id if existing_record else str(uuid.uuid4())
 
-            # Extract sender
-            from_obj = post.from_
-            sender_email = self._extract_email_from_recipient(from_obj) if from_obj else ''
+            sender_email = mail_sender(post.from_)
 
             # Get thread topic as subject
             thread_topic = thread.topic
@@ -1682,6 +1731,7 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
                         extension=extension,
                         is_dependent_node=True,
                         parent_node_id=parent_post_record_id,
+                        authored_by=mail_author(mail_sender(post.from_)),
                     )
 
                     if not self.indexing_filters.is_enabled(IndexingFilterKey.ATTACHMENTS, default=True):
@@ -1795,12 +1845,13 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
                 self._skipped["mailboxes"] += 1
                 yield f"User {i+1}/{len(users)}: Failed - {str(e)}"
 
-    async def _process_user_emails(self, org_id: str, user: AppUser) -> str:
-        """Process emails from all folders sequentially."""
+    async def _process_user_emails(self, org_id: str, user: AppUser, grants: list[Permission] | None = None) -> str:
+        """Process emails from all folders sequentially. ``grants`` is a shared mailbox's audience; a user's own
+        mailbox (None) is granted to its owner."""
         try:
             incomplete_before, self._full_sync_incomplete = self._full_sync_incomplete, False
             # Sync folders as RecordGroups and get folder data for email processing
-            folders = await self._sync_user_folders(user)
+            folders = await self._sync_user_folders(user, grants)
 
             if not folders:
                 self._full_sync_incomplete = incomplete_before or self._full_sync_incomplete
@@ -1872,6 +1923,9 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
             if known_ids and (thread_id, parent_index) in known_ids:
                 return known_ids[(thread_id, parent_index)]
 
+            if not getattr(user, "user_id", None):
+                # A shared mailbox has no owner for the stored-mail lookup: find the parent in the mailbox itself.
+                return await self._find_parent_in_mailbox(user.source_user_id, thread_id, parent_index)
             parent_record = await self.data_entities_processor.get_record_by_conversation_index(
                 self.connector_id, parent_index, thread_id, user.user_id
             )
@@ -1884,6 +1938,30 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
         except Exception as e:
             self.logger.error(f"Error finding parent by conversation index from DB for thread {thread_id}: {e}")
             return None
+
+    async def _find_parent_in_mailbox(self, mailbox_id: str, thread_id: str, parent_index: str) -> str | None:
+        """The stored record of the mail in this mailbox's thread whose conversation index is ``parent_index``."""
+        if not self.external_outlook_client:
+            return None
+        next_url = None
+        while True:
+            response = await self.external_outlook_client.users_list_messages(
+                user_id=mailbox_id,
+                filter=f"conversationId eq '{thread_id.replace(chr(39), chr(39) * 2)}'",
+                select=["id", "conversationIndex"],
+                top=250,
+                next_url=next_url,
+            )
+            if not response.success or not response.data:
+                self.logger.warning(f"Could not read thread {thread_id} of mailbox {mailbox_id}: {response.error}")
+                return None
+            for message in getattr(response.data, "value", None) or []:
+                if normalize_conversation_index(message.conversation_index) == parent_index:
+                    parent = await self.data_entities_processor.get_record_by_external_id(self.connector_id, message.id)
+                    return parent.id if parent else None
+            next_url = getattr(response.data, "odata_next_link", None)
+            if not next_url:
+                return None
 
     async def _create_all_thread_edges_for_user(self, org_id: str, user: AppUser, user_mail_records: list[MailThreadRef]) -> int:
         """Create thread edges for all email messages of a user by searching ArangoDB for parents."""
@@ -2295,12 +2373,13 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
             self.logger.error(f"Error transforming folder to RecordGroup: {e}")
             return None
 
-    async def _sync_user_folders(self, user: AppUser) -> list[MailFolder]:
+    async def _sync_user_folders(self, user: AppUser, grants: list[Permission] | None = None) -> list[MailFolder]:
         """
         Sync mail folders for a user as RecordGroup entities and return folder data.
 
         Args:
             user: AppUser whose folders to sync
+            grants: the mailbox's audience when it is a shared mailbox; None grants it to its owner
 
         Returns:
             List of MailFolder Pydantic objects (for email processing)
@@ -2318,6 +2397,11 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
             )
 
             if not folders:
+                if grants is not None:
+                    # The audience was read: a mailbox in transition (one just converted to shared) gets it now.
+                    await self.data_entities_processor.on_new_record_groups(
+                        [(self._transform_to_mailbox_record_group(user), grants)]
+                    )
                 # One "no mailbox" answer deletes nothing: Graph also gives it for a mailbox in
                 # transition. Its stored mail is unlinked by the next full sync if it stays gone.
                 if not self._no_mailbox:
@@ -2326,11 +2410,13 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
                 return []
 
             mailbox_external_id = self._mailbox_external_id(user)
-            owner_permission = Permission(
+            # The list replaces the stored grants, so a mailbox converted between a user's and a shared one
+            # loses its old audience.
+            mailbox_grants = grants if grants is not None else [Permission(
                 email=user.email,
                 type=PermissionType.OWNER,
                 entity_type=EntityType.USER,
-            )
+            )]
 
             # Transform folders to RecordGroups. They inherit the mailbox grant.
             record_groups = []
@@ -2348,7 +2434,7 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
                 # The mailbox is written first so a top-level folder's parent exists
                 # in the same call. [] on a folder drops a grant an older sync stored.
                 await self.data_entities_processor.on_new_record_groups(
-                    [(self._transform_to_mailbox_record_group(user), [owner_permission])]
+                    [(self._transform_to_mailbox_record_group(user), mailbox_grants)]
                     + [(rg, []) for rg in record_groups]
                 )
 
@@ -2666,7 +2752,7 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
                 origin=OriginTypes.CONNECTOR,
                 connector_name=Connectors.OUTLOOK,
                 connector_id=self.connector_id,
-                source_created_at=datetime_to_epoch_ms(message.created_date_time),
+                source_created_at=mail_sent_at(message),
                 source_updated_at=datetime_to_epoch_ms(message.last_modified_date_time),
                 weburl=message.web_link or '',
                 mime_type=MimeTypes.HTML.value,
@@ -2676,7 +2762,7 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
                 inherit_permissions=True,
                 preview_renderable=False,
                 subject=message.subject or OutlookDefaults.SUBJECT,
-                from_email=self._extract_email_from_recipient(message.from_),
+                from_email=mail_sender(message.from_),
                 to_emails=[self._extract_email_from_recipient(r) for r in (message.to_recipients or [])],
                 cc_emails=[self._extract_email_from_recipient(r) for r in (message.cc_recipients or [])],
                 bcc_emails=[self._extract_email_from_recipient(r) for r in (message.bcc_recipients or [])],
@@ -2749,6 +2835,7 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
         parent_node_id: str,
         existing_record: Record | None = None,
         parent_weburl: str | None = None,
+        author: SourcePerson | None = None,
     ) -> FileRecord | None:
         """Helper method to create a FileRecord from an attachment.
 
@@ -2817,6 +2904,7 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
             extension=extension,
             is_dependent_node=True,
             parent_node_id=parent_node_id,
+            authored_by=author,
         )
 
         # Apply indexing filter for attachment records
@@ -2885,6 +2973,7 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
                     parent_node_id,
                     existing_record,
                     parent_weburl,
+                    author=mail_author(mail_sender(message.from_)),
                 )
 
                 # Skip if attachment was filtered out (e.g., no content_type)
@@ -3387,7 +3476,41 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
             return await self._get_user_options(page, limit, search, cursor)
         if filter_key == SyncFilterKey.GROUPS.value:
             return await self._get_group_options(page, limit, search, cursor)
+        if filter_key == SyncFilterKey.SHARED_MAILBOXES.value:
+            return await self._get_shared_mailbox_options(page, limit, search)
         raise ValueError(f"Unsupported filter key: {filter_key}")
+
+    async def _get_shared_mailbox_options(self, page: int, limit: int, search: str | None) -> FilterOptionsResponse:
+        """List the tenant's shared mailboxes for the filter UI.
+
+        Exchange returns them all in one listing, so search and paging are done here.
+        """
+        cap = max(1, min(limit, OutlookSyncConfig.MAX_FOLDER_PAGE_SIZE))
+        if not self.external_client:
+            return FilterOptionsResponse(success=False, options=[], page=page, limit=cap, has_more=False,
+                                         message="Outlook connector is not initialized")
+        exchange = ExchangeAdminClient(self.external_client.get_client().credential, self.credentials.tenant_id, self.resilience)
+        try:
+            if not await exchange.has_app_access():
+                return FilterOptionsResponse(success=False, options=[], page=page, limit=cap, has_more=False,
+                                             message="Give the app the Exchange.ManageAsApp permission to list shared mailboxes.")
+            mailboxes = await exchange.shared_mailboxes()
+        except Exception as e:
+            self.logger.error(f"Could not list shared mailboxes for the filter: {e}")
+            return FilterOptionsResponse(success=False, options=[], page=page, limit=cap, has_more=False,
+                                         message="Could not list shared mailboxes")
+        finally:
+            await exchange.close()
+        term = (search or "").strip().lower()
+        matches = sorted(
+            (m for m in mailboxes if not term or term in m.address.lower() or term in (m.name or "").lower()),
+            key=lambda m: (m.name or m.address).lower(),
+        )
+        start = (max(page, 1) - 1) * cap
+        options = [FilterOption(id=m.address, label=f"{m.name} ({m.address})" if m.name else m.address)
+                   for m in matches[start:start + cap]]
+        return FilterOptionsResponse(success=True, options=options, page=page, limit=cap,
+                                     has_more=start + cap < len(matches))
 
     def _graph_user_to_filter_option(self, user: object) -> FilterOption | None:
         """Build a FilterOption from a Microsoft Graph Pydantic User object."""
@@ -3420,112 +3543,100 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
         userPrincipalName (``$count=true`` + ConsistencyLevel are set by the client).
         Graph ``/users`` has no ``$skip``: page > 1 needs ``cursor`` (the prior nextLink).
         """
-        try:
-            if not self.external_users_client:
-                return FilterOptionsResponse(
-                    success=False,
-                    options=[],
-                    page=page,
-                    limit=limit,
-                    has_more=False,
-                    message="Outlook connector is not initialized",
-                )
-
-            cap = max(1, min(limit, OutlookSyncConfig.MAX_FOLDER_PAGE_SIZE))
-            search_term = search.strip() if search else None
-
-            if search_term:
-                if page > 1 and not cursor:
-                    return FilterOptionsResponse(
-                        success=True,
-                        options=[],
-                        page=page,
-                        limit=cap,
-                        has_more=False,
-                        message="Paginated search requires the cursor from the previous response.",
-                    )
-                if cursor:
-                    response: UsersGroupsResponse = await self.external_users_client.users_user_list_user(
-                        next_url=cursor,
-                    )
-                else:
-                    esc = search_term.replace("\\", "\\\\").replace('"', '\\"')
-                    graph_search = (f'"displayName:{esc}" OR "mail:{esc}" OR "userPrincipalName:{esc}"')
-                    response = await self.external_users_client.users_user_list_user(
-                        top=cap,
-                        search=graph_search,
-                        select=OutlookAPIFields.USER_FILTER_SELECT_FIELDS,
-                        headers={"ConsistencyLevel": "eventual"},
-                    )
-            else:
-                # Graph /users has no $skip: page 2+ follows the previous nextLink.
-                if page > 1 and not cursor:
-                    return FilterOptionsResponse(
-                        success=True,
-                        options=[],
-                        page=page,
-                        limit=cap,
-                        has_more=False,
-                        message="Paginated listing requires the cursor from the previous response.",
-                    )
-                if cursor:
-                    response = await self.external_users_client.users_user_list_user(
-                        next_url=cursor,
-                    )
-                else:
-                    response = await self.external_users_client.users_user_list_user(
-                        top=cap,
-                        select=OutlookAPIFields.USER_FILTER_SELECT_FIELDS,
-                        orderby="displayName",
-                    )
-
-            if not response.success or not response.data:
-                return FilterOptionsResponse(
-                    success=False,
-                    options=[],
-                    page=page,
-                    limit=cap,
-                    has_more=False,
-                    message=response.error or "Failed to fetch users",
-                )
-
-            # response.data is UserCollectionResponse with .value containing list[User]
-            user_data = response.data.value if response.data.value else []
-
-            user_options: list[FilterOption] = []
-            for user in user_data:
-                # Sync skips these (_get_all_users_external), so they are not offered.
-                if user.account_enabled is False or user.user_type == "Guest":
-                    continue
-                opt = self._graph_user_to_filter_option(user)
-                if opt:
-                    user_options.append(opt)
-
-            # Get next URL from response
-            next_url = response.data.odata_next_link if response.data.odata_next_link else None
-
-            has_more = bool(next_url)
-            out_cursor = str(next_url) if next_url else None
-
-            return FilterOptionsResponse(
-                success=True,
-                options=user_options,
-                page=page,
-                limit=cap,
-                has_more=has_more,
-                cursor=out_cursor,
-            )
-
-        except Exception as e:
-            self.logger.error(f"Failed to get user options: {e}")
+        if not self.external_users_client:
             return FilterOptionsResponse(
                 success=False,
                 options=[],
                 page=page,
                 limit=limit,
                 has_more=False,
-                message=f"Error fetching users: {str(e)}",
+                message="Outlook connector is not initialized",
             )
+
+        cap = max(1, min(limit, OutlookSyncConfig.MAX_FOLDER_PAGE_SIZE))
+        search_term = search.strip() if search else None
+
+        if search_term:
+            if page > 1 and not cursor:
+                return FilterOptionsResponse(
+                    success=True,
+                    options=[],
+                    page=page,
+                    limit=cap,
+                    has_more=False,
+                    message="Paginated search requires the cursor from the previous response.",
+                )
+            if cursor:
+                response: UsersGroupsResponse = await self.external_users_client.users_user_list_user(
+                    next_url=cursor,
+                )
+            else:
+                esc = search_term.replace("\\", "\\\\").replace('"', '\\"')
+                graph_search = (f'"displayName:{esc}" OR "mail:{esc}" OR "userPrincipalName:{esc}"')
+                response = await self.external_users_client.users_user_list_user(
+                    top=cap,
+                    search=graph_search,
+                    select=OutlookAPIFields.USER_FILTER_SELECT_FIELDS,
+                    headers={"ConsistencyLevel": "eventual"},
+                )
+        else:
+            # Graph /users has no $skip: page 2+ follows the previous nextLink.
+            if page > 1 and not cursor:
+                return FilterOptionsResponse(
+                    success=True,
+                    options=[],
+                    page=page,
+                    limit=cap,
+                    has_more=False,
+                    message="Paginated listing requires the cursor from the previous response.",
+                )
+            if cursor:
+                response = await self.external_users_client.users_user_list_user(
+                    next_url=cursor,
+                )
+            else:
+                response = await self.external_users_client.users_user_list_user(
+                    top=cap,
+                    select=OutlookAPIFields.USER_FILTER_SELECT_FIELDS,
+                    orderby="displayName",
+                )
+
+        if not response.success or not response.data:
+            return FilterOptionsResponse(
+                success=False,
+                options=[],
+                page=page,
+                limit=cap,
+                has_more=False,
+                message=response.error or "Failed to fetch users",
+            )
+
+        # response.data is UserCollectionResponse with .value containing list[User]
+        user_data = response.data.value if response.data.value else []
+
+        user_options: list[FilterOption] = []
+        for user in user_data:
+            # Sync skips these (_get_all_users_external), so they are not offered.
+            if user.account_enabled is False or user.user_type == "Guest":
+                continue
+            opt = self._graph_user_to_filter_option(user)
+            if opt:
+                user_options.append(opt)
+
+        # Get next URL from response
+        next_url = response.data.odata_next_link if response.data.odata_next_link else None
+
+        has_more = bool(next_url)
+        out_cursor = str(next_url) if next_url else None
+
+        return FilterOptionsResponse(
+            success=True,
+            options=user_options,
+            page=page,
+            limit=cap,
+            has_more=has_more,
+            cursor=out_cursor,
+        )
 
     def _graph_group_to_filter_option(self, group: Group) -> FilterOption | None:
         """Build a FilterOption from a Microsoft Graph Pydantic Group object.
@@ -3561,110 +3672,98 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
         With a search term: ``$search`` on displayName and mail (count + ConsistencyLevel
         are set by the client). Search pagination is also nextLink-only.
         """
-        try:
-            if not self.external_users_client:
-                return FilterOptionsResponse(
-                    success=False,
-                    options=[],
-                    page=page,
-                    limit=limit,
-                    has_more=False,
-                    message="Outlook connector is not initialized",
-                )
-
-            cap = max(1, min(limit, OutlookSyncConfig.MAX_FOLDER_PAGE_SIZE))
-            search_term = search.strip() if search else None
-
-            if search_term:
-                if page > 1 and not cursor:
-                    return FilterOptionsResponse(
-                        success=True,
-                        options=[],
-                        page=page,
-                        limit=cap,
-                        has_more=False,
-                        message="Paginated search requires the cursor from the previous response.",
-                    )
-                if cursor:
-                    response: UsersGroupsResponse = await self.external_users_client.groups_list_groups(
-                        next_url=cursor,
-                    )
-                else:
-                    esc = search_term.replace("\\", "\\\\").replace('"', '\\"')
-                    graph_search = f'"displayName:{esc}" OR "mail:{esc}"'
-                    response = await self.external_users_client.groups_list_groups(
-                        top=cap,
-                        search=graph_search,
-                        filter=OutlookAPIFields.GROUP_FILTER_ODATA,
-                        select=OutlookAPIFields.GROUP_FILTER_SELECT_FIELDS,
-                        headers={"ConsistencyLevel": "eventual"},
-                    )
-            else:
-                if page > 1 and not cursor:
-                    return FilterOptionsResponse(
-                        success=True,
-                        options=[],
-                        page=page,
-                        limit=cap,
-                        has_more=False,
-                        message="Paginated listing requires the cursor from the previous response.",
-                    )
-                if cursor:
-                    response = await self.external_users_client.groups_list_groups(
-                        next_url=cursor,
-                    )
-                else:
-                    response = await self.external_users_client.groups_list_groups(
-                        top=cap,
-                        filter=OutlookAPIFields.GROUP_FILTER_ODATA,
-                        select=OutlookAPIFields.GROUP_FILTER_SELECT_FIELDS,
-                        orderby="displayName",
-                    )
-
-            if not response.success or not response.data:
-                return FilterOptionsResponse(
-                    success=False,
-                    options=[],
-                    page=page,
-                    limit=cap,
-                    has_more=False,
-                    message=response.error or "Failed to fetch groups",
-                )
-
-            # response.data is GroupCollectionResponse with .value containing list[Group]
-            group_data = response.data.value if response.data.value else []
-
-            group_options: list[FilterOption] = []
-            for group in group_data:
-                opt = self._graph_group_to_filter_option(group)
-                if opt:
-                    group_options.append(opt)
-
-            # Get next URL from response
-            next_url = response.data.odata_next_link if response.data.odata_next_link else None
-
-            has_more = bool(next_url)
-            out_cursor = str(next_url) if next_url else None
-
-            return FilterOptionsResponse(
-                success=True,
-                options=group_options,
-                page=page,
-                limit=cap,
-                has_more=has_more,
-                cursor=out_cursor,
-            )
-
-        except Exception as e:
-            self.logger.error("Failed to get group options: %s", e, exc_info=True)
+        if not self.external_users_client:
             return FilterOptionsResponse(
                 success=False,
                 options=[],
                 page=page,
                 limit=limit,
                 has_more=False,
-                message=f"Error fetching groups: {str(e)}",
+                message="Outlook connector is not initialized",
             )
+
+        cap = max(1, min(limit, OutlookSyncConfig.MAX_FOLDER_PAGE_SIZE))
+        search_term = search.strip() if search else None
+
+        if search_term:
+            if page > 1 and not cursor:
+                return FilterOptionsResponse(
+                    success=True,
+                    options=[],
+                    page=page,
+                    limit=cap,
+                    has_more=False,
+                    message="Paginated search requires the cursor from the previous response.",
+                )
+            if cursor:
+                response: UsersGroupsResponse = await self.external_users_client.groups_list_groups(
+                    next_url=cursor,
+                )
+            else:
+                esc = search_term.replace("\\", "\\\\").replace('"', '\\"')
+                graph_search = f'"displayName:{esc}" OR "mail:{esc}"'
+                response = await self.external_users_client.groups_list_groups(
+                    top=cap,
+                    search=graph_search,
+                    filter=OutlookAPIFields.GROUP_FILTER_ODATA,
+                    select=OutlookAPIFields.GROUP_FILTER_SELECT_FIELDS,
+                    headers={"ConsistencyLevel": "eventual"},
+                )
+        else:
+            if page > 1 and not cursor:
+                return FilterOptionsResponse(
+                    success=True,
+                    options=[],
+                    page=page,
+                    limit=cap,
+                    has_more=False,
+                    message="Paginated listing requires the cursor from the previous response.",
+                )
+            if cursor:
+                response = await self.external_users_client.groups_list_groups(
+                    next_url=cursor,
+                )
+            else:
+                response = await self.external_users_client.groups_list_groups(
+                    top=cap,
+                    filter=OutlookAPIFields.GROUP_FILTER_ODATA,
+                    select=OutlookAPIFields.GROUP_FILTER_SELECT_FIELDS,
+                    orderby="displayName",
+                )
+
+        if not response.success or not response.data:
+            return FilterOptionsResponse(
+                success=False,
+                options=[],
+                page=page,
+                limit=cap,
+                has_more=False,
+                message=response.error or "Failed to fetch groups",
+            )
+
+        # response.data is GroupCollectionResponse with .value containing list[Group]
+        group_data = response.data.value if response.data.value else []
+
+        group_options: list[FilterOption] = []
+        for group in group_data:
+            opt = self._graph_group_to_filter_option(group)
+            if opt:
+                group_options.append(opt)
+
+        # Get next URL from response
+        next_url = response.data.odata_next_link if response.data.odata_next_link else None
+
+        has_more = bool(next_url)
+        out_cursor = str(next_url) if next_url else None
+
+        return FilterOptionsResponse(
+            success=True,
+            options=group_options,
+            page=page,
+            limit=cap,
+            has_more=has_more,
+            cursor=out_cursor,
+        )
 
     async def _reindex_user_mailbox_records(
         self, records: list[Record]
@@ -3677,19 +3776,19 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
         if not records:
             return ([], [])
 
-        # Group records by owner email for efficient processing
-        records_by_user: dict[str, list[Record]] = {}
+        # Group records by mailbox: a user's by its owner's email; a shared mailbox has no owner, so by its
+        # account id, read from the stored folder tree.
+        records_by_user: dict[tuple[str, str | None], list[Record]] = {}
         for record in records:
             try:
                 user_email = await self.data_entities_processor.get_record_owner_source_user_email(record.id)
+                mailbox_id = None if user_email else await self._mailbox_owner_id(record.external_record_group_id)
 
-                if not user_email:
+                if not user_email and not mailbox_id:
                     self.logger.warning(f"No owner found for record {record.id}, skipping")
                     continue
 
-                if user_email not in records_by_user:
-                    records_by_user[user_email] = []
-                records_by_user[user_email].append(record)
+                records_by_user.setdefault((user_email or "", mailbox_id), []).append(record)
             except Exception as e:
                 self.logger.error(f"Error getting owner for record {record.id}: {e}")
                 continue
@@ -3699,9 +3798,11 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
         all_non_updated_records: list[Record] = []
 
         # Process records by user - check for source updates
-        for user_email, user_records in records_by_user.items():
+        for (user_email, mailbox_id), user_records in records_by_user.items():
             try:
-                updated, non_updated = await self._reindex_single_user_records(user_email, user_records)
+                updated, non_updated = await self._reindex_single_user_records(
+                    user_email, user_records, user_id=mailbox_id
+                )
                 all_updated_records_with_permissions.extend(updated)
                 all_non_updated_records.extend(non_updated)
             except Exception as e:
@@ -3710,9 +3811,10 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
         return (all_updated_records_with_permissions, all_non_updated_records)
 
     async def _reindex_single_user_records(
-        self, user_email: str, records: list[Record]
+        self, user_email: str, records: list[Record], *, user_id: str | None = None
     ) -> tuple[list[tuple[Record, list[Permission]]], list[Record]]:
-        """Reindex records for a specific user. Checks source for updates.
+        """Reindex records for a specific user. Checks source for updates. ``user_id`` is the mailbox's account
+        id when it is known (a shared mailbox, which has no owner email).
 
         Returns:
             Tuple of (updated_records_with_permissions, non_updated_records)
@@ -3721,7 +3823,7 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
         non_updated_records: list[Record] = []
 
         try:
-            user_id = await self._get_user_id_from_email(user_email)
+            user_id = user_id or await self._get_user_id_from_email(user_email)
             if not user_id:
                 self.logger.error(f"Could not find user ID for email {user_email}")
                 return ([], records)  # Return all as non-updated if user not found
@@ -3912,7 +4014,8 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
                 self.logger.warning(f"GROUP_MAIL attachment {attachment_id} has no parent post ID")
                 return None
 
-            parent_record = await self.data_entities_processor.get_record_by_external_id(
+            # Typed, for the post's sender (the attachment's author).
+            parent_record = await self.data_entities_processor.get_typed_record_by_external_id(
                 self.connector_id, post_id
             )
 
@@ -3988,6 +4091,7 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
                 extension=extension,
                 is_dependent_node=True,
                 parent_node_id=parent_record.id,
+                authored_by=mail_author(getattr(parent_record, "from_email", None)),
             )
 
             # Apply indexing filter
@@ -4123,6 +4227,7 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
                 parent_mail.id,
                 existing_record=record,
                 parent_weburl=parent_weburl,
+                author=mail_author(mail_sender(message.from_)),
             )
 
             # Return None if attachment was filtered out

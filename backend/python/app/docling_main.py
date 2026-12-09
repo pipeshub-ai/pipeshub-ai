@@ -39,10 +39,13 @@ from app.services.resource_governor.controller import run_for_health
 from app.services.resource_governor.policy import docling_working_set_gb
 from app.telemetry.setup import setup_telemetry
 from app.utils.env_utils import bind_host, bind_port, uvicorn_worker_healthcheck_timeout
+from app.utils.error_class import log_failure
+from app.utils.gc_startup import freeze_startup_heap
 from app.utils.logger import install_log_redaction
 from app.utils.memory_release import limit_malloc_arenas
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from harness_core.logs import HarnessLog
 
 # Stop at load on a store setting this edition does not run.
 check_runtime_settings()
@@ -75,6 +78,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Lifespan context manager for FastAPI"""
     mark_process_non_dumpable()
     install_log_redaction()
+    # What the imports built lives as long as the process: frozen out of the cyclic collector, so no generation-2 collection
+    # walks it again (up to 700 ms each on the imported app). Frozen before anything starts, so no work in flight is kept for good.
+    _ = freeze_startup_heap(HarnessLog(logging.getLogger(__name__)))
     # Before the first conversion starts the threads that would take arenas.
     limit_malloc_arenas(2)
 
@@ -98,7 +104,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         set_docling_service(app.state.docling_service)
     except Exception as e:
         if logger is not None:
-            logger.error("❌ Failed to initialize Docling service: %s", str(e))
+            log_failure(logger, "docling.start_failed", e)
         raise
 
     try:

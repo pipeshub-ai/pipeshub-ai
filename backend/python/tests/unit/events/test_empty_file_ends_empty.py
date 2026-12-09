@@ -41,6 +41,7 @@ def _graph(name: str, ext: str, mime: str) -> MagicMock:
     graph.get_departments = AsyncMock(return_value=[])
     graph.batch_upsert_nodes = AsyncMock(return_value=True)
     graph.batch_update_nodes = AsyncMock(return_value=True)
+    graph.update_node_fields_if = AsyncMock(return_value=True)
     graph.update_node = AsyncMock(return_value=True)
     graph.write_attempt_start = attempt_start_via(graph)
     graph.find_duplicate_records = AsyncMock(return_value=[])

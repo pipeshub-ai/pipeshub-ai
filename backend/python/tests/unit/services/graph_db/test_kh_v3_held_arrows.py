@@ -317,10 +317,10 @@ def test_the_browse_rule_reads_a_declaration_as_the_check_does_on_both_backends(
     cypher = Neo4jProvider.__new__(Neo4jProvider)._kh_v3_child_rule("c", "p", from_app="FROM", opens="OPENS", state=False)
     seed = "(c.id IN $grantedIds AND coalesce(c.accessRule, 'OPEN') = 'OPEN')"
     assert cypher.count(seed) >= 4                               # a seed is a granted OPEN node, in the walk and the member test of both arms
-    assert "p.id IN $declaredScope" in cypher and cypher.count("p.id IN $grantedIds") == 1      # only the arm that walks from the App lets a granted member list on
+    assert "p.id IN $declaredScope" in cypher and cypher.count("p.id IN $grantedIds") == 1 and "p.id IN $seedIds" in cypher      # only the arm that walks from the App lets a granted member list on; the arm below a seed asks whether p is a seed read once per request
     aql = _aql_browse_child("c", "p", "t", "FROM")
     assert aql.count('(HAS(@granted, c._key) AND NOT_NULL(c.accessRule, "OPEN") == "OPEN")') >= 4
-    assert "HAS(@kh_scope, p._key)" in aql and aql.count("HAS(@granted, p._key)") == 1
+    assert "HAS(@kh_scope, p._key)" in aql and aql.count("HAS(@granted, p._key)") == 1      # only the member test; whether p is itself a seed is the below-a-seed walk's own 0-hop (written over its own names)
 
 
 def test_the_walk_from_the_app_stops_at_a_declaration_and_a_stub_needs_every_hop_below_it_to_pass() -> None:

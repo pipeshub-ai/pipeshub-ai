@@ -21,6 +21,11 @@ export interface IdentityPort extends CredentialRepository {
   oldestOrgId(): Promise<string | null>;
   /** How many organisations the install has (removed ones too unless `liveOnly`). */
   orgCount(liveOnly: boolean): Promise<number>;
+  /** The organisation with the smallest id above `after` (`null`: the first), removed ones too when `includeDeleted`. */
+  nextOrgId(
+    after: string | null,
+    includeDeleted: boolean,
+  ): Promise<string | null>;
   /** Records an attempt before the person is known to an organisation. */
   recordPreOrgActivity(entry: PreOrgActivity): Promise<void>;
 }

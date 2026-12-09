@@ -876,6 +876,12 @@ class GraphDBTransformer(Transformer):
                     new_topic_tos, "topic", extracted_names=topic_extracted,
                 )
 
+            # Last, so the lock is short: a delete of the record waits for this commit (and then removes these edges
+            # too) or has already removed the record, and then nothing here commits; ArangoDB keeps an edge whose
+            # record is gone, PostgreSQL has no foreign key.
+            if not await tx_store.lock_record_if_present(record_id, record.get("orgId")):
+                raise Exception(f"Record {record_id} not found in database")
+
             self.logger.debug(
                 "🚀 Metadata saved successfully for document"
             )

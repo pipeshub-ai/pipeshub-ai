@@ -28,13 +28,14 @@ from app.exceptions.indexing_exceptions import (
 )
 from app.modules.indexing import keep_old_copy
 from app.modules.indexing.stray_sweep import BLOCK_ID_FIELD, sweep_max_points
+from app.modules.indexing.vrid_guard import guard_virtual_record
 from app.modules.pipeline import parser_identity
 from app.services.cache.invalidation_hooks import notify_record_vrid_moved
 from app.services.graph_db.common.record_visibility import (
     PENDING_VIRTUAL_RECORD_ID,
     is_live_record,
 )
-from app.services.graph_db.conditions import EQ, ONE_OF, Cond
+from app.services.graph_db.conditions import EQ, NOT_TRUE, ONE_OF, Cond
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
 from app.services.vector_db.const.const import (
@@ -87,6 +88,8 @@ class SwapCommitter:
             Cond("virtualRecordId", EQ, swap.old_vrid),
             Cond(PENDING_VIRTUAL_RECORD_ID, EQ, swap.new_vrid),
             Cond("indexingStatus", ONE_OF, list(keep_old_copy.COMMITTABLE)),
+            # A trashed record keeps its old copy: its trash removed that copy's points, and the new one is dropped below.
+            Cond("isDeleted", NOT_TRUE),
         ]
         graph = self.o.graph_provider
         # Marked just before the write, so that a process that dies between the move and ``finish`` leaves the old copy with its grace: the
@@ -123,7 +126,7 @@ class SwapCommitter:
         finished = await graph.update_node_fields_if(
             record.id, _RECORDS, fields,
             [Cond("virtualRecordId", EQ, swap.new_vrid), Cond(PENDING_VIRTUAL_RECORD_ID, "is_null"),
-             Cond("indexingStatus", ONE_OF, list(keep_old_copy.COMMITTABLE))],
+             Cond("indexingStatus", ONE_OF, list(keep_old_copy.COMMITTABLE)), Cond("isDeleted", NOT_TRUE)],
         )  # not while another attempt has installed its own pending copy: that attempt is still running and finishes the record
         if finished:
             return True
@@ -165,7 +168,8 @@ class SwapCommitter:
                 undone = await self.o.graph_provider.update_node_fields_if(
                     swap.record_id, _RECORDS, {"virtualRecordId": swap.old_vrid, PENDING_VIRTUAL_RECORD_ID: swap.new_vrid},
                     [Cond("virtualRecordId", EQ, swap.new_vrid), Cond(PENDING_VIRTUAL_RECORD_ID, "is_null"),
-                     Cond("indexingStatus", ONE_OF, list(keep_old_copy.COMMITTABLE))],  # not over the pending copy of a newer attempt
+                     Cond("indexingStatus", ONE_OF, list(keep_old_copy.COMMITTABLE)),
+                     Cond("isDeleted", NOT_TRUE)],  # not over the pending copy of a newer attempt
                 )
                 break
             except Exception as undo_exc:
@@ -505,10 +509,12 @@ class SwapCommitter:
         await vs.purge_record_vectors(swap.org_id, swap.old_vrid, record)
 
     async def _release_unheld(self, org_id: str, vrid: str) -> None:
-        """Points, then stored content, of a copy that no record holds (each step re-reads the holders itself)."""
+        """Points, then stored content, of a copy that no record holds (each step re-reads the holders itself), under the copy's
+        guard so a duplicate cannot attach to it in between."""
         graph, vs = self.o.graph_provider, self.o.vector_store
-        await rewrite_or_delete_virtual_record(vs.vector_db_service, vs.collection_locator, graph, vrid, self.logger)
-        await self.o.blob_storage.delete_storage_docs_for_vrid(org_id, vrid)
+        async with guard_virtual_record(f"swap-release:{vrid}", org_id, vrid):
+            await rewrite_or_delete_virtual_record(vs.vector_db_service, vs.collection_locator, graph, vrid, self.logger)
+            await self.o.blob_storage.delete_storage_docs_for_vrid(org_id, vrid)
 
     # ------------------------------------------------------------------ failure
 

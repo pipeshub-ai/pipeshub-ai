@@ -80,12 +80,26 @@ def test_the_follower_reads_every_organisations_changes(rdb):
         assert c.execute("DELETE FROM platform.docstore_changes WHERE id <= (SELECT min(id) FROM platform.docstore_changes)").rowcount == 1
 
 
+def test_the_jobs_trim_reads_only_the_oldest_rows_by_id(rdb):
+    """The Node TTL sweeper's trim (14 days, cutoff written in): bounded by the batch even when nothing is due, and across orgs."""
+    trim = ("DELETE FROM platform.docstore_changes WHERE ctid IN (SELECT h.ctid FROM (SELECT ctid, at FROM platform.docstore_changes "
+            "ORDER BY id LIMIT %s) h WHERE h.at < now() - interval '14 days')")
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        c.execute("SET ROLE pipeshub_jobs")
+        for org, days in ((A, 15), (B, 15), (A, 15), (A, 1), (B, 1), (A, 1)):
+            c.execute("INSERT INTO platform.docstore_changes (org_id, rel, pk, op, txid, at) "
+                      "VALUES (%s, 'content.documents', 'x', 'U', 1, now() - make_interval(days => %s))", (org, days))
+        assert [c.execute(trim, (2,)).rowcount for _ in range(4)] == [2, 1, 0, 0]
+        assert c.execute("SELECT count(*) FROM platform.docstore_changes").fetchone()[0] == 3
+
+
 def test_every_role_that_can_write_a_triggered_table_can_write_the_log(rdb):
     cluster, name = rdb
     with connect(cluster, name) as c:
         tables = [r[0] for r in c.execute("SELECT DISTINCT tgrelid::regclass::text FROM pg_trigger WHERE tgname = 'docstore_change_log' AND NOT tgisinternal "
                                           "AND NOT EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = tgrelid)")]
-        assert len(tables) == 31
+        assert len(tables) == 32
         skipped = {"pipeshub_import", "pipeshub_restore", "pipeshub_owner", "pipeshub_migrate"}
         for t in tables:
             for (role,) in c.execute("SELECT rolname FROM pg_roles WHERE rolname LIKE 'pipeshub\\_%%' AND rolname <> ALL(%s) AND ("

@@ -69,6 +69,7 @@ import {
   getActiveAgentInstances,
   getConnectorStats,
   getPermissionStatus,
+  getConnectorDeletionStatus,
   setPermissionFilter,
   listMyPerUserConnectors,
   getMyConnectorConnection,
@@ -460,6 +461,20 @@ const saveConnectorInstanceFilterOptionsSchema = z.object({
 // The connector service pages filter options 100 at a time at most.
 const FILTER_OPTIONS_LIMIT_MESSAGE = 'Limit must be between 1 and 100.';
 
+// The same limit as the connector service's label lookup.
+const MAX_FILTER_LABEL_IDS = 100;
+const MAX_FILTER_LABEL_IDS_MESSAGE =
+  'At most 100 ids can be looked up at once.';
+
+// ``{"0": "a", "1": "b"}``: the values in index order. Any other key (``ids[a]=1``) is refused.
+const indexedStrings = z
+  .record(z.string().regex(/^\d+$/), z.string())
+  .transform((val) =>
+    Object.keys(val)
+      .sort((a, b) => Number(a) - Number(b))
+      .map((key) => val[key] as string),
+  );
+
 /**
  * Schema for getting filter field options (dynamic with pagination)
  */
@@ -491,6 +506,20 @@ const getFilterFieldOptionsSchema = z.object({
         if (val === undefined || val === null) return undefined;
         return Array.isArray(val) ? val : [val];
       }),
+    // Saved values to look up instead of listing options (the form shows their labels again). Express's query
+    // parser gives an object keyed by index, not an array, for more than 20 values of one key.
+    ids: z
+      .union([z.string(), z.array(z.string()), indexedStrings])
+      .optional()
+      .transform((val) =>
+        val === undefined || Array.isArray(val) ? val : [val],
+      )
+      .pipe(
+        z
+          .array(z.string())
+          .max(MAX_FILTER_LABEL_IDS, MAX_FILTER_LABEL_IDS_MESSAGE)
+          .optional(),
+      ),
   }),
 });
 
@@ -997,6 +1026,18 @@ export function createConnectorRouter(
     requireScopes(OAuthScopeNames.CONNECTOR_DELETE),
     ValidationMiddleware.validate(connectorIdParamSchema),
     deleteConnectorInstance(config, scheduler)
+  );
+
+  /**
+   * GET /:connectorId/deletion
+   * How far a connector's removal has got (an admin or the creator; 404 once it is gone)
+   */
+  router.get(
+    '/:connectorId/deletion',
+    authMiddleware.authenticate.bind(authMiddleware),
+    requireScopes(OAuthScopeNames.CONNECTOR_READ),
+    ValidationMiddleware.validate(connectorIdParamSchema),
+    getConnectorDeletionStatus(config),
   );
 
   // ============================================================================

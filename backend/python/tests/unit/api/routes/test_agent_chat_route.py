@@ -22,9 +22,19 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.agents.actions.storage_search.storage_search import StoragePatternMatch
+from app.agents.agent_loop.error_classification import classify_exception
 from app.agents.agent_loop.protocol.formatter import AGUI_FORMATTER
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    PERMISSION_SYNC_LICENCE_KEY,
+)
 from app.harness.credentials.sources import ToolsetSecretSource
-from app.harness.credentials.tool_credentials import scope_of, toolset_reference
+from app.harness.credentials.tool_credentials import (
+    REF_KEY,
+    mcp_reference,
+    scope_of,
+    toolset_reference,
+)
+from app.utils.llm import LLM_MISSING_FOR_CHAT
 from app.utils.logger import log_record_fields
 from tests.support.agent_routes import (
     AGENTS,
@@ -93,6 +103,22 @@ def loop(monkeypatch) -> FakeLoop:
         return object(), {"isMultimodal": False, "provider": "openai"}, {}
     monkeypatch.setattr("app.api.routes.agent.get_llm_for_chat", llm)
     return fake
+
+
+def _frames(response: Response) -> list[tuple[str, dict]]:
+    frames = []
+    for block in response.text.split("\n\n"):
+        if block.startswith("event: ") and "\ndata: " in block:
+            event, data = block.split("\ndata: ", 1)
+            frames.append((event[len("event: "):], json.loads(data)))
+    return frames
+
+
+def _run_error(response: Response) -> dict:
+    for event, data in _frames(response):
+        if event == "RUN_ERROR":
+            return data
+    raise AssertionError(f"no RUN_ERROR in {response.text!r}")
 
 
 def _stream(client: TestClient, agent: str, caller: str, body: dict | None = None) -> Response:
@@ -205,6 +231,43 @@ class TestChatStreamInput:
         assert response.status_code == 400
 
 
+class TestChatFailuresBeforeTheAnswer:
+    """What the person is told when the run cannot start: no chat model, or a failure of ours before the stream."""
+
+    @pytest.fixture
+    def no_model(self, monkeypatch, loop) -> FakeLoop:
+        async def none(*_a: object, **_k: object) -> None:
+            return None
+        monkeypatch.setattr("app.api.routes.agent.get_llm_for_chat", none)
+        return loop
+
+    def test_no_chat_model_ends_the_stream_with_its_own_code(self, graph, no_model) -> None:
+        c, _ = make_client(graph)
+        response = _stream(c, "private", "alice")
+        assert response.status_code == 200      # the headers were already out
+        error = _run_error(response)
+        assert (error["code"], error["message"]) == ("llm_not_configured", LLM_MISSING_FOR_CHAT)
+        assert not no_model.calls
+
+    def test_no_chat_model_without_streaming_is_a_424_with_its_code(self, graph, no_model) -> None:
+        c, _ = make_client(graph)
+        response = c.post("/api/v1/agent/private/chat", headers=as_user("alice"), json={"query": "hi"})
+        assert response.status_code == 424
+        body = response.json()
+        assert (body["code"], body["message"]) == ("llm_not_configured", LLM_MISSING_FOR_CHAT)
+
+    def test_an_unexpected_failure_before_the_stream_is_a_500_without_its_text(self, graph, loop, monkeypatch) -> None:
+        async def broken(*_a: object, **_k: object) -> NoReturn:
+            raise RuntimeError("vector store at 10.0.0.7 refused key sk-internal")
+        monkeypatch.setattr("app.api.routes.agent.load_entity_vector_store", broken)
+        c, _ = make_client(graph)
+        response = _stream(c, "private", "alice")
+        assert response.status_code == 500
+        assert response.json()["detail"] == classify_exception(RuntimeError())[1]
+        assert "10.0.0.7" not in response.text and "sk-internal" not in response.text
+        assert not loop.calls
+
+
 class TestChatStreamToolsets:
     def _with_toolset(self, graph: InMemoryGraph, agent: str) -> None:
         graph.add_node("agentToolsets", {"_key": "ts", "name": "jira", "displayName": "Jira", "instanceId": "inst-1"})
@@ -230,6 +293,30 @@ class TestChatStreamToolsets:
         (toolset,) = call["query_info"]["toolsets"]
         assert [t["fullName"] for t in toolset["tools"]] == ["jira.search"]
 
+    def test_service_account_uses_the_agents_own_credentials(self, graph, loop) -> None:
+        self._with_toolset(graph, "sa")
+        config = FakeConfigService(owned_toolsets({
+            "/services/toolsets/inst-1/sa": {"isAuthenticated": True, "who": "agent"},
+            "/services/toolsets/inst-1/u-bob": {"isAuthenticated": True, "who": "bob"},
+        }, org_id="org"))
+        c, _ = make_client(graph, config)
+        _stream(c, "sa", "bob")
+        (call,) = loop.calls
+        assert _resolved(config, call["query_info"]["toolsetConfigs"]["inst-1"])["who"] == "agent"
+
+    @pytest.mark.usefixtures("agents_run_as_the_caller")
+    def test_a_service_agent_runs_on_the_callers_own_credentials(self, graph, loop) -> None:
+        self._with_toolset(graph, "sa")
+        config = FakeConfigService({
+            "/services/toolsets/inst-1/sa": {"isAuthenticated": True, "who": "agent"},
+            "/services/toolsets/inst-1/u-bob": {"isAuthenticated": True, "who": "bob"},
+        })
+        c, _ = make_client(graph, config)
+        _stream(c, "sa", "bob")
+        (call,) = loop.calls
+        # A reference to the caller's own record, resolved at the effect boundary, never the record.
+        assert call["query_info"]["toolsetConfigs"]["inst-1"] == toolset_reference("inst-1", "u-bob")
+
     @pytest.mark.parametrize("stored,fragment", [
         (None, "not configured: 'Jira'"),
         ({"isAuthenticated": False}, "not authenticated: 'Jira'"),
@@ -243,6 +330,54 @@ class TestChatStreamToolsets:
         assert "RUN_ERROR" in response.text
         assert fragment in response.text
         assert "Workspace" in response.text
+        assert not loop.calls
+
+    def test_a_missing_toolset_stops_the_run_in_mains_words(self, graph, loop) -> None:
+        self._with_toolset(graph, "private")
+        c, _ = make_client(graph)
+
+        error = _run_error(_stream(c, "private", "alice"))
+
+        assert error["code"] == "toolset_config_missing"
+        assert error["message"] == (
+            "This agent requires the following actions to be set up — not configured: 'Jira'. "
+            "Please connect your actions in Workspace → Actions before using this agent."
+        )
+        assert not loop.calls
+
+    def test_everything_connected_sends_no_notice(self, graph, loop) -> None:
+        self._with_toolset(graph, "private")
+        config = FakeConfigService({"/services/toolsets/inst-1/u-alice": {"isAuthenticated": True}})
+        c, _ = make_client(graph, config)
+        response = _stream(c, "private", "alice")
+        assert "tools_unavailable" not in response.text
+        assert loop.calls[0]["query_info"]["unavailableTools"] == []
+
+    @pytest.mark.usefixtures("agents_run_as_the_caller")
+    def test_a_service_agent_the_caller_has_not_connected_still_stops_and_names_it(self, graph, loop) -> None:
+        self._with_toolset(graph, "sa")
+        # A credential kept under the agent's key never stands in for the caller's own.
+        config = FakeConfigService({"/services/toolsets/inst-1/sa": {"isAuthenticated": True}})
+        c, _ = make_client(graph, config)
+
+        response = _stream(c, "sa", "bob")
+
+        error = _run_error(response)
+        assert error["code"] == "toolset_config_missing"
+        assert error["message"] == (
+            "This agent requires the following actions to be set up — not configured: 'Jira'. "
+            "Please connect your actions in Workspace → Actions before using this agent."
+        )
+        assert error["details"] == {
+            "agentId": "sa",
+            "serviceAccount": False,
+            "items": [{
+                "kind": "toolset", "instanceId": "inst-1", "displayName": "Jira", "name": "jira",
+                "problem": "not_configured", "authMode": None, "sharedCredential": False, "userCanConnect": True,
+                "scope": "org",
+            }],
+            "servers": [],
+        }
         assert not loop.calls
 
     @pytest.mark.parametrize("stored,counts", [(None, (1, 0)), ({"isAuthenticated": False}, (0, 1))])
@@ -293,23 +428,27 @@ class TestChatStreamMcpServers:
             **overrides,
         }
 
-    @staticmethod
-    def _run_error(response: Response) -> dict:
-        for block in response.text.split("\n\n"):
-            if block.startswith("event: RUN_ERROR"):
-                return json.loads(block.split("data: ", 1)[1])
-        raise AssertionError(f"no RUN_ERROR in {response.text!r}")
-
     def test_a_server_the_user_has_not_connected_is_named_with_its_sign_in(self, graph, loop, caplog) -> None:
         self._attach(graph, "private")
         c, _ = make_client(graph, self._config(**{"/services/mcp/instances/inst-m": self._instance()}))
 
         with caplog.at_level(logging.INFO):
-            error = self._run_error(_stream(c, "private", "alice"))
+            error = _run_error(_stream(c, "private", "alice"))
 
         assert error["code"] == "mcp_server_config_missing"
+        assert error["message"] == (
+            "This agent requires the following MCP servers to be set up — not authenticated: 'GitHub'. "
+            "Please connect them in Workspace → MCP Servers before using this agent."
+        )
         assert [(e["code"], e["unauthenticated"]) for e in _turn_ends(caplog)] == [("mcp_server_config_missing", 1)]
-        assert error["details"] == {
+        details = dict(error["details"])
+        # The chat's Connect buttons read `items`; main's fields are as they were.
+        assert details.pop("items") == [{
+            "kind": "mcp", "instanceId": "inst-m", "displayName": "GitHub", "name": "github",
+            "problem": "not_authenticated", "authMode": "oauth", "sharedCredential": False, "userCanConnect": True,
+            "scope": "org",
+        }]
+        assert details == {
             "agentId": "private",
             "serviceAccount": False,
             "servers": [{
@@ -319,23 +458,102 @@ class TestChatStreamMcpServers:
         }
         assert not loop.calls
 
+    def test_a_connected_server_runs_with_the_users_own_credential(self, graph, loop) -> None:
+        self._attach(graph, "shared")
+        c, _ = make_client(graph, self._config(**{
+            "/services/mcp/instances/inst-m": self._instance(),
+            "/services/mcp/credentials/inst-m/u-bob": {"isAuthenticated": True, "who": "bob"},
+            "/services/mcp/credentials/inst-m/u-alice": {"isAuthenticated": True, "who": "alice"},
+        }))
+
+        _stream(c, "shared", "bob")
+
+        (call,) = loop.calls
+        config = call["query_info"]["mcpServerConfigs"]["inst-m"]
+        # A reference to the user's own credential, resolved when the session opens, never the record.
+        assert config[REF_KEY] == mcp_reference("inst-m", "u-bob") and config["ownerId"] == "u-bob"
+        assert call["query_info"]["unavailableTools"] == []
+
     def test_a_removed_server_is_marked_not_found(self, graph, loop) -> None:
         self._attach(graph, "private")
         c, _ = make_client(graph, self._config())
 
-        error = self._run_error(_stream(c, "private", "alice"))
+        error = _run_error(_stream(c, "private", "alice"))
 
         assert error["details"]["servers"] == [{"instanceId": "inst-m", "name": "GitHub", "problem": "not_found"}]
+        assert not loop.calls
 
     def test_a_missing_shared_credential_is_flagged(self, graph, loop) -> None:
         self._attach(graph, "private")
         shared = self._instance(authMode="api_token", useAdminAuth=True)
         c, _ = make_client(graph, self._config(**{"/services/mcp/instances/inst-m": shared}))
 
-        (server,) = self._run_error(_stream(c, "private", "alice"))["details"]["servers"]
+        details = _run_error(_stream(c, "private", "alice"))["details"]
+        (server,) = details["servers"]
 
         assert server["sharedCredential"] is True
         assert server["authMode"] == "api_token"
+        assert details["items"][0]["userCanConnect"] is False
+
+    @pytest.mark.usefixtures("agents_run_as_the_caller")
+    def test_a_service_agent_stops_until_the_caller_connects_its_servers(self, graph, loop) -> None:
+        self._attach(graph, "sa")
+        c, _ = make_client(graph, self._config(**{
+            "/services/mcp/instances/inst-m": self._instance(),
+            # A credential kept for the agent never backs anyone's run.
+            "/services/mcp/credentials/inst-m/sa": {"isAuthenticated": True},
+        }))
+
+        error = _run_error(_stream(c, "sa", "bob"))
+
+        assert error["code"] == "mcp_server_config_missing"
+        assert error["details"]["serviceAccount"] is False
+        assert error["details"]["agentId"] == "sa"
+        assert error["details"]["servers"] == [{
+            "instanceId": "inst-m", "name": "GitHub", "problem": "not_connected",
+            "authMode": "oauth", "sharedCredential": False,
+        }]
+        (item,) = error["details"]["items"]
+        assert item["kind"] == "mcp" and item["userCanConnect"] is True
+        assert not loop.calls
+
+    @pytest.mark.usefixtures("agents_run_as_the_caller")
+    def test_a_service_agent_runs_on_the_callers_own_server_credential(self, graph, loop) -> None:
+        self._attach(graph, "sa")
+        c, _ = make_client(graph, self._config(**{
+            "/services/mcp/instances/inst-m": self._instance(),
+            "/services/mcp/credentials/inst-m/sa": {"isAuthenticated": True, "who": "agent"},
+            "/services/mcp/credentials/inst-m/u-bob": {"isAuthenticated": True, "who": "bob"},
+        }))
+
+        _stream(c, "sa", "bob")
+
+        (call,) = loop.calls
+        assert call["query_info"]["mcpServerConfigs"]["inst-m"]["ownerId"] == "u-bob"
+
+    def test_a_service_account_agent_says_so(self, graph, loop) -> None:
+        self._attach(graph, "sa")
+        c, _ = make_client(graph, self._config(**{"/services/mcp/instances/inst-m": self._instance()}))
+
+        error = _run_error(_stream(c, "sa", "bob"))
+
+        assert error["details"]["serviceAccount"] is True
+        assert error["details"]["agentId"] == "sa"
+
+
+class TestChatStreamProject:
+    def test_the_project_its_instructions_came_from_reaches_the_run(self, graph, loop) -> None:
+        c, _ = make_client(graph)
+        _stream(c, "private", "alice", {"query": "hi", "projectInstructions": "Cite the Q3 report.", "projectId": "proj-1"})
+        (call,) = loop.calls
+        assert call["query_info"]["projectInstructions"] == "Cite the Q3 report."
+        assert call["query_info"]["projectId"] == "proj-1"
+
+    def test_a_chat_in_no_project_names_none(self, graph, loop) -> None:
+        c, _ = make_client(graph)
+        _stream(c, "private", "alice")
+        (call,) = loop.calls
+        assert call["query_info"]["projectId"] is None
 
 
 class TestChatStreamKnowledge:
@@ -497,6 +715,8 @@ class TestChatStreamKnowledge:
         """The storage tools as the turn would run them: its filters, its knowledge, its identity."""
         provider = MagicMock()
         provider.filter_accessible_virtual_record_ids = AsyncMock(return_value={})
+        # The person asking, whom the turn's source bounds (a saved agent's sources) are resolved for.
+        provider.get_user_by_user_id = AsyncMock(return_value={"_key": call["user_info"]["userId"]})
         tool = StoragePatternMatch({
             "org_id": "org-1", "user_id": call["user_info"]["userId"], "graph_provider": provider,
             "filters": call["query_info"]["filters"], "agent_knowledge": call["query_info"]["knowledge"],
@@ -588,6 +808,84 @@ class TestChatStreamKnowledge:
         (call,) = loop.calls
         assert call["query_info"]["filters"] == {"apps": [], "kb": ["NO_KB_SELECTED"], "strictScope": True}
         assert not self._reaches_records(self._storage_tool(call), "drive-alice")
+
+    def test_without_a_licence_an_unbound_agent_keeps_only_the_open_sources(self, graph, loop) -> None:
+        self._sources(graph, "sa")
+        c, _ = make_client(graph, FakeConfigService({PERMISSION_SYNC_LICENCE_KEY: {"allowed": False}}))
+        assert _stream(c, "sa", "bob").status_code == 200
+        (call,) = loop.calls
+        assert self._knowledge(call) == {"pg-team"}
+        assert call["query_info"]["filters"]["apps"] == ["pg-team"]
+        tool = self._storage_tool(call)
+        assert tool._out_of_scope_error("pg-team") is None
+        assert tool._out_of_scope_error("drive-team") is not None
+
+    def test_without_a_licence_an_unbound_agent_with_only_gated_sources_reads_nothing_through_the_storage_tools(
+        self, graph, loop,
+    ) -> None:
+        self._only(graph, "sa", ("drive-team",))
+        c, _ = make_client(graph, FakeConfigService({PERMISSION_SYNC_LICENCE_KEY: {"allowed": False}}))
+        assert _stream(c, "sa", "bob").status_code == 200
+        (call,) = loop.calls
+        assert call["query_info"].get("knowledgeUserId") == "u-alice"
+        assert self._knowledge(call) == set()
+        tool = self._storage_tool(call)
+        assert not self._reaches_records(tool, "drive-team")
+        asyncio.run(tool._check_accessible_vrids(["v1"]))
+        scope = tool.state["graph_provider"].filter_accessible_virtual_record_ids.await_args.kwargs["scope_connector_ids"]
+        assert scope is not None and "drive-team" not in scope
+
+    def test_without_a_licence_an_unbound_agent_with_no_source_reads_nothing_through_the_storage_tools(
+        self, graph, loop,
+    ) -> None:
+        c, _ = make_client(graph, FakeConfigService({PERMISSION_SYNC_LICENCE_KEY: {"allowed": False}}))
+        assert _stream(c, "sa", "bob").status_code == 200
+        (call,) = loop.calls
+        assert self._storage_tool(call)._out_of_scope_error("drive-team") is not None
+
+    def test_without_a_licence_an_unbound_agent_reads_nothing_through_the_storage_tools_with_internal_search_off(
+        self, graph, loop,
+    ) -> None:
+        self._sources(graph, "sa")
+        c, _ = make_client(graph, FakeConfigService({PERMISSION_SYNC_LICENCE_KEY: {"allowed": False}}))
+        body = {"query": "hi", "agentCapabilities": {"internalSearch": False}}
+        assert _stream(c, "sa", "bob", body).status_code == 200
+        (call,) = loop.calls
+        assert call["query_info"].get("knowledgeUserId") == "u-alice"
+        assert not self._reaches_records(self._storage_tool(call), "drive-team")
+
+    def test_with_a_licence_an_unbound_agent_keeps_its_gated_source_in_the_storage_tools(self, graph, loop) -> None:
+        self._only(graph, "sa", ("drive-team",))
+        c, _ = make_client(graph)
+        _stream(c, "sa", "bob")
+        (call,) = loop.calls
+        assert self._knowledge(call) == {"drive-team"}
+        # The same check does reach the records of a source that is in scope.
+        assert self._reaches_records(self._storage_tool(call), "drive-team")
+
+    def test_without_a_licence_an_agent_bound_to_a_service_account_keeps_its_gated_sources(self, graph, loop) -> None:
+        graph.add_node("users", {"_key": "k-svc", "userId": "u-svc", "orgId": "org-1", "email": "svc@acme.test",
+                                 "kind": "service", "isActive": True})
+        graph.add_agent("sa-bound", "alice", share_with_org=True, isServiceAccount=True, serviceAccountUserId="u-svc")
+        self._sources(graph, "sa-bound")
+        c, _ = make_client(graph, FakeConfigService({PERMISSION_SYNC_LICENCE_KEY: {"allowed": False}}))
+        _stream(c, "sa-bound", "bob")
+        (call,) = loop.calls
+        assert self._knowledge(call) == {"pg-team", "drive-team", "kb-1"}
+
+    def test_a_licence_that_cannot_be_read_keeps_only_the_open_sources_and_the_turn_goes_on(self, graph, loop) -> None:
+        class Down(FakeConfigService):
+            async def get_config(self, key: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+                if key == PERMISSION_SYNC_LICENCE_KEY:
+                    raise RuntimeError("store down")
+                return await super().get_config(key, *args, **kwargs)
+
+        self._sources(graph, "sa")
+        c, _ = make_client(graph, Down())
+        assert _stream(c, "sa", "bob").status_code == 200
+        (call,) = loop.calls
+        assert self._knowledge(call) == {"pg-team"}
+        assert self._storage_tool(call)._out_of_scope_error("drive-team") is not None
 
     def test_a_service_account_agent_cannot_be_pointed_at_a_personal_source(self, graph, loop) -> None:
         self._sources(graph, "sa")
@@ -735,6 +1033,29 @@ class TestNonStreamingChat:
         assert response.status_code == 424
         assert "Workspace → Actions" in response.json()["message"]
 
+    @pytest.mark.usefixtures("agents_run_as_the_caller")
+    def test_a_service_agent_missing_the_callers_credentials_reaches_them_with_the_tools(self, graph, loop) -> None:
+        graph.add_node("agentToolsets", {"_key": "ts", "name": "jira", "displayName": "Jira", "instanceId": "inst-1"})
+        graph.add_edge("agentHasToolset", {"_from": f"{AGENTS}/sa", "_to": "agentToolsets/ts"})
+        c, _ = make_client(graph)
+        response = c.post("/api/v1/agent/sa/chat", headers=as_user("bob"), json={"query": "hi"})
+        assert response.status_code == 424
+        body = response.json()
+        assert "Please connect your actions in Workspace → Actions" in body["message"]
+        assert [i["displayName"] for i in body["details"]["items"]] == ["Jira"]
+
+    def test_a_service_agent_missing_its_own_credentials_reaches_the_caller_with_the_tools(self, graph, loop) -> None:
+        graph.add_node("agentToolsets", {"_key": "ts", "name": "jira", "displayName": "Jira", "instanceId": "inst-1"})
+        graph.add_edge("agentHasToolset", {"_from": f"{AGENTS}/sa", "_to": "agentToolsets/ts"})
+        # The caller's own connection is never borrowed: the agent's credentials are what is missing.
+        c, _ = make_client(graph, FakeConfigService({"/services/toolsets/inst-1/u-bob": {"isAuthenticated": True}}))
+        response = c.post("/api/v1/agent/sa/chat", headers=as_user("bob"), json={"query": "hi"})
+        assert response.status_code == 424
+        body = response.json()
+        assert "Agent Builder" in body["message"]
+        assert [i["displayName"] for i in body["details"]["items"]] == ["Jira"]
+        assert not loop.calls
+
     def test_agent_outside_reach_is_not_found(self, graph, loop) -> None:
         c, _ = make_client(graph)
         response = c.post("/api/v1/agent/private/chat", headers=as_user("bob"), json={"query": "hi"})
@@ -784,3 +1105,15 @@ class TestNonStreamingChat:
 
         assert response.status_code == 499
         assert closed_when_collected == [True]
+
+
+class TestChatStreamCodeVectorScope:
+    """``codeVectorScope`` reaches the agent loop's turn dict (where the prefetch and the search tools read it)."""
+
+    @pytest.mark.parametrize("scope", ["summary", "units", None])
+    def test_the_flag_is_in_the_turn_dict(self, graph, loop, scope) -> None:
+        c, _ = make_client(graph)
+        body: dict[str, Any] = {"query": "hi", **({"codeVectorScope": scope} if scope else {})}
+        _stream(c, "private", "alice", body)
+        (call,) = loop.calls
+        assert call["query_info"]["codeVectorScope"] == scope

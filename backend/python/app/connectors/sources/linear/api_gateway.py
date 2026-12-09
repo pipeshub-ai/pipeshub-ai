@@ -22,6 +22,10 @@ HTTP_TOO_MANY_REQUESTS = 429
 RATE_LIMIT_WAITS: tuple[float, ...] = (5, 15, 30, 60, 120, 240)
 TRANSIENT_WAITS: tuple[float, ...] = (1, 3, 9)
 
+# Page sizes the connector and its permission reading share; each keeps a query well under Linear's 10,000 point cap.
+TEAM_PAGE_SIZE: int = 25
+NESTED_PAGE_SIZE: int = 100
+
 
 class LinearApiError(Exception):
     """A call to Linear failed. ``status`` is the HTTP status when there was one."""
@@ -141,11 +145,13 @@ class LinearGateway:
         page_size: int = 50,
         after: str | None = None,
         fetch: Callable[[LinearDataSource, int, str | None], Awaitable[GraphQLResponse]] | None = None,
+        explicit_end: bool = False,
     ) -> AsyncIterator[tuple[list[dict[str, Any]], str | None, bool]]:
         """Yield ``(nodes, end_cursor, has_next)`` for each page of the connection at ``path``.
 
         ``fetch`` runs one page through a data source method; without it the operation is
-        looked up by name.
+        looked up by name. ``explicit_end``: a page without its nodes, or that does not say
+        whether more follow, raises instead of being read as an empty last page.
         """
         cursor = after
         while True:
@@ -165,6 +171,10 @@ class LinearGateway:
                 raise LinearPaginationError(f"{operation}: Linear returned no connection at {'.'.join(path)}")
             nodes = connection.get("nodes") or []
             info = connection.get("pageInfo") or {}
+            if explicit_end and not (
+                isinstance(connection.get("nodes"), list) and isinstance(info.get("hasNextPage"), bool)
+            ):
+                raise LinearPaginationError(f"{operation}: Linear did not say whether the list ends here")
             has_next = bool(info.get("hasNextPage"))
             end_cursor = info.get("endCursor")
             if has_next and (not end_cursor or end_cursor == cursor):

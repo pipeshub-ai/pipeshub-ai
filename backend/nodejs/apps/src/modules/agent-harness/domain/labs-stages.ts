@@ -19,6 +19,9 @@ export const WORKER_STAGES = [
   'ENABLE_ACTIONS',
   'ENABLE_MCP',
   'ENABLE_NAMED_ENTITY_EXTRACTION',
+  'KNOWLEDGE_GRAPH_TOOLS',
+  'KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES',
+  'KNOWLEDGE_GRAPH_RECORD_QUERY',
 ] as const;
 
 /** Read by Node at admission and on its routes (`platform-rollout-settings.ts`). */

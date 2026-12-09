@@ -1,5 +1,6 @@
 import { apiClient } from '@/lib/api';
 import type { ProcessedError } from '@/lib/api';
+import { extractApiErrorMessage, getUserFacingErrorMessage } from '@/lib/api/api-error';
 import {
   ACCOUNT_KINDS,
   ROW_OUTCOMES,
@@ -8,11 +9,16 @@ import {
   type AccountsError,
   type CodingEngineOption,
   type CodingEngineView,
+  type EngineSetup,
   type ModelAccessView,
   type ModelChoice,
   type OrgAccessPolicy,
   type RowOutcome,
   type RuleStatus,
+  type SetupCheck,
+  type SetupFix,
+  type SetupReasonCode,
+  type SetupState,
 } from './types';
 
 const HARNESS = '/api/v1/agent-harness';
@@ -125,6 +131,52 @@ function toCodingEngineOption(value: unknown): CodingEngineOption | null {
   };
 }
 
+const SETUP_CHECK_IDS: readonly SetupCheck['id'][] = ['engine_sandbox', 'engine_runs', 'isolation', 'images', 'models', 'labs'];
+const FIX_KINDS: readonly SetupFix['kind'][] = ['server_command', 'app_link', 'doc_link'];
+const REASON_CODES: readonly SetupReasonCode[] = [
+  'code_execution_off',
+  'no_sandbox_broker',
+  'needs_engine_sandbox',
+  'broker_unreachable',
+];
+
+/** A state this build does not know reads as `unknown`: never as ok, never as a failure. */
+const toSetupState = (value: unknown): SetupState =>
+  value === 'ok' || value === 'action_needed' ? value : 'unknown';
+
+function toSetupCheck(value: unknown): SetupCheck | null {
+  if (!isObject(value)) return null;
+  const id = SETUP_CHECK_IDS.find((known) => known === value.id);
+  if (id === undefined) return null;
+  const check: SetupCheck = { id, state: toSetupState(value.state) };
+  // A reason this build does not know is dropped: the row then reads by its state alone.
+  const reasonCode = REASON_CODES.find((known) => known === value.reasonCode);
+  if (reasonCode !== undefined) check.reasonCode = reasonCode;
+  if (Array.isArray(value.engines)) {
+    check.engines = value.engines
+      .filter(isObject)
+      .map((engine) => ({ kind: text(engine.kind) ?? '', state: toSetupState(engine.state) }))
+      .filter((engine) => engine.kind !== '');
+  }
+  const fix = isObject(value.fix) ? value.fix : null;
+  const kind = FIX_KINDS.find((known) => known === fix?.kind);
+  const fixValue = text(fix?.value);
+  if (kind !== undefined && fixValue) check.fix = { kind, value: fixValue };
+  return check;
+}
+
+/** ENGINE-SETUP from the view; null when the server did not answer it (a `PUT`, or a server older than it). */
+function toEngineSetup(value: unknown): EngineSetup | null {
+  if (!isObject(value) || !Array.isArray(value.checks)) return null;
+  return {
+    ready: value.ready === true,
+    readyEngines: Array.isArray(value.readyEngines)
+      ? value.readyEngines.filter((kind): kind is string => typeof kind === 'string')
+      : [],
+    checks: value.checks.map(toSetupCheck).filter((check): check is SetupCheck => check !== null),
+  };
+}
+
 export function toCodingEngineView(data: unknown): CodingEngineView {
   const view = isObject(data) ? data : {};
   return {
@@ -137,6 +189,7 @@ export function toCodingEngineView(data: unknown): CodingEngineView {
     gvisorSyscallFilter: typeof view.gvisorSyscallFilter === 'boolean' ? view.gvisorSyscallFilter : null,
     // A server older than DEEPROUTE does not say: it never hands off on its own, so the switch reads off there.
     autoRoute: view.autoRoute === true,
+    setup: toEngineSetup(view.setup),
   };
 }
 
@@ -146,33 +199,51 @@ export function toCodingEngineView(data: unknown): CodingEngineView {
  */
 function toCodingEngineError(error: unknown): AccountsError {
   const mapped = toAccountsError(error, true);
-  const processed = error as Partial<ProcessedError> | null;
-  const message = typeof processed?.message === 'string' ? processed.message : null;
-  if ((mapped.kind === 'forbidden' || mapped.kind === 'conflict') && message !== null && message !== ADMIN_REQUIRED) {
-    return { kind: 'invalid', status: mapped.status, message };
+  if ((mapped.kind === 'forbidden' || mapped.kind === 'conflict') && mapped.message !== null) {
+    return { ...mapped, kind: 'invalid' };
   }
   return mapped;
+}
+
+/**
+ * The server's own sentence for a failure, when it sent one written for a
+ * reader. Not the client's stand-ins ("Network error…", "You do not have
+ * permission…" for an empty body), not technical text, and not "Admin access
+ * required", which the pages already say in the reader's language.
+ */
+function serverReason(processed: Partial<ProcessedError> | null, status: number | null): string | null {
+  if (status === null || typeof processed?.message !== 'string') return null;
+  const original: unknown = processed.originalError;
+  if (isObject(original) && (isObject(original.response) || original.isAxiosError === true)) {
+    // A real answer: only words its body carried, never a sentence the client filled in for an empty one.
+    const body = isObject(original.response) ? original.response.data : undefined;
+    if (extractApiErrorMessage(body) === null) return null;
+  }
+  const message = getUserFacingErrorMessage(processed, '').trim();
+  return message === '' || message === ADMIN_REQUIRED ? null : message;
 }
 
 /**
  * A failure as the pages show it. `userAdminCheck` answers a non-admin 400
  * (P2.4b FB-9), so a 400 on an admin read means "not an admin", while a 400
  * on a write is the field the server refused, in its own words.
+ * Every kind keeps the server's reason and the reference it logged the
+ * failure under: these calls are quiet, so nothing else shows them.
  */
 export function toAccountsError(error: unknown, write = false): AccountsError {
   const processed = error as Partial<ProcessedError> | null;
   const status = typeof processed?.statusCode === 'number' ? processed.statusCode : null;
-  const message = typeof processed?.message === 'string' ? processed.message : null;
-  if (status === null || status === 503 || status === 502 || status === 504) {
-    return { kind: 'unavailable', status, message: null };
-  }
-  if (status === 403 || (status === 400 && message === ADMIN_REQUIRED)) {
-    return { kind: 'forbidden', status, message: null };
-  }
-  if (status === 404) return { kind: 'not_found', status, message: null };
-  if (status === 409 && write) return { kind: 'conflict', status, message: null };
-  if ((status === 400 || status === 422) && write) return { kind: 'invalid', status, message };
-  return { kind: 'failed', status, message: null };
+  const raw = typeof processed?.message === 'string' ? processed.message : null;
+  const message = serverReason(processed, status);
+  const requestId = typeof processed?.requestId === 'string' && processed.requestId ? processed.requestId : null;
+  const failure = (kind: AccountsError['kind']): AccountsError =>
+    requestId === null ? { kind, status, message } : { kind, status, message, requestId };
+  if (status === null || status === 503 || status === 502 || status === 504) return failure('unavailable');
+  if (status === 403 || (status === 400 && raw === ADMIN_REQUIRED)) return failure('forbidden');
+  if (status === 404) return failure('not_found');
+  if (status === 409 && write) return failure('conflict');
+  if ((status === 400 || status === 422) && write) return failure('invalid');
+  return failure('failed');
 }
 
 async function call<T>(run: () => Promise<T>, write = false): Promise<T> {
@@ -191,7 +262,13 @@ export const isAccountsError = (value: unknown): value is AccountsError =>
 export const ModelAccountsApi = {
   access: () => call(async () => toAccessView((await apiClient.get(ACCESS, QUIET)).data)),
 
-  codingEngine: () => call(async () => toCodingEngineView((await apiClient.get(CODING_ENGINE, QUIET)).data)),
+  /** `fresh`: an admin's re-check, which asks the sandbox broker again rather than its answer of the last seconds. */
+  codingEngine: (options: { fresh?: boolean } = {}) =>
+    call(async () =>
+      toCodingEngineView(
+        (await apiClient.get(CODING_ENGINE, options.fresh ? { ...QUIET, params: { fresh: '1' } } : QUIET)).data,
+      ),
+    ),
 
   putCodingEngine: async (choice: string) => {
     try {

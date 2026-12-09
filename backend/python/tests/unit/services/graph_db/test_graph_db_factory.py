@@ -8,10 +8,12 @@ Tests cover:
 - GraphDBProviderFactory._create_arango_http_provider: connect success/failure
 - GraphDBProviderFactory._create_neo4j_provider: connect success/failure
 - create_graph_db_provider convenience function
+- a failure reaches the caller without a factory line, and no factory line has an emoji
 """
 
 import logging
 import os
+import unicodedata
 
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -21,6 +23,8 @@ from app.services.graph_db.graph_db_provider_factory import (
     GraphDBProviderFactory,
     create_graph_db_provider,
 )
+from app.utils.error_class import mark_error
+from tests.support.log_capture import assert_not_logged
 
 
 # ---------------------------------------------------------------------------
@@ -205,7 +209,7 @@ class TestGraphDBProviderFactoryCreateProvider:
                 await GraphDBProviderFactory.create_provider(mock_logger, config)
 
     @pytest.mark.asyncio
-    async def test_unsupported_provider_logs_error(self):
+    async def test_unsupported_provider_is_raised_unlogged(self):
         mock_logger = MagicMock()
         config = MagicMock()
 
@@ -213,7 +217,7 @@ class TestGraphDBProviderFactoryCreateProvider:
             with pytest.raises(ValueError):
                 await GraphDBProviderFactory.create_provider(mock_logger, config)
 
-        mock_logger.error.assert_called()
+        mock_logger.error.assert_not_called()  # the caller that handles it logs it once
 
     def test_the_default_postgres_provider_class_is_this_builds(self) -> None:
         import app.edition_services as edition
@@ -301,7 +305,7 @@ class TestGraphDBProviderFactoryCreateArangoHttpProvider:
                 logger=mock_logger,
                 config_service=config,
             )
-        mock_logger.error.assert_called()
+        mock_logger.error.assert_not_called()
 
 
 class TestGraphDBProviderFactoryCreateNeo4jProvider:
@@ -355,7 +359,7 @@ class TestGraphDBProviderFactoryCreateNeo4jProvider:
                 logger=mock_logger,
                 config_service=config,
             )
-        mock_logger.error.assert_called()
+        mock_logger.error.assert_not_called()
 
 
 class TestCreateGraphDbProviderConvenience:
@@ -378,3 +382,66 @@ class TestCreateGraphDbProviderConvenience:
             logger=mock_logger,
             config_service=config,
         )
+
+
+# ---------------------------------------------------------------------------
+# A failure reaches the caller unlogged: the caller that handles it logs it once
+# (a connect that failed already wrote its own text-free record), and no line has an emoji.
+# ---------------------------------------------------------------------------
+
+FACTORY_LOGGER = "test.graph_db_factory"
+DB_USER = "factory_svc_role_7c1e"  # what 28P01's text names
+SECRET = "factory-pw-Zq81x"
+
+
+@pytest.fixture
+def factory_logger(caplog: pytest.LogCaptureFixture) -> logging.Logger:
+    caplog.set_level(logging.DEBUG, logger=FACTORY_LOGGER)
+    return logging.getLogger(FACTORY_LOGGER)
+
+
+def _factory_failures(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == FACTORY_LOGGER and r.levelno >= logging.WARNING]
+
+
+async def test_a_postgres_pool_that_cannot_open_is_raised_unlogged(caplog, factory_logger) -> None:
+    refused = ConnectionError(f'password authentication failed for user "{DB_USER}" (dsn postgres://{DB_USER}:{SECRET}@pg:5432)')
+    mark_error(refused, hide_text=True)  # as app/core/db/pool.connect_failure leaves it
+    with patch.dict(os.environ, {"DATA_STORE": "postgres"}), \
+         patch("app.edition.check_runtime_settings"), \
+         patch("app.core.db.DbConfig.from_env", return_value=MagicMock()), \
+         patch("app.core.db.shared.acquire_db", new_callable=AsyncMock, side_effect=refused), \
+         pytest.raises(ConnectionError) as raised:
+        await GraphDBProviderFactory.create_provider(factory_logger, MagicMock())
+
+    assert raised.value is refused
+    assert _factory_failures(caplog) == []
+    assert_not_logged(caplog.records, DB_USER, SECRET)
+
+
+@pytest.mark.parametrize("store", ["arangodb", "neo4j"])
+async def test_a_provider_that_does_not_connect_is_raised_unlogged(caplog, factory_logger, store) -> None:
+    provider = MagicMock()
+    provider.connect = AsyncMock(return_value=False)  # connect() logs its own text-free failure and answers False
+    with patch.dict(os.environ, {"DATA_STORE": store}), \
+         patch("app.services.graph_db.graph_db_provider_factory.ArangoHTTPProvider", return_value=provider), \
+         patch("app.edition_services.Neo4jProvider", return_value=provider), \
+         pytest.raises(ConnectionError):
+        await GraphDBProviderFactory.create_provider(factory_logger, MagicMock())
+
+    assert _factory_failures(caplog) == []  # before: the inner builder and create_provider each wrote an ERROR
+
+
+@pytest.mark.parametrize("store", ["arangodb", "neo4j"])
+async def test_the_factory_logs_no_emoji(caplog, factory_logger, store) -> None:
+    provider = MagicMock()
+    provider.connect = AsyncMock(return_value=True)
+    with patch.dict(os.environ, {"DATA_STORE": store}), \
+         patch("app.services.graph_db.graph_db_provider_factory.ArangoHTTPProvider", return_value=provider), \
+         patch("app.edition_services.Neo4jProvider", return_value=provider), \
+         patch("app.services.graph_db.graph_db_provider_factory.instrument_store", side_effect=lambda p, _: p):
+        assert await GraphDBProviderFactory.create_provider(factory_logger, MagicMock()) is provider
+
+    lines = [r.getMessage() for r in caplog.records if r.name == FACTORY_LOGGER]
+    assert lines, "the factory wrote no line; check the logger"
+    assert [line for line in lines if any(unicodedata.category(c) == "So" for c in line)] == []

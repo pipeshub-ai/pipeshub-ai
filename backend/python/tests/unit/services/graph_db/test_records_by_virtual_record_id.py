@@ -75,7 +75,7 @@ class TestExcludesSoftDeletedRecords:
         )
 
         assert aql_record_visibility("r", RecordVisibility.LIVE) == "r.isDeleted != true"
-        assert cypher_record_visibility("r", RecordVisibility.LIVE) == "(r.isDeleted IS NULL OR r.isDeleted = false)"
+        assert cypher_record_visibility("r", RecordVisibility.LIVE) == "(r.isDeleted IS NULL OR r.isDeleted = false OR NOT r.isDeleted IN [true, false])"
         assert "r.isDeleted <> true" not in _method_source(*QUERY_SOURCES["neo4j"])
 
 

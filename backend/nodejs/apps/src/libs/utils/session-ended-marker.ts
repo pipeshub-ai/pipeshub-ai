@@ -1,0 +1,253 @@
+import type { KeyValueStoreService } from '../services/keyValueStore.service';
+import { Logger } from '../services/logger.service';
+import { ensureSessionClock, sessionNow } from './session-clock';
+import {
+  SESSION_INVALIDATING_ACTIVITIES,
+  userActivitiesType,
+} from './userActivities.utils';
+
+/**
+ * Where an account's session ends are recorded for the Python services: `<prefix><orgId>/<userId>` holds
+ * `{"at": <epoch ms>, "type": "<what ended it>"}` as plain text (the Python stores read this prefix unencrypted), and
+ * `<prefix><orgId>/_org` the same for a whole organisation (it was removed). `at` is the latest such time, never an
+ * earlier one: a write that carries an older time than the one stored leaves it alone.
+ *
+ * A session ends when this time is at or after its start (`sst`), so the Python services refuse a token the moment
+ * anything ended its session, whatever that was and whatever came after it. The types are the ones that end sessions
+ * here (sign-out, password change, role change, lock, deletion, restore, deactivation), and a membership or an
+ * organisation that was removed.
+ */
+export const SESSION_ENDED_PREFIX = '/services/platform/sessionEnded/';
+
+export const sessionEndedKey = (orgId: string, userId: string): string =>
+  `${SESSION_ENDED_PREFIX}${orgId}/${userId}`;
+
+export const orgSessionEndedKey = (orgId: string): string =>
+  `${SESSION_ENDED_PREFIX}${orgId}/_org`;
+
+export const MEMBERSHIP_ENDED = 'MEMBERSHIP ENDED';
+export const ORG_REMOVED = 'ORG REMOVED';
+
+/**
+ * Writes `value` only if the key still holds `expected` (null: no key), and answers whether it did. A writer that
+ * answers nothing is taken to have written.
+ */
+export type SessionEndedWriter = (
+  key: string,
+  value: string,
+  expected: string | null,
+) => // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- a writer that answers nothing counts as having written
+Promise<boolean | void>;
+export type SessionEndedReader = (key: string) => Promise<unknown>;
+
+let writer: SessionEndedWriter | undefined;
+let reader: SessionEndedReader | undefined;
+
+/** Replaces how the marker is written (tests); no argument restores the key-value store. */
+export const setSessionEndedWriter = (w?: SessionEndedWriter): void => {
+  writer = w;
+};
+
+/** Replaces how the stored marker is read before a write (tests); no argument restores the key-value store. */
+export const setSessionEndedReader = (r?: SessionEndedReader): void => {
+  reader = r;
+};
+
+async function connectedStore(): Promise<KeyValueStoreService> {
+  // Loaded when first needed: this module is reached from the activity schema, which loads very early.
+  const { KeyValueStoreService } =
+    await import('../services/keyValueStore.service');
+  const { loadConfigurationManagerConfig } =
+    await import('../../modules/configuration_manager/config/config');
+  const store = KeyValueStoreService.getInstance(
+    loadConfigurationManagerConfig(),
+  );
+  // Connected at start-up by the auth container; never connect (and retry) from a sign-out.
+  if (!store.isConnected()) {
+    throw new Error('the key-value store is not connected');
+  }
+  return store;
+}
+
+const defaultWriter: SessionEndedWriter = async (key, value, expected) => {
+  // secret-writes: not a configuration key (a session-end time, plain text by the key registry, never a secret)
+  return (await connectedStore()).compareAndSet<string>(key, expected, value);
+};
+
+const defaultReader: SessionEndedReader = async (key) =>
+  (await connectedStore()).get<unknown>(key);
+
+/** The time in a stored marker (a record, a JSON text or a bare number), or 0 when there is none. */
+export function markerTime(stored: unknown): number {
+  let value = stored;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return 0;
+    }
+  }
+  if (value !== null && typeof value === 'object') {
+    value = (value as { at?: unknown }).at;
+  }
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+const MAX_ATTEMPTS = 8;
+
+/** Waits before trying a failed write again: the store may be back a moment later. */
+const RETRY_DELAYS_MS = [100, 500];
+
+/** How often records that could not be written are tried again, until each is written. */
+const STRANDED_RETRY_MS = 2_000;
+
+/** Records whose write failed every try, by key (the latest end per key), waiting to be written. */
+const stranded = new Map<string, { at: number; type: string }>();
+let strandedTimer: ReturnType<typeof setTimeout> | undefined;
+
+async function record(key: string, at: number, type: string): Promise<void> {
+  for (let retry = 0; ; retry++) {
+    const error = await recordOnce(key, at, type);
+    if (error === undefined) return;
+    if (retry >= RETRY_DELAYS_MS.length) {
+      // Kept and tried again in the background until written, so the record is in place once the store is back.
+      Logger.getInstance({ service: 'SessionEndedMarker' }).error(
+        'session_ended_marker.write_failed',
+        { error_type: error instanceof Error ? error.name : typeof error },
+      );
+      strand(key, at, type);
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[retry]));
+  }
+}
+
+function strand(key: string, at: number, type: string): void {
+  const held = stranded.get(key);
+  if (held === undefined || held.at < at) stranded.set(key, { at, type });
+  if (strandedTimer === undefined) {
+    strandedTimer = setTimeout(() => {
+      strandedTimer = undefined;
+      void retryStrandedSessionEnds();
+    }, STRANDED_RETRY_MS);
+    strandedTimer.unref();
+  }
+}
+
+/** Drops every waiting record and its timer (tests). */
+export function clearStrandedSessionEnds(): void {
+  stranded.clear();
+  if (strandedTimer !== undefined) clearTimeout(strandedTimer);
+  strandedTimer = undefined;
+}
+
+/** Tries every waiting record once; those that fail again stay waiting. Answers how many are still waiting. */
+export async function retryStrandedSessionEnds(): Promise<number> {
+  const waiting = [...stranded.entries()];
+  stranded.clear();
+  for (const [key, { at, type }] of waiting) {
+    if ((await recordOnce(key, at, type)) !== undefined) strand(key, at, type);
+  }
+  return stranded.size;
+}
+
+/** One try at the write; answers the failure instead of throwing it. */
+async function recordOnce(
+  key: string,
+  at: number,
+  type: string,
+): Promise<unknown> {
+  const write = writer ?? defaultWriter;
+  const read = reader ?? defaultReader;
+  try {
+    // Never moves back, even with writers racing: the write is conditional on the value that was read, and when another
+    // writer got in between, the value is read again and the later time wins.
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      const stored = await read(key);
+      if (markerTime(stored) >= at) return undefined;
+      const expected = typeof stored === 'string' ? stored : null;
+      const done = await write(key, JSON.stringify({ at, type }), expected);
+      if (done !== false) return undefined;
+    }
+    return new Error('the marker kept changing under the write');
+  } catch (error) {
+    return error;
+  }
+}
+
+/**
+ * Records that these accounts' sessions ended at `at`, by `type`. A failure is logged, not thrown: the event itself is
+ * already recorded and enforced by this API, and the record is kept and written once the store is back.
+ */
+export async function markSessionsEnded(
+  accounts: ReadonlyArray<{ orgId: string; userId: string }>,
+  at?: number,
+  type: string = userActivitiesType.LOGOUT,
+): Promise<void> {
+  if (at === undefined) {
+    await ensureSessionClock();
+    at = sessionNow();
+  }
+  const when = at;
+  await Promise.all(
+    accounts.map(async ({ orgId, userId }) => {
+      if (orgId === '' || userId === '') return;
+      await record(sessionEndedKey(orgId, userId), when, type);
+    }),
+  );
+}
+
+/** Records that every session of an organisation ended (it was removed). */
+export async function markOrgSessionsEnded(
+  orgId: string,
+  at?: number,
+): Promise<void> {
+  if (orgId === '') return;
+  await ensureSessionClock();
+  await record(orgSessionEndedKey(orgId), at ?? sessionNow(), ORG_REMOVED);
+}
+
+/** Records that these accounts' memberships ended (removed, left, suspended), which ends their sessions. */
+export async function markMembershipsEnded(
+  accounts: ReadonlyArray<{ orgId: unknown; userId: unknown }>,
+  at?: number,
+): Promise<void> {
+  await markSessionsEnded(
+    accounts.map((a) => ({ orgId: idText(a.orgId), userId: idText(a.userId) })),
+    at,
+    MEMBERSHIP_ENDED,
+  );
+}
+
+const ENDING: ReadonlySet<string> = new Set(SESSION_INVALIDATING_ACTIVITIES);
+
+interface RecordedActivity {
+  orgId?: unknown;
+  userId?: unknown;
+  activityType?: unknown;
+  createdAt?: Date | null;
+}
+
+const idText = (v: unknown): string =>
+  v === undefined || v === null ? '' : (v as { toString(): string }).toString();
+
+/**
+ * For activities just written: records each session-ending one for the Python services. Called by every store that
+ * writes activities (the document model's hooks, the PostgreSQL repository), so no write path has to remember to.
+ */
+export async function markSessionEndingActivities(
+  entries: ReadonlyArray<RecordedActivity>,
+): Promise<void> {
+  const ending = entries.filter(
+    (e) => typeof e.activityType === 'string' && ENDING.has(e.activityType),
+  );
+  await Promise.all(
+    ending.map((e) =>
+      markSessionsEnded(
+        [{ orgId: idText(e.orgId), userId: idText(e.userId) }],
+        e.createdAt instanceof Date ? e.createdAt.getTime() : sessionNow(),
+        e.activityType as string,
+      ),
+    ),
+  );
+}

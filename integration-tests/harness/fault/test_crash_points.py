@@ -33,6 +33,7 @@ from typing import Any
 import pytest
 
 import stack
+from projection_retry import DISPOSITION_WAIT_S
 
 pytestmark = pytest.mark.fault
 
@@ -218,7 +219,7 @@ def wait_for_final_disposition(run_dir: Path, run_id: str) -> None:
         lambda: any(
             d["runId"] == run_id and d["status"] not in HANDED_BACK for d in stack.jsonl(run_dir / "dispositions.jsonl")
         ),
-        30,
+        DISPOSITION_WAIT_S,
         "final disposition",
     )
 

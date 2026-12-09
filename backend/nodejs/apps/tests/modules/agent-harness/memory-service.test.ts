@@ -333,7 +333,7 @@ describe('P7.3 memory service (SV)', () => {
         const proposed = await proposeAgain('Prefers tables.');
         await service.settleRun(RUN, cleanOf());
         // An earlier delete of the same fact: accepting lifts this one.
-        await store.bury({ orgId: ORG, tombstoneId: id(), ownerId: 'alice', scope: 'user', sessionId: null, buriedAt: 1 });
+        await store.bury({ orgId: ORG, tombstoneId: id(), ownerId: 'alice', scope: 'user', sessionId: null, buriedAt: 1, memoryIds: [] });
         return (await store.get(ORG, proposed.memoryId))!;
       };
 

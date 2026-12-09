@@ -34,6 +34,7 @@ from app.connectors.sources.localKB.push.service import KbPushService, push_reco
 from app.connectors.sources.localKB.push.spool import Spool
 from app.services.graph_db.push_claim import PushClaim
 from app.services.storage_documents import StorageUploadError
+from tests.integration.kb_org import bound_to_org
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
@@ -218,7 +219,7 @@ async def env(request, monkeypatch, tmp_path) -> AsyncIterator[Env]:
         async def pfk(_kb) -> DataSourceEntitiesProcessor:
             return processor
 
-        kb_service = KnowledgeBaseService(logger, graph, MagicMock(), processor_for_kb=pfk)
+        kb_service = bound_to_org(KnowledgeBaseService(logger, graph, MagicMock(), processor_for_kb=pfk), org_id)
         created = await kb_service.create_knowledge_base(user_id=user_id, org_id=org_id, name=f"push {run}")
         assert created and created.get("success") is not False, created
         kb_id = created["id"]

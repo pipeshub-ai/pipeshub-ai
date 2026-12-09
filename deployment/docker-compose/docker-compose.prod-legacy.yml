@@ -24,6 +24,9 @@ services:
     image: pipeshubai/pipeshub-ai:${IMAGE_TAG:-latest}
     container_name: pipeshub-ai
     restart: always
+    # Indexing and durable agent runs drain on stop: the process monitor waits up
+    # to 40 s for them, then Node has up to 20 s (see docker-compose.yml).
+    stop_grace_period: 60s
     ports:
       - "${APP_BIND_ADDRESS:-127.0.0.1}:3000:3000"
     deploy:
@@ -147,6 +150,9 @@ services:
       - QDRANT_API_KEY=${QDRANT_API_KEY:?set QDRANT_API_KEY to a random value, e.g. openssl rand -hex 24 (SEC-D-06)}
       - QDRANT_HOST=qdrant
       - QDRANT_MEMORY_LIMIT=${QDRANT_MEMORY_LIMIT:-4G}
+      - QDRANT_WAL_CAPACITY_MB=${QDRANT_WAL_CAPACITY_MB:-}
+      - QDRANT_MAX_SEGMENT_SIZE_KB=${QDRANT_MAX_SEGMENT_SIZE_KB:-}
+      - QDRANT_DENSE_DATATYPE=${QDRANT_DENSE_DATATYPE:-}
       - QDRANT_GRPC_PORT=6334
       - QDRANT_PORT=6333
 
@@ -499,6 +505,8 @@ services:
     restart: always
     environment:
       - ARANGO_ROOT_PASSWORD=${ARANGO_PASSWORD:?set ARANGO_PASSWORD (SEC-D-06)}
+      # ArangoDB reports its memory from the HOST in a container; the app sizes its statements from what it reports.
+      - ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY=4G
     volumes:
       - arango_data:/var/lib/arangodb3
     healthcheck:
@@ -788,7 +796,7 @@ services:
       - QDRANT__STORAGE__PERFORMANCE__IO_URING=${QDRANT_IO_URING:-auto}
       - QDRANT__STORAGE__OPTIMIZERS__DEFAULT_SEGMENT_NUMBER=8
       - QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD=10000  # KB, not points: memory-map any segment over 10 MB
-      - QDRANT__STORAGE__WAL__WAL_CAPACITY_MB=256
+      - QDRANT__STORAGE__WAL__WAL_CAPACITY_MB=32
       - QDRANT__CLUSTER__CONSENSUS__MAX_MESSAGE_QUEUE_SIZE=1000
     volumes:
       - qdrant_storage:/qdrant/storage

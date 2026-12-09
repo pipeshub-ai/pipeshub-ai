@@ -258,7 +258,7 @@ class LookupsMixin(PgBase):
                                 org, connector_id, external_record_group_id, list(path), transaction=transaction)
             return _arango(d, "records") if d else None
         except Exception as e:
-            raise GraphQueryError(f"Could not look up the record at path {path}: {e}") from e
+            raise GraphQueryError(f"Could not look up the record at path {path}") from e
 
     async def get_records_by_file_path(self, connector_id: str, path: str, transaction: str | None = None) -> list[Record]:
         org = current_org_id()
@@ -268,7 +268,7 @@ class LookupsMixin(PgBase):
                                     org, path, connector_id, transaction=transaction)
             return [Record.from_arango_base_record(_rec(r["doc"])) for r in rows]
         except Exception as e:
-            raise GraphQueryError(f"Could not look up records at path {path}: {e}") from e
+            raise GraphQueryError(f"Could not look up records at path {path}") from e
 
     async def get_records_by_record_type(self, connector_id: str, record_type: str, transaction: str | None = None) -> list[Record]:
         rows = await self._lrows("""/* pipeshub:graph.get_records_by_record_type */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'records'
@@ -294,7 +294,7 @@ class LookupsMixin(PgBase):
                 ORDER BY r.id OFFSET $9 LIMIT $10""", org, org_id, connector_id, status_filters, record_group_id, is_placeholder,
                                     exclude_statuses, after_key, offset if limit is not None else 0, limit, attr, _vis_code(visibility), transaction=transaction)
         except Exception as e:
-            raise GraphQueryError(f"Could not list records for connector {connector_id}: {e}") from e
+            raise GraphQueryError(f"Could not list records for connector {connector_id}") from e
         return [_typed(r["rec"], r["typ"]) for r in rows]
 
     async def get_records_by_weburls(self, weburls: list[str], org_id: str, per_address: int = 2, transaction: str | None = None, *, include_deleted: bool = False) -> list[dict[str, Any]]:
@@ -423,6 +423,21 @@ class LookupsMixin(PgBase):
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="find_slack_burst_record_by_ts")
             return None
+
+    async def get_slack_message_records_in_span(self, connector_id: str, external_group_id: str, start_ms: int, end_ms: int,
+                                                transaction: str | None = None) -> list[Record]:
+        """The live MESSAGE records of a Slack channel or thread group whose span lies inside [start_ms, end_ms]."""
+        org = current_org_id()
+        try:
+            rows = await self._lrows("""/* pipeshub:graph.get_slack_message_records_in_span */ SELECT r.doc FROM graph.nodes r
+                WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'connectorId' = $2 AND r.doc->>'externalGroupId' = $3
+                  AND r.doc->>'recordType' = 'MESSAGE' AND coalesce((r.doc->>'isDeleted')::boolean, false) = false
+                  AND (r.doc->>'sourceCreatedAtTimestamp')::numeric >= $4 AND (r.doc->>'sourceLastModifiedTimestamp')::numeric <= $5
+                ORDER BY (r.doc->>'sourceCreatedAtTimestamp')::numeric, r.id""",
+                                     org, connector_id, external_group_id, start_ms, end_ms, transaction=transaction)
+        except Exception as e:
+            raise GraphQueryError("Could not list the Slack message records of a span") from e
+        return [Record.from_arango_base_record(_rec(row["doc"])) for row in rows]
 
     async def get_related_node_field(self, node_id: str, edge_collection: str, target_collection: str, field_name: str, direction: str = "inbound",
                                      transaction: str | None = None) -> list[dict]:
@@ -711,6 +726,20 @@ class LookupsMixin(PgBase):
                                     op="get_records_by_record_group")
             return []
 
+    async def sample_record_ids_in_group(self, record_group_id: str, connector_id: str, org_id: str, record_type: str, limit: int) -> list[str]:
+        """Seeks the group's belongsTo edges and stops at ``limit``, where ``get_records_by_record_group`` builds the whole group first. Raises
+        on a failed read."""
+        # The edges drive (the lateral's OFFSET 0 keeps it a per-edge lookup): read from the org's records instead, the plan walks every record of
+        # the org until five of them happen to be in this group.
+        sql = """/* pipeshub:graph.sample_record_ids_in_group */ SELECT b.from_id AS id FROM graph.edges b
+            CROSS JOIN LATERAL (SELECT 1 FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = b.from_id
+              AND r.doc->>'connectorId' = $3 AND (r.doc->>'orgId' = $4 OR r.doc->>'orgId' IS NULL) AND coalesce((r.doc->>'isDeleted')::boolean, false) = false
+              AND r.doc->>'recordType' = $5 OFFSET 0) r
+            WHERE b.org_id = $1 AND b.coll = 'belongsTo' AND b.to_id = $2 AND b.to_coll = 'recordGroups' AND b.from_coll = 'records'
+            LIMIT $6"""
+        rows = await self._lrows(sql, current_org_id(), record_group_id, connector_id, org_id, record_type, limit)
+        return [r["id"] for r in rows]
+
     async def link_record_to_group(self, record_id: str, record_group_id: str | None, *, inherit: bool | None, leaving_group_id: str | None = None,
                                    browse_root: bool | None = None, transaction: str | None = None) -> int:
         """Take a record out of ``leaving_group_id``, then put it in ``record_group_id``, in one transaction (a record that left its group never
@@ -836,7 +865,7 @@ class LookupsMixin(PgBase):
             return FileRecord.from_arango_record(file, record)
 
         except Exception as e:
-            raise GraphQueryError(f"Could not read file record {record_id}: {e}") from e
+            raise GraphQueryError(f"Could not read file record {record_id}") from e
 
     async def get_record_owner_source_user_email(self, record_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> str | None:
         """The email of a user holding an OWNER grant of type USER on the record or on what it inherits permissions from (8 hops), the nearest first."""
@@ -893,7 +922,7 @@ class LookupsMixin(PgBase):
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="_key_by_external")
             return None
 
-    async def _ref_link_rows(self, doc_ids: list[str]) -> list[dict[str, Any]]:
+    async def _ref_link_rows(self, doc_ids: list[str], org_id: str | None = None) -> list[dict[str, Any]]:
         # The org's links only: a storage document belongs to one org (the storage service reads it by org and id, and the push asks it in the
         # caller's org first), and a record of another org naming its id is not a link the platform wrote to it.
         current_org_id()      # no org or a system context is an error, not the jobs role's refusal
@@ -945,10 +974,20 @@ class LookupsMixin(PgBase):
             return []
 
     async def delete_sync_points_by_connector_id(self, connector_id: str, transaction: str | None = None) -> tuple[int, bool]:
-        """Deletes the connector's sync points: (how many, whether all went)."""
-        current_org_id()
+        """Deletes the connector's sync points, except those stored with ``keepOnFullSync: true`` (see the interface):
+        (how many, whether all went)."""
+        org = current_org_id()
+
+        async def go(tx: Tx) -> int:
+            ids = [r["id"] for r in await tx.fetch("""/* pipeshub:graph.delete_sync_points_by_connector_id */ SELECT id FROM graph.nodes
+                WHERE org_id = $1 AND coll = 'syncPoints' AND doc->>'connectorId' = $2
+                AND NOT (doc @> '{"keepOnFullSync": true}')""", org, connector_id)]
+            if ids:
+                await _sweep_edges(tx, org, _EDGE_COLLS, [f"syncPoints/{i}" for i in ids])
+                await tx.execute("/* pipeshub:graph.delete_sync_points_by_connector_id_delete */ DELETE FROM graph.nodes WHERE org_id = $1 AND coll = 'syncPoints' AND id = ANY($2::text[])", org, ids)
+            return len(ids)
         try:
-            return (await self.remove_nodes_by_field("syncPoints", "connectorId", field_value=connector_id, transaction=transaction), True)
+            return (await self._q(go, transaction, write=True), True)
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="delete_sync_points_by_connector_id", connector_id=connector_id)
@@ -958,7 +997,7 @@ class LookupsMixin(PgBase):
         """Deletes the edges a sync made around the connector's records, groups, roles and groups of users and its app, all or none; the nodes and type links stay."""
         current_org_id()
         try:
-            node_ids = (await self._collect_connector_entities(connector_id, transaction)).get("all_node_ids") or []
+            node_ids = (await self.collect_connector_entities(connector_id, transaction)).get("all_node_ids") or []
             if not node_ids:
                 return (0, True)
             n, failed = await self._delete_all_edges_for_nodes(transaction or "", node_ids, [

@@ -306,6 +306,9 @@ class ContainerUtils:
             ExtensionTypes.MD.value: MarkdownParser(
                 logger=logger, config_service=config_service
             ),
+            ExtensionTypes.MARKDOWN.value: MarkdownParser(
+                logger=logger, config_service=config_service
+            ),
             ExtensionTypes.MDX.value: MDXParser(MarkdownParser(logger=logger, config_service=config_service)),
             ExtensionTypes.CSV.value: CSVParser(config_service=config_service),
             ExtensionTypes.TSV.value: CSVParser(config_service=config_service, delimiter="\t"),

@@ -7,6 +7,7 @@ import {
 } from '../../../libs/errors/http.errors';
 import {
   ActivityPanelDisabledError,
+  AgentNotVisibleError,
   ConversationDeletedError,
   HarnessApprovalsRefusedError,
   HarnessConflictError,
@@ -64,9 +65,10 @@ export function transportError(error: unknown): unknown {
     );
   }
   if (error instanceof HarnessRunConfigUnavailableError) {
+    // Its message names the turn's internals (a route, a pin, a store): the person who sent it is told what they can do.
     return new HttpError(
       harnessWireCode(error.code),
-      error.message,
+      ERROR_CODES[error.code].nextAction.text,
       ERROR_CODES[error.code].status,
     );
   }
@@ -110,6 +112,9 @@ export function transportError(error: unknown): unknown {
         ...(error.layer !== undefined ? { layer: error.layer } : {}),
       },
     );
+  }
+  if (error instanceof AgentNotVisibleError) {
+    return new NotFoundError(error.message);
   }
   if (error instanceof HarnessForbiddenError) {
     return new ForbiddenError(error.message);

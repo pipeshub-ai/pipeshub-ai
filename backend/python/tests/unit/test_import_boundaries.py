@@ -43,6 +43,9 @@ HEAVY_LIBS = frozenset({"docling", "torch", "transformers", "sentence_transforme
 # torch or transformers. Moving them behind first use is the SDK-lazy-loading follow-up.
 HEAVY_LIBS = HEAVY_LIBS | {"fastembed"}
 
+# Imports every connector and its client library (about 9,500 modules, 200 MiB): only the connector service runs them.
+CONNECTOR_FACTORY = "app.connectors.core.factory.connector_factory"
+
 # entry module -> (libraries, app modules) that must not be reachable at import time.
 BOUNDARIES: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "app.connectors_main": (
@@ -50,9 +53,9 @@ BOUNDARIES: dict[str, tuple[frozenset[str], frozenset[str]]] = {
         frozenset({"app.api.routes.chatbot", "app.events.processor"}),
     ),
     # The attachment path keeps pdfplumber, pypdfium2, numpy, PIL, onnxruntime and cv2.
-    "app.query_main": (HEAVY_LIBS, frozenset({"app.events.processor"})),
+    "app.query_main": (HEAVY_LIBS, frozenset({"app.events.processor", CONNECTOR_FACTORY})),
     # ``docling_core`` (types only) is allowed; ``docling`` is not.
-    "app.indexing_main": (HEAVY_LIBS, frozenset()),
+    "app.indexing_main": (HEAVY_LIBS, frozenset({CONNECTOR_FACTORY})),
     # The service imports ``docling`` when it starts (``ensure_docling``), not at module
     # load, and has no use for the parser set or the shared container helpers. It still
     # reaches ``langchain_openai`` and ``fastembed`` through the block builder's table
@@ -335,8 +338,8 @@ print("LOADED " + json.dumps(sorted({m.split(".")[0] for m in sys.modules} | {m 
 
 _RUNTIME_FORBIDDEN_MODULES = {
     "app.connectors_main": {"app.api.routes.chatbot", "app.events.processor"},
-    "app.query_main": {"app.events.processor"},
-    "app.indexing_main": set(),
+    "app.query_main": {"app.events.processor", CONNECTOR_FACTORY},
+    "app.indexing_main": {CONNECTOR_FACTORY},
     "app.docling_main": {"app.containers.utils.utils"},
 }
 

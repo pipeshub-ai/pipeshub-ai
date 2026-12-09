@@ -124,3 +124,40 @@ functions:
       checks: [privileges, catalog, shadowing]
       needle: "DELETE FROM identity.org_slugs"
       args: ["aaaaaaaaaaaaaaaaaaaaaaaa", "needle-copied"]
+
+  # The organisation after `p_after` in id order ('' for the first), removed ones too when asked: a cross-org clean-up walks
+  # every organisation one at a time, as that organisation.
+  - name: identity.next_org
+    class: read
+    scope: global
+    grants: [pipeshub_node]
+    args:
+      - {name: p_after, type: text, length: [0, 200]}
+      - {name: p_include_deleted, type: boolean}
+    returns: text
+    reads: [identity.orgs]
+    body: |
+      RETURN (SELECT o.org_id FROM identity.orgs o WHERE o.org_id > p_after AND (p_include_deleted OR NOT o.is_deleted) ORDER BY o.org_id LIMIT 1);
+    test:
+      checks: [privileges, catalog, shadowing]
+      args: ["", true]
+
+  # The removed organisations not erased yet, after `p_after` in id order ('' for the first), with when each was removed and
+  # whether its deactivation completed (the org purge's progress, `erase`). An erased one stays as a tombstone and is never
+  # listed, so the page only holds work. The purge then works in each one's own unit.
+  - name: identity.deleted_orgs
+    class: read
+    scope: global
+    grants: [pipeshub_node]
+    args:
+      - {name: p_after, type: text, length: [0, 200]}
+      - {name: p_limit, type: int, range: [1, 10000]}
+    returns: "TABLE (org_id text, deleted_at timestamptz, deactivated boolean)"
+    reads: [identity.orgs]
+    body: |
+      RETURN QUERY SELECT o.org_id, o.deleted_at, COALESCE(o.erase ? 'deactivatedAt', false)
+        FROM identity.orgs o WHERE o.is_deleted AND NOT COALESCE(o.erase ? 'erasedAt', false) AND o.org_id > p_after
+        ORDER BY o.org_id LIMIT p_limit;
+    test:
+      checks: [privileges, catalog, shadowing]
+      args: ["", 10]

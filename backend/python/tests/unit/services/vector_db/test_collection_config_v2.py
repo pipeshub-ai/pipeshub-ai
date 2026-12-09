@@ -10,6 +10,7 @@ from qdrant_client.http.models import (
     BinaryQuantizationConfig,
     BinaryQuantizationEncoding,
     BinaryQuantizationQueryEncoding,
+    Datatype,
     Disabled,
     HnswConfig,
     IntegerIndexParams,
@@ -53,7 +54,8 @@ if TYPE_CHECKING:
 
 _ALL_ENVS = (
     sl.PRESET_ENV, sl.QUANTIZATION_ENV, sl.BINARY_ENCODING_ENV, sl.BINARY_QUERY_ENCODING_ENV,
-    sl.TURBO_BITS_ENV, *sl.TIER_ENVS.values(), QDRANT_OVERSAMPLING_ENV,
+    sl.TURBO_BITS_ENV, *sl.TIER_ENVS.values(), QDRANT_OVERSAMPLING_ENV, q.QDRANT_DENSE_DATATYPE_ENV,
+    q.QDRANT_MAX_SEGMENT_SIZE_KB_ENV,
 )
 
 
@@ -202,6 +204,34 @@ class TestQdrantCreate:
         # The originals stay memory-mapped from disk: only rescoring reads them.
         assert kw["vectors_config"]["dense"].on_disk is True and kw["vectors_config"]["dense"].memory is None
 
+    @pytest.mark.parametrize("version, config", [
+        ("1.20.2", CollectionConfig(embedding_size=8)),
+        ("1.18.3", CollectionConfig(embedding_size=8)),
+        ("1.20.2", CollectionConfig(embedding_size=8, quantization=QuantizationType.NONE)),
+    ])
+    async def test_dense_originals_are_float16_by_default(self, version, config) -> None:
+        svc = _qdrant(version)
+        await svc.create_collection("c", config)
+        assert svc.client.create_collection.call_args.kwargs["vectors_config"]["dense"].datatype == Datatype.FLOAT16
+
+    @pytest.mark.parametrize("raw, expected", [
+        ("", Datatype.FLOAT16),
+        ("float32", None),
+        (" FLOAT32 ", None),
+        ("bfloat16", Datatype.FLOAT16),
+        ("uint8", Datatype.FLOAT16),
+    ])
+    async def test_dense_datatype_env(self, monkeypatch, raw, expected) -> None:
+        svc = _qdrant()
+        await svc.create_collection("c", CollectionConfig(embedding_size=8))
+        default = svc.client.create_collection.call_args.kwargs["vectors_config"]["dense"]
+        monkeypatch.setenv(q.QDRANT_DENSE_DATATYPE_ENV, raw)
+        await svc.create_collection("c", CollectionConfig(embedding_size=8))
+        dense = svc.client.create_collection.call_args.kwargs["vectors_config"]["dense"]
+        assert dense.datatype == expected
+        # float32 sends no datatype: the request is the one sent before the setting existed.
+        assert dense.model_dump(exclude={"datatype"}) == default.model_dump(exclude={"datatype"})
+
     @pytest.mark.parametrize("config", [
         CollectionConfig(embedding_size=8, quantization=QuantizationType.SCALAR, quantization_configured=True),
         CollectionConfig(embedding_size=8, tiers=StorageTiers(hnsw=MemoryTier.PINNED)),
@@ -274,6 +304,8 @@ class TestQdrantCreate:
 
     def test_payload_index_params(self) -> None:
         assert q.payload_index_params({"type": "keyword"}) == KeywordIndexParams(type="keyword")
+        # A new collection's keyword index without a tier is asked for on disk (CollectionRegistry).
+        assert q.payload_index_params({"type": "keyword", "on_disk": True}) == KeywordIndexParams(type="keyword", on_disk=True)
         assert q.payload_index_params({"type": "integer"}) == PayloadSchemaType.INTEGER
         cold = q.payload_index_params({"type": "keyword", "memory": "cold"})
         assert cold.memory == Memory.COLD and cold.on_disk is True
@@ -284,7 +316,10 @@ class TestQdrantCreate:
 # ---- Qdrant: reconcile -------------------------------------------------------------------------------------------------------
 
 
-def _info(quantization=None, *, hnsw=None, dense=None, sparse_index=None, payload=None, threads=1) -> SimpleNamespace:
+def _info(
+    quantization=None, *, hnsw=None, dense=None, sparse_index=None, payload=None, threads=1,
+    segment_cap=q.DEFAULT_MAX_SEGMENT_SIZE_KB,
+) -> SimpleNamespace:
     return SimpleNamespace(
         status="green",
         optimizer_status="ok",
@@ -295,7 +330,7 @@ def _info(quantization=None, *, hnsw=None, dense=None, sparse_index=None, payloa
                 payload=payload,
             ),
             hnsw_config=hnsw or HnswConfig(m=16, ef_construct=256, full_scan_threshold=10000, on_disk=True),
-            optimizer_config=SimpleNamespace(max_optimization_threads=threads),
+            optimizer_config=SimpleNamespace(max_optimization_threads=threads, max_segment_size=segment_cap),
             quantization_config=quantization,
         ),
     )
@@ -422,8 +457,34 @@ class TestQdrantReconcile:
 
     def test_threads_come_first(self, monkeypatch) -> None:
         monkeypatch.setenv(sl.PRESET_ENV, "low_memory")
-        fields = [p.field for p in q._pending_storage_patches(_info(_int8(), threads=None), _low_memory())]
-        assert fields == ["optimizers.max_optimization_threads", "quantization", "hnsw.memory"]
+        fields = [p.field for p in q._pending_storage_patches(_info(_int8(), threads=None, segment_cap=None), _low_memory())]
+        assert fields == [
+            "optimizers.max_optimization_threads", "optimizers.max_segment_size", "quantization", "hnsw.memory",
+        ]
+
+    def test_an_uncapped_collection_gets_the_segment_cap(self) -> None:
+        (patch,) = q._pending_storage_patches(_info(_int8(), segment_cap=None), CollectionConfig())
+        assert patch.field == "optimizers.max_segment_size"
+        assert patch.kwargs["optimizers_config"].model_dump(exclude_none=True) == {"max_segment_size": 300_000}
+
+    def test_the_operator_cap_replaces_another(self, monkeypatch) -> None:
+        monkeypatch.setenv(q.QDRANT_MAX_SEGMENT_SIZE_KB_ENV, "1000000")
+        (patch,) = q._pending_storage_patches(_info(_int8()), CollectionConfig())
+        assert patch.kwargs["optimizers_config"].max_segment_size == 1_000_000
+
+    def test_a_cap_left_to_qdrant_moves_nothing(self, monkeypatch) -> None:
+        monkeypatch.setenv(q.QDRANT_MAX_SEGMENT_SIZE_KB_ENV, "0")
+        assert q._pending_storage_patches(_info(_int8(), segment_cap=None), CollectionConfig()) == []
+        assert q._pending_storage_patches(_info(_int8(), segment_cap=123_456), CollectionConfig()) == []
+
+    async def test_a_live_float32_collection_is_left_alone(self) -> None:
+        # The float16 default applies at creation only: reconcile neither patches the datatype nor recreates.
+        svc = _qdrant()
+        svc.client.get_collection = AsyncMock(return_value=_info(_int8()))
+        assert await svc.reconcile_storage_layout("c", CollectionConfig()) is None
+        svc.client.update_collection.assert_not_awaited()
+        svc.client.create_collection.assert_not_awaited()
+        svc.client.delete_collection.assert_not_called()
 
     async def test_reconcile_refuses_tiers_on_an_old_server(self) -> None:
         svc = _qdrant("1.15.5")
@@ -559,6 +620,25 @@ class TestMemorySizing:
         fp = collection_footprint("c", _rest(None, dense_extra={"memory": "cold"}))
         assert fp.quantized_vectors_bytes == 0
 
+    @pytest.mark.parametrize("datatype, per_dimension", [
+        ("float16", 2), (Datatype.FLOAT16, 2), (None, 4), ("float32", 4), ("turbo8", 4),
+    ])
+    def test_originals_take_the_bytes_of_their_datatype(self, datatype, per_dimension) -> None:
+        extra = {"memory": "cached", **({"datatype": datatype} if datatype else {})}
+        assert collection_footprint("c", _rest({"scalar": {}}, dense_extra=extra)).original_vectors_bytes == (
+            1000 * 1024 * per_dimension
+        )
+
+    def test_float16_without_quantization_is_what_search_reads(self) -> None:
+        fp = collection_footprint("c", _rest(None, dense_extra={"datatype": "float16"}))
+        assert fp.quantized_vectors_bytes == 1000 * 1024 * 2
+
+    def test_product_quantization_ignores_the_datatype(self) -> None:
+        pq = {"product": {"compression": "x4"}}
+        assert collection_footprint("c", _rest(pq, dense_extra={"datatype": "float16"})).quantized_vectors_bytes == (
+            collection_footprint("c", _rest(pq)).quantized_vectors_bytes
+        )
+
 
 # ---- the other stores ---------------------------------------------------------------------------------------------------------
 
@@ -687,3 +767,54 @@ class TestPgvector:
         with pytest.raises(UnsupportedStorageLayout):
             await svc.create_collection("c", config)
         catalog.create_collection.assert_not_awaited()
+
+
+# ---- the write-ahead log a collection needs ---------------------------------------------------------------------------------
+
+
+class TestWalCapacity:
+    def test_unset_by_default(self) -> None:
+        assert CollectionConfig().wal_capacity_mb is None
+        assert sl.new_collection_config(8, enable_sparse=True).wal_capacity_mb is None
+
+    @pytest.mark.parametrize("mb", [0, -1])
+    def test_less_than_one_mb_is_refused(self, mb) -> None:
+        with pytest.raises(ValueError):
+            CollectionConfig(wal_capacity_mb=mb)
+
+    @pytest.mark.parametrize("env, asked, sent", [
+        (None, 8, 8),      # the default 32 lowered to what the collection needs
+        ("4", 8, 4),       # the operator's smaller value stands
+        ("256", 8, 8),
+        (None, None, 32),  # guard: a collection that asks for nothing (records) keeps the operator's value
+        ("128", None, 128),
+    ])
+    async def test_qdrant_creates_the_smaller_of_the_two(self, monkeypatch, env, asked, sent) -> None:
+        if env is None:
+            monkeypatch.delenv(q.QDRANT_WAL_CAPACITY_MB_ENV, raising=False)
+        else:
+            monkeypatch.setenv(q.QDRANT_WAL_CAPACITY_MB_ENV, env)
+        svc = _qdrant()
+        await svc.create_collection("c", CollectionConfig(embedding_size=8, wal_capacity_mb=asked))
+        assert svc.client.create_collection.call_args.kwargs["wal_config"].wal_capacity_mb == sent
+
+    async def test_the_records_layout_keeps_32(self, monkeypatch) -> None:
+        monkeypatch.delenv(q.QDRANT_WAL_CAPACITY_MB_ENV, raising=False)
+        svc = _qdrant()
+        await svc.create_collection("records", sl.new_collection_config(8, enable_sparse=True))
+        assert svc.client.create_collection.call_args.kwargs["wal_config"].wal_capacity_mb == 32
+
+    async def test_opensearch_ignores_it(self) -> None:
+        svc = _opensearch()
+        await svc.create_collection("c", CollectionConfig(embedding_size=8, wal_capacity_mb=8))
+        svc.client.indices.create.assert_awaited_once()
+
+    async def test_redis_ignores_it(self) -> None:
+        svc = _redis()
+        await svc.create_collection("c", CollectionConfig(embedding_size=8, wal_capacity_mb=8))
+        assert [c for c in svc.client.execute_command.call_args_list if c.args[0] == "FT.CREATE"]
+
+    async def test_pgvector_ignores_it(self) -> None:
+        svc, catalog = _pgvector()
+        await svc.create_collection("c", CollectionConfig(embedding_size=8, wal_capacity_mb=8))
+        catalog.create_collection.assert_awaited_once()

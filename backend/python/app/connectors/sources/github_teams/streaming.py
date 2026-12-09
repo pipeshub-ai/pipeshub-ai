@@ -19,11 +19,17 @@ from fastapi.responses import StreamingResponse
 from app.config.constants.arangodb import MimeTypes
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.connector.stream_purpose import is_streaming_for_indexing
-from app.connectors.core.base.error.stream_errors import connector_not_ready
+from app.connectors.core.base.error.stream_errors import (
+    connector_not_ready,
+    mark_connector_paused,
+)
+from app.connectors.core.work_periods import is_work_period, stream_work_period
 from app.models.entities import CodeFileRecord, FileRecord, Record, RecordType
 from app.sources.external.github.github_async import rate_limit_reserve_exempt
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.streaming import create_stream_record_response
+
+from .constants import REINDEX_SKIP, ReindexSkip
 
 if TYPE_CHECKING:
     from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
@@ -50,18 +56,28 @@ class StreamingHelper:
 
         Indexing stops at the reserve like sync does: the refusal reaches it as
         a 429 with the reset as ``Retry-After``, and it puts the record back in
-        line until then. A person opening a file is exempt: that is one request
-        they asked for, and refusing it while GitHub would grant it only gets
-        in their way.
+        line until then. When the core pool itself is spent or at the reserve,
+        the 429 also says the wait holds for the whole connector. A person
+        opening a file is exempt: that is one request they asked for, and
+        refusing it while GitHub would grant it only gets in their way.
         """
         if is_streaming_for_indexing():
-            return await self._stream_record(record)
+            try:
+                return await self._stream_record(record)
+            except HTTPException as exc:
+                # The core pool is spent or at the reserve: every record of this connector
+                # is refused until its reset, not this one alone.
+                data_source = self.c.data_source
+                if data_source is not None and data_source.paused_until("core") is not None:
+                    mark_connector_paused(exc)
+                raise
         with rate_limit_reserve_exempt():
             return await self._stream_record(record)
 
     async def _stream_record(self, record: Record) -> StreamingResponse:
         """Build and return an HTTP streaming response for a GitHub record.
 
+        - RELEASE (a milestone): its stored fields, with no GitHub call.
         - TICKET / PULL_REQUEST: serialises the full blocks container in a
           single-chunk ``StreamingResponse`` with the blocks MIME type.
         - FILE / CODE_FILE: returns a chunked download response via
@@ -70,6 +86,8 @@ class StreamingHelper:
           errors still surface before the status is committed.
         """
         c = self.c
+        if is_work_period(record):
+            return await stream_work_period(c.data_entities_processor, record)
         # init() reports failure by returning False and cleanup() nulls this
         # out, so without the guard a dead connector is an AttributeError.
         if not c.data_source:
@@ -162,6 +180,8 @@ class StreamingHelper:
             for record in records:
                 try:
                     fresh = await self._check_and_fetch_updated_for_reindex(record)
+                    if fresh is REINDEX_SKIP:
+                        continue
                     if fresh:
                         updated_pairs.append(fresh)
                     else:
@@ -205,7 +225,7 @@ class StreamingHelper:
             self.logger.error("Error during GitHub reindex: %s", e, exc_info=True)
             raise
 
-    async def _check_and_fetch_updated_for_reindex(self, record: Record) -> tuple[Record, list] | None:
+    async def _check_and_fetch_updated_for_reindex(self, record: Record) -> tuple[Record, list] | ReindexSkip | None:
         c = self.c
         if record.record_type == RecordType.TICKET.value:
             return await c.issues.check_and_fetch_updated_ticket_for_reindex(record)

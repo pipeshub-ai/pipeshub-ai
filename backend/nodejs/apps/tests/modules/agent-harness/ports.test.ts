@@ -23,6 +23,7 @@ const RUNTIME_EXPORTS: Record<string, readonly string[]> = {
   'data-eraser-extension': ['DATA_ERASER_EXTENSION', 'noDataEraserExtension'],
   'journal-store': ['validatingPreparer'],
   'memory-store': ['AGENT_HARNESS_MEMORY_SETTINGS', 'MEMORY_ERASER'],
+  'engine-availability': ['BrokerHealthError'],
   'engine-profiles': ['noEngineCeilings'],
   'engine-signins': ['ENGINE_SIGNIN_ERASER', 'everyOrgAllowsSignIns'],
   inbox: ['INBOX_ERASER'],

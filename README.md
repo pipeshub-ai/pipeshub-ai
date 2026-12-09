@@ -349,6 +349,10 @@ Contributing with a coding agent (Claude Code, Cursor, Codex, Copilot, Gemini CL
 </tbody>
 </table>
 
+## License
+
+PipesHub is open source under the Apache License 2.0. A few features live in `ee` folders under the PipesHub Enterprise License. You can read, run and change that code for free to develop, test, evaluate or build a prototype, for yourself or a client. Running it in production needs a licence key, which an admin installs on the **License** page of the workspace settings. See [Editions and license keys](https://docs.pipeshub.com/editions) for what a licence key turns on. See [NOTICE](NOTICE) for which files are under which licence.
+
 ## FAQ
 
 ### What is PipesHub?

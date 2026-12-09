@@ -76,4 +76,13 @@ describe('rotate credentials dialog', () => {
     await rotate();
     expect(await screen.findByText('Incorrect API key provided')).toBeTruthy();
   });
+
+  it('shows a provider refusal without the key fragment it echoed', async () => {
+    api.rotateConnectionCredentials.mockRejectedValue(
+      http400({ status: 'error', message: 'Incorrect API key provided: sk-proj-****abcd. Check the key and try again.' }),
+    );
+    await rotate();
+    expect(await screen.findByText('Incorrect API key provided. Check the key and try again.')).toBeTruthy();
+    expect(screen.queryByText(/sk-proj/)).toBeNull();
+  });
 });

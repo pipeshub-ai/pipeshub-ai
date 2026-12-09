@@ -5,6 +5,7 @@
 export type AuthMethod =
   | 'password'
   | 'otp'
+  | 'samlSso'
   | 'google'
   | 'microsoft';
 

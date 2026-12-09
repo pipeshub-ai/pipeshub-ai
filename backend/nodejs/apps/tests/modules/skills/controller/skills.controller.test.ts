@@ -31,7 +31,16 @@ import {
   finalizeSkillImport,
   previewUploadSkillImport,
   exportSkill,
+  decideSkillCandidateThroughWorkflow,
 } from '../../../../src/modules/skills/controller/skills.controller'
+import {
+  BadGatewayError,
+  ConflictError,
+  NotFoundError,
+  UnprocessableEntityError,
+} from '../../../../src/libs/errors/http.errors'
+import { orgContextStorage } from '../../../../src/libs/context/orgContext'
+import { serverFailureMessage } from '../../../../src/libs/errors/reader-friendly'
 
 function makeReq(overrides: Record<string, any> = {}): any {
   return {
@@ -77,14 +86,16 @@ describe('SkillsController', () => {
       expect(res.json.calledWith([{ name: 's1' }])).to.be.true
     })
 
-    it('should forward non-200 upstream status', async () => {
+    it('should answer a non-2xx upstream status through the error envelope, keeping the status', async () => {
       sinon.stub(axios, 'request').resolves({ status: 503, data: { detail: 'down' } })
       const res = makeRes()
+      const next = sinon.stub()
 
-      await listSkills(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
+      await listSkills(appConfig)(makeReq(), res, next)
 
-      expect(res.status.calledWith(503)).to.be.true
-      expect(res.json.calledWith({ detail: 'down' })).to.be.true
+      expect(res.json.called).to.be.false
+      expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args[0].statusCode).to.equal(503)
     })
 
     it('should call next on upstream response error', async () => {
@@ -171,17 +182,25 @@ describe('SkillsController', () => {
       expect(res.status.calledWith(200)).to.be.true
     })
 
-    it('should forward 409 safe-delete payload verbatim', async () => {
+    it('should answer a 409 safe-delete refusal with its message, keeping its fields as details', async () => {
+      // skills.py `_handle_in_use_error`
       sinon.stub(axios, 'request').resolves({
         status: 409,
-        data: { detail: 'in use', usedByAgents: ['a1'], requiredBySkills: ['s1'] },
+        data: { detail: { message: 'in use', usedByAgents: [{ id: 'a1', name: 'Agent' }], requiredBySkills: ['s1'] } },
       })
       const res = makeRes()
+      const next = sinon.stub()
 
-      await deleteSkill(appConfig)(makeReq({ params: { name: 'busy' } }), res, sinon.stub<unknown[]>())
+      await deleteSkill(appConfig)(makeReq({ params: { name: 'busy' } }), res, next)
 
-      expect(res.status.calledWith(409)).to.be.true
-      expect(res.json.firstCall.args[0].usedByAgents).to.deep.equal(['a1'])
+      expect(res.json.called).to.be.false
+      const error = next.firstCall.args[0]
+      expect(error).to.be.instanceOf(ConflictError)
+      expect(error.message).to.equal('in use')
+      expect(error.metadata.relayedDetails).to.deep.equal({
+        usedByAgents: [{ id: 'a1', name: 'Agent' }],
+        requiredBySkills: ['s1'],
+      })
     })
   })
 
@@ -426,9 +445,13 @@ describe('SkillsController', () => {
       })
       const res = makeRes()
 
-      await previewUploadSkillImport(appConfig)(req, res, sinon.stub<unknown[]>())
+      const next = sinon.stub()
+      await previewUploadSkillImport(appConfig)(req, res, next)
 
-      expect(res.status.calledWith(422)).to.be.true
+      expect(res.json.called).to.be.false
+      const error = next.firstCall.args[0]
+      expect(error).to.be.instanceOf(UnprocessableEntityError)
+      expect(error.message).to.equal('invalid skill format')
     })
 
     it('should call next on network error', async () => {
@@ -627,5 +650,66 @@ describe('SkillsController', () => {
       }
       expect(logs.map((stub) => stub.callCount)).to.deep.equal([0, 0, 0, 0])
     })
+  })
+})
+
+// E5: a skills-service refusal reaches the browser in the error envelope, its words as the message, never raw JSON.
+describe('SkillsController: upstream refusals go through the error envelope', () => {
+  afterEach(() => sinon.restore())
+
+  it('a concurrent edit (409) keeps its message and currentUpdatedAt for the reload flow', async () => {
+    // skills.py `_handle_conflict_error`
+    sinon.stub(axios, 'request').resolves({
+      status: 409,
+      data: {
+        detail: {
+          message: 'Skill was modified by someone else.',
+          currentUpdatedAt: 1764000000000,
+          currentVersion: '1.0.3',
+        },
+      },
+    })
+    const res = makeRes()
+    const next = sinon.stub()
+
+    await updateSkill(appConfig)(makeReq({ params: { name: 'notes' }, body: { body: 'x' } }), res, next)
+
+    expect(res.json.called).to.be.false
+    const error = next.firstCall.args[0]
+    expect(error).to.be.instanceOf(ConflictError)
+    expect(error.message).to.equal('Skill was modified by someone else.')
+    expect(error.metadata.relayedDetails).to.deep.equal({ currentUpdatedAt: 1764000000000, currentVersion: '1.0.3' })
+  })
+
+  it('a 5xx gets our sentence, not the service\'s text', async () => {
+    sinon.stub(axios, 'request').resolves({ status: 500, data: { detail: 'Traceback: db at 10.0.0.4' } })
+    const next = sinon.stub()
+
+    await updateSkill(appConfig)(makeReq({ params: { name: 'notes' } }), makeRes(), next)
+
+    const error = next.firstCall.args[0]
+    expect(error).to.be.instanceOf(BadGatewayError)
+    expect(error.message).to.equal(serverFailureMessage('update skill'))
+  })
+
+  it('a refused decision on the caller\'s own candidate answers the envelope, not the raw body', async () => {
+    const request = sinon.stub(axios, 'request')
+    request.onFirstCall().resolves({ status: 200, data: { candidates: [{ candidate_id: 'c1', mine: true }] } })
+    request.onSecondCall().resolves({ status: 404, data: { detail: 'Candidate not found.' } })
+    const res = makeRes()
+    const next = sinon.stub()
+    const handler = decideSkillCandidateThroughWorkflow('approve')(appConfig, () => {
+      throw new Error('the workflow is not used for the caller\'s own candidate')
+    })
+
+    await orgContextStorage.run(
+      { kind: 'user', orgId: 'org-1', source: 'test', requestId: 'r-1' } as any,
+      () => handler(makeReq({ params: { candidateId: 'c1' }, user: { userId: 'u-1' } }), res, next),
+    )
+
+    expect(res.json.called).to.be.false
+    const error = next.firstCall.args[0]
+    expect(error).to.be.instanceOf(NotFoundError)
+    expect(error.message).to.equal('Candidate not found.')
   })
 })

@@ -11,6 +11,19 @@ import { findSessionRefusal, findSessionRefusals } from '../../src/libs/utils/us
 import { UserAccountController } from '../../src/modules/auth/controller/userAccount.controller';
 import { AuthMiddleware } from '../../src/libs/middlewares/auth.middleware';
 import { NotificationService } from '../../src/modules/notification/service/notification.service';
+import { createFakeRedisProvider } from '../helpers/fake-redis-provider';
+
+/** Starts the socket server as one API process does with no Redis server: Socket.IO's own adapter, nothing to connect. */
+function initializeAlone(service: { initialize(server: http.Server): void }, server: http.Server): void {
+  const mode = process.env.REDIS_MODE;
+  process.env.REDIS_MODE = 'inprocess';
+  try {
+    service.initialize(server);
+  } finally {
+    if (mode === undefined) delete process.env.REDIS_MODE;
+    else process.env.REDIS_MODE = mode;
+  }
+}
 import { createOAuthRedirectMiddleware } from '../../src/modules/oauth_provider/middlewares/oauth.redirect.middleware';
 import { DesktopProxySocketGateway } from '../../src/modules/desktop_proxy/socket/desktop-proxy.gateway';
 import { UserActivities } from '../../src/modules/auth/schema/userActivities.schema';
@@ -36,7 +49,7 @@ const chain = (result: unknown, fail?: Error) => {
 };
 
 const logger = () => ({ debug: sinon.stub(), error: sinon.stub(), warn: sinon.stub(), info: sinon.stub() });
-const claims = () => ({ userId: USER, orgId: ORG, role: 'admin', email: 'a@example.invalid', iat: Math.floor(Date.now() / 1000) - 60 });
+const claims = () => ({ userId: USER, orgId: ORG, role: 'admin', email: 'a@example.invalid', iat: Math.floor(Date.now() / 1000) - 60, sst: Date.now() - 60000 });
 
 /** A live user, and a session-activity read (findOne and find) that fails. */
 function stubWorld() {
@@ -64,7 +77,7 @@ describe('every shared session check fails closed when the activity read fails',
     stubWorld();
     let err: unknown;
     try {
-      await findSessionRefusals([{ userId: USER, orgId: ORG, iat: 1 } as never]);
+      await findSessionRefusals([{ userId: USER, orgId: ORG, iat: 1, sst: 1000 } as never]);
     } catch (e) {
       err = e;
     }
@@ -75,7 +88,7 @@ describe('every shared session check fails closed when the activity read fails',
     const build = () => {
       const tokenService = {
         verifyToken: sinon.stub().resolves(claims()),
-        verifyScopedToken: sinon.stub().resolves({ userId: USER, orgId: ORG, iat: 1 }),
+        verifyScopedToken: sinon.stub().resolves({ userId: USER, orgId: ORG, iat: 1, sst: 1000 }),
       };
       return new AuthMiddleware(logger() as never, tokenService as never, (() => null) as never);
     };
@@ -106,10 +119,10 @@ describe('every shared session check fails closed when the activity read fails',
   it('notification handshake: error, retryable (not force_logout)', async () => {
     stubWorld();
     const tokenService = { verifyToken: sinon.stub().resolves(claims()) };
-    const service = new NotificationService(tokenService as never) as any;
+    const service = new NotificationService(tokenService as never, createFakeRedisProvider()) as any;
     service.sessionRefusal = findSessionRefusal;
     const server = http.createServer();
-    service.initialize(server);
+    initializeAlone(service, server);
     try {
       const mw = service.io._nsps.get('/')._fns[0];
       const socket: any = { handshake: { auth: { token: 'Bearer t' } }, data: {} };
@@ -173,7 +186,7 @@ describe('every shared session check fails closed when the activity read fails',
     const res: any = { status: sinon.stub().returnsThis(), json: sinon.stub() };
     const next = sinon.stub();
     await controller.getAccessTokenFromRefreshToken(
-      { tokenPayload: { userId: USER, orgId: ORG, iat: 1 }, ip: '127.0.0.1' } as never,
+      { tokenPayload: { userId: USER, orgId: ORG, iat: 1, sst: 1000 }, ip: '127.0.0.1' } as never,
       res,
       next,
     );

@@ -1,7 +1,7 @@
 /**
- * Coding engines turned off on the server (`ENGINE_RUNS_OFF`: no live worker runs engines) read as that, not as a
- * missing sandbox add-on: a person is told to ask their admin, an admin is told the switch to set. A Claude Code
- * that is not installed names the version it must be built at, from the server's view.
+ * Coding engines turned off on the server (`ENGINE_RUNS_OFF`: no live worker runs engines): a person is told their
+ * admin can finish setup (ENGINE-SETUP's one sentence, no causes), an admin of a server without the setup checks is
+ * told the switch to set. A Claude Code that is not installed names, to an admin, the version it must be built at.
  */
 import React from 'react';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -16,7 +16,7 @@ import type { CodingEngineOption } from '@/app/(main)/workspace/ai-accounts/type
 const LOCALES = ['en-US', 'en-IN', 'de-DE', 'es-ES', 'hi-IN', 'ko-KR', 'zh-CN', 'zh-SG', 'zh-TW', 'cs-CZ'];
 const ADMIN_FIX =
   'Coding engines are turned off on this server. On Docker Compose, run ./install.sh --enable-engines. Otherwise, set HARNESS_ENGINE_RUNS=true in .env and restart the app.';
-const ASK_ADMIN = "Coding engines aren't set up on this server yet. Ask your admin.";
+const ASK_ADMIN = "Coding engines aren't set up yet. Your admin can finish setup in AI settings.";
 
 beforeAll(async () => {
   await i18n.changeLanguage('en-US');
@@ -39,10 +39,10 @@ const select = (engines: CodingEngineOption[], audience?: 'admin' | 'member') =>
   );
 
 describe('coding engines turned off on the server', () => {
-  it('an admission refused with ENGINE_RUNS_OFF tells the person to ask their admin, not about a sandbox', () => {
+  it('an admission refused with ENGINE_RUNS_OFF says setup is not finished, as a missing sandbox does', () => {
     const text = admissionRefusalText('HTTP_AGENT_HARNESS_ENGINE_RUNS_OFF');
     expect(text).toBe(ASK_ADMIN);
-    expect(text).not.toBe(admissionRefusalText('HTTP_AGENT_HARNESS_ENGINE_SANDBOX_MISSING'));
+    expect(text).toBe(admissionRefusalText('HTTP_AGENT_HARNESS_ENGINE_SANDBOX_MISSING'));
   });
 
   it('the admin picker names the switch; a member picker says to ask the admin', () => {
@@ -65,11 +65,10 @@ describe('coding engines turned off on the server', () => {
   it('every gated language has the texts', () => {
     for (const lng of LOCALES) {
       for (const key of [
-        'chatStream.admission.engineRunsOff',
+        'chatStream.runError.engineNotSetUp',
         'aiAccounts.reasons.engine_runs_off',
         'aiAccounts.codingEngine.reasons.engine_runs_off',
         'aiAccounts.codingEngine.runsOffAdmin',
-        'aiAccounts.codingEngine.runsOffMember',
         'aiAccounts.codingEngine.notInstalledClaudeCode',
       ]) {
         expect(i18n.exists(key, { lng, fallbackLng: false }), `${lng}: ${key}`).toBe(true);
@@ -79,22 +78,27 @@ describe('coding engines turned off on the server', () => {
 });
 
 describe('a Claude Code that is not installed', () => {
-  it("names the version the server's view gives and the script that builds it from the admin's own binary", () => {
+  it("names the version the server's view gives and the installer step that builds it from the admin's own binary", () => {
     const view = toCodingEngineView({
       engines: [{ kind: 'claude_code', available: false, reason: { code: 'ENGINE_UNAVAILABLE' }, version: '9.8.7' }],
       orgDefault: null,
       choice: 'none',
     });
     expect(view.engines[0]).toEqual({ kind: 'claude_code', available: false, reason: 'engine_unavailable', version: '9.8.7' });
-    select(view.engines);
+    select(view.engines, 'admin');
     const note = screen.getByTestId('engine-not-installed-claude_code').textContent ?? '';
     expect(note).toContain('needs Claude Code 9.8.7');
     expect(note).toContain('built from your own claude binary');
-    expect(note).toContain('deployment/sandbox-images/claude-code/build.sh');
+    expect(note).toContain('./install.sh --add-claude-code');
+  });
+
+  it('a member reads no install command', () => {
+    select([{ kind: 'claude_code', available: false, reason: 'engine_unavailable', version: '9.8.7' }]);
+    expect(screen.queryByTestId('engine-not-installed-claude_code')).toBeNull();
   });
 
   it('without a version (an older server) keeps the generic words', () => {
-    select([{ kind: 'claude_code', available: false, reason: 'engine_unavailable' }]);
+    select([{ kind: 'claude_code', available: false, reason: 'engine_unavailable' }], 'admin');
     const note = screen.getByTestId('engine-not-installed-claude_code').textContent ?? '';
     expect(note).toContain('deployment/sandbox-images/engine-build.sh claude_code');
   });

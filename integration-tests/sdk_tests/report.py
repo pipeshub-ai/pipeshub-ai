@@ -14,7 +14,7 @@ Verdicts:
     BLOCK  the generated SDK does not work, or produced no results
 
 --current-passed prints the languages whose current run passed, one per line;
-the previous run starts only for those. --releases is .github/sdk-test-matrix.yaml;
+the previous run starts only for those. --releases is the file find_released_sdks.sh writes;
 the report names the tag each previous run used.
 
 --out writes summary.md (the job summary and the pull request comment),

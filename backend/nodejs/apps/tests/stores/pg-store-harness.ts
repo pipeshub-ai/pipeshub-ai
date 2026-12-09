@@ -9,6 +9,8 @@ import { Client, Pool } from 'pg';
 import { PgRuntime, QueryCatalog, configurePg, createPgPool } from '../../src/libs/db';
 import { makeOrgContext, runWithOrgContext } from '../../src/libs/context/orgContext';
 import { PgUnitOfWork } from '../../src/libs/repositories/pg';
+import { PgDocumentRepository } from '../../src/libs/repositories/document/pg';
+import { setSessionClockSource } from '../../src/libs/utils/session-clock';
 import { newObjectId } from '../../src/libs/repositories/pg-util';
 import type { Tx } from '../../src/libs/repositories/uow';
 import { Bouncer, Cluster, createKernelDb, haveStack, PG_BINS, startBouncer, startCluster } from '../libs/db/pg-harness';
@@ -68,6 +70,9 @@ export async function startPgStack(bin: string, db = 'conversation_stores', opts
       ...(!opts.importer && { fence: { fn: 'kernel.assert_store_epoch', epoch: 1 } }),
     });
     configurePg(rt);
+    // Sessions are timed by the document store's clock; on this stack that is this database's (the default would ask MongoDB).
+    const docs = new PgDocumentRepository();
+    setSessionClockSource(() => docs.serverClockMs());
   } catch (e) {
     // Nothing returned means nobody can call stop(): put back what already started, then report the real failure.
     try {
@@ -93,6 +98,7 @@ export async function startPgStack(bin: string, db = 'conversation_stores', opts
     admin: (fn) => cluster.admin(fn, db),
     async stop() {
       configurePg(undefined);
+      setSessionClockSource();
       try {
         await pool.end().catch(() => undefined);
         await jobsPool?.end().catch(() => undefined);
@@ -148,6 +154,11 @@ export class OrgLedger {
     return found;
   }
 
+  /** The organisation the last call ran as. */
+  lastOrg(): string | undefined {
+    return this.last;
+  }
+
   orgFor(args: unknown[], positional?: number): string {
     const org =
       (positional !== undefined && typeof args[positional] === 'string' ? (args[positional] as string) : undefined) ??
@@ -172,6 +183,8 @@ export function scoped<T extends object>(repo: T, ledger: OrgLedger, orgArgs: Or
         const org = ledger.orgFor(args, orgArgs[prop]);
         ledger.learn(args);
         const out = inOrg(org, () => (v as (...a: unknown[]) => unknown).apply(target, args)) as Promise<unknown>;
+        // a synchronous method (a pure check) answers as it is
+        if (typeof (out as { then?: unknown } | null)?.then !== 'function') return out;
         return out.then((r) => {
           ledger.learn(r);
           return r;

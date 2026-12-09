@@ -26,7 +26,10 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.integration
 
-USERS, RECORDS, BATCH = 20, 5000, 1000
+# The batch's targets hold a small share of the organisation's grants (1000 of 20,000 records, a twentieth): a batch that covers a fifth of them
+# (the first size, 5000 records) puts a keyed read within a factor of two of a sequential scan's cost, and a plan that the table's statistics and
+# layout tip either way is not what this test is about. A share this small keeps the keyed read several times cheaper than a scan of the org.
+USERS, RECORDS, BATCH = 20, 20000, 1000
 UNTOUCHED = """SELECT count(*) AS n, md5(string_agg(concat_ws('|', from_coll, from_id, to_coll, to_id, ekey, doc::text), ',' ORDER BY from_coll, from_id, to_coll, to_id, ekey))
     AS sum FROM graph.edges WHERE org_id = $1 AND coll = 'permission' AND NOT (from_coll = 'users' AND from_id = ANY($2::text[]) AND to_coll = 'records'
     AND to_id = ANY($3::text[]))"""      # every grant that is not a pair of the batch: other holders, other records, a batch user on another record

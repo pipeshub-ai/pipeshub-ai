@@ -89,9 +89,13 @@ const question = {
   toolData: { name: 'ask_user_question', questions: [{ question: 'Which one?', options: [{ label: 'A' }] }] },
 };
 
-/** First parts flush at once; the next ones wait in the throttle timer when the question lands. */
-function askWhileTrailIsThrottled(cb: Cb): void {
+/**
+ * First parts flush at the end of the task they arrive in (a due flush waits for the rest of that event's callbacks);
+ * the next ones wait in the throttle timer when the question lands.
+ */
+async function askWhileTrailIsThrottled(cb: Cb): Promise<void> {
   cb.onParts?.(firstParts);
+  await Promise.resolve();
   vi.advanceTimersByTime(1);
   cb.onParts?.(trail);
   expect(useChatStore.getState().slots[SLOT_ID]?.streamingParts, 'still throttled').toEqual(firstParts);
@@ -119,7 +123,7 @@ describe('a question keeps the trail that was waiting to flush', () => {
     void streamMessageForSlot(SLOT_ID, 'q', { query: 'q' } as never);
     await vi.waitFor(() => expect(cb.onParts).toBeDefined());
 
-    askWhileTrailIsThrottled(cb);
+    await askWhileTrailIsThrottled(cb);
 
     const slot = useChatStore.getState().slots[SLOT_ID];
     expect(slot?.pendingAskUserQuestion?.status).toBe('pending');
@@ -143,7 +147,7 @@ describe('a question keeps the trail that was waiting to flush', () => {
     void streamRegenerateForSlot(SLOT_ID, 'b1');
     await vi.waitFor(() => expect(cb.onParts).toBeDefined());
 
-    askWhileTrailIsThrottled(cb);
+    await askWhileTrailIsThrottled(cb);
 
     const slot = useChatStore.getState().slots[SLOT_ID];
     expect(slot?.pendingAskUserQuestion?.status).toBe('pending');

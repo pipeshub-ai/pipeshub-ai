@@ -24,13 +24,23 @@ esac
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO=$(CDPATH= cd -- "$HERE/../.." && pwd)
 IMAGE_DIR="$HERE/$DIR"
-set -- $(python3 - "$REPO/backend/python/harness_engines/allowlist.json" "$KIND" <<'EOF'
+# PipesHub's layers are the same for every listed version of the engine (each Claude Code version the release accepts,
+# CC-VERSIONS): the first listed version whose image is on this host is scanned, else the first listed.
+PINS=$(python3 - "$REPO/backend/python/harness_engines/allowlist.json" "$KIND" <<'EOF'
 import json, sys
-entry = next(e for e in json.load(open(sys.argv[1]))["engines"] if e["kind"] == sys.argv[2])
-print(entry["image"], entry["version"])
+for entry in json.load(open(sys.argv[1]))["engines"]:
+    if entry["kind"] == sys.argv[2]:
+        print(entry["image"], entry["version"])
 EOF
 )
-IMAGE=$1 VERSION=$2
+IMAGE="" VERSION=""
+while read -r image version; do
+    [ -n "$IMAGE" ] || { IMAGE=$image VERSION=$version; }
+    if docker image inspect "$image" >/dev/null 2>&1; then IMAGE=$image VERSION=$version; break; fi
+done <<EOF
+$PINS
+EOF
+[ -n "$IMAGE" ] || { echo "debian-layer-scan.sh: $KIND is not in the allowlist" >&2; exit 2; }
 BASE=$(sed -n 's/^ARG DEBIAN=//p' "$IMAGE_DIR/Dockerfile")
 NODE=$(sed -n 's/^ARG NODE_DEBIAN=node:\([0-9.]*\)-.*/\1/p' "$IMAGE_DIR/Dockerfile")
 WORK=$(mktemp -d)

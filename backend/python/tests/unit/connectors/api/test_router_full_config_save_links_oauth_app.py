@@ -49,7 +49,7 @@ class InMemoryConfigService:
         del use_cache, raise_on_error
         return copy.deepcopy(self.values.get(path, default))
 
-    async def set_config(self, path: str, value: object) -> bool:
+    async def set_config(self, path: str, value: object, **_: object) -> bool:
         if path in self.failing_paths:
             return False
         self.values[path] = copy.deepcopy(value)

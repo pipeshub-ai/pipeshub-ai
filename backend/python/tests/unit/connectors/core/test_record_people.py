@@ -220,6 +220,41 @@ class TestWriteBehaviour:
         assert len(_written(store)) == 2
 
 
+    @pytest.mark.parametrize("cap", [100, 2])
+    async def test_a_one_person_role_named_twice_links_only_the_first(self, monkeypatch, cap: int) -> None:
+        """A mail's sender and the base record's author are both AUTHORED_BY; a ticket's creator field and the base
+        creator both CREATED_BY. The record query reads someone else in such a role as ruling a person out, so the
+        writer keeps one: the typed field's. Under the edge cap the one kept is the same."""
+        monkeypatch.setattr(record_people, "MAX_LINKED_PEOPLE", cap)
+        store = _store()
+        mail = _mail(from_email="ann@acme.com", to_emails=["cat@acme.com"],
+                     authored_by=SourcePerson(email="bob@acme.com"), created_by=SourcePerson(source_id="src-dan"))
+        await link_record_people(mail, store, logging.getLogger("t"))
+        authors = [e["_to"] for e in _written(store) if e["edgeType"] == "AUTHORED_BY"]
+        assert authors == ["users/u-ann"]
+        assert len(_written(store)) == min(cap, 3)  # ann, cat, dan: bob's second AUTHORED_BY takes no slot
+
+        store = _store()
+        ticket = TicketRecord(record_type=RecordType.TICKET, creator_email="bob@acme.com",
+                              created_by=SourcePerson(email="cat@acme.com"), **BASE)
+        await link_record_people(ticket, store, logging.getLogger("t"))
+        assert [e["_to"] for e in _written(store) if e["edgeType"] == "CREATED_BY"] == ["users/u-bob"]
+
+    async def test_the_same_person_named_twice_in_a_one_person_role_is_one_edge(self) -> None:
+        store = _store()
+        mail = _mail(from_email="Ann <ann@acme.com>", authored_by=SourcePerson(source_id="src-ann"))
+        await link_record_people(mail, store, logging.getLogger("t"))
+        assert _edges(store) == {("users/u-ann", "AUTHORED_BY")}
+
+    async def test_a_role_that_holds_many_people_keeps_them_all(self) -> None:
+        store = _store()
+        pr = PullRequestRecord(record_type=RecordType.PULL_REQUEST, assignee_email=["ann@acme.com", "bob@acme.com"],
+                               review_email=["bob@acme.com", "cat@acme.com"], **BASE)
+        await link_record_people(pr, store, logging.getLogger("t"))
+        assert sorted(_edges(store)) == [("users/u-ann", "ASSIGNED_TO"), ("users/u-bob", "ASSIGNED_TO"),
+                                         ("users/u-bob", "REVIEWED_BY"), ("users/u-cat", "REVIEWED_BY")]
+
+
 class TestReviewFixes:
     async def test_a_display_name_with_a_comma_keeps_the_address(self) -> None:
         """Gmail splits the header on every comma: '"Doe, John" <j@x.com>'

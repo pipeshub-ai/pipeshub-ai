@@ -10,6 +10,7 @@ export type SetupCheck = CodingEngineSetup['checks'][number];
 export type SetupCheckId = SetupCheck['id'];
 export type SetupState = SetupCheck['state'];
 export type SetupFix = NonNullable<SetupCheck['fix']>;
+export type SetupReasonCode = NonNullable<SetupCheck['reasonCode']>;
 
 /** Org-wide checks first, then each engine's: the order the contract lists them in. */
 export const SETUP_CHECK_ORDER: readonly SetupCheckId[] = [
@@ -32,6 +33,7 @@ export const GVISOR_GUIDE_URL =
   'https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/GVISOR.md';
 export const ENABLE_ENGINES_COMMAND = './install.sh --enable-engines';
 export const INSTALL_GVISOR_COMMAND = './install.sh --install-gvisor';
+export const RECONFIGURE_COMMAND = './install.sh --reconfigure';
 export const AI_MODELS_PAGE = '/workspace/ai-models';
 export const LABS_PAGE = '/workspace/labs';
 
@@ -70,10 +72,34 @@ const FIXES: Readonly<
   labs: { admin: app(LABS_PAGE), member: app(LABS_PAGE) },
 };
 
+/** Why this server's own SANDBOX_MODE leaves engines no sandbox: code execution off, or code run without the broker. */
+export type SandboxModeGap = 'code_execution_off' | 'no_sandbox_broker';
+
+/**
+ * What SANDBOX_MODE says of the engine sandbox, as the installer reads it (install.sh `engines_unsupported_reason`):
+ * `broker` and `docker` (a docker install may run the broker, and does while it migrates to it) leave the answer to
+ * the broker; `e2b` and `local` run code without it; blank, or a value no service knows (code execution then refuses
+ * to start, app/agent_loop_lib/sandbox/coding/settings.py), turns code execution off. Unset: the broker answers.
+ */
+export function sandboxModeGap(
+  mode: string | undefined,
+): SandboxModeGap | null {
+  if (mode === undefined) return null;
+  const value = mode.trim().toLowerCase();
+  if (value === 'broker' || value === 'docker') return null;
+  return value === 'e2b' || value === 'local'
+    ? 'no_sandbox_broker'
+    : 'code_execution_off';
+}
+
 /** What each source answered; `null` where it could not be read or did not say. */
 export interface SetupReadings {
   /** The broker's `engineSandbox`: true missing, false present. */
   sandboxMissing: boolean | null;
+  /** SANDBOX_MODE leaves engines no sandbox: the broker is not asked, and the checks that need it wait on it. */
+  sandboxGap?: SandboxModeGap | null;
+  /** The broker could not be reached (no such host, refused, timed out): its unknown checks say so. */
+  brokerUnreachable?: boolean;
   /** Live workers: one runs engines (`live`), live workers run none (`absent`), or no worker told (`unknown`). */
   engineRuns: 'live' | 'absent' | 'unknown';
   /** The org's Labs Agent harness switch. */
@@ -86,6 +112,32 @@ export interface SetupReadings {
     models: SetupState;
   }>;
 }
+
+/** Each SANDBOX_MODE gap's fix: the installer's for blank (an admin's command), the guide otherwise. */
+const GAP_FIXES: Readonly<
+  Record<SandboxModeGap, { admin: SetupFix; member: SetupFix }>
+> = {
+  code_execution_off: {
+    admin: command(RECONFIGURE_COMMAND),
+    member: doc(`${ADMIN_GUIDE_URL}#turning-the-harness-on`),
+  },
+  no_sandbox_broker: {
+    admin: doc(`${ADMIN_GUIDE_URL}#turning-the-harness-on`),
+    member: doc(`${ADMIN_GUIDE_URL}#turning-the-harness-on`),
+  },
+};
+
+/** The checks that read the broker; with no engine sandbox the first three wait on engine_sandbox. */
+const BROKER_CHECKS: ReadonlySet<SetupCheckId> = new Set([
+  'engine_sandbox',
+  'isolation',
+  'images',
+]);
+const WAIT_ON_SANDBOX: ReadonlySet<SetupCheckId> = new Set([
+  'engine_runs',
+  'isolation',
+  'images',
+]);
 
 const known = (value: boolean | null, okWhen: boolean): SetupState =>
   value === null ? 'unknown' : value === okWhen ? 'ok' : 'action_needed';
@@ -111,6 +163,8 @@ export function deriveSetup(
   readings: SetupReadings,
   viewer: { admin: boolean },
 ): CodingEngineSetup {
+  const gap = readings.sandboxGap ?? null;
+  if (gap !== null) return withoutSandbox(readings, gap, viewer);
   const orgWide: Record<'engine_sandbox' | 'engine_runs' | 'labs', SetupState> =
     {
       engine_sandbox: known(readings.sandboxMissing, false),
@@ -122,19 +176,12 @@ export function deriveSetup(
             : 'unknown',
       labs: known(readings.labs, true),
     };
+  const unreachable = readings.brokerUnreachable === true;
   const checks = SETUP_CHECK_ORDER.map((id): SetupCheck => {
-    if (!PER_ENGINE.has(id)) {
-      return withFix(id, orgWide[id as keyof typeof orgWide], viewer);
-    }
-    const key = id as 'isolation' | 'images' | 'models';
-    const engines = readings.engines.map((engine) => ({
-      kind: engine.kind,
-      state: engine[key],
-    }));
-    return {
-      ...withFix(id, worst(engines.map((e) => e.state)), viewer),
-      engines,
-    };
+    const check = checkOf(id, readings, orgWide, viewer);
+    return unreachable && check.state === 'unknown' && BROKER_CHECKS.has(id)
+      ? { ...check, reasonCode: 'broker_unreachable' }
+      : check;
   });
   const readyEngines = readings.engines
     .filter(
@@ -145,6 +192,75 @@ export function deriveSetup(
     Object.values(orgWide).every((state) => state === 'ok') &&
     readyEngines.length > 0;
   return { ready, readyEngines, checks };
+}
+
+function checkOf(
+  id: SetupCheckId,
+  readings: SetupReadings,
+  orgWide: Record<'engine_sandbox' | 'engine_runs' | 'labs', SetupState>,
+  viewer: { admin: boolean },
+): SetupCheck {
+  if (!PER_ENGINE.has(id)) {
+    return withFix(id, orgWide[id as keyof typeof orgWide], viewer);
+  }
+  const key = id as 'isolation' | 'images' | 'models';
+  const engines = readings.engines.map((engine) => ({
+    kind: engine.kind,
+    state: engine[key],
+  }));
+  return {
+    ...withFix(id, worst(engines.map((e) => e.state)), viewer),
+    engines,
+  };
+}
+
+/**
+ * SANDBOX_MODE leaves engines no sandbox: engine_sandbox needs action with the gap's own fix, and the checks that
+ * need a sandbox (engine runs, isolation, images) wait on it with no fix of their own, so the page shows one fix and
+ * no dead one (`./install.sh --enable-engines` refuses such an install). Models and Labs read as ever.
+ */
+function withoutSandbox(
+  readings: SetupReadings,
+  gap: SandboxModeGap,
+  viewer: { admin: boolean },
+): CodingEngineSetup {
+  const labs = known(readings.labs, true);
+  const checks = SETUP_CHECK_ORDER.map((id): SetupCheck => {
+    if (id === 'engine_sandbox') {
+      const fixes = GAP_FIXES[gap];
+      return {
+        id,
+        state: 'action_needed',
+        reasonCode: gap,
+        fix: viewer.admin ? fixes.admin : fixes.member,
+      };
+    }
+    if (WAIT_ON_SANDBOX.has(id)) {
+      return {
+        id,
+        state: 'action_needed',
+        reasonCode: 'needs_engine_sandbox',
+        ...(PER_ENGINE.has(id)
+          ? {
+              engines: readings.engines.map((engine) => ({
+                kind: engine.kind,
+                state: 'action_needed' as const,
+              })),
+            }
+          : {}),
+      };
+    }
+    if (id === 'labs') return withFix(id, labs, viewer);
+    const engines = readings.engines.map((engine) => ({
+      kind: engine.kind,
+      state: engine.models,
+    }));
+    return {
+      ...withFix(id, worst(engines.map((e) => e.state)), viewer),
+      engines,
+    };
+  });
+  return { ready: false, readyEngines: [], checks };
 }
 
 function withFix(
@@ -166,6 +282,16 @@ const LABELS: Readonly<Record<SetupCheckId, string>> = {
   labs: 'Labs: Agent harness',
 };
 
+/** The installer's own sentences (install.sh `engines_unsupported_reason`), for the CLI. */
+const REASON_LINES: Readonly<Partial<Record<SetupReasonCode, string>>> = {
+  code_execution_off:
+    'code execution is off on this install (SANDBOX_MODE is blank, or not a mode the app knows); coding engines need the sandbox broker (./install.sh --reconfigure, slim or full)',
+  no_sandbox_broker:
+    'this install runs code without the sandbox broker; coding engines need it (set SANDBOX_MODE=broker in .env and re-run)',
+  needs_engine_sandbox: 'waits on the engine sandbox',
+  broker_unreachable: 'the sandbox broker could not be reached',
+};
+
 const STATE_WORDS: Readonly<Record<SetupState, string>> = {
   ok: 'ok',
   action_needed: 'action needed',
@@ -185,6 +311,11 @@ export function setupLines(setup: CodingEngineSetup): string[] {
   }
   for (const check of setup.checks) {
     lines.push(`  ${LABELS[check.id].padEnd(20)} ${STATE_WORDS[check.state]}`);
+    const reason =
+      check.reasonCode !== undefined
+        ? REASON_LINES[check.reasonCode]
+        : undefined;
+    if (reason !== undefined) lines.push(`      ${reason}`);
     for (const engine of check.engines ?? []) {
       if (engine.state !== 'ok') {
         lines.push(`      ${engine.kind}: ${STATE_WORDS[engine.state]}`);

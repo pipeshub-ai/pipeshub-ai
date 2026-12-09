@@ -51,9 +51,13 @@ const ROUTES_WITHOUT_VALIDATION = new Set<string>([
 
   // Passed through to a Python service, which validates the body with its own
   // models; Node reads nothing from it but path params.
-  'createAgentConversationalRouter POST /:agentKey/conversations/internal/:conversationId/messages/stream',
-  'createAgentConversationalRouter POST /:agentKey/conversations/internal/stream',
   'createChatSpeechRouter POST /speak',
+  // The data explorer's reads: the query service's request models refuse any field they do not name.
+  'createDataExplorerRouter POST /session',
+  'createDataExplorerRouter POST /graph/schema',
+  'createDataExplorerRouter POST /graph/search',
+  'createDataExplorerRouter POST /graph/node',
+  'createDataExplorerRouter POST /graph/expand',
   'createConnectorRouter POST /vector-store/cleanup',
   'createConnectorRouter POST /vector-store/reindex',
   'createMcpServersRouter POST /oauth/discover',

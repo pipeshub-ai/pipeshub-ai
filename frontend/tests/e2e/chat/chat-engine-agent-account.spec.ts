@@ -76,7 +76,7 @@ async function admittedRunId(api: APIRequestContext, agentKey: string, conversat
 async function typeTurn(page: Page, agentKey: string): Promise<string[]> {
   const sent = recordPostBodies(page);
   await page.goto(`/chat/?agentId=${agentKey}`);
-  const input = page.locator('textarea').last();
+  const input = page.getByTestId('chat-composer').last();
   await input.waitFor({ timeout: 30_000 });
   await input.fill('What changed this quarter?');
   await input.press('Enter');

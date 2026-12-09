@@ -189,6 +189,8 @@ async def test_neo4j_a_withdrawn_user_gets_the_link_back_when_the_next_listing_s
         q = graph.client.execute_query
         await q("CREATE (:Organization {id: $o, isActive: true})", parameters={"o": org})
         await q("CREATE (:User {id: $u, orgId: $o, email: $e, isActive: true})", parameters={"u": user, "o": org, "e": f"{user}@example.com"})
+        # app users are written for an existing connector only
+        await q("CREATE (:App {id: $a, type: 'ONEDRIVE', orgId: $o})", parameters={"a": connector, "o": org})
         assert await _recover(graph, user, org, connector) == ({user}, set(), {user})
     finally:
         await graph.disconnect()

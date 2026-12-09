@@ -1,0 +1,231 @@
+import { expect } from 'chai';
+import sinon from 'sinon';
+import {
+  isPaidCacheTombstone,
+  OrgEraser,
+  orgPurgeRequestedKey,
+  orgPurgeResultKey,
+  RESULT_WAIT_MS,
+  type OrgEraserDeps,
+} from '../../../../src/libs/services/org-erase/org-eraser';
+import { defaultOrgEraseHooks, type OrgEraseHooks } from '../../../../src/libs/services/org-erase/hooks';
+import type { OrgEraseProgress } from '../../../../src/libs/repositories/org-erase/types';
+
+const ORG = 'o1';
+const NOW = new Date('2026-11-26T12:00:00Z');
+const opts = { dryRun: false, mode: 'deleted' as const };
+
+describe('OrgEraser', () => {
+  let kv: Map<string, unknown>;
+  let order: string[];
+  let repo: Record<'getProgress' | 'markRequested' | 'markChecked' | 'deleteOrgDocs' | 'countOrgDocs' | 'listUserEmails', sinon.SinonStub>;
+  let redisKeys: string[];
+  let hooks: OrgEraseHooks;
+  let deps: OrgEraserDeps;
+
+  const eraser = (): OrgEraser => new OrgEraser(deps);
+  /** The org with this progress stored. */
+  const org = (progress: OrgEraseProgress = {}): string => {
+    repo.getProgress.resolves(progress);
+    return ORG;
+  };
+  const answer = (result: Record<string, unknown>): void => {
+    kv.set(orgPurgeResultKey(ORG), JSON.stringify(result));
+  };
+
+  beforeEach(() => {
+    kv = new Map();
+    order = [];
+    redisKeys = [];
+    const step = (name: string, value?: unknown) => sinon.stub().callsFake(async () => {
+      order.push(name);
+      return value;
+    });
+    repo = {
+      getProgress: sinon.stub().resolves({}),
+      markRequested: step('markRequested'),
+      markChecked: step('markChecked'),
+      deleteOrgDocs: step('deleteOrgDocs', { users: 2 }),
+      countOrgDocs: sinon.stub().resolves({}),
+      listUserEmails: step('listUserEmails', ['a@x.test']),
+    };
+    hooks = {
+      ...defaultOrgEraseHooks(step('deleteOrgFiles', 0)),
+      extraDocs: step('extraDocs'),
+      redisPatterns: () => ({ exact: ['balance:org_o1'], scan: ['edition:o1:*'] }),
+    };
+    deps = {
+      repo: repo as never,
+      kv: {
+        get: async (key: string) => (kv.get(key) ?? null) as never,
+        set: async (key: string, value: unknown) => {
+          kv.set(key, value);
+        },
+        delete: async (key: string) => {
+          kv.delete(key);
+        },
+      },
+      redis: () => ({
+        scan: async function* (pattern: string) {
+          const re = new RegExp(`^${pattern.split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+          for (const k of [...redisKeys]) if (re.test(k)) yield k;
+        },
+        del: async (key: string) => {
+          order.push(`del:${key}`);
+          redisKeys = redisKeys.filter((k) => k !== key);
+        },
+      }),
+      publish: step('publish') as never,
+      hooks: () => hooks,
+      logger: { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub() } as never,
+    };
+  });
+
+  it('request marks the request and publishes orgPurged; no file goes before the guard answered', async () => {
+    expect(await eraser().advance(org(), NOW, opts)).to.equal('requested');
+    expect(order).to.deep.equal(['publish', 'markRequested']);
+    expect(kv.get(orgPurgeRequestedKey(ORG))).to.equal(JSON.stringify({ at: NOW.getTime() }));
+    const publish = deps.publish as unknown as sinon.SinonStub;
+    expect(publish.firstCall.args).to.deep.equal(['orgPurged', { orgId: ORG, dryRun: false, requestedAt: NOW.getTime() }]);
+    expect(repo.markRequested.firstCall.args).to.deep.equal([ORG, 'deleted', NOW, false]);
+  });
+
+  it('a failed file delete removes no document', async () => {
+    hooks.deleteOrgFiles = sinon.stub().rejects(new Error('storage down'));
+    answer({ state: 'done' });
+    let thrown = false;
+    try {
+      await eraser().advance(org({ requestedAt: NOW }), NOW, opts);
+    } catch {
+      thrown = true;
+    }
+    expect(thrown).to.equal(true);
+    expect(repo.deleteOrgDocs.called).to.equal(false);
+    expect(repo.markChecked.called).to.equal(false);
+  });
+
+  it('files left keep the erase open', async () => {
+    hooks.deleteOrgFiles = sinon.stub().resolves(1);
+    answer({ state: 'done' });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('residual');
+    expect(repo.markChecked.lastCall.args[2]).to.deep.include({ ok: false, residual: { files: 1 } });
+  });
+
+  it('dry run publishes and writes nothing', async () => {
+    const dry = { ...opts, dryRun: true };
+    expect(await eraser().advance(org(), NOW, dry)).to.equal('requested');
+    expect(order).to.deep.equal(['publish']);
+    expect(kv.has(orgPurgeRequestedKey(ORG))).to.equal(false);
+    expect((deps.publish as unknown as sinon.SinonStub).firstCall.args[1]).to.include({ dryRun: true });
+    answer({ state: 'dryRun', counts: { graph: 5 } });
+    expect(await eraser().advance(org(), NOW, dry)).to.equal('dryRun');
+    expect(order).to.deep.equal(['publish']);
+    expect(kv.has(orgPurgeResultKey(ORG))).to.equal(false);
+    expect(repo.countOrgDocs.calledOnce).to.equal(true);
+  });
+
+  it('busy asks for the next pass and keeps attempts', async () => {
+    answer({ state: 'busy', reason: 'connectors' });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('requested');
+    expect(repo.markRequested.firstCall.args).to.deep.equal([ORG, 'deleted', NOW, false]);
+    expect(kv.has(orgPurgeResultKey(ORG))).to.equal(false);
+  });
+
+  it('missing result re-requests after the wait', async () => {
+    const requestedAt = new Date(NOW.getTime() - 60_000);
+    expect(await eraser().advance(org({ requestedAt }), NOW, opts)).to.equal('waiting');
+    expect(order).to.deep.equal([]);
+    const old = new Date(NOW.getTime() - RESULT_WAIT_MS - 1);
+    expect(await eraser().advance(org({ requestedAt: old }), NOW, opts)).to.equal('requested');
+    expect(repo.markRequested.firstCall.args).to.deep.equal([ORG, 'deleted', NOW, true]);
+  });
+
+  it('after ten failures it retries once a day', async () => {
+    answer({ state: 'failed' });
+    const recent = new Date(NOW.getTime() - 3_600_000);
+    expect(await eraser().advance(org({ requestedAt: recent, attempts: 10 }), NOW, opts)).to.equal('waiting');
+    const dayOld = new Date(NOW.getTime() - 25 * 3_600_000);
+    expect(await eraser().advance(org({ requestedAt: dayOld, attempts: 10 }), NOW, opts)).to.equal('requested');
+  });
+
+  it('refused stops without erasing anything', async () => {
+    answer({ state: 'refused', reason: 'orgActive' });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('refused');
+    expect(order).to.deep.equal([]);
+  });
+
+  it('done finishes: docs, outbox, redis, zero-check, erasedAt', async () => {
+    redisKeys = [
+      'balance:org_o1', 'edition:o1:x', 'ns:pipeshub:accessible_records:v1:user:o1:u1', 'ns:pipeshub:viewer_scopes:v1:ver:o1', 'ns:pc:deleted:{o1}', 'other:o2',
+      `kv:${orgPurgeRequestedKey(ORG)}`,
+    ];
+    kv.set(orgPurgeRequestedKey(ORG), '{}');
+    answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
+    expect(order.slice(0, 4)).to.deep.equal(['deleteOrgFiles', 'listUserEmails', 'extraDocs', 'deleteOrgDocs']);
+    expect(redisKeys).to.deep.equal(['ns:pc:deleted:{o1}', 'other:o2', `kv:${orgPurgeRequestedKey(ORG)}`]);
+    expect(repo.markChecked.lastCall.args.slice(0, 3)).to.deep.equal([ORG, 'deleted', { at: NOW, ok: true, residual: {} }]);
+    expect(kv.has(orgPurgeResultKey(ORG))).to.equal(false);
+    expect(kv.has(orgPurgeRequestedKey(ORG))).to.equal(false);
+  });
+
+  it('the sign-in revocations, run spend and paid-cache refresh markers of the org go, so the zero check passes', async () => {
+    redisKeys = [
+      'harness:signin:revoked:o1', 'harness:signin:revoked:o1:u:u1', 'ns:harness:signin:revoked:o1:s:s1',
+      'harness:spend:{o1:run1}', 'ns:pc:refresh:{o1:rec1}:ev1', 'pc:refreshdone:{o1:rec1}:ev1', 'ns:pc:deleted:{o1}',
+      'harness:signin:revoked:o2:u:u1', 'pc:refresh:{o2:rec1}:ev1',
+    ];
+    answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
+    expect(redisKeys).to.deep.equal(['ns:pc:deleted:{o1}', 'harness:signin:revoked:o2:u:u1', 'pc:refresh:{o2:rec1}:ev1']);
+    expect(repo.markChecked.lastCall.args[2]).to.deep.equal({ at: NOW, ok: true, residual: {} });
+  });
+
+  it('retained models are kept', async () => {
+    hooks.retainedKinds = () => new Set(['Payment']);
+    answer({ state: 'done' });
+    await eraser().advance(org({ requestedAt: NOW }), NOW, opts);
+    expect([...repo.deleteOrgDocs.firstCall.args[1]]).to.deep.equal(['Payment']);
+    expect([...repo.countOrgDocs.firstCall.args[1]]).to.deep.equal(['Payment']);
+  });
+
+  it('residual is stored as a failed check', async () => {
+    repo.countOrgDocs.resolves({ conversations: 3 });
+    answer({ state: 'done', graph: 2 });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('residual');
+    expect(repo.markChecked.lastCall.args[2]).to.deep.include({ ok: false, residual: { graph: 2, 'docs:conversations': 3 } });
+  });
+
+  it('tombstone scrubbed per hook', async () => {
+    answer({ state: 'done' });
+    await eraser().advance(org({ requestedAt: NOW }), NOW, opts);
+    expect(repo.markChecked.lastCall.args[3]).to.deep.equal(['contactEmail', 'phoneNumber', 'permanentAddress']);
+    hooks.scrubTombstone = () => [];
+    answer({ state: 'done' });
+    await eraser().advance(org({ requestedAt: NOW }), NOW, opts);
+    expect(repo.markChecked.lastCall.args[3]).to.deep.equal([]);
+  });
+
+  it('runs without Redis', async () => {
+    deps.redis = () => null;
+    answer({ state: 'done' });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
+  });
+
+  it('kept keys are not residual and go once erased', async () => {
+    const afterErased = sinon.stub().resolves();
+    hooks.keptKeys = () => ['o1/services/inheritance'];
+    hooks.afterErased = afterErased;
+    redisKeys = ['kv:o1/services/inheritance'];
+    answer({ state: 'done' });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
+    expect(afterErased.calledOnceWithExactly(ORG)).to.equal(true);
+  });
+
+  it('tells paid-cache tombstones from data', () => {
+    expect(isPaidCacheTombstone('pc:deleted:{o1}', 'o1')).to.equal(true);
+    expect(isPaidCacheTombstone('ns:pc:deleted:{o1:r1}', 'o1')).to.equal(true);
+    expect(isPaidCacheTombstone('pc:deleted:{o10}', 'o1')).to.equal(false);
+    expect(isPaidCacheTombstone('pc:val:{o1}', 'o1')).to.equal(false);
+  });
+});

@@ -476,6 +476,43 @@ class TestCompleteStructured:
         assert result.usage.output_tokens == 4
 
 
+@pytest.mark.parametrize(
+    ("metadata", "expected"),
+    [
+        ({"finish_reason": "MAX_TOKENS"}, StopReason.MAX_TOKENS),
+        ({"finish_reason": "Length"}, StopReason.MAX_TOKENS),
+        ({"done_reason": "length"}, StopReason.MAX_TOKENS),
+        ({"stopReason": "max_tokens"}, StopReason.MAX_TOKENS),
+        ({"stopReason": "end_turn"}, StopReason.END_TURN),
+    ],
+    ids=["gemini", "mixed-case-length", "ollama", "bedrock-max-tokens", "bedrock-end-turn"],
+)
+class TestProviderStopReasons:
+    async def test_complete(self, metadata: dict[str, str], expected: StopReason) -> None:
+        message = AIMessage(content="answer", response_metadata=metadata)
+        transport = LangChainTransport(_FakeModel(message))
+
+        response = await transport.complete([UserMessage(content="hi")])
+
+        assert response.stop_reason == expected
+        assert response.message.truncated is (expected == StopReason.MAX_TOKENS)
+
+    async def test_stream(self, metadata: dict[str, str], expected: StopReason) -> None:
+        chunks = [
+            AIMessageChunk(content="answer"),
+            AIMessageChunk(content="", response_metadata=metadata),
+        ]
+        transport = LangChainTransport(_FakeModel(stream_chunks=chunks))
+
+        events = [event async for event in transport.stream([UserMessage(content="hi")])]
+
+        final = events[-1]
+        assert isinstance(final, StreamCompleteEvent)
+        assert final.response.message.text == "answer"
+        assert final.response.stop_reason == expected
+        assert final.response.message.truncated is (expected == StopReason.MAX_TOKENS)
+
+
 class TestStream:
     async def test_yields_text_deltas_then_final_complete_event(self) -> None:
         chunks = [AIMessageChunk(content="Hello "), AIMessageChunk(content="world")]

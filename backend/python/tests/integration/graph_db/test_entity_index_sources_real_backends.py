@@ -27,8 +27,10 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.models.entities import Record, RecordGroupType, RecordType
+from app.modules.indexing.entity_facets import ENTITY_FACETS_MARKER, EntityFacetsState
 from app.modules.indexing.entity_index_rebuild import EntityIndexState
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.entity_index_queries import ENTITY_FACETS_STATE_FIELD
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.support import it_backends
 
@@ -311,3 +313,49 @@ class TestCandidatesAndState:
             EntityIndexState.SWEEP_FAILURES: 1,
         })
         assert await provider.update_node(s["app"], APPS, dict.fromkeys(common))
+
+
+class TestFacets:
+    async def test_pages_carry_the_record_and_group_types(self, backend) -> None:
+        provider, _, s = backend
+        (record, *_) = await provider.page_entity_index_source(RECORDS, s["app"], None, 1)
+        (group, *_) = await provider.page_entity_index_source(GROUPS, s["app"], None, 1)
+        # The Neo4j seed stores neither; the field is projected all the same.
+        assert "recordType" in record and record["recordType"] in (None, "FILE")
+        assert "groupType" in group and group["groupType"] in (None, "KB")
+
+    async def test_the_facet_candidate_reads_its_own_marker(self, backend) -> None:
+        provider, db, s = backend
+        projection = f"v1:it-{s['run']}"
+        await db.mark_all(projection, swept_at=10**15)
+        for key in (s["app"], s["deleting"]):
+            assert await provider.update_node(key, APPS, {EntityFacetsState.STATE: None})
+        found = await provider.get_entity_index_candidate(
+            APPS, ENTITY_FACETS_MARKER, state_field=ENTITY_FACETS_STATE_FIELD,
+        )
+        # Other apps of a shared server may be pending too; the deleting one never is.
+        assert found is not None and found["_key"] != s["deleting"]
+        assert await provider.update_node(s["app"], APPS, {
+            EntityFacetsState.STATE: ENTITY_FACETS_MARKER, EntityFacetsState.PHASE: RECORDS,
+            EntityFacetsState.AFTER_KEY: "k", EntityFacetsState.ERRORS: 1, EntityFacetsState.EXHAUSTED: False,
+        })
+        # The projection's marker is untouched by the facets'.
+        assert await provider.get_entity_index_candidate(APPS, projection) is None
+
+    async def test_an_unknown_state_field_is_refused(self, backend) -> None:
+        provider, _, _ = backend
+        with pytest.raises(ValueError, match="does not carry"):
+            await provider.get_entity_index_candidate(APPS, "x", state_field="name")
+        with pytest.raises(ValueError, match="does not carry"):
+            await provider.get_entity_index_candidate(ORGS, "x", state_field=ENTITY_FACETS_STATE_FIELD)
+
+    async def test_ticket_item_types_are_read_by_record_id(self, backend) -> None:
+        from app.modules.indexing.entity_facets import item_types_of
+
+        provider, _, s = backend
+        await provider.batch_upsert_nodes([{"id": s["r1"], "orgId": s["org"], "type": "Epic"}],
+                                          CollectionNames.TICKETS.value)
+        try:
+            assert await item_types_of(provider, [s["r1"], s["r2"]]) == {s["r1"]: "EPIC"}
+        finally:
+            await provider.delete_nodes([s["r1"]], CollectionNames.TICKETS.value)

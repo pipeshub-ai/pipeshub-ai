@@ -120,4 +120,19 @@ describe('P7.3 memory routes', () => {
     expect((await call('DELETE', `${MEMORIES_PREFIX}/${mine.memoryId}`)).status).to.equal(204);
     expect(await store.get('org-1', mine.memoryId)).to.equal(null);
   });
+
+  it("ADR-MEM-04 D2: a forget card reads one memory, its owner's only", async () => {
+    const mine = memoryFixture({ orgId: 'org-1', ownerId: 'alice', status: 'pending', label: null, content: 'Works at Acme.' });
+    await store.propose(mine);
+    const read = await call('GET', `${MEMORIES_PREFIX}/${mine.memoryId}`);
+    expect(read.status).to.equal(200);
+    expect(read.json).to.deep.include({ memoryId: mine.memoryId, content: 'Works at Acme.' });
+    expect(read.json).to.not.have.property('runId');
+    // The preference route is not a memory id.
+    expect((await call('GET', `${MEMORIES_PREFIX}/preference`)).json).to.have.property('remember');
+    caller = { userId: 'bob', orgId: 'org-1' };
+    const foreign = await call('GET', `${MEMORIES_PREFIX}/${mine.memoryId}`);
+    expect(foreign.status).to.equal(404);
+    expect(foreign.json.error.code).to.equal('HTTP_AGENT_HARNESS_MEMORY_NOT_FOUND');
+  });
 });

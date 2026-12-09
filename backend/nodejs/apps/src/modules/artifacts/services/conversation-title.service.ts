@@ -1,6 +1,9 @@
-import { getConversationRepository } from '../../../libs/repositories/conversation';
+import {
+  getConversationRepository,
+  type ListScope,
+} from '../../../libs/repositories/conversation';
 import { isValidId } from '../../../libs/repositories/ids';
-import { ProjectService } from '../../projects/services/project.service';
+import { conversationExtensions } from '../../enterprise_search/services/conversation/conversation-extensions';
 
 /** What the artifacts gallery shows about an artifact's conversation. */
 export interface ConversationSummary {
@@ -13,50 +16,50 @@ export interface ConversationSummary {
   conversationArchived?: true;
 }
 
+/** The caller's conversation list scope, as the conversation guards resolved it. */
+export interface ConversationTitleScope {
+  orgId: string;
+  listScope: ListScope;
+  userId: string;
+  accessibleProjectIds: readonly string[];
+}
+
 /**
- * Display-only conversation titles for the artifacts gallery.
- * Authorization for the files themselves lives on the graph record ACL;
- * this join never grants access and omits titles the caller cannot see.
- *
- * The access predicate matches the conversation list: owner, a chat that is
- * both `isShared` and listed in `sharedWith` for this user, or a
- * project-visible chat in a project the caller can view. `isShared` alone is
- * not enough: unshare removes the viewer from `sharedWith` while leaving the
- * chat shared with others.
+ * Display-only conversation titles for the artifacts gallery. The join never
+ * grants access: a title is returned only for a conversation the caller's list
+ * scope (the conversation guards') reaches.
  *
  * An archived chat is listed only where the archive can open it: for its
- * owner, and for `sharedWith` viewers of an assistant chat.
+ * owner, and for people an assistant chat is shared with.
  */
 export class ConversationTitleService {
   static async batchTitles(
     conversationIds: string[],
-    orgId: string,
-    userId: string,
+    scope: ConversationTitleScope,
   ): Promise<Map<string, ConversationSummary>> {
-    const uniqueIds = [...new Set(conversationIds.filter(Boolean))];
-    const validIds = uniqueIds.filter((id) => isValidId(id));
-    if (!validIds.length) {
+    const ids = [...new Set(conversationIds.filter(Boolean))].filter((id) =>
+      isValidId(id),
+    );
+    if (!ids.length) {
       return new Map();
     }
 
-    const accessibleProjectIds = await ProjectService.getAccessibleProjectIds(
-      orgId,
-      userId,
-    );
-
     const sessions = await getConversationRepository().listVisibleSummaries(
-      orgId,
-      userId,
-      validIds,
-      accessibleProjectIds.map(String),
+      scope.orgId,
+      scope.userId,
+      ids,
+      [...scope.accessibleProjectIds],
+      scope.listScope,
     );
 
-    const accessibleProjects = new Set(accessibleProjectIds.map(String));
+    const accessibleProjects = new Set(scope.accessibleProjectIds.map(String));
     return new Map(
       sessions.map((session) => [
         session._id,
         {
-          title: session.title ?? 'Untitled',
+          title:
+            conversationExtensions().views.displayTitle(session.title) ??
+            'Untitled',
           ...(session.sessionType === 'agent' && session.agentKey
             ? { agentKey: session.agentKey }
             : {}),

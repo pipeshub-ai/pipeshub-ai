@@ -67,6 +67,7 @@ export type ConnectorType =
   | 'gitlab'
   | 'github'
   | 'servicenow'
+  | 'todoist'
   | 'zendesk'
   | 'zammad'
   // Enterprise & Admin
@@ -117,6 +118,7 @@ export type ConnectorType =
   | 'miro'
   | 'canva'
   | 'instantly'
+  | 'smartlead'
   | 'apollo'
   | 'zapmail'
   | 'clay'
@@ -191,6 +193,7 @@ export const CONNECTOR_ICONS: Record<ConnectorType, { svg: string | null; fallba
   'linear': { svg: svg('linear'), fallback: 'view_kanban', needDarkModeInvert: true },
   'monday': { svg: svg('monday'), fallback: 'view_kanban' },
   'servicenow': { svg: svg('servicenow'), fallback: 'build' },
+  'todoist': { svg: svg('todoist'), fallback: 'checklist' },
   'zendesk': { svg: svg('zendesk'), fallback: 'support' },
   'zammad': { svg: svg('zammad'), fallback: 'support_agent' },
   // Enterprise & Admin
@@ -241,6 +244,7 @@ export const CONNECTOR_ICONS: Record<ConnectorType, { svg: string | null; fallba
   'miro': { svg: svg('miro'), fallback: 'dashboard', needDarkModeInvert: true },
   'canva': { svg: svg('canva'), fallback: 'palette' },
   'instantly': { svg: svg('instantly'), fallback: 'mail' },
+  'smartlead': { svg: `${CONNECTOR_ICONS_BASE_PATH}/smartlead.png`, fallback: 'mail' },
   'apollo': { svg: svg('apollo'), fallback: 'search' },
   'zapmail': { svg: svg('zapmail'), fallback: 'mail', needDarkModeInvert: true },
   'clay': { svg: `${CONNECTOR_ICONS_BASE_PATH}/clay.png`, fallback: 'hub' },
@@ -283,7 +287,7 @@ const FUZZY_MATCH_RULES: Array<[string, ConnectorType, boolean?]> = [
   ['azure-storage', 'azure-blob'],
   ['local-filesystem', 'local-fs'], ['local-fs', 'local-fs'], ['localfs', 'local-fs'],
   ['local-files', 'local-fs'],
-  ['dropbox', 'dropbox'], ['box', 'box'],
+  ['dropbox', 'dropbox'], ['smartlead', 'smartlead', true], ['box', 'box'],
   ['minio', 'minio'], ['nextcloud', 'nextcloud'],
   ['cloudflare-r2', 'cloudflare-r2'], ['cloudflarer2', 'cloudflare-r2'],
   ['network-drive', 'smb'], ['smb3', 'smb'], ['smb2', 'smb'], ['smb', 'smb'],

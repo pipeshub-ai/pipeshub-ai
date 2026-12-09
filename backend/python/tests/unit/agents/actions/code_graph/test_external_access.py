@@ -31,12 +31,6 @@ from .test_repo_identity import BLOBS, MAIN, TwoRepos
 MIRROR = "conn-mirror"
 
 
-class _Rec:
-    def __init__(self, rid: str, record_type: RecordType = RecordType.CODE_FILE) -> None:
-        self.id = rid
-        self.record_type = record_type
-
-
 class Repos(TwoRepos):
     """TwoRepos as the connectors write it, plus a Jira connector and,
     optionally, a second connector syncing acme/shop again."""
@@ -71,10 +65,9 @@ class Repos(TwoRepos):
                                            team_scope, personal_scope) -> list[dict]:
         return self.instances if user_id == USER else []
 
-    async def get_records_by_record_group(self, record_group_id, connector_id, org_id,
-                                          depth, user_key=None, limit=None, **_) -> list[_Rec]:
-        return [_Rec(rid) for rid, r in self.records.items()
-                if r.get("recordGroupId") == record_group_id][:limit]
+    async def sample_record_ids_in_group(self, record_group_id, connector_id, org_id, record_type, limit) -> list[str]:
+        return [rid for rid, r in self.records.items()
+                if r.get("recordGroupId") == record_group_id and r.get("recordType") == record_type][:limit]
 
 
 async def test_lists_only_the_code_repos_the_caller_can_read() -> None:
@@ -97,13 +90,13 @@ async def test_a_repo_is_named_the_way_a_person_would(name: str) -> None:
 async def test_resolving_a_name_checks_access_on_that_repo_only() -> None:
     graph = Repos()
     checked: list[str] = []
-    sample = graph.get_records_by_record_group
+    sample = graph.sample_record_ids_in_group
 
-    async def counting(record_group_id, *a, **k) -> list[_Rec]:
+    async def counting(record_group_id, *a, **k) -> list[str]:
         checked.append(record_group_id)
         return await sample(record_group_id, *a, **k)
 
-    graph.get_records_by_record_group = counting
+    graph.sample_record_ids_in_group = counting
     await resolve_code_repo(graph, ORG, USER, "acme/shop")
     assert checked == ["g-shop-code"]
 
@@ -496,3 +489,16 @@ async def test_a_repo_with_no_readable_file_stays_out_though_the_limit_names_its
     """Readable repos are found first, then the limit is applied: a limit never makes a repo readable."""
     client = _client(RecordGrantsOnly(deny={"rec-shop"}), user=WHOLE_CONNECTOR)
     assert [r["repo"] for r in client.get("/api/v1/code-graph/repos").json()["repos"]] == ["acme/admin"]
+
+
+async def test_a_sample_read_that_fails_is_a_503_not_a_shorter_list() -> None:
+    """A repo whose access sample could not be read is not left out of the list as if nothing in it were readable."""
+    graph = Repos()
+
+    async def timed_out(*_a: object, **_k: object) -> list[str]:
+        raise TimeoutError
+
+    graph.sample_record_ids_in_group = timed_out
+    with pytest.raises(TimeoutError):
+        await list_code_repos(graph, ORG, USER)
+    assert _client(graph).get("/api/v1/code-graph/repos").status_code == 503

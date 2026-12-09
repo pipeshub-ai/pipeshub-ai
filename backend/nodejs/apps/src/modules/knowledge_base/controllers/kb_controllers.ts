@@ -11,6 +11,7 @@ import {
 } from '../../../libs/utils/release-on-close';
 import {
   BadRequestError,
+  ConflictError,
   ForbiddenError,
   HttpError,
   InternalServerError,
@@ -54,6 +55,8 @@ import {
 } from '../../../libs/errors/backend-error';
 import { withCause } from '../../../libs/errors/base.error';
 import { classifyError } from '../../../libs/utils/error-class';
+import { networkCode } from '../../../libs/http/upstream-call';
+import type { ConnectorServiceResponse } from '../../../libs/commands/connector_service/connector.service.command';
 
 /** Shape of the KB detail response used during pre-upload permission checks. */
 interface KbCheckData {
@@ -70,7 +73,11 @@ const kbBeingDeleted = (): HttpError =>
 
 /** Fields of the record detail response read before a file replace. */
 interface RecordDetailData {
-  record?: { externalRecordId?: string; externalRevisionId?: string };
+  record?: {
+    externalRecordId?: string;
+    externalRevisionId?: string;
+    mimeType?: string;
+  };
   knowledgeBase?: { id?: string };
 }
 import {
@@ -78,8 +85,15 @@ import {
   validateNoXSS,
 } from '../../../utils/xss-sanitization';
 import { FileBufferInfo, RejectedFileInfo } from '../../../libs/middlewares/file_processor/fp.interface';
+import {
+  CONTENT_MISMATCH_MESSAGE,
+  contentMatchesType,
+  hasContentSignature,
+} from '../../../libs/middlewares/file_processor/fp.service';
 import { getFileExtension } from '../../../libs/utils/file-extension.util';
 import { scopedStorageServiceJwtGenerator } from '../../../libs/utils/createJwt';
+import { createUploadCleanup } from '../utils/upload-cleanup';
+import { storedServiceEndpoint } from '../../storage/utils/service-endpoint';
 const logger = Logger.getInstance({
   service: 'Knowledge Base Controller',
 });
@@ -135,6 +149,44 @@ export function knowledgeHubSearchQuery(raw: unknown): string | undefined {
     );
   }
   return q;
+}
+
+/**
+ * A Knowledge Hub GET: to the read service when one is configured, else to the connector service.
+ * A refused connection to the read service (not started yet, restarting) is sent once to the connector
+ * service, which serves the same routes. A 5xx or a timeout is not: that would double the load when
+ * it is highest.
+ */
+export async function readKnowledgeHub(
+  appConfig: Pick<AppConfig, 'connectorBackend' | 'khReadBackend'>,
+  path: string,
+  headers: Record<string, string>,
+): Promise<ConnectorServiceResponse<unknown>> {
+  const options = { timeoutMs: KNOWLEDGE_HUB_NODES_TIMEOUT_MS };
+  if (appConfig.khReadBackend !== undefined) {
+    try {
+      // One attempt: a refused one goes to the connector service below rather than waiting out backoffs.
+      return await executeConnectorCommand(
+        `${appConfig.khReadBackend}${path}`,
+        HttpMethod.GET,
+        headers,
+        undefined,
+        { ...options, retries: 1 },
+      );
+    } catch (error) {
+      if (networkCode(error) !== 'ECONNREFUSED') {
+        throw error;
+      }
+      logger.debug('knowledge_hub.read_service_refused');
+    }
+  }
+  return executeConnectorCommand(
+    `${appConfig.connectorBackend}${path}`,
+    HttpMethod.GET,
+    headers,
+    undefined,
+    options,
+  );
 }
 
 /**
@@ -204,20 +256,18 @@ export const getKnowledgeHubNodes =
       }
 
       const { parentType, parentId } = req.params;
-      let url = `${appConfig.connectorBackend}/api/v1/knowledge-hub/nodes`;
+      let path = '/api/v1/knowledge-hub/nodes';
 
       if (parentType && parentId) {
-        url += `/${encodeURIComponent(parentType)}/${encodeURIComponent(parentId)}`;
+        path += `/${encodeURIComponent(parentType)}/${encodeURIComponent(parentId)}`;
       }
 
-      url += `?${queryParams.toString()}`;
+      path += `?${queryParams.toString()}`;
 
-      const response = await executeConnectorCommand(
-        url,
-        HttpMethod.GET,
+      const response = await readKnowledgeHub(
+        appConfig,
+        path,
         req.headers as Record<string, string>, // Forwards auth headers
-        undefined,
-        { timeoutMs: KNOWLEDGE_HUB_NODES_TIMEOUT_MS },
       );
 
       handleConnectorResponse(
@@ -960,6 +1010,19 @@ const streamKbUpload = async (opts: {
       appConfig.scopedJwtSecret,
       userId,
     );
+    const cleanup = createUploadCleanup({
+      storageUrl: () =>
+        storedServiceEndpoint(
+          keyValueStoreService,
+          'storage',
+          appConfig.storage.endpoint,
+        ),
+      storageToken,
+      connectorBackend: appConfig.connectorBackend,
+      kbId,
+      headers: req.headers as Record<string, string>,
+      logger,
+    });
 
     // 1) Files the processor rejected up front (oversize / unsupported type).
     for (const rf of rejectedFiles) {
@@ -1023,6 +1086,7 @@ const streamKbUpload = async (opts: {
             keyValueStoreService,
             appConfig.storage,
             storageToken,
+            kbId,
           );
           return { placeholderResult, metadata };
         } catch (placeholderError: any) {
@@ -1065,6 +1129,7 @@ const streamKbUpload = async (opts: {
           userId: String(userId ?? ''),
           folderId,
         },
+        cleanup,
       );
       succeeded += counts.succeeded;
       failed += counts.failed;
@@ -1242,6 +1307,9 @@ export const uploadRecords =
     }
   };
 
+const STORED_FILE_MISSING_MESSAGE =
+  'The stored file for this record is missing. Delete this record and upload the file again.';
+
 export const updateRecord =
   (keyValueStoreService: KeyValueStoreService, appConfig: AppConfig) =>
   async (
@@ -1360,6 +1428,17 @@ export const updateRecord =
           );
         }
 
+        // The record keeps its type, and the stream serves the new bytes under it.
+        const recordMimeType = recordDetail.record?.mimeType;
+        if (
+          !contentMatchesType(
+            hasFileBuffer as Buffer, // the uploaded bytes (see hasFileBuffer above)
+            recordMimeType,
+          )
+        ) {
+          throw new BadRequestError(CONTENT_MISMATCH_MESSAGE);
+        }
+
         storageDocumentId = recordDetail?.record?.externalRecordId;
 
         if (!storageDocumentId) {
@@ -1377,7 +1456,11 @@ export const updateRecord =
         });
 
         try {
-          const fileBuffer = req.body.fileBuffer;
+          const fileBuffer = req.body.fileBuffer as FileBufferInfo;
+          // Store the checked bytes under the type they were checked against, not the client's.
+          if (hasContentSignature(recordMimeType)) {
+            fileBuffer.mimetype = recordMimeType;
+          }
           const storageToken = scopedStorageServiceJwtGenerator(
             orgId,
             appConfig.scopedJwtSecret,
@@ -1397,22 +1480,25 @@ export const updateRecord =
           });
 
           fileUploaded = true;
-        } catch (storageError: any) {
-          const is404 = storageError?.response?.status === 404;
-
-          if (is404) {
-            throw new InternalServerError(
-              `File storage document not found. The original file may have been deleted` +
-                `Please delete this record and re-upload the file.`,
+        } catch (storageError: unknown) {
+          const status = (
+            storageError as { response?: { status?: unknown } } | null
+          )?.response?.status;
+          if (status === 404) {
+            throw withCause(new ConflictError(STORED_FILE_MISSING_MESSAGE), {
+              status,
+            });
+          }
+          // Storage checked our scoped token, not the person's session: its 401 or 403 is our failure.
+          if (status === 401 || status === 403) {
+            throw withCause(
+              markClientSafe(
+                new InternalServerError(serverFailureMessage('save this file')),
+              ),
+              { status },
             );
           }
-
-          throw withCause(
-            markClientSafe(
-              new InternalServerError(serverFailureMessage('save this file')),
-            ),
-            storageError,
-          );
+          throw handleBackendError(storageError, 'save this file');
         }
       }
 

@@ -53,6 +53,7 @@ export function ChangeEmailDialog({
     emailError,
     checkedEmail,
     isLoading,
+    sendError,
     setNewEmail,
     setEmailError,
     handleClose,
@@ -186,6 +187,12 @@ export function ChangeEmailDialog({
             <Text size="2" style={{ color: 'var(--gray-11)', lineHeight: '20px' }}>
               {t('workspace.profile.changeEmail.validSuccess', { email: checkedEmail })}
             </Text>
+
+            {sendError && (
+              <Text size="2" role="alert" style={{ color: 'var(--red-a11)', lineHeight: '20px' }}>
+                {sendError}
+              </Text>
+            )}
 
             {/* Buttons */}
             <Flex justify="end" gap="2" style={{ marginTop: 'var(--space-1)' }}>

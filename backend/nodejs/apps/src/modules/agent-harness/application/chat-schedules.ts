@@ -1,15 +1,16 @@
 import { createHash } from 'node:crypto';
-import { canonicalDigest } from '../contracts/canonical-json';
 import {
   HarnessNotFoundError,
   HarnessScheduleRefusedError,
 } from '../domain/errors';
 import { type HarnessRun, journalStreamId } from '../domain/execution';
-import { approvalBindingDigests } from '../domain/interactions';
+import {
+  type ApprovedCallRequest,
+  ownApprovalProblem,
+} from '../domain/own-approval';
 import type { JournalEvent } from '../domain/journal';
 import type { JournalPreparer, JournalStore } from '../ports/journal-store';
 import type { RunVia } from '../domain/run-spec';
-import { principalRefFor } from '../domain/run-spec';
 import type {
   AgentSchedule,
   NotifyChannel,
@@ -242,49 +243,6 @@ const view = (schedule: AgentSchedule): ChatScheduleView => ({
       ? null
       : new Date(schedule.nextFireAt).toISOString(),
 });
-
-interface Approval {
-  /** The request's `bindingDigest`: what the person was asked about. */
-  binding: unknown;
-  decision: unknown;
-  by: unknown;
-  channel: unknown;
-  editedDigest: string | undefined;
-}
-
-function approvalOf(
-  events: readonly JournalEvent[],
-  runId: string,
-  interactionId: string,
-): Approval | null {
-  const resolved = events.find(
-    (event) =>
-      event.type === 'interaction.resolved' &&
-      (event.runId === undefined || event.runId === runId) &&
-      event.data?.['interactionId'] === interactionId,
-  );
-  if (resolved === undefined) return null;
-  const requested = events.find(
-    (event) =>
-      event.type === 'interaction.requested' &&
-      (event.runId === undefined || event.runId === runId) &&
-      event.data?.['interactionId'] === interactionId,
-  );
-  const data = resolved.data ?? {};
-  // AP-06: the edit is journaled inline as `answerRef`, its hash the edit's digest; the audit chain's
-  // `editedArgsDigest` is that hash, but audit fields are never stored in the journal.
-  const ref = data['answerRef'] as { hash?: unknown } | undefined;
-  return {
-    binding: requested?.data?.['bindingDigest'],
-    decision: data['decision'],
-    by: data['by'],
-    channel: data['channel'],
-    editedDigest:
-      data['decision'] === 'approved' && typeof ref?.hash === 'string'
-        ? ref.hash
-        : undefined,
-  };
-}
 
 /**
  * A schedule a harness chat asked for (ADR-SCH-01 D3). The worker holds no
@@ -711,57 +669,12 @@ export class ChatScheduleService {
   private assertApprovedCall(
     run: HarnessRun,
     events: readonly JournalEvent[],
-    request: {
-      interactionId: string;
-      toolId: string;
-      arguments: unknown;
-      callArgsDigest?: string;
-      calledAs?: string;
-    },
+    request: ApprovedCallRequest,
     expected: string,
   ): void {
-    if (request.toolId !== expected) {
-      throw notApproved('not a schedule call');
-    }
-    const approval = approvalOf(events, run.runId, request.interactionId);
-    if (approval === null) throw notApproved('no decision');
-    if (approval.decision !== 'approved') throw notApproved('not approved');
-    // Only the person the run acts for decides on their own schedule, now: never an approver for them, a held
-    // grant Node applied (`system`), or an org rule.
-    if (
-      approval.by !== principalRefFor(run.actorId) ||
-      approval.channel === 'system'
-    ) {
-      throw notApproved('not the person’s own decision');
-    }
-    const digest = canonicalDigest(request.arguments);
-    const callDigest = request.callArgsDigest ?? digest;
-    // Reached through `call_tool`, the call the person approved was the wrapper over these same arguments: its
-    // digest is recomputed here from the arguments sent, never taken on trust.
-    const wrapped =
-      request.calledAs !== undefined
-        ? canonicalDigest({
-            name: request.calledAs,
-            arguments: request.arguments,
-          })
-        : undefined;
-    if (approval.editedDigest !== undefined) {
-      if (digest !== approval.editedDigest) {
-        throw notApproved('not the arguments as edited');
-      }
-    } else if (callDigest !== digest && callDigest !== wrapped) {
-      throw notApproved('other arguments');
-    }
-    if (
-      typeof approval.binding !== 'string' ||
-      !approvalBindingDigests(
-        request.interactionId,
-        request.toolId,
-        callDigest,
-      ).includes(approval.binding)
-    ) {
-      throw notApproved('another call');
-    }
+    const why = ownApprovalProblem(events, run, request, expected);
+    if (why === 'not this tool') throw notApproved('not a schedule call');
+    if (why !== null) throw notApproved(why);
   }
 }
 

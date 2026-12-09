@@ -13,6 +13,7 @@ file, so the path is what disambiguates it -- two indexed files can each hold
 from __future__ import annotations
 
 import logging
+import unicodedata
 from collections import Counter
 from typing import TYPE_CHECKING, Any
 
@@ -23,6 +24,7 @@ from app.config.constants.arangodb import (
     RecordTypes,
 )
 from app.models.entities import repo_key
+from app.modules.agents.privacy.ledger import note_shown
 from app.modules.code_graph.synced_commit import LAST_SYNCED_COMMIT
 from app.modules.parsers.code_parser.lang_config import LANGUAGES
 from app.utils.error_class import log_failure
@@ -107,6 +109,7 @@ _BLOCKS = CollectionNames.BLOCKS.value
 _RECORDS = CollectionNames.RECORDS.value
 _CODE_FILES = CollectionNames.CODE_FILES.value
 _RECORD_GROUPS = CollectionNames.RECORD_GROUPS.value
+_TEXT_RECORD_TYPES = ("FILE", "CODE_FILE")
 
 
 # Languages the parser extracts cross-file facts for (calls and imports). Every
@@ -309,13 +312,20 @@ async def _code_files_at(
         ) or []
     scope = {"orgId": org_id, "filePath": path, "connectorId": connector_id}
     if groups is None:
-        return await graph_provider.get_nodes_by_filters(collection=_CODE_FILES, filters=scope, return_fields=fields, raise_on_error=True) or []
-    rows: list[dict[str, Any]] = []
-    for group in groups:
-        rows += await graph_provider.get_nodes_by_filters(
-            collection=_CODE_FILES, filters={**scope, "recordGroupId": group}, return_fields=fields, raise_on_error=True,
-        ) or []
-    return rows
+        rows = await graph_provider.get_nodes_by_filters(collection=_CODE_FILES, filters=scope, return_fields=fields, raise_on_error=True) or []
+    else:
+        rows = []
+        for group in groups:
+            rows += await graph_provider.get_nodes_by_filters(
+                collection=_CODE_FILES, filters={**scope, "recordGroupId": group}, return_fields=fields, raise_on_error=True,
+            ) or []
+    # A code file written without its scope (by a build that predates it, after the backfill settled) is found by its path and org, and the caller's
+    # ``choose`` keeps it only if its record is in the connector and repo. The (orgId, filePath) index serves this; few rows lack the scope.
+    unscoped = await graph_provider.get_nodes_by_filters(
+        collection=_CODE_FILES, filters={"orgId": org_id, "filePath": path, "connectorId": None}, return_fields=fields, raise_on_error=True,
+    ) or []
+    seen = {row.get("_key") or row.get("id") for row in rows}
+    return rows + [row for row in unscoped if (row.get("_key") or row.get("id")) not in seen]
 
 
 async def _records_for_path(
@@ -351,6 +361,32 @@ async def _records_for_path(
             for row in rows or []:
                 if (key := row.get("_key") or row.get("id")) in keys:
                     saw_commit(candidate, key, row.get("commitSha"))
+            return keys, candidate
+    return [], file_path
+
+
+async def _text_records_for_path(
+    graph_provider: IGraphDBProvider, org_id: str, file_path: str,
+    choose: "Callable[[list[str]], Awaitable[list[str]]]", *, connector_id: str, exact_only: bool = False,
+) -> tuple[list[str], str]:
+    """Record ids for a repo-relative path of a file the code graph has no node for, and the path they were found under.
+
+    A repository connector names each file record by its root-relative path (the record's external id), so a
+    file indexed as text is found by that path with the connector's own index, whatever its store. The
+    same suffix rule as ``_records_for_path`` applies, and ``choose`` narrows to the readable records of
+    the caller's connector and repo.
+    """
+    parts = [p for p in file_path.split("/") if p and p != "."]
+    candidates = [file_path] + ["/".join(parts[i:]) for i in range(len(parts) - 1)]
+    for candidate in dict.fromkeys(candidates[:1] if exact_only else candidates):
+        record = await graph_provider.get_record_by_external_id(
+            connector_id, unicodedata.normalize("NFC", candidate), raise_on_error=True,
+        )
+        if record is None or getattr(record, "org_id", org_id) != org_id or not getattr(record, "id", None):
+            continue
+        if str(getattr(getattr(record, "record_type", None), "value", None)) not in _TEXT_RECORD_TYPES:
+            continue
+        if keys := await choose([record.id]):
             return keys, candidate
     return [], file_path
 
@@ -598,6 +634,9 @@ async def _user_can_read(
     except Exception as exc:
         log_failure(logger, "code_graph.access_check.failed", exc, record_id=record_id, include_error_text=False)
         return False
+    if access:
+        # A result row is shown only after this check admits its record.
+        note_shown(records=[record_id])
     return bool(access)
 
 
@@ -918,7 +957,10 @@ class RecordAccess:
             )
             for rid in unknown:
                 self._verdicts[rid] = rid in (allowed or ())
-        return {rid for rid in wanted if self._verdicts.get(rid)}
+        admitted = {rid for rid in wanted if self._verdicts.get(rid)}
+        # Rows are shown only for records this admits.
+        note_shown(records=admitted)
+        return admitted
 
 
 async def _record_in_connector(

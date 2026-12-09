@@ -51,6 +51,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.agent_loop_lib.events.base import EventType
 from app.utils.citations import normalize_citations_and_chunks
+from app.utils.diff_blocks import repair_diff_blocks
 from app.utils.streaming import (
     parse_confidence_from_answer,
     strip_partial_confidence_trailer,
@@ -80,7 +81,7 @@ def resolve_streamed_answer(
     """The answer streamed so far as it is shown: confidence trailer hidden,
     citation refs numbered against the sources the collector holds."""
     answer_text, confidence = parse_confidence_from_answer(text)
-    answer_text = strip_partial_confidence_trailer(answer_text)
+    answer_text = repair_diff_blocks(strip_partial_confidence_trailer(answer_text))
     normalized, citations = normalize_citations_and_chunks(
         answer_text,
         collector.final_results,
@@ -166,6 +167,9 @@ class TerminalAnswerStreamer:
             # never throttled does not pay for a second full-size frame.
             if self._withheld and self._buffer:
                 await self._emit_state_delta()
+        elif event.event_type == EventType.CANCELLATION:
+            # A stopped run never completes: its answer so far is the turn still on screen.
+            self.streamed_answer = self._buffer
         elif event.event_type == EventType.REASONING_MESSAGE_START:
             self._reasoning_buffer = ""
         elif event.event_type == EventType.REASONING_MESSAGE_CONTENT:

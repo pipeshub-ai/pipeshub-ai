@@ -80,8 +80,10 @@ class PdfFacts:
     scanned: bool
 
 
-def quick_facts(content: bytes, sample_pages: int = 8) -> PdfFacts:
+def quick_facts(content: bytes | str, sample_pages: int = 8) -> PdfFacts:
     """Page count and text layer from pdfium alone: no layout analysis, and only a sample of pages is read.
+
+    A ``str`` is a file's path: pdfium reads the pages it needs from the file instead of from a copy in memory.
 
     A file is scanned when at least half of the sampled pages have no text layer. Raises on a file pdfium
     cannot open (the caller falls back to the size prior and the full inspection later handles the file).

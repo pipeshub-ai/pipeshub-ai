@@ -108,13 +108,14 @@ class TestDeleteEntityFilter:
         vector_db_service.delete_points.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_delete_failure_is_logged_not_raised(self) -> None:
+    async def test_delete_failure_raises(self) -> None:
         vector_db_service = MagicMock()
         vector_db_service.filter_collection = AsyncMock(return_value={"must": []})
         vector_db_service.delete_points = AsyncMock(side_effect=RuntimeError("db down"))
         store = _make_store(vector_db_service)
 
-        await store.delete_entity("org-1", "record", "r1")  # must not raise
+        with pytest.raises(RuntimeError, match="db down"):
+            await store.delete_entity("org-1", "record", "r1")
 
 
 # ======================================================================

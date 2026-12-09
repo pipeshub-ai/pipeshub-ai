@@ -1,0 +1,580 @@
+import 'reflect-metadata'
+import { expect } from 'chai'
+import sinon from 'sinon'
+import { Types } from 'mongoose'
+import jwt from 'jsonwebtoken'
+import * as controller from '../../../../src/modules/enterprise_search/controller/es_controller'
+import { FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-harness'
+import {
+  TEMPORARY_CHAT_ACTION_ERROR,
+  TEMPORARY_CHAT_TITLE,
+  TEMPORARY_CHAT_TTL_MS,
+} from '../../../../src/modules/enterprise_search/utils/temporary-chat'
+import * as temporaryChatCleanup from '../../../../src/modules/enterprise_search/utils/temporary-chat-cleanup'
+import * as conversationArtifacts from '../../../../src/modules/artifacts/services/conversation-artifacts.service'
+import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
+import { createTemporaryChatSweepTask } from '../../../../src/modules/enterprise_search/lifecycle/temporary-chat-task'
+import { buildSessionFilter } from '../../../../src/libs/repositories/conversation/mongo'
+import { flows, startStream } from './streaming-flows'
+import { behind, behindGuard, realGuards } from '../helpers/guarded-chat'
+import { enterpriseSearchStreamCreateSchema } from '../../../../src/modules/enterprise_search/validators/es_validators'
+
+const appConfig = {
+  aiBackend: 'http://ai.test',
+  jwtSecret: 'test-jwt-secret',
+  scopedJwtSecret: 'test-scoped-secret',
+} as never
+
+const ORG = oid()
+const OWNER = oid()
+const OTHER = oid()
+
+type JsonHandler = (req: never, res: never, next: never) => Promise<unknown>
+
+interface Outcome<T> {
+  status: number | undefined
+  body: T
+  error: (Error & { statusCode?: number }) | undefined
+}
+
+async function call<T = Record<string, unknown>>(
+  handler: JsonHandler,
+  {
+    params = {},
+    query = {},
+    body = {},
+    user = { userId: OWNER, orgId: ORG },
+  }: {
+    params?: Record<string, string>
+    query?: Record<string, string>
+    body?: Record<string, unknown>
+    user?: { userId: Types.ObjectId; orgId: Types.ObjectId }
+  } = {},
+): Promise<Outcome<T>> {
+  const res = new FakeSSEResponse()
+  const next = sinon.stub()
+  const req = {
+    headers: { authorization: 'Bearer token' },
+    params,
+    query,
+    body,
+    user,
+    context: { requestId: 'req-temporary' },
+  }
+  await handler(req as never, res as never, next as never)
+  await settle()
+  return {
+    status: res.statusCode,
+    body: res.jsonBody as T,
+    error: next.firstCall?.args[0] as Outcome<T>['error'],
+  }
+}
+
+function fresh(): InMemoryChatStore {
+  const store = new InMemoryChatStore()
+  store.install()
+  return store
+}
+
+describe('es_controller temporary chat', () => {
+  afterEach(() => {
+    sinon.restore()
+  })
+
+  it('buildSessionFilter hides temporary rows unless looking up that one id', () => {
+    const base = {
+      orgId: String(ORG),
+      userId: String(OWNER),
+      scope: { kind: 'chat' as const },
+      owned: true,
+      shared: true,
+      archived: 'no' as const,
+      sort: {},
+      skip: 0,
+      limit: 20,
+    }
+    expect(buildSessionFilter(base).isTemporary).to.deep.equal({ $ne: true })
+    expect(buildSessionFilter({ ...base, id: String(oid()) }).isTemporary).to.deep.equal({
+      $ne: true,
+    })
+    expect(buildSessionFilter({ ...base, includeTemporary: true }).isTemporary).to.deep.equal({
+      $ne: true,
+    })
+    expect(
+      buildSessionFilter({ ...base, id: String(oid()), includeTemporary: true }).isTemporary,
+    ).to.equal(undefined)
+  })
+
+  it('getAllConversations excludes temporary rows and keeps a normal chat', async () => {
+    const store = fresh()
+    store.addSession({
+      orgId: ORG,
+      userId: OWNER,
+      initiator: OWNER,
+      title: 'kept',
+      lastActivityAt: 2,
+    })
+    store.addSession({
+      orgId: ORG,
+      userId: OWNER,
+      initiator: OWNER,
+      title: 'hidden',
+      isTemporary: true,
+      lastActivityAt: 3,
+    })
+
+    const out = await call<{ conversations: Array<{ title: string }> }>(
+      behind(
+        realGuards().listScope('any', { includeOwned: true, archived: 'exclude' }),
+        controller.getAllConversations as JsonHandler,
+      ) as JsonHandler,
+    )
+
+    expect(out.error).to.equal(undefined)
+    expect(out.body.conversations.map((c) => c.title)).to.deep.equal(['kept'])
+  })
+
+  it('list archives excludes temporary rows', async () => {
+    const store = fresh()
+    store.addSession({
+      orgId: ORG,
+      userId: OWNER,
+      initiator: OWNER,
+      title: 'archived kept',
+      isArchived: true,
+      archivedBy: OWNER,
+    })
+    store.addSession({
+      orgId: ORG,
+      userId: OWNER,
+      initiator: OWNER,
+      title: 'archived temporary',
+      isArchived: true,
+      archivedBy: OWNER,
+      isTemporary: true,
+    })
+
+    const out = await call<{ conversations: Array<{ title: string }> }>(
+      behind(
+        realGuards().listScope('chat', { archived: 'only' }),
+        controller.listAllArchivesConversation(appConfig) as JsonHandler,
+      ) as JsonHandler,
+    )
+
+    expect(out.error).to.equal(undefined)
+    expect(out.body.conversations.map((c) => c.title)).to.deep.equal([
+      'archived kept',
+    ])
+  })
+
+  it('getConversationById returns a temporary chat and its messages to the owner', async () => {
+    const store = fresh()
+    const chat = store.addSession({
+      orgId: ORG,
+      userId: OWNER,
+      initiator: OWNER,
+      title: 'temp',
+      isTemporary: true,
+    })
+    store.addMessage(chat, { messageType: 'user_query', content: 'secret payroll' })
+    store.addMessage(chat, { messageType: 'bot_response', content: 'ok' })
+
+    const out = await call<{
+      conversation: { messages: Array<{ content: string }> }
+    }>(
+      behindGuard(realGuards(), 'read', controller.getConversationById(appConfig) as JsonHandler) as JsonHandler,
+      { params: { conversationId: String(chat._id) } },
+    )
+
+    expect(out.error).to.equal(undefined)
+    expect(out.body.conversation.messages.map((m) => m.content)).to.deep.equal([
+      'secret payroll',
+      'ok',
+    ])
+  })
+
+  it('getConversationById hides a temporary chat from someone else', async () => {
+    const store = fresh()
+    const chat = store.addSession({
+      orgId: ORG,
+      userId: OWNER,
+      initiator: OWNER,
+      title: 'temp',
+      isTemporary: true,
+    })
+
+    const out = await call(
+      behindGuard(realGuards(), 'read', controller.getConversationById(appConfig) as JsonHandler) as JsonHandler,
+      {
+        params: { conversationId: String(chat._id) },
+        user: { userId: OTHER, orgId: ORG },
+      },
+    )
+
+    expect(out.error?.statusCode).to.equal(404)
+  })
+
+  it('share, pin, archive, unarchive, rename, fork, soft-delete and project-link return 400 for a temporary chat', async () => {
+    const store = fresh()
+    const chat = store.addSession({
+      orgId: ORG,
+      userId: OWNER,
+      initiator: OWNER,
+      title: 'temp',
+      isTemporary: true,
+    })
+    const params = { conversationId: String(chat._id) }
+
+    const guarded = (op: Parameters<typeof behindGuard>[1], handler: JsonHandler) =>
+      behindGuard(realGuards(), op, handler as never) as JsonHandler
+    const share = await call(guarded('manageSharing', controller.shareConversationById(appConfig) as JsonHandler), {
+      params,
+      body: { userIds: [String(OTHER)] },
+    })
+    const pin = await call(guarded('read', controller.pinConversation as JsonHandler), { params })
+    const archive = await call(guarded('archiveSelf', controller.archiveConversation as JsonHandler), { params })
+    const unarchive = await call(guarded('archiveSelf', controller.unarchiveConversation as JsonHandler), { params })
+    const rename = await call(guarded('rename', controller.updateTitle as JsonHandler), {
+      params,
+      body: { title: 'nope' },
+    })
+    const fork = await call(guarded('fork', controller.forkConversation(appConfig) as JsonHandler), {
+      params: { ...params, messageId: String(oid()) },
+    })
+    const softDelete = await call(
+      guarded('delete', controller.deleteConversationById(appConfig) as JsonHandler),
+      { params },
+    )
+    const projectLink = await call(guarded('linkProject', controller.setConversationProject as JsonHandler), {
+      params,
+      body: { projectId: String(oid()) },
+    })
+
+    for (const out of [share, pin, archive, unarchive, rename, fork, softDelete, projectLink]) {
+      expect(out.error?.statusCode).to.equal(400)
+      expect(out.error?.message).to.equal(TEMPORARY_CHAT_ACTION_ERROR)
+    }
+    expect(store.session(chat._id)?.isTemporary).to.equal(true)
+  })
+
+  it('purge deletes the temporary row and its messages, and leaves a normal chat', async () => {
+    const store = fresh()
+    const sideEffects = sinon
+      .stub(temporaryChatCleanup, 'purgeTemporaryChatSideEffects')
+      .resolves()
+    const temp = store.addSession({
+      orgId: ORG,
+      userId: OWNER,
+      initiator: OWNER,
+      title: 'temp',
+      isTemporary: true,
+    })
+    store.addMessage(temp, { messageType: 'user_query', content: 'hi' })
+    const kept = store.addSession({
+      orgId: ORG,
+      userId: OWNER,
+      initiator: OWNER,
+      title: 'kept',
+    })
+
+    const purged = await call(controller.purgeTemporaryConversation(appConfig) as JsonHandler, {
+      params: { conversationId: String(temp._id) },
+    })
+    expect(purged.error).to.equal(undefined)
+    expect(purged.status).to.equal(204)
+    expect(sideEffects.calledOnce).to.equal(true)
+    expect(sideEffects.firstCall.args[1]).to.equal(String(temp._id))
+    expect(store.session(temp._id)).to.equal(undefined)
+    expect(store.messagesOf(temp._id)).to.deep.equal([])
+    expect(store.session(kept._id)?.title).to.equal('kept')
+
+    const refused = await call(controller.purgeTemporaryConversation(appConfig) as JsonHandler, {
+      params: { conversationId: String(kept._id) },
+    })
+    expect(refused.error?.statusCode).to.equal(400)
+    expect(store.session(kept._id)?.title).to.equal('kept')
+  })
+
+  it('the sweep deletes only expired temporary rows', async () => {
+    const store = fresh()
+    const expired = store.addSession({
+      orgId: ORG,
+      userId: OWNER,
+      initiator: OWNER,
+      title: 'expired',
+      isTemporary: true,
+      expiresAt: new Date(Date.now() - 1000),
+    })
+    const live = store.addSession({
+      orgId: ORG,
+      userId: OWNER,
+      initiator: OWNER,
+      title: 'live',
+      isTemporary: true,
+      expiresAt: new Date(Date.now() + 60_000),
+    })
+    const normal = store.addSession({
+      orgId: ORG,
+      userId: OWNER,
+      initiator: OWNER,
+      title: 'normal',
+      expiresAt: new Date(Date.now() - 1000),
+    })
+
+    const repo = getConversationRepository()
+    const due = await repo.listExpiredTemporary(new Date(), 50)
+    expect(due.map((r) => r.id)).to.deep.equal([String(expired._id)])
+    expect(due[0]?.userId).to.equal(String(OWNER))
+
+    const deleted = await repo.hardDeleteTemporary(String(expired._id), {
+      orgId: String(ORG),
+      userId: String(OWNER),
+    })
+    expect(deleted?.session._id).to.equal(String(expired._id))
+    expect(store.session(expired._id)).to.equal(undefined)
+    expect(store.session(live._id)?.title).to.equal('live')
+    expect(store.session(normal._id)?.title).to.equal('normal')
+  })
+
+  describe('temporaryChatSweep janitor task', () => {
+    const task = () => createTemporaryChatSweepTask(appConfig)
+    const ctx = (dryRun = false) =>
+      ({
+        now: new Date(),
+        task: { enabled: true, dryRun },
+        logger: { warn() {}, error() {}, info() {} },
+        settings: {},
+        cursor: {},
+        attempts: {},
+      }) as never
+    const expiredRow = { id: 's1', orgId: String(ORG), userId: String(OWNER) }
+
+    it('is on by default, leased, and not a dry run', () => {
+      const t = task()
+      expect(t.name).to.equal('temporaryChatSweep')
+      expect(t.defaultEnabled).to.equal(true)
+      expect(t.defaultDryRun).to.equal(false)
+      expect(t.leased).to.equal(true)
+      expect(t.available()).to.equal(true)
+    })
+
+    it('does nothing when the conversation store is disconnected', async () => {
+      const repo = getConversationRepository()
+      sinon.stub(repo, 'isConnected').returns(false)
+      const list = sinon.stub(repo, 'listExpiredTemporary')
+      const out = await task().runBatch(ctx())
+      expect(out.processed).to.equal(0)
+      expect(list.called).to.equal(false)
+    })
+
+    it('deletes expired rows after cleaning their files', async () => {
+      const repo = getConversationRepository()
+      sinon.stub(repo, 'isConnected').returns(true)
+      sinon.stub(repo, 'listExpiredTemporary').resolves([expiredRow])
+      const sideEffects = sinon
+        .stub(temporaryChatCleanup, 'purgeTemporaryChatSideEffects')
+        .resolves()
+      const del = sinon
+        .stub(repo, 'hardDeleteTemporary')
+        .resolves({ session: { _id: 's1' } } as never)
+      const out = await task().runBatch(ctx())
+      expect(out.deleted).to.equal(1)
+      expect(out.failed).to.equal(0)
+      expect(sideEffects.firstCall.args[1]).to.equal('s1')
+      expect(del.calledOnce).to.equal(true)
+      expect(sideEffects.calledBefore(del)).to.equal(true)
+    })
+
+    it('keeps the row for the next tick when file cleanup fails', async () => {
+      const repo = getConversationRepository()
+      sinon.stub(repo, 'isConnected').returns(true)
+      sinon.stub(repo, 'listExpiredTemporary').resolves([expiredRow])
+      sinon
+        .stub(temporaryChatCleanup, 'purgeTemporaryChatSideEffects')
+        .rejects(new Error('connectors down'))
+      const del = sinon.stub(repo, 'hardDeleteTemporary')
+      const out = await task().runBatch(ctx())
+      expect(out.failed).to.equal(1)
+      expect(out.deleted).to.equal(0)
+      expect(del.called).to.equal(false)
+    })
+
+    it('in a dry run only counts, and asks for another batch only when a full page was found', async () => {
+      const repo = getConversationRepository()
+      sinon.stub(repo, 'isConnected').returns(true)
+      sinon.stub(repo, 'listExpiredTemporary').resolves([expiredRow])
+      const sideEffects = sinon.stub(temporaryChatCleanup, 'purgeTemporaryChatSideEffects')
+      const del = sinon.stub(repo, 'hardDeleteTemporary')
+      const out = await task().runBatch(ctx(true))
+      expect(out.deleted).to.equal(1)
+      expect(out.more).to.equal(false)
+      expect(sideEffects.called).to.equal(false)
+      expect(del.called).to.equal(false)
+    })
+  })
+
+  it('collectTemporaryChatAttachmentRecordIds keeps only this chat\'s attachment ids', () => {
+    const ids = temporaryChatCleanup.collectTemporaryChatAttachmentRecordIds([
+      {
+        attachments: [{ recordId: 'att-temp' }, { recordId: 'att-temp' }],
+        citations: [
+          {
+            citationData: {
+              metadata: { recordId: 'kb-1', connector: 'DRIVE' },
+            },
+          },
+          {
+            citationData: {
+              metadata: { recordId: 'att-cited', connector: 'ATTACHMENTS' },
+            },
+          },
+        ],
+      },
+    ])
+    expect(ids.sort()).to.deep.equal(['att-cited', 'att-temp'])
+  })
+
+  it('mintTemporaryChatCleanupAuthorization returns a Bearer token for the owner', () => {
+    const token = temporaryChatCleanup.mintTemporaryChatCleanupAuthorization(
+      appConfig,
+      { orgId: String(ORG), userId: String(OWNER) },
+    )
+    expect(token.startsWith('Bearer ')).to.equal(true)
+    expect(token.length).to.be.greaterThan('Bearer '.length)
+  })
+
+  it('deleteTemporaryChatAttachments deletes this chat\'s upload recordIds', async () => {
+    const repo = getConversationRepository()
+    sinon.stub(repo, 'listAttachmentsAndCitedRecords').resolves([
+      { attachments: [{ recordId: 'att-1' }], citations: [] },
+    ] as never)
+    const fetchStub = sinon.stub(globalThis, 'fetch').resolves({
+      status: 204,
+    } as Response)
+    await temporaryChatCleanup.deleteTemporaryChatAttachments(
+      appConfig,
+      'conv-1',
+      'Bearer t',
+    )
+    expect(fetchStub.calledOnce).to.equal(true)
+    expect(fetchStub.firstCall.args[0]).to.equal(
+      'http://ai.test/api/v1/chat/attachments/att-1',
+    )
+  })
+
+  it('deleteTemporaryChatAttachments keeps going after a rejected or failed delete', async () => {
+    const repo = getConversationRepository()
+    sinon.stub(repo, 'listAttachmentsAndCitedRecords').resolves([
+      {
+        attachments: [{ recordId: 'att-bad' }, { recordId: 'att-throw' }],
+        citations: [],
+      },
+    ] as never)
+    const fetchStub = sinon.stub(globalThis, 'fetch')
+    fetchStub.onFirstCall().resolves({ status: 500 } as Response)
+    fetchStub.onSecondCall().rejects(new Error('network down'))
+    await temporaryChatCleanup.deleteTemporaryChatAttachments(
+      appConfig,
+      'conv-1',
+      'Bearer t',
+    )
+    expect(fetchStub.callCount).to.equal(2)
+  })
+
+  it('deleteTemporaryChatAttachments mints the token only after the attachment lookup, and not at all with none', async () => {
+    const repo = getConversationRepository()
+    const lookup = sinon.stub(repo, 'listAttachmentsAndCitedRecords')
+    lookup.onFirstCall().resolves([{ attachments: [{ recordId: 'att-1' }], citations: [] }] as never)
+    lookup.onSecondCall().resolves([] as never)
+    sinon.stub(globalThis, 'fetch').resolves({ status: 204 } as Response)
+    const mint = sinon.stub().returns('Bearer minted')
+    await temporaryChatCleanup.deleteTemporaryChatAttachments(appConfig, 'conv-1', mint)
+    expect(mint.calledOnce).to.equal(true)
+    expect(lookup.firstCall.calledBefore(mint.firstCall)).to.equal(true)
+    await temporaryChatCleanup.deleteTemporaryChatAttachments(appConfig, 'conv-2', mint)
+    expect(mint.calledOnce).to.equal(true)
+  })
+
+  it('purgeTemporaryChatSideEffects deletes artifacts then attachments', async () => {
+    const artifacts = sinon
+      .stub(conversationArtifacts, 'deleteConversationArtifactsOwnedBy')
+      .resolves()
+    const repo = getConversationRepository()
+    sinon.stub(repo, 'listAttachmentsAndCitedRecords').resolves([
+      { attachments: [{ recordId: 'att-1' }], citations: [] },
+    ] as never)
+    const fetchStub = sinon.stub(globalThis, 'fetch').resolves({
+      status: 204,
+    } as Response)
+    await temporaryChatCleanup.purgeTemporaryChatSideEffects(
+      appConfig,
+      'conv-1',
+      {
+        authorization: 'Bearer t',
+        orgId: String(ORG),
+        userId: String(OWNER),
+      },
+    )
+    expect(artifacts.calledOnce).to.equal(true)
+    expect(artifacts.firstCall.args[2].authorization).to.equal('Bearer t')
+    expect(fetchStub.calledOnce).to.equal(true)
+    expect(artifacts.calledBefore(fetchStub)).to.equal(true)
+    // The attachment delete goes out as the owner's own short session, not the caller's (possibly OAuth) token.
+    const sent = (fetchStub.firstCall.args[1] as RequestInit).headers as Record<string, string>
+    expect(sent.Authorization).to.not.equal('Bearer t')
+    const claims = jwt.verify(sent.Authorization!.slice('Bearer '.length), 'test-jwt-secret') as jwt.JwtPayload
+    expect(claims).to.include({ userId: String(OWNER), orgId: String(ORG) })
+    expect(claims.tokenType).to.equal(undefined)
+    expect(claims.exp! - claims.iat!).to.equal(60)
+  })
+
+  it('streamChat with temporary: true flags the session and does not use the query as the title', async () => {
+    const streamChat = flows.find((f) => f.name === 'streamChat')
+    if (!streamChat) throw new Error('streamChat flow missing')
+    const before = Date.now()
+    const run = await startStream(
+      {
+        ...streamChat,
+        prepare: () => ({
+          params: {},
+          body: { query: 'secret payroll numbers', temporary: true },
+        }),
+      },
+      undefined,
+      undefined,
+      { wait: false },
+    )
+    await settle()
+    const session = run.conversation()
+    expect(session.isTemporary).to.equal(true)
+    expect(session.title).to.equal(TEMPORARY_CHAT_TITLE)
+    const expiresAt = session.expiresAt as Date
+    expect(expiresAt).to.be.instanceOf(Date)
+    expect(expiresAt.getTime()).to.be.at.least(before + TEMPORARY_CHAT_TTL_MS - 1000)
+    expect(expiresAt.getTime()).to.be.at.most(Date.now() + TEMPORARY_CHAT_TTL_MS + 1000)
+    run.res.emit('close')
+    await run.done.catch(() => undefined)
+  })
+
+  it('a temporary chat turn that names a project is refused by the route validator', () => {
+    const parse = (body: Record<string, unknown>) =>
+      enterpriseSearchStreamCreateSchema.safeParse({ body: { chatMode: 'internal_search', ...body } })
+    expect(parse({ query: 'hello', temporary: true, projectId: String(oid()) }).success).to.equal(false)
+    expect(parse({ query: 'hello', temporary: true }).success).to.equal(true)
+    expect(parse({ query: 'hello', projectId: String(oid()) }).success).to.equal(true)
+  })
+
+  it('streamChat without temporary leaves a normal chat', async () => {
+    const streamChat = flows.find((f) => f.name === 'streamChat')
+    if (!streamChat) throw new Error('streamChat flow missing')
+    const run = await startStream(streamChat, undefined, undefined, {
+      wait: false,
+    })
+    await settle()
+    const session = run.conversation()
+    expect(session.isTemporary).to.not.equal(true)
+    expect(session.title).to.equal('What changed in the release?')
+    run.res.emit('close')
+    await run.done.catch(() => undefined)
+  })
+})

@@ -32,6 +32,7 @@ from app.agents.agent_loop.prompt_cache import (
     forget_cache_params,
     without_cache_markers,
 )
+from app.config.constants.arangodb import sanitize_content_type
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.error.stream_errors import (
     map_source_status,
@@ -70,7 +71,7 @@ from app.utils.logger import create_logger
 from app.utils.message_chunks import merge_message_chunks_off_loop
 from app.utils.opik import get_llm_invoke_config, get_opik_tracer
 from app.utils.url_fetcher import private_addresses_blocked
-from app.utils.url_redaction import redact_urls_in_text
+from app.utils.url_redaction import has_signature_query, redact_urls_in_text
 
 CITE_BLOCK_RE = re.compile(r'(?:\s*\[[^\]]*\]\([^\)]*\))+')
 # search() tries every "[", so a scan stops at the next one: the last "[" before an unfinished
@@ -376,7 +377,7 @@ def create_stream_record_response(
     if additional_headers:
         headers.update(additional_headers)
 
-    media_type = mime_type if mime_type else "application/octet-stream"
+    media_type = sanitize_content_type(mime_type) or "application/octet-stream"
 
     return StreamingResponse(
         content_stream,
@@ -750,28 +751,17 @@ def _append_task_markers(answer: str, conversation_tasks: list | None) -> str:
                 artifact_type = art.get("artifactType", "")
                 version = art.get("version", "")
 
-                # PERSISTED markers must never carry a signed URL: it expires
-                # in ~10 min, so it would be permanent dead weight (and a
-                # URL-trust surface the frontend already has to defend
-                # against) in every saved message forever. `recordId` is
-                # the durable identity the frontend already prefers for
-                # streaming/download (`parseArtifactMarkers` in
-                # `parse-download-markers.ts`) — a stable placeholder in the
-                # `(url)` slot keeps that parser's regex (which requires a
-                # non-empty segment there) satisfied without a real URL.
-                # Only fall back to embedding a real URL for the rare
-                # artifact that has none (no recordId to stream through) —
-                # otherwise it would be permanently undownloadable.
-                if record_id:
-                    url = f"record:{record_id}"
-                else:
-                    url = art.get("signedUrl") or art.get("downloadUrl", "")
-                    if not url:
-                        continue
+                # Persisted markers must never carry a signed URL (it expires);
+                # recordId is the durable identity the frontend streams through.
+                # The `(url)` slot must be non-empty for the frontend parser.
+                if not record_id:
+                    logger.info("Skipping artifact marker without recordId: %s", fname)
+                    continue
+                url = f"record:{record_id}"
 
                 # One download card per artifact version, even when two
                 # producers (or a re-run) queued the same artifact twice.
-                dedupe_key = f"{record_id or doc_id or url}:{version}"
+                dedupe_key = f"{record_id}:{version}"
                 if dedupe_key in seen_artifacts:
                     continue
                 seen_artifacts.add(dedupe_key)
@@ -780,7 +770,11 @@ def _append_task_markers(answer: str, conversation_tasks: list | None) -> str:
                 )
         else:
             url = t.get("signedUrl") or t.get("downloadUrl", "")
-            if url:
+            if url and has_signature_query(url):
+                logger.info(
+                    "Skipping download marker with signed URL: %s", t.get("fileName", "Download")
+                )
+            elif url:
                 fname = t.get("fileName", "Download")
                 parts.append(f"::download_conversation_task[{fname}]({url})")
 

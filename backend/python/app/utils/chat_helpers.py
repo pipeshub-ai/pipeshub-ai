@@ -51,6 +51,7 @@ from app.models.entities import (
     edition_fields_of,
 )
 from app.models.source_dates import SOURCE_TIMESTAMP_ORIGIN_FIELD, epoch_ms
+from app.modules.agents.privacy.ledger import note_shown
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.qna.prompt_templates import (
     agent_block_group_prompt,
@@ -1000,10 +1001,14 @@ def _record_date_args(record_dict: dict[str, Any]) -> dict[str, Any]:
 # Matches BlobStorage.VIRTUAL_RECORD_LOOKUP_CHUNK_SIZE: the graph accepts an IN
 # list, but an unbounded one turns one slow query into a timeout.
 GRAPH_BATCH_CHUNK_SIZE = 500
+# Record types whose own fields live on the projects node.
+_PROJECT_STORED_TYPES = frozenset({RecordType.PROJECT.value, RecordType.RELEASE.value, RecordType.ITERATION.value})
 
 collection_map = {
                     RecordType.TICKET.value: "tickets",
                     RecordType.PROJECT.value: "projects",
+                    RecordType.RELEASE.value: "projects",
+                    RecordType.ITERATION.value: "projects",
                     RecordType.FILE.value: "files",
                     RecordType.MAIL.value: "mails",
                     RecordType.LINK.value: "links",
@@ -1085,34 +1090,11 @@ def create_record_instance_from_dict(record_dict: dict[str, Any], graph_doc: dic
         }
 
         if record_type == RecordType.TICKET.value and graph_doc:
-            specific_args = {
-                "record_type": RecordType.TICKET,
-                "status": graph_doc.get("status"),
-                "source_status": graph_doc.get("sourceStatus"),
-                "priority": graph_doc.get("priority"),
-                "type": graph_doc.get("type"),
-                "delivery_status": graph_doc.get("deliveryStatus"),
-                "assignee": graph_doc.get("assignee"),
-                "assignee_email": graph_doc.get("assigneeEmail"),
-                "reporter_name": graph_doc.get("reporterName"),
-                "reporter_email": graph_doc.get("reporterEmail"),
-                "creator_name": graph_doc.get("creatorName"),
-                "creator_email": graph_doc.get("creatorEmail"),
-                "labels": graph_doc.get("labels"),
-                "milestone": graph_doc.get("milestone"),
-                "resolved_at": graph_doc.get("resolvedAtTimestamp"),
-                "due_date": graph_doc.get("dueDateTimestamp"),
-            }
+            specific_args = {"record_type": RecordType.TICKET, **TicketRecord.fields_from_arango(graph_doc)}
             return TicketRecord(**base_args, **specific_args)
 
-        elif record_type == RecordType.PROJECT.value and graph_doc:
-            specific_args = {
-                "record_type": RecordType.PROJECT,
-                "status": graph_doc.get("status"),
-                "priority": graph_doc.get("priority"),
-                "lead_name": graph_doc.get("leadName"),
-                "lead_email": graph_doc.get("leadEmail"),
-            }
+        elif record_type in _PROJECT_STORED_TYPES and graph_doc:
+            specific_args = {"record_type": RecordType(record_type), **ProjectRecord.fields_from_arango(graph_doc)}
             return ProjectRecord(**base_args, **specific_args)
 
         elif record_type == RecordType.FILE.value and graph_doc:
@@ -1214,6 +1196,7 @@ def create_record_instance_from_dict(record_dict: dict[str, Any], graph_doc: dic
                 "last_commit_sha": graph_doc.get("lastCommitSha"),
                 "merged_at": graph_doc.get("mergedAtTimestamp"),
                 "closed_at": graph_doc.get("closedAtTimestamp"),
+                "state_category": graph_doc.get("stateCategory"),
             }
             return PullRequestRecord(**base_args, **specific_args)
         else:
@@ -1955,6 +1938,43 @@ def _annotate_node_relations(
     logger.info("Record relation enrichment: %d records enriched", enriched_count)
 
 
+async def accessible_node_names(
+    graph_provider: IGraphDBProvider,
+    node_ids: set[str],
+    user_id: str,
+    org_id: str,
+    *,
+    with_placeholders: bool = False,
+    timeout: float | None = None,
+) -> dict[str, str]:
+    """The nodes among ``node_ids`` (records, record groups, apps) the user may
+    access, each with its current name, from one ``check_access``. No identity
+    means nothing is accessible; a user lookup that fails raises
+    PermissionVerificationUnavailableError, as the check itself does.
+
+    A placeholder record is left out: it is shown in listings, but it is not a
+    record to read, so a caller that serves a record's content or metadata gets
+    the same answer as for one the user cannot read. ``with_placeholders`` keeps
+    placeholders in, for a caller that only names related records. ``timeout``
+    is the check's limit per statement (``check_access``)."""
+    if not node_ids or not user_id or not org_id:
+        return {}
+    from app.edition_config import user_lookup_scope
+
+    try:
+        user = await get_caller_user(graph_provider, user_id, raise_on_error=True, **user_lookup_scope(org_id))
+    except Exception as exc:
+        raise PermissionVerificationUnavailableError() from exc
+    user_key = (user or {}).get("id") or (user or {}).get("_key")
+    if not user_key:
+        return {}
+    found = await graph_provider.check_access(
+        user_key, org_id, node_ids=node_ids, **({"timeout": timeout} if timeout is not None else {}),
+    )
+    ids = found.node_ids if with_placeholders else found.node_ids - found.placeholder_ids
+    return {node_id: found.names.get(node_id, "") for node_id in ids}
+
+
 async def accessible_node_ids(
     graph_provider: IGraphDBProvider,
     node_ids: set[str],
@@ -1963,25 +1983,10 @@ async def accessible_node_ids(
     *,
     with_placeholders: bool = False,
 ) -> set[str]:
-    """The subset of ``node_ids`` (records, record groups, apps) the user may
-    access. No identity means nothing is accessible; a user lookup that fails
-    raises PermissionVerificationUnavailableError, as the check itself does.
-
-    A placeholder record is left out: it is shown in listings, but it is not a
-    record to read, so a caller that serves a record's content or metadata gets
-    the same answer as for one the user cannot read. ``with_placeholders`` keeps
-    placeholders in, for a caller that only names related records."""
-    if not node_ids or not user_id or not org_id:
-        return set()
-    try:
-        user = await get_caller_user(graph_provider, user_id, raise_on_error=True)
-    except Exception as exc:
-        raise PermissionVerificationUnavailableError() from exc
-    user_key = (user or {}).get("id") or (user or {}).get("_key")
-    if not user_key:
-        return set()
-    result = await graph_provider.check_access(user_key, org_id, node_ids=node_ids)
-    return set(result.node_ids if with_placeholders else result.node_ids - result.placeholder_ids)
+    """The subset of ``node_ids`` the user may access (``accessible_node_names``)."""
+    return set(await accessible_node_names(
+        graph_provider, node_ids, user_id, org_id, with_placeholders=with_placeholders,
+    ))
 
 
 async def accessible_node_ids_for_enrichment(
@@ -2173,6 +2178,8 @@ _STATUS_RECORD_TYPES = frozenset({
     RecordType.TICKET.value,
     RecordType.PULL_REQUEST.value,
     RecordType.PROJECT.value,
+    RecordType.RELEASE.value,
+    RecordType.ITERATION.value,
 })
 # A status phrase is one line of data, like a linked record's name.
 _MAX_STATUS_CHARS = 160
@@ -5163,6 +5170,7 @@ def _carries_content(block: dict[str, Any], fragment_map: dict[int, list[dict[st
 
 def _fk_lines_text(record: dict[str, Any]) -> str:
     """The foreign-key tables a SQL table record points to, or ""."""
+    linked_tables_shown(record)
     fk_parent = record.get("fk_parent_record_ids")
     fk_child = record.get("fk_child_record_ids")
     if not (fk_parent or fk_child):
@@ -6315,6 +6323,7 @@ def build_message_content_array(
                 table_summary,child_results = result.get("content")
                 block_group_index = result.get("block_group_index")
                 fk_info = build_fk_info(result)
+                linked_tables_shown(result)
                 if not child_results:
                     child_results = []
                 has_row_images = any(cr.get("block_type") == BlockType.IMAGE.value for cr in child_results)
@@ -6422,6 +6431,25 @@ def build_message_content_array(
         all_contents.append(content)
 
     return all_contents, ref_mapper
+
+
+_FK_RELATION_KEYS = (
+    "fk_parent_relations", "fk_child_relations", "implicit_fk_parent_relations", "implicit_fk_child_relations",
+    "fk_parent_record_ids", "fk_child_record_ids",
+)
+
+
+def linked_tables_shown(result: dict[str, Any]) -> None:
+    """The tables a SQL record's FK relation lists and shared-concept context name, with their record ids,
+    are given to the model with it, so the answer's label names them as shown."""
+    ids = [
+        str(rel["record_id"]) for key in _FK_RELATION_KEYS for rel in result.get(key) or []
+        if isinstance(rel, dict) and rel.get("record_id")
+    ]
+    if result.get("concept_context"):
+        ids.extend(str(rid) for rid in result.get("concept_context_record_ids") or [] if rid)
+    if ids:
+        note_shown(records=ids)
 
 
 def build_fk_info(result: dict[str, Any]) -> str:

@@ -132,7 +132,8 @@ async def _record(graph: IGraphDBProvider, org: str, connector: str, *, group: s
 async def _org_with_kb(graph: IGraphDBProvider) -> tuple[str, str]:
     org, kb = f"org-{_hex()}", f"kb-{_hex()}"
     assert await graph.batch_upsert_nodes([{"id": org, "accountType": "enterprise", "isActive": True}], C.ORGS.value) is not False
-    app = {"id": kb, "name": "KB", "type": "KB", "appGroup": "Local Storage", "scope": "team", "isActive": True, "createdAtTimestamp": 1}
+    # Stamped as kb_service creates it: role reads count a collection only within its own organisation.
+    app = {"id": kb, "orgId": org, "name": "KB", "type": "KB", "appGroup": "Local Storage", "scope": "team", "isActive": True, "createdAtTimestamp": 1}
     assert await graph.batch_upsert_nodes([app], C.APPS.value) is not False
     edge = {"from_id": org, "from_collection": C.ORGS.value, "to_id": kb, "to_collection": C.APPS.value, "createdAtTimestamp": 1}
     assert await graph.batch_create_edges([edge], C.ORG_APP_RELATION.value)

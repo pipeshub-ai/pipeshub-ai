@@ -1,0 +1,105 @@
+# PipesHub model server: the chat model of a Private AI mode, on a machine of its own.
+#
+# Run install-model-server.sh (in this directory): it writes .env and secrets/api-key, downloads the model and
+# starts the server. PipesHub, on another host, then reaches it at http://<BIND_ADDRESS>:<PORT>/v1 with that key
+# (README.md). Profiles: cpu (llama.cpp on the CPU) or gpu (llama.cpp with CUDA, every layer on the GPU).
+#
+# The flags keep one conversation's cached prompt from serving another: no host-RAM prompt cache and no idle-slot
+# cache, no KV shifting (it would reuse text past PipesHub's conversation salt), a KV buffer per slot, and no /slots
+# endpoint (it shows prompts). The KV cache stays f16 (no --cache-type-k/v). Weights load into anonymous memory
+# (-lm none) and get no swap (memswap_limit equals the memory limit): every token reads all the weights, so one swapped
+# page stalls the answer. The port is published on the private address only. Never add --slot-save-path, --props, -lv or
+# --swa-full.
+name: ${COMPOSE_PROJECT_NAME:-pipeshub-model-server}
+
+x-llama: &llama
+  restart: always
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+  # Its own user, not a login user's: a user's `pkill llama-server` cannot stop it. install-model-server.sh gives the
+  # key file to that user (as root, 0600) or makes it readable by MODEL_SERVER_GID, the installer's group (0640).
+  user: "10001:${MODEL_SERVER_GID:-10001}"
+  ports:
+    - "${BIND_ADDRESS:?run install-model-server.sh: BIND_ADDRESS is not set}:${PORT:-8080}:8080"
+  volumes:
+    - ${MODELS_DIR:-./models}:/models:ro
+  secrets: [api_key]
+  healthcheck:
+    test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+    interval: 15s
+    timeout: 5s
+    retries: 3
+    # Loading the weights into memory takes a while on a cold host.
+    start_period: 600s
+  deploy:
+    resources:
+      limits:
+        memory: ${MEMORY_LIMIT:-56G}
+        pids: 4096
+  memswap_limit: ${MEMORY_LIMIT:-56G}
+
+x-flags: &flags
+  - "-m"
+  - "/models/${MODEL_FILE:?run install-model-server.sh: MODEL_FILE is not set}"
+  - "--host"
+  - "0.0.0.0"
+  - "--port"
+  - "8080"
+  - "-c"
+  - "${CTX:-16384}"
+  - "-np"
+  - "${SLOTS:-2}"
+  - "-t"
+  - "${THREADS:-16}"
+  - "-tb"
+  - "${THREADS:-16}"
+  - "-fa"
+  - "on"
+  - "--jinja"
+  - "--reasoning"
+  - "${REASONING:-off}"
+  - "--no-kv-unified"
+  - "--cache-reuse"
+  - "0"
+  - "--cache-ram"
+  - "0"
+  - "--no-cache-idle-slots"
+  - "--no-slots"
+  - "-lm"
+  - "none"
+  - "--api-key-file"
+  - "/run/secrets/api_key"
+
+services:
+  llama-cpu:
+    <<: *llama
+    profiles: ["cpu"]
+    image: ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373
+    command: *flags
+
+  llama-gpu:
+    <<: *llama
+    profiles: ["gpu"]
+    # server-cuda-b12921
+    image: ghcr.io/ggml-org/llama.cpp@sha256:748b8561f64c23e7314af553d51d072831822e4856c75abac3647e5988fdb366
+    # The CPU flags plus every layer on the GPU.
+    entrypoint: ["/app/llama-server", "-ngl", "999"]
+    command: *flags
+    deploy:
+      resources:
+        limits:
+          memory: ${MEMORY_LIMIT:-56G}
+          pids: 4096
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+secrets:
+  api_key:
+    file: ./secrets/api-key

@@ -74,17 +74,20 @@ from app.agents.agent_loop import parked_turn
 from app.agents.agent_loop.hooks.ask_user_question import _ASK_USER_QUESTION_TOOL_NAMES
 from app.agents.agent_loop.hooks.flow_guard import request_label
 from app.agents.agent_loop.mcp_sign_in import sign_in_part
+from app.agents.agent_loop.not_connected_tools import NEEDED_TOOLS_STATE_KEY
 from app.agents.agent_loop.reasoning_persistence import (
     build_reasoning_payload,
     filter_reasoning_parts,
 )
 from app.agents.agent_loop.tool_approvals import PENDING_MESSAGE, RESUMING
 from app.models.citation_source import count_live_citations
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.agents.qna.helpers import _tool_names_and_results_from_state
 from app.telemetry.event_buffer import record_event
 from app.telemetry.identity import domain_from_email
 from app.telemetry.modules.activity_metrics import record_service_activity
 from app.utils.citations import normalize_citations_and_chunks
+from app.utils.diff_blocks import repair_diff_blocks
 from app.utils.error_class import failure_reason
 from app.utils.log_redaction import redact_error_for_log
 from app.utils.streaming import parse_confidence_from_answer
@@ -133,6 +136,12 @@ class AnswerFinalizer:
         self._context = context
         self._collector = collector
 
+    def _sources_read(self) -> dict[str, Any]:
+        """What the run's tools read, cited or not, for the answer to carry (`sourcesRead`): Node shows another person's
+        answer to a reader only when each record is readable to them. Nothing here reaches the model."""
+        read = sources_read_of_state(self._context.tool_state)
+        return {} if read is None else {"sourcesRead": read}
+
     def _attach_parts(self, completion_data: dict[str, Any], *, final_text: str | None = None, append: bool = False) -> None:
         """Fills `completion_data["parts"]` from `context.transcript_
         collector` — a no-op for `protocol == "legacy"` (`transcript_
@@ -142,6 +151,9 @@ class AnswerFinalizer:
         sent, so the persisted transcript's final segment always matches
         `completion_data["answer"]` (see `TranscriptCollector.
         replace_final_text`)."""
+        # Every way a turn ends passes here; the saved answer keeps the tools it called but couldn't use.
+        if needed := self._context.tool_state.get(NEEDED_TOOLS_STATE_KEY):
+            completion_data["unavailableTools"] = list(needed)
         collector = self._context.transcript_collector
         if collector is None:
             return
@@ -332,19 +344,27 @@ class AnswerFinalizer:
             agent_output = streamed
 
         if (not agent_output or not agent_output.strip()) and agent_needs_input:
+            answer = ""
+            if self._context.conversation_id:
+                from app.utils.conversation_tasks import await_and_collect_results
+                from app.utils.streaming import _append_task_markers
+
+                # The files this run made come with its question; no later run collects them.
+                answer = _append_task_markers(answer, await await_and_collect_results(self._context.conversation_id))
             waiting_response: dict[str, Any] = {
-                "answer": "",
+                "answer": answer,
                 "citations": [],
                 "status": "waiting_input",
             }
             waiting_response.update(_tool_names_from_state(state))
-            self._attach_parts(waiting_response, final_text="")
+            waiting_response.update(self._sources_read())
+            self._attach_parts(waiting_response, final_text=answer)
             await self._emit_ask_user_question_fallback(state, event_sink)
             for evt in self._context.formatter.answer_final(
                 self._context, completion_data=waiting_response,
             ):
                 await event_sink.write(evt)
-            state["response"] = ""
+            state["response"] = answer
             state["completion_data"] = waiting_response
             return waiting_response
 
@@ -358,6 +378,7 @@ class AnswerFinalizer:
                 "answerMatchType": "Fallback Response",
             }
             fallback_response.update(_tool_names_from_state(state))
+            fallback_response.update(self._sources_read())
             self._attach_parts(fallback_response, final_text=answer_text)
             for evt in self._context.formatter.answer_delta(
                 self._context, chunk=answer_text, accumulated=answer_text, citations=[],
@@ -381,6 +402,8 @@ class AnswerFinalizer:
         prior_web_records = self._collector.web_records
 
         clean_output, trailer_confidence = parse_confidence_from_answer(agent_output)
+        # Every text part, the saved message and the complete event are built from clean_output.
+        clean_output = repair_diff_blocks(clean_output)
         # `agent_confidence` (from final_answer.confidence, normalized via the
         # Confidence enum → display label) takes precedence over the legacy
         # text-trailer parser when both are present.
@@ -491,6 +514,7 @@ class AnswerFinalizer:
         if reasoning_payload is not None:
             completion_data["reasoning"] = reasoning_payload
         completion_data.update(_tool_names_from_state(state))
+        completion_data.update(self._sources_read())
         if truncated_by in CUT_SHORT_REASONS:
             completion_data["truncatedBy"] = truncated_by
         label = request_label(self._context)
@@ -542,8 +566,10 @@ class AnswerFinalizer:
         prior_web_records = self._collector.web_records
 
         clean_output, _ = parse_confidence_from_answer(streamed_answer)
+        clean_output = repair_diff_blocks(clean_output)  # a diff closed before the stop is saved as it was shown
         completion_data: dict[str, Any] = {"status": "stopped"}
-        self._attach_parts(completion_data, final_text=clean_output)
+        # No answer text yet: the last text streamed was narration before a tool call, and stays.
+        self._attach_parts(completion_data, final_text=clean_output, append=not clean_output)
 
         parts = completion_data.get("parts")
         if parts:
@@ -583,6 +609,7 @@ class AnswerFinalizer:
         if reasoning_payload is not None:
             completion_data["reasoning"] = reasoning_payload
         completion_data.update(_tool_names_from_state(state))
+        completion_data.update(self._sources_read())
         label = request_label(self._context)
         if label is not None:
             # What this turn read, recorded on the answer so a later turn on today's loop decides from it (FG2).
@@ -638,11 +665,8 @@ class AnswerFinalizer:
         }
         error_response.update(_tool_names_from_state(self._context.tool_state))
         self._attach_parts(error_response, final_text=user_message)
-        for evt in self._context.formatter.answer_delta(
-            self._context, chunk=user_message, accumulated=user_message, citations=[],
-            raw_length=len(user_message),
-        ):
-            await event_sink.write(evt)
+        # Never streamed as answer text: the reason is the asker's (A2-22), and the chat's other readers follow every
+        # streamed frame live. It goes whole in the final frame, and the row saved from it is projected per reader.
         await self._emit_ask_user_question_fallback(self._context.tool_state, event_sink)
         # Graceful error answer, not a transport failure — the run
         # completed WITH an answer (just an apologetic one), so this is

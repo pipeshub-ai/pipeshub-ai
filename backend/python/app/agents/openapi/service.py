@@ -13,7 +13,7 @@ import secrets
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional
-from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.parse import urlencode, urljoin
 
 from app.agents.constants.api_toolset_constants import (
     DEFAULT_TIMEOUT_SECONDS,
@@ -28,7 +28,13 @@ from app.agents.mcp.errors import MCPUrlBlockedError
 from app.agents.mcp.models import is_web_url
 from app.agents.mcp.oauth_client import MCPOAuthError, exchange_code_for_token
 from app.agents.mcp.url_guard import check_mcp_url_at_save
-from app.agents.openapi.auth import ApiToolsetAuthError, build_auth
+from app.agents.openapi.auth import (
+    ApiToolsetAuthError,
+    build_auth,
+    sign_in_applies,
+    url_endpoint,
+    url_origin,
+)
 from app.agents.openapi.executor import ApiResponse, OpenAPIHttpExecutor
 from app.agents.openapi.models import (
     NO_AUTH,
@@ -213,26 +219,64 @@ def _selected_operations(available: list[CompiledOperation], names: list[str]) -
 def credentials_still_apply(old: ApiToolsetInstance, new: ApiToolsetInstance) -> bool:
     """False when an edit changes the scheme, or where the credentials would be sent: a
     credential a member gave for one host must not go to another without them reconnecting."""
-    if old.auth_scheme.name != new.auth_scheme.name:
-        return False
-    if _origin(old.base_url) != _origin(new.base_url):
-        return False
-    return _origin(resolve_url(old.base_url, old.auth_scheme.token_url)) == _origin(
-        resolve_url(new.base_url, new.auth_scheme.token_url))
+    return _credential_target(old) == _credential_target(new)
 
 
-def _origin(url: str) -> tuple[str, str, Optional[int]]:
-    parts = urlsplit(url)
-    scheme = parts.scheme.lower()
-    return scheme, (parts.hostname or "").lower(), parts.port or {"http": 80, "https": 443}.get(scheme)
+def _credential_target(instance: ApiToolsetInstance) -> list[object]:
+    """The scheme and the origins its credentials go to, as a flat JSON list so a sign-in state can keep a copy.
+
+    Stored sign-ins and credentials keep it too, and OAuth apps a longer form (`_app_target`): changing what it
+    returns makes every stored one unusable until saved again."""
+    token_url = resolve_url(instance.base_url, instance.auth_scheme.token_url)
+    return [instance.auth_scheme.name, *url_origin(instance.base_url), *url_origin(token_url)]
+
+
+def _app_target(instance: ApiToolsetInstance) -> list[object]:
+    """Like `_credential_target`, with the token URL's path and query: the app's secret goes to that exact URL."""
+    token_url = resolve_url(instance.base_url, instance.auth_scheme.token_url)
+    return [instance.auth_scheme.name, *url_origin(instance.base_url), *url_endpoint(token_url)]
+
+
+def bound_to(oauth_app: OAuthClient, instance: ApiToolsetInstance) -> OAuthClient:
+    """`oauth_app` marked as `instance`'s, so its secret is never paired with another version of the action."""
+    return oauth_app.model_copy(update={"target": _app_target(instance)})
+
+
+def app_applies(oauth_app: OAuthClient, instance: ApiToolsetInstance) -> bool:
+    """Whether `oauth_app` was saved for `instance`'s settings. One saved before apps kept that has no target."""
+    return oauth_app.target in (None, _app_target(instance))
+
+
+def app_secret_applies(oauth_app: OAuthClient, instance: ApiToolsetInstance) -> bool:
+    """Whether `oauth_app`'s secret was saved for the token URL `instance` sends it to (its base URL may differ)."""
+    endpoint = list(url_endpoint(resolve_url(instance.base_url, instance.auth_scheme.token_url)))
+    return oauth_app.target is None or oauth_app.target[-len(endpoint):] == endpoint
+
+
+async def oauth_app_for(store: ApiToolsetStore, instance: ApiToolsetInstance) -> Optional[OAuthClient]:
+    """The action's OAuth app, or None while it was saved for another target: the action and its app are two
+    records, so a reader between a save's two writes, or after a save that stopped half-way, sees a mix."""
+    oauth_app = await store.get_oauth_client(instance.id)
+    return oauth_app if oauth_app is not None and app_applies(oauth_app, instance) else None
+
+
+def uses_shared_credential(instance: ApiToolsetInstance) -> bool:
+    """Whether its calls sign in with the one credential an admin stored for everyone."""
+    return instance.use_shared_credential and instance.auth_scheme.type is not AuthType.NONE
 
 
 def credential_owner(instance: ApiToolsetInstance, user_id: str) -> str:
     return SHARED_CREDENTIAL_OWNER if instance.use_shared_credential else user_id
 
 
-def checked_credentials(scheme: AuthScheme, submitted: ApiToolsetCredentials) -> ApiToolsetCredentials:
-    """Only the fields `scheme` uses, all present. Raises `ApiToolsetError` naming what is missing."""
+def checked_credentials(instance: ApiToolsetInstance, submitted: ApiToolsetCredentials) -> ApiToolsetCredentials:
+    """Only the fields `instance`'s scheme uses, all present, with the target they are for (the store has no
+    compare-and-set, so a save racing an edit can outlive its delete). Raises `ApiToolsetError` naming what is missing."""
+    checked = _checked_fields(instance.auth_scheme, submitted)
+    return checked.model_copy(update={"target": _credential_target(instance)})
+
+
+def _checked_fields(scheme: AuthScheme, submitted: ApiToolsetCredentials) -> ApiToolsetCredentials:
     def need(value: Optional[str], what: str) -> str:
         if not value or not value.strip():
             raise ApiToolsetError(f"Enter the {what}.")
@@ -287,7 +331,19 @@ async def build_executor(
         if stored is None:
             raise ApiToolsetAuthError(f"{instance.name} is not connected yet. Add its credentials first.")
         creds = stored
-    oauth_app = await store.get_oauth_client(instance.id) if scheme.type is AuthType.OAUTH2_AUTHORIZATION_CODE else None
+    target = _credential_target(instance)
+    oauth_app = None
+    signs_in = scheme.type is AuthType.OAUTH2_AUTHORIZATION_CODE
+    if scheme.type is not AuthType.NONE and not sign_in_applies(creds, target, resolve_url(instance.base_url, scheme.token_url)):
+        # Stored for other settings: the action was moved after they were stored, so they are another API's, and
+        # a renewal would send the current app's secret to another token endpoint.
+        what = "you signed in. Sign in again" if signs_in else "its credentials were saved. Enter them again"
+        raise ApiToolsetAuthError(f"{instance.name} changed since {what}.")
+    if signs_in:
+        oauth_app = await oauth_app_for(store, instance)
+        if oauth_app is None:
+            # Saved for other settings: without its client credentials a renewal could still spend the refresh token.
+            raise ApiToolsetAuthError(_NO_APP_FOR_SETTINGS)
 
     if oauth_app is not None:
         creds = creds.model_copy(update={"client_id": oauth_app.client_id, "client_secret": oauth_app.client_secret})
@@ -303,7 +359,8 @@ async def build_executor(
 
     auth = build_auth(scheme, creds, base_url=instance.base_url, allow_private=private_network_allowed(),
                       scopes=instance.scopes or None, save_tokens=save_tokens, load_tokens=load_tokens,
-                      lock_key=f"{instance.id}/{owner_id}")
+                      lock_key=f"{instance.id}/{owner_id}", shared_lock=lambda: store.refresh_lock(instance.id, owner_id),
+                      target=target)
     return OpenAPIHttpExecutor(instance.base_url, auth, allow_private=private_network_allowed(),
                                timeout_seconds=instance.timeout_seconds, transport=transport)
 
@@ -349,9 +406,9 @@ async def start_sign_in(
     scheme = instance.auth_scheme
     if scheme.type is not AuthType.OAUTH2_AUTHORIZATION_CODE:
         raise ApiToolsetError("This API action doesn't use OAuth sign-in.")
-    oauth_app = await store.get_oauth_client(instance.id)
+    oauth_app = await oauth_app_for(store, instance)
     if oauth_app is None:
-        raise ApiToolsetError("An administrator has to add the OAuth app's client ID first.")
+        raise ApiToolsetError(_NO_APP_FOR_SETTINGS)
     state = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(64)
     await store.save_sign_in_state(state, {
@@ -361,6 +418,8 @@ async def start_sign_in(
         "ownerId": credential_owner(instance, user_id),
         "codeVerifier": verifier,
         "expiresAt": int(time.time()) + SIGN_IN_STATE_TTL_SECONDS,
+        # An edit that sends credentials elsewhere before the sign-in finishes refuses it.
+        "target": _credential_target(instance),
     })
     params = {
         "response_type": "code",
@@ -394,9 +453,10 @@ async def finish_sign_in(
             or int(record.get("expiresAt") or 0) < time.time() or not await store.claim_sign_in_state(state)):
         raise ApiToolsetError("This sign-in link has expired or was already used. Start the sign-in again.")
     instance = await store.get_instance(org_id, str(record["instanceId"]))
-    oauth_app = await store.get_oauth_client(str(record["instanceId"])) if instance else None
-    if instance is None or oauth_app is None:
-        raise ApiToolsetError("The API action was changed or removed during sign-in. Start the sign-in again.")
+    oauth_app = await oauth_app_for(store, instance) if instance else None
+    # Checked before the exchange: an edited token URL may be another host's, which must not get the code or the app secret.
+    if instance is None or oauth_app is None or not _signs_in_to(record, instance):
+        raise ApiToolsetError(_CHANGED_DURING_SIGN_IN)
     token_url = resolve_url(instance.base_url, instance.auth_scheme.token_url)
     try:
         tokens = await exchange_code_for_token(
@@ -405,8 +465,24 @@ async def finish_sign_in(
         )
     except MCPOAuthError as e:
         raise ApiToolsetError("The API's OAuth server refused the sign-in. Try again, or check the OAuth app.") from e
-    await store.save_credentials(instance.id, str(record["ownerId"]), ApiToolsetCredentials(oauth=tokens))
+    # And after it: an edit or a removal during the exchange has already deleted the credentials for the old target.
+    current = await store.get_instance(org_id, instance.id)
+    if current is None or not credentials_still_apply(instance, current):
+        raise ApiToolsetError(_CHANGED_DURING_SIGN_IN)
+    await store.save_credentials(instance.id, str(record["ownerId"]),
+                                 ApiToolsetCredentials(oauth=tokens, target=_credential_target(instance)))
     return instance
+
+
+_CHANGED_DURING_SIGN_IN = "The API action was changed or removed during sign-in. Start the sign-in again."
+_NO_APP_FOR_SETTINGS = \
+    "The OAuth app isn't set up for this API action's current settings. Ask an administrator to check and save them."
+
+
+def _signs_in_to(record: dict[str, Any], instance: ApiToolsetInstance) -> bool:
+    """Whether `instance` still sends credentials where the sign-in was started for. A state saved before
+    sign-ins recorded that has no target, so it is held to `instance`."""
+    return record.get("target", _credential_target(instance)) == _credential_target(instance)
 
 
 def _pkce_challenge(verifier: str) -> str:

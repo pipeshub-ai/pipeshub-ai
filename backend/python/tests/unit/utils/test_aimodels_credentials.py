@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Never
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any, Never
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 import app.config.ai_models.providers  # noqa: F401  (registers the providers)
 from app.config.ai_models.registry import ai_model_registry
+from app.utils import (
+    embedding_response_adapter,  # bound to the real OpenAIEmbeddings before any test patches it
+)
 from app.utils.aimodels import (
     KEYLESS_PROVIDERS,
     NON_KEY_PROVIDERS,
@@ -166,9 +170,47 @@ def test_litellm_generator_never_gets_blank_key(server_credentials_refused) -> N
     assert mock_cls.call_args.kwargs["api_key"] == "not-needed"
 
 
+class _Recorder:
+    """What a stand-in embeddings class was built with."""
+
+    def __init__(self) -> None:
+        self.call_args = MagicMock()
+
+
+@contextmanager
+def _recording_openai_embeddings() -> Iterator[_Recorder]:
+    """Replace ``OpenAIEmbeddings`` with a real subclass that records its keyword arguments.
+
+    A subclass, not a mock, so ``isinstance(model, OpenAIEmbeddings)`` stays valid for any module that binds the name
+    while it is patched (the response adapter does, on its first import).
+    """
+    from langchain_openai.embeddings import OpenAIEmbeddings
+
+    recorder = _Recorder()
+
+    class _Recording(OpenAIEmbeddings):
+        def __init__(self, **kwargs: Any) -> None:  # noqa: ANN401
+            recorder.call_args.kwargs = kwargs
+            super().__init__(api_key="sk-recorded")  # a valid instance; nothing is sent
+
+    with patch("langchain_openai.embeddings.OpenAIEmbeddings", _Recording):
+        yield recorder
+
+
+def test_shared_adapter_binds_the_real_class_and_adapts_a_real_model_under_the_patch() -> None:
+    """A test patching ``OpenAIEmbeddings`` must not change what the shared adapter adapts."""
+    from langchain_openai.embeddings import OpenAIEmbeddings
+
+    real = OpenAIEmbeddings(api_key="sk-test")
+    assert "create" not in vars(real.client)
+    with _recording_openai_embeddings():
+        assert embedding_response_adapter.OpenAIEmbeddings is OpenAIEmbeddings
+        assert embedding_response_adapter.decode_embedding_responses(real) is real
+    assert "create" in vars(real.client)
+
+
 def test_litellm_embedding_never_gets_blank_key(server_credentials_refused) -> None:
-    with patch("langchain_openai.embeddings.OpenAIEmbeddings") as mock_cls:
-        mock_cls.return_value = MagicMock()
+    with _recording_openai_embeddings() as mock_cls:
         get_embedding_model(EmbeddingProvider.LITELLM_PROXY.value, _config(apiKey=""))
     assert mock_cls.call_args.kwargs["api_key"] == "not-needed"
 
@@ -780,8 +822,7 @@ def test_refused_openai_chat_and_embedding_off_openai_never_get_none(server_cred
         chat.return_value = MagicMock()
         get_generator_model("openAI", _config(apiKey=None, endpoint=_PROXY))
     assert chat.call_args.kwargs["api_key"] == "not-needed"
-    with patch("langchain_openai.embeddings.OpenAIEmbeddings") as emb:
-        emb.return_value = MagicMock()
+    with _recording_openai_embeddings() as emb:
         get_embedding_model("openAI", _config(apiKey=None, endpoint=_PROXY))
     assert emb.call_args.kwargs["api_key"] == "not-needed"
 

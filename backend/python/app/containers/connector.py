@@ -14,12 +14,19 @@ from app.connectors.services.kafka_service import KafkaService
 from app.containers.container import BaseAppContainer
 from app.containers.utils.utils import ContainerUtils
 from app.core.celery_app import CeleryApp
+from app.core.org_context import spawn_detached
 from app.core.org_jobs import for_each_org
 from app.core.signed_url import SignedUrlConfig, SignedUrlHandler
 from app.edition_services import bootstrap_guard
 from app.health.health import Health
+from app.migrations.agent_org_id_backfill import run_agent_org_id_backfill
 from app.migrations.all_team_migration import run_all_team_migration
 from app.migrations.app_org_id_migration import run_app_org_id_migration
+from app.migrations.artifact_deleted_at_backfill import run_artifact_deleted_at_backfill
+from app.migrations.dangling_team_edges_migration import (
+    run_dangling_team_edges_migration,
+)
+from app.migrations.departments_migration import run_departments_migration
 from app.migrations.service_account_kind_migration import (
     run_service_account_kind_migration,
 )
@@ -34,6 +41,7 @@ from app.migrations.local_repo_browse_migration import run_local_repo_browse_mig
 from app.migrations.node_relation_migration import run_node_relation_migration
 from app.migrations.record_link_migration import run_record_link_migration
 from app.migrations.redundant_group_edges_migration import run_redundant_group_edges_migration
+from app.modules.agents.chat_extension import get_chat_extension
 from app.services.graph_db.graph_db_provider_factory import GraphDBProviderFactory
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.config import Topic
@@ -134,6 +142,15 @@ class ConnectorAppContainer(BaseAppContainer):
         config_service=config_service,
     )
 
+    # The org purge erases an org's record vectors from here; built on first use only. Its entity points go with
+    # each connector's and knowledge base's delete, in the indexing service.
+    collection_registry = providers.Resource(
+        container_utils.create_collection_registry,
+        logger=logger,
+        config_service=config_service,
+        vector_db_service=vector_db_service,
+    )
+
     # Connector-specific wiring configuration
     wiring_config = containers.WiringConfiguration(
         modules=[
@@ -188,6 +205,9 @@ async def _kh_graph_migrations(
     steps = [
         ("Record link", run_record_link_migration, ()),
         ("Folder mimeType", run_folder_mime_type_migration, ()),
+        ("Artifact deletedAt backfill", run_artifact_deleted_at_backfill, ()),
+        ("Dangling team edges", run_dangling_team_edges_migration, ()),
+        ("Agent orgId backfill", run_agent_org_id_backfill, ()),
     ]
     if kb_apps_done:
         steps += [
@@ -214,6 +234,19 @@ async def _kh_graph_migrations(
         delay = min(delay * 2, KH_MIGRATION_RETRY_MAX_SECONDS)
 
 
+async def _departments_background(
+    graph_provider: "IGraphDBProvider", config_service: ConfigurationService, logger: logging.Logger,
+) -> None:
+    """Every org's departments, and the one-time relink of the records classified without them, retried until it succeeds. A task of its
+    own: nothing else waits on it, so an org it keeps failing on holds back no other start-up work."""
+    delay = KH_MIGRATION_RETRY_SECONDS
+    while not await _migrated(
+        "Departments", run_departments_migration, logger, graph_provider=graph_provider, config_service=config_service,
+    ):
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, KH_MIGRATION_RETRY_MAX_SECONDS)
+
+
 async def _kh_listing_background(
     graph_provider: "IGraphDBProvider", config_service: ConfigurationService, logger: logging.Logger,
     *,
@@ -233,7 +266,7 @@ async def _kh_listing_background(
 
     while True:
         try:
-            await for_each_org(graph_provider, "kh_scope_keeper", restamp, logger, external=True)
+            await for_each_org(graph_provider, "kh_scope_keeper", restamp, logger)
         except Exception as e:
             logger.error(f"❌ Knowledge hub scope keeper failed: {e}")
         await asyncio.sleep(KH_SCOPE_KEEPER_SECONDS)
@@ -296,6 +329,7 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
 
     logger.info("🚀 Initializing application resources")
     try:
+        get_chat_extension().install(container)
         await Health.system_health_check(container)
 
         if not bootstrap:
@@ -452,6 +486,13 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
             except Exception as e:
                 logger.error(f"❌ All team migration error: {e}")
 
+            try:
+                await get_chat_extension().run_startup_migrations(
+                    data_store.graph_provider, config_service, logger,
+                )
+            except Exception as e:
+                logger.error(f"Edition startup migrations error: {e}")
+
             # Run KB apps migration (legacy recordGroup-based KBs -> per-KB app
             # instances). Must run after the graph provider/schema are ready;
             # must complete before connectors_main.py's resume_sync_services()
@@ -499,6 +540,8 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
                     publish_membership=functools.partial(container.kafka_service().publish_events, Topic.RECORD_EVENTS.value))))
             _kh_scope_tasks.add(asyncio.get_running_loop().create_task(
                 _kh_plan_keeper(data_store.graph_provider, config_service, logger)))
+            _kh_scope_tasks.add(spawn_detached(
+                _departments_background(data_store.graph_provider, config_service, logger), name="departments"))
 
             return True
 

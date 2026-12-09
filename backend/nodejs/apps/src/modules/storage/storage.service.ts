@@ -34,13 +34,16 @@ export class StorageService {
   public async initialize(): Promise<void> {
     if (!this.isInitialized) {
       let storageType = this.storageType;
-      if (storageType === undefined) {
+      if (!storageType) {
         const storageConfig =
           (await this.keyValueStoreService.get<string>(storageEtcdPaths)) ||
           '{}';
-        ({ storageType } = parseKvObject(storageConfig) || storageTypes.LOCAL);
+        ({ storageType } = parseKvObject(storageConfig));
       }
-      this.adapter = await this.initializeStorageAdapter(storageType as string);
+      // No saved type means local, the documented default.
+      this.adapter = await this.initializeStorageAdapter(
+        storageType || storageTypes.LOCAL,
+      );
       this.isInitialized = true;
     }
   }

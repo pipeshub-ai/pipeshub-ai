@@ -237,6 +237,8 @@ class TestTheOptIn:
 
 async def _create_agent(provider: Neo4jProvider) -> None:
     provider.get_user_by_user_id = AsyncMock(return_value={"_key": "uk1", "email": "a@b.co"})
+    # The knowledge source is one of the org's apps (read before the create transaction these tests count).
+    provider.get_org_apps = AsyncMock(return_value=[{"_key": "c1"}])
     request = MagicMock()
     request.state.user = {"userId": "user-1", "orgId": "org-1"}
     container = request.app.container
@@ -292,7 +294,7 @@ async def _create_default_kb(provider: Neo4jProvider) -> None:
     _no_claim_yet(provider)
     service = EntityEventService(MagicMock(), provider, MagicMock())
     with patch(
-        "app.services.messaging.kafka.handlers.entity.ConnectorFactory.create_and_start_sync",
+        "app.connectors.core.factory.connector_factory.ConnectorFactory.create_and_start_sync",
         AsyncMock(return_value=None),
     ):
         await service._get_or_create_knowledge_base("uk1", "user-1", "org-1")

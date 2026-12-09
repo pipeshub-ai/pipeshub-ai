@@ -219,3 +219,81 @@ class TestNothingIsRunning:
         assert body["stopped"] is True
         stm.request_stop.assert_awaited_once_with("c1")
         gp.batch_upsert_nodes.assert_not_awaited()
+
+
+def _now_ms() -> int:
+    from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+    return get_epoch_timestamp_in_ms()
+
+
+class TestAnotherAppReplicaMayBeRunningIt:
+    """Two pods with one worker each: the sync may be running in the other pod, which this one cannot see or stop."""
+
+    @pytest.fixture(autouse=True)
+    def _two_replicas(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("PIPESHUB_APP_MAX_REPLICAS", "2")
+        monkeypatch.setenv("CONNECTOR_SYNC_STALE_AFTER_SEC", "1800")  # pinned: the cases sit either side of it
+
+    @staticmethod
+    def _doc(*, heartbeat_age_ms: int) -> dict:
+        return {"id": "c1", "status": AppStatus.SYNCING.value, "updatedAtTimestamp": _now_ms() - heartbeat_age_ms,
+                ConnectorStateKeys.LAST_SYNC_STARTED_AT: 1000}
+
+    @pytest.mark.asyncio
+    async def test_a_sync_with_a_recent_heartbeat_is_left_running_and_the_answer_says_why(self) -> None:
+        gp = _graph(self._doc(heartbeat_age_ms=60_000))
+        body, _, dispatcher = await _call(gp)
+        assert body["stopped"] is False
+        assert body["status"] == AppStatus.SYNCING.value
+        assert "another worker may be running this sync" in body["message"]
+        assert "marked failed automatically within 5 minutes after it has shown no progress for 30 minutes" in body["message"]
+        dispatcher.request_stop.assert_awaited()  # the stop still went out through the usual path
+        gp.update_node_fields_if_match.assert_not_awaited()
+        assert not [c for c in gp.batch_upsert_nodes.await_args_list if c.args and c.args[0]]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("extra", [{"status": AppStatus.QUEUED.value}, {"status": AppStatus.IDLE.value, "isLocked": True}])
+    async def test_a_queued_or_locked_connector_is_not_promised_a_repair_that_never_runs(self, extra: dict) -> None:
+        """The periodic repair only picks up a running status, so the answer for a queued or locked connector does not
+        say it will be marked failed automatically."""
+        gp = _graph({**self._doc(heartbeat_age_ms=60_000), **extra})
+        body, _, _ = await _call(gp)
+        assert body["stopped"] is False
+        assert "another worker may be running this sync" in body["message"]
+        assert "automatically" not in body["message"]
+
+    @pytest.mark.asyncio
+    async def test_a_sync_with_no_heartbeat_for_the_stale_window_is_marked_failed(self) -> None:
+        doc = self._doc(heartbeat_age_ms=31 * 60_000)
+        gp = _graph(doc)
+        gp.update_node_fields_if_match = AsyncMock(return_value=True)
+        body, _, _ = await _call(gp)
+        assert body["status"] == AppStatus.IDLE.value
+        [call] = gp.update_node_fields_if_match.await_args_list
+        key, collection, updates, expected = call.args
+        assert (key, collection, updates["status"]) == ("c1", CollectionNames.APPS.value, AppStatus.IDLE.value)
+        assert expected == {"status": AppStatus.SYNCING.value, "updatedAtTimestamp": doc["updatedAtTimestamp"],
+                            ConnectorStateKeys.LAST_SYNC_STARTED_AT: 1000}
+
+    @pytest.mark.asyncio
+    async def test_a_sync_that_started_since_the_read_keeps_its_status(self) -> None:
+        """The fenced write refuses: the document no longer shows the run that was read."""
+        gp = _graph(self._doc(heartbeat_age_ms=31 * 60_000))
+        gp.update_node_fields_if_match = AsyncMock(return_value=False)
+        body, _, _ = await _call(gp)
+        gp.update_node_fields_if_match.assert_awaited_once()  # the repair was tried, and refused
+        assert body["status"] == AppStatus.SYNCING.value
+        assert "another worker may be running this sync" in body["message"]
+
+    @pytest.mark.asyncio
+    async def test_a_stale_full_sync_stopped_owes_a_full_sync_but_asks_for_no_resync(self) -> None:
+        """The person asked to stop: the cleanup a full sync owes stays, but no sync is queued to start again."""
+        doc = {**self._doc(heartbeat_age_ms=31 * 60_000), "status": AppStatus.FULL_SYNCING.value}
+        gp = _graph(doc)
+        gp.update_node_fields_if_match = AsyncMock(return_value=True)
+        await _call(gp)
+        updates = gp.update_node_fields_if_match.await_args.args[2]
+        assert updates[ConnectorStateKeys.PENDING_FULL_SYNC] is True
+        assert ConnectorStateKeys.PENDING_RESYNC not in updates
+

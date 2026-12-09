@@ -9,6 +9,8 @@ import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { ConnectorsApi } from '@/app/(main)/workspace/connectors/api';
 import type { UserAccessLinkInfo } from '@/app/(main)/workspace/connectors/types';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { apiErrorStatus } from '@/lib/api/caught-api-error';
 
 type View =
   | { kind: 'loading' }
@@ -17,19 +19,14 @@ type View =
   | { kind: 'expired' }
   | { kind: 'optedOut' }
   | { kind: 'rateLimited' }
-  | { kind: 'error' };
+  | { kind: 'error'; reason: string | null };
 
-/** HTTP status of a failed public-client (plain axios) call. */
-function statusOf(e: unknown): number | undefined {
-  return (e as { response?: { status?: number } } | null)?.response?.status;
-}
-
-/** 404: unknown, expired or used; 400: not a token at all; 429: the per-address limit. */
+/** 404: unknown, expired or used; 400: not a token at all; 429: the per-address limit. Anything else keeps the server's reason. */
 function failedView(e: unknown, expiredOn400: boolean): View {
-  const status = statusOf(e);
+  const status = apiErrorStatus(e);
   if (status === 429) return { kind: 'rateLimited' };
   if (status === 404 || (expiredOn400 && status === 400)) return { kind: 'expired' };
-  return { kind: 'error' };
+  return { kind: 'error', reason: getUserFacingErrorMessage(e, '') || null };
 }
 
 const shellStyle = {
@@ -218,7 +215,7 @@ export function ConnectAccountClient() {
           <Text size="3">
             {view.kind === 'rateLimited'
               ? t('workspace.connectors.userAccess.link.rateLimited')
-              : t('workspace.connectors.userAccess.link.error')}
+              : (view.kind === 'error' && view.reason) || t('workspace.connectors.userAccess.link.error')}
           </Text>
         </Flex>
       );

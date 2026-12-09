@@ -9,11 +9,14 @@
     "domain": null,
     "entity_id": "d113b714-9c55-571c-a0a8-f9a164146aa7",
     "entity_type": "named_entity",
+    "group_type": null,
+    "item_type": null,
     "kind": "product",
     "level": null,
     "name": "redwood-instruct-2025-v2.1",
     "org_id": "org-golden",
     "record_group_ids": [],
+    "record_type": null,
     "type_category": "predefined"
    },
    {
@@ -24,11 +27,14 @@
     "domain": null,
     "entity_id": "b068a47f-f31b-5cf4-9863-576da10b6302",
     "entity_type": "named_entity",
+    "group_type": null,
+    "item_type": null,
     "kind": "organization",
     "level": null,
     "name": "Redwood Labs",
     "org_id": "org-golden",
     "record_group_ids": [],
+    "record_type": null,
     "type_category": "predefined"
    },
    {
@@ -39,11 +45,14 @@
     "domain": null,
     "entity_id": "913fd5b2-16a3-5a62-91f5-6d5544eee127",
     "entity_type": "named_entity",
+    "group_type": null,
+    "item_type": null,
     "kind": "organization",
     "level": null,
     "name": "eng-ml",
     "org_id": "org-golden",
     "record_group_ids": [],
+    "record_type": null,
     "type_category": "predefined"
    }
   ],
@@ -480,11 +489,14 @@
     "domain": null,
     "entity_id": "8f281589-f48b-5586-a4ca-c4c2e13de3a8",
     "entity_type": "named_entity",
+    "group_type": null,
+    "item_type": null,
     "kind": "organization",
     "level": null,
     "name": "Müller & Söhne",
     "org_id": "org-golden",
     "record_group_ids": [],
+    "record_type": null,
     "type_category": "predefined"
    },
    {
@@ -495,11 +507,14 @@
     "domain": null,
     "entity_id": "6f4395f1-daa9-5125-b2d3-f0705cad5a72",
     "entity_type": "named_entity",
+    "group_type": null,
+    "item_type": null,
     "kind": "organization",
     "level": null,
     "name": "Zoë Café",
     "org_id": "org-golden",
     "record_group_ids": [],
+    "record_type": null,
     "type_category": "predefined"
    },
    {
@@ -510,11 +525,14 @@
     "domain": null,
     "entity_id": "22a760c6-38e1-5fb4-a776-d9cfa8e5c004",
     "entity_type": "named_entity",
+    "group_type": null,
+    "item_type": null,
     "kind": "city",
     "level": null,
     "name": "São Paulo",
     "org_id": "org-golden",
     "record_group_ids": [],
+    "record_type": null,
     "type_category": "predefined"
    },
    {
@@ -525,11 +543,14 @@
     "domain": null,
     "entity_id": "c21748bf-ad45-53f4-82aa-1a1986fcacb6",
     "entity_type": "named_entity",
+    "group_type": null,
+    "item_type": null,
     "kind": "country_region",
     "level": null,
     "name": "Brazil",
     "org_id": "org-golden",
     "record_group_ids": [],
+    "record_type": null,
     "type_category": "predefined"
    },
    {
@@ -540,11 +561,14 @@
     "domain": null,
     "entity_id": "45a4e9d6-4396-5b5e-b468-40e285194770",
     "entity_type": "named_entity",
+    "group_type": null,
+    "item_type": null,
     "kind": "person_type",
     "level": null,
     "name": "CFO",
     "org_id": "org-golden",
     "record_group_ids": [],
+    "record_type": null,
     "type_category": "predefined"
    }
   ],
@@ -1896,11 +1920,14 @@
     "domain": null,
     "entity_id": "2f083255-41aa-50d0-bdb8-eac6e873a20d",
     "entity_type": "named_entity",
+    "group_type": null,
+    "item_type": null,
     "kind": "skill",
     "level": null,
     "name": "ticket",
     "org_id": "org-golden",
     "record_group_ids": [],
+    "record_type": null,
     "type_category": "predefined"
    }
   ],

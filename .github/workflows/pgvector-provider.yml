@@ -26,8 +26,15 @@ on:
       - 'backend/python/app/modules/reconciliation/**'
       - 'backend/python/tests/support/index_world.py'
       - 'backend/python/tests/support/rekey_property.py'
+      - 'backend/python/tests/support/wire_points.py'
+      - 'backend/python/tests/support/wire_serialisers.py'
       - 'backend/python/app/modules/pipeline/leases.py'
       - 'backend/python/tests/integration/vector_db/test_pgvector_*.py'
+      - 'backend/python/tests/integration/vector_db/test_org_delete_contract.py'
+      - 'backend/python/tests/integration/vector_db/test_connector_purge_slices.py'
+      - 'backend/python/app/modules/indexing/run.py'
+      - 'backend/python/tests/cleanup_contract/world.py'
+      - 'backend/python/app/modules/transformers/entity_vectorstore.py'
       - 'backend/python/tests/integration/vector_db/test_scope_rewrite_stores.py'
       - 'backend/python/tests/integration/vector_db/precision_pin_scenario.py'
       - 'backend/python/app/services/permissions/**'
@@ -92,8 +99,8 @@ jobs:
           sudo install -d /usr/share/postgresql-common/pgdg
           sudo curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
           echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq "postgresql-${{ matrix.pg }}" "postgresql-${{ matrix.pg }}-pgvector" pgbouncer
+          sudo apt-get update -qq -o Acquire::Retries=5
+          sudo apt-get install -y -qq -o Acquire::Retries=5 "postgresql-${{ matrix.pg }}" "postgresql-${{ matrix.pg }}-pgvector" pgbouncer
           # The suites start their own clusters; the packaged one only takes memory.
           sudo systemctl stop postgresql || true
 
@@ -116,6 +123,8 @@ jobs:
             tests/integration/vector_db/test_pgvector_provider_core.py
             tests/integration/vector_db/test_pgvector_probe.py
             tests/integration/vector_db/test_pgvector_writes.py
+            tests/integration/vector_db/test_pgvector_bind_size.py
+            tests/integration/vector_db/test_pgvector_flush_wire.py
             tests/integration/vector_db/test_pgvector_rekey.py
             tests/integration/vector_db/test_pgvector_rekey_property.py
             tests/integration/vector_db/test_pgvector_pointed_blocks.py
@@ -127,6 +136,8 @@ jobs:
             tests/integration/vector_db/test_pgvector_serving.py
             tests/integration/vector_db/test_pgvector_serving_search.py
             tests/integration/vector_db/test_pgvector_precision_pin.py
+            tests/integration/vector_db/test_org_delete_contract.py::TestPgVector
+            tests/integration/vector_db/test_connector_purge_slices.py::TestPgVector
             -m integration -p no:cacheprovider
           )
           # fails when a file does not import or holds no selected case

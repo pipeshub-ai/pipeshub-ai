@@ -1,0 +1,138 @@
+"""What the ``reason`` of a userDeleted event adds to the deactivation, and the userPurged dispatch."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.services.messaging.kafka.handlers import entity
+from app.services.principal_lifecycle.user_transfer import TransferResult
+
+
+@pytest.fixture
+def steps(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
+    mocks = {
+        "disable_personal_connectors": AsyncMock(return_value=1),
+        "delete_user_everywhere": AsyncMock(return_value=0),
+        "org_connector_ids": AsyncMock(return_value=["c1"]),
+        "transfer_user_ownership": AsyncMock(return_value=TransferResult(heir_key="hk", kbs=1)),
+        "transfer_skill_author": AsyncMock(return_value=(1, 0)),
+        "erase_skill_author": AsyncMock(return_value=(0, 0)),
+    }
+    for name, mock in mocks.items():
+        monkeypatch.setattr(entity, name, mock)
+    return mocks
+
+
+def _service() -> entity.EntityEventService:
+    graph = AsyncMock()
+    graph.get_user_by_user_id = AsyncMock(return_value={"_key": "uk", "email": "u1@test.local"})
+    container = MagicMock()
+    store = container.config_service.return_value
+    store.list_keys_in_directory = AsyncMock(return_value=[])
+    store.get_raw_service.return_value = store
+    container.messaging_producer = AsyncMock()
+    svc = entity.EntityEventService(logger=MagicMock(), graph_provider=graph, app_container=container)
+    for step in ("_remove_mcp_data", "_remove_personal_toolsets", "_remove_api_toolset_data", "_remove_personal_oauth_apps"):
+        setattr(svc, step, AsyncMock())
+    return svc
+
+
+def _event(**extra: object) -> dict:
+    return {"orgId": "org-1", "userId": "u1", "email": "u1@test.local", **extra}
+
+
+async def test_no_reason_keeps_legacy_behaviour(steps: dict[str, AsyncMock]) -> None:
+    assert await _service()._handle_user_deleted(_event()) is True
+    steps["erase_skill_author"].assert_awaited_once()
+    for name in ("disable_personal_connectors", "delete_user_everywhere", "transfer_user_ownership"):
+        steps[name].assert_not_called()
+
+
+async def test_suspend_disables_connectors_without_transfer(steps: dict[str, AsyncMock]) -> None:
+    svc = _service()
+    assert await svc._handle_user_deleted(_event(reason="suspend")) is True
+    steps["disable_personal_connectors"].assert_awaited_once()
+    for name in ("delete_user_everywhere", "transfer_user_ownership", "erase_skill_author"):
+        steps[name].assert_not_called()
+    svc._remove_personal_toolsets.assert_awaited_once()
+
+
+async def test_org_deleted_reason_skips_all_new_steps(steps: dict[str, AsyncMock]) -> None:
+    assert await _service()._handle_user_deleted(_event(reason="orgDeleted", heirUserId="admin1")) is True
+    steps["erase_skill_author"].assert_awaited_once()
+    for name in ("disable_personal_connectors", "delete_user_everywhere", "transfer_user_ownership"):
+        steps[name].assert_not_called()
+
+
+async def test_delete_transfers_with_heir(steps: dict[str, AsyncMock]) -> None:
+    assert await _service()._handle_user_deleted(_event(reason="delete", heirUserId="admin1")) is True
+    steps["disable_personal_connectors"].assert_awaited_once()
+    steps["delete_user_everywhere"].assert_awaited_once()
+    assert steps["delete_user_everywhere"].await_args.args[1:] == (["c1"], "u1")
+    kwargs = steps["transfer_user_ownership"].await_args.kwargs
+    assert {k: kwargs[k] for k in ("user_key", "user_id", "heir_user_id")} == {"user_key": "uk", "user_id": "u1", "heir_user_id": "admin1"}
+    assert steps["transfer_skill_author"].await_args.args[1:] == ("org-1", ["uk", "u1"], "hk")
+    # Both record what they move, under the user, for a restore to give back.
+    assert kwargs["record"] is steps["transfer_skill_author"].await_args.kwargs["record"]
+    assert kwargs["only_shared"] is False
+    steps["erase_skill_author"].assert_not_called()
+
+
+async def test_delete_data_hands_over_only_what_is_shared(steps: dict[str, AsyncMock]) -> None:
+    # The rest, skills included, waits for the purge, so a restore inside the grace window still finds it.
+    await _service()._handle_user_deleted(_event(reason="delete", heirUserId="admin1", deleteData=True))
+    assert steps["transfer_user_ownership"].await_args.kwargs["only_shared"] is True
+    steps["transfer_skill_author"].assert_not_called()
+    steps["erase_skill_author"].assert_not_called()
+
+
+async def test_a_restored_user_gets_the_hand_over_back_before_a_default_is_looked_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    order: list[str] = []
+    give_back = AsyncMock(side_effect=lambda *a, **k: order.append("give_back") or 3)
+    monkeypatch.setattr(entity, "give_back_handover", give_back)
+    svc = _service()
+    svc.graph_provider.get_document = AsyncMock(return_value={"_key": "org-1"})
+    svc._adopt_existing_person = AsyncMock()
+    svc._get_or_create_knowledge_base = AsyncMock(side_effect=lambda *a, **k: order.append("default_kb"))
+    svc._get_or_create_all_team_and_add_user = AsyncMock()
+    svc._schedule_connector_link = MagicMock()
+    assert await svc._handle_user_added(_event(restored=True)) is True
+    assert give_back.await_args.args[2:] == ("org-1", "u1", "uk")
+    assert order == ["give_back", "default_kb"]
+    # Any other add of a known user (a rename, an invite resent) reads no record.
+    assert await svc._handle_user_added(_event()) is True
+    give_back.assert_awaited_once()
+
+
+async def test_delete_without_heir_erases_skills(steps: dict[str, AsyncMock]) -> None:
+    assert await _service()._handle_user_deleted(_event(reason="delete", heirUserId=None)) is True
+    steps["erase_skill_author"].assert_awaited_once()
+    steps["delete_user_everywhere"].assert_awaited_once()
+    steps["transfer_user_ownership"].assert_not_called()
+
+
+async def test_failed_transfer_raises_for_redelivery(steps: dict[str, AsyncMock]) -> None:
+    steps["transfer_user_ownership"].side_effect = RuntimeError("graph down")
+    with pytest.raises(RuntimeError):
+        await _service()._handle_user_deleted(_event(reason="delete", heirUserId="admin1"))
+
+
+async def test_user_purged_dispatches_to_purge(monkeypatch: pytest.MonkeyPatch) -> None:
+    purge = AsyncMock(return_value={"state": "done", "counts": {}})
+    monkeypatch.setattr(entity, "purge_user", purge)
+    monkeypatch.setattr("app.modules.transformers.blob_storage.BlobStorage", MagicMock())
+    svc = _service()
+    assert await svc.process_event("userPurged", _event(heirUserId="admin1", deletedAt=1, dryRun=False)) is True
+    args, kwargs = purge.await_args
+    assert args[1:] == ("org-1", "u1", "uk", "admin1")
+    assert kwargs == {"dry_run": False, "connector_deletes": [], "delete_data": False}
+    await svc.process_event("userPurged", _event(heirUserId=None, deletedAt=1))
+    assert purge.await_args.kwargs == {"dry_run": True, "connector_deletes": [], "delete_data": False}
+    # The connectors an earlier answer listed as deleting come back with the next request.
+    await svc.process_event("userPurged", _event(heirUserId="admin1", deletedAt=1, dryRun=False, connectorDeletes=["c-1"]))
+    assert purge.await_args.kwargs == {"dry_run": False, "connector_deletes": ["c-1"], "delete_data": False}
+    # The admin's choice at the delete reaches the purge, with a way to delete knowledge bases.
+    await svc.process_event("userPurged", _event(heirUserId="admin1", deletedAt=1, dryRun=False, deleteData=True))
+    assert purge.await_args.kwargs["delete_data"] is True and purge.await_args.args[0].delete_kb is not None

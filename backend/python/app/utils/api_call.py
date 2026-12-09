@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 
@@ -12,7 +13,11 @@ from tenacity import (  # type: ignore
 )
 
 from app.config.constants.http_status_code import HttpStatusCode
-from app.connectors.core.base.error.stream_errors import SOURCE_REFUSAL_HEADER
+from app.connectors.core.base.error.stream_errors import (
+    SOURCE_PAUSED_SCOPE_CONNECTOR,
+    SOURCE_PAUSED_SCOPE_HEADER,
+    SOURCE_REFUSAL_HEADER,
+)
 from app.exceptions.non_retryable import NonRetryableError
 from app.services.base_client import parse_retry_after
 from app.utils.request_context import inject_request_headers
@@ -99,6 +104,8 @@ class ApiCallError(Exception):
     ``retry_after_seconds`` when the response said how long to wait.
     ``source_reason`` is set when the answer relayed the source's own refusal
     (``SOURCE_REFUSAL_HEADER``): its detail, written for people.
+    ``connector_paused`` is set when the answer said the wait holds for the
+    whole connector (``SOURCE_PAUSED_SCOPE_HEADER``), not this item alone.
     """
 
     def __init__(
@@ -107,11 +114,14 @@ class ApiCallError(Exception):
         status_code: int | None = None,
         retry_after_seconds: float | None = None,
         source_reason: str | None = None,
+        *,
+        connector_paused: bool = False,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.retry_after_seconds = retry_after_seconds
         self.source_reason = source_reason
+        self.connector_paused = connector_paused
 
 
 def _source_reason(headers: object, body: str) -> str | None:
@@ -123,6 +133,10 @@ def _source_reason(headers: object, body: str) -> str | None:
     except (ValueError, AttributeError):
         return None
     return detail if isinstance(detail, str) and detail.strip() else None
+
+
+def _connector_paused(headers: object) -> bool:
+    return hasattr(headers, "get") and headers.get(SOURCE_PAUSED_SCOPE_HEADER) == SOURCE_PAUSED_SCOPE_CONNECTOR
 
 
 def _should_retry(exc: BaseException) -> bool:
@@ -159,7 +173,8 @@ def _should_retry(exc: BaseException) -> bool:
     retry=retry_if_exception(_should_retry),
 )
 async def make_api_call(
-    route: str, token: str, *, max_bytes: int | None = None, spool_body: bool = False, size_hint: int | None = None
+    route: str, token: str, *, max_bytes: int | None = None, spool_body: bool = False, size_hint: int | None = None,
+    raw_body: bool = False,
 ) -> dict:
     """
     Make an API call with the JWT token.
@@ -171,6 +186,8 @@ async def make_api_call(
         spool_body: a non-JSON body at or above the spool threshold is written to a spool file as it arrives and
             ``data`` is its ``SpoolHandle`` (the caller releases it); below it ``data`` is ``bytes`` as ever.
             A partial file is removed on every failure, including a stream cut short.
+        raw_body: the body is the file's own bytes whatever its content type: a file served as ``application/json`` is
+            not decoded (decoding drops its line breaks, key order and comments).
 
     Returns:
         dict: The response from the API
@@ -179,7 +196,9 @@ async def make_api_call(
     # comes after the body was read, so what was read is released here.
     held: list[SpoolHandle] = []
     try:
-        return await _call_once(route, token, max_bytes, spool_body=spool_body, size_hint=size_hint, held=held)
+        return await _call_once(
+            route, token, max_bytes, spool_body=spool_body, size_hint=size_hint, held=held, raw_body=raw_body,
+        )
     except BaseException:
         for handle in held:
             handle.release()
@@ -187,7 +206,8 @@ async def make_api_call(
 
 
 async def _call_once(
-    route: str, token: str, max_bytes: int | None, *, spool_body: bool, size_hint: int | None, held: list[SpoolHandle]
+    route: str, token: str, max_bytes: int | None, *, spool_body: bool, size_hint: int | None, held: list[SpoolHandle],
+    raw_body: bool = False,
 ) -> dict:
     try:
         async with aiohttp.ClientSession() as session:
@@ -211,11 +231,13 @@ async def _call_once(
                         status_code=response.status,
                         retry_after_seconds=parse_retry_after(response.headers.get("Retry-After")),
                         source_reason=_source_reason(response.headers, error_text),
+                        connector_paused=_connector_paused(response.headers),
                     )
 
                 content_type = response.headers.get("Content-Type", "").lower()
+                is_json = "application/json" in content_type and not raw_body
 
-                if spool_body and "application/json" not in content_type:
+                if spool_body and not is_json:
                     data = await _read_spooled(response, max_bytes, size_hint)
                     if isinstance(data, SpoolHandle):
                         held.append(data)
@@ -224,14 +246,14 @@ async def _call_once(
                 if max_bytes is not None:
                     # Held to a size: the body is read in chunks and refused once it passes it.
                     body = await read_limited(response, max_bytes)
-                    if "application/json" in content_type:
+                    if is_json:
                         try:
                             return {"is_json": True, "data": json.loads(body)}
                         except ValueError:
                             pass
                     return {"is_json": False, "data": body}
 
-                if response.status == HttpStatusCode.SUCCESS.value and "application/json" in content_type:
+                if response.status == HttpStatusCode.SUCCESS.value and is_json:
                     try:
                         data = await response.json()
                         return {"is_json": True, "data": data}
@@ -256,6 +278,16 @@ async def _call_once(
 
 
 _RELAY_CHUNK = 1024 * 1024
+# The body of a relayed file is paced by the downstream client (Starlette waits for each send), so no total limit
+# applies to it: only the upstream may be held to account, for a connect that does not finish and a read that stalls.
+# The same limits as the storage reads in app/services/storage_documents.py.
+_RELAY_SOCK_CONNECT_S = 10.0
+# The whole connection phase (name resolution, a pooled connection, the socket): with no total, nothing else bounds it.
+_RELAY_CONNECT_S = 30.0
+_RELAY_SOCK_READ_S = 60.0
+# The answers read whole (an error body, the legacy JSON shape): each chunk resets the read stall, so they get an
+# overall limit, the 300 s the session's total used to give them. The streamed body has none: the client paces it.
+_RELAY_BUFFERED_READ_S = 300.0
 
 
 async def relay_stored_file(
@@ -274,7 +306,11 @@ async def relay_stored_file(
     failure, never a complete-looking truncated file. A JSON answer (the legacy ``{"data": [...]}`` shape) is
     still read whole.
     """
-    session = aiohttp.ClientSession()
+    session = aiohttp.ClientSession(
+        timeout=aiohttp.ClientTimeout(
+            total=None, connect=_RELAY_CONNECT_S, sock_connect=_RELAY_SOCK_CONNECT_S, sock_read=_RELAY_SOCK_READ_S,
+        )
+    )
     response: aiohttp.ClientResponse | None = None
     try:
         response = await session.get(
@@ -282,19 +318,22 @@ async def relay_stored_file(
             headers=inject_request_headers({"Authorization": f"Bearer {token}", "Content-Type": "application/json"}),
         )
         if response.status != HttpStatusCode.SUCCESS.value:
-            error_text = await response.text()
+            async with asyncio.timeout(_RELAY_BUFFERED_READ_S):
+                error_text = await response.text()
             raise ApiCallError(
                 f"API call to {route} failed with status {response.status}: {error_text}",
                 status_code=response.status,
                 retry_after_seconds=parse_retry_after(response.headers.get("Retry-After")),
                 source_reason=_source_reason(response.headers, error_text),
+                connector_paused=_connector_paused(response.headers),
             )
         declared = _decoded_length(response.headers)
         if max_bytes is not None and declared is not None and declared > max_bytes:
             raise ResponseTooLargeError(max_bytes)
         if "application/json" in response.headers.get("Content-Type", "").lower():
             # The legacy shape is read whole, so a capped type is held to its cap here too (a chunked answer has no length).
-            raw = await read_limited(response, max_bytes) if max_bytes is not None else await response.read()
+            async with asyncio.timeout(_RELAY_BUFFERED_READ_S):
+                raw = await read_limited(response, max_bytes) if max_bytes is not None else await response.read()
             try:
                 parsed = json.loads(raw)
             except ValueError:

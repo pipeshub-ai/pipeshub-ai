@@ -13,7 +13,13 @@ import logging
 from unittest.mock import AsyncMock, MagicMock
 
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.common.org_scope import (
+    aql_app_in_org,
+    cypher_app_in_org,
+    cypher_user_in_org,
+)
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from tests.support.neo4j_walk_fake import WalkClient
 
 ORG = "org-1"
 CREATOR_ID = "creator-user-id"
@@ -35,39 +41,6 @@ def _neo4j() -> Neo4jProvider:
 
 
 # ---------------------------------------------------------------------------
-# App lists — linked connectors are listed by the query itself
-# ---------------------------------------------------------------------------
-
-
-class TestAppListsIncludeLinkedConnectors:
-
-    async def test_arango_lists_linked_connectors_in_the_same_query(self) -> None:
-        provider = _arango()
-        provider.execute_query = AsyncMock(return_value=["own-1", "jira-1"])
-
-        assert await provider.get_user_app_ids(CREATOR_KEY) == ["own-1", "jira-1"]
-
-        provider.execute_query.assert_awaited_once()
-        query = provider.execute_query.await_args.args[0]
-        assert "FOR link IN authenticatedAs" in query
-        assert "FILTER link._from == @user_from" in query
-        assert 'DOCUMENT("apps", link.connectorId)' in query
-        assert "UNION_DISTINCT(direct, via_team, linked)" in query
-
-    async def test_neo4j_lists_linked_connectors_in_the_same_query(self) -> None:
-        provider = _neo4j()
-        provider.client.execute_query = AsyncMock(return_value=[{"app_id": "own-1"}, {"app_id": "jira-1"}])
-
-        assert await provider.get_user_app_ids(CREATOR_KEY) == ["own-1", "jira-1"]
-
-        provider.client.execute_query.assert_awaited_once()
-        query = provider.client.execute_query.await_args.args[0]
-        assert "OPTIONAL MATCH (u)-[linked:AUTHENTICATED_AS]->(:User)" in query
-        assert "OPTIONAL MATCH (app3:App {id: linked.connectorId})" in query
-
-
-
-# ---------------------------------------------------------------------------
 # Chat retrieval — one query per connector, linked account reached through the edge
 # ---------------------------------------------------------------------------
 
@@ -83,24 +56,27 @@ class TestRetrievalCountsTheLinkedAccount:
         provider.execute_query.assert_awaited_once()
         query = provider.execute_query.await_args.args[0]
         assert "linked._from == userDoc._id AND linked.connectorId == @connectorId" in query
+        # own grants, group membership, group grants and the organisation's grants: each walks every principal
         assert query.count("FOR principal_id IN principal_ids") == 4
         assert " ANY userDoc._id " not in query
+        # the caller's organisation only: a linked account's, User or SourceAccount, counts for nothing
+        assert 'FILTER principal_id == userDoc._id\n                FOR org IN 1..1 ANY principal_id' in query
         # the only userId lookup is the caller's own
         assert query.count("user.userId == @userId") == 1
         assert provider.execute_query.await_args.kwargs["bind_vars"]["userId"] == CREATOR_ID
 
     async def test_neo4j_query_iterates_the_principals_of_that_connector(self) -> None:
         provider = _neo4j()
-        provider.client.execute_query = AsyncMock(return_value=[{"pairs": [["v1", "r1"]]}])
+        walk = WalkClient([["v1", "r1"]])
+        provider.client.execute_query = walk.execute_query
 
         result = await provider._get_virtual_ids_for_connector(CREATOR_ID, ORG, "jira-1", None)
 
         assert result == {"v1": "r1"}
-        provider.client.execute_query.assert_awaited_once()
-        query = provider.client.execute_query.await_args.args[0]
-        assert "(caller)-[:AUTHENTICATED_AS {connectorId: $connectorId}]->(source_account:User)" in query
+        query = walk.queries[0]  # the statement that finds the seeds reads the principals
+        assert "(caller)-[:AUTHENTICATED_AS {connectorId: $connectorId}]->(source_account:User|SourceAccount)" in query
         assert "UNWIND [caller] + source_accounts AS userDoc" in query
-        assert query.count("{userId: $userId}") == 1
+        assert query.count("{userId: $userId}") == 1 and f"WHERE {cypher_user_in_org('u', '$orgId')} WITH u LIMIT 1" in query
 
     async def test_the_bulk_gate_runs_one_task_per_connector(self) -> None:
         provider = _arango()
@@ -148,9 +124,14 @@ class TestRoleBuildersCountTheLinkedAccount:
     def test_every_arango_permission_path_checks_all_principals(self) -> None:
         for name in ("arango record", "arango recordGroup"):
             query = _role_queries()[name]
-            assert query.count("._from IN principal_ids") == 5, name
-            # the only single-user anchor left is the link lookup itself
-            assert query.count("._from == u._id") == 1, name
+            # a linked account counts only on a target of the link's connector (elsewhere the path reads the user alone), in the four
+            # paths of its own and its groups', roles' and teams' grants (the target is the grant's own, so no loop over the targets
+            # sits beside the grants loop)
+            assert query.count(" IN kh_in_connector ? principal_ids : [u._id])") == 4, name
+            assert "PARSE_IDENTIFIER(kh_t).key : DOCUMENT(kh_t).connectorId) == " in query, name
+            # the single-user anchors: the link lookup, and the organisation step, which reads the viewer's organisation only
+            assert query.count("._from == u._id") == 2, name
+            assert "FILTER belongs_edge._from == u._id" in query, name
 
     def test_every_neo4j_permission_path_checks_all_principals(self) -> None:
         for name in ("neo4j record", "neo4j recordGroup"):
@@ -160,15 +141,21 @@ class TestRoleBuildersCountTheLinkedAccount:
             assert query.count("WITH principal, target") == 5, name
             assert query.count("MATCH (principal)-") == 3, name
             assert query.count("EXISTS { (principal)-[:PERMISSION {type: 'USER'}]->(") == 2, name
-            assert "UNWIND principals AS principal" in query, name
+            # a linked account counts only on a target of the link's connector
+            assert "UNWIND [p IN principals WHERE p = u\n" in query, name
+            assert "OR CASE WHEN target:App THEN target.id ELSE target.connectorId END = " in query, name
             assert query.count("OPTIONAL MATCH (u)-") == 1, name
-            assert "[u] + collect(DISTINCT source_account) AS principals" in query
+            # the organisation path reads the viewer's organisation only, never a linked account's
+            assert query.count("WHERE principal = u AND p9.role IS NOT NULL") == 1, name
+            # a user who is not of the node's organisation reaches nothing through any grant: no principal at all
+            assert "THEN [u] + collect(DISTINCT source_account) ELSE [] END AS principals" in query
+            assert "u.orgId = " in query, name
 
     def test_a_linked_connector_counts_as_the_users_own_app(self) -> None:
         """Without this the creator lists the connector but cannot open its app node."""
         neo4j_query = _neo4j()._get_permission_role_cypher("app", "app", "u")
-        assert "(u)-[linked_app:AUTHENTICATED_AS {connectorId: app.id}]->(:User)" in neo4j_query
-        assert "coalesce(own_app_rel, linked_app) AS user_app_rel" in neo4j_query
+        assert "(u)-[linked_app:AUTHENTICATED_AS {connectorId: app.id}]->(linked_src:User|SourceAccount) WHERE coalesce(linked_src.state, '') <> 'withdrawn'" in neo4j_query
+        assert "(count(own_app_rel) > 0 OR count(linked_app) > 0) AS has_user_app_rel" in neo4j_query
 
         arango_query = _arango()._get_permission_role_aql("app", "app", "u")
         assert "linked._from == u._id AND linked.connectorId == app._key" in arango_query
@@ -222,18 +209,18 @@ class TestBuilderBackedMethodsRunOnceAsTheCaller:
 class TestAccessContextCountsTheLink:
     def test_the_gate_opens_the_linked_connector(self) -> None:
         cypher = Neo4jProvider._kh_gate_cypher()
-        assert "OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(:User)" in cypher
-        assert "kh_linkedApp.orgId = $org_id" in cypher
+        assert "OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(kh_gate_src:User|SourceAccount) WHERE coalesce(kh_gate_src.state, '') <> 'withdrawn'" in cypher
+        assert cypher_app_in_org("kh_linkedApp", "$org_id") in cypher
         aql = ArangoHTTPProvider._kh_gate_aql()
         assert "FOR kh_link IN authenticatedAs" in aql
-        assert "linked.orgId == @org_id" in aql
+        assert aql_app_in_org("linked", "@org_id") in aql
 
     async def test_neo4j_grants_of_the_linked_account_stay_in_its_connector(self) -> None:
         provider = _neo4j()
         provider.client.execute_query = AsyncMock(return_value=[])
         await provider.get_knowledge_hub_access_v3(CREATOR_KEY, ORG)
         query = provider.client.execute_query.await_args.args[0]
-        assert "OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(kh_src:User)" in query
+        assert "OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(kh_src:User|SourceAccount)" in query
         assert "kh_lg.connectorId = kh_link.connectorId" in query
 
     async def test_arango_grants_of_the_linked_account_stay_in_its_connector(self) -> None:

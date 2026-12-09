@@ -347,7 +347,8 @@ async def test_a_kb_still_there_after_a_failed_cascade_is_still_500(service, mon
 async def test_a_reread_that_fails_is_never_taken_for_gone(service) -> None:
     unconfirmed(service, LOST_REPLY, reread_error=ConnectionError("store down"))
     result = await service.delete_knowledge_base("kb1", "u1", "org1")
-    assert (result["success"], result["code"]) == (False, 500)
+    # The store did not answer: a 503 asks for the retry, which is safe (the KB stays DELETING and every step is idempotent).
+    assert (result["success"], result["code"]) == (False, 503)
     service.kafka_service.publish_event.assert_not_awaited()
 
 

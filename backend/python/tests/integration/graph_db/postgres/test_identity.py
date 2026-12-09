@@ -59,6 +59,20 @@ async def test_a_user_is_found_by_user_id_and_by_email_whatever_the_case_active_
     assert await p.get_user_by_email("someone@else.com", org_id=w.org) is None
 
 
+async def test_a_user_row_whose_own_org_id_is_another_org_or_blank_is_not_found_by_email(w: World) -> None:
+    # Explain finds its viewer this way (ExplainService._in_org): the partition alone does not make a row this org's user, as on the
+    # other stores, which filter on the user's own orgId.
+    await w.nodes("users", {"_key": "mine", "userId": "uid-m", "email": "m@x.com"},
+                  {"_key": "foreign", "userId": "uid-f", "email": "f@x.com", "orgId": "another-org"},
+                  {"_key": "blank", "userId": "uid-b", "email": "b@x.com", "orgId": ""})
+    p = w.p
+    found = await p.get_users_by_emails(["m@x.com", "f@x.com", "b@x.com"], org_id=w.org)
+    assert {e: u.id for e, u in found.items()} == {"m@x.com": "mine"}
+    assert (await p.get_user_by_email("m@x.com", org_id=w.org)).id == "mine"
+    assert await p.get_user_by_email("f@x.com", org_id=w.org) is None
+    assert await p.get_user_by_email("b@x.com", org_id=w.org) is None
+
+
 async def test_users_listed_for_an_org_are_its_members_by_edge_and_active_unless_asked(w: World) -> None:
     await member(w, "on", userId="a", isActive=True, email="on@x.com")
     await member(w, "off", userId="b", isActive=False, email="off@x.com")
@@ -333,7 +347,6 @@ async def test_what_identity_writes_feeds_the_access_check(w: World) -> None:
     await w.member("me", g.id)
     await w.edge("permission", ("groups", g.id), ("records", "viaGroup"), type="GROUP", role="READER")
     assert await w.allowed("me", "viaGroup") == {"viaGroup"}
-    assert await w.p.get_user_app_ids("me") == [APP]
     assert [a["_key"] for a in await w.p.get_user_apps("me")] == [APP]
 
 
@@ -345,7 +358,7 @@ CALLS = [
     ("batch_upsert_user_groups", ([AppUserGroup(app_name=Connectors.JIRA, connector_id="c", source_user_group_id="e", name="G")],)),
     ("delete_edges_to_groups", ("u", "users", "permission")), ("ensure_app_membership", ("u", "users", "c")),
     ("ensure_team_app_edge", ("c", "o")), ("upsert_authenticated_as", ("a", "b", "c", "o")), ("remove_authenticated_as", ("c",)),
-    ("get_user_apps", ("u",)), ("get_user_app_ids", ("u",)),
+    ("get_user_apps", ("u",)),
     ("add_user_to_all_team", ("o", "u")), ("ensure_all_team_with_users", ("o",)), ("check_api_toolset_in_use", ("i",)), ("check_mcp_instance_in_use", ("i",)),
     ("check_toolset_instance_in_use", ("i",)), ("check_connector_name_uniqueness", ("n", "team", "o", "u", "apps")),
     ("count_connector_instances_by_scope", ("apps", "team")),
@@ -370,7 +383,6 @@ async def test_two_connectors_of_one_creator_and_source_account_are_two_links(w:
     await w.p.upsert_authenticated_as("c", "s", APP, w.org)
     await w.p.upsert_authenticated_as("c", "s", "app2", w.org)
     assert sorted(e["connectorId"] for e in await w.p.get_edges_from_node("users/c", "authenticatedAs")) == sorted([APP, "app2"])
-    assert sorted(await w.p.get_user_app_ids("c")) == sorted([APP, "app2"])
     await w.p.upsert_authenticated_as("c", "s", APP, w.org)                                  # touching one leaves the other
     assert len(await w.p.get_edges_from_node("users/c", "authenticatedAs")) == 2
     assert await w.p.remove_authenticated_as(APP) is True

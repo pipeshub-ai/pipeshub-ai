@@ -498,13 +498,16 @@ class PipesHubTurnShaper:
         if self._deep and isinstance(goal, dict) and goal.get("loopKind") == "orchestrator":
             from app.agents.agent_loop.loops.orchestrator import (
                 COORDINATION_TOOL_NAMES,
+                COORDINATOR_MEMORY_TOOLS,
                 COORDINATOR_QUESTION_TOOLS,
             )
 
-            # The orchestrator holds the coordination tools and, where the run offers it, the person's question
+            # The orchestrator holds the coordination tools and, where the run offers them, the person's question
             # (ADR-RUN-04 D1 amended, R36-COVER): a sub-agent cannot ask (TAG_UI_ONLY) and hands its need up as an
-            # [ESCALATION], which only the root can put to the person; without the tool a deep run never asked.
-            return [*COORDINATION_TOOL_NAMES, *(n for n in COORDINATOR_QUESTION_TOOLS if n in self._flat)]
+            # [ESCALATION], which only the root can put to the person; without the tool a deep run never asked. And
+            # forget_memory (MEM04-FU-2): no sub-agent is offered it, so without it a deep run could not forget.
+            person = (*COORDINATOR_QUESTION_TOOLS, *COORDINATOR_MEMORY_TOOLS)
+            return [*COORDINATION_TOOL_NAMES, *(n for n in person if n in self._flat)]
         composes = isinstance(goal, dict) and bool(goal.get("composeDomainAgents"))
         composition = slots.get(COMPOSITION_SLOT)
         if composition is None and self._composition is not None:

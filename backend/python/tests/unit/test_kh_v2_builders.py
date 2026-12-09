@@ -652,3 +652,39 @@ def test_the_dates_are_the_sources_except_in_a_collection(
     for text in (neo4j._kh_v2_projection_cypher(), arango._kh_v2_projection_aql(), slim):
         assert "sourceCreatedAtTimestamp, " in text and "sourceLastModifiedTimestamp, " in text
         assert "connectorName" in text
+
+
+def test_a_row_says_who_added_it(neo4j: Neo4jProvider, arango: ArangoHTTPProvider) -> None:
+    """A failure reason written for the person who added a collection file reads differently to anyone
+    else, so the listing carries who that was."""
+    assert "uploadedBy: node.uploadedBy" in neo4j._kh_v2_projection_cypher()
+    assert "uploadedBy: node.uploadedBy" in arango._kh_v2_projection_aql()
+
+    from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
+        KnowledgeHubService,
+    )
+
+    service = KnowledgeHubService.__new__(KnowledgeHubService)
+    item = service._doc_to_node_item({"id": "r1", "name": "a.pdf", "nodeType": "record", "uploadedBy": "u-7"})
+    assert item.uploadedBy == "u-7"
+
+
+@pytest.mark.asyncio
+async def test_a_file_under_a_named_root_says_who_added_it() -> None:
+    """Files a connection-limited root names are listed from their stored doc, which must carry uploadedBy and reason."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.config.constants.arangodb import CollectionNames
+    from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
+        KnowledgeHubService,
+    )
+    from app.modules.retrieval.selection_scope import _NAMED_FIELDS, NamedNode
+
+    assert {"uploadedBy", "reason"} <= set(_NAMED_FIELDS[CollectionNames.RECORDS.value])
+    service = KnowledgeHubService.__new__(KnowledgeHubService)
+    service.graph_provider = MagicMock()
+    service._resolve_user = AsyncMock(return_value=None)
+    named = [NamedNode(key="records", id="r1", doc={"recordName": "a.pdf", "uploadedBy": "u-7", "reason": "Indexing failed."})]
+    [item] = await service.named_node_items("u-1", "o-1", named)
+    assert item.uploadedBy == "u-7"
+    assert item.reason == "Indexing failed."

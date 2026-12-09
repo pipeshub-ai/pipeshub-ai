@@ -1,5 +1,6 @@
 "use client";
 
+import { ProfileSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Flex, Text, Heading } from '@radix-ui/themes';
@@ -12,7 +13,7 @@ import {
   PasswordSecuritySection,
   DemoDataSection,
 } from "./components";
-import { LottieLoader } from "@/app/components/ui/lottie-loader";
+import { ProfileExtraSections } from "@/config";
 import { useProfilePage } from "./hooks/use-profile-page";
 import { USER_ROLES } from "../constants";
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
@@ -63,13 +64,7 @@ export default function ProfilePage() {
 
   if (isLoading) {
     return (
-      <Flex
-        align="center"
-        justify="center"
-        style={{ height: "100%", width: "100%" }}
-      >
-        <LottieLoader variant="loader" size={48} showLabel />
-      </Flex>
+      <ProfileSkeleton />
     );
   }
 
@@ -125,6 +120,8 @@ export default function ProfilePage() {
 
         {/* ── Demo data section (only while the Acme Corp demo exists) ── */}
         <DemoDataSection isAdmin={role === USER_ROLES.ADMIN} />
+
+        <ProfileExtraSections />
 
         {/* ── Password & Security section ── */}
         {/* Extra bottom padding so save bar doesn't overlap last section */}

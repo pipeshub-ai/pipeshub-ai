@@ -1,6 +1,7 @@
 """Unit tests for app.services.redis.standalone_provider.StandaloneRedisProvider."""
 
 import asyncio
+import gc
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -245,7 +246,7 @@ class TestClose:
 
         c1.aclose.assert_awaited_once()
         c2.aclose.assert_awaited_once()
-        assert provider._created_clients == []
+        assert len(provider._created_clients) == 0
         assert provider._clients == {}
 
     @pytest.mark.asyncio
@@ -258,6 +259,31 @@ class TestClose:
         await provider.close()
 
         c2.aclose.assert_awaited_once()
+
+
+class TestCallerOwnedClients:
+    """A caller that creates its own client, closes it and drops it (a check run on every pass) must not leave it
+    held by the provider: each one kept about 25 KB for the life of the process."""
+
+    @pytest.mark.asyncio
+    async def test_dropped_clients_are_not_kept(self) -> None:
+        provider = StandaloneRedisProvider(_config())
+        for _ in range(200):
+            client = provider.create_client(ClientOptions(decode_responses=True))
+            await client.aclose()
+        del client
+        gc.collect()
+
+        assert len(provider._created_clients) == 0
+
+    @pytest.mark.asyncio
+    async def test_a_client_still_held_is_closed_by_close(self) -> None:
+        provider = StandaloneRedisProvider(_config())
+        kept = provider.create_client()
+        with patch.object(kept, "aclose", AsyncMock()) as aclose:
+            gc.collect()
+            await provider.close()
+        aclose.assert_awaited_once()
 
 
 class TestModeAndCluster:

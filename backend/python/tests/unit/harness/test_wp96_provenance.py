@@ -521,3 +521,121 @@ def test_wp96_outcome_2_a_loop_run_journals_its_gathered_sources_from_the_ledger
     # Journaled once: nothing is left to record on a later finalize.
     fed.apply(stream.events)
     assert loop_outcome_events(list(fed.provenance.events_of(ENGINE)), ENGINE, fed) == []
+
+
+# ---- a tool granted mid-run (WP96-LATE) ----
+
+
+class _Knowledge:
+    @tool(
+        path="/tools/knowledgegraph/fetch_record",
+        short_description="Fetch",
+        description="Read whole records.",
+        parameters=[ToolParameter(name="record_ids", type=ParameterType.STRING, description="Ids", required=True)],
+        tags=[Tag("category", "read")],
+    )
+    async def fetch_record(self, record_ids: str) -> str:
+        return f"read {record_ids}"
+
+
+def _late_registry() -> ToolRegistry:
+    registry = _registry()
+    ToolsetBuilder(
+        _Knowledge(), name="knowledgegraph", description="Knowledge", path_prefix="/tools/knowledgegraph"
+    ).register_into(registry)
+    return registry
+
+
+async def _late_fetch(log: Any = None) -> NewEvent:  # noqa: ANN401 - a HarnessLog
+    from app.harness.assembly.assembler import late_effect, late_rule
+
+    registry = _late_registry()
+    stamp = ProvenanceStamp(
+        {}, journal=True, sources_of=call_provenance, late_rule=lambda name: late_rule(registry, name), log=log
+    )
+    port = RegistryToolPort(
+        registry, {}, present=_cited, provenance=stamp, late=lambda name: late_effect(registry, name), log=log
+    )
+    done = await port.execute(ToolCall(id="c1", name="knowledgegraph__fetch_record", arguments={"record_ids": "rec-1"}), _CTX)
+    return done.events[-1]
+
+
+async def test_wp96_late_1_a_record_fetch_granted_mid_run_is_recorded_by_the_records_rule(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from harness_core.logs import HarnessLog
+
+    with caplog.at_level("WARNING"):
+        record = await _late_fetch(HarnessLog.named("tests.wp96.late"))
+    data = cast("dict[str, Any]", record.data)
+    assert (record.type, data["rule"]) == (PROVENANCE_EVENT, "records")
+    assert provenance_from_wire(data["provenance"]) == ResultProvenance("principals", "first_party", (RecordRef("rec-1"),))
+    assert "provenance_undeclared" not in caplog.text
+
+
+def test_wp96_late_2_every_late_tool_has_the_rule_its_kind_gives() -> None:
+    from app.harness.assembly.assembler import late_rule
+    from app.harness.assembly.loop import LATE_TOOLS
+    from app.harness.assembly.tool_sources import PLATFORM
+
+    registry = _late_registry()
+    for name in LATE_TOOLS:
+        assert late_rule(registry, name) is platform_rule(name, f"{PLATFORM}@dynamic/{name}") is not None, name
+    assert late_rule(registry, "knowledgegraph__fetch_record") is RECORDS_RULE
+    # A tool no hook grants mid-run has no late rule: the stamp records it as unknown.
+    assert late_rule(registry, "docs__search") is None
+
+
+def test_wp96_late_3_a_lazy_mcp_tool_is_recorded_by_the_mcp_rule_whatever_its_name() -> None:
+    from app.harness.assembly.assembler import late_rule
+
+    lazy = cast("Any", SimpleNamespace(owns=lambda name: name == "knowledgegraph__fetch_record", tool_id=lambda _n: None))
+    assert late_rule(_late_registry(), "knowledgegraph__fetch_record", lazy) is MCP_RULE
+
+
+def test_wp96_late_4_a_name_added_to_the_late_tools_gets_a_rule_with_its_effect(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.harness.assembly import assembler
+
+    registry = _registry()
+    assert assembler.late_effect(registry, "docs__search") is None
+    assert assembler.late_rule(registry, "docs__search") is None
+    monkeypatch.setattr(assembler, "LATE_TOOLS", ("docs__search",))
+    assert assembler.late_effect(registry, "docs__search") is not None
+    assert assembler.late_rule(registry, "docs__search") is not None
+
+
+async def test_wp96_late_5_the_turn_that_fetched_a_record_is_labelled_with_it() -> None:
+    from app.harness.assembly.tool_sources import PLATFORM
+
+    record = await _late_fetch()
+    fetch_id = f"{PLATFORM}@dynamic/knowledgegraph__fetch_record"
+    stream = Stream()
+    stream.admitted(ENGINE)
+    _call(stream, "inv-1", fetch_id, {"integrity": "internal"}, egress="none")
+    _ = stream.add("x.pipeshub.citations.recorded", {"callId": "inv-1", "records": {"vr-1": {"id": "rec-1"}}}, run_id=ENGINE)
+    data = cast("dict[str, Any]", record.data)
+    _recorded(stream, "inv-1", fetch_id, data["rule"], provenance_from_wire(data["provenance"]) or ResultProvenance("unknown", "first_party", ()))
+    label = own_work_label(stream.events, ENGINE, tool_names={**NAMES, fetch_id: "knowledgegraph__fetch_record"})
+    assert (label.complete, {s.record_id for s in label.sources}) == (True, {"rec-1"})
+
+
+async def test_wp96_late_6_a_late_tool_the_stamp_cannot_declare_runs_and_is_logged_once_when_admitted(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from app.harness.assembly.assembler import late_effect
+    from harness_core.logs import HarnessLog
+
+    registry = _late_registry()
+    log = HarnessLog.named("tests.wp96.late")
+    # A journal that keeps no provenance records never stamps a result: the gap is still logged, at admission.
+    port = RegistryToolPort(
+        registry, {}, provenance=ProvenanceStamp({}, journal=False, log=log),
+        late=lambda name: late_effect(registry, name), log=log,
+    )
+    with caplog.at_level("WARNING"):
+        for n in (1, 2):
+            done = await port.execute(
+                ToolCall(id=f"c{n}", name="knowledgegraph__fetch_record", arguments={"record_ids": "rec-1"}), _CTX
+            )
+            assert done.status == "ok"
+    assert caplog.text.count("tools.provenance_undeclared") == 1

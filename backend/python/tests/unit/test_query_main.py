@@ -1,6 +1,7 @@
 """Unit tests for app.query_main — Query service FastAPI entrypoint."""
 
 import asyncio
+import gc
 import json
 import logging
 from collections.abc import Awaitable, Callable, Iterator
@@ -19,6 +20,16 @@ from tests.support.host_header import POISONED_HOSTS, request_with_host
 @pytest.fixture(autouse=True)
 def _no_inherited_worker_healthcheck_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("UVICORN_WORKER_HEALTHCHECK_TIMEOUT_SECONDS", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _gc_left_as_found() -> Iterator[MagicMock]:
+    """The lifespan freezes the process's heap for good and sets the collector's thresholds: a test worker's heap stays collectable and its
+    thresholds as they were."""
+    was = gc.get_threshold()
+    with patch("app.query_main.freeze_startup_heap") as freeze:
+        yield freeze
+    gc.set_threshold(*was)
 
 
 
@@ -579,6 +590,34 @@ class TestLifespan:
         assert cancelled == [True]
         assert org_lists == [[]]
 
+    async def test_shutdown_stops_the_role_carrier_backfill_worker(self) -> None:
+        from types import SimpleNamespace
+
+        from app.query_main import lifespan
+
+        mock_container = _make_container()
+        mock_container._graph_provider = _make_graph_provider(orgs=[])
+        mock_container.retrieval_service = AsyncMock(return_value=AsyncMock())
+        mock_registry = MagicMock()
+        mock_registry.list_toolsets.return_value = []
+        mock_config_service = MagicMock()
+        mock_config_service.close = AsyncMock()
+        mock_container.config_service.return_value = mock_config_service
+        stopped = AsyncMock()
+        app = MagicMock()
+        app.state = SimpleNamespace()
+        with (
+            patch("app.query_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container),
+            patch("app.query_main.start_kafka_consumers", new_callable=AsyncMock, return_value=[]),
+            patch("app.query_main.stop_kafka_consumers", new_callable=AsyncMock),
+            patch("app.query_main.container", mock_container),
+            patch("app.agents.registry.toolset_registry.get_toolset_registry", return_value=mock_registry),
+            patch("app.modules.retrieval.record_query.role_carriers.stop_role_carrier_backfills", stopped),
+        ):
+            async with lifespan(app):
+                stopped.assert_not_awaited()
+        stopped.assert_awaited_once()
+
     async def test_startup_graph_provider_fallback(self):
         """When _graph_provider is not set, lifespan falls back to await graph_provider()."""
         from app.query_main import lifespan
@@ -754,6 +793,14 @@ class TestAuthenticateRequests:
         inner = _InnerApp()
         with patch("app.query_main.authMiddleware", new_callable=AsyncMock) as auth:
             sent = await _run_asgi(self._middleware(inner), _http_scope("/health"))
+        auth.assert_not_awaited()
+        assert len(inner.calls) == 1 and sent[0]["status"] == 200
+
+    async def test_every_path_under_the_harness_prefix_skips_auth(self) -> None:
+        """The harness routes check the worker credential themselves."""
+        inner = _InnerApp()
+        with patch("app.query_main.authMiddleware", new_callable=AsyncMock) as auth:
+            sent = await _run_asgi(self._middleware(inner), _http_scope("/api/v1/harness/x"))
         auth.assert_not_awaited()
         assert len(inner.calls) == 1 and sent[0]["status"] == 200
 
@@ -1041,7 +1088,7 @@ class TestRun:
         """run() execs the uvicorn CLI when workers>1, which REPLACES the pytest
         process. A stray WEB_CONCURRENCY in the environment is enough to reach that
         path, so no test here is allowed near the real call."""
-        with patch("app.query_main.os.execvp") as m:
+        with patch("app.utils.uvicorn_launcher.os.execvp") as m:
             yield m
 
     def test_run_calls_uvicorn(self):
@@ -1055,7 +1102,7 @@ class TestRun:
         env.pop("WEB_CONCURRENCY", None)
 
         with (
-            patch("app.query_main.uvicorn.run") as mock_uvicorn,
+            patch("app.utils.uvicorn_launcher.uvicorn.run") as mock_uvicorn,
             patch.dict("os.environ", env, clear=True),
         ):
             run(host="127.0.0.1", port=9000, reload=False)
@@ -1082,7 +1129,7 @@ class TestRun:
         env.pop("WEB_CONCURRENCY", None)
 
         with (
-            patch("app.query_main.uvicorn.run") as mock_uvicorn,
+            patch("app.utils.uvicorn_launcher.uvicorn.run") as mock_uvicorn,
             patch.dict("os.environ", env, clear=True),
         ):
             run()
@@ -1104,7 +1151,7 @@ class TestRunWorkersWarning:
 
     @pytest.fixture(autouse=True)
     def _never_really_exec(self):
-        with patch("app.query_main.os.execvp") as m:
+        with patch("app.utils.uvicorn_launcher.os.execvp") as m:
             yield m
 
     def test_workers_gt_one_with_reload_warns(self) -> None:
@@ -1114,7 +1161,7 @@ class TestRunWorkersWarning:
         from app.query_main import run
 
         with (
-            patch("app.query_main.uvicorn.run") as mock_uvicorn,
+            patch("app.utils.uvicorn_launcher.uvicorn.run") as mock_uvicorn,
             patch.dict("os.environ", {"QUERY_UVICORN_WORKERS": "4"}),
         ):
             with warnings.catch_warnings(record=True) as w:
@@ -1143,8 +1190,8 @@ class TestRunWorkersWarning:
         from app.query_main import run
 
         with (
-            patch("app.query_main.uvicorn.run") as mock_uvicorn,
-            patch("app.query_main.os.execvp", side_effect=OSError("boom")),
+            patch("app.utils.uvicorn_launcher.uvicorn.run") as mock_uvicorn,
+            patch("app.utils.uvicorn_launcher.os.execvp", side_effect=OSError("boom")),
             patch.dict("os.environ", {"QUERY_UVICORN_WORKERS": "4"}),
         ):
             run(reload=False)
@@ -1166,9 +1213,9 @@ class TestRunWorkersWarning:
         from app.query_main import run
 
         with (
-            patch("app.query_main.uvicorn.run") as mock_uvicorn,
-            patch("app.query_main.os.execvp") as mock_execvp,
-            patch("app.query_main.sys") as mock_sys,
+            patch("app.utils.uvicorn_launcher.uvicorn.run") as mock_uvicorn,
+            patch("app.utils.uvicorn_launcher.os.execvp") as mock_execvp,
+            patch("app.utils.uvicorn_launcher.sys") as mock_sys,
             patch.dict("os.environ", {"QUERY_UVICORN_WORKERS": "4"}),
         ):
             mock_sys.frozen = True
@@ -1187,8 +1234,8 @@ class TestRunWorkersWarning:
         from app.query_main import run
 
         with (
-            patch("app.query_main.uvicorn.run") as mock_uvicorn,
-            patch("app.query_main.os.execvp") as mock_execvp,
+            patch("app.utils.uvicorn_launcher.uvicorn.run") as mock_uvicorn,
+            patch("app.utils.uvicorn_launcher.os.execvp") as mock_execvp,
             patch.dict(
                 "os.environ",
                 {"QUERY_UVICORN_WORKERS": "4", "QUERY_UVICORN_EXECED": "1"},
@@ -1211,8 +1258,8 @@ class TestRunWorkersWarning:
         from app.query_main import run
 
         with (
-            patch("app.query_main.uvicorn.run") as mock_uvicorn,
-            patch("app.query_main.os.execvp") as mock_execvp,
+            patch("app.utils.uvicorn_launcher.uvicorn.run") as mock_uvicorn,
+            patch("app.utils.uvicorn_launcher.os.execvp") as mock_execvp,
             patch.dict("os.environ", {"QUERY_UVICORN_WORKERS": "4"}),
         ):
             run(reload=False)
@@ -1235,8 +1282,8 @@ class TestRunWorkersWarning:
         env.pop("WEB_CONCURRENCY", None)
 
         with (
-            patch("app.query_main.uvicorn.run") as mock_uvicorn,
-            patch("app.query_main.os.execvp") as mock_execvp,
+            patch("app.utils.uvicorn_launcher.uvicorn.run") as mock_uvicorn,
+            patch("app.utils.uvicorn_launcher.os.execvp") as mock_execvp,
             patch.dict("os.environ", env, clear=True),
         ):
             run(reload=False)
@@ -1253,8 +1300,8 @@ class TestRunWorkersWarning:
         from app.query_main import run
 
         with (
-            patch("app.query_main.uvicorn.run"),
-            patch("app.query_main.os.execvp"),
+            patch("app.utils.uvicorn_launcher.uvicorn.run"),
+            patch("app.utils.uvicorn_launcher.os.execvp"),
             patch.dict("os.environ", {"QUERY_UVICORN_WORKERS": "4"}),
         ):
             # reload forces the count back to 1; children must see 1, not 4.
@@ -1262,9 +1309,9 @@ class TestRunWorkersWarning:
             assert _os.environ["QUERY_UVICORN_WORKERS"] == "1"
 
         with (
-            patch("app.query_main.uvicorn.run"),
+            patch("app.utils.uvicorn_launcher.uvicorn.run"),
             # Without this the exec is real and replaces the test runner.
-            patch("app.query_main.os.execvp"),
+            patch("app.utils.uvicorn_launcher.os.execvp"),
             patch.dict("os.environ", {}, clear=False),
         ):
             run(workers=3, reload=False)
@@ -1323,7 +1370,7 @@ class TestRunWorkersWarning:
         env.pop("WEB_CONCURRENCY", None)
 
         with (
-            patch("app.query_main.uvicorn.run") as mock_uvicorn,
+            patch("app.utils.uvicorn_launcher.uvicorn.run") as mock_uvicorn,
             patch.dict("os.environ", env, clear=True),
         ):
             run(reload=False)

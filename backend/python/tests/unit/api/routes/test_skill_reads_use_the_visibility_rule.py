@@ -101,7 +101,7 @@ def test_the_store_and_the_agent_builder_use_the_one_rule() -> None:
     assert "allows" in {_callee(c) for c in _calls(_tree(graph_store.GraphSkillStore._sees))}
     for builder in (agent_routes._create_skill_edges, agent_routes._skills_as_the_caller_may_see_them):
         calls = _calls(_tree(builder))
-        assert "GraphSkillStore" in {_callee(c) for c in calls}
+        assert "skill_store" in {_callee(c) for c in calls}
         assert not {_callee(c) for c in calls} & set(PROVIDER_METHODS), f"{builder.__name__} reads the graph itself"
     assert "_sees" in {_callee(c) for c in _calls(_tree(graph_store.GraphSkillStore._get_org_doc))}
 

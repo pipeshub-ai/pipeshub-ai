@@ -29,7 +29,6 @@ export { takeSignInRefusal } from '@/lib/auth/sign-in-refusal';
 export { SignInNotices } from '@/app/(public)/components/sign-in-notices';
 export { AgentBuilder } from '@/app/(main)/agents/agent-builder/agent-builder';
 export { CreateAgentDialog } from '@/app/(main)/agents/components/create-agent-dialog';
-export { AgentSidebarListRow } from '@/app/(main)/chat/sidebar/agent-sidebar-list-row';
 export { ChatSidebarFooter } from '@/app/(main)/chat/sidebar/footer';
 export { AgentChatHeader } from '@/app/(main)/chat/components/agent-chat-header';
 export { OAuthAppSelector } from '@/app/(main)/workspace/connectors/components/authenticate-tab/oauth-app-selector';
@@ -43,6 +42,7 @@ export { McpManageAccess } from '@/app/(main)/workspace/mcp-servers/team/compone
 export { useUserPermission } from '@/lib/hooks/use-user-permission';
 export { PermissionLockIcon } from '@/app/components/ui/permission-lock-icon';
 export { PermissionDeniedDialog, usePermissionDeniedDialog } from '@/app/components/ui/permission-denied-dialog';
+export { useAgentRowShare } from '@/app/(main)/chat/sidebar/agent-row-share';
 export { InheritedConfigNotice } from '@/app/(main)/workspace/components/inherited-config-notice';
 export { KbListView } from '@/app/(main)/knowledge-base/components/kb-list-view';
 export { KbGridView } from '@/app/(main)/knowledge-base/components/kb-grid-view';
@@ -64,12 +64,19 @@ export { ChatMessageExtras } from '@/app/(main)/chat/components/message-area/mes
 // More of the thumbs-down popover, adding fields to the rating (OSS: nothing)
 export { FeedbackDislikeExtras } from '@/app/(main)/chat/components/message-area/feedback-dislike-extras';
 export type { FeedbackDislikeExtrasProps } from '@/app/(main)/chat/components/message-area/feedback-dislike-extras';
+// An extra chat filter panel tab and footer content, and the composer's pill row (OSS: none; the pills as they are)
+export { useFilterPanelExtraTab, FilterPanelFooterExtras, AgentPanelFooterExtras } from '@/app/(main)/chat/components/chat-panel/expansion-panels/filter-panel-extras';
+export type { FilterPanelExtraTab, FilterPanelExtrasProps } from '@/app/(main)/chat/components/chat-panel/expansion-panels/filter-panel-extras';
+export { SelectedFiltersRow } from '@/app/(main)/chat/components/selected-filters-row';
+export type { SelectedFiltersRowProps } from '@/app/(main)/chat/components/selected-filters-row';
 export { ConversationHeaderOverlay } from '@/app/(main)/chat/components/conversation-header-overlay';
 export { SearchResultsExtras } from '@/app/(main)/chat/components/search-results/search-results-extras';
 // Extra actions in the knowledge-base selection bar, and extras for uploading into a collection (OSS: none)
 export { KbSelectionActions } from '@/app/(main)/knowledge-base/components/kb-selection-actions';
 export { useKbUploadExtras } from '@/app/(main)/knowledge-base/hooks/use-kb-upload-extras';
 export { useKbListExtraColumns } from '@/app/(main)/knowledge-base/hooks/use-kb-list-extra-columns';
+export { useKbItemMenuExtras } from '@/app/(main)/knowledge-base/hooks/use-kb-item-menu-extras';
+export { useRecordDetailsExtras } from '@/app/(main)/record/hooks/use-record-details-extras';
 export { ConnectorOverviewExtras } from '@/app/(main)/workspace/connectors/components/instance-panel/connector-overview-extras';
 export { ConnectorConfigureExtras } from '@/app/(main)/workspace/connectors/components/configure-tab/connector-configure-extras';
 // Team connectors to warn about before setup: their data is searchable by the whole organization (OSS: no source permissions applied)
@@ -142,3 +149,21 @@ export { useSkillsPageAction } from '@/app/(main)/workspace/skills/personal/comp
 // Why agents can't use an imported skill, in an edition's own words for its review states (OSS: the card's own)
 export { skillReviewNoticeKey } from '@/app/(main)/workspace/skills/personal/components/skills-page-extras';
 export type { SkillsPageAction } from '@/app/(main)/workspace/skills/personal/components/skills-page-extras';
+
+// Fields a build adds to chat and search request bodies (OSS: none)
+export { requestExtras } from '@/lib/request/request-extras';
+
+// True while an edition's own filter chip is chosen: the composer then shows its pill strip even with no source selected (OSS: never)
+export { useHasExtraFilterChips, useRecordPickLock } from '@/app/(main)/chat/hooks/use-extra-filter-chips';
+
+// Chat extension points
+export { defaultChatExtension as chatExtension, defaultChatSlots as chatSlots } from '@/app/(main)/chat/chat-extension';
+
+// Notification panel and socket
+export { defaultNotificationExtension as notificationExtension } from '@/app/(main)/notifications/notification-extension';
+
+// Profile page sections
+export { ProfileExtraSections } from '@/app/(main)/workspace/profile/components/profile-extra-sections';
+
+// Agent builder
+export { defaultAgentBuilderExtension as agentBuilderExtension } from '@/app/(main)/agents/agent-builder/agent-builder-extension';
