@@ -181,6 +181,15 @@ def _matches(repo: CodeRepo, wanted: str) -> bool:
     return wanted in (name, repo.group_id.casefold()) or name.endswith("/" + wanted)
 
 
+def _folds_to(repo: CodeRepo, wanted: str) -> bool:
+    """`_matches` with names folded, so `django/django` finds `django__django`."""
+    connector, sep, rest = wanted.strip().partition(":")
+    if sep and connector.casefold() == repo.connector_name.casefold():
+        wanted = rest
+    key, name = _fold(wanted), _fold(repo.name)
+    return bool(key) and (name == key or name.endswith("/" + key))
+
+
 def repo_not_found_message(
     repo: str | None, record_id: str | None = None, suggestions: Sequence[str] = (),
 ) -> str:
@@ -243,15 +252,22 @@ async def matching_code_repos(
 ) -> list[CodeRepo]:
     """The readable repos *repo* names: ``owner/name``, ``name`` or ``<connector>:owner/name``.
 
-    An exact name wins over suffix matches; a blank name matches nothing.
+    An exact name wins over suffix matches; a blank name matches nothing. With no match, a name
+    that folds (``django/django`` -> ``django__django``) to exactly one readable repo is that repo.
     """
     if not (repo or "").strip():
         return []
     # Only the repos the name picks pay for an access check.
-    named = [r for r in await _candidates(graph_provider, org_id, user_id) if _matches(r, repo)]
+    candidates = await _candidates(graph_provider, org_id, user_id)
+    named = [r for r in candidates if _matches(r, repo)]
     matches = await _keep_readable(graph_provider, org_id, user_id, named)
     exact = [r for r in matches if r.name.casefold() == repo.strip().strip("/").casefold()]
-    return exact or matches
+    if exact or matches:
+        return exact or matches
+    # A folded name is a guess, so it answers only when it picks exactly one readable repo.
+    folded = [r for r in candidates if _folds_to(r, repo)]
+    folded = await _keep_readable(graph_provider, org_id, user_id, folded)
+    return folded if len(folded) == 1 else []
 
 
 async def resolve_code_repo(

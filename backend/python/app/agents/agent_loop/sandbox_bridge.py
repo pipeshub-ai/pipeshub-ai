@@ -48,6 +48,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -65,9 +66,14 @@ from app.agent_loop_lib.hooks.middleware.context import (
 )
 from app.agent_loop_lib.sandbox.coding.base import CodingSandboxBackend, SandboxContext
 from app.agent_loop_lib.sandbox.coding.output_limits import ExtractLimits
-from app.agent_loop_lib.sandbox.coding.registry import build_default_registry
+from app.agent_loop_lib.sandbox.coding.registry import (
+    BackendHealth,
+    SandboxBackendFactory,
+    build_default_registry,
+)
 from app.agent_loop_lib.sandbox.coding.settings import (
     EnvSandboxSettingsLoader,
+    SandboxUnavailableError,
     SharedSandboxConfig,
 )
 from app.agent_loop_lib.sandbox.governor import get_default_governor
@@ -252,6 +258,28 @@ def _slot_wait_notice(ctx: "AgentContext | None") -> "Callable[..., Awaitable[No
     return notice
 
 
+# A backend's health probe (Docker: a daemon ping) is cached this long per process, so a
+# chat turn does not pay for it and a daemon that comes back is offered again within it.
+_HEALTH_TTL_S = 30.0
+_HEALTH_TIMEOUT_S = 3.0
+_health_cache: dict[str, tuple[float, BackendHealth]] = {}
+
+
+async def _backend_health(factory: SandboxBackendFactory) -> BackendHealth:
+    """``factory.health_check()``, cached for ``_HEALTH_TTL_S`` and bounded by ``_HEALTH_TIMEOUT_S``."""
+    cached = _health_cache.get(factory.backend_name)
+    if cached is not None and time.monotonic() - cached[0] < _HEALTH_TTL_S:
+        return cached[1]
+    try:
+        health = await asyncio.wait_for(factory.health_check(), _HEALTH_TIMEOUT_S)
+    except TimeoutError:
+        health = BackendHealth(available=False, reason=f"health check took over {_HEALTH_TIMEOUT_S:g}s")
+    if not health.available:
+        logger.warning("Coding sandbox backend %r unavailable: %s", factory.backend_name, health.reason)
+    _health_cache[factory.backend_name] = (time.monotonic(), health)
+    return health
+
+
 async def build_coding_sandbox_manager(
     *,
     max_concurrent: int | None = None,
@@ -260,6 +288,7 @@ async def build_coding_sandbox_manager(
     ctx: "AgentContext | None" = None,
     run_id: str | None = None,
     attempt_id: str | None = None,
+    require_healthy: bool = False,
 ) -> SandboxManager:
     """Create a fresh, per-request ``SandboxManager`` for the configured
     coding-sandbox backend.
@@ -284,6 +313,8 @@ async def build_coding_sandbox_manager(
     ``install_packages`` call (of this agent or any sub-agent sharing the
     manager) is interrupted when it is set.
     ``run_id``/``attempt_id`` (a durable run's) label it for the run sweeper's reap.
+    ``require_healthy`` raises ``SandboxUnavailableError`` when the backend's cached health
+    probe fails (e.g. Docker unreachable), so the caller can leave ``run_code`` out.
     """
     sandbox_ctx = SandboxContext(
         org_id=ctx.org_id if ctx else None,
@@ -356,6 +387,12 @@ async def build_coding_sandbox_manager(
     # substituting a different (and ungoverned) manager would turn a clear
     # startup error into a confusing failure mid-conversation.
     factory = registry.get(settings.backend)
+    if require_healthy:
+        health = await _backend_health(factory)
+        if not health.available:
+            raise SandboxUnavailableError(
+                f"Coding sandbox backend {settings.backend!r} is unavailable: {health.reason}"
+            )
 
     manager.register_backend(
         SandboxType.CODING,

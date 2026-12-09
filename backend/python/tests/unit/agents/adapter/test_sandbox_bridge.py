@@ -192,6 +192,52 @@ class TestBuildCodingSandboxManager:
         # common packages.
         assert backend._image_node_modules == "/home/sandbox/node_modules"
 
+    async def test_an_unreachable_docker_daemon_is_unavailable_and_pinged_once(self, monkeypatch) -> None:
+        """No `run_code` to offer when Docker cannot answer; the ping is cached, not paid per turn."""
+        from app.agents.agent_loop import sandbox_bridge
+
+        monkeypatch.setenv("SANDBOX_MODE", "docker")
+        monkeypatch.setattr(sandbox_bridge, "_health_cache", {})
+        ping = AsyncMock(return_value=False)
+        provider = MagicMock(ping=ping)
+        monkeypatch.setattr(
+            "app.agent_loop_lib.sandbox.coding.docker_client.get_default_provider", lambda: provider,
+        )
+        for _ in range(2):
+            with pytest.raises(SandboxUnavailableError, match="docker daemon unreachable"):
+                await build_coding_sandbox_manager(require_healthy=True)
+        assert ping.await_count == 1
+        # Callers that do not ask (a durable run, the tests above) still build it.
+        await build_coding_sandbox_manager()
+
+    async def test_a_hung_health_probe_times_out_as_unavailable(self, monkeypatch) -> None:
+        from app.agent_loop_lib.sandbox.coding.factories.docker import (
+            DockerCodingSandboxFactory,
+        )
+        from app.agents.agent_loop import sandbox_bridge
+
+        monkeypatch.setenv("SANDBOX_MODE", "docker")
+        monkeypatch.setattr(sandbox_bridge, "_health_cache", {})
+        monkeypatch.setattr(sandbox_bridge, "_HEALTH_TIMEOUT_S", 0.01)
+
+        async def hang(self) -> None:
+            await asyncio.sleep(10)
+
+        monkeypatch.setattr(DockerCodingSandboxFactory, "health_check", hang)
+        with pytest.raises(SandboxUnavailableError, match="health check took over"):
+            await build_coding_sandbox_manager(require_healthy=True)
+
+    async def test_a_reachable_docker_daemon_builds_the_manager(self, monkeypatch) -> None:
+        from app.agents.agent_loop import sandbox_bridge
+
+        monkeypatch.setenv("SANDBOX_MODE", "docker")
+        monkeypatch.setattr(sandbox_bridge, "_health_cache", {})
+        provider = MagicMock(ping=AsyncMock(return_value=True), ensure_image=AsyncMock(return_value=True))
+        monkeypatch.setattr(
+            "app.agent_loop_lib.sandbox.coding.docker_client.get_default_provider", lambda: provider,
+        )
+        assert isinstance(await build_coding_sandbox_manager(require_healthy=True), SandboxManager)
+
     async def test_limits_are_applied_to_registered_factory(self, monkeypatch) -> None:
         monkeypatch.setenv("SANDBOX_MODE", "local")
         monkeypatch.setenv("SANDBOX_ALLOW_LOCAL", "true")
