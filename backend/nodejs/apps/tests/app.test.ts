@@ -1,6 +1,14 @@
 import { editionBoot } from '../src/config';
+import {
+  resetSessionEndReplay,
+  stopSessionEndReplay,
+} from '../src/libs/utils/session-end-replay';
 import { setSeatGuard } from '../src/libs/edition/seat-guard';
 import { setSignInGate } from '../src/libs/edition/sign-in-gate';
+import { recordOrgHarnessReader } from '../src/modules/agent-harness/config';
+import { installOrgLifecycleService } from '../src/modules/user_management/services/org-lifecycle.service';
+import { installOrgEraser } from '../src/modules/user_management/janitor/org-purge.task';
+import { installOrgEraseHooks } from '../src/libs/services/org-erase/hooks';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -424,13 +432,23 @@ describe('Application', () => {
     // A started dispatcher polls the outbox every 2 s for the rest of the worker's life and would
     // claim the rows of a later real-Mongo test file in the same mocha worker.
     sandbox.stub(OutboxDispatcher.prototype, 'start');
+    // start() begins the rewrite of session-end records, which polls the store for the rest of the worker's life; it may start
+    // again for each case and is stopped after it.
+    resetSessionEndReplay();
   });
 
   afterEach(() => {
+    stopSessionEndReplay();
     sandbox.restore();
     // initialize() installs the edition's seat and sign-in gates; later tests in this worker expect the no-op ones.
     setSeatGuard();
     setSignInGate();
+    // and the per-org harness reader and the org erase services, which reach the live stores; later tests in this
+    // worker expect none
+    recordOrgHarnessReader(null);
+    installOrgLifecycleService(null);
+    installOrgEraser(null);
+    installOrgEraseHooks(null);
   });
 
   // =========================================================================
@@ -1369,6 +1387,27 @@ describe('Application', () => {
       expect(isShuttingDown()).to.equal(true);
     });
 
+    it('waits at most as long for the session-end rewrite still doing I/O, then goes on', async () => {
+      (app as any).notificationContainer = new Container();
+      process.env.SHUTDOWN_DRAIN_MS = '240000';
+      (app as any).sessionEndReplay = new Promise<void>(() => undefined);
+      const clock = sandbox.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      let done = false;
+      const stopping = app.stop().then(() => { done = true; });
+      await clock.tickAsync(9_999);
+      expect(done, 'still waiting for the rewrite').to.equal(false);
+      await clock.tickAsync(1);
+      await stopping;
+      expect(done).to.equal(true);
+    });
+
+    it('does not fail the shutdown when the session-end rewrite rejects', async () => {
+      (app as any).notificationContainer = new Container();
+      (app as any).sessionEndReplay = Promise.reject(new Error('late failure'));
+      await app.stop();
+      expect(isShuttingDown()).to.equal(true);
+    });
+
     it('does not wait for the drain when no answer is running', async () => {
       (app as any).notificationContainer = new Container();
       process.env.SHUTDOWN_DRAIN_MS = '60000';
@@ -2026,6 +2065,89 @@ describe('Application', () => {
       expect(slackIdx).to.be.greaterThan(-1);
       expect(jsonIdx).to.be.greaterThan(-1);
       expect(slackIdx).to.be.lessThan(jsonIdx);
+    });
+  });
+
+  // =========================================================================
+  // GET /api/v1/health/live — liveness, no I/O, ahead of the rate limiter
+  // =========================================================================
+  describe('liveness route', () => {
+    const servers: http.Server[] = [];
+
+    afterEach(async () => {
+      await Promise.all(
+        servers.splice(0).map(
+          (server) => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }),
+        ),
+      );
+    });
+
+    async function serve(maxRequestsPerMinute: number, deepHandler: express.RequestHandler): Promise<string> {
+      const config = createMockAppConfig();
+      config.maxRequestsPerMinute = maxRequestsPerMinute;
+      sandbox.stub(appConfigModule, 'loadAppConfig').resolves(config);
+      sandbox.stub(cmConfigModule, 'loadConfigurationManagerConfig').returns(createMockCmConfig());
+      sandbox.stub(messageBrokerModule, 'ensureMessageTopicsExist').resolves();
+      sandbox.stub(oauthProviderModule, 'registerOAuthTokenService');
+      stubAllContainers(sandbox);
+      const deep = express.Router();
+      deep.get('/', deepHandler);
+      (healthRoutes.createHealthRouter as sinon.SinonStub).returns(deep);
+      const application = new Application();
+      await application.initialize();
+      const expressApp = (application as unknown as { app: express.Express }).app;
+      const server = http.createServer((req, res) => { expressApp(req, res); });
+      servers.push(server);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    }
+
+    const hang: express.RequestHandler = () => {
+      // The stores and the connector never answer: the deep check never ends.
+    };
+
+    it('answers while the stores and connector hang', async () => {
+      const origin = await serve(1000, hang);
+
+      // Control: the deep route is the one that waits.
+      const deepStarted = Date.now();
+      const deep = await fetch(`${origin}/api/v1/health`, { signal: AbortSignal.timeout(1500) }).then(
+        () => 'answered',
+        () => 'timed out',
+      );
+      expect(deep).to.equal('timed out');
+      expect(Date.now() - deepStarted).to.be.at.least(1400);
+
+      const started = Date.now();
+      const res = await fetch(`${origin}/api/v1/health/live`, { signal: AbortSignal.timeout(5000) });
+      expect(Date.now() - started).to.be.lessThan(1000);
+      expect(res.status).to.equal(200);
+      expect(await res.json()).to.deep.equal({ status: 'alive' });
+    });
+
+    it('is not rate limited', async () => {
+      const origin = await serve(2, (_req, res) => { res.json({ status: 'healthy' }); });
+
+      // Control: a limited route returns 429 once the limit is spent.
+      const deepStatuses: number[] = [];
+      for (let i = 0; i < 4; i++) deepStatuses.push((await fetch(`${origin}/api/v1/health`)).status);
+      expect(deepStatuses).to.include(429);
+
+      for (let i = 0; i < 10; i++) {
+        const res = await fetch(`${origin}/api/v1/health/live`);
+        expect(res.status, `request ${i + 1}`).to.equal(200);
+        await res.text();
+      }
+    });
+
+    it('renders the same answer to a caller that sends a token or none', async () => {
+      const origin = await serve(1000, hang);
+      for (const headers of [{}, { authorization: 'Bearer not-a-token' }] as Array<Record<string, string>>) {
+        const res = await fetch(`${origin}/api/v1/health/live`, { headers });
+        expect(res.status).to.equal(200);
+        expect(res.headers.get('content-type')).to.match(/application\/json/);
+        expect(await res.json()).to.deep.equal({ status: 'alive' });
+      }
     });
   });
 });

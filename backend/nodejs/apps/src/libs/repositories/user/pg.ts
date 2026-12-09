@@ -968,6 +968,32 @@ export class PgUserRepository implements UserRepository, Importable {
     return updated;
   }
 
+  async listRemovedSincePage(
+    orgId: string,
+    since: Date,
+    after: string | null,
+    limit: number,
+  ): Promise<{
+    rows: Array<{ id: string; removedAt: Date }>;
+    next: string | null;
+  }> {
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      // users_removed_by_time: this organisation's removed rows, by change time.
+      const { rows } = await k.query<{ id: string; updated_at: Date }>(
+        `/* pipeshub:identity.user_removed_since_page */ SELECT u.id, u.updated_at FROM identity.users u
+          WHERE u.org_id = $1 AND u.is_deleted AND u.updated_at >= $2 AND ($3::text IS NULL OR u.id > $3::text)
+          ORDER BY u.id LIMIT $4`,
+        [k.orgId, since, after, limit],
+      );
+      return {
+        rows: rows.map((r) => ({ id: r.id, removedAt: r.updated_at })),
+        next:
+          rows.length === limit ? (rows[rows.length - 1]?.id ?? null) : null,
+      };
+    });
+  }
+
   async markDeleted(
     orgId: string,
     id: string,
@@ -1292,8 +1318,12 @@ export class PgUserRepository implements UserRepository, Importable {
     });
   }
 
-  async changeEmail(id: string, email: string): Promise<UserDto | null> {
-    return this.moveAddress(id, email);
+  async changeEmail(
+    id: string,
+    email: string,
+    extra?: { onlyLive?: boolean },
+  ): Promise<UserDto | null> {
+    return this.moveAddress(id, email, extra?.onlyLive === true);
   }
 
   async correctEmail(id: string, email: string): Promise<void> {
@@ -1302,10 +1332,12 @@ export class PgUserRepository implements UserRepository, Importable {
 
   /**
    * Moves the account's address. A taken address is the unique key of (organisation, address) refusing the update.
+   * With `onlyLive` a removed account is left as it is; the row lock orders this against a concurrent removal.
    */
   private async moveAddress(
     id: string,
     email: string,
+    onlyLive = false,
   ): Promise<UserDto | null> {
     const oid = oidOf(id);
     if (oid === undefined) return null;
@@ -1316,7 +1348,7 @@ export class PgUserRepository implements UserRepository, Importable {
         [k.orgId, oid],
       );
       const row = cur.rows[0];
-      if (!row) return null;
+      if (!row || (onlyLive && row.is_deleted)) return null;
       rule(row.kind, row.role, next);
       const { rows } = await k.query<UserRow>(
         `/* pipeshub:identity.user_set_email */ UPDATE identity.users u SET email = $3, updated_at = $4 WHERE u.org_id = $1 AND u.id = $2::text RETURNING ${COLS}`,

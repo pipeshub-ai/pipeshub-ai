@@ -305,7 +305,7 @@
       "properties": {
         "workspaceId": {
           "type": "string",
-          "pattern": "^ws:\\S+:fork:\\S+$",
+          "pattern": "^ws:[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+:fork:[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$",
           "maxLength": 512,
           "description": "The child's own workspace: a fork of its parent's, the only workspace it may write."
         },
@@ -319,7 +319,7 @@
           "properties": {
             "workspaceId": {
               "type": "string",
-              "pattern": "^ws:\\S+$",
+              "pattern": "^ws:[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$",
               "maxLength": 512,
               "description": "The parent's workspace the fork was taken from, and that its changes merge back into."
             },
@@ -499,7 +499,7 @@
         "url": {
           "type": "string",
           "maxLength": 2048,
-          "pattern": "^https://[^/@?#\\s]+/[^?#@\\s]+$",
+          "pattern": "^https://[^/@?#\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+/[^?#@\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$",
           "description": "The repository's https URL, without credentials (https://github.com/owner/name)."
         },
         "baseRef": {
@@ -675,7 +675,7 @@
             "type": "string",
             "minLength": 2,
             "maxLength": 256,
-            "pattern": "^/\\S+$"
+            "pattern": "^/[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$"
           },
           "description": "Absolute folders outside the workspace the setup fills: what the post-setup snapshot keeps. Empty: no snapshot, the setup runs in every session."
         },

@@ -263,6 +263,53 @@ async def test_a_listing_counts_past_its_cap_from_the_counters_and_only_what_the
     assert filtered["total"] == 4 and filtered["totalCapped"] is True
 
 
+async def _hider(p, db, org: str, filled: bool) -> None:
+    """A group of the connector that hides its children, which ``u1`` is granted nothing on. ``filled``: it holds ``hx``, a record ``u1`` cannot read, and ``hr``, one ``u1`` could
+    read by the grant it inherits from ``g1`` (the counters count it with the rest of its class) but that the group hides."""
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "hid", "groupName": "Hider", "connectorId": "app1", "orgId": org, "hideChildren": True}], "recordGroups")
+        if filled:
+            await p.batch_upsert_nodes([{"_key": k, "recordName": k.upper(), "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR"} for k in ("hx", "hr")], "records")
+            await p.batch_create_edges([edge(k, "records", "hid", "recordGroups") for k in ("hx", "hr")], "belongsTo")
+            await p.batch_create_edges([edge("hid", "recordGroups", k, "records", relationshipType="PARENT_CHILD") for k in ("hx", "hr")], "nodeRelations")
+            await p.batch_create_edges([edge("hr", "records", "g1", "recordGroups")], "inheritPermissions")
+    await flip(db, org)
+
+
+SCENARIOS = {
+    "type": {"filters": {"node_types": ["record"]}}, "date": {"filters": {"updated_at": {"lte": 2**40}}}, "search": {"filters": {"search_query": "R000"}},
+    "start": {"start_id": "g1", "start_type": "recordGroup"}, "start_page_2": {"start_id": "g1", "start_type": "recordGroup", "page": 2},
+}      # not the unfiltered first page and page 2: their total still says whether a hiding group has a row (follow-up R1-1, notes/author-filter/followups)
+
+
+async def _scenario_page(p, org: str, name: str) -> dict:
+    kw = dict(SCENARIOS[name])
+    if kw.pop("page", None) == 2:      # the page after the first one's last row
+        first = await _page(p, org, "u1", **kw)
+        kw["after"] = {k: first["rows"][-1][k] for k in ("nullRank", "sortKey", "id")}
+    return await _page(p, org, "u1", **kw)
+
+
+@pytest.mark.parametrize("scenario", list(SCENARIOS))
+async def test_a_total_does_not_say_whether_a_group_the_viewer_cannot_read_hides_something(pg_db, monkeypatch, scenario: str) -> None:
+    """Two connectors alike for ``u1`` (12 records and the group it reads, more than the cap): in one an unreadable group that hides its children is empty, in the other it holds a
+    record ``u1`` cannot read and one it could, which the group hides. The total, its counts and whether it is capped are the same in both, for each filtered or scoped request (the unfiltered total is a follow-up). A flatten
+    below a start is counted by its own rows, never from the connector's counters (the group's 12 records, past the cap: a lower bound of 4, never the connector's 13)."""
+    monkeypatch.setattr(kh_listing, "COUNT_CAP", 4)
+    monkeypatch.delenv("PG_KG_COUNTERS", raising=False)
+    answers = []
+    for filled in (False, True):
+        p, org = prov(pg_db), new_org()
+        await _group_world(p, pg_db, org, 12)
+        await _hider(p, pg_db, org, filled)
+        await counts.run(pg_db, org)
+        page = await _scenario_page(p, org, scenario)
+        answers.append((page["total"], page["counts"], bool(page.get("totalCapped"))))
+    assert answers[0] == answers[1], answers
+    if scenario.startswith("start"):
+        assert answers[0][0] <= 12 and answers[0][2] is True, answers
+
+
 async def _own_records(p, org: str, n: int) -> list[str]:
     """``n`` records of the connector outside the group, each granted to ``u1`` alone: their rows need their own grant, so the scan counts them, never the counters."""
     ids = [f"o{i:04d}" for i in range(n)]

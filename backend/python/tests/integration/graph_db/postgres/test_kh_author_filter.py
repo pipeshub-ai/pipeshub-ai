@@ -154,3 +154,20 @@ async def test_author_ids_with_a_search_the_name_read_gives_up_on(kit: cases.Kit
     monkeypatch.setattr(kh_listing, "NAME_HITS_MAX", 0)
     got = sorted(await cases.listing(kit, "arjun", author_ids=[kit.id(author)], sort_by="updatedAt", q="q"))
     assert got == ([] if author == "sam" else ["Q1", "Q2", "Q3", "Q4", "Q5"]), got
+
+
+async def test_author_ids_with_a_search_the_name_read_gives_up_on_read_the_search_as_a_condition(kit: cases.Kit, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rows come out the same whether the search is a window's mark or a condition of the keyed read (the first test above cannot tell them apart), so the path is pinned:
+    with the Author scope read by its keys, no window carries the search as a mark (``mark`` None), and the author's matches of "1" (not F1, K1, X1) are listed."""
+    await cases.load(kit)
+    monkeypatch.setattr(kh_listing, "NAME_HITS_MAX", 0)
+    marks: list[object] = []
+    real = kh_listing.kgl.page_sql
+
+    def spy(*args: object, **kw: object) -> str:
+        marks.append(kw.get("mark"))
+        return real(*args, **kw)
+    monkeypatch.setattr(kh_listing.kgl, "page_sql", spy)
+    got = sorted(await cases.listing(kit, "arjun", author_ids=[kit.id("priya")], sort_by="updatedAt", q="1"))
+    assert got == ["C1", "P1", "Q1"], got
+    assert marks and all(m is None for m in marks), marks

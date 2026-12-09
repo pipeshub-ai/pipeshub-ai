@@ -77,8 +77,10 @@ export const ANSWER_UNCONFIRMED = {
   redacted: true,
   reason: 'access_check_unavailable',
 } as const;
-const ANSWER_LOST_TEXT = 'This answer used content you can no longer access.';
-const ANSWER_UNCONFIRMED_TEXT = "We couldn't confirm your access. Try again.";
+const ANSWER_LOST_TEXT =
+  "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.";
+const ANSWER_UNCONFIRMED_TEXT =
+  "We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.";
 // One request asks for every record id of a read, up to this many: the query service resolves the
 // reader and their grants once and splits the ids itself.
 export const ACCESS_CHECK_BATCH = 10_000;

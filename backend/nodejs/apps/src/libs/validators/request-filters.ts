@@ -155,7 +155,7 @@ const entityFiltersSchema = z
   .strict();
 
 /** Most ids one request may select, across every filter key. */
-const MAX_FILTER_IDS = 200;
+export const MAX_FILTER_IDS = 200;
 
 const MAX_PEOPLE_CLAUSES = 5;
 const MAX_CLAUSE_ENTRIES = 20;

@@ -333,6 +333,71 @@ describe('Knowledge Base Controller', () => {
         expect(JSON.stringify(refused.error?.issues)).not.to.include(bad)
       }
     })
+
+    describe('with a read service', () => {
+      const READ = 'http://localhost:8089'
+      const refused = (): Error =>
+        new TypeError('fetch failed', { cause: Object.assign(new Error('connect'), { code: 'ECONNREFUSED' }) })
+      const run = async (query: Record<string, unknown> = {}, params: Record<string, string> = {}) => {
+        const res = createMockResponse()
+        const next = createMockNext()
+        const req = createMockRequest({ query, params })
+        await getKnowledgeHubNodes({ ...createMockAppConfig(), khReadBackend: READ })(req, res, next)
+        return { req, res, next }
+      }
+
+      it('sends the read to the read service, headers and query unchanged, in one attempt', async () => {
+        const execStub = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({ statusCode: 200, data: { items: [] } })
+
+        const { req, res } = await run({ q: 'plan', limit: '5', flattened: 'false' }, { parentType: 'app', parentId: 'kb 1' })
+
+        expect(execStub.calledOnce).to.be.true
+        expect(execStub.firstCall.args[0]).to.equal(
+          `${READ}/api/v1/knowledge-hub/nodes/app/kb%201?limit=5&q=plan&flattened=false`,
+        )
+        expect(execStub.firstCall.args[2]).to.equal(req.headers)
+        expect(execStub.firstCall.args[4]).to.deep.equal({ timeoutMs: KNOWLEDGE_HUB_NODES_TIMEOUT_MS, retries: 1 })
+        expect(res.status.calledWith(200)).to.be.true
+      })
+
+      it('reads from the connector service once when the read service refuses the connection', async () => {
+        const execStub = sinon.stub(connectorUtils, 'executeConnectorCommand')
+        execStub.onFirstCall().rejects(refused())
+        execStub.onSecondCall().resolves({ statusCode: 200, data: { items: [] } })
+
+        const { res, next } = await run({ limit: '5' })
+
+        expect(execStub.calledTwice).to.be.true
+        expect(execStub.secondCall.args[0]).to.equal('http://localhost:8088/api/v1/knowledge-hub/nodes?limit=5')
+        expect(execStub.secondCall.args[4]).to.deep.equal({ timeoutMs: KNOWLEDGE_HUB_NODES_TIMEOUT_MS })
+        expect(res.status.calledWith(200)).to.be.true
+        expect(next.called).to.be.false
+      })
+
+      it('does not send it again on a 5xx', async () => {
+        const execStub = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({ statusCode: 503, data: { detail: 'busy' } })
+
+        const { next } = await run()
+
+        expect(execStub.calledOnce).to.be.true
+        expect(next.calledOnce).to.be.true
+      })
+
+      it('does not send it again on a timeout or another transport error', async () => {
+        for (const error of [
+          Object.assign(new Error('timed out'), { name: 'TimeoutError' }),
+          new TypeError('fetch failed', { cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }) }),
+        ]) {
+          const execStub = sinon.stub(connectorUtils, 'executeConnectorCommand').rejects(error)
+
+          const { next } = await run()
+
+          expect(execStub.calledOnce).to.be.true
+          expect(next.calledOnce).to.be.true
+          execStub.restore()
+        }
+      })
+    })
   })
 
   // -----------------------------------------------------------------------

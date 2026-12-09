@@ -21,7 +21,9 @@ def _make_connected_qdrant():
     svc = QdrantService(
         QdrantConfig("localhost", 6333, "", True, False, 180)
     )
-    svc.client = AsyncMock()
+    from tests.support.qdrant_writes import completed_client
+
+    svc.client = completed_client()
     return svc
 
 

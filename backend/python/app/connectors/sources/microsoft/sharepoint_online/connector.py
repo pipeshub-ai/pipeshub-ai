@@ -117,6 +117,7 @@ from app.connectors.sources.microsoft.common.graph_people import source_person
 from app.connectors.sources.microsoft.common.msgraph_client import (
     MSGraphClient,
     RecordUpdate,
+    list_deleted_users,
 )
 from app.connectors.sources.microsoft.common.sharepoint_permission_scope import (
     SHAREPOINT_REST_HEADERS,
@@ -798,6 +799,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         self.user_sync_point = _create_sync_point(SyncDataPointType.USERS)
         self.user_group_sync_point = _create_sync_point(SyncDataPointType.GROUPS)
         self.connector_id = connector_id
+        self.source_accounts = data_entities_processor.source_accounts(
+            connector_id, deleted_users=lambda: list_deleted_users(self.client)
+        )
 
         self.filters = {"exclude_onedrive_sites": True, "exclude_pages": True, "exclude_lists": True, "exclude_document_libraries": False}
         # Batch processing configuration
@@ -3925,9 +3929,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
     async def _withdraw_unlisted_app_users(self, listed: list[AppUser]) -> bool:
         """Take the connector away from stored users (guest accounts included) the complete
-        user read no longer lists and that Microsoft confirms are gone (a 404 on the user
-        itself): a stale listing cannot withdraw anyone, nor can a failed or throttled read
-        of the user. Only called after a complete read; an empty list withdraws nobody (the
+        user read lists disabled, or no longer lists and that Microsoft confirms are gone (a 404
+        on the user itself): a stale listing cannot withdraw anyone unlisted, nor can a failed or
+        throttled read of the user. Only called after a complete read; an empty list withdraws nobody (the
         directory always has users), and so does a failed read of the stored users.
         Restoring the account saves the user again.
 
@@ -3941,11 +3945,17 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         except Exception as e:
             self.logger.error(f"Could not read the stored users; no user loses access this run: {e}")
             return False
-        kept = {u.source_user_id for u in listed}
+        # A disabled account ("`true` if the account is enabled; otherwise, `false`", accountEnabled,
+        # https://learn.microsoft.com/en-us/graph/api/resources/user) is withdrawn as in OneDrive: the listing says so.
+        kept = {u.source_user_id for u in listed if u.is_active is not False}
+        disabled = {u.source_user_id for u in listed} - kept
         gone = []
         trusted = True
         for u in stored:
             if not u.source_user_id or u.source_user_id in kept:
+                continue
+            if u.source_user_id in disabled:
+                gone.append(u)
                 continue
             try:
                 if await self.msgraph_client.get_user_status(u.source_user_id) != "gone":
@@ -3957,7 +3967,14 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 continue
             gone.append(u)
         if gone:
-            await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone)
+            try:
+                await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone)
+            except Exception as e:
+                # The run goes on to its group and grant rewrites; the listing is not trusted, so nothing else is
+                # taken as withdrawn, and the next sync tries again.
+                self.logger.error(f"Withdrawing deleted or disabled accounts failed; tried again next sync: {e}",
+                                  exc_info=True)
+                return False
         return trusted
 
     async def _sync_users(self) -> None:
@@ -3980,11 +3997,23 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 recipient_user_ids=[self.created_by],
             )
             raise
-        await self.data_entities_processor.on_new_app_users(users)
+        # A disabled account is not linked, as in OneDrive: Entra keeps the UPN and the proxy addresses each unique
+        # ("These two attributes are required to be unique across all User, Group, or Contact objects",
+        # https://learn.microsoft.com/en-us/entra/identity/hybrid/connect/how-to-connect-syncservice-duplicate-attribute-resiliency)
+        # but says nothing of one account's mail against another's UPN, and the address here is either. Linked, a
+        # disabled account sharing an enabled one's address reads as that address changing hands. Enabled again, it
+        # is linked on the next listing; one linked before is withdrawn after a complete listing.
+        enabled = [u for u in users if u.is_active is not False]
+        if enabled:
+            await self.data_entities_processor.on_new_app_users(enabled)
         self._principal_names = dict(getattr(users, "principal_names", None) or {})
         self._users_complete = bool(getattr(users, "complete", True))
         self._listed_user_ids = frozenset(u.source_user_id for u in users if getattr(u, "source_user_id", None))
         self._confirmed_active_emails = {u.email.lower() for u in users if u.email and u.is_active is not False}
+        if not getattr(users, "complete", True):
+            # A cut listing takes nobody for gone, but an account it lists disabled is withdrawn.
+            await self.data_entities_processor.withdraw_reported_unusable(
+                self.connector_id, {u.source_user_id for u in users if u.is_active is False})
         trusted = getattr(users, "complete", True) and await self._withdraw_unlisted_app_users(users)
         stored = await self.user_sync_point.read_sync_point(INACTIVE_USERS_SYNC_POINT_KEY)
         stored_emails = set((stored or {}).get("emails") or [])
@@ -4159,7 +4188,13 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 # A warning about the app's permissions must not stop the sync it is about.
                 self.logger.warning(f"⚠️ Could not check the app's Microsoft Graph permissions: {e}")
             await self._sync_users()
-            if self._disabled_set_unknown:
+            # The saved marker, read now: a listing that admits and withdraws nobody never reads it, and deleted_pending
+            # would stay at its default while the items still withhold grants.
+            await self.source_accounts.ensure_loaded([])
+            # While the deleted accounts are unread, a SharePoint principal (no Entra id) is withheld too (may_grant).
+            # Taken once: a later ensure_loaded may clear deleted_pending after earlier items already withheld grants.
+            withheld = self._disabled_set_unknown or self.source_accounts.deleted_pending
+            if withheld:
                 # A grant may be withheld this run (_user_may_be_granted), and an item's grants and the drives' delta
                 # tokens are saved as the run goes. Mark every item for reading again before any of that, so a run
                 # that stops anywhere after this point still leaves the next run to write what was withheld. If this
@@ -4218,8 +4253,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 await self._apply_folder_scope()
             await self._finish_created_by()
 
+            # While the deleted accounts are unread, some grants were withheld: the items stay marked for reading again.
             # Checked again: a licence that lapsed partway left items unread.
-            if self._health.complete and self._rewrite_all_items and not await self._copies_no_source_access():
+            if (self._health.complete and self._rewrite_all_items and not withheld
+                    and not await self._copies_no_source_access()):
                 await self.drive_delta_sync_point.update_sync_point(
                     PERMISSION_MODEL_SYNC_POINT_KEY, sync_point_data={"version": PERMISSION_MODEL_VERSION}
                 )
@@ -4625,6 +4662,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
             # Update DB only for records that changed at source
             if updated_records:
+                # judged while the batch was read; an account admitted meanwhile must not be handed them
+                updated_records = [(r, await self.source_accounts.recheck(p)) for r, p in updated_records]
                 await self.data_entities_processor.on_new_records(updated_records)
                 self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
 

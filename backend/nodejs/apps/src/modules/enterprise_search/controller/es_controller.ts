@@ -253,6 +253,7 @@ import {
 } from '../services/conversation/turn/turn-lifecycle';
 import {
   inShortTransaction,
+  sentRunId,
   TurnRun,
 } from '../services/conversation/turn/turn-run';
 import type { TurnAnswerHooks } from '../services/conversation/turn/turn-extension';
@@ -3047,6 +3048,7 @@ async function regenerateAnswersInternal(
       lease: gate.lease,
       requestedBy: String(userId),
       inReplyTo: userQuery._id,
+      ...sentRunId(req.body),
       ...(regenGuest !== undefined && { respondingAgentKey: regenGuest }),
       replaces: messageId,
       ...(editedQuery !== null && { editedQuestion: editedQuery }),

@@ -24,6 +24,7 @@ from app.modules.transformers.transformer import (
 from app.modules.transformers.vectorstore import VirtualRecordBusy
 from app.services.graph_db.common.record_visibility import indexed_copy_fields
 from app.services.paid_cache.orphan import ensure_record_alive
+from app.services.parsing.wait_reason import clearing_fields
 from app.utils.indexing_timing import stage
 from app.utils.logger import create_logger
 
@@ -255,6 +256,7 @@ class IndexingPipeline:
 
                 status_fields = {
                     **(cleared_fields() if current_attempt() is not None else {}),
+                    **clearing_fields(),  # whatever the run, the write that ends it takes the wait text away
                     "indexingStatus": ProgressStatus.EMPTY.value,
                     **indexed_copy_fields(ProgressStatus.EMPTY),
                     # The parse finished and found nothing to index.

@@ -587,6 +587,9 @@ export const updateAiMode =
                 isReasoning: entry.isReasoning,
                 isDefault: true,
                 contextLength: entry.contextLength,
+                ...(entry.locality === 'local'
+                  ? { locality: 'local' as const }
+                  : {}),
               },
               healthTimeoutMs(env),
             ));

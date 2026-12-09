@@ -2595,37 +2595,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
 
                 # Step 1: Incremental sync for users
                 self.logger.info("Syncing users (incremental)...")
-                user_sync_point = await self.user_sync_point.read_sync_point(USERS_SYNC_POINT_KEY)
-                last_sync_ts_ms = user_sync_point.get("lastSyncTimestamp")
-                base_soql = (
-                    "SELECT Id, FirstName, LastName, Email, Phone, MobilePhone, Title, IsActive, UserType, CreatedDate, "
-                    "LastModifiedDate, UserRoleId FROM User"
-                )
-                if last_sync_ts_ms:
-                    soql_datetime = to_soql_datetime(last_sync_ts_ms)
-                    soql_query = f"{base_soql} WHERE LastModifiedDate >= {soql_datetime} ORDER BY LastModifiedDate ASC"
-                    self.logger.debug("Incremental user sync: fetching users modified since %s", soql_datetime)
-                else:
-                    soql_query = f"{base_soql} ORDER BY LastModifiedDate ASC"
-                    self.logger.debug("Full user sync: no previous sync point, fetching all users")
-                self._soql_cut = False
-                # A full read lists every user whatever the status; an incremental one only the changed ones.
-                listing = self._user_listing = SourceUserListing(includes_inactive=not last_sync_ts_ms)
-                inactive_user_ids = await self._sync_users(
-                    self._soql_query_paginated(api_version=api_version, q=soql_query), listing,
-                )
-                if self._soql_cut:
-                    listing.cut("the user query said more follows with no way to continue")
-                else:
-                    listing.finish()
-                    if last_sync_ts_ms:
-                        await self._settle_authenticator(api_version, listing)
-                await self._withdraw_ineligible_users(api_version, inactive_user_ids)
-                await self._register_authenticated_identity(api_version)
-                await self.user_sync_point.update_sync_point(
-                    USERS_SYNC_POINT_KEY,
-                    {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
-                )
+                await self._sync_user_list(api_version, run_started_ms)
 
                 # Step 2: Incremental sync for roles
                 self.logger.info("Syncing roles and role permissions (incremental)...")
@@ -3202,8 +3172,51 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             source_updated_at=_parse_salesforce_timestamp(role.SystemModstamp),
         )
 
+    async def _sync_user_list(self, api_version: str, run_started_ms: int) -> None:
+        """The users changed since the last run, linked unless they cannot sign in, then the ineligible withdrawn."""
+        user_sync_point = await self.user_sync_point.read_sync_point(USERS_SYNC_POINT_KEY)
+        last_sync_ts_ms = user_sync_point.get("lastSyncTimestamp")
+        base_soql = (
+            "SELECT Id, FirstName, LastName, Email, Phone, MobilePhone, Title, IsActive, UserType, CreatedDate, "
+            "LastModifiedDate, UserRoleId FROM User"
+        )
+        if last_sync_ts_ms:
+            soql_datetime = to_soql_datetime(last_sync_ts_ms)
+            soql_query = f"{base_soql} WHERE LastModifiedDate >= {soql_datetime} ORDER BY LastModifiedDate ASC"
+            self.logger.debug("Incremental user sync: fetching users modified since %s", soql_datetime)
+        else:
+            soql_query = f"{base_soql} ORDER BY LastModifiedDate ASC"
+            self.logger.debug("Full user sync: no previous sync point, fetching all users")
+        # One snapshot for the linking, the withdrawal and the checkpoint: read twice, a user unfrozen in between
+        # would be skipped here and missing from the checkpoint, so never linked again.
+        frozen = await self._eligibility(api_version).frozen_user_ids()
+        if frozen is None:
+            # Unknown is not empty: a frozen user would be linked, so nobody is, and these users are read again.
+            await self._withdraw_ineligible_users(api_version, set(), None)
+            await self._register_authenticated_identity(api_version)
+            return
+        self._soql_cut = False
+        # A full read lists every user whatever the status; an incremental one only the changed ones.
+        listing = self._user_listing = SourceUserListing(includes_inactive=not last_sync_ts_ms)
+        inactive_user_ids = await self._sync_users(
+            self._soql_query_paginated(api_version=api_version, q=soql_query), listing, frozen=frozen,
+        )
+        if self._soql_cut:
+            listing.cut("the user query said more follows with no way to continue")
+        else:
+            listing.finish()
+            if last_sync_ts_ms:
+                await self._settle_authenticator(api_version, listing)
+        await self._withdraw_ineligible_users(api_version, inactive_user_ids, frozen)
+        await self._register_authenticated_identity(api_version)
+        await self.user_sync_point.update_sync_point(
+            USERS_SYNC_POINT_KEY,
+            {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
+        )
+
     async def _sync_users(
         self, user_records_pages: SalesforceRawPageStream, listing: SourceUserListing | None = None,
+        frozen: set[str] | None = None,
     ) -> set[str]:
         """Sync users from Salesforce, committing each Salesforce page in its own
         transaction.  Per-page commit semantics: a crash mid-stream leaves earlier
@@ -3222,10 +3235,13 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 if listing is not None:
                     for u in parsed_users:
                         listing.add_row(u.Email, u.Id)
+                # A frozen user cannot sign in either, so it is not linked: linked, a frozen duplicate of an active
+                # user's address would read as that address changing hands and take the active user's access.
                 app_users = []
                 for u in parsed_users:
                     if u.IsActive is not False and u.UserType in READER_USER_TYPES:
-                        app_users.append(self.user_to_app_user(u))
+                        if u.Id not in (frozen or ()):
+                            app_users.append(self.user_to_app_user(u))
                     elif u.Id:
                         inactive.add(u.Id)
                 if app_users:
@@ -3323,16 +3339,17 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         elif not lookup_cut:  # a lookup cut before any record arrived did not show they are absent
             listing.settle(email, Presence.ABSENT)
 
-    async def _withdraw_ineligible_users(self, api_version: str, inactive_user_ids: set[str]) -> None:
+    async def _withdraw_ineligible_users(
+        self, api_version: str, inactive_user_ids: set[str], frozen: Optional[set[str]],
+    ) -> None:
         """Take the connector away from users who cannot sign in to Salesforce: inactive and
-        frozen ones (both read in full every sync; freezing does not change the User row).
-        A user unfrozen since the last sync is linked again. A list that cannot be read
-        withdraws nobody on its account."""
+        frozen ones (``frozen``, None when unreadable; both read in full every sync, as
+        freezing does not change the User row). A user unfrozen since the last sync is
+        linked again. A list that cannot be read withdraws nobody on its account."""
         eligibility = self._eligibility(api_version)
         # Read in full every sync: an install upgraded from a version that linked inactive
         # users never sees them again in the incremental user list.
         inactive = await eligibility.inactive_user_ids()
-        frozen = await eligibility.frozen_user_ids()
         point = await self.user_sync_point.read_sync_point(FROZEN_USERS_SYNC_POINT_KEY) or {}
         previously_frozen = set(point.get("userIds") or [])
         ineligible = set(inactive_user_ids) | (inactive or set()) | (frozen or set())

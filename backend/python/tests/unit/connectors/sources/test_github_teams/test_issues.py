@@ -365,6 +365,7 @@ _RESUME = {
     "listing_resume_since": None,
     "listing_resume_watermark": 1_800_000_000_000,
     "listing_resume_created": 100,
+    "listing_resume_top": 99,
     "listing_resume_window": None,
 }
 
@@ -387,7 +388,7 @@ class TestResumeInterruptedListing:
         sync = IssuesSync(c)
         sync._read_checkpoint = AsyncMock(return_value=dict(checkpoint))
         sync._write_checkpoint = AsyncMock()
-        sync._reconcile_removed_issues = AsyncMock(return_value=(True, 5))
+        sync._reconcile_removed_issues = AsyncMock(return_value=(True, 5, None))
         return sync
 
     async def test_a_failure_past_the_first_page_saves_where_it_stopped(self) -> None:
@@ -405,6 +406,7 @@ class TestResumeInterruptedListing:
             "listing_resume_since": None,
             "listing_resume_watermark": epoch_ms_or_now(datetime(2024, 1, 2, tzinfo=timezone.utc)),
             "listing_resume_created": 100,
+            "listing_resume_top": 99,
             "listing_resume_window": None,
         })
 
@@ -426,6 +428,7 @@ class TestResumeInterruptedListing:
             "listing_resume_since": None,
             "listing_resume_watermark": epoch_ms_or_now(datetime(2024, 1, 2, tzinfo=timezone.utc)),
             "listing_resume_created": 100,
+            "listing_resume_top": 99,
             "listing_resume_window": None,
         })
 
@@ -512,7 +515,7 @@ class TestResumeInterruptedListing:
         c = make_mock_connector()
         c.runtime.ds_call = AsyncMock(return_value=ok_response([_issue(number=500)]))
         sync = self._sync(c, _RESUME)
-        sync._reconcile_removed_issues = AsyncMock(return_value=(False, None))
+        sync._reconcile_removed_issues = AsyncMock(return_value=(False, None, None))
 
         assert await sync.fetch_issues_batched(make_repo(repo_id=1)) is False
 
@@ -1199,7 +1202,7 @@ class TestBlockingLinksReadFailure:
         c.comments.clean_github_content = AsyncMock(return_value=("", []))
         c.indexing_filters = None
         c.issue_reconciler.source_total = AsyncMock(return_value=2)
-        c.issue_reconciler.reconcile = AsyncMock(return_value=2)
+        c.issue_reconciler.reconcile = AsyncMock(return_value=(2, 11))
         sync = IssuesSync(c)
         sync._read_checkpoint = AsyncMock(return_value={})
         sync._write_checkpoint = AsyncMock()
