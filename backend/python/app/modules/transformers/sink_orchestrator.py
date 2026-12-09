@@ -1038,14 +1038,16 @@ class SinkOrchestrator(Transformer):
         images = [b for b in containers.blocks if b.type == BlockType.IMAGE]
         if not images:
             return
-        if not await self._descriptions_allowed(record):
-            return
+        # The image limits hold whether or not the images are described: a mode with no image descriptions stores
+        # them too.
         dropped = await asyncio.to_thread(_fit_images, images)
         if dropped:
             self.logger.info(
                 "Record %s: image budget of %d MB reached; %d image(s) kept as text only",
                 record.id, INDEX_RECORD_IMAGE_BYTES // (1024 * 1024), dropped,
             )
+        if not await self._descriptions_allowed(record):
+            return
 
         inherited: dict[str, str] = {}
         if len(images) >= self._INHERIT_DESCRIPTIONS_THRESHOLD and record.virtual_record_id:
