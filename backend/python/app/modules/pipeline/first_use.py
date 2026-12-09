@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import EventTypes, ProgressStatus
 from app.core.org_context import spawn_in_request
 from app.services.featureflag.platform_settings import is_classify_on_first_use_enabled
+from app.services.graph_db.interface.graph_db_provider import CLASSIFY_OWED_FIELD
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -48,6 +49,9 @@ def unclassified(records: list[Any]) -> list[dict[str, Any]]:
             and doc.get("virtualRecordId")
             and doc.get("contentRev")
             and (doc.get("_key") or doc.get("id"))
+            # An owed copy follows its revision's classification (the follower job settles it): a redrive would
+            # classify the same revision a second time.
+            and not doc.get(CLASSIFY_OWED_FIELD)
         ):
             found.append(doc)
     return found

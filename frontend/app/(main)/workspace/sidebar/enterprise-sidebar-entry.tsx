@@ -15,9 +15,9 @@ interface EnterpriseSidebarEntryProps {
 }
 
 /**
- * The way into the plans page (Pro and the Enterprise Edition) from every settings page: a small card
+ * The way into the plans page (Business and the Enterprise Edition) from every settings page: a small card
  * under the list, or, once the admin closes it, a one-line link in its place so the page stays findable.
- * On Pro it says what Enterprise adds, not what the admin already has.
+ * On Business it says what Enterprise adds, not what the admin already has.
  */
 export function EnterpriseSidebarEntry({ isActive }: EnterpriseSidebarEntryProps) {
   const { t } = useTranslation();

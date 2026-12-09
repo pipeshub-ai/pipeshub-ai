@@ -27,7 +27,7 @@ from app.core.org_context import current_org_id
 from app.events.dedup import (
     DedupDecision,
     DuplicateMatch,
-    is_finished,
+    is_indexed,
     select_duplicate,
     will_promote_queued_copies,
 )
@@ -147,7 +147,12 @@ from app.services.graph_db.common.record_visibility import (
     is_live_record,
 )
 from app.services.graph_db.conditions import EQ, IS_NULL, Cond
-from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.services.graph_db.interface.graph_db_provider import (
+    OWED_FIELDS,
+    OWED_MARKER_FIELDS,
+    IGraphDBProvider,
+    copy_enrichment_fields,
+)
 from app.services.messaging.config import (
     IndexingEvent,
     PipelineEvent,
@@ -189,6 +194,7 @@ from app.services.vector_db.strategy import (
     RecordContext,
     resolve_write_collection_name,
 )
+from app.telemetry.modules.page_ocr_metrics import PARSE_NOTE_WRITE_FAILED
 from app.utils.cpu_offload import offload_if_large
 from app.utils.error_class import log_failure
 from app.utils.file_signatures import SIGNATURE_BYTES, match_metadata_file_signature
@@ -264,6 +270,20 @@ def _parsed_like(twin: dict[str, Any]) -> dict[str, str]:
     """A duplicate shares its twin's parse, so it takes a finished twin's parsing status."""
     status = twin.get("parsingStatus")
     return {"parsingStatus": status} if status in _PARSE_DONE else {}
+
+
+def _parse_note_like(twin: Mapping[str, Any], doc: Mapping[str, Any]) -> dict[str, str | None]:
+    """A copy of a finished twin says what its twin's parse says about how the file was read (pages not read, read as text).
+
+    The twin's parse note is copied; with none on the twin, a parse note the copy kept from an earlier parse of its own is
+    cleared. Any other note on the copy stays.
+    """
+    note = twin.get(INDEXING_NOTE_FIELD)
+    if is_clearable_parse_note(note):
+        return {INDEXING_NOTE_FIELD: note}
+    if is_clearable_parse_note(doc.get(INDEXING_NOTE_FIELD)):
+        return {INDEXING_NOTE_FIELD: None}
+    return {}
 
 
 def _is_meaningful_block_data(data: Any) -> bool:  # noqa: ANN401 - a block's data is any JSON value
@@ -356,6 +376,10 @@ def keeps_stored_row_text(
     )
 
 
+#: ``(copy record id, stage)``: settle the enrichment a copy owes from its revision's stage state.
+SettleOwedCopy = Callable[[str, str], Awaitable[None]]
+
+
 class EventProcessor:
     def __init__(
         self,
@@ -368,6 +392,7 @@ class EventProcessor:
         sink_orchestrator: SinkOrchestrator | None = None,
         collection_strategy: CollectionStrategy | None = None,
         stage_ingress: StageIngress | None = None,
+        settle_owed_copy: SettleOwedCopy | None = None,
     ) -> None:
         self.logger = logger
         self.logger.info("Initializing EventProcessor")
@@ -382,6 +407,9 @@ class EventProcessor:
         self.sink_orchestrator = sink_orchestrator
         # Hands searchable records to the pipeline stages (classification and after).
         self.stage_ingress = stage_ingress
+        # Settles a copy's owed enrichment from its revision's stage state right after the copy is written
+        # (``FollowerEnrichment.settle``). Unbound, the owed markers and their due times leave it to the follower jobs and the sweep.
+        self.settle_owed_copy = settle_owed_copy
         # Pure/synchronous — only used to compare "does this duplicate resolve
         # to the same collection as the record being processed", never for I/O.
         self.collection_strategy = collection_strategy or SingleCollectionStrategy()
@@ -978,6 +1006,10 @@ class EventProcessor:
                     return
             except Exception as error:  # fall back to the plain write
                 self.logger.warning("Could not record the page count of %s with its status: %s", record_id, error)
+            if note is not None:
+                # The conditional write did not land, so this parse's note is not on the record; the next indexing writes it again.
+                PARSE_NOTE_WRITE_FAILED.inc("service")
+                self.logger.warning("parse.note_write_failed", extra={"record_id": record_id, "where": "service"})
             fields.pop(INDEXING_NOTE_FIELD, None)
         await self.update_record_fields(record_doc, fields)
 
@@ -1271,7 +1303,10 @@ class EventProcessor:
 
         Documents are searchable after step 2 regardless of what classification does.
         """
-        from app.events.processor import convert_record_dict_to_record
+        from app.events.processor import (
+            convert_record_dict_to_record,
+            stamp_parse_outcome,
+        )
         from app.modules.transformers.transformer import (
             TransformContext,
         )
@@ -1387,6 +1422,8 @@ class EventProcessor:
                 **cleared_fields(),
                 "extractionStatus": ProgressStatus.NOT_STARTED.value,
                 "isDirty": False,
+                # Nothing was read by OCR into an empty copy, whatever an earlier parse of this record was.
+                "isVLMOcrProcessed": False,
             }
             swap_run = None if store_only else keep_old_copy.current_swap(record_id, virtual_record_id)
             swap_committer = getattr(self.sink_orchestrator or getattr(self.processor, "sink_orchestrator", None), "swap", None)
@@ -1427,6 +1464,8 @@ class EventProcessor:
         record.block_containers = block_container
         record.virtual_record_id = virtual_record_id
         record.org_id = org_id
+        # Read whole by OCR only when the parsing service says its OCR parser did; page OCR on a text PDF is not that.
+        stamp_parse_outcome(record, whole_document_ocr=bool((parse_result.metadata or {}).get("ocr_provider")))
 
         ctx = TransformContext(
             record=record,
@@ -1547,6 +1586,14 @@ class EventProcessor:
         record_id = _record_key(doc) or "unknown"
         # In a parse-now run the status fields become the marker (see parse_now_marker).
         fields = shape_status_write(fields)
+        if (
+            "virtualRecordId" in fields
+            and fields["virtualRecordId"] != doc.get("virtualRecordId")
+            and any(doc.get(name) is not None for name in OWED_MARKER_FIELDS)
+        ):
+            # A copy that moves to another vrid no longer follows the enrichment it was owed: its markers go in this
+            # same statement, unless the write sets them itself.
+            fields = {**{name: None for name in OWED_MARKER_FIELDS if name not in fields}, **fields}
         # A count belongs to the content it was taken from, the same rule as ``write_attempt_start``, decided in the store's own statement
         # (see ``write_with_revision_rule``). A store-only run drops the status fields, so its attempt start is a plain write that carries the
         # revision too.
@@ -2064,6 +2111,8 @@ class EventProcessor:
             "processingStartedAt": record.get("processingStartedAt"),
             "contentRev": record.get("contentRev"),
             "reason": record.get("reason"),
+            # Back on the revision it held, so back with what it was owed on that revision (the attempt start dropped it).
+            **{name: record[name] for name in OWED_MARKER_FIELDS if record.get(name) is not None},
         }
         applied = await self.graph_provider.update_node_fields_if_match(
             record_id, CollectionNames.RECORDS.value, put_back, expected,
@@ -2323,7 +2372,7 @@ class EventProcessor:
             # not this record's to copy.
             self.logger.info("Duplicate %s no longer stands for %s; indexing it itself", twin_key, _record_key(doc))
             return DedupDecision()
-        if is_finished(twin):
+        if is_indexed(twin):
             self.logger.info("Duplicate %s finished while %s was being queued; reusing it now", twin_key, _record_key(doc))
             return await self._reuse_finished_duplicate(
                 doc,
@@ -2362,7 +2411,7 @@ class EventProcessor:
         if (
             not twin
             or not is_live_record(twin)
-            or not is_finished(twin)
+            or not is_indexed(twin)
             or twin.get("virtualRecordId") != match.record.get("virtualRecordId")
             or twin.get("md5Checksum") != match.record.get("md5Checksum")
             or twin.get("orgId") != match.record.get("orgId")
@@ -2590,6 +2639,9 @@ class EventProcessor:
                 doc,
             )
             await self._clear_pending(doc)
+            from app.services.featureflag.platform_settings import named_entities_owed
+
+            entities_owed = await named_entities_owed(self.config_service)
             if vrid:
                 # Set first: a sync that raises or is cancelled may already
                 # have written some of the points.
@@ -2617,12 +2669,23 @@ class EventProcessor:
                         **_parsed_like(twin),
                         "processingStartedAt": None,
                         "lastIndexTimestamp": indexed_at,
-                        # EMPTY duplicates never ran extraction, so this can be
-                        # missing/None on the source record — don't propagate None.
-                        "extractionStatus": (
-                            twin.get("extractionStatus") or ProgressStatus.NOT_STARTED.value
+                        # The copy was read the way its twin was.
+                        "isVLMOcrProcessed": twin.get("isVLMOcrProcessed") is True,
+                        **_parse_note_like(twin, doc),
+                        # The copy is searchable now and owes its enrichment: status and owed markers are one write, and
+                        # the extraction status is never the twin's pending one. The settle stamps the outcome.
+                        **(
+                            copy_enrichment_fields(
+                                ProgressStatus.COMPLETED.value, twin, indexed_at, entities_owed=entities_owed,
+                                owed_markers=await self.graph_provider.accepts_owed_copy_fields(),
+                            )
+                            if twin.get("indexingStatus") == ProgressStatus.COMPLETED.value
+                            # EMPTY duplicates never ran extraction, so this can be missing/None on the source record: don't propagate None.
+                            else {
+                                "extractionStatus": twin.get("extractionStatus") or ProgressStatus.NOT_STARTED.value,
+                                "lastExtractionTimestamp": indexed_at,
+                            }
                         ),
-                        "lastExtractionTimestamp": get_epoch_timestamp_in_ms(),
                         # The twin's revision: its stage states are this copy's too,
                         # and a stage retry for this record finds them under it.
                         **(
@@ -2643,6 +2706,21 @@ class EventProcessor:
                 target_key, prior_identity, vrid if sync_attempted else None
             )
             raise
+        await self._settle_owed_inline(doc)
+
+    async def _settle_owed_inline(self, doc: dict[str, Any]) -> None:
+        """Settle what the copy owes right after its COMPLETED write. Best effort: the markers and their
+        due times (follower job, sweep) carry anything this does not finish."""
+        if self.settle_owed_copy is None:
+            return
+        for owed_stage in ("classify", "entities"):
+            marker = OWED_FIELDS[owed_stage][0]
+            if not doc.get(marker):
+                continue
+            try:
+                await self.settle_owed_copy(_record_key(doc), owed_stage)
+            except Exception as exc:
+                self.logger.warning("Inline settle of %s for %s deferred: %s", owed_stage, _record_key(doc), type(exc).__name__)
 
     async def _sync_entities_for_attached_copy(self, doc: dict[str, Any]) -> None:
         """Project the copy's taxonomy and its own record points into the entity index.

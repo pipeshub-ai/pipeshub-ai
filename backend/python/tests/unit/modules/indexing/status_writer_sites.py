@@ -82,7 +82,9 @@ SITES: dict[tuple[str, str, str], str] = {
     ("migrations/file_type_requeue/migration.py", "_walk_connector", "transition_unsupported"): STATUS_VAR,
     ("modules/indexing/points_repair.py", "_requeue", "compare_and_set_indexing_status"): CAS,
     ("migrations/file_type_requeue/migration.py", "_move_and_send", "transition_unsupported"): STATUS_VAR,
-    ("modules/pipeline/duplicates.py", "QueuedCopies._release_one", "update_queued_duplicates_status"): STATUS_VAR,
+    ("modules/pipeline/duplicates.py", "release_queued_copies", "update_queued_duplicates_status"): STATUS_VAR,
+    ("modules/pipeline/owed_repair.py", "_mark", "update_node_fields_if_match"): NO_RUN_FIELDS,
+    ("modules/pipeline/followers.py", "FollowerEnrichment.reowe_finalised_copies", "update_node_fields_if_match"): NO_RUN_FIELDS,
     ("modules/pipeline/state.py", "GraphHeadlineStatusWriter.set_headline", "compare_and_set_record_fields"): STATUS_VAR,
     ("modules/transformers/sink_orchestrator.py", "SinkOrchestrator.index", "batch_update_nodes"): SINK_END,
     ("services/messaging/kafka/handlers/entity.py", "EntityEventService._handle_app_disabled", "reset_indexing_status_for_connector"): STATUS_VAR,
@@ -94,7 +96,6 @@ SITES: dict[tuple[str, str, str], str] = {
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler.on_recovery_exhausted", "__update_document_status"): FAILED,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler.process_event", "__update_document_status"): FAILED,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._propagate_primary_failure_to_queued_duplicates", "update_queued_duplicates_status"): STATUS_VAR,
-    ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._release_queued_copies", "update_queued_duplicates_status"): STATUS_VAR,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._trigger_next_queued_duplicate", "update_queued_duplicates_status"): STATUS_VAR,
 }
 

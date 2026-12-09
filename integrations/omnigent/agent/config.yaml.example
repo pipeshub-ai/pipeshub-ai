@@ -1,9 +1,11 @@
 # Omnigent directory-agent example for PipesHub knowledge.
 # setup.sh copies this to config.yaml and sets the MCP url field.
 #
-# Requires Omnigent >= 0.7.0
-# Tool allowlist uses inline MCP (directory tools/mcp/*.yaml ignores
-# the tools: filter in Omnigent 0.7.0).
+# Requires Omnigent >= 0.7.0 (tested with 0.24.0).
+# The allowlist below is read-only: PipesHub's write tools (create a
+# collection, upload, add a website) are left out. A tool listed here that
+# PipesHub doesn't offer this token (missing scope, turned off by an admin, or
+# no indexed code repository for the pipeshub_code_* tools) is simply absent.
 
 spec_version: 1
 name: pipeshub-knowledge
@@ -24,10 +26,25 @@ tools:
     headers:
       Authorization: "Bearer ${PIPESHUB_MCP_TOKEN}"
     tools:
-      - pipeshub_chat
       - pipeshub_search
+      - pipeshub_get_record_content
       - pipeshub_sources
       - pipeshub_directory
       - pipeshub_download_record
+      - pipeshub_indexing_status
+      - pipeshub_show_citations
+      - pipeshub_chat
       - pipeshub_agents
+      - pipeshub_code_repos
+      - pipeshub_code_symbols
+      - pipeshub_code_neighbours
+      - pipeshub_code_read
+      - pipeshub_code_path
+      - pipeshub_code_search
+      - pipeshub_code_semantic_search
+      - pipeshub_code_outline
+      - pipeshub_code_impact
+      - pipeshub_code_impact_of_diff
+      - pipeshub_code_history
+      - pipeshub_code_entry_points
     timeout: 120
