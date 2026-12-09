@@ -139,7 +139,8 @@ own worker's claim (`claim.filtered`). The run is not lost, failed or run withou
    of the worker;
 2. let the pinned runs finish; none is left when
    `db.agentRuns.countDocuments({status: {$nin: ["completed", "failed", "cancelled"]}, "requires.features": "resolved_config"})`
-   is 0. A run suspended on an approval counts until it is decided or its deadline passes;
+   is 0. A run suspended on an approval counts until it is decided or its approval expires
+   (`HARNESS_APPROVAL_WAIT_HOURS`) and the run finishes;
 3. roll back.
 
 Rolled back without steps 1 and 2: the pinned runs wait, each until its own deadline, and run if the newer release
@@ -648,6 +649,7 @@ so C-16 can tell "not a flag" from "forgotten".
 | `SANDBOX_DATA_DEVICE` | env | deployment: the block device under the daemon's volumes (a whole disk or a device-mapper device; install.sh finds it); the sandbox broker caps each sandbox's writes on it (SEC-A-03, ADR-SEC-03 D4); unset: no cap, logged as writeMbps=0 |
 | `SANDBOX_WRITE_MBPS` | env | tuning: each sandbox's write cap on SANDBOX_DATA_DEVICE, MiB/s (default 32): a workspace can run past its quota by at most this times the guard's 10 s; not a positive integer refuses to start |
 | `HARNESS_WAIT_FOR_PERSON_DAYS` | env | tuning: days a chat run waiting for a person's decision stays answerable (default 7; fractions allowed; the wait does not count against the run's deadline, FIX-P1-F3) |
+| `HARNESS_APPROVAL_WAIT_HOURS` | env | tuning: hours a chat run suspended on an approval waits before the approval expires (default 8, at most HARNESS_WAIT_FOR_PERSON_DAYS; fractions allowed; a value outside (0, 8760] refuses to start). Expired, the run resumes and finishes with what it has: a coding engine's answer stands, a loop reads the call as refused (APPROVAL-DEADLINE) |
 | `SANDBOX_PROVISION_TIMEOUT_S` | env | tuning |
 | `SANDBOX_MAX_TOTAL` | env | tuning: the install's ceiling on live sandboxes (default 50; 0 or less is none). The sandbox broker counts every sandbox of its namespace, whichever broker made it, and a create at the ceiling waits as capacity (C2.19); the legacy per-process governor reads the same value |
 | `SANDBOX_SLOT_WAIT_S` | env | tuning: how long a sandbox call waits for a free slot of the per-process governor (main #5245; default 120 s) |

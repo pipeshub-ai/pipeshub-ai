@@ -1537,6 +1537,40 @@ async def test_mentions_in_records_are_the_named_records_edges_only(graph) -> No
     assert await provider.get_named_entity_mentions_in_records(org_id, [], [first]) == []
 
 
+async def test_a_named_entity_is_reached_by_the_connectors_and_groups_of_the_live_records_that_mention_it(graph) -> None:
+    """Connector cleanup asks this before deleting a named point that looks exclusive to the
+    deleted connector; a named entity left out read as reached by nothing."""
+    provider, org_id, _ = graph
+    now = get_epoch_timestamp_in_ms()
+    rows = [("a", "c2", "g1", False), ("b", "c1", None, False), ("trashed", "c9", "g9", True)]
+    await provider.batch_upsert_nodes([
+        {
+            "id": f"{org_id}-{key}", "orgId": org_id, "recordName": key, "externalRecordId": f"{org_id}-{key}",
+            "recordType": "FILE", "origin": "CONNECTOR", "connectorId": connector, "virtualRecordId": f"v-{key}",
+            "createdAtTimestamp": now, "isDeleted": trashed, **({"recordGroupId": group} if group else {}),
+        }
+        for key, connector, group, trashed in rows
+    ], RECORDS)
+    acme, lonely = _org(org_id, "Acme"), _org(org_id, "Lonely")
+    writer = _writer(provider)
+    for key in ("a", "b"):
+        await writer.write(org_id, f"{org_id}-{key}", [acme])
+    await writer.write(org_id, f"{org_id}-trashed", [acme, lonely])
+
+    refs = [{"id": key, "type": "named_entity"} for key in (acme.graph_key, lonely.graph_key, "missing")]
+    got = await provider.get_taxonomy_entity_membership(refs, org_id)
+
+    assert {key: (sorted(m["connectorIds"]), sorted(m["recordGroupIds"])) for key, m in got.items()} == {
+        ("named_entity", acme.graph_key): (["c1", "c2"], ["g1"]),
+        ("named_entity", lonely.graph_key): ([], []),
+        ("named_entity", "missing"): ([], []),
+    }
+    assert await provider.get_taxonomy_entity_membership(refs, f"{org_id}-other") == {
+        ("named_entity", key): {"connectorIds": [], "recordGroupIds": []}
+        for key in (acme.graph_key, lonely.graph_key, "missing")
+    }
+
+
 async def test_mentions_from_records_list_every_live_entity_of_only_those_records(graph) -> None:
     """The co-mention tool counts over these rows, so they must come only from the
     records passed, from this org, and never from a merged node."""

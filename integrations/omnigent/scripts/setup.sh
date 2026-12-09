@@ -17,7 +17,8 @@ Options:
   --url URL                 PipesHub origin (e.g. http://localhost:3000)
   --auth token|password|oauth
                             Authentication method (default: prompt)
-  --email EMAIL             Email for password login
+  --email EMAIL             Email for password sign-in (creates a personal
+                            access token for this agent; see README)
   --non-interactive         Fail instead of prompting
   --skip-mcp-check          Write config without calling /mcp
   -h, --help                Show this help
@@ -112,7 +113,7 @@ if [[ -z "$AUTH_METHOD" ]]; then
     cat <<'EOF'
 How should Omnigent connect to PipesHub?
   1) Paste an existing access token
-  2) Log in to a local/password-enabled PipesHub
+  2) Sign in with email and password (creates a personal access token)
   3) Use OAuth app client credentials (CI/service)
 EOF
     local_choice="$(prompt "Choice" "1")"
@@ -126,13 +127,18 @@ EOF
 fi
 
 ACCESS_TOKEN=""
-REFRESH_TOKEN=""
 
-# The request files below hold a password or client secret: remove them however
-# setup ends, including Ctrl-C.
+# The files below hold a password, client secret, sign-in session or new token:
+# remove them however setup ends, including Ctrl-C.
+INIT_HEADERS=""
+INIT_BODY=""
+PREAUTH_HEADER=""
 AUTH_REQUEST=""
+AUTH_BODY=""
 TOKEN_REQUEST=""
-trap 'rm -f -- "$AUTH_REQUEST" "$TOKEN_REQUEST"' EXIT
+SESSION_HEADER=""
+PAT_BODY=""
+trap 'rm -f -- "$INIT_HEADERS" "$INIT_BODY" "$PREAUTH_HEADER" "$AUTH_REQUEST" "$AUTH_BODY" "$TOKEN_REQUEST" "$SESSION_HEADER" "$PAT_BODY"' EXIT
 trap 'exit 130' INT TERM
 
 case "$AUTH_METHOD" in
@@ -171,7 +177,9 @@ case "$AUTH_METHOD" in
     if [[ "$HTTP_CODE" != "200" ]]; then
       die "initAuth failed with HTTP ${HTTP_CODE}"
     fi
-    SESSION_TOKEN="$(awk -F': ' 'tolower($1)=="x-session-token"{gsub(/\r/,"",$2); print $2}' "$INIT_HEADERS")"
+    # The pre-auth session goes straight from the response into a private header
+    # file: on a multi-step policy it has passed the password step once used.
+    PREAUTH_HEADER="$(awk -F': ' 'tolower($1)=="x-session-token"{gsub(/\r/,"",$2); print "x-session-token: " $2}' "$INIT_HEADERS" | private_tmp)"
     ALLOWED="$(python3 - "$INIT_BODY" <<'PY'
 import json,sys
 try:
@@ -187,7 +195,7 @@ print(",".join(methods) if isinstance(methods, list) else "")
 PY
 )" || die "initAuth response was malformed"
     rm -f "$INIT_HEADERS" "$INIT_BODY"
-    [[ -n "$SESSION_TOKEN" ]] || die "initAuth did not return x-session-token"
+    [[ -s "$PREAUTH_HEADER" ]] || die "initAuth did not return x-session-token"
     if [[ -n "$ALLOWED" && ",${ALLOWED}," != *",password,"* ]]; then
       die "this PipesHub org does not allow password login (allowed: ${ALLOWED}). Use --auth token or --auth oauth."
     fi
@@ -197,9 +205,9 @@ PY
     HTTP_CODE="$(curl -sS -o "$AUTH_BODY" -w '%{http_code}' \
       -X POST "${ORIGIN}/api/v1/userAccount/authenticate" \
       -H "Content-Type: application/json" \
-      -H "x-session-token: ${SESSION_TOKEN}" \
+      -H @"$PREAUTH_HEADER" \
       --data-binary @"$AUTH_REQUEST" || true)"
-    rm -f "$AUTH_REQUEST"
+    rm -f "$AUTH_REQUEST" "$PREAUTH_HEADER"
     PASSWORD=""
     if [[ "$HTTP_CODE" != "200" ]]; then
       msg="$(python3 - "$AUTH_BODY" <<'PY'
@@ -212,38 +220,108 @@ except Exception:
 if not isinstance(data, dict):
   print("authentication failed")
   raise SystemExit
-print(data.get("message") or data.get("error") or "authentication failed")
+err=data.get("error")
+print((err.get("message") if isinstance(err, dict) else err) or data.get("message") or "authentication failed")
 PY
 )"
       rm -f "$AUTH_BODY"
       die "authenticate failed with HTTP ${HTTP_CODE}: ${msg}"
     fi
-    eval "$(python3 - "$AUTH_BODY" <<'PY'
-import json,sys,shlex
+    # The session goes straight into a private header file, never a variable
+    # or argv. /mcp refuses sign-in sessions, so it is used once, to create a
+    # personal access token for this agent, and only that token is stored.
+    SESSION_HEADER="$(python3 - "$AUTH_BODY" <<'PY' | private_tmp
+import json,sys
 try:
   data=json.load(open(sys.argv[1]))
 except Exception:
-  print('die "authenticate response was not valid JSON"')
-  raise SystemExit
+  raise SystemExit("authenticate response was not valid JSON")
 if not isinstance(data, dict):
-  print('die "authenticate response was not a JSON object"')
-  raise SystemExit
+  raise SystemExit("authenticate response was not a JSON object")
 if data.get("nextStep") and not data.get("accessToken"):
-    print('die "org requires multi-step or SSO authentication; use --auth token or --auth oauth"')
-    raise SystemExit
-token=data.get("accessToken") or ""
-refresh=data.get("refreshToken") or ""
+  raise SystemExit("org requires multi-step or SSO authentication; use --auth token")
+token=data.get("accessToken")
 if not isinstance(token, str) or not token:
-    print('die "authenticate response did not include accessToken"')
-    raise SystemExit
-if refresh is not None and not isinstance(refresh, str):
-    print('die "authenticate response refreshToken was malformed"')
-    raise SystemExit
-print(f"ACCESS_TOKEN={shlex.quote(token)}")
-print(f"REFRESH_TOKEN={shlex.quote(refresh or '')}")
+  raise SystemExit("authenticate response did not include accessToken")
+print(f"Authorization: Bearer {token}")
+PY
+)" || die "sign-in failed; use --auth token with a personal access token instead"
+    rm -f "$AUTH_BODY"
+
+    SCOPES_BODY="$(mktemp)"
+    HTTP_CODE="$(curl -sS -o "$SCOPES_BODY" -w '%{http_code}' \
+      -H @"$SESSION_HEADER" \
+      "${ORIGIN}/api/v1/personal-access-tokens/scopes" || true)"
+    if [[ "$HTTP_CODE" != "200" ]]; then
+      rm -f "$SCOPES_BODY"
+      die "could not list personal access token scopes (HTTP ${HTTP_CODE}); create a token in Personal settings and use --auth token"
+    fi
+    # Ask for the kit's scopes that this account may give a token, never "all":
+    # a create request without scopes gets every scope the instance allows.
+    PAT_REQUEST="$(WANTED_SCOPES="$PAT_SCOPES" TOKEN_NAME="Omnigent kit on $(hostname 2>/dev/null || echo this computer) $(date +%Y-%m-%d)" \
+      python3 - "$SCOPES_BODY" <<'PY' | private_tmp
+import json,os,sys
+try:
+  data=json.load(open(sys.argv[1]))
+except Exception:
+  raise SystemExit("token scopes response was not valid JSON")
+offered=data.get("scopes") if isinstance(data, dict) else None
+if not isinstance(offered, list):
+  raise SystemExit("token scopes response had no scopes list")
+offered={s.get("name") if isinstance(s, dict) else s for s in offered}
+wanted=os.environ["WANTED_SCOPES"].split()
+chosen=[s for s in wanted if s in offered]
+skipped=[s for s in wanted if s not in offered]
+if skipped:
+  print("Note: this account can't give a token " + ", ".join(skipped) + "; leaving it out.", file=sys.stderr)
+if not chosen:
+  raise SystemExit("this account can't give a token any of: " + " ".join(wanted))
+print(json.dumps({"name": os.environ["TOKEN_NAME"][:100], "scopes": chosen, "expiryDays": 30}))
+PY
+)" || { rm -f "$SCOPES_BODY"; die "could not build the personal access token request"; }
+    rm -f "$SCOPES_BODY"
+
+    info "Creating a personal access token for this agent ..."
+    PAT_BODY="$(mktemp)"
+    HTTP_CODE="$(curl -sS -o "$PAT_BODY" -w '%{http_code}' \
+      -X POST "${ORIGIN}/api/v1/personal-access-tokens" \
+      -H @"$SESSION_HEADER" \
+      -H 'Content-Type: application/json' \
+      --data-binary @"$PAT_REQUEST" || true)"
+    rm -f "$SESSION_HEADER" "$PAT_REQUEST"
+    if [[ "$HTTP_CODE" != "201" && "$HTTP_CODE" != "200" ]]; then
+      msg="$(python3 - "$PAT_BODY" <<'PY'
+import json,sys
+try:
+  data=json.load(open(sys.argv[1]))
+except Exception:
+  data={}
+err=data.get("error") if isinstance(data, dict) else None
+print((err.get("message") if isinstance(err, dict) else None) or (data.get("message") if isinstance(data, dict) else None) or "token creation failed")
 PY
 )"
-    rm -f "$AUTH_BODY"
+      die "creating a personal access token failed with HTTP ${HTTP_CODE}: ${msg}"
+    fi
+    eval "$(python3 - "$PAT_BODY" <<'PY'
+import json,sys,shlex
+try:
+  token=json.load(open(sys.argv[1])).get("token") or {}
+except Exception:
+  token={}
+secret=token.get("accessToken") if isinstance(token, dict) else None
+if not isinstance(secret, str) or not secret:
+  print('die "token creation response did not include the token"')
+  raise SystemExit
+print(f"ACCESS_TOKEN={shlex.quote(secret)}")
+print(f"PAT_NAME={shlex.quote(str(token.get('name') or ''))}")
+print(f"PAT_SCOPES={shlex.quote(' '.join(token.get('scopes') or []))}")
+print(f"PAT_EXPIRES={shlex.quote(str(token.get('expiresAt') or '')[:10])}")
+PY
+)"
+    rm -f "$PAT_BODY"
+    info "Created personal access token \"${PAT_NAME}\" (expires ${PAT_EXPIRES:-in 30 days})."
+    info "  Scopes: ${PAT_SCOPES}"
+    info "  Revoke it any time in PipesHub: Personal settings > Developer settings > Personal access tokens."
     ;;
   oauth)
     CLIENT_ID="${PIPESHUB_CLIENT_ID:-}"
@@ -264,8 +342,19 @@ PY
     rm -f "$TOKEN_REQUEST"
     CLIENT_SECRET=""
     if [[ "$HTTP_CODE" != "200" ]]; then
+      msg="$(python3 - "$TOKEN_BODY" <<'PY'
+import json,sys
+try:
+  data=json.load(open(sys.argv[1]))
+except Exception:
+  data={}
+if not isinstance(data, dict):
+  data={}
+print(data.get("error_description") or data.get("error") or "no details")
+PY
+)"
       rm -f "$TOKEN_BODY"
-      die "oauth token request failed with HTTP ${HTTP_CODE}"
+      die "oauth token request failed with HTTP ${HTTP_CODE}: ${msg}. The OAuth app must hold every scope in: ${OAUTH_SCOPES}"
     fi
     ACCESS_TOKEN="$(python3 - "$TOKEN_BODY" <<'PY'
 import json,sys
@@ -290,7 +379,7 @@ PY
     ;;
 esac
 
-write_credentials "$ORIGIN" "$ACCESS_TOKEN" "${REFRESH_TOKEN:-}" "$AUTH_METHOD"
+write_credentials "$ORIGIN" "$ACCESS_TOKEN" "$AUTH_METHOD"
 write_agent_config "$MCP_URL"
 
 if [[ "$SKIP_MCP_CHECK" -eq 0 ]]; then

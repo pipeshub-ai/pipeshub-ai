@@ -114,6 +114,9 @@ _EPISODE_KINDS = frozenset(
 )
 _PRESSURE_REASON_VALUES = frozenset(r.value for r in PRESSURE_REASONS)
 _PARSE_POOLS = frozenset({"heavy_parse", "light_parse"})
+_RECORD_POOLS = frozenset({"index_heavy", "index_light"})
+# The operator reasons a record limit can carry (the controller's own reasons go through ``explain._RULE_REASON``).
+_RECORD_REASONS = frozenset({"none", "ramping", "memory_target", "memory_hard", "memory_soft", "downstream", "frozen"})
 _PARSE_OUTCOMES = frozenset({"ok", "failed", "retried", "abandoned_shutdown", "stale", "skipped"})
 _DOCUMENT_OUTCOMES = frozenset({"completed", "partial", "failed", "stale", "off", "sequential_fallback"})
 _FALLBACK_REASONS = frozenset({"deadline", "unavailable", "throttled"})
@@ -132,6 +135,13 @@ SERIES: dict[str, SeriesSpec] = {
     "pipeshub_governor_pool_in_use": _g(("service", "pool"), "sum", "Permits held in the pool."),
     "pipeshub_governor_pool_waiters": _g(("service", "pool"), "sum", "Acquires queued for a permit."),
     "pipeshub_governor_pool_braked": _g(("service", "pool"), "max", "1 while a pressure rule holds the pool down."),
+    "pipeshub_governor_record_limit": _g(
+        ("service", "pool"), "sum", "Records the adaptive record controller lets the index pool hold in flight.", allowed={"pool": _RECORD_POOLS}),
+    "pipeshub_governor_record_limit_reason": _g(
+        ("service", "pool", "reason"), "max", "1 for the reason the record controller gave the index pool's limit.",
+        allowed={"pool": _RECORD_POOLS, "reason": _RECORD_REASONS}),
+    "pipeshub_governor_record_lead_seconds": _g(
+        ("service",), "max", "Seconds from a record's admission to its first embedding batch (the lead the record controller waits out)."),
     "pipeshub_governor_brakes_total": _c(
         ("service", "pool", "reason"), "Times a pressure rule began to hold a pool down.",
         allowed={"reason": _PRESSURE_REASON_VALUES},
@@ -317,6 +327,12 @@ def derive_metrics(service: str, signal: Mapping[str, Any]) -> dict[str, list[li
         put("pipeshub_governor_pool_in_use", (service, pool), row.get("inUse"))
         put("pipeshub_governor_pool_waiters", (service, pool), row.get("waiters"))
         put("pipeshub_governor_pool_braked", (service, pool), row.get("state") == "braked")
+    records = signal.get("records") or {}
+    for pool, row in (records.get("pools") or {}).items():
+        put("pipeshub_governor_record_limit", (service, pool), row.get("limit"))
+        for reason in sorted(_RECORD_REASONS):
+            put("pipeshub_governor_record_limit_reason", (service, pool, reason), 1.0 if row.get("reason") == reason else 0.0)
+    put("pipeshub_governor_record_lead_seconds", (service,), records.get("leadSeconds"))
     put("pipeshub_governor_oldest_not_started_seconds", (service,), (signal.get("waiting") or {}).get("oldestNotStartedS"))
     cpu, mem = signal.get("cpu") or {}, signal.get("mem") or {}
     put("pipeshub_cgroup_memory_pressure_ratio", (service,), mem.get("pressureRaw"))
