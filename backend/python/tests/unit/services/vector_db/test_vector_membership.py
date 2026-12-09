@@ -32,6 +32,7 @@ from tests.support.write_batch import with_write_path_defaults, write_batch
 
 if TYPE_CHECKING:
     from app.modules.transformers.vectorstore import VectorStore
+    from app.services.permissions.scope_fields import ScopeFields
 
 async def rewrite_or_delete_virtual_record(vector_db, locator, graph, vrid, logger, release_mapping=None):  # noqa: ANN201
     """The release runs the way the pipeline wires it: the mapping row is dropped after the points."""
@@ -1685,3 +1686,200 @@ class TestPostIndexResyncFailure:
             await vs._resync_membership_after_write(f"vr-{n}", f"rec-{n}")
         gp.update_node.assert_not_awaited()
         assert app["vectorMembershipBackfilled"] is True
+
+
+def _as_upserted(connectors, groups, roots=(), scope=None) -> dict:
+    """What ``vector_point_payload`` stamps on every point of a write bound with this membership."""
+    tokens = set_membership_context(connectors, groups, roots, scope)
+    try:
+        return vector_point_payload({}, "")
+    finally:
+        reset_membership_context(tokens)
+
+
+def _edge(group: str) -> dict:
+    return {"_to": f"{CollectionNames.RECORD_GROUPS.value}/{group}"}
+
+
+def _one_record(*groups: str, connector: str = "c1") -> AsyncMock:
+    """rec-1 of ``connector`` in ``groups`` (its own group first), the only record of vr-1."""
+    return _graph(
+        keys=["rec-1"],
+        records={"rec-1": {"connectorId": connector, "recordGroupId": groups[0]}},
+        edges=[_edge(g) for g in groups],
+    )
+
+
+def _vdb() -> AsyncMock:
+    vdb = AsyncMock()
+    vdb.filter_collection = AsyncMock(return_value=object())
+    return vdb
+
+
+class TestResyncSkipsWhatTheUpsertWrote:
+    """The resync after a first full index is given what its upsert stamped on every point. It writes nothing when the
+    graph, read under the VRID lock, still resolves exactly that; any difference is written as before."""
+
+    @pytest.mark.asyncio
+    async def test_unchanged_membership_writes_nothing(self) -> None:
+        vdb = _vdb()
+        written = {"records": _as_upserted(["c1"], ["g1"])}
+        await sync_vector_membership(vdb, _loc(), _one_record("g1"), "vr-1", MagicMock(), written=written)
+        vdb.set_payload.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_without_what_was_written_it_writes_as_before(self) -> None:
+        vdb = _vdb()
+        await sync_vector_membership(vdb, _loc(), _one_record("g1"), "vr-1", MagicMock(), written=None)
+        vdb.set_payload.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("connectors", "groups", "roots"),
+        [(["c2"], ["g1"], []), (["c1"], ["g0"], []), (["c1"], ["g1"], ["r-old"]), (["c1", "c2"], ["g1"], [])],
+        ids=["another connector", "another group", "another root", "a connector more"],
+    )
+    async def test_any_difference_is_written(self, connectors, groups, roots) -> None:
+        vdb = _vdb()
+        written = {"records": _as_upserted(connectors, groups, roots)}
+        await sync_vector_membership(vdb, _loc(), _one_record("g1"), "vr-1", MagicMock(), written=written)
+        vdb.set_payload.assert_awaited_once()
+        assert vdb.set_payload.await_args.args[1] == {
+            CONNECTOR_IDS_FIELD: ["c1"], RECORD_GROUP_IDS_FIELD: ["g1"], ROOT_RECORD_GROUP_IDS_FIELD: [],
+        }
+
+    @pytest.mark.asyncio
+    async def test_the_order_of_ids_does_not_matter(self) -> None:
+        # The filters read these arrays as has-any, so the same ids in another order are the same membership.
+        vdb = _vdb()
+        written = {"records": _as_upserted(["c1"], ["g2", "g1"])}
+        await sync_vector_membership(vdb, _loc(), _one_record("g1", "g2"), "vr-1", MagicMock(), written=written)
+        vdb.set_payload.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_shared_group_the_bind_did_not_see_is_written(self) -> None:
+        # The bind ran before the graph listed the record under its VRID, so it fell back to the record in hand: its own
+        # group only. The graph now also lists a group the record is shared into.
+        from app.services.vector_db.membership import resolve_virtual_record_state
+
+        bound = await resolve_virtual_record_state(
+            _graph(keys=[]), "vr-1", current_record={"connectorId": "c1", "recordGroupId": "g1"},
+        )
+        written = {"records": _as_upserted(bound.connector_ids, bound.record_group_ids, bound.root_record_group_ids)}
+        vdb = _vdb()
+        await sync_vector_membership(vdb, _loc(), _one_record("g1", "g-shared"), "vr-1", MagicMock(), written=written)
+        assert vdb.set_payload.await_args.args[1][RECORD_GROUP_IDS_FIELD] == ["g1", "g-shared"]
+
+    @pytest.mark.asyncio
+    async def test_a_virtual_record_shared_with_another_org_is_written(self) -> None:
+        # The bind reads every org's records of the VRID; the resync only this org's. The points are this org's.
+        from app.services.vector_db.membership import resolve_virtual_record_state
+
+        gp = _graph(
+            keys=["rec-1", "rec-2"],
+            records={
+                "rec-1": {"orgId": "org-1", "connectorId": "c1", "recordGroupId": "g1"},
+                "rec-2": {"orgId": "org-2", "connectorId": "c2", "recordGroupId": "g2"},
+            },
+        )
+
+        async def edges_from(node_id, _collection, **_kw) -> list[dict]:
+            return [_edge("g1" if node_id.endswith("/rec-1") else "g2")]
+
+        gp.get_edges_from_node = AsyncMock(side_effect=edges_from)
+        bound = await resolve_virtual_record_state(gp, "vr-1")
+        assert bound.connector_ids == ["c1", "c2"]
+        written = {"records": _as_upserted(bound.connector_ids, bound.record_group_ids, bound.root_record_group_ids)}
+        vdb = _vdb()
+        await sync_vector_membership(vdb, _loc(), gp, "vr-1", MagicMock(), written=written)
+        payload = vdb.set_payload.await_args.args[1]
+        assert (payload[CONNECTOR_IDS_FIELD], payload[RECORD_GROUP_IDS_FIELD]) == (["c1"], ["g1"])
+
+    @pytest.mark.asyncio
+    async def test_an_unresolved_root_is_not_compared(self) -> None:
+        # The resync leaves the stored root alone when its walk fails, so only the arrays it would write are compared.
+        gp = _graph(
+            keys=["rec-1"],
+            records={"rec-1": {"connectorId": "c1", "recordGroupId": "thread-1", "connectorName": "SLACK"}},
+            edges=[_edge("thread-1")],
+        )
+
+        async def edges_from(node_id, _collection, **_kw) -> list[dict]:
+            if node_id.endswith("/thread-1"):
+                raise RuntimeError("graph unavailable")
+            return [_edge("thread-1")]
+
+        gp.get_edges_from_node = AsyncMock(side_effect=edges_from)
+        vdb, logger = _vdb(), MagicMock()
+        written = {"records": _as_upserted(["c1"], ["thread-1"], ["channel-1"])}
+        await sync_vector_membership(vdb, _loc(), gp, "vr-1", logger, written=written)
+        vdb.set_payload.assert_not_awaited()
+        assert any("rootRecordGroupIds untouched" in str(c.args[0]) for c in logger.warning.call_args_list)
+
+    @pytest.mark.asyncio
+    async def test_every_collection_is_written_when_the_upsert_covered_only_one(self) -> None:
+        vdb = _vdb()
+        written = {"records": _as_upserted(["c1"], ["g1"])}
+        await sync_vector_membership(vdb, _loc(("records", "records_2")), _one_record("g1"), "vr-1", MagicMock(), written=written)
+        assert [c.args[0] for c in vdb.set_payload.await_args_list] == ["records", "records_2"]
+
+    @pytest.mark.asyncio
+    async def test_the_skip_is_one_debug_event_without_ids(self, caplog: pytest.LogCaptureFixture) -> None:
+        import logging
+
+        from tests.support.log_capture import assert_not_logged
+
+        logger = logging.getLogger("test.membership.resync")
+        written = {"records": _as_upserted(["conn-private"], ["group-private"])}
+        with caplog.at_level(logging.DEBUG, logger="test.membership.resync"):
+            await sync_vector_membership(
+                _vdb(), _loc(), _one_record("group-private", connector="conn-private"), "vr-1", logger, written=written,
+            )
+        skipped = [r for r in caplog.records if r.getMessage() == "membership.resync_skipped"]
+        assert len(skipped) == 1
+        assert skipped[0].levelno == logging.DEBUG
+        assert (skipped[0].virtual_record_id, skipped[0].collection_count) == ("vr-1", 1)
+        assert_not_logged(caplog.records, "conn-private", "group-private")
+
+
+class TestResyncSkipWithScopeFields:
+    """With scope fields on, the stamp the upsert wrote is compared too (stamp, ids, version and generation)."""
+
+    @pytest.fixture
+    def fields(self, monkeypatch: pytest.MonkeyPatch) -> "ScopeFields":
+        from app.services.permissions.scope_fields import ScopeFields, Stamp
+        from app.services.vector_db import membership
+
+        monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+        fields = ScopeFields(Stamp.CONTAINER, version=3, generation=7)
+        monkeypatch.setattr(membership, "scope_fields_for_state", AsyncMock(return_value=fields))
+        return fields
+
+    @pytest.mark.asyncio
+    async def test_an_unchanged_stamp_and_membership_write_nothing(self, fields) -> None:
+        vdb = _vdb()
+        written = {"records": _as_upserted(["c1"], ["g1"], scope=fields)}
+        await sync_vector_membership(vdb, _loc(), _one_record("g1"), "vr-1", MagicMock(), written=written)
+        vdb.set_payload.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "change",
+        [{"generation": 6}, {"version": 2}, {"stamp": "legacy"}, {"path_ids": ("p-1",)}, {"acl_scope": ("u-1",)}, None],
+        ids=["generation bumped since the bind", "older version", "another stamp", "other path ids", "other acl scope alone",
+             "written without a stamp"],
+    )
+    async def test_a_different_stamp_writes_the_stamp_then_the_membership(self, fields, change) -> None:
+        from dataclasses import replace
+
+        from app.services.permissions.scope_fields import Stamp
+
+        if change is None:
+            bound = None
+        else:
+            bound = replace(fields, **{k: Stamp(v) if k == "stamp" else v for k, v in change.items()})
+        vdb = _vdb()
+        written = {"records": _as_upserted(["c1"], ["g1"], scope=bound)}
+        await sync_vector_membership(vdb, _loc(), _one_record("g1"), "vr-1", MagicMock(), written=written)
+        payloads = [c.args[1] for c in vdb.set_payload.await_args_list]
+        assert payloads == [fields.to_payload(), {CONNECTOR_IDS_FIELD: ["c1"], RECORD_GROUP_IDS_FIELD: ["g1"], ROOT_RECORD_GROUP_IDS_FIELD: []}]

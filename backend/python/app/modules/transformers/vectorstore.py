@@ -2725,6 +2725,7 @@ class VectorStore(Transformer):
         record_id: str | None = None,
         *,
         coverage: WriteCoverage | None = None,
+        written: dict[str, Any] | None = None,
     ) -> None:
         """Re-apply membership from graph once the points for this VRID exist.
 
@@ -2748,9 +2749,13 @@ class VectorStore(Transformer):
         wrote if that lookup ever came back empty for an unrelated reason — far
         more blast radius than the stale membership this method otherwise risks.
 
-        ``coverage`` says what the caller's write covered (see ``WriteCoverage``). It changes nothing yet: every call
-        recomputes membership as before.
+        ``coverage`` says what the caller's write covered (see ``WriteCoverage``) and ``written`` the payload its upsert
+        stamped (``vector_point_payload``). When the write covered every point of this VRID, the sync is told what the upsert
+        stamped, and writes nothing if the graph, read under the VRID lock, still resolves exactly that; otherwise it writes.
+        A sync that ran between two batches may have rewritten some points since, which this does not see.
         """
+        full = coverage is not None and coverage.full and coverage.vrid == virtual_record_id
+        written_by_collection = {coverage.collection: written} if full and written is not None else None
         try:
             if record_id and await self._record_is_gone(record_id):
                 self.logger.warning(
@@ -2771,6 +2776,7 @@ class VectorStore(Transformer):
                 self.graph_provider,
                 virtual_record_id,
                 self.logger,
+                written=written_by_collection,
             )
         except LeaseLost:
             raise
@@ -4518,6 +4524,7 @@ class VectorStore(Transformer):
 
         with stage("graph.membership"):
             tokens = await self._bind_membership(virtual_record_id, record)
+        written = vector_point_payload({}, "")  # the membership and scope every point of this run is stamped with
         progress = current_progress()
 
         async def embed_section(docs: list[Document]) -> None:
@@ -4959,7 +4966,7 @@ class VectorStore(Transformer):
                 await self._cleanup_orphaned_embeddings_if_needed(
                     record_id, virtual_record_id, org_id, record
                 )
-                await self._resync_membership_after_write(virtual_record_id, record_id, coverage=coverage)
+                await self._resync_membership_after_write(virtual_record_id, record_id, coverage=coverage, written=written)
             return True
 
         except (IndexingError, VectorStoreError, DocumentProcessingError, EmbeddingError, NonRetryableError, RecordBusy):

@@ -23,19 +23,20 @@ open, because:
 * The broker cannot serialise it either: record lifecycle events cannot be keyed
   by VRID (a VRID is minted during processing and changes on an N:1 split), and
   Redis Streams — the default broker — has no key affinity at all.
-* The blast radius is small and self-healing. Retrieval is graph-first, so these
-  arrays are not on the read path today; a lost update means a point misses one
-  connectorId until the next write or a backfill pass, and
-  ``IndexingPipeline.sync_vector_membership`` is idempotent by construction.
+* The blast radius is small and self-healing. These arrays narrow a search (the
+  container filters read them), but the graph access check decides every hit, so
+  a stale array costs search results, never access: a point that misses one
+  connectorId is missing from that connector's searches until the next write or a
+  backfill pass, and ``IndexingPipeline.sync_vector_membership`` is idempotent by
+  construction.
 
 The repair path is the per-connector backfill: clear ``vectorMembershipBackfilled``
-on the app document and the scanner re-walks that connector. Revisit this if
-retrieval ever becomes vector-first, because then a stale array becomes a missing
-search result rather than a cosmetic one.
+on the app document and the scanner re-walks that connector.
 """
 from __future__ import annotations
 
 import asyncio
+import logging
 import weakref
 from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar, Token
@@ -71,10 +72,9 @@ from app.services.vector_db.const.const import (
 )
 from app.services.vector_db.errors import OrgRequired
 from app.services.vector_db.filters import org_for_filter
+from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
-    import logging
-
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 
@@ -828,16 +828,35 @@ async def sync_vector_membership(
     graph_provider,
     virtual_record_id: str,
     logger,
+    *,
+    written: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> None:
-    """Recompute both arrays from graph and merge them onto all chunks of a VRID."""
+    """Recompute both arrays from graph and merge them onto all chunks of a VRID.
+
+    ``written`` is the payload (``vector_point_payload``) a write just stamped on every point of the VRID, by collection.
+    When the graph, read under the lock, resolves exactly that for exactly those collections, nothing is written.
+    Residual: a sync that rewrote some points meanwhile, for a graph change undone before this read, leaves them split until
+    the sync queued for the undo runs.
+    """
     if not virtual_record_id or vector_db is None or locator is None:
         return
     lock = _vrid_lock(virtual_record_id)
     async with asyncio.timeout(MEMBERSHIP_LOCK_TIMEOUT_SECONDS):
         async with lock:
             await _sync_vector_membership_locked(
-                vector_db, locator, graph_provider, virtual_record_id, logger
+                vector_db, locator, graph_provider, virtual_record_id, logger, written=written
             )
+
+
+def _holds(written: Mapping[str, Any], payload: Mapping[str, Any]) -> bool:
+    """Whether every key of ``payload`` already has its value in ``written``.
+
+    Id lists compare in any order: the filters read them as has-any."""
+
+    def canonical(value: Any) -> Any:  # noqa: ANN401
+        return sorted(value) if isinstance(value, (list, tuple)) else value
+
+    return all(key in written and canonical(written[key]) == canonical(value) for key, value in payload.items())
 
 
 async def _sync_vector_membership_locked(
@@ -846,12 +865,15 @@ async def _sync_vector_membership_locked(
     graph_provider,
     virtual_record_id: str,
     logger,
+    *,
+    written: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> Optional[list[str]]:
     """Body of :func:`sync_vector_membership`; caller already holds the VRID lock.
 
-    Returns the collections written, or None when it declined to write — the
-    delete-aware caller uses that to tell "this VRID now lives here and nowhere
-    else" apart from "the graph did not give me a usable answer".
+    Returns the collections written (or found already holding what would be
+    written), or None when it declined to write — the delete-aware caller uses
+    that to tell "this VRID now lives here and nowhere else" apart from "the
+    graph did not give me a usable answer".
     """
     try:
         org_id = org_for_filter()
@@ -901,15 +923,10 @@ async def _sync_vector_membership_locked(
         return None
 
     # The org comes first, outside any try: a missing one is a stale stamp (counted), never an unscoped read of the graph.
+    scope: ScopeFields | None = None
     if scope_fields_enabled():
         org_id = scope_org_id()
         scope = await scope_fields_for_state(graph_provider, state, org_id, logger) if org_id else STALE_SCOPE
-        # First, and with the org in its filter: a failure after it leaves the new stamp beside the old membership, which the
-        # legacy filter reads as it always did; the membership write below keeps its filter exactly as it was.
-        await write_scope_fields(vector_db, collections, [virtual_record_id], scope, org_id)
-    filt = await vector_db.filter_collection(
-        must={"orgId": org_id, "virtualRecordId": virtual_record_id}
-    )
     payload: dict[str, Any] = {
         CONNECTOR_IDS_FIELD: connector_ids,
         RECORD_GROUP_IDS_FIELD: record_group_ids,
@@ -926,6 +943,20 @@ async def _sync_vector_membership_locked(
             "not be derived from the graph",
             virtual_record_id,
         )
+    if written is not None and set(collections) == set(written) and all(
+        _holds(written[name], {**payload, **(scope.to_payload() if scope is not None else {})}) for name in collections
+    ):
+        if logger is not None:
+            log_event(logger, "membership.resync_skipped", level=logging.DEBUG,
+                      virtual_record_id=virtual_record_id, collection_count=len(collections))
+        return list(collections)
+    if scope is not None:
+        # First, and with the org in its filter: a failure after it leaves the new stamp beside the old membership, which the
+        # legacy filter reads as it always did; the membership write below keeps its filter exactly as it was.
+        await write_scope_fields(vector_db, collections, [virtual_record_id], scope, org_id)
+    filt = await vector_db.filter_collection(
+        must={"orgId": org_id, "virtualRecordId": virtual_record_id}
+    )
     for collection_name in collections:
         await vector_db.set_payload(collection_name, payload, filt)
     if logger is not None:
