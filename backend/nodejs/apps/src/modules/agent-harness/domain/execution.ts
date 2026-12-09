@@ -793,6 +793,20 @@ export const approvalWaitExpired = (
   onlyToolApprovals(run.openInteractions ?? []) &&
   run.absoluteDeadlineAt <= now;
 
+/**
+ * How long past its deadline the store's sweep leaves an expirable approval wait to the expiry instead of failing it:
+ * one that came due between the expiry's listing and the sweep, or whose expiry was refused, expires on a next pass.
+ * Past it the ordinary deadline failure takes the run, so an expiry that keeps failing cannot hold it forever.
+ */
+export const APPROVAL_EXPIRY_GRACE_MS = 10 * 60_000;
+
+export const leftToApprovalExpiry = (
+  run: Parameters<typeof approvalWaitExpired>[0],
+  now: number,
+): boolean =>
+  approvalWaitExpired(run, run.absoluteDeadlineAt) &&
+  now < run.absoluteDeadlineAt + APPROVAL_EXPIRY_GRACE_MS;
+
 /** Who resolves an approval nobody decided in time (APPROVAL-DEADLINE), on the `system` channel. */
 export const APPROVAL_EXPIRY_PRINCIPAL = 'p_system_expiry';
 

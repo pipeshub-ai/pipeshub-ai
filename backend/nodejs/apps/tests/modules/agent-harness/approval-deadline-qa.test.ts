@@ -5,6 +5,7 @@
 import { expect } from 'chai';
 import { InteractionService } from '../../../src/modules/agent-harness/application/interaction-service';
 import {
+  APPROVAL_EXPIRY_GRACE_MS,
   APPROVAL_WAIT_ENV,
   DEFAULT_APPROVAL_WAIT_HOURS,
   HarnessRun,
@@ -137,6 +138,29 @@ describe('APPROVAL-DEADLINE QA (adversarial)', () => {
     expect(await h.service.sweep(1)).to.equal(1);
     expect((await get(run)).status).to.equal('queued');
     expect((await get(overdue)).status).to.equal('running');
+  });
+
+  it('QA-AD-6: a wait that comes due after the expiry listed nothing is left to the next pass, not failed', async () => {
+    const run = await waiting([['ix.approve.t2.0', 'approval']]);
+    const store = h.backend.executionStore;
+    const list = store.approvalWaitsDue.bind(store);
+    // The expiry's listing reads just before the deadline; the store's sweep reads just after it.
+    store.approvalWaitsDue = async () => [];
+    h.setNow(EXPIRES_AT);
+    await h.service.sweep(10);
+    expect((await get(run)).status).to.equal('waiting_approval');
+    store.approvalWaitsDue = list;
+    await h.service.sweep(10);
+    expect((await get(run)).status).to.equal('queued');
+    expect(await resolved(run)).to.deep.equal([['ix.approve.t2.0', 'expired']]);
+  });
+
+  it('QA-AD-7: an expiry that never succeeds leaves the run to the ordinary deadline failure after the grace', async () => {
+    const run = await waiting([['ix.approve.t2.0', 'approval']]);
+    h.backend.executionStore.approvalWaitsDue = async () => [];
+    h.setNow(EXPIRES_AT + APPROVAL_EXPIRY_GRACE_MS);
+    await h.service.sweep(10);
+    expect((await get(run)).status).to.equal('failed');
   });
 
   it('QA-AD-2: a person decides between the sweeper listing the run and expiring it: the decision stands, nothing fails', async () => {

@@ -70,6 +70,7 @@ import {
   deploymentWaitMs,
   expiresApprovals,
   approvalWaitExpired,
+  leftToApprovalExpiry,
   waitsForPerson,
   WORKER_OWNED_RUN_STATUSES,
   heldByAnotherAttempt,
@@ -1913,6 +1914,7 @@ export class PgExecutionStore
     }
     for (const document of pastDeadline) {
       const current = toRun(document);
+      if (leftToApprovalExpiry(current, now)) continue;
       const won = await forEnumeratedOrg(
         current.orgId,
         'agent-harness.sweep',

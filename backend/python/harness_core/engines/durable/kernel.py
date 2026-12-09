@@ -1632,6 +1632,8 @@ class _EngineAttemptRun:
         result says whether it answered. The save refusals of that turn were not journaled and are not replayed."""
         # The settlement's saves are journaled under that turn, in this attempt's fence (as a redriven turn is).
         self.sink.begin(turn_id_for(self.claim.run_id, turn.index - 1), self.claim.fence)
+        # A "continue" owes the file its open handoff names: read it before the handoff closes (as _turn does).
+        await self._deliverable(runtime)
         await self._close_handoff(runtime)
         answer, spent, settled = await self._settle_end(runtime, await self._turn_text(turn))
         return await self._complete(spent, answer, settled=settled)

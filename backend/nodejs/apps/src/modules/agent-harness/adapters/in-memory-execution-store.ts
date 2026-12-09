@@ -89,6 +89,7 @@ import {
   deploymentWaitMs,
   expiresApprovals,
   approvalWaitExpired,
+  leftToApprovalExpiry,
   WORKER_OWNED_RUN_STATUSES,
   endsWithoutTranscript,
   heldByAnotherAttempt,
@@ -2269,6 +2270,7 @@ export class InMemoryExecutionStore
       if (run.absoluteDeadlineAt > now || !IDLE_RUN_STATUSES.has(run.status)) {
         continue;
       }
+      if (leftToApprovalExpiry(run, now)) continue;
       const before = copy(run);
       const data = { reason: 'deadline_exceeded' };
       if (await this.expireFailed(run, data, now, transcripts)) {

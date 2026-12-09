@@ -112,8 +112,12 @@ whole person wait (`HARNESS_WAIT_FOR_PERSON_DAYS`, 7 days). The kernel cannot te
   deadline; never longer than the person wait). A decision within it resumes the run exactly as before. Past it, the
   sweeper resolves each open interaction `expired` (`channel: system`, `by: p_system_expiry`;
   `ExecutionService.expireApprovalWaits`) and the run resumes with its held working time. A late decision is refused:
-  `DEADLINE_EXCEEDED` from the store's deadline guard before the sweeper's next pass, `INTERACTION_NOT_OPEN` once it
-  has resolved the approval.
+  `DEADLINE_EXCEEDED` from the store's deadline guard before the sweeper's next pass, `INTERACTION_NOT_OPEN` (409)
+  once it has resolved the approval. The session decision route (`SessionInteractions`) reads the second as an earlier
+  decision standing and answers 200 with `decision: "expired"`, `alreadyDecided: true`; the first stays an error. The
+  store's ordinary deadline sweep leaves an expirable approval wait to the expiry for `APPROVAL_EXPIRY_GRACE_MS`
+  (10 min) past its deadline, so a wait that comes due between the expiry's listing and the sweep, or whose expiry was
+  refused, expires on a next pass rather than failing; past the grace the ordinary failure takes it.
 - **D7.** An engine run resumed with every deferred call `expired` and no queued input completes with its last turn's
   answer, without another turn (`_next` → `_Finish(settle=True)`), settled as a normal end is (WP-70: a file still
   owed is written from what was gathered, and a child's result says whether it answered); a mix with a person's decision is told to the engine as before.

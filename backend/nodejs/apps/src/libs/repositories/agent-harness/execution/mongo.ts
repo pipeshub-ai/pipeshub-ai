@@ -74,6 +74,7 @@ import {
   SuspendReason,
   expiresApprovals,
   approvalWaitExpired,
+  leftToApprovalExpiry,
   waitsForPerson,
   WORKER_OWNED_RUN_STATUSES,
   endsWithoutTranscript,
@@ -1959,7 +1960,10 @@ export class MongoExecutionStore
             .lean()
         : [];
 
-    const now = leaseExpired.length > 0 ? await this.time.read() : 0;
+    const now =
+      leaseExpired.length + pastDeadline.length > 0
+        ? await this.time.read()
+        : 0;
     let swept = 0;
     for (const document of leaseExpired) {
       const current = this.toRun(document);
@@ -2007,6 +2011,7 @@ export class MongoExecutionStore
     }
     for (const document of pastDeadline) {
       const current = this.toRun(document);
+      if (leftToApprovalExpiry(current, now)) continue;
       // A child's wait for a person moves its joined parent's deadline without a revision (WAITCHILD).
       const won = await this.expireFailed(
         current,
