@@ -588,6 +588,7 @@ def jira_sim_people(jira_sim: JiraSim, pipeshub_client: PipeshubClient) -> list[
     simulator suites do: a deleted e-mail cannot join the org again), the connector's own account, a PipesHub user
     who is not on the site, and the creator (the admin), who reaches what the connector's account reaches."""
     pipeshub_client._ensure_access_token()
+    assert is_example(jira_sim.email), f"{jira_sim.email} is not an example-domain address; the suite creates accounts for it"
     domain = jira_sim.email.rsplit("@", 1)[-1]
     outsider = f"it-jira-sim-outsider@{domain}"
     assert jira_sim.call("GET", "/_sim/jira/access", email=outsider).get("outsider"), f"{outsider} is on the site"

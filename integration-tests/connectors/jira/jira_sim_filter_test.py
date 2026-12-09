@@ -45,11 +45,11 @@ PARENT_OUTSIDE_WINDOW = (
     "parent is unlinked and the issue loses its only INHERIT_PERMISSIONS edge)")
 
 
-def _parent_outside(world: World, in_window) -> set[str]:
+def _parent_outside(world: World, in_window, projects: set[str]) -> set[str]:
     """Issue keys in the window with an ancestor outside it (same project), and so the issues the bug hides."""
     keys = set()
     for t in world.issues.values():
-        if not in_window(t):
+        if t["project"] not in projects or not in_window(t):
             continue
         parent = world.issues.get(str(t["parent_id"])) if t["parent_id"] else None
         while parent is not None and parent["project"] == t["project"]:
@@ -62,7 +62,7 @@ def _parent_outside(world: World, in_window) -> set[str]:
 
 async def _window_parity(w: JiraSimWorld, label: str, in_window) -> None:
     """Parity, with the issues the known bug hides set aside; then xfail while it hides any, fail once it does not."""
-    hidden = _parent_outside(World.read(w.sim), in_window)
+    hidden = _parent_outside(World.read(w.sim), in_window, w.scope_keys)
     await w.assert_matches_source(label, known=lambda p: p["type"] == "DENIED" and p.get("issue") in hidden)
     if hidden and w.known_seen:
         return

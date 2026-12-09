@@ -8,8 +8,11 @@ content and the connector's own behaviour as the connector's account; this one c
 
 ## Running it
 
-Set up the integration suite as [integration-tests/README.md](../../README.md) describes, start the stack with
-the `atlassian-sim` profile, then:
+Set up the integration suite as [integration-tests/README.md](../../README.md) describes. The simulator needs
+its image and dataset pack first: check out `pipeshub-ai/connectors-simulator` at the ref `CONNSIM_JIRA_REF` pins in
+`.github/workflows/integration-tests.yml`, build it (`docker build -t pipeshub/connectors-simulator:it .`), and unpack the
+dataset pack the workflow's "Use the connector simulators" step downloads into a directory named by
+`CONNSIM_PACK_DIR`. Then start the stack with the `atlassian-sim` profile and run:
 
 ```bash
 cd integration-tests
