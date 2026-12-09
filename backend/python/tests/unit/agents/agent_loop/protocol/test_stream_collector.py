@@ -238,6 +238,52 @@ class TestRunDeadline:
         assert outcome.error is not None
         assert outcome.error["code"] == "timeout"
 
+    async def test_a_close_that_keeps_tearing_down_after_cancellation_does_not_hold_the_reply(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        teardown_done = asyncio.Event()
+
+        class _CloseIgnoresCancel(_StallsAfter):
+            async def aclose(self) -> None:
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    # A teardown that goes on after it is cancelled (producer and sandbox cleanup).
+                    await asyncio.sleep(0.5)
+                    teardown_done.set()
+
+        monkeypatch.setattr(stream_collector, "DEADLINE_CLOSE_TIMEOUT_S", 0.05)
+        stream = _CloseIgnoresCancel(_frame("STEP_STARTED", {}))
+
+        outcome = await asyncio.wait_for(collect_stream_outcome(stream, deadline_s=0.05), timeout=0.4)
+
+        assert outcome.error is not None
+        assert outcome.error["code"] == "timeout"
+        assert not teardown_done.is_set()
+
+    async def test_a_close_that_fails_after_the_deadline_keeps_the_504(self) -> None:
+        class _CloseFails(_StallsAfter):
+            async def aclose(self) -> None:
+                raise OSError("connection reset")
+
+        outcome = await asyncio.wait_for(
+            collect_stream_outcome(_CloseFails(_frame("STEP_STARTED", {})), deadline_s=0.05), timeout=5,
+        )
+
+        assert outcome.error is not None
+        assert outcome.error["code"] == "timeout"
+
+    async def test_a_close_that_fails_after_the_deadline_keeps_the_answer(self) -> None:
+        class _CloseFails(_StallsAfter):
+            async def aclose(self) -> None:
+                raise OSError("connection reset")
+
+        outcome = await asyncio.wait_for(
+            collect_stream_outcome(_CloseFails(_run_finished({"answer": "in time"})), deadline_s=0.05), timeout=5,
+        )
+
+        assert outcome == StreamOutcome(completion={"answer": "in time"})
+
     async def test_an_answer_already_sent_is_kept_when_the_deadline_passes(self) -> None:
         stream = _StallsAfter(_run_finished({"answer": "in time"}))
 

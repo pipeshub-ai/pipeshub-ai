@@ -193,6 +193,34 @@ def _kept_event(frame: SSEFrame, keep: frozenset[str]) -> dict[str, Any] | None:
     return {"name": name, "value": value} if isinstance(name, str) and name in keep else None
 
 
+# Closes still running past their allowance: held so they are not collected before they finish.
+_PENDING_CLOSES: set[asyncio.Task[Any]] = set()
+
+
+async def _close_within_allowance(aclose: Callable[[], Awaitable[Any]]) -> None:
+    """Close the stream after the deadline without letting its cleanup hold the reply.
+
+    `wait_for` would wait for a cancelled close to finish its own teardown, so the close
+    runs as a task: past the allowance it is left to finish in the background. A close
+    that fails is logged, so the outcome already chosen still goes back.
+    """
+    close = asyncio.ensure_future(aclose())
+    done, _ = await asyncio.wait({close}, timeout=DEADLINE_CLOSE_TIMEOUT_S)
+    if not done:
+        _PENDING_CLOSES.add(close)
+        close.add_done_callback(_PENDING_CLOSES.discard)
+        log_event(
+            logger, "chat.run_close_timeout", level=logging.WARNING,
+            close_timeout_s=DEADLINE_CLOSE_TIMEOUT_S,
+        )
+        return
+    if not close.cancelled() and close.exception() is not None:
+        log_event(
+            logger, "chat.run_close_failed", level=logging.WARNING,
+            error=type(close.exception()).__name__,
+        )
+
+
 async def collect_stream_outcome(
     body_iterator: AsyncIterable[str | bytes],
     is_disconnected: Callable[[], Awaitable[bool]] | None = None,
@@ -263,13 +291,7 @@ async def collect_stream_outcome(
         aclose = getattr(iterator, "aclose", None)
         if aclose is not None:
             if deadline.expired():
-                try:
-                    await asyncio.wait_for(aclose(), timeout=DEADLINE_CLOSE_TIMEOUT_S)
-                except TimeoutError:
-                    log_event(
-                        logger, "chat.run_close_timeout", level=logging.WARNING,
-                        close_timeout_s=DEADLINE_CLOSE_TIMEOUT_S,
-                    )
+                await _close_within_allowance(aclose)
             else:
                 await aclose()
     return StreamOutcome(completion=completion, error=error, events=tuple(events))
