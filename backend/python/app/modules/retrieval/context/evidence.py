@@ -230,6 +230,8 @@ def _within_budget(units: list[Unit], records: dict[str, Any], budget: int, quer
 
 
 def _trimmed_to(unit: Unit, records: dict[str, Any], room: int, query: str) -> Unit | None:
+    """``unit`` shortened to fit ``room``, its shape and citation metadata kept: a text's tail is cut; a table or
+    group keeps the blocks that best match ``query`` (`_blocks_within`). None when nothing useful fits."""
     content = unit.get("content")
     if isinstance(content, tuple):
         return _blocks_within(unit, records, room, query)
@@ -243,6 +245,14 @@ def _trimmed_to(unit: Unit, records: dict[str, Any], room: int, query: str) -> U
         else:
             high = middle - 1
     return {**unit, "content": content[:low]} if low else None
+
+
+def fit_to_budget(selection: SelectedEvidence, records: dict[str, Any], budget: int, query: str = "") -> list[Unit]:
+    """Cut ``selection``'s units again to ``budget``, after enrichment added related tables and record headers,
+    and keep its counts true to what is returned. ``query`` picks the blocks a cut table or group keeps."""
+    selection.units = _within_budget(selection.units, records, budget, query)
+    selection.counts["kept"] = len(selection.units)
+    return selection.units
 
 
 def _blocks_within(unit: Unit, records: dict[str, Any], room: int, query: str) -> Unit | None:
@@ -272,7 +282,17 @@ def _blocks_within(unit: Unit, records: dict[str, Any], room: int, query: str) -
         # instead, keeping its identity, so the group's only passage is not lost.
         texts_first = [i for i in best if texts[i]]
         if not texts_first:
-            return None
+            # Nothing but a caption to show (a table of picture rows): its caption is cut instead.
+            if not summary:
+                return None
+            low, high = 0, len(summary)
+            while low < high:
+                middle = (low + high + 1) // 2
+                if evidence_tokens_of([{**unit, "content": (summary[:middle], [])}], records) <= room:
+                    low = middle
+                else:
+                    high = middle - 1
+            return {**unit, "content": (summary[:low], [])} if low else None
         best = [texts_first[0], *[i for i in best if i != texts_first[0]]]
         lead_child, text = children[best[0]], texts[best[0]]
 

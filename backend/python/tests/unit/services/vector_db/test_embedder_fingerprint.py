@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -92,3 +93,83 @@ async def test_the_search_answers_an_explicit_error_never_an_empty_result() -> N
     assert response["status"] == "SEARCH_INDEX_UNAVAILABLE" or response["status_code"] >= 500
     assert response.get("searchResults", []) == []
     assert "different embedding model" in response["message"]
+
+
+class TestCheckedEveryTime:
+    async def test_a_failed_manifest_read_refuses_the_write_instead_of_relabelling(self) -> None:
+        registry = await _registry_holding(LARGE, points=500)
+        get_config = registry.manifest_store.config_service.get_config.side_effect
+        calls = 0
+
+        async def flaky(key, default=None, raise_on_error=False, use_cache=False):  # noqa: ANN202
+            nonlocal calls
+            calls += 1
+            if calls == 1:  # the store is down for this one read only
+                if raise_on_error:
+                    raise RuntimeError("KV store unreachable")
+                return default
+            return await get_config(key, default, raise_on_error, use_cache)
+
+        registry.manifest_store.config_service.get_config.side_effect = flaky
+        with pytest.raises(RuntimeError):
+            await registry._record_in_manifest("records", RecordContext(org_id="o", embedding_model=M3), 1024)
+        assert (await registry.manifest_store.get("records", fresh=True)).embedding_model == LARGE
+
+    @pytest.mark.parametrize("expired", [False, True], ids=["fresh cache entry", "expired cache entry"])
+    async def test_a_cached_collection_of_another_model_of_the_same_width_is_checked_again(self, expired) -> None:
+        registry = await _registry_holding(LARGE, points=500)
+        assert await registry.ensure_collection(RecordContext(org_id="o", embedding_model=LARGE), 1024) == "records"
+        if expired:
+            entries = registry._existence._entries
+            for name, entry in list(entries.items()):
+                entries[name] = replace(entry, checked_at=entry.checked_at - 10_000)
+        with pytest.raises(EmbedderMismatchError):
+            await registry.ensure_collection(RecordContext(org_id="o", embedding_model=M3), 1024)
+        await registry.drain_refreshes()
+        assert (await registry.manifest_store.get("records", fresh=True)).embedding_model == LARGE
+
+    async def test_a_rebuild_for_a_new_model_records_that_model(self) -> None:
+        registry = await _registry_holding(LARGE, points=500)
+        assert await registry.recreate_records_collections(1024, embedding_model=M3) == ["records"]
+
+        assert (await registry.manifest_store.get("records", fresh=True)).embedding_model == M3
+        assert await registry.resolve_for_query(QueryContext(org_id="o", embedding_model=M3)) == ["records"]
+        # Served from the cache the rebuild marked, under the model it was rebuilt for.
+        assert await registry.ensure_collection(RecordContext(org_id="o", embedding_model=M3), 1024) == "records"
+        with pytest.raises(EmbedderMismatchError):
+            await registry.resolve_for_query(QueryContext(org_id="o", embedding_model=LARGE))
+
+
+
+async def test_the_search_checks_the_model_that_embedded_its_query_not_the_one_cached_since() -> None:
+    from unittest.mock import MagicMock
+
+    from app.modules.retrieval.retrieval_service import RetrievalService, _QueryPlan
+
+    service = RetrievalService.__new__(RetrievalService)
+    embedder, replacement = MagicMock(model_name=LARGE), MagicMock(model_name=M3)
+
+    async def embed(_text: str) -> list[float]:
+        service._cached_dense_embeddings = replacement  # a settings refresh lands while the query is embedded
+        return [0.1]
+
+    embedder.aembed_query = AsyncMock(side_effect=embed)
+    service._cached_dense_embeddings = embedder
+    service.get_embedding_model_instance = AsyncMock(return_value=embedder)
+    service._cached_embedding_is_local = False
+    service._query_embeddings = None
+    service._ensure_sparse_embedder = AsyncMock(return_value=None)
+    service._capabilities = MagicMock(supports_sparse_vectors=False, supports_server_side_text_search=False)
+    service._accessible_connector_names = AsyncMock(return_value=None)
+    asked: list[str | None] = []
+
+    async def resolve(ctx: QueryContext) -> list[str]:
+        asked.append(ctx.embedding_model)
+        raise EmbedderMismatchError("records")  # stops the search here: only the model asked about matters
+
+    service.collection_registry = MagicMock(resolve_for_query=AsyncMock(side_effect=resolve))
+    plan = _QueryPlan()
+    for _ in range(2):  # the first attempt, then a re-query that reuses the plan's vectors
+        with pytest.raises(EmbedderMismatchError):
+            await service._execute_parallel_searches(["q"], None, 5, "o", "u", plan=plan)
+    assert asked == [LARGE, LARGE]

@@ -765,6 +765,8 @@ export interface ApprovalEffect {
 export interface SSEInteractionWaitingEvent {
   count: number;
   paused: boolean;
+  /** A sub-agent's wait, relayed on its parent's stream: it stands apart from the run's own and other children's. */
+  childRunId?: string;
 }
 
 /** `answered` (UX3): the person says an action whose outcome was unknown did happen. */
@@ -2227,6 +2229,9 @@ export interface ChatSlot {
 
   /** What the run says waits on a person (UXINT-5): the count a shared viewer sees, and whether it is paused. */
   interactionWaiting?: SSEInteractionWaitingEvent | null;
+
+  /** Each source's last wait (`childRunId`, or `self` for the run's own); `interactionWaiting` is their sum. */
+  interactionWaits?: Record<string, SSEInteractionWaitingEvent>;
 
   /** Messages sent to the running task that it has not read yet, shown until it does (UXINT-5). */
   queuedSteers?: QueuedSteer[];

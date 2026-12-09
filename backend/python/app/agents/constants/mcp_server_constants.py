@@ -169,6 +169,12 @@ def get_mcp_tool_catalog_blob_path(digest: str) -> str:
     return f"{MCP_ROOT}/tool-catalogs/blobs/{digest}"
 
 
+def get_mcp_refused_credential_path(instance_id: str, owner_key: str, credential_stamp: int | None) -> str:
+    """Set while the instance's server refuses this one of `owner_key`'s stored API tokens or headers. A key
+    per record, so a late answer about a replaced token can't touch the new one's mark."""
+    return f"{MCP_ROOT}/tool-catalogs/refused/{instance_id}/{owner_key}/{credential_stamp}"
+
+
 def get_mcp_user_tool_rules_path(user_id: str, instance_id: str) -> str:
     return f"{MCP_ROOT}/user-tool-rules/{user_id}/{instance_id}"
 

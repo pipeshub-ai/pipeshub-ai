@@ -61,6 +61,7 @@ from app.services.vector_db.strategy import (
     RecordContext,
     resolve_write_collection_name,
 )
+from app.utils.embedding_model_name import normalize_embedding_model_name
 from app.utils.error_class import log_failure
 
 _EXISTENCE_CACHE_TTL_SECONDS = 60
@@ -101,6 +102,8 @@ class _ExistenceEntry:
 
     checked_at: float
     dimension: int | None = None
+    # The embedding model the write path validated against the manifest: another model with the same width is checked again.
+    embedding_model: str | None = None
 
 
 class _ExistenceCache:
@@ -114,7 +117,7 @@ class _ExistenceCache:
     def is_fresh(self, name: str) -> bool:
         return self._fresh(name) is not None
 
-    def matches_dimension(self, name: str, dimension: int) -> bool:
+    def matches_dimension(self, name: str, dimension: int, embedding_model: str | None = None) -> bool:
         """True only when the cache also proves the width still matches.
 
         An entry written by the read path (dimension ``None``) deliberately
@@ -122,17 +125,15 @@ class _ExistenceCache:
         model swapped mid-process would upsert the new width into the old
         collection for up to a full TTL.
         """
-        entry = self._fresh(name)
-        return entry is not None and entry.dimension == dimension
+        return _matches(self._fresh(name), dimension, embedding_model)
 
-    def stale_matches_dimension(self, name: str, dimension: int) -> bool:
-        """True when an entry past its TTL still records this width (what a refresh in flight may be served from)."""
-        entry = self._entries.get(name)
-        return entry is not None and entry.dimension == dimension
+    def stale_matches_dimension(self, name: str, dimension: int, embedding_model: str | None = None) -> bool:
+        """True when an entry past its TTL still records this width and model (what a refresh in flight may be served from)."""
+        return _matches(self._entries.get(name), dimension, embedding_model)
 
-    def mark(self, name: str, dimension: int | None = None) -> None:
+    def mark(self, name: str, dimension: int | None = None, embedding_model: str | None = None) -> None:
         self._entries[name] = _ExistenceEntry(
-            checked_at=time.monotonic(), dimension=dimension
+            checked_at=time.monotonic(), dimension=dimension, embedding_model=embedding_model
         )
 
     def invalidate(self, name: str) -> None:
@@ -151,6 +152,14 @@ class _ExistenceCache:
         if (time.monotonic() - entry.checked_at) >= self._ttl:
             return None
         return entry
+
+
+def _matches(entry: _ExistenceEntry | None, dimension: int, embedding_model: str | None) -> bool:
+    return (
+        entry is not None
+        and entry.dimension == dimension
+        and normalize_embedding_model_name(entry.embedding_model) == normalize_embedding_model_name(embedding_model)
+    )
 
 
 class _IndexRetryBackoff:
@@ -427,7 +436,7 @@ class CollectionRegistry:
         fails or finds the collection changed drops the entry, so the next caller checks for itself.
         """
         name = self.resolve_write_collection(ctx)
-        if self._existence.matches_dimension(name, embedding_size):
+        if self._existence.matches_dimension(name, embedding_size, ctx.embedding_model):
             self._retry_payload_indexes_later(name)
             return name
         for _ in range(_FLIGHT_GENERATION_RETRIES):
@@ -435,7 +444,7 @@ class CollectionRegistry:
             # A flight is shared only within one generation: a drop or recreate (invalidate) ends it for newcomers.
             key = (name, embedding_size, ctx.embedding_model, ctx.org_id, generation)
             flight = self._flights.get(key)
-            if self._existence.stale_matches_dimension(name, embedding_size):
+            if self._existence.stale_matches_dimension(name, embedding_size, ctx.embedding_model):
                 # Intended: an entry past its TTL that records this width answers while one caller refreshes it. A collection
                 # deleted from outside meanwhile makes this attempt's write fail once (a transient error the record's retry
                 # follows, after the refresh has recreated it): the same exposure a fresh entry already had for its whole TTL.
@@ -505,7 +514,7 @@ class CollectionRegistry:
             # first, the retry would hit matches_dimension above and store
             # points in a collection the manifest does not list.
             await self._record_in_manifest(name, ctx, embedding_size)
-            self._existence.mark(name, dimension=existing_dim)
+            self._existence.mark(name, dimension=existing_dim, embedding_model=ctx.embedding_model)
             return name
 
         # Absent now, so whatever this process saw indexed was another collection of the same name.
@@ -543,7 +552,7 @@ class CollectionRegistry:
         await self._guard().replace_stale_for_writer(name, ctx.embedding_model, absent_at)
         # Manifest first, for the same reason as the branch above.
         await self._record_in_manifest(name, ctx, embedding_size)
-        self._existence.mark(name, dimension=embedding_size)
+        self._existence.mark(name, dimension=embedding_size, embedding_model=ctx.embedding_model)
         return name
 
     def _assert_dimension(self, name: str, existing: int, required: int) -> None:
@@ -592,12 +601,12 @@ class CollectionRegistry:
     async def _record_in_manifest(
         self, name: str, ctx: RecordContext, embedding_size: int
     ) -> None:
-        existing = await self._manifest_store.get(name, fresh=True)
-        # No entry is an index the manifest never named: judged like an entry that names no model.
-        if not same_embedder(existing.embedding_model if existing else None, ctx.embedding_model):
-            if await self._holds_points(name):
-                # Recording the new model would relabel vectors of the old one: the write is refused instead.
-                raise EmbedderMismatchError(name)
+        # Strict: a read that failed is not an absent entry, which would let another model relabel the collection.
+        existing = await self._manifest_store.get(name, fresh=True, raise_if_unreadable=True)
+        # No entry is an index the manifest never named: judged like an entry that names no model. Recording the new
+        # model would relabel vectors of the old one: the write is refused instead.
+        if not same_embedder(existing.embedding_model if existing else None, ctx.embedding_model) and await self._holds_points(name):
+            raise EmbedderMismatchError(name)
         await self._manifest_store.record(
             ManagedCollection(
                 name=name,
@@ -1052,7 +1061,11 @@ class CollectionRegistry:
     # ------------------------------------------------------------------
 
     async def recreate_records_collections(
-        self, records_dimension: int, *, current_strategy: str | None = None
+        self,
+        records_dimension: int,
+        *,
+        current_strategy: str | None = None,
+        embedding_model: str | None = None,
     ) -> list[str]:
         """Drop and recreate every managed records collection, empty.
 
@@ -1085,6 +1098,9 @@ class CollectionRegistry:
         dropped and forgotten instead: nothing resolves to it any more, and
         recreating it would keep an empty collection forever. The current
         strategy's collections are created by the writers on first use.
+
+        ``embedding_model`` is the model the rebuilt collections are for, recorded on each of them: the outgoing
+        model would refuse every search and write of the new one. None records no model, which the first write names.
         """
         managed = await self.list_managed_collections(fresh=True, strict=True)
         recreated: list[str] = []
@@ -1118,11 +1134,11 @@ class CollectionRegistry:
                     collection_type=entry.collection_type,
                     embedding_dimension=records_dimension,
                     strategy_name=self.strategy_name,
-                    embedding_model=entry.embedding_model,
+                    embedding_model=embedding_model,
                 )
             )
             # Marked only once the manifest holds it, as in ensure_collection.
-            self._existence.mark(entry.name, dimension=records_dimension)
+            self._existence.mark(entry.name, dimension=records_dimension, embedding_model=embedding_model)
             recreated.append(entry.name)
         return recreated
 

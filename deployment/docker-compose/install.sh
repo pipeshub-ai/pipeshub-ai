@@ -1142,25 +1142,41 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
 
 # A Private AI mode loads its models only from the model volume (app/ai_mode/prefetch.py): fetch them with the app
 # image before the stack starts, so the first embed does not fail. Skipped when the volume already holds them.
+# Exit 2 from the prefetch: the rest is there, but the saved embedding model could not be looked up (the settings
+# store is not running), so it is reported, not certified. Only a new install's store is known to hold none, so an
+# existing one says so (false): unset, the prefetch would take no stack and cover the default model.
 # Args: --build for a source install, so the fetch runs this checkout's code, not an older local image.
 prefetch_private_models() {
-  local mode fetch="cd /app/python && python -m app.ai_mode.prefetch"
-  local run=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" run --rm --no-deps "$@"
-    -e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c)
+  local mode rc=0 new_install=false fetch="cd /app/python && python -m app.ai_mode.prefetch"
+  [[ "${_ai_mode_env_existed:-true}" != false ]] || new_install=true
+  # The service's own entrypoint starts the app whatever the command: the image's runs the command given, after it
+  # hands the model volume to the app user and drops to that user.
+  local run=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" run --rm --no-deps
+    --entrypoint /usr/local/bin/docker-entrypoint.sh "$@" -e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE=
+    -e "PIPESHUB_PREFETCH_NEW_INSTALL=${new_install}" pipeshub-ai sh -c)
   mode="$(ai_mode_floor)"
   [[ -n "$mode" && "$mode" != cloud ]] || return 0
-  if "${run[@]}" "$fetch --check" >/dev/null 2>&1; then
+  "${run[@]}" "$fetch --check" >/dev/null 2>&1 || rc=$?
+  if [[ "$rc" == 0 ]]; then
     success "AI mode ${mode}: its models are already in the model volume"
     return 0
   fi
-  info "AI mode ${mode}: fetching its models into the model volume (about 3 to 5 GB, once)..."
-  if "${run[@]}" "$fetch"; then
-    success "AI mode ${mode}: models fetched"
+  if [[ "$rc" != 2 ]]; then
+    info "AI mode ${mode}: fetching its models into the model volume (about 3 to 5 GB, once)..."
+    rc=0
+    "${run[@]}" "$fetch" || rc=$?
+    if [[ "$rc" == 0 ]]; then
+      success "AI mode ${mode}: models fetched"
+      return 0
+    fi
+  fi
+  if [[ "$rc" == 2 ]]; then
+    warn "AI mode ${mode}: the pinned models are in the model volume, but the saved embedding model was not checked: the settings store is not running. If the app then logs ai_mode.model_missing, run the command it names."
     return 0
   fi
   die "Could not fetch the AI mode's models (this needs a route to huggingface.co); the stack was not started.
   Where huggingface.co is reachable, re-run install.sh, or run:
-    docker compose -p ${PROJECT_NAME} run --rm --no-deps pipeshub-ai sh -c '${fetch}'
+    docker compose -p ${PROJECT_NAME} run --rm --no-deps --entrypoint /usr/local/bin/docker-entrypoint.sh pipeshub-ai sh -c '${fetch}'
   Air-gapped: run '${fetch}' on a connected machine with HF_HOME set to an empty folder, copy that folder into
   the volume ${PROJECT_NAME}_pipeshub_hf_cache, then re-run install.sh (it checks the volume and downloads nothing)."
 }
@@ -4106,6 +4122,10 @@ PIPESHUB_SIGNED_URL_CACHE_SECONDS=0
 # arguments together) before it is stopped as a runaway. Blank keeps the
 # built-in 1000000; 0 removes the limit.
 PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS=
+# Model turns one agent chat may take before it answers (deep research has its
+# own cap). Blank keeps the built-in 15 and 30; at most 200.
+PIPESHUB_AGENT_MAX_TURNS=
+PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH=
 
 # ── Agent harness ────────────────────────────────────────────────────────────
 # The agent harness (Beta) and its switch (ADR-OPS-06), on by default: true starts the worker and its gateways,
