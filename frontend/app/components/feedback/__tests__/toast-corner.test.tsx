@@ -140,6 +140,23 @@ describe('useToastClearance', () => {
     expect(clearance()).toBe('');
   });
 
+  it('lays out its corner probe inside the theme, where the toast sizes are defined', () => {
+    const theme = document.createElement('div');
+    theme.className = 'radix-themes';
+    document.body.appendChild(theme);
+    const composer = setup(() => ({ top: 680, height: 120, right: 1300 }), 1544);
+    theme.appendChild(composer);
+    // Outside the theme the toast's width and inset are undefined: the box would be empty, at the page's left edge.
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function (this: HTMLElement) {
+      if (this === composer) return { top: 680, height: 120, right: 1300 } as DOMRect;
+      if (this.dataset.phToastProbe === undefined) return {} as DOMRect;
+      return { left: this.parentElement === theme ? 1544 : 0 } as DOMRect;
+    });
+    renderHook(() => useToastClearance(composer));
+    expect(clearance()).toBe('');
+    theme.remove();
+  });
+
   it('removes the corner probe it measures with', () => {
     const composer = setup(() => ({ top: 680, height: 120, right: 1024 }));
     renderHook(() => useToastClearance(composer));

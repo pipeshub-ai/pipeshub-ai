@@ -102,9 +102,10 @@ export function useToastCornerCard(card: HTMLElement | null): CornerStack {
 
 /**
  * Where a bottom toast's left edge falls: a box as wide as a toast, laid out in the corner the toasts share. Corner
- * cards are no wider than the app's toast.
+ * cards are no wider than the app's toast. It is laid out inside the theme `from` is in, as the toasts are: the
+ * spacing their sizes use is defined there, not on the page's body.
  */
-function toastCornerLeft(): number {
+function toastCornerLeft(from: Element): number {
   const probe = document.createElement('div');
   probe.setAttribute('aria-hidden', 'true');
   probe.dataset.phToastProbe = '';
@@ -117,7 +118,7 @@ function toastCornerLeft(): number {
     width: TOAST_WIDTH,
     maxWidth: `calc(100vw - 2 * ${TOAST_EDGE})`,
   });
-  document.body.appendChild(probe);
+  (from.closest('.radix-themes') ?? document.body).appendChild(probe);
   const left = probe.getBoundingClientRect().left;
   probe.remove();
   return left;
@@ -137,7 +138,7 @@ export function useToastClearance(composer: HTMLElement | null): void {
       // The column's side gutter is empty: only what is in it can be covered.
       const right = box.right - (parseFloat(getComputedStyle(composer).paddingRight) || 0);
       // Not laid out (hidden), or wholly left of the toasts: nothing to keep clear of.
-      if (box.height === 0 || right <= toastCornerLeft()) root.removeProperty(CLEARANCE);
+      if (box.height === 0 || right <= toastCornerLeft(composer)) root.removeProperty(CLEARANCE);
       else root.setProperty(CLEARANCE, `${Math.max(0, Math.round(window.innerHeight - box.top))}px`);
     };
     measure();
