@@ -87,6 +87,13 @@ describe('enterprise_search/utils/ai-stream', () => {
       })
     })
 
+    it("passes on a Private AI mode's refusal of a built agent as its code (the shape agent.py sends)", () => {
+      const body = { detail: { code: 'AI_MODE_AGENTS_OFF', message: "Agents are turned off in this workspace's AI mode." } }
+      expect(refusalFrom(400, body)).to.include({ code: 'AI_MODE_AGENTS_OFF' })
+      // The shape the AI service sent before: dropped, so the run ended as internal_error.
+      expect(refusalFrom(403, { detail: { reasonCode: 'AI_MODE_AGENTS_OFF' } })).to.equal(undefined)
+    })
+
     it('leaves other statuses and uncoded 400s to their own handling', () => {
       useAdminRefusals(testAdminRefusals)
 

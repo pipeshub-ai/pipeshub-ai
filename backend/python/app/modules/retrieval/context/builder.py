@@ -133,7 +133,7 @@ class KnowledgeContextBuilder:
         if selection is not None and evidence is not None and evidence.evidence_tokens is not None:
             # Enrichment appended related tables and record headers past the first cut: the budget holds for what is shown.
             selection.units = ranked
-            ranked = fit_to_budget(selection, records, evidence.evidence_tokens)
+            ranked = fit_to_budget(selection, records, evidence.evidence_tokens, evidence.query)
             kept = {unit.get("virtual_record_id") for unit in ranked}
             records = {vrid: record for vrid, record in records.items() if vrid in kept}
         return KnowledgeContext(ranked=ranked, virtual_record_id_to_result=records, selection=selection)

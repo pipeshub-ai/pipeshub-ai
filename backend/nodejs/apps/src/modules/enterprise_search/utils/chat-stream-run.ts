@@ -48,11 +48,16 @@ interface Ending {
   error_type?: string;
 }
 
+// An upper snake-case refusal code (`AI_MODE_AGENTS_OFF`), logged in the line's lower-case form.
+const UPPER_SNAKE = /^[A-Z][A-Z0-9_]{1,63}$/;
+
 /** A code from the AI service is logged only when it is a snake_case token: free text never reaches the line. */
-export const safeCode = (code: unknown): string =>
-  typeof code === 'string' && SNAKE_TOKEN.test(code.trim())
-    ? code.trim()
-    : 'unknown_error';
+export const safeCode = (code: unknown): string => {
+  if (typeof code !== 'string') return 'unknown_error';
+  const trimmed = code.trim();
+  if (SNAKE_TOKEN.test(trimmed)) return trimmed;
+  return UPPER_SNAKE.test(trimmed) ? trimmed.toLowerCase() : 'unknown_error';
+};
 
 const upstreamFailure = (code: string): Ending => ({
   reason: 'upstream_error',
