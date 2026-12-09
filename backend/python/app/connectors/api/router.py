@@ -873,11 +873,7 @@ async def _resolve_record_content_response(
         logger=logger,
     )
 
-    # An original the record says is over the layer cap is never compared with a layer (it would be read whole to
-    # learn that): it takes the original's own path, byte ranges included.
-    size = record.size_in_bytes
-    over_cap = isinstance(size, int) and size > ocr_viewing.max_layer_bytes()
-    if text_layer and convert_to is None and not over_cap:
+    if text_layer and convert_to is None and not _over_layer_cap(record):
         named = await ocr_viewing.layer_name(
             graph_provider, config_service, logger, org_id=org_id, record_id=record.id,
         )
@@ -944,6 +940,14 @@ async def _resolve_record_content_response(
     if isinstance(response, Response):
         response.headers.update(_validator_headers(etag))
     return response
+
+
+def _over_layer_cap(record: object) -> bool:
+    """Whether the record says its original is over the layer cap: such an original is never compared with a layer
+    (it would be read whole to learn that), so it takes its own path, byte ranges included. Read only for a request
+    that asks for the layer."""
+    size = getattr(record, "size_in_bytes", None)
+    return isinstance(size, int) and size > ocr_viewing.max_layer_bytes()
 
 
 def _released_when_sent(

@@ -499,3 +499,18 @@ async def test_a_client_that_closes_a_replayed_original_closes_the_source_stream
 
     assert closed == [True]
 
+
+async def test_a_request_without_the_layer_never_reads_the_record_size() -> None:
+    """The layer cap is a question for layer requests only: a plain open, of any record, is served as before."""
+    world = LayerWorld(layer=KEPT)
+    seen: list[str] = []
+    real = router_mod._over_layer_cap
+    router_mod._over_layer_cap = lambda record: seen.append("asked") or real(record)  # type: ignore[assignment]
+    try:
+        out = await world.open(text_layer=None)
+    finally:
+        router_mod._over_layer_cap = real  # type: ignore[assignment]
+
+    assert await _body(out) == ORIGINAL and seen == []
+    assert router_mod._over_layer_cap(object()) is False  # a record with no size is never over it
+
