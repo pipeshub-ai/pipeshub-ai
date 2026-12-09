@@ -16,6 +16,10 @@ licence gate).
 
 import base64
 
+from kiota_abstractions.base_request_configuration import RequestConfiguration
+from msgraph.generated.groups.item.transitive_members.transitive_members_request_builder import (
+    TransitiveMembersRequestBuilder,
+)
 from msgraph.generated.models.group import Group  # type: ignore
 from msgraph.generated.models.user import User  # type: ignore
 
@@ -26,6 +30,7 @@ from app.connectors.sources.microsoft.common.exchange_admin import (
     ExchangeFolder,
     Trustee,
 )
+from app.connectors.sources.microsoft.common.msgraph_client import EmptyGraphAnswer
 from app.connectors.sources.microsoft.common.outlook_constants import OutlookAPIFields
 from app.models.permission import EntityType, Permission, PermissionType
 
@@ -206,45 +211,27 @@ class OutlookPermissionsMixin:
         return _FolderRights(explicit, groups, default, unknown=unknown)
 
     async def _get_group_members(self, group_id: str) -> list[User]:
-        """Get members of a specific group with pagination."""
+        """Every transitive member of a group, all pages. Any failed page raises: the list replaces every
+        membership edge, so a partial one would revoke the missing members' access. Read with the Graph
+        client itself, so a refusal raises Microsoft's ``ODataError`` (``GroupMemberGrace`` counts only those)."""
         if await self._copies_no_source_access():
             return []
-        try:
-            if not self.external_users_client:
-                raise Exception("External Users Groups client not initialized")
-
-            all_members = []
-            next_url = None
-            page_num = 1
-
-            while True:
-                response = await self.external_users_client.groups_list_transitive_members(
-                    group_id=group_id,
-                    next_url=next_url,
-                    select=OutlookAPIFields.GROUP_MEMBER_SELECT_FIELDS
-                )
-
-                if not response.success:
-                    # Raise: the member list replaces every membership edge, so a partial
-                    # one would revoke the missing members' access for this run.
-                    raise Exception(f"Failed to get members page {page_num} for group {group_id}: {response.error}")
-
-                # response.data is DirectoryObjectCollectionResponse with .value containing list[User]
-                members_page = response.data.value if response.data.value else []
-                all_members.extend(members_page)
-
-                # Check for next page
-                next_url = response.data.odata_next_link if response.data.odata_next_link else None
-                if not next_url:
-                    break
-
-                page_num += 1
-
-            return all_members
-
-        except Exception as e:
-            self.logger.error(f"Error getting group members for {group_id}: {e}")
-            raise
+        if not self.external_users_client:
+            raise Exception("External Users Groups client not initialized")
+        builder = self.external_users_client.client.groups.by_group_id(group_id).transitive_members
+        query = TransitiveMembersRequestBuilder.TransitiveMembersRequestBuilderGetQueryParameters(
+            select=OutlookAPIFields.GROUP_MEMBER_SELECT_FIELDS
+        )
+        members: list[User] = []
+        page = await builder.get(RequestConfiguration(query_parameters=query))
+        while True:
+            if page is None:
+                # Not the end of the list: a page with no body would save the members read so far as the whole group.
+                raise EmptyGraphAnswer(f"Graph answered a members page of group {group_id} with no body")
+            members.extend(page.value or [])
+            if not page.odata_next_link:
+                return members
+            page = await builder.with_url(page.odata_next_link).get()
 
     async def _get_user_groups(self, user_id: str) -> list[Group]:
         """Get groups that a user is a member of (cached for performance).
