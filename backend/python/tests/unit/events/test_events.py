@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import AbstractContextManager
 from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
@@ -39,6 +40,7 @@ from app.services.messaging.error_classifier import (
 )
 from app.services.parsing.interface import ParseErrorCode, UnsupportedFormatError
 from app.utils.user_errors import to_user_reason, unsupported_file_type
+from tests.support.log_capture import failure_line
 from tests.support.raised import raised_from
 from tests.unit.attempt_start import attempt_start_via
 
@@ -1982,7 +1984,7 @@ class TestOnEventUpdateEvent:
         setattr(processor, handler, MagicMock(side_effect=_mock_processor_gen))
 
         with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
-             return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)),              patch.object(ep, "_spawn_abandoned_vrid_cleanup") as cleanup:
+             return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)),              patch.object(ep, "_release_abandoned_vrid", new_callable=AsyncMock) as cleanup:
             await _drain(ep.on_event(_make_event_payload(
                 mime_type=mime_type, extension=extension,
                 event_type=EventTypes.UPDATE_RECORD.value, virtual_record_id="existing-vrid",
@@ -1991,7 +1993,7 @@ class TestOnEventUpdateEvent:
         call_kwargs = getattr(processor, handler).call_args[1]
         assert call_kwargs["virtual_record_id"] == "existing-vrid"
         assert call_kwargs["prev_virtual_record_id"] == "existing-vrid"
-        cleanup.assert_not_called()
+        cleanup.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_a_retry_stays_on_the_vrid_it_saved_instead_of_taking_the_twins(self) -> None:
@@ -2012,7 +2014,7 @@ class TestOnEventUpdateEvent:
 
         with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
              return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)), \
-             patch.object(ep, "_spawn_abandoned_vrid_cleanup") as cleanup:
+             patch.object(ep, "_release_abandoned_vrid", new_callable=AsyncMock) as cleanup:
             await _drain(ep.on_event(_make_event_payload(
                 mime_type=MimeTypes.SQL_TABLE.value,
                 extension=ExtensionTypes.SQL_TABLE.value,
@@ -2023,7 +2025,7 @@ class TestOnEventUpdateEvent:
         call_kwargs = processor.process_sql_structured_data.call_args[1]
         assert call_kwargs["virtual_record_id"] == "saved-by-attempt-1"
         assert call_kwargs["prev_virtual_record_id"] == "saved-by-attempt-1"
-        cleanup.assert_not_called()
+        cleanup.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_a_retry_of_an_unreconciled_type_cleans_up_what_its_first_attempt_left(self) -> None:
@@ -2039,8 +2041,7 @@ class TestOnEventUpdateEvent:
 
         with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
              return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)), \
-             patch.object(ep, "_rewrite_or_delete_vrid_vectors", new_callable=AsyncMock), \
-             patch.object(ep, "_spawn_abandoned_vrid_cleanup") as cleanup:
+             patch.object(ep, "_release_abandoned_vrid", new_callable=AsyncMock) as cleanup:
             await _drain(ep.on_event(_make_event_payload(
                 mime_type=MimeTypes.PPTX.value,
                 extension=ExtensionTypes.PPTX.value,
@@ -2048,7 +2049,7 @@ class TestOnEventUpdateEvent:
                 virtual_record_id="vrid-in-the-message",
             )))
 
-        cleanup.assert_called_once_with("org-1", "saved-by-attempt-1")
+        cleanup.assert_awaited_once_with("org-1", "saved-by-attempt-1")
         minted = processor.process_pptx_document.call_args[1]["virtual_record_id"]
         assert minted not in ("saved-by-attempt-1", "vrid-in-the-message")
 
@@ -2117,8 +2118,7 @@ class TestOnEventUpdateEvent:
 
         with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
              return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)), \
-             patch.object(ep, "_cleanup_abandoned_vrid_storage", new_callable=AsyncMock), \
-             patch.object(ep, "_rewrite_or_delete_vrid_vectors", new_callable=AsyncMock):
+             patch.object(ep, "_release_abandoned_vrid", new_callable=AsyncMock):
             await _drain(ep.on_event(_make_event_payload(
                 mime_type=MimeTypes.SQL_TABLE.value,
                 extension=ExtensionTypes.SQL_TABLE.value,
@@ -2176,7 +2176,7 @@ class TestOnEventUpdateEvent:
         cleanup = AsyncMock()
 
         with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
-             return_value=DedupDecision(rebuild_shared_vrid=True)),              patch.object(ep, "_cleanup_abandoned_vrid_storage", cleanup):
+             return_value=DedupDecision(rebuild_shared_vrid=True)),              patch.object(ep, "_release_abandoned_vrid", cleanup):
             event_data = _make_event_payload(
                 mime_type=MimeTypes.SQL_TABLE.value,
                 extension=ExtensionTypes.SQL_TABLE.value,
@@ -2188,7 +2188,7 @@ class TestOnEventUpdateEvent:
         call_kwargs = processor.process_sql_structured_data.call_args[1]
         assert call_kwargs["virtual_record_id"] == "shared-vrid"
         assert call_kwargs["prev_virtual_record_id"] == "shared-vrid"
-        cleanup.assert_not_called()
+        cleanup.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_reindex_event_uses_same_reconciliation_logic(self):
@@ -3047,7 +3047,7 @@ class TestVectorMembershipHooks:
 
         with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
              return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)):
-            with patch.object(ep, "_rewrite_or_delete_vrid_vectors", new_callable=AsyncMock) as rewrite:
+            with patch.object(ep, "_release_abandoned_vrid", new_callable=AsyncMock) as rewrite:
                 event_data = _make_event_payload(
                     mime_type=MimeTypes.SQL_TABLE.value,
                     extension=ExtensionTypes.SQL_TABLE.value,
@@ -3056,7 +3056,7 @@ class TestVectorMembershipHooks:
                 )
                 await _drain(ep.on_event(event_data))
 
-        rewrite.assert_awaited_once_with("shared-vrid")
+        rewrite.assert_awaited_once_with("org-1", "shared-vrid")
         call_kwargs = processor.process_sql_structured_data.call_args[1]
         assert call_kwargs["virtual_record_id"] != "shared-vrid"
         assert call_kwargs["prev_virtual_record_id"] == "shared-vrid"
@@ -3091,7 +3091,7 @@ class TestVectorMembershipHooks:
 
         with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
              return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)):
-            with patch.object(ep, "_rewrite_or_delete_vrid_vectors", new_callable=AsyncMock) as rewrite:
+            with patch.object(ep, "_release_abandoned_vrid", new_callable=AsyncMock) as rewrite:
                 event_data = _make_event_payload(
                     mime_type=MimeTypes.SQL_TABLE.value,
                     extension=ExtensionTypes.SQL_TABLE.value,
@@ -3958,59 +3958,50 @@ async def test_a_code_file_emptied_to_zero_bytes_loses_its_old_blocks() -> None:
     assert mark.await_args.args[1] == ProgressStatus.EMPTY
 
 
-class TestAbandonedVridCleanupRunsInBackground:
-    """L23: the abandoned-vrid storage cleanup waits to confirm no record still
-    uses the vrid (and backs off on errors); it must not hold the indexing slot."""
+class TestAbandonedVridReleaseIsAwaited:
+    """An abandoned copy is released before the event goes on: the release is the event's own step, not a background task."""
 
     @pytest.mark.asyncio
-    async def test_indexing_continues_while_the_cleanup_is_still_waiting(self) -> None:
-        from app.events import events as events_mod
-
+    async def test_the_event_waits_for_the_release_of_the_abandoned_copy(self) -> None:
         ep, _, processor, gp = _make_event_processor()
         gp.get_document.return_value = {
             "_key": "rec-1", "recordType": "SQL_TABLE", "virtualRecordId": "shared-vrid",
         }
         gp.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1", "rec-2"])
         processor.process_sql_structured_data = MagicMock(side_effect=_mock_processor_gen)
-        release = asyncio.Event()
-        cleaned = []
+        order: list[str] = []
 
-        async def slow_cleanup(org_id, vrid) -> None:
-            await release.wait()
-            cleaned.append(vrid)
+        async def release(org_id: str, vrid: str) -> None:
+            await asyncio.sleep(0)
+            order.append(f"released {vrid}")
 
+        processor.indexing_pipeline.release_abandoned_virtual_record = AsyncMock(side_effect=release)
+        before = set(asyncio.all_tasks())
         with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
-                          return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)), \
-             patch.object(ep, "_rewrite_or_delete_vrid_vectors", new_callable=AsyncMock), \
-             patch.object(ep, "_cleanup_abandoned_vrid_storage", side_effect=slow_cleanup):
-            event_data = _make_event_payload(
-                mime_type=MimeTypes.SQL_TABLE.value,
-                extension=ExtensionTypes.SQL_TABLE.value,
-                event_type=EventTypes.UPDATE_RECORD.value,
-                virtual_record_id="shared-vrid",
-            )
-            await asyncio.wait_for(_drain(ep.on_event(event_data)), timeout=5)
+                          return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)):
+            await asyncio.wait_for(_drain(ep.on_event(_make_event_payload(
+                mime_type=MimeTypes.SQL_TABLE.value, extension=ExtensionTypes.SQL_TABLE.value,
+                event_type=EventTypes.UPDATE_RECORD.value, virtual_record_id="shared-vrid",
+            ))), timeout=5)
 
-            assert cleaned == []  # indexing finished; the cleanup is still waiting
-            pending = list(events_mod._ABANDONED_VRID_CLEANUPS)
-            assert len(pending) == 1
-            release.set()
-            await asyncio.gather(*pending)
-
-        assert cleaned == ["shared-vrid"]
-        assert not events_mod._ABANDONED_VRID_CLEANUPS
+        assert order == ["released shared-vrid"]
+        processor.indexing_pipeline.release_abandoned_virtual_record.assert_awaited_once_with("org-1", "shared-vrid")
+        assert not [t for t in asyncio.all_tasks() - before if "abandoned" in t.get_name()]
 
     @pytest.mark.asyncio
-    async def test_a_failing_cleanup_does_not_surface_from_the_task(self) -> None:
+    async def test_a_failing_release_is_logged_and_does_not_fail_the_event(self, caplog: pytest.LogCaptureFixture) -> None:
         ep, _, processor, _ = _make_event_processor()
-        processor.sink_orchestrator.blob_storage.delete_storage_docs_for_vrid = AsyncMock(
-            side_effect=RuntimeError("storage down")
+        ep.logger = logging.getLogger("release-abandoned-test")
+        processor.indexing_pipeline.release_abandoned_virtual_record = AsyncMock(
+            side_effect=RuntimeError("storage down SENTINEL-path")
         )
-        with patch("app.events.events.asyncio.sleep", new_callable=AsyncMock):
-            task = ep._spawn_abandoned_vrid_cleanup("org-1", "v-old")
-            await task
-        assert task.exception() is None
-        assert processor.sink_orchestrator.blob_storage.delete_storage_docs_for_vrid.await_count == 3
+
+        with caplog.at_level(logging.WARNING, logger="release-abandoned-test"):
+            await ep._release_abandoned_vrid("org-1", "v-old")
+
+        processor.indexing_pipeline.release_abandoned_virtual_record.assert_awaited_once_with("org-1", "v-old")
+        # Once, as a text-free failure line: the error's own text (a path, a name) is not in the log.
+        failure_line(caplog.records, "index.abandoned_release_failed", "internal", logging.ERROR, "SENTINEL-path")
 
 
 class TestMetadataFileSkipNote:

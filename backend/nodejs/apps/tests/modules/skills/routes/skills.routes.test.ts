@@ -66,7 +66,11 @@ const WRITE_ROUTES: Array<[string, string]> = [
   ['post', '/import/url/preview'],
   ['post', '/import/upload/preview'],
   ['post', '/import/finalize'],
+  ['post', '/import/npm/save'],
+  ['post', '/import/url/save'],
+  ['post', '/import/upload/save'],
   ['post', '/'],
+  ['post', '/with-files'],
   ['put', '/:name'],
   ['patch', '/:name/body'],
   ['post', '/:name/rename'],
@@ -76,6 +80,7 @@ const WRITE_ROUTES: Array<[string, string]> = [
   ['delete', '/:name'],
   ['post', '/:name/rollback'],
   ['put', '/:name/resource'],
+  ['put', '/:name/resource/file'],
   ['delete', '/:name/resource'],
 ]
 
@@ -241,6 +246,47 @@ describe('skills/routes/skills.routes', () => {
         'POST /import/upload/preview should be authenticate, requireScopes, limiter, multer, handler',
       )
       expect(upload!.handlers[2].handle).to.equal(npm!.handlers[2].handle)
+    })
+
+    it('save routes are limited like the import previews', () => {
+      const { container } = makeContainer()
+      const router = createSkillsRouter(container)
+      const limiter = findRoute(router, '/import/npm/preview', 'post')!.handlers[2].handle
+
+      for (const [method, path, length] of [
+        ['post', '/import/npm/save', 4],
+        ['post', '/import/url/save', 4],
+        ['post', '/import/upload/save', 5],
+      ] as const) {
+        const route = findRoute(router, path, method)
+        expect(route, `${method.toUpperCase()} ${path} should be registered`).to.exist
+        expect(route!.handlers.length).to.equal(length, `${method.toUpperCase()} ${path} handler count`)
+        expect(route!.handlers[2].handle, `${method.toUpperCase()} ${path} limiter before multer`).to.equal(limiter)
+      }
+    })
+
+    it('the skill file upload has a limiter of its own, before multer', () => {
+      const { container } = makeContainer()
+      const router = createSkillsRouter(container)
+      const importLimiter = findRoute(router, '/import/npm/preview', 'post')!.handlers[2].handle
+      const route = findRoute(router, '/:name/resource/file', 'put')
+      expect(route).to.exist
+      expect(route!.handlers.length).to.equal(5)
+      expect(route!.handlers[2].handle).to.be.a('function')
+      expect(route!.handlers[2].handle).to.not.equal(importLimiter)
+    })
+
+    it('a new skill with files takes a limiter of its own, before multer', () => {
+      const { container } = makeContainer()
+      const router = createSkillsRouter(container)
+      const fileLimiter = findRoute(router, '/:name/resource/file', 'put')!.handlers[2].handle
+      const importLimiter = findRoute(router, '/import/npm/preview', 'post')!.handlers[2].handle
+      const route = findRoute(router, '/with-files', 'post')
+      expect(route).to.exist
+      expect(route!.handlers.length).to.equal(5)
+      expect(route!.handlers[2].handle).to.be.a('function')
+      expect(route!.handlers[2].handle).to.not.equal(fileLimiter)
+      expect(route!.handlers[2].handle).to.not.equal(importLimiter)
     })
   })
 })

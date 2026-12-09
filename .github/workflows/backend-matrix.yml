@@ -74,6 +74,8 @@ on:
       - 'backend/python/app/connectors/core/base/data_processor/**'
       - 'backend/python/app/connectors/core/base/data_store/**'
       - 'backend/python/app/modules/transformers/**'
+      # Every model call the indexing path makes resolves the AI mode first (test_multimodal_indexing.py runs it).
+      - 'backend/python/app/ai_mode/**'
       # The paid-result cache: its retention, erasure and isolation tests run against the real storage service.
       - 'backend/python/app/services/paid_cache/**'
       # The re-purge tests bind the org context the handlers run under.
