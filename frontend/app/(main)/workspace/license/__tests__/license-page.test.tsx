@@ -107,7 +107,7 @@ describe('License page: status', () => {
     );
     renderPage();
     expect(await screen.findByText('Not for production')).toBeTruthy();
-    expect(screen.getByText('Development')).toBeTruthy();
+    expect(screen.getByText('Pro development key')).toBeTruthy();
     expect(screen.getByText('Unlimited')).toBeTruthy();
   });
 

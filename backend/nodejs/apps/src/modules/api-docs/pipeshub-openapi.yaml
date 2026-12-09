@@ -6685,7 +6685,10 @@ components:
                 Why the sign-in provider signed this credential out (for example
                 `refresh_token_invalid`), or null. Set only while `isAuthenticated` is false; the
                 server then needs a reconnect, and `toolsErrorCode` is `auth_expired`. A refused
-                refresh sets `toolsErrorCode` to `auth_expired` before the sign-out, too.
+                refresh sets `toolsErrorCode` to `auth_expired` before the sign-out, too, and so does
+                an API token or header the server refused (HTTP 401), until any live discovery of the server's
+                tools with that token works (for example a Refresh, or a tools read or agent import that finds no
+                cached tools) or the token is replaced. A chat call never clears it, and this listing doesn't clear a mark it reports.
             tools:
               type: array
               items:

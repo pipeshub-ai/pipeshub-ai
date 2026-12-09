@@ -5936,8 +5936,10 @@ const failedRowFor = (row: ReaderRow & Plain): Record<string, unknown> => ({
   reasonWithheld: true,
 });
 
-const HIDDEN_LOST = 'This answer used content you can no longer access.';
-const HIDDEN_UNCHECKED = "We couldn't confirm your access. Try again.";
+const HIDDEN_LOST =
+  "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.";
+const HIDDEN_UNCHECKED =
+  "We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.";
 
 /**
  * What a reader is told of someone else's hidden answer, by the marker's reason: one class, never which source, tool or

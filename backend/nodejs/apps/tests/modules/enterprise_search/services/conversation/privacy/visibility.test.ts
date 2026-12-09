@@ -300,7 +300,7 @@ describe('the reader check: who may see an answer', () => {
         const a = answer('Dana: R says revenue grew.', {}, { direct: { records: [R] } })
         const w = world([a], { fail: true })
         const carol = await readerView(reader(CAROL), session, [a], { deps: w.deps, member: true, perRecordView })
-        expect((carol.rows[0] as { content: string }).content).to.equal("We couldn't confirm your access. Try again.")
+        expect((carol.rows[0] as { content: string }).content).to.equal("We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.")
       })
 
       it('an agent the check cannot settle is the asker\'s still; a check that ran and found her access gone leaves her own to the per-record view, as on main', async () => {
@@ -333,7 +333,7 @@ describe('the reader check: who may see an answer', () => {
         }
         const dana = await readerView(reader(DANA), session, [a], { deps: w.deps, member: true, perRecordView: marking, perRecordFor: unlabelledAnswers })
         expect(seen).to.have.length(1)
-        expect((dana.rows[0] as { content: string }).content).to.equal("We couldn't confirm your access. Try again.")
+        expect((dana.rows[0] as { content: string }).content).to.equal("We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.")
       })
 
       it("her model is given her own answer while the check can't run", async () => {
