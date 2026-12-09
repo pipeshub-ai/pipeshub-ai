@@ -8,7 +8,6 @@ import * as controller from '../../../../src/modules/enterprise_search/controlle
 import { HttpError } from '../../../../src/libs/errors/http.errors'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { logLevelFor } from '../../../../src/libs/utils/error.middleware.utils'
-import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
 import { SERVICE_UNAVAILABLE_MESSAGE } from '../../../../src/libs/errors/backend-error'
 import { CHAT_ERROR_MESSAGES } from '../../../../src/modules/enterprise_search/utils/chat-error-messages'
 import { NOT_ALLOWED, NOT_ALLOWED_TEXT, notAllowed, withTestAdminRefusals } from '../helpers/admin-refusals'
