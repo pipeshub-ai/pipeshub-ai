@@ -16,6 +16,7 @@ a node is decided: the walk follows the hierarchy of each node, kg evaluates the
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -273,7 +274,8 @@ async def class_verdicts(tx: Tx, org: str, classes: dict[int, list[list[Any]]], 
 CLASS_CACHE_MAX = env_int("PG_KG_CLASS_CACHE_MAX", 300_000, lo=0)
 # A class document longer than this (characters of JSON) is parsed, and its index built, off the event loop: 2 MB (50,000 classes) took 0.5-1 s of the loop.
 PARSE_INLINE_MAX = 100_000
-CLASS_CACHE = METRICS_BACKEND.counter("pipeshub_kg_class_cache_total", "Connector class reads, by where their index came from (hit: kept for the epoch; miss: read and built), "
+CLASS_CACHE = METRICS_BACKEND.counter("pipeshub_kg_class_cache_total", "Connector class reads, by where their index came from (hit: kept for the epoch; shared: built by "
+                                       "a unit of the same epoch this one waited for; miss: read and built), "
                                        "and indexes built but not kept (stale: read across a write; full: larger than the cap)", ["result"])
 CLASS_CACHE_SIZE = METRICS_BACKEND.gauge("pipeshub_kg_class_cache_clauses", "Clauses of connector classes this process keeps, every connector", [])
 
@@ -393,18 +395,20 @@ class EpochKept:
         self.by_key.move_to_end(key)
         return got[1]
 
-    def keep(self, key: Hashable, epoch: int, value: Any) -> bool:  # noqa: ANN401
+    def keep(self, key: Hashable, epoch: int, value: Any, *, evict: bool = True) -> bool:  # noqa: ANN401
         """Keep ``value`` (read at ``epoch``), evicting the least recently used. False when it is larger than the cap, or the cap is 0 (not kept). ``size`` must be positive,
-        or entries the cap cannot evict would pile up."""
+        or entries the cap cannot evict would pile up. ``evict=False``: kept only in the room left, never in place of another key's value."""
         with self._lock:
-            return self._keep(key, epoch, value)
+            return self._keep(key, epoch, value, evict=evict)
 
-    def _keep(self, key: Hashable, epoch: int, value: Any) -> bool:  # noqa: ANN401
+    def _keep(self, key: Hashable, epoch: int, value: Any, *, evict: bool = True) -> bool:  # noqa: ANN401
         got = self.by_key.get(key)
         if got is not None and got[0] > epoch:
             return True
         size, cap = self._size(value), self._cap()
         if cap <= 0 or size > cap:
+            return False
+        if not evict and self.used - (self._size(got[1]) if got is not None else 0) + size > cap:
             return False
         if got is not None:
             self._drop(key)
@@ -457,14 +461,44 @@ def _index(doc: str, answers: dict[Any, tuple[str, bool]]) -> ClassIndex:
     return index_classes(_lines(doc), answers)
 
 
-async def connector_classes(tx: Tx, org: str, app_sk: int, bound: int, *, sorts_off_held: bool = False) -> ClassIndex | None:
-    """The index of the connector's classes at the epoch this unit reads: kept from an earlier unit of that epoch, or read (:data:`CLASSES_AT` and the literals they name)
-    and built. None when the connector has more than ``bound`` classes (that count is kept for the epoch too: :class:`OverBound`). ``sorts_off_held``: the caller's unit already reads with sorts off."""
+# The connector indexes this process is building now, per event loop, org, connector, bound and epoch: (set once the build has ended, its answer when every statement of it
+# saw that epoch). Concurrent pages of an epoch that found nothing kept each built the same index: four at once in a process read the classes four times and parsed them four
+# times (a connector of 49,000 classes: 0.5 s of CPU each, 1.2-1.8 s each together). A unit of the same epoch waits for that build and takes its answer instead.
+_BUILDING: dict[tuple[int, str, int, int, int], tuple[asyncio.Event, list[ClassIndex | None]]] = {}
+
+
+async def connector_classes(tx: Tx, org: str, app_sk: int, bound: int, *, sorts_off_held: bool = False, evict: bool = True) -> ClassIndex | None:
+    """The index of the connector's classes at the epoch this unit reads: kept from an earlier unit of that epoch, built by one this unit waited for, or read
+    (:data:`CLASSES_AT` and the literals they name) and built. None when the connector has more than ``bound`` classes (that count is kept for the epoch too: :class:`OverBound`).
+    ``sorts_off_held``: the caller's unit already reads with sorts off. ``evict=False`` (a warm-up): the index is kept only in the room the cache has left."""
     epoch = await tx.fetchval(EPOCH, org)
     # a count kept for a lower bound than this caller's says nothing of this one: read again
     if (ix := CLASSES_KEPT.at((org, app_sk), epoch)) is not None and (ix.n > bound or not isinstance(ix, OverBound)):
         CLASS_CACHE.inc("hit")
         return None if ix.n > bound else ix
+    key = (id(asyncio.get_running_loop()), org, app_sk, bound, epoch)
+    if (flight := _BUILDING.get(key)) is not None:
+        # this unit's transaction is idle meanwhile: past SHARED_WAIT_S it builds the index itself
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(flight[0].wait(), SHARED_WAIT_S)
+        if flight[1]:
+            CLASS_CACHE.inc("shared")
+            # kept as this unit's own build would keep it: a warm-up keeps an index only in the room left, and a page that waited for it would otherwise leave it unkept
+            if (ix := flight[1][0]) is not None and CLASSES_KEPT.at((org, app_sk), epoch) is None and not CLASSES_KEPT.keep((org, app_sk), epoch, ix, evict=evict):
+                CLASS_CACHE.inc("full")
+            return ix
+    mine: tuple[asyncio.Event, list[ClassIndex | None]] = (asyncio.Event(), [])
+    _BUILDING.setdefault(key, mine)
+    try:
+        return await _build(tx, org, app_sk, bound, epoch, mine[1], sorts_off_held=sorts_off_held, evict=evict)
+    finally:
+        mine[0].set()                                          # built, or not (a failed read, a statement of another epoch): a waiter builds it itself
+        if _BUILDING.get(key) is mine:
+            del _BUILDING[key]
+
+
+async def _build(tx: Tx, org: str, app_sk: int, bound: int, epoch: int, out: list[ClassIndex | None], *, sorts_off_held: bool, evict: bool) -> ClassIndex | None:
+    """:func:`connector_classes` read and built in this unit, kept when every statement saw ``epoch``, and then also put in ``out`` for the units waiting for it."""
     CLASS_CACHE.inc("miss")
     # The connector's classes are read in the order of their index with sorts off (as the literals after them are), so the plan is that index whatever the statistics say:
     # with sorts on, statistics that put the organisation at a few classes made it a bitmap read of the organisation's classes, then a sort.
@@ -474,7 +508,8 @@ async def connector_classes(tx: Tx, org: str, app_sk: int, bound: int, *, sorts_
         got = await tx.fetchrow(CLASSES_AT, org, app_sk, bound + 1)
         if got["n"] > bound:
             if got["epoch"] == epoch:                          # a count of this epoch's snapshot: a connector over the bound is not counted again until a write
-                CLASSES_KEPT.keep((org, app_sk), epoch, OverBound(got["n"]))
+                CLASSES_KEPT.keep((org, app_sk), epoch, OverBound(got["n"]), evict=evict)
+                out.append(None)
             return None
         epochs.add(got["epoch"])
         doc = got["doc"]
@@ -490,8 +525,10 @@ async def connector_classes(tx: Tx, org: str, app_sk: int, bound: int, *, sorts_
     ix = await to_thread_in(None, _index, doc, answers) if len(doc) > PARSE_INLINE_MAX else _index(doc, answers)
     if epochs != {epoch}:
         CLASS_CACHE.inc("stale")                               # a statement saw a write the epoch read did not (read committed): used for this unit only
-    elif not CLASSES_KEPT.keep((org, app_sk), epoch, ix):
+        return ix
+    if not CLASSES_KEPT.keep((org, app_sk), epoch, ix, evict=evict):
         CLASS_CACHE.inc("full")
+    out.append(ix)                                             # handed over from the build itself, not only from the cache, which keeps nothing more once it is full
     return ix
 
 

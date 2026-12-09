@@ -300,9 +300,6 @@ def _is_code_file(mime_type: str | None, code_ext: str | None) -> bool:
     return parser_identity.is_code_file(mime_type, code_ext)
 
 
-# Storage cleanups of abandoned virtual record ids still running in the background.
-_ABANDONED_VRID_CLEANUPS: set[asyncio.Task] = set()
-
 #: Whether a PDF whose page count is not known yet stays on the copy it names until the page limit decides. Only a test turns it
 #: off, to show that the half-moved-record matrix fails without it.
 _DEFER_ISOLATION = True
@@ -850,22 +847,27 @@ class EventProcessor:
         except Exception as exc:
             self.logger.warning("Record %s: could not restore the parsing status and checksum after a same-bytes skip: %s", record_id, exc)
 
-    async def _rewrite_or_delete_vrid_vectors(self, virtual_record_id: str) -> None:
+    async def _release_abandoned_vrid(self, org_id: str, virtual_record_id: str) -> None:
+        """Release a copy this run no longer needs: its points, then its stored content, then its mapping row.
+
+        Awaited, so the release finishes before the event goes on. A failure is logged and swallowed: the copy's mapping row
+        (or the marker the release wrote) stays for the orphan sweep, which retries it."""
         if not virtual_record_id or not isinstance(virtual_record_id, str):
             return
         pipeline = self._indexing_pipeline()
         if pipeline is None:
             self.logger.error(
-                "No indexing pipeline available — vectors for abandoned VRID %s "
-                "were not rewritten or deleted",
+                "No indexing pipeline available — abandoned VRID %s was not released",
                 virtual_record_id,
             )
             return
         try:
-            await pipeline.rewrite_or_delete_vector_membership(virtual_record_id)
+            await pipeline.release_abandoned_virtual_record(org_id, virtual_record_id)
         except Exception as e:
-            self.logger.error(
-                "Failed to rewrite/delete vectors for %s: %s", virtual_record_id, e
+            # Logged once, without the error's text (a storage error can echo a path or a name).
+            log_failure(
+                self.logger, "index.abandoned_release_failed", e, level=logging.ERROR,
+                virtual_record_id=virtual_record_id, include_error_text=False,
             )
 
     async def _begin_swap(
@@ -892,8 +894,7 @@ class EventProcessor:
         doc[PENDING_VIRTUAL_RECORD_ID] = new_vrid
         keep_old_copy.begin_swap(keep_old_copy.SwapRun(record_id, org_id, old_vrid, new_vrid, forced))
         if earlier and earlier not in (new_vrid, old_vrid):
-            self._spawn_abandoned_vrid_cleanup(org_id, earlier)
-            await self._rewrite_or_delete_vrid_vectors(earlier)
+            await self._release_abandoned_vrid(org_id, earlier)
 
     async def _clear_pending(self, doc: dict[str, Any]) -> None:
         """The record ends this run as a copy of another record's, or without indexing: it has no replacement copy pending any more. The
@@ -921,60 +922,7 @@ class EventProcessor:
         await self._clear_pending(doc)
         orphaned = marker.get(EMBED_VRID)
         if orphaned and orphaned != doc.get("virtualRecordId"):
-            self._spawn_abandoned_vrid_cleanup(org_id, orphaned)
-            await self._rewrite_or_delete_vrid_vectors(orphaned)
-
-    def _spawn_abandoned_vrid_cleanup(self, org_id: str, virtual_record_id: str) -> asyncio.Task:
-        task = asyncio.create_task(
-            self._cleanup_abandoned_vrid_storage(org_id, virtual_record_id),
-            name=f"abandoned-vrid-cleanup-{virtual_record_id}",
-        )
-        # Held until done: the event loop keeps only weak references to tasks.
-        _ABANDONED_VRID_CLEANUPS.add(task)
-        task.add_done_callback(_ABANDONED_VRID_CLEANUPS.discard)
-        return task
-
-    async def _cleanup_abandoned_vrid_storage(
-        self, org_id: str, virtual_record_id: str
-    ) -> None:
-        """Delete blob storage documents and the VRID mapping for an abandoned VRID.
-
-        Retries up to 3 times with exponential backoff on transient failures
-        (HTTP timeouts, connection errors) to prevent orphaned storage docs
-        from accumulating when the Node.js service is momentarily unavailable.
-        """
-        blob_storage = getattr(
-            getattr(self.processor, "sink_orchestrator", None),
-            "blob_storage",
-            None,
-        )
-        if blob_storage is None:
-            self.logger.error(
-                "No blob storage available — storage docs for abandoned VRID %s "
-                "were not cleaned up",
-                virtual_record_id,
-            )
-            return
-        max_attempts = 3
-        for attempt in range(1, max_attempts + 1):
-            try:
-                await blob_storage.delete_storage_docs_for_vrid(org_id, virtual_record_id)
-                return
-            except Exception as e:
-                if attempt < max_attempts:
-                    delay = 2 ** attempt
-                    self.logger.warning(
-                        "Cleanup attempt %d/%d for abandoned VRID %s failed: %s — "
-                        "retrying in %ds",
-                        attempt, max_attempts, virtual_record_id, e, delay,
-                    )
-                    await asyncio.sleep(delay)
-                else:
-                    self.logger.error(
-                        "Failed to clean up storage docs for abandoned VRID %s "
-                        "after %d attempts: %s",
-                        virtual_record_id, max_attempts, e,
-                    )
+            await self._release_abandoned_vrid(org_id, orphaned)
 
     async def _write_page_count(
         self,
@@ -2163,8 +2111,7 @@ class EventProcessor:
 
     async def _release_pending_copy(self, org_id: str, pending: str) -> None:
         """Release the replacement copy a kept record no longer waits for, through the holder-checked deleters."""
-        self._spawn_abandoned_vrid_cleanup(org_id, pending)
-        await self._rewrite_or_delete_vrid_vectors(pending)
+        await self._release_abandoned_vrid(org_id, pending)
 
     async def vrid_has_stored_content(self, org_id: str, virtual_record_id: str) -> bool:
         return await self._vrid_has_stored_content(org_id, virtual_record_id)
@@ -3417,8 +3364,7 @@ class EventProcessor:
                     if new_vrid != doc.get("virtualRecordId"):
                         await self.update_record_fields(doc, {"virtualRecordId": new_vrid})
                     if abandoned and abandoned != new_vrid:
-                        self._spawn_abandoned_vrid_cleanup(org_id, abandoned)
-                        await self._rewrite_or_delete_vrid_vectors(abandoned)
+                        await self._release_abandoned_vrid(org_id, abandoned)
 
                 if _DEFER_ISOLATION and late_page_limit is not None and checkpoint is None and route_is_pdf_for_limit:
                     # The page count is not known yet: the record stays on the copy it names, untouched, until the late check lets the
