@@ -631,11 +631,12 @@ class ResourceGovernor:
             incident, self._incident_pending = self._incident_pending, False
             result = tick.step(now, policy, loads, current, memory_incident=incident)
             changed: list[tuple[Pool, int, int]] = []
-            for pool, value in result.limits.items():  # each is within the ceiling: min with the policy's memory target, or a cut
-                if self._container is not None and value > current[pool]:
+            for pool, wanted in result.limits.items():  # each is within the ceiling: min with the policy's memory target, or a cut
+                value = wanted
+                if self._container is not None and wanted > current[pool]:
                     # PIPESHUB_CAPACITY_PROFILE=auto: the registry's limit may not rise past what the shared ramp last allowed this process
                     # (the gate admits against the registry, not the shared ledger); a cut is never held back.
-                    value = max(current[pool], min(value, self._shared_bound.get(pool, current[pool])))
+                    value = max(current[pool], min(wanted, self._shared_bound.get(pool, current[pool])))
                 if self._registry.set(pool, value):
                     changed.append((pool, current[pool], value))
                 tick.applied(pool, self._registry.get(pool))
