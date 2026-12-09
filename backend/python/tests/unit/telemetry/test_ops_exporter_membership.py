@@ -29,7 +29,7 @@ def test_the_membership_counters_are_in_the_scrape_output(tmp_path: Path, monkey
     monkeypatch.setattr(seq.bump_failed, "totals", {(): 3.0})
     monkeypatch.setattr(seq.refused_mark_writes, "totals", {("failed",): 2.0, ("written",): 5.0})
     text = _scrape(tmp_path)
-    assert _line(text, 'pipeshub_membership_resync_total{outcome="skipped"').endswith(" 7.0")
+    assert 'pipeshub_membership_resync_total' not in text, "the series budget has room for the two alert series only"
     assert _line(text, "pipeshub_membership_seq_bump_failed_total").endswith(" 3.0")
     assert _line(text, 'pipeshub_membership_refused_mark_total{result="failed"').endswith(" 2.0")
 
@@ -97,8 +97,7 @@ def test_every_series_is_served_at_zero_before_its_first_event(tmp_path: Path, m
     text = _scrape(tmp_path)
     assert _line(text, "pipeshub_membership_seq_bump_failed_total").endswith(" 0.0")
     assert _line(text, 'pipeshub_membership_refused_mark_total{result="failed"').endswith(" 0.0")
-    assert _line(text, 'pipeshub_membership_refused_mark_total{result="written"').endswith(" 0.0")
-    assert _line(text, 'pipeshub_membership_resync_total{outcome="skipped"').endswith(" 0.0")
+    assert 'result="written"' not in text
 
 
 def test_one_failure_after_healthy_scrapes_is_a_rise_the_alert_can_see(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
