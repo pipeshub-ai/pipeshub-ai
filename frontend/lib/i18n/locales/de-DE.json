@@ -939,6 +939,7 @@
     "record": "Datensatz"
   },
   "chat": {
+    "waitingForUpload": "Warten auf den Abschluss des Uploads…",
     "promptLibrary": {
       "title": "Prompt-Bibliothek",
       "newTitle": "Neuer Prompt",

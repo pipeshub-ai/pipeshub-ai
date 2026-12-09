@@ -1025,6 +1025,7 @@
     "record": "레코드"
   },
   "chat": {
+    "waitingForUpload": "업로드가 끝나기를 기다리는 중…",
     "promptLibrary": {
       "title": "프롬프트 라이브러리",
       "newTitle": "새 프롬프트",

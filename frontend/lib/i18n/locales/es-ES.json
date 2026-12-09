@@ -956,6 +956,7 @@
     "record": "registro"
   },
   "chat": {
+    "waitingForUpload": "Esperando a que termine la carga…",
     "promptLibrary": {
       "title": "Biblioteca de prompts",
       "newTitle": "Nuevo prompt",

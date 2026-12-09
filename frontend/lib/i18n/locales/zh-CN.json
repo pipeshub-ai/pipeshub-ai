@@ -1025,6 +1025,7 @@
     "record": "记录"
   },
   "chat": {
+    "waitingForUpload": "正在等待上传完成…",
     "promptLibrary": {
       "title": "提示词库",
       "newTitle": "新建提示词",

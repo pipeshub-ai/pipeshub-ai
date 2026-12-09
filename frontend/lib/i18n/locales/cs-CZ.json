@@ -1085,6 +1085,7 @@
     "record": "záznam"
   },
   "chat": {
+    "waitingForUpload": "Čekáme na dokončení nahrávání…",
     "promptLibrary": {
       "title": "Knihovna promptů",
       "newTitle": "Nový prompt",
