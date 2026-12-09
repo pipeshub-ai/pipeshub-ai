@@ -50,6 +50,9 @@ cd deployment/model-server
 | `gpu_small` | Gemma 4 26B-A4B, QAT Q4_0 (14.4 GB) | 4 × 16K | llama.cpp with CUDA, every layer on the GPU |
 | `gpu_large` | Gemma 4 26B-A4B, QAT Q4_0 | 8 × 32K | as above; needs the VRAM for eight 32K slots |
 
+`cpu` is for evaluation and proofs of concept: two slots answer two questions at a time, slowly. Use `gpu_small` or
+`gpu_large` in production, where more people ask at once and expect faster answers.
+
 The script:
 - refuses a `--bind` address that is not private (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7): a public,
   wildcard (`0.0.0.0`), loopback or link-local address is refused. Without `--bind` it takes the machine's first

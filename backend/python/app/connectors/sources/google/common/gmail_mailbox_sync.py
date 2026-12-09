@@ -7,7 +7,8 @@ records (`build_records`), the store, the sync point and where to report failure
 The rules it keeps:
 - The sync point moves only past work that was written. A full read records where it stands only after the
   page's records are stored, and resumes from there. Threads and messages that could not be read are kept in the
-  sync point and read again on the next sync, so a failure delays them and never drops them.
+  sync point and read again on the next sync, so a failure delays them and never drops them. So is a thread
+  whose records `build_records` could not all build yet (`RecordsIncomplete`).
 - History is read without a label filter, so mail a filter archives, mail under a label and mail leaving the
   inbox are all seen (`gmail_history_changes`).
 - Trash and spam are out of scope, as users.threads.list leaves them out: a message moved there is removed, and
@@ -55,6 +56,16 @@ _RECONCILE_PAGE = 500
 
 class HistoryExpired(Exception):
     """users.history.list no longer has the history the sync point starts from."""
+
+
+class RecordsIncomplete(Exception):
+    """Raised by `build_records` with the records it could build when part of the message could not be read just
+    now (Google did not answer for a file the mail links to, say). Those records are stored, and the thread is read
+    again on the next sync, which builds the rest."""
+
+    def __init__(self, records: list[tuple[Record, list[Permission]]]) -> None:
+        super().__init__("part of the message could not be read yet")
+        self.records = records
 
 
 class GmailMailboxApi:
@@ -147,6 +158,8 @@ class GmailMailboxSync:
         self.write_lock = write_lock
         self._batch: list[tuple[Record, list[Permission]]] = []
         self._siblings: list[tuple[str, str]] = []
+        self._read_again: set[str] = set()
+        self._state: dict[str, Any] | None = None  # the sync point of the run in progress
         self.stats = {"threads": 0, "messages": 0, "deleted": 0, "moved": 0}
 
     # ---- sync point --------------------------------------------------------------------------------------
@@ -171,7 +184,7 @@ class GmailMailboxSync:
     # ---- entry point -------------------------------------------------------------------------------------
 
     async def run(self) -> None:
-        state = await self._load()
+        state = self._state = await self._load()
         # fullSyncReconcile stays set until a complete listing from the start has removed what it did not
         # see. A resumed or partly failed read must not hand the mailbox to incremental sync, which never does
         # that removal.
@@ -225,13 +238,14 @@ class GmailMailboxSync:
             if not page_token:
                 break
             state["fullSyncPageToken"] = page_token
-            state["retryThreads"] = sorted(failed_threads)
+            state["retryThreads"] = sorted(failed_threads | self._read_again)
             await self._save(state)
+        # A thread read again only to complete its records was read: it does not hold back the removal.
         reconciled = (not reconcile) or (listed_from_start and not failed_threads)
         if reconcile and reconciled:
             await self._remove_unseen(seen)
         state.update({"historyId": state["fullSyncHistoryId"], "fullSyncHistoryId": None, "fullSyncPageToken": None,
-                      "fullSyncReconcile": not reconciled, "retryThreads": sorted(failed_threads)})
+                      "fullSyncReconcile": not reconciled, "retryThreads": sorted(failed_threads | self._read_again)})
         await self._save(state)
 
     async def _read_thread(self, thread_id: str, seen: set[str] | None = None) -> bool:
@@ -263,7 +277,7 @@ class GmailMailboxSync:
 
     async def _add_message(self, message: dict[str, Any], thread_id: str, previous: str | None) -> str | None:
         """Queues a message and its attachments; returns the message record's id."""
-        records = await self.build_records(message, thread_id)
+        records = await self._build(message, thread_id)
         if not records:
             return None
         mail_id = records[0][0].id
@@ -274,6 +288,18 @@ class GmailMailboxSync:
         if len(self._batch) >= self.batch_size:
             await self._flush()
         return mail_id
+
+    async def _build(self, message: dict[str, Any], thread_id: str) -> list[tuple[Record, list[Permission]]]:
+        try:
+            return await self.build_records(message, thread_id)
+        except RecordsIncomplete as partial:
+            if thread_id not in self._read_again and self._state is not None:
+                # Saved before any of the message's records can be stored: once the mail is stored, replaying its
+                # history finds it unchanged and does not build it again, so a retry lost here would never come.
+                self._state["retryThreads"] = sorted(set(self._state.get("retryThreads") or []) | {thread_id})
+                await self._save(self._state)
+            self._read_again.add(thread_id)
+            return partial.records
 
     def _writing(self) -> AbstractAsyncContextManager[Any]:
         """Held around every write that touches the people a mail names: new records, moves and deletes.
@@ -327,7 +353,8 @@ class GmailMailboxSync:
                 failed_messages.add(mid)
         await self._flush()
         state.update({"historyId": str(current or changes.last_history_id or start),
-                      "retryThreads": sorted(failed_threads), "retryMessages": sorted(failed_messages)})
+                      "retryThreads": sorted(failed_threads | self._read_again),
+                      "retryMessages": sorted(failed_messages)})
         await self._save(state)
 
     async def _apply_change(self, change: MessageState) -> bool:
@@ -420,7 +447,7 @@ class GmailMailboxSync:
         are rebuilt from the message (the store returns untyped records) and saved as a metadata change, so
         nothing is indexed again."""
         await self._flush()
-        records = await self.build_records(message, thread_id)
+        records = await self._build(message, thread_id)
         async with self._writing():
             for record, _ in records:
                 await self.processor.on_record_metadata_update(record)

@@ -7,6 +7,7 @@ Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_P
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import uuid
 from typing import TYPE_CHECKING
 
@@ -334,6 +335,60 @@ async def test_a_failed_copy_changes_nothing_and_a_retry_completes(w: Org, monke
     monkeypatch.setattr(w.p, "_q", real)
     assert await w.edges("dst") == set() and await w.values("dst") == set()          # the edge inserted before the failure went with it
     assert await w.p.copy_named_entity_mentions("src", "dst") == 2
+
+
+async def test_the_mention_copy_runs_only_while_both_records_hold_the_revision_it_was_read_against(w: Org) -> None:
+    from app.services.graph_db.copy_fence import CopyFence, CopyFenceError
+
+    await w.p.create_named_entities_if_absent([w.ne("A"), w.ne("B")])
+    for key in ("src", "ok", "moved", "twin-moved", "bare-src", "bare-dst"):
+        await w.record(key)
+    await w.mention("src", "A")
+    await w.mention("bare-src", "B")
+    for key, rev in (("src", "r1"), ("ok", "r1"), ("moved", "r2"), ("twin-moved", "r1")):
+        assert await w.p.update_node(key, "records", {"contentRev": rev})
+
+    assert await w.p.copy_named_entity_mentions("src", "ok", fence=CopyFence(target_rev="r1", source_rev="r1")) == 1
+    for target, fence in (("moved", CopyFence("r1", "r1")), ("twin-moved", CopyFence("r1", "r0")), ("missing", CopyFence("r1", "r1"))):
+        with pytest.raises(CopyFenceError):
+            await w.p.copy_named_entity_mentions("src", target, fence=fence)
+    assert await w.p.copy_named_entity_mentions("bare-src", "bare-dst", fence=CopyFence("", "")) == 1
+    assert len(await w.edges("ok")) == 1 and len(await w.edges("bare-dst")) == 1
+    assert await w.edges("moved") == set() and await w.edges("twin-moved") == set(), "nothing was written for a record the fence refused"
+
+
+async def test_a_value_copy_that_a_newer_revision_of_the_target_overtakes_does_not_delete_the_rows_it_wrote(w: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The target's own next revision replaces its value rows and moves the record to r2 while a copy read against r1 is between its edges
+    and its value rows. The copy holds the records FOR SHARE, so the move waits for it; the newer revision's rows must still be there afterwards."""
+    from app.services.graph_db.copy_fence import CopyFence, CopyFenceError
+    from app.services.graph_db.postgres import entities
+
+    await w.p.create_named_entities_if_absent([w.ne("A")])
+    for key in ("src", "dst"):
+        await w.record(key)
+        assert await w.p.update_node(key, "records", {"contentRev": "r1"})
+    await w.mention("src", "A")
+    await w.p.replace_named_entity_values("src", [w.vm("src", "copied")])
+    gate = asyncio.Event()
+    real = entities._replace_values
+
+    async def newer_revision() -> None:
+        await gate.wait()                                  # started here, outside the copy's unit of work, and released from inside it
+        await w.p.replace_named_entity_values("dst", [w.vm("dst", "newer")])
+        assert await w.p.update_node("dst", "records", {"contentRev": "r2"})
+
+    async def overtaken(tx, org, record_id, docs):  # noqa: ANN202
+        if not gate.is_set() and record_id == "dst":
+            gate.set()
+            await asyncio.sleep(1.5)                       # a write that does not wait for the copy lands in this time
+        return await real(tx, org, record_id, docs)
+
+    monkeypatch.setattr(entities, "_replace_values", overtaken)
+    newer = [asyncio.create_task(newer_revision())]
+    with contextlib.suppress(CopyFenceError):
+        await w.p.copy_named_entity_mentions("src", "dst", fence=CopyFence(target_rev="r1", source_rev="r1"))
+    await asyncio.wait_for(newer[0], 30)
+    assert value_mention_key("dst", "date", "newer") in await w.values("dst"), "the newer revision's value row is gone"
 
 
 # ---- the orphan sweep ------------------------------------------------------------------------------------------------------------------

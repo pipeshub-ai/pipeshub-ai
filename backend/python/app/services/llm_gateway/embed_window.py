@@ -23,7 +23,6 @@ from __future__ import annotations
 import contextlib
 import logging
 import math
-import os
 import threading
 import time
 import weakref
@@ -31,13 +30,14 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.services.llm_gateway.limiter import CrossLoopSemaphore
+from app.utils.env_utils import env_int
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
 
 #: The most batches one process keeps in flight per key, whatever the rate and memory allow. A provider that answers in 4 s and
 #: is sent ~700-token batches needs about 75 of them in flight to use 1M tokens a minute.
-MAX_INFLIGHT = max(1, int(os.getenv("EMBEDDING_INFLIGHT_PER_PROCESS", "128") or "128"))
+MAX_INFLIGHT = env_int("EMBEDDING_INFLIGHT_PER_PROCESS", 128, lo=1)  # a value that is not a number keeps the default
 RECOMPUTE_EVERY_S = 1.0
 RATE_TIME_CONSTANT_S = 30.0
 HOLD_ALPHA = 0.2
@@ -96,6 +96,7 @@ class Headroom:
     zero_wait_admissions: int
     window: int
     in_use: int
+    capped: bool = False  # the window is at the most slots the byte budget and the in-flight cap allow: the window itself holds the key down
 
     @property
     def wait_s(self) -> float:
@@ -189,6 +190,7 @@ class EmbedWindow:
         self._occupied_at = clock()
         self._busy_s = 0.0  # seconds the process has been busy without a break
         self._active_at = clock()  # the last moment work was seen: a slot taken or handed back, a batch admitted
+        self._active_since = clock()  # when the current stretch of work began (after an interval with none seen)
         self._tok_rate = 0.0  # tokens a second this process admits, averaged
         self._util = 0.0  # share of the window's slots in use, averaged
         self.supply_bound = False
@@ -255,6 +257,7 @@ class EmbedWindow:
                 bucket_wait_s=self._bucket_wait_s, bucket_waits=self._bucket_waits,
                 waiting_batches=self._waiting_batches, admissions=self._admissions_total,
                 zero_wait_admissions=self._zero_wait_total, window=self._w, in_use=self._in_use,
+                capped=self._w >= self._cap_locked(),
             )
 
     @contextlib.contextmanager
@@ -342,7 +345,7 @@ class EmbedWindow:
         slot = Slot(self)
         with self._lock:
             self._account_occupancy_locked()
-            self._active_at = self.clock()
+            self._note_active_locked()
             self._slot_wait_s += max(0.0, self.clock() - asked)
             self._slot_waits += 1
             self._in_use += 1
@@ -369,7 +372,7 @@ class EmbedWindow:
         admission counts as granted without a wait (``wait_s`` when not given)."""
         with self._lock:
             self._admits += 1
-            self._active_at = self.clock()
+            self._note_active_locked()
             self._admissions_total += 1
             if (wait_s if bucket_wait_s is None else bucket_wait_s) < ZERO_WAIT_S:
                 self._zero_wait_total += 1
@@ -381,13 +384,23 @@ class EmbedWindow:
                 self._batch_requests = n if self._batch_requests <= 0 else 0.9 * self._batch_requests + 0.1 * n
                 self._batch_tokens = t if self._batch_tokens <= 0 else 0.9 * self._batch_tokens + 0.1 * t
             if len(self._waits) < _MAX_WAIT_SAMPLES:
-                self._waits.append(max(0.0, wait_s))
+                # The binding test reads the bucket's own wait: a wait for local buffer bytes says nothing about the provider's rate.
+                self._waits.append(max(0.0, wait_s if bucket_wait_s is None else bucket_wait_s))
+
+    def _note_active_locked(self) -> None:
+        """Work is seen now. With nothing in flight and nothing seen since the last recompute, a new stretch of work starts here:
+        the time before it was idle, however long the window went without a tick."""
+        now = self.clock()
+        if self._in_use == 0 and self._active_at <= self._last:
+            self._active_since = now
+        self._active_at = now
 
     def note_reserved(self, nbytes: int) -> None:
         """A batch reserved ``nbytes`` (``batch_bytes + extra_bytes``): the cap follows the average."""
         with self._lock:
             n = float(max(1, nbytes))
             self._reserved = n if self._reserved <= 0 else (1 - RESERVED_ALPHA) * self._reserved + RESERVED_ALPHA * n
+            self._w = min(self._w, self._cap_locked())  # a lower byte cap holds for the next grant; slots already held drain
             self._apply_locked()
 
     # -- recompute --
@@ -496,7 +509,7 @@ class EmbedWindow:
             # Only the time work was seen counts: a slot still held is busy up to now, otherwise up to the last activity, so an
             # idle stretch after the last batch (nothing ticked meanwhile) is not added as continuous activity.
             seen_until = now if self._in_use > 0 else min(now, self._active_at)
-            self._busy_s += min(dt, max(0.0, seen_until - (now - dt)))
+            self._busy_s += min(dt, max(0.0, seen_until - max(now - dt, self._active_since)))
         else:
             self._busy_s = 0.0
         self._note_supply_locked(now, p50)
@@ -541,6 +554,32 @@ def window_for(key: object, limits: Callable[[], Any] | None = None) -> EmbedWin
 
             window = _WINDOWS[pk] = EmbedWindow(capacity=capacity, limits=limits)
         return window
+
+
+@dataclass(frozen=True)
+class KeyReading:
+    """One provider key of this process: its headroom and how many records are embedding against it now."""
+
+    key: str
+    headroom: Headroom
+    records: int
+    limited: bool
+
+
+@dataclass(frozen=True)
+class KeysReading:
+    keys: tuple[KeyReading, ...]
+
+
+class ProcessKeys:
+    """``SignalSource`` over every provider key this process has embedded with: ``limited`` says whether the key has a rate limit."""
+
+    def snapshot(self) -> KeysReading:
+        with _WINDOWS_LOCK:
+            windows = sorted(_WINDOWS.items())
+        return KeysReading(tuple(
+            KeyReading(pk, w.snapshot(), w.active_records(), w._limits is not None and w._limits() is not None) for pk, w in windows
+        ))
 
 
 def reset_windows_for_tests() -> None:
