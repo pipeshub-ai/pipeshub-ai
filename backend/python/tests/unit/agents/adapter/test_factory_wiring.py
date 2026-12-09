@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -245,6 +245,30 @@ class TestCreate:
         assert agent.context is not None
         messages = await agent.context.messages()
         assert len(messages) == 2
+
+    @pytest.mark.parametrize(("mode", "private_replay"), [("cpu", True), ("gpu_small", True), ("gpu_large", False)])
+    async def test_only_a_fixed_tool_profile_takes_the_private_history_replay(
+        self, monkeypatch: pytest.MonkeyPatch, mode: str, private_replay: bool,
+    ) -> None:
+        from app.agents.agent_loop import factory as factory_module
+        from app.agents.agent_loop.private_turn import PROFILE_STATE_KEY
+        from app.agents.chat_modes.private_mode import ChatProfile
+        from app.ai_mode.budget import STARTING_BUDGETS
+        from app.ai_mode.contract import load_contract
+        from app.ai_mode.resolver import ResolvedMode
+
+        contract = load_contract()
+        resolved = ResolvedMode(mode, contract.policy(mode), "stored", False, None, contract.version, {})
+        context = make_context(llm=FakeChatModel(), previous_conversations=[
+            {"role": "user_query", "content": "hi"}, {"role": "bot_response", "content": "hello there"},
+        ])
+        context.tool_state[PROFILE_STATE_KEY] = ChatProfile(resolved, STARTING_BUDGETS[mode])
+        private_seeded = AsyncMock()
+        standard_seeded = AsyncMock()
+        monkeypatch.setattr(factory_module, "seed_private_history", private_seeded)
+        monkeypatch.setattr(PipesHubAgentFactory, "_seed_conversation_history", standard_seeded)
+        await PipesHubAgentFactory().create(context, context.llm, "react", query="follow up")
+        assert private_seeded.called is private_replay and standard_seeded.called is not private_replay
 
     async def test_no_history_seeding_without_previous_conversations(self) -> None:
         context = make_context(llm=FakeChatModel())

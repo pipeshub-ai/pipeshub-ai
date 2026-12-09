@@ -1186,7 +1186,9 @@ class PipesHubAgentFactory:
             await _attach_current_files(goal, context, runtime, message_budget)
             _mark("f:current_attachments")
 
-        if context.previous_conversations and chat_profile.private:
+        # The fixed-tool profiles replay questions and answers only; gpu_large's standard profile keeps the replay of
+        # prior tool calls and results.
+        if context.previous_conversations and chat_profile.private and chat_profile.tools is not None:
             await seed_private_history(agent, context, chat_profile)
             _mark("f:seed_history")
             hold_history(context, agent)
