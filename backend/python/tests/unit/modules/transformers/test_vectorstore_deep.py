@@ -257,6 +257,55 @@ class TestEmbedDocumentsWithRetry:
             set_default_backpressure_coordinator(None)
 
     @pytest.mark.asyncio
+    async def test_a_throttle_under_a_batch_timeout_signals_backpressure(self) -> None:
+        """A batch that times out after one of its sends was answered with a 429 still pauses the consumer."""
+        from botocore.exceptions import ClientError
+
+        from app.services.messaging.backpressure import (
+            BackpressureCoordinator,
+            set_default_backpressure_coordinator,
+        )
+
+        # Bedrock's throttle as botocore raises it from a Cohere send.
+        throttle = ClientError(
+            {
+                "Error": {"Code": "ThrottlingException", "Message": "slow down"},
+                "ResponseMetadata": {"HTTPStatusCode": 429, "HTTPHeaders": {"retry-after": "7"}},
+            },
+            "InvokeModel",
+        )
+
+        calls: list[list[str]] = []
+
+        async def hang_after_a_throttle_then_answer(texts: list[str]) -> list[list[float]]:
+            calls.append(texts)
+            if len(calls) > 1:
+                return [[0.1] * 3]
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError as cancelled:
+                cancelled.__cause__ = throttle
+                raise
+
+        coordinator = BackpressureCoordinator()
+        set_default_backpressure_coordinator(coordinator)
+        try:
+            vs = _make_vectorstore()
+            vs.embedding_provider = "bedrock"
+            vs.dense_embeddings = MagicMock()
+            vs.dense_embeddings.aembed_documents = hang_after_a_throttle_then_answer
+
+            with patch("app.modules.transformers.vectorstore._REMOTE_EMBEDDING_BATCH_TIMEOUT_S", 0.05), patch(
+                "app.modules.transformers.vectorstore.asyncio.sleep", AsyncMock()
+            ):
+                result = await vs._embed_documents_with_retry(["hello"], "rec-1")
+
+            assert result == [[0.1] * 3]
+            assert coordinator.paused_services == frozenset({"bedrock"})
+        finally:
+            set_default_backpressure_coordinator(None)
+
+    @pytest.mark.asyncio
     async def test_non_retriable_error_is_not_retried(self):
         vs = _make_vectorstore()
         vs.embedding_provider = "openAI"

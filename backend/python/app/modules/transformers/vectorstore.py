@@ -1700,6 +1700,19 @@ def _membership_walk_wanted(app: dict | None) -> bool:
     )
 
 
+def _throttle_in_chain(gateway: EmbeddingGateway, exc: BaseException) -> BaseException | None:
+    """The first throttle (429) among *exc* and the errors it was raised from, or None: a timed-out batch carries the
+    throttled send that finished before it as its cause."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if gateway.retry_kind(current) is RetryKind.THROTTLE:
+            return current
+        current = current.__cause__ or current.__context__
+    return None
+
+
 class VectorStore(Transformer):
     # The embedding model's input window, once known; None until then and under policy A.
     model_window: _Window | None = None
@@ -3407,6 +3420,17 @@ class VectorStore(Transformer):
             # The gate has already reported its own fail-fast, once for all waiters.
             if not isinstance(e, GateFailFast):
                 get_default_downstream_feedback().report_timeout(service_name)
+            # A send of the batch may have been throttled before the timeout: that 429 still pauses the consumer.
+            if admitted is None:
+                signal_backpressure_if_rate_limited(
+                    e,
+                    service_name=service_name,
+                    coordinator=get_default_backpressure_coordinator(),
+                )
+            elif gateway is not None:
+                throttle = _throttle_in_chain(gateway, e)
+                if throttle is not None:
+                    await admitted.throttle(retry_after_of(throttle))
             raise
         except Exception as e:
             if admitted is None:
