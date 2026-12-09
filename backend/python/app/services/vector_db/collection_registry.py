@@ -891,7 +891,8 @@ class CollectionRegistry:
         strategy can legitimately name a collection before anything has been
         indexed into it.
         """
-        managed = await self._manifest_store.list()
+        # Strict: a failed read is not a manifest that names no model, which a Private floor reads as the default model.
+        managed = await self._manifest_store.list(raise_if_unreadable=True)
         candidates = [
             sanitize_collection_name(name)
             for name in self._strategy.resolve_read_collections(ctx, managed)

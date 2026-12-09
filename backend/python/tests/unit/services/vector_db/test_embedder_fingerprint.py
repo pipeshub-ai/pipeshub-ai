@@ -109,6 +109,54 @@ async def test_the_search_answers_an_explicit_error_never_an_empty_result() -> N
     assert "different embedding model" in response["message"]
 
 
+def _down_for(registry, reads: int) -> None:
+    """The configuration store fails the next ``reads`` reads, then answers again."""
+    get_config = registry.manifest_store.config_service.get_config.side_effect
+    left = [reads]
+
+    async def flaky(key, default=None, raise_on_error=False, use_cache=False):  # noqa: ANN202
+        if left[0] > 0:
+            left[0] -= 1
+            if raise_on_error:
+                raise RuntimeError("KV store unreachable")
+            return default
+        return await get_config(key, default, raise_on_error, use_cache)
+
+    registry.manifest_store.config_service.get_config.side_effect = flaky
+    registry.manifest_store._cache = None  # the manifest is read again, not served from the writer's cache
+
+
+class TestSearchManifestOutage:
+    """On a Private floor an unnamed index counts as the default model, so a manifest that failed to read must not pass
+    for one that names no model."""
+
+    @pytest.fixture(autouse=True)
+    def _private(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("PIPESHUB_AI_MODE", "cpu")
+
+    async def test_a_failed_read_does_not_accept_another_models_search(self) -> None:
+        registry = await _registry_holding(M3, points=500)
+        _down_for(registry, 1)
+        with pytest.raises(RuntimeError):
+            await registry.resolve_for_query(QueryContext(org_id="o", embedding_model=LARGE))
+        with pytest.raises(EmbedderMismatchError):  # the store is back: the next search reads the model again
+            await registry.resolve_for_query(QueryContext(org_id="o", embedding_model=LARGE))
+
+    async def test_a_failed_lenient_read_is_not_cached_as_an_empty_manifest(self) -> None:
+        registry = await _registry_holding(M3, points=500)
+        _down_for(registry, 1)
+        assert await registry.manifest_store.list() == []  # another caller's lenient read during the outage
+        with pytest.raises(EmbedderMismatchError):
+            await registry.resolve_for_query(QueryContext(org_id="o", embedding_model=LARGE))
+
+    async def test_an_index_the_manifest_never_named_is_still_searched_with_the_default_model(self) -> None:
+        registry = await _registry_holding(M3, points=500)
+        await registry.manifest_store.forget("records")
+        assert await registry.resolve_for_query(QueryContext(org_id="o", embedding_model=LARGE)) == ["records"]
+        with pytest.raises(EmbedderMismatchError):
+            await registry.resolve_for_query(QueryContext(org_id="o", embedding_model=M3))
+
+
 class TestCheckedEveryTime:
     async def test_a_failed_manifest_read_refuses_the_write_instead_of_relabelling(self) -> None:
         registry = await _registry_holding(LARGE, points=500)
