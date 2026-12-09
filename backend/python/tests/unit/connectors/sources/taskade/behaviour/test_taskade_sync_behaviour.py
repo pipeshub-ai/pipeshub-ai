@@ -2,6 +2,7 @@
 
 import logging
 
+import httpx
 import pytest
 from fastapi import HTTPException
 from taskade_behaviour_fakes import (
@@ -31,6 +32,10 @@ ROADMAP = (
     "  - Café menu für Montag\n"
     "- Ship docs\n"
 )
+
+
+def _raise_connect_error(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("connection refused", request=request)
 
 
 async def _body(response) -> str:
@@ -248,6 +253,78 @@ class TestSourceErrors:
         assert TOKEN not in caplog.text
 
     @pytest.mark.asyncio
+    async def test_a_task_page_that_says_more_but_gives_no_cursor_keeps_what_is_stored(
+        self, connector: TaskadeConnector, processor: FakeProcessor, taskade: FakeTaskade
+    ) -> None:
+        taskade.bodies["projects/p2/tasks"] = {"ok": True, "items": [{"id": "r2", "text": "Launch plan"}],
+                                               "hasMore": True, "nextCursor": None}
+        await connector.init()
+        await connector.run_sync()
+
+        assert set(processor.records) == {"p1"}
+        assert connector.full_sync_coverage().complete is False
+
+    @pytest.mark.asyncio
+    async def test_an_entry_without_an_id_fails_its_listing_and_a_null_entry_is_skipped(
+        self, connector: TaskadeConnector, processor: FakeProcessor, taskade: FakeTaskade
+    ) -> None:
+        taskade.bodies["folders/f2/projects"] = {"ok": True, "items": [{"id": "p2", "name": "Launch plan"}, {"name": "x"}]}
+        taskade.bodies["folders/ws1/projects"] = {"ok": True, "items": [None, {"id": "p1", "name": "Roadmap"}]}
+        await connector.init()
+        await connector.run_sync()
+
+        assert set(processor.records) == {"p1"}
+        assert connector.full_sync_coverage().complete is False
+        assert "folder f2" in connector._skipped
+
+    @pytest.mark.asyncio
+    async def test_a_network_failure_on_a_project_keeps_what_is_stored(
+        self, connector: TaskadeConnector, processor: FakeProcessor, taskade: FakeTaskade, monkeypatch
+    ) -> None:
+        real = taskade.handler
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/projects/p2/tasks"):
+                return _raise_connect_error(request)
+            return real(request)
+
+        monkeypatch.setattr(taskade, "handler", handler)
+        await connector.init()
+        await connector.run_sync()
+
+        assert set(processor.records) == {"p1"}
+        assert connector.full_sync_coverage().complete is False
+
+    @pytest.mark.asyncio
+    async def test_settings_that_cannot_be_read_stop_the_sync(
+        self, connector: TaskadeConnector, processor: FakeProcessor, config: FakeConfigService
+    ) -> None:
+        await connector.init()
+        config.fail = True
+
+        with pytest.raises(RuntimeError, match="store unavailable"):
+            await connector.run_sync()
+        assert processor.records == {}
+
+    @pytest.mark.asyncio
+    async def test_the_client_is_kept_until_the_token_changes(
+        self, connector: TaskadeConnector, config: FakeConfigService
+    ) -> None:
+        await connector.init()
+        first = connector.client
+        await connector.run_sync()
+        assert connector.client is first
+
+        config.config["auth"]["apiToken"] = "tskdp_rotated"
+        await connector.test_connection_and_access()
+        with pytest.raises(ConnectorInitError):
+            await connector.run_sync()
+        assert connector.client is not first and connector._retired_clients == [first]
+
+        await connector.cleanup()
+        assert connector.client is None and connector._retired_clients == []
+
+    @pytest.mark.asyncio
     async def test_a_listing_that_is_not_a_list_is_not_read_as_empty(
         self, connector: TaskadeConnector, processor: FakeProcessor, taskade: FakeTaskade
     ) -> None:
@@ -293,16 +370,64 @@ class TestStream:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("status", "expected"), [(404, 404), (401, 409), (429, 429)])
     async def test_source_failures_map_to_what_the_user_sees(
-        self, connector: TaskadeConnector, processor: FakeProcessor, taskade: FakeTaskade, status: int,
-        expected: int,
+        self, connector: TaskadeConnector, processor: FakeProcessor, taskade: FakeTaskade,
+        config: FakeConfigService, status: int, expected: int,
     ) -> None:
         await connector.init()
         await connector.run_sync()
         taskade.status["projects/p1/tasks"] = status
+        restarted = build_connector(processor, config)
+        await restarted.init()
 
         with pytest.raises(HTTPException) as raised:
-            await connector.stream_record(processor.records["p1"])
+            await restarted.stream_record(processor.records["p1"])
         assert raised.value.status_code == expected
+
+    @pytest.mark.asyncio
+    async def test_a_transport_failure_maps_to_an_outage(
+        self, processor: FakeProcessor, config: FakeConfigService, taskade: FakeTaskade, monkeypatch
+    ) -> None:
+        connector = build_connector(processor, config)
+        await connector.init()
+        await connector.run_sync()
+        restarted = build_connector(processor, config)
+        await restarted.init()
+        monkeypatch.setattr(taskade, "handler", _raise_connect_error)
+
+        with pytest.raises(HTTPException) as raised:
+            await restarted.stream_record(processor.records["p1"])
+        assert raised.value.status_code in (502, 504)
+
+    @pytest.mark.asyncio
+    async def test_indexing_streams_what_the_sync_built_without_reading_again(
+        self, connector: TaskadeConnector, processor: FakeProcessor, taskade: FakeTaskade
+    ) -> None:
+        await connector.init()
+        await connector.run_sync()
+        taskade.requests.clear()
+
+        assert await _body(await connector.stream_record(processor.records["p1"])) == ROADMAP
+        assert taskade.requests == []
+
+        changed = processor.records["p1"].model_copy(update={"external_revision_id": "other"})
+        assert await _body(await connector.stream_record(changed)) == ROADMAP
+        assert "projects/p1/tasks" in taskade.paths()
+
+    @pytest.mark.asyncio
+    async def test_a_restarted_instance_reads_the_saved_notes_setting(
+        self, connector: TaskadeConnector, processor: FakeProcessor, taskade: FakeTaskade,
+        config: FakeConfigService,
+    ) -> None:
+        await connector.init()
+        await connector.run_sync()
+        config.config["sync"]["include_task_notes"] = False
+        restarted = build_connector(processor, config)
+        await restarted.init()
+        taskade.requests.clear()
+
+        body = await _body(await restarted.stream_record(processor.records["p1"]))
+        assert "Budget" not in body
+        assert not any(path.endswith("/note") for path in taskade.paths())
 
     @pytest.mark.asyncio
     async def test_reindex_requeues_the_records(self, connector: TaskadeConnector, processor: FakeProcessor) -> None:

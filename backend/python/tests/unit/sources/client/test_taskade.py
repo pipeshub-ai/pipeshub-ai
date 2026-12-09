@@ -1,11 +1,11 @@
 """The Taskade client and endpoint wrapper against httpx.MockTransport: auth, requests, answers and retries."""
 
+import asyncio
 from collections.abc import Callable
 
 import httpx
 import pytest
 
-from app.sources.client.http import http_resilient_transport
 from app.sources.client.http.http_resilient_transport import ResilientHTTPTransport
 from app.sources.client.resilience import ResiliencePolicy
 from app.sources.client.taskade.taskade import (
@@ -14,6 +14,7 @@ from app.sources.client.taskade.taskade import (
     TaskadeTokenConfig,
 )
 from app.sources.external.taskade.taskade import TaskadeDataSource
+from tests.support.loop_clock import virtual_loop_time
 
 TOKEN = "tskdp_secret"
 Handler = Callable[[httpx.Request], httpx.Response]
@@ -118,16 +119,14 @@ class TestResilience:
             httpx.Response(429, headers={"Retry-After": "3"}, json={"ok": False, "code": "TOO_MANY_REQUESTS"}),
             httpx.Response(200, json={"ok": True, "items": [{"id": "ws1", "name": "Team"}]}),
         ])
-        slept: list[float] = []
 
         async def send(self: object, request: httpx.Request) -> httpx.Response:
             return next(answers)
 
-        async def instant(delay: float) -> None:
-            slept.append(delay)
-
         monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
-        monkeypatch.setattr(http_resilient_transport.asyncio, "sleep", instant)
+        virtual_loop_time(monkeypatch)
+        loop = asyncio.get_running_loop()
+        started = loop.time()
         policy = ResiliencePolicy(max_retries=3, base_delay=2.0, max_delay=60.0)
         client = TaskadeClient.build_with_config(TaskadeTokenConfig(token=TOKEN), policy)
         http = client.get_client()
@@ -136,4 +135,4 @@ class TestResilience:
         response = await TaskadeDataSource(client).list_workspaces()
 
         assert response.success and response.data["items"][0]["id"] == "ws1"
-        assert slept and slept[0] >= 3
+        assert loop.time() - started >= 3  # the wait the Retry-After asked for, on the virtual clock

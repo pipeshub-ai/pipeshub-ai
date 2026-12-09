@@ -108,6 +108,7 @@ def _error(status: int, code: str, retry_after: str | None = None) -> httpx.Resp
 
 class FakeConfigService:
     def __init__(self, token: str = TOKEN) -> None:
+        self.fail = False
         self.config: dict[str, Any] = {
             "auth": {"authType": "API_TOKEN", "apiToken": token},
             "sync": {"include_task_notes": True},
@@ -115,6 +116,10 @@ class FakeConfigService:
         }
 
     async def get_config(self, path: str, default: object = None, **kwargs: object) -> object:
+        if self.fail:
+            if kwargs.get("raise_on_error"):
+                raise RuntimeError("store unavailable")
+            return default
         return self.config if path == f"/services/connectors/{CONNECTOR_ID}/config" else default
 
 

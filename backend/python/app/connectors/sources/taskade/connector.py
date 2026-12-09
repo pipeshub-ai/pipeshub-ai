@@ -7,11 +7,13 @@ The API has no updated-since filter and returns no edit times, so every run list
 reads its tasks; the revision is a hash of the project's content, so an unchanged project is not indexed again.
 """
 
+from collections import OrderedDict
 from collections.abc import Awaitable
 from io import BytesIO
 from logging import Logger
 from typing import TYPE_CHECKING, Any, Optional
 
+import httpx
 from fastapi.responses import StreamingResponse
 
 from app.config.configuration_service import ConfigurationService
@@ -37,6 +39,7 @@ from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
     map_source_status,
     not_found_at_source,
+    to_stream_error,
 )
 from app.connectors.core.constants import IconPaths
 from app.connectors.core.registry.auth_builder import AuthBuilder, AuthType
@@ -86,6 +89,9 @@ TASKADE_PROJECT_URL = "https://www.taskade.com/d/{project_id}"
 _BATCH_SIZE = 20
 # Containers and projects named in a notification; the rest are counted.
 _MAX_NAMED = 5
+# Projects whose Markdown a sync keeps for indexing to stream, and the largest one it keeps.
+_CACHE_ENTRIES = 1000
+_CACHE_MAX_BYTES = 2 * 1024 * 1024
 
 CONNECTOR_TASKADE_INFO = (
     "Only you can search the content synced by this connector. It reads the workspaces, folders and projects "
@@ -107,6 +113,11 @@ class TaskadeSourceError(ApiCallError):
         super().__init__(f"{operation} failed: {response.describe()}", status_code=response.status,
                          retry_after_seconds=retry_after)
         self.response = response
+
+
+def _brief(response: TaskadeResponse) -> str:
+    """The vendor's error code and status only, for text a user sees."""
+    return f"{response.code or 'no error code'}, HTTP {response.status}"
 
 
 @ConnectorBuilder("Taskade")\
@@ -197,6 +208,11 @@ class TaskadeConnector(BaseConnector):
         self.indexing_filters: FilterCollection = FilterCollection()
         self._complete = True
         self._skipped: list[str] = []
+        self._token: Optional[str] = None
+        self._retired_clients: list[TaskadeClient] = []
+        # project id -> (revision, Markdown) built by the last sync, so indexing streams it without a second
+        # paced read of every task note. In memory and bounded; a miss reads the project again.
+        self._content_cache: OrderedDict[str, tuple[str, str]] = OrderedDict()
 
     @classmethod
     async def create_connector(
@@ -228,25 +244,33 @@ class TaskadeConnector(BaseConnector):
         return True
 
     async def _build_data_source(self) -> TaskadeDataSource:
-        """Build the client from the saved token, read again on every call so a replaced token is used."""
+        """The client for the saved token, read again on every call so a replaced token is used. The client is
+        kept while the token is the same; one replaced by a new token is closed at cleanup, since a preview
+        can still be reading through it."""
         try:
             client = await TaskadeClient.build_from_services(
                 self.logger, self.config_service, self.connector_id, resilience=self.resilience
             )
         except ValueError as e:
             raise ConnectorInitError(f"{e}. Create a token in Taskade under Settings > API.") from e
+        token = client.get_client().headers.get("Authorization")
+        if self.client is not None and self.data_source is not None and token == self._token:
+            return self.data_source
         if self.client is not None:
-            await self.client.get_client().close()
-        self.client = client
+            self._retired_clients.append(self.client)
+        self.client, self._token = client, token
         self.data_source = TaskadeDataSource(client)
         return self.data_source
 
     async def _load_settings(self) -> None:
-        config = await self.config_service.get_config(f"/services/connectors/{self.connector_id}/config") or {}
+        """Read the saved settings. A store that cannot be read raises: it never reads as "no filters"."""
+        config = await self.config_service.get_config(
+            f"/services/connectors/{self.connector_id}/config", raise_on_error=True
+        ) or {}
         value = (config.get("sync") or {}).get("include_task_notes", True)
         self.include_task_notes = value.strip().lower() != "false" if isinstance(value, str) else bool(value)
         self.sync_filters, self.indexing_filters = await load_connector_filters(
-            self.config_service, "taskade", self.connector_id, self.logger
+            self.config_service, "taskade", self.connector_id, self.logger, strict=True
         )
 
     async def test_connection_and_access(self) -> bool:
@@ -257,11 +281,11 @@ class TaskadeConnector(BaseConnector):
         self.logger.error("Listing Taskade workspaces failed: %s", response.describe())
         if response.status == HttpStatusCode.UNAUTHORIZED.value:
             raise ConnectorInitError(
-                f"Taskade rejected the personal access token ({response.describe()}). "
+                f"Taskade rejected the personal access token ({_brief(response)}). "
                 "Create a new token in Taskade under Settings > API."
             )
         if response.status == HttpStatusCode.FORBIDDEN.value:
-            raise ConnectorInitError(f"The Taskade token cannot list workspaces ({response.describe()}).")
+            raise ConnectorInitError(f"The Taskade token cannot list workspaces ({_brief(response)}).")
         raise TaskadeSourceError("Listing Taskade workspaces", response)
 
     @classmethod
@@ -282,7 +306,7 @@ class TaskadeConnector(BaseConnector):
         logger.warning("Taskade connection check failed: %s", response.describe())
         if response.status == HttpStatusCode.UNAUTHORIZED.value:
             return ConnectionCheckResult(
-                success=False, message=f"Taskade rejected the personal access token ({response.describe()})."
+                success=False, message=f"Taskade rejected the personal access token ({_brief(response)})."
             )
         raise TaskadeSourceError("Listing Taskade workspaces", response)
 
@@ -339,7 +363,7 @@ class TaskadeConnector(BaseConnector):
             folders = await self._read_items(
                 data_source.list_workspace_folders(workspace_id), f"Listing the folders of workspace {workspace_id}"
             )
-        except TaskadeSourceError as e:
+        except (TaskadeSourceError, httpx.TransportError) as e:
             await self._skip(f"workspace {workspace_id}", e)
             return 0
 
@@ -353,7 +377,7 @@ class TaskadeConnector(BaseConnector):
                 projects = await self._read_items(
                     data_source.list_folder_projects(folder_id), f"Listing the projects of folder {folder_id}"
                 )
-            except TaskadeSourceError as e:
+            except (TaskadeSourceError, httpx.TransportError) as e:
                 await self._skip(f"folder {folder_id}", e)
                 continue
             batch: list[tuple[Record, list[Permission]]] = []
@@ -364,7 +388,7 @@ class TaskadeConnector(BaseConnector):
                 seen_projects.add(project_id)
                 try:
                     batch.append((await self._project_record(data_source, project, folder_id), []))
-                except TaskadeSourceError as e:
+                except (TaskadeSourceError, httpx.TransportError) as e:
                     await self._skip(f"project {project_id}", e)
                     continue
                 if len(batch) >= _BATCH_SIZE:
@@ -398,13 +422,15 @@ class TaskadeConnector(BaseConnector):
         project_id = str(project["id"])
         title = str(project.get("name") or "").strip() or f"Untitled project {project_id}"
         markdown, body = await self._project_content(data_source, project_id, title)
+        revision = content_revision(body)
+        self._remember(project_id, revision, markdown)
         record = FileRecord(
             id=new_record_id(self.connector_id, project_id),
             org_id=self.data_entities_processor.org_id,
             record_name=title,
             record_type=RecordType.FILE.value,
             external_record_id=project_id,
-            external_revision_id=content_revision(body),
+            external_revision_id=revision,
             external_record_group_id=group_id,
             record_group_type=RecordGroupType.PROJECT,
             origin=OriginTypes.CONNECTOR.value,
@@ -437,14 +463,14 @@ class TaskadeConnector(BaseConnector):
                     f"Listing the tasks of project {project_id}",
                     TaskadeResponse(success=False, status=response.status, message="the answer has no items"),
                 )
-            tasks.extend(item for item in items if isinstance(item, dict) and item.get("id"))
-            next_cursor = response.data.get("nextCursor")
-            if not response.data.get("hasMore") or not next_cursor:
+            tasks.extend(_valid_items(items, f"Listing the tasks of project {project_id}", response.status))
+            if not response.data.get("hasMore"):
                 break
-            if next_cursor == after:
+            next_cursor = response.data.get("nextCursor")
+            if not next_cursor or next_cursor == after:
                 raise TaskadeSourceError(
                     f"Listing the tasks of project {project_id}",
-                    TaskadeResponse(success=False, status=response.status, message="the page cursor did not advance"),
+                    TaskadeResponse(success=False, status=response.status, message="the next page has no new cursor"),
                 )
             after = str(next_cursor)
 
@@ -469,7 +495,7 @@ class TaskadeConnector(BaseConnector):
         if response.status == HttpStatusCode.UNAUTHORIZED.value:
             await self._notify_auth_failure(response)
             raise ConnectorInitError(
-                f"Taskade rejected the personal access token ({response.describe()}). "
+                f"Taskade rejected the personal access token ({_brief(response)}). "
                 "Create a new token in Taskade under Settings > API."
             )
         if not response.success:
@@ -479,17 +505,30 @@ class TaskadeConnector(BaseConnector):
             raise TaskadeSourceError(
                 operation, TaskadeResponse(success=False, status=response.status, message="the answer has no items")
             )
-        return [item for item in items if isinstance(item, dict) and item.get("id")]
+        return _valid_items(items, operation, response.status)
 
-    async def _skip(self, what: str, error: TaskadeSourceError) -> None:
+    async def _skip(self, what: str, error: Exception) -> None:
         """A container or project that could not be read keeps what is stored: the full sync unlinks nothing.
         A rejected token stops the run instead: a static token has no refresh."""
-        if error.status_code == HttpStatusCode.UNAUTHORIZED.value:
+        if isinstance(error, TaskadeSourceError) and error.status_code == HttpStatusCode.UNAUTHORIZED.value:
             await self._notify_auth_failure(error.response)
-            raise ConnectorInitError(str(error)) from error
+            raise ConnectorInitError(
+                f"Taskade rejected the personal access token ({_brief(error.response)}). "
+                "Create a new token in Taskade under Settings > API."
+            ) from error
         self._complete = False
         self._skipped.append(what)
-        self.logger.warning("Skipping Taskade %s: %s", what, error)
+        reason = error if isinstance(error, TaskadeSourceError) else f"{type(error).__name__} after retries"
+        self.logger.warning("Skipping Taskade %s: %s", what, reason)
+
+    def _remember(self, project_id: str, revision: str, markdown: str) -> None:
+        if len(markdown.encode("utf-8")) > _CACHE_MAX_BYTES:
+            self._content_cache.pop(project_id, None)
+            return
+        self._content_cache[project_id] = (revision, markdown)
+        self._content_cache.move_to_end(project_id)
+        while len(self._content_cache) > _CACHE_ENTRIES:
+            self._content_cache.popitem(last=False)
 
     async def _notify_skipped(self) -> None:
         named = ", ".join(self._skipped[:_MAX_NAMED])
@@ -514,7 +553,7 @@ class TaskadeConnector(BaseConnector):
                 type=NotificationType.CONNECTOR_AUTH_ERROR,
                 severity=NotificationSeverity.ERROR,
                 title=f"{self.display_name}: Taskade rejected the token",
-                message=f"{self.display_name}: Taskade rejected the personal access token ({response.describe()}). "
+                message=f"{self.display_name}: Taskade rejected the personal access token ({_brief(response)}). "
                         "Create a new token in Taskade under Settings > API and save it in the connector.",
             )
         except Exception as e:
@@ -527,8 +566,16 @@ class TaskadeConnector(BaseConnector):
         if self.data_source is None:
             raise connector_not_ready(self.display_name)
         project_id = record.external_record_id
+        cached = self._content_cache.get(project_id)
+        if cached is not None and cached[0] == record.external_revision_id:
+            return self._markdown_response(record, cached[1])
         try:
+            # An instance that has not synced since it started reads the saved settings first.
+            await self._load_settings()
             markdown, _ = await self._project_content(self.data_source, project_id, record.record_name)
+        except httpx.TransportError as e:
+            self.logger.warning("Streaming Taskade project %s failed: %s after retries", project_id, type(e).__name__)
+            raise to_stream_error(e, connector=self.display_name) from e
         except TaskadeSourceError as e:
             self.logger.warning("Streaming Taskade project %s failed: %s", project_id, e)
             if e.status_code == HttpStatusCode.NOT_FOUND.value:
@@ -536,6 +583,10 @@ class TaskadeConnector(BaseConnector):
             raise map_source_status(
                 e.status_code, connector=self.display_name, retry_after=e.response.retry_after
             ) from e
+        return self._markdown_response(record, markdown)
+
+    @staticmethod
+    def _markdown_response(record: Record, markdown: str) -> StreamingResponse:
         return create_stream_record_response(
             BytesIO(markdown.encode("utf-8")),
             filename=f"{record.record_name}.md",
@@ -570,7 +621,7 @@ class TaskadeConnector(BaseConnector):
             self.logger.warning("Listing Taskade workspaces for the filter failed: %s", response.describe())
             return FilterOptionsResponse(
                 success=False, options=[], page=page, limit=limit, has_more=False,
-                message=f"Taskade could not list workspaces: {response.describe()}",
+                message=f"Taskade could not list workspaces ({_brief(response)}).",
             )
         options = [
             FilterOption(id=str(item["id"]), label=str(item.get("name") or item["id"]))
@@ -593,11 +644,26 @@ class TaskadeConnector(BaseConnector):
         self.logger.debug("Ignoring a webhook notification: the Taskade connector syncs on a schedule")
 
     async def cleanup(self) -> None:
-        try:
-            if self.client is not None:
-                await self.client.get_client().close()
-        except Exception as e:
-            self.logger.warning("Closing the Taskade client failed: %s", e)
-        finally:
-            self.client = None
-            self.data_source = None
+        clients = [*self._retired_clients, *([self.client] if self.client is not None else [])]
+        self._retired_clients, self.client, self.data_source, self._token = [], None, None, None
+        self._content_cache.clear()
+        for client in clients:
+            try:
+                await client.get_client().close()
+            except Exception as e:
+                self.logger.warning("Closing a Taskade client failed: %s", e)
+
+
+def _valid_items(items: list[Any], operation: str, status: int) -> list[dict[str, Any]]:
+    """The entries of a listing. The spec allows a null entry, which is skipped; any other entry without an id
+    fails the whole listing, so a partial answer never replaces what is stored."""
+    valid = []
+    for item in items:
+        if item is None:
+            continue
+        if not isinstance(item, dict) or not item.get("id"):
+            raise TaskadeSourceError(
+                operation, TaskadeResponse(success=False, status=status, message="the answer has an entry with no id")
+            )
+        valid.append(item)
+    return valid

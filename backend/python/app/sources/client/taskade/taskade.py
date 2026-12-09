@@ -66,7 +66,7 @@ class TaskadeClient(IClient):
 
         Raises ``ValueError`` with a reason the user can act on when the token is not set."""
         config: dict[str, Any] = await config_service.get_config(
-            f"/services/connectors/{connector_instance_id}/config"
+            f"/services/connectors/{connector_instance_id}/config", raise_on_error=True
         ) or {}
         auth_config = config.get("auth") or {}
         auth_type = auth_config.get("authType") or "API_TOKEN"
