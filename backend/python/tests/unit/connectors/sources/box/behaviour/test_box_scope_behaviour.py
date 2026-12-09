@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import threading
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -27,10 +27,14 @@ from box_walk_worlds import WALK_KEY, platform_full_sync
 from app.connectors.core.registry.filters import (
     FilterCollection,
     FilterSettingsUnavailableError,
+    SyncFilterKey,
 )
 from app.connectors.core.sync import sync_runner
 from app.connectors.sources.box.connector import UNFOUND_RECHECK_MS, BoxConnector
 from app.services.notification.types import NotificationSeverity, NotificationType
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 ALICE, BOB, CAROL, DAN = "11", "12", "13", "14"
 NAMES = {ALICE: "alice", BOB: "bob", CAROL: "carol", DAN: "dan"}
@@ -597,18 +601,25 @@ def item_codes(connector: BoxConnector) -> list[str]:
 
 async def eve_picked(
     box_api: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, *extra_folders: str,
-    hint: bool = False,
+    hint: bool = False, browsed: bool = False, others: Sequence[str] = (),
 ) -> BoxConnector:
     """eve is an active Box user who has not signed in to PipesHub (her email is no active PipesHub user), so no full
     sync walks her. She owns Proj/readme.md. The company is synced with no filter, then In on Proj (plus
-    ``extra_folders``) is applied by a full sync. Picked from the folder browser, Proj leaves no owner hint; with
-    ``hint``, the one a typed ID or path leaves (``remember_picked_owner``)."""
+    ``extra_folders``) is applied by a full sync. Picked with no owner kept (a pick from before the folder browser kept
+    them), Proj leaves no owner hint; with ``browsed``, the folder browser listed it from eve's All Files and kept her
+    as its owner (``remember_browsed_owners``); with ``hint``, the owner hint a typed ID or path leaves
+    (``remember_picked_owner``). ``others``: more Box users who have not signed in to PipesHub either."""
     company(box_api, db)
     box_api.add_user(EVE, "eve@acme.test", "Eve")
+    for other in others:
+        box_api.add_user(other, f"u{other}@acme.test", f"U{other}")
     box_api.add_folder(PROJ, "Proj", EVE)
     box_api.add_file(README, "readme.md", EVE, parent=PROJ)
     connector = await scoped_connector(db, checkpoints)
     await connector.run_sync()
+    if browsed:
+        listing = await connector.get_filter_options(SyncFilterKey.FOLDER_IDS.value, limit=200)
+        assert PROJ in [o.id for o in listing.options]
     set_filters(connector, folder_ids=listed("in", PROJ, *extra_folders))
     again_as_a_full_sync(checkpoints)
     if hint:
@@ -618,29 +629,81 @@ async def eve_picked(
     return connector
 
 
-class TestIncludeByFolderPendingOwner:
-    """A chosen folder whose owner has not signed in to PipesHub yet. It exists and the app reads it as its owner, so it
-    is found: the filter applies as for any folder found, and the admin gets a soft note, never "were not found". What
-    is in it syncs once its owner signs in to PipesHub and the walk reads them."""
+def proj_reads(box_api: FakeBoxApi) -> list[str | None]:
+    return [r.as_user for r in box_api.calls("GET", f"/2.0/folders/{PROJ}")]
 
-    @pytest.mark.parametrize("hint", [False, True], ids=["picked_from_the_browser", "with_an_owner_hint"])
-    async def test_it_is_found_and_told_as_a_soft_note_not_a_not_found_banner(
-        self, box_api, db, checkpoints, hint,
+
+class TestIncludeByFolderPendingOwner:
+    """A chosen folder whose owner has not signed in to PipesHub yet. It exists, but no walk reads its owner, so nothing
+    in it syncs until they sign in to PipesHub and the walk reads them. The admin gets a soft note, never "were not
+    found". Found by an owner hint (a typed ID or path), it is found and the filter applies. Read only as an owner the
+    folder browser or a look among the users no walk reads named, it is not found: the folder filter holds and removes
+    nothing until the owner signs in, as it did before the note."""
+
+    async def test_with_an_owner_hint_it_is_found_and_told_as_a_soft_note_not_a_not_found_banner(
+        self, box_api, db, checkpoints,
     ) -> None:
-        connector = await eve_picked(box_api, db, checkpoints, hint=hint)
+        connector = await eve_picked(box_api, db, checkpoints, hint=True)
 
         assert folder_notices(connector) == []
         assert SCOPE_HELD_ITEM not in item_codes(connector)
         [note] = pending_notices(connector)
         assert note["severity"] is NotificationSeverity.INFO and note["type"] is NotificationType.CONNECTOR_INFO
         assert "eve@acme.test" in note["message"] and "sign in to PipesHub" in note["message"]
-        assert "were not found" not in note["message"]
+        assert "were not found" not in note["message"] and "No action is needed" in note["message"]
         # Found, so the filter applies: what is outside Proj is removed, as for any folder found.
         assert checkpoints.kv[FOLDERS_MARK] == {"applied": '{"exclude": false, "folders": ["400"]}'}
         assert set(db.records) == set()
-        # The run remembers whom to read it as, so later runs need no search.
         assert checkpoints.kv[OWNER_HINTS]["owners"][PROJ] == EVE
         assert checkpoints.kv[FOLDERS_TOLD] == {"told": [], "left_out": [], "pending": [PROJ]}
+
+    @pytest.mark.parametrize("browsed", [False, True], ids=["no_owner_kept", "picked_from_the_browser"])
+    async def test_with_no_owner_hint_it_holds_the_filter_and_is_told_as_a_soft_note(
+        self, box_api, db, checkpoints, browsed,
+    ) -> None:
+        """No walk writes Proj, so it is not found: nothing is removed, as for any folder not found. While it is the
+        only folder not found, the admin gets the soft note, saying what the filter does meanwhile, and neither the
+        "were not found" notice nor the card's item."""
+        connector = await eve_picked(box_api, db, checkpoints, browsed=browsed)
+
+        assert set(db.records) == EVERYTHING and db.deleted_records == []
+        assert FOLDERS_MARK not in checkpoints.kv or checkpoints.kv[FOLDERS_MARK] == {"applied": None}
+        assert folder_notices(connector) == [] and SCOPE_HELD_ITEM not in item_codes(connector)
+        [note] = pending_notices(connector)
+        assert note["severity"] is NotificationSeverity.INFO and note["type"] is NotificationType.CONNECTOR_INFO
+        assert "eve@acme.test" in note["message"] and "sign in to PipesHub" in note["message"]
+        assert "removes nothing" in note["message"] and "No action is needed" not in note["message"]
+        assert checkpoints.kv[FOLDERS_TOLD] == {"told": [], "left_out": [], "pending": [PROJ]}
+        # Her as its owner is kept, but not as an owner hint, which would find it on the next run.
+        assert PROJ not in (checkpoints.kv.get(OWNER_HINTS) or {}).get("owners", {})
+        assert (await connector._read_browsed_owners())[PROJ] == EVE
+
+    async def test_it_holds_on_later_runs_and_is_read_as_its_owner_alone(self, box_api, db, checkpoints) -> None:
+        """The look among the users no walk reads found eve as Proj's owner: an incremental run and the next full sync
+        read Proj as her alone, keep holding, and tell nothing again."""
+        others = [str(n) for n in range(30, 38)]
+        connector = await eve_picked(box_api, db, checkpoints, others=others)
+        assert set(proj_reads(box_api)) > {EVE}  # the first run looked as each of them
+        connector.notify = AsyncMock()
+        before = len(proj_reads(box_api))
+
+        await connector.run_sync()
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+
+        assert set(proj_reads(box_api)[before:]) == {EVE}
+        assert set(db.records) == EVERYTHING and db.deleted_records == []
+        assert pending_notices(connector) == [] and folder_notices(connector) == []
+        assert SCOPE_HELD_ITEM not in item_codes(connector)
+
+    async def test_picked_from_the_browser_it_is_read_as_its_owner_alone(self, box_api, db, checkpoints) -> None:
+        """The folder browser offered Proj from eve's All Files and kept her as its owner: the full sync reads Proj as
+        her, never as each Box user no walk reads."""
+        others = [str(n) for n in range(30, 38)]
+        connector = await eve_picked(box_api, db, checkpoints, browsed=True, others=others)
+
+        assert set(proj_reads(box_api)) == {EVE}
+        assert len(pending_notices(connector)) == 1 and db.deleted_records == []
 
     async def test_the_note_is_told_once(self, box_api, db, checkpoints) -> None:
         connector = await eve_picked(box_api, db, checkpoints)
@@ -652,15 +715,18 @@ class TestIncludeByFolderPendingOwner:
 
         assert pending_notices(connector) == [] and folder_notices(connector) == []
 
-    async def test_it_syncs_once_the_owner_signs_in_to_pipeshub(self, box_api, db, checkpoints) -> None:
-        connector = await eve_picked(box_api, db, checkpoints)
+    @pytest.mark.parametrize("browsed", [False, True], ids=["no_owner_kept", "picked_from_the_browser"])
+    async def test_it_syncs_once_the_owner_signs_in_to_pipeshub(self, box_api, db, checkpoints, browsed) -> None:
+        connector = await eve_picked(box_api, db, checkpoints, browsed=browsed)
 
         db.active_emails.add("eve@acme.test")  # eve signs in to PipesHub
         again_as_a_full_sync(checkpoints)
         connector.notify = AsyncMock()
         await connector.run_sync()
 
-        assert {PROJ, README} <= set(db.records)
+        # Found, so the filter applies: what is outside Proj goes in the same run.
+        assert set(db.records) == {PROJ, README}
+        assert checkpoints.kv[FOLDERS_MARK] == {"applied": '{"exclude": false, "folders": ["400"]}'}
         assert pending_notices(connector) == [] and folder_notices(connector) == []
         assert SCOPE_HELD_ITEM not in item_codes(connector)
         assert checkpoints.kv[FOLDERS_TOLD]["pending"] == []

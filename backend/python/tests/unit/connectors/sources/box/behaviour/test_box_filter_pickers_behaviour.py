@@ -745,6 +745,49 @@ async def test_a_folder_owned_outside_the_enterprise_is_offered(
     assert "8888" in [o.id for o in got.options]
 
 
+async def test_the_owner_each_listed_folder_is_offered_from_is_kept_for_the_sync(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    """The browser offers a folder from the user who owns it: that owner is kept, so a sync that does not find a chosen
+    folder reads it as them alone. One owned by an outside user, offered by a reader who does not own it, is not."""
+    world.add_user("x1", "guest@partner.test", "Guest")
+    world.add_folder("8888", "Partner share", owner="x1")
+    world.collaborate("8888", "7")
+    world.external_users.add("x1")
+    connector = await _connector(db, checkpoints)
+
+    got = await connector.get_filter_options(FOLDERS, search="", limit=50)
+
+    assert {"101", "201", "8888"} <= {o.id for o in got.options}
+    assert await connector._read_browsed_owners() == {"101": "7", "201": "8"}
+
+
+async def test_the_owner_of_each_folder_a_search_offers_is_kept_for_the_sync(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    connector = await _connector(db, checkpoints)
+
+    got = await connector.get_filter_options(FOLDERS, search="fin")
+
+    assert _options(got) == [("101", "Finance — ann@acme.test")]
+    assert await connector._read_browsed_owners() == {"101": "7"}
+
+
+async def test_a_listing_whose_owners_cannot_be_kept_still_answers(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector = await _connector(db, checkpoints)
+
+    async def refused(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("graph unavailable")
+
+    monkeypatch.setattr(connector.box_cursor_sync_point, "update_sync_point", refused)
+
+    got = await connector.get_filter_options(FOLDERS, search="")
+
+    assert _options(got) == [("101", "Finance — ann@acme.test"), ("201", "Legal — bo@acme.test")]
+
+
 async def test_a_page_that_stops_inside_one_users_search_resumes_there(
     world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
 ) -> None:
