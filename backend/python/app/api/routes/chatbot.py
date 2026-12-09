@@ -506,6 +506,12 @@ def _without_disabled_search(policy: ChatModePolicy, raw_caps: object) -> ChatMo
     return policy
 
 
+def _turn_policy(policy: ChatModePolicy, raw_caps: object, profile: ChatProfile) -> ChatModePolicy:
+    """The chat mode a turn runs as: the AI mode's adaptation first (it may turn a mode into a workspace search),
+    then the caller's disabled internal search, which nothing turns back on."""
+    return _without_disabled_search(private_mode_policy(policy, profile), raw_caps)
+
+
 def _shaping_window(profile: ChatProfile, configured: int | None, capped: int) -> int | None:
     """The window the agent shapes the prompt for. A Private turn always gets its capped window, set or not, so an
     unknown local model is never shaped for the model table's default; cloud keeps the stored value (None: the
@@ -2784,8 +2790,7 @@ async def _stream_chat_via_agent_loop(
                 deep_search=bool(raw_caps.get("deepSearch", False)),
             )
             policy = resolve_agent_policy(caps)
-    policy = _without_disabled_search(policy, query_info.agentCapabilities)
-    policy = private_mode_policy(policy, turn_profile)
+    policy = _turn_policy(policy, query_info.agentCapabilities, turn_profile)
 
     # strictScope rides along inside `filters` (not a separate top-level key)
     # so every downstream consumer that already forwards `filters` straight

@@ -81,3 +81,11 @@ class TestDisabledInternalSearch:
         from app.api.routes.chatbot import _without_disabled_search
 
         assert _without_disabled_search(INTERNAL_SEARCH_POLICY, caps) is INTERNAL_SEARCH_POLICY
+
+    @pytest.mark.parametrize("mode", ["cpu", "gpu_small"])
+    def test_a_web_search_turn_a_private_mode_runs_as_a_workspace_search_keeps_search_off(self, mode: str) -> None:
+        from app.agents.chat_modes.policy import WEB_SEARCH_POLICY
+        from app.api.routes.chatbot import _turn_policy
+
+        policy = _turn_policy(WEB_SEARCH_POLICY, {"internalSearch": False}, _private(mode))
+        assert not policy.has_knowledge and not policy.prefetch_retrieval and not policy.include_web_search
