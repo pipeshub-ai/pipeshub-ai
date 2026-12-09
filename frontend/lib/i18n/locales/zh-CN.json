@@ -6812,6 +6812,7 @@
       },
       "errors": {
         "badSignature": "此密钥的签名不匹配。文件可能在签发后被修改，或并非由 PipesHub 签发。请按收到时的原样粘贴文件。",
+        "addressRequired": "此密钥未注明适用的网址。请向 PipesHub 索取为您的用户所访问地址签发的密钥。",
         "wrongAddress": "此密钥适用于其他网址。密钥只能在用户访问的地址（即 FRONTEND_PUBLIC_URL）上使用。请申请为此安装实例地址签发的密钥。",
         "wrongInstall": "此密钥是为其他安装签发的。密钥只能在获取它的安装上使用。",
         "expired": "此密钥已到期。请获取新密钥并安装。",

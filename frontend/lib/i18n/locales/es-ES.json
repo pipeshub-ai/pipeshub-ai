@@ -6851,6 +6851,7 @@
       },
       "errors": {
         "badSignature": "La firma de esta clave no coincide. Es posible que el archivo se modificara después de emitirse o que no lo emitiera PipesHub. Pega el archivo exactamente como lo recibiste.",
+        "addressRequired": "Esta clave no indica la dirección web para la que es. Pide a PipesHub una clave emitida para la dirección que abren tus usuarios.",
         "wrongAddress": "Esta clave es para otra dirección web. Una clave solo funciona en la dirección que abren tus usuarios, definida como FRONTEND_PUBLIC_URL. Solicita una clave emitida para la dirección de esta instalación.",
         "wrongInstall": "Esta clave se emitió para otra instalación. Una clave solo funciona en la instalación que la obtuvo.",
         "expired": "Esta clave ya ha terminado. Consigue una clave nueva e instálala.",

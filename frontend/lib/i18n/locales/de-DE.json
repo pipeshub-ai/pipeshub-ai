@@ -6769,6 +6769,7 @@
       },
       "errors": {
         "badSignature": "Die Signatur dieses Schlüssels stimmt nicht. Die Datei wurde nach der Ausstellung womöglich geändert oder nicht von PipesHub ausgestellt. Fügen Sie die Datei genau so ein, wie Sie sie erhalten haben.",
+        "addressRequired": "Dieser Schlüssel nennt nicht die Webadresse, für die er gilt. Bitten Sie PipesHub um einen Schlüssel für die Adresse, die Ihre Benutzer öffnen.",
         "wrongAddress": "Dieser Schlüssel gilt für eine andere Webadresse. Ein Schlüssel funktioniert nur unter der Adresse, die Ihre Benutzer öffnen (festgelegt als FRONTEND_PUBLIC_URL). Fordern Sie einen Schlüssel für die Adresse dieser Installation an.",
         "wrongInstall": "Dieser Schlüssel wurde für eine andere Installation ausgestellt. Ein Schlüssel funktioniert nur auf der Installation, die ihn erhalten hat.",
         "expired": "Dieser Schlüssel ist bereits abgelaufen. Fordern Sie einen neuen Schlüssel an und installieren Sie ihn.",

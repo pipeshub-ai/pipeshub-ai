@@ -325,6 +325,7 @@ describe('License page: installing a key', () => {
 
   it.each([
     ['HTTP_LICENSE_BAD_SIGNATURE', /signature doesn't match/],
+    ['HTTP_LICENSE_ADDRESS_REQUIRED', /doesn't name the web address/],
     ['HTTP_LICENSE_WRONG_ADDRESS', /different web address/],
     ['HTTP_LICENSE_EXPIRED', /already ended/],
   ])('words the %s refusal plainly', async (code, words) => {

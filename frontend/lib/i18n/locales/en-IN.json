@@ -6769,6 +6769,7 @@
       },
       "errors": {
         "badSignature": "This key's signature doesn't match. The file may have been changed after it was issued, or it wasn't issued by PipesHub. Paste the file exactly as you received it.",
+        "addressRequired": "This key doesn't name the web address it's for. Ask PipesHub for a key issued for the address your users open.",
         "wrongAddress": "This key is for a different web address. A key works only on the address your users open, set as FRONTEND_PUBLIC_URL. Ask for a key issued for this installation's address.",
         "wrongInstall": "This key was issued for a different installation. A key works only on the installation that got it.",
         "expired": "This key has already ended. Get a new key and install it.",
