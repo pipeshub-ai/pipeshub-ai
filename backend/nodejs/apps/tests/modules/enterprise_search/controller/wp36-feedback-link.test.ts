@@ -10,6 +10,7 @@ import * as controller from '../../../../src/modules/enterprise_search/controlle
 import type { RatedAnswer } from '../../../../src/modules/agent-harness/application/run-feedback'
 import { FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-harness'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
+import { Logger } from '../../../../src/libs/services/logger.service'
 
 const ORG = oid()
 const OWNER = oid()
@@ -105,6 +106,16 @@ describe('WP-36 G-15 feedback is linked to its run and agent version (FB)', () =
     })
     expect(recorded[0]!.body).to.deep.include({ isHelpful: false, comments: { negative: 'It is 30 September.' } })
     expect(await recorded[0]!.question()).to.equal('When does Q3 close?')
+  })
+
+  it('a rating of a message that is not there is a 404 logged as a warning, not an error with a stack (L6 P6)', async () => {
+    const s = setup()
+    const errors = sinon.spy(Logger.prototype, 'error')
+    const warns = sinon.spy(Logger.prototype, 'warn')
+    const out = await call(controller.updateFeedbackWith(runs().port), request({ conversationId: s.chatId, messageId: String(oid()) }, { isHelpful: true }))
+    expect((out.error as { statusCode?: number } | undefined)?.statusCode).to.equal(404)
+    expect(errors.getCalls().map((c) => c.args[0])).to.not.include('Error updating conversation feedback')
+    expect(warns.getCalls().map((c) => c.args[0])).to.include('Error updating conversation feedback')
   })
 
   it("FB-3: an agent's answer records the agent and the version it ran", async () => {

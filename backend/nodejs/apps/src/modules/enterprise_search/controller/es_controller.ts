@@ -1826,7 +1826,7 @@ export const getConversationById =
 
       res.status(200).json(response);
     } catch (error: any) {
-      logger.error('Error fetching conversation', {
+      logger[logLevelFor(error)]('Error fetching conversation', {
         requestId,
         conversationId,
         error: error.message,
@@ -3817,15 +3817,18 @@ export const cancelConversationStream =
       }
       res.status(HTTP_STATUS.OK).json(aiResponse.data);
     } catch (error: any) {
-      logger.error('Error cancelling conversation stream', {
-        requestId,
-        conversationId,
-        runId,
-        error: error.message,
-      });
       const backendError = handleBackendError(
         error,
         'Cancel Conversation Stream',
+      );
+      logger[logLevelFor(backendError)](
+        'Error cancelling conversation stream',
+        {
+          requestId,
+          conversationId,
+          runId,
+          error: error.message,
+        },
       );
       next(backendError);
     }
@@ -4389,7 +4392,7 @@ export const updateFeedbackWith =
 
       res.status(200).json(response);
     } catch (error: any) {
-      logger.error('Error updating conversation feedback', {
+      logger[logLevelFor(error)]('Error updating conversation feedback', {
         requestId,
         message: 'Error updating conversation feedback',
         error: error.message,
@@ -6904,7 +6907,7 @@ export const getAgentConversationById =
 
       res.status(200).json(response);
     } catch (error: any) {
-      logger.error('Error fetching conversation', {
+      logger[logLevelFor(error)]('Error fetching conversation', {
         requestId,
         conversationId,
         error: error.message,

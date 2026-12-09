@@ -2818,7 +2818,9 @@ export const saveCompletedTurn = async (
       options.frame,
     )) as Record<string, unknown>;
   } catch (error: unknown) {
-    logger.error(`Error saving complete ${noun}`, {
+    // A run a removal or Stop fenced out is the designed path, not a fault (L6 P6).
+    const level = error instanceof LeaseLostError ? 'info' : 'error';
+    logger[level](`Error saving complete ${noun}`, {
       conversationId: conversation._id,
       ...(options.agent && { agentKey: conversation.agentKey }),
       error: error instanceof Error ? error.message : String(error),
