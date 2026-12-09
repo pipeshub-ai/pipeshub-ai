@@ -121,14 +121,30 @@ function answerFromConversation(
   const messages = Array.isArray(conversation.messages)
     ? conversation.messages.filter(isJson)
     : [];
+  // The newest answer row is this turn's own; a failed turn stores an `error` row, and the
+  // `bot_response` before it belongs to an earlier turn.
   const bot = [...messages]
     .reverse()
-    .find((m) => m.messageType === 'bot_response');
-  const text = asString(bot?.content);
+    .find((m) => m.messageType === 'bot_response' || m.messageType === 'error');
+  if (bot === undefined) {
+    throw new ChatRunError(
+      'The chat stream ended without an answer',
+      502,
+      'server_error',
+    );
+  }
+  if (bot.messageType === 'error') {
+    throw new ChatRunError(
+      asString(bot.content) || 'The chat run failed',
+      502,
+      asString(bot.errorCode) || 'server_error',
+    );
+  }
+  const text = asString(bot.content);
   return {
     conversationId: conversationId ?? asString(conversation._id),
     text,
-    annotations: citationsToAnnotations(bot?.citations, text, frontendUrl),
+    annotations: citationsToAnnotations(bot.citations, text, frontendUrl),
   };
 }
 
