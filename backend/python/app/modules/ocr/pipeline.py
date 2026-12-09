@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import weakref
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, TypeVar
 
 from app.modules.ocr.detector import NEEDS_OCR, PageVerdict, classify_pages
 from app.modules.ocr.preflight import Preflight, preflight
@@ -21,7 +22,7 @@ from app.modules.ocr.text_layer import TextLayerError, passes_for, write_text_la
 
 if TYPE_CHECKING:
     import logging
-    from collections.abc import AsyncIterator, Sequence
+    from collections.abc import AsyncIterator, Callable, Sequence
 
     from app.modules.ocr.limits import OcrLimits
     from app.modules.ocr.provider import OcrProvider
@@ -89,7 +90,7 @@ async def add_text_layer(
         if not passes:
             return _logged(logger, OcrOutcome("skipped", pdf, result.identity, (), skipped, tuple(verdicts)))
         try:
-            layered = await asyncio.to_thread(write_text_layer, pdf, result, passes, limits, deadline)
+            layered = await _held_until_done(write_text_layer, pdf, result, passes, limits, deadline)
         except TextLayerError as exc:
             for number in readable:
                 skipped[number] = exc.reason
@@ -99,11 +100,26 @@ async def add_text_layer(
     return _logged(logger, OcrOutcome(status, layered, result.identity, read, skipped, tuple(verdicts)))
 
 
+async def _held_until_done(fn: Callable[..., T], *args: object) -> T:
+    """``fn(*args)`` on a worker thread. A caller cancelled meanwhile (a lost record lease) still waits for the thread,
+    so the OCR slot it holds is given back only once the writer and its OCRmyPDF process have stopped; the writer is
+    bounded by its own deadline."""
+    loop = asyncio.get_running_loop()
+    future = loop.run_in_executor(None, contextvars.copy_context().run, fn, *args)
+    try:
+        return await asyncio.shield(future)
+    except asyncio.CancelledError:
+        await asyncio.wait([future])
+        raise
+
+
 def document_script(verdicts: Sequence[PageVerdict]) -> str | None:
     """The script most of the document's text-layer pages are in, or None when it has none."""
     scripts = Counter(v.script for v in verdicts if v.script)
     return scripts.most_common(1)[0][0] if scripts else None
 
+
+T = TypeVar("T")
 
 _slots: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = weakref.WeakKeyDictionary()
 
