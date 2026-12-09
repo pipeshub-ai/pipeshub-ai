@@ -745,7 +745,7 @@ async def test_a_batch_of_the_old_model_that_captures_the_new_epoch_before_the_r
             try:
                 await store.index_documents(_blocks("b1"), ORG, "rec-1", VRID)
                 outcome.append("written")
-            except Exception as exc:  # noqa: BLE001 - the outcome is asserted below
+            except Exception as exc:  # the outcome is asserted below
                 outcome.append(exc)
         await record(entry)
 
