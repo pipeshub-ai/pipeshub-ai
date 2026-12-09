@@ -903,6 +903,52 @@ class TestRunAgentLoopStream:
         assert captured["agent_error_code"] == "model_busy"
         assert captured["cut_off_answer"] == "The deploy failed because "
 
+    @pytest.mark.parametrize("mode", ["cloud", "gpu_large"])
+    async def test_an_agent_run_carries_the_routes_profile_into_the_turn(self, mode: str) -> None:
+        """A built agent in a Private mode is run as a Private turn (its history and citations), from the profile the
+        route resolved; a cloud run gets no profile, as before."""
+        from app.agents.agent_loop.private_turn import PROFILE_STATE_KEY
+        from app.agents.chat_modes.private_mode import CLOUD_PROFILE, ChatProfile
+        from app.ai_mode.budget import STARTING_BUDGETS
+        from app.ai_mode.contract import load_contract
+        from app.ai_mode.resolver import ResolvedMode
+
+        if mode == "cloud":
+            profile = CLOUD_PROFILE
+        else:
+            contract = load_contract()
+            resolved = ResolvedMode(mode, contract.policy(mode), "stored", False, None, contract.version, {})
+            profile = ChatProfile(resolved, STARTING_BUDGETS[mode])
+        seen: dict[str, Any] = {}
+
+        async def _fake_create(
+            self, context, llm, chat_mode, *, query, model_name="", session_id=None, model_key=None,
+        ) -> tuple[Any, MagicMock, MagicMock, list[Any]]:
+            seen.update(context.tool_state)
+            ok = MagicMock(success=True, error=None, output="done", error_code=None)
+            return _stream_agent(ok, events=[]), MagicMock(), MagicMock(), []
+
+        async def _fake_finalizer_run(self, **kwargs: Any) -> dict[str, Any]:  # noqa: ANN401 - AnswerFinalizer.run's keywords
+            await kwargs["event_sink"].write({"event": "complete", "data": {"answer": ""}})
+            return {"answer": ""}
+
+        with (
+            patch(
+                "app.modules.agents.qna.chat_state.build_initial_state",
+                return_value={"org_id": "org-1", "user_id": "user-1", "query": "hello"},
+            ),
+            patch("app.utils.execute_query.has_sql_connector_configured", new=AsyncMock(return_value=False)),
+            patch("app.utils.fetch_slack_thread.has_slack_connector_configured", new=AsyncMock(return_value=False)),
+            patch("app.agents.agent_loop.stream_bridge.PipesHubAgentFactory.create", new=_fake_create),
+            patch("app.agents.agent_loop.stream_bridge.AnswerFinalizer.run", new=_fake_finalizer_run),
+        ):
+            _ = [chunk async for chunk in run_agent_loop_stream(**self._base_kwargs(), chat_profile=profile)]
+
+        if profile.private:
+            assert seen[PROFILE_STATE_KEY] is profile
+        else:
+            assert PROFILE_STATE_KEY not in seen
+
     async def test_confidence_trailer_hidden_on_the_agent_api_path(self) -> None:
         """The agent API (`run_agent_loop_stream`) and the chat API
         (`stream_bridge.run_chat_stream`) drive the SAME
