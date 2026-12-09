@@ -14,6 +14,7 @@ from app.models.entities import EntityRecord, EntityType, EntityTypeCategory
 from app.modules.entity_resolution.models import KINDS_BY_COLLECTION
 from app.modules.entity_resolution.organizations import searchable_organizations
 from app.modules.named_entities.domain.kinds import gets_vector_point
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -168,10 +169,10 @@ async def _delete_pointless_named_entities(
         return 0
     try:
         await store.delete_entities(org_id, EntityType.NAMED_ENTITY.value, pointless)
-    except Exception:
-        logger.warning(
-            "entity_projection: delete of named entities without a point failed | org=%s n=%d",
-            org_id, len(pointless), exc_info=True,
+    except Exception as exc:
+        log_failure(
+            logger, "entity_projection.named_cleanup_failed", exc,
+            include_error_text=False, org_id=org_id, count=len(pointless),
         )
         return len(pointless)
     return 0

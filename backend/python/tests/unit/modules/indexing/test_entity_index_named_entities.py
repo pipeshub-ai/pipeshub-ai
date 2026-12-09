@@ -25,7 +25,9 @@ from app.modules.indexing.entity_index_rebuild import (
     EntityIndexState,
     fingerprint_of,
 )
+from app.utils.logger import log_record_fields
 from tests.support.entity_vector_db import recreate_lock_redis
+from tests.support.log_capture import assert_text_free
 from tests.unit.modules.indexing.test_entity_index_rebuild import (
     FP,
     NOW,
@@ -146,18 +148,29 @@ async def test_the_named_phase_pages_on_and_ends_the_pass(dropped: str | None) -
     assert graph.docs[ORGS]["org-1"][EntityIndexState.STATE] == NAMED_MARKER
 
 
+# A constant, so the traceback's source line names it and only the error's message carries its text.
+_STORE_ERROR_TEXT = "vector store down: point acme-secret-name"
+
+
 class _DeleteFails(FakeStore):
     async def delete_entities(self, org_id: str, entity_type: str, entity_ids: list[str]) -> None:
         if entity_type == "named_entity" and "n-old" in entity_ids:
-            raise RuntimeError("vector store down")
+            raise RuntimeError(_STORE_ERROR_TEXT)
         await super().delete_entities(org_id, entity_type, entity_ids)
 
 
-async def test_a_failed_delete_of_pointless_rows_is_a_failure_and_the_rest_is_still_projected() -> None:
+async def test_a_failed_delete_of_pointless_rows_is_a_failure_and_the_rest_is_still_projected(caplog) -> None:
     graph, store = _named_world(), _DeleteFails()
     graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.SWEPT_AT: NOW})
 
-    await _run_until_idle(_named_rebuilder(graph, store, on=True))
+    with caplog.at_level(logging.DEBUG):
+        await _run_until_idle(_named_rebuilder(graph, store, on=True))
+
+    # One line per failed attempt, without the store's error text (it can echo payload values).
+    failures = [r for r in caplog.records if r.getMessage() == "entity_projection.named_cleanup_failed"]
+    fields = [log_record_fields(r) for r in failures]
+    assert [(f.get("org_id"), f.get("count")) for f in fields] == [("org-1", 3)] * MAX_ATTEMPTS
+    assert_text_free(failures, _STORE_ERROR_TEXT)
 
     assert {e.entity_id for e in _named(store)} == {"n-acme"}
     assert ("org-1", "named_entity", ["n-gone"]) in store.deletes

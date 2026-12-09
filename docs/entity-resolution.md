@@ -468,8 +468,11 @@ they return only when their records are reindexed.
 
 Named-entity points (`named_entity`, see
 [named-entity-extraction.md](named-entity-extraction.md)) are restored by the
-org pass, after a "Clean up embeddings", a model change or a collection emptied
-from outside, without reindexing a record:
+org pass, after a "Clean up embeddings", a model change or a collection dropped
+or emptied from outside, without reindexing a record. On pgvector, which keeps
+the collection's stamp in its catalog, emptying the points leaves the stamp, so
+that alone does not restart the org pass; drop and recreate the collection
+instead. The org pass:
 
 - The org pass reads the `namedEntities` nodes of the org last, 200 per page
   (most have a few mentions, unlike taxonomy hubs), keyset-paged on
