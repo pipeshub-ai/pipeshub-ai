@@ -117,9 +117,13 @@ def private_mode_policy(policy: ChatModePolicy, profile: ChatProfile) -> ChatMod
     if not profile.private:
         return policy
     if policy.name == "agent" and profile.agent_chat_as_quick:
+        # A caller that turned internal search off keeps it off: the quick turn then searches nothing.
+        if not policy.has_knowledge:
+            return replace(INTERNAL_SEARCH_POLICY, has_knowledge=False, prefetch_retrieval=False)
         return INTERNAL_SEARCH_POLICY
     if not profile.web_search:
-        if not policy.has_knowledge:
+        # Only the web search mode, which this mode cannot serve, falls back to searching the workspace.
+        if policy.name == "web_search":
             return INTERNAL_SEARCH_POLICY
         if policy.include_web_search:
             return replace(policy, include_web_search=False, deep_research=False)

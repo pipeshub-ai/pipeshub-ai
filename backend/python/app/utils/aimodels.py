@@ -50,6 +50,7 @@ from app.utils.logger import create_logger
 from app.utils.model_egress import (
     address_refusal,
     env_proxy_applies,
+    guard_botocore_client,
     guard_httpx_client,
     guarded_async_client,
     is_platform_endpoint,
@@ -406,6 +407,17 @@ def _media_client_kwargs(
     return kwargs
 
 
+def _ai_mode_http_client(ai_mode_entry: tuple[str, str, Mapping[str, Any]] | None, timeout: float) -> httpx.AsyncClient:
+    """The httpx client for a media adapter that calls its provider's REST API itself, with the AI mode's request and
+    dial guards when the factory gave it an entry (as ``_media_client_kwargs`` does for the SDK adapters)."""
+    client = httpx.AsyncClient(timeout=timeout)
+    if ai_mode_entry is not None:
+        from app.ai_mode.guard import guard_http_client
+
+        guard_http_client(client, *ai_mode_entry)
+    return client
+
+
 # Where each kind of model keeps its SDK clients; shared with identity forwarding.
 _OPENAI_ROOT_CLIENTS = OPENAI_ROOT_CLIENTS
 _OPENAI_RESOURCE_CLIENTS = OPENAI_RESOURCE_CLIENTS
@@ -691,10 +703,19 @@ def _create_bedrock_client(
     are used when both are set. Otherwise, including when only one is set, the
     boto3 default credential chain (env vars, ~/.aws, EC2 IAM role, ECS task role)
     is used when the caller passes ``allow_ambient``; without it the model is refused.
+
+    ``endpoint_url`` (optional) sends the ``bedrock-runtime`` client to a private endpoint instead of the regional one;
+    it must pass ``require_allowed_endpoint``, and every connection to it dials only an address that passes
+    ``model_egress`` (``guard_botocore_client``).
     """
     import boto3
 
     region = configuration.get("region") or os.environ.get("AWS_DEFAULT_REGION")
+    # Optional: a private endpoint for the runtime service (for example an interface VPC endpoint). Empty keeps the regional endpoint.
+    # The control-plane client keeps its own endpoint: it is a different service with its own address.
+    endpoint_url = (configuration.get("endpoint_url") or "").strip() if service_name == "bedrock-runtime" else ""
+    if endpoint_url:
+        require_allowed_endpoint(endpoint_url)
     aws_access_key = (configuration.get("awsAccessKeyId") or "").strip()
     aws_secret_key = (configuration.get("awsAccessSecretKey") or "").strip()
 
@@ -717,7 +738,11 @@ def _create_bedrock_client(
         )
         session = boto3.Session(region_name=region)
 
-    return session.client(service_name, config=_bedrock_client_config(sdk_retries))
+    if not endpoint_url:
+        return session.client(service_name, config=_bedrock_client_config(sdk_retries))
+    client = session.client(service_name, config=_bedrock_client_config(sdk_retries), endpoint_url=endpoint_url)
+    guard_botocore_client(client, endpoint_url)
+    return client
 
 
 _EMBEDDING_MODEL_NAME_MISSING = "Enter the embedding model's name, then try again."
@@ -3301,8 +3326,6 @@ class _OpenRouterImageAdapter(ImageGenerationAdapter):
     ) -> list[bytes]:
         import base64
 
-        import httpx
-
         body: Dict[str, Any] = {
             "model": self.model,
             "prompt": prompt,
@@ -3315,7 +3338,7 @@ class _OpenRouterImageAdapter(ImageGenerationAdapter):
             "Content-Type": "application/json",
         }
 
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with _ai_mode_http_client(self.ai_mode_entry, 120.0) as client:
             response = await client.post(url, headers=headers, json=body)
 
         if response.status_code >= 400:
@@ -3649,8 +3672,6 @@ class _GeminiTTSAdapter(TTSAdapter):
     ) -> bytes:
         import base64
 
-        import httpx
-
         fmt = (response_format or self.default_format or "wav").lower()
         if fmt not in _GEMINI_TTS_VALID_FORMATS:
             fmt = "wav"
@@ -3676,7 +3697,7 @@ class _GeminiTTSAdapter(TTSAdapter):
         # OpenAI adapter but don't forward it.
         _ = speed
 
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with _ai_mode_http_client(self.ai_mode_entry, 120.0) as client:
             response = await client.post(url, headers=headers, json=body)
 
         if response.status_code >= 400:
@@ -4106,8 +4127,6 @@ class _WisprFlowSTTAdapter(STTAdapter):
     ) -> str:
         import base64
 
-        import httpx
-
         wav_bytes = await _transcode_to_wispr_wav(audio)
         if len(wav_bytes) > _WISPR_MAX_WAV_BYTES:
             raise RuntimeError(
@@ -4133,7 +4152,7 @@ class _WisprFlowSTTAdapter(STTAdapter):
             "properties": properties,
         }
 
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with _ai_mode_http_client(self.ai_mode_entry, 60.0) as client:
             response = await client.post(url, headers=headers, json=body)
 
         if response.status_code >= 400:
@@ -4252,8 +4271,6 @@ class _GeminiSTTAdapter(STTAdapter):
     ) -> str:
         import base64
 
-        import httpx
-
         effective_mime = _gemini_stt_mime(mime, filename)
         prompt = _GEMINI_STT_TRANSCRIBE_PROMPT
         if language:
@@ -4281,7 +4298,7 @@ class _GeminiSTTAdapter(STTAdapter):
             "generationConfig": {"responseModalities": ["TEXT"]},
         }
 
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with _ai_mode_http_client(self.ai_mode_entry, 120.0) as client:
             response = await client.post(url, headers=headers, json=body)
 
         if response.status_code >= 400:
@@ -4395,8 +4412,6 @@ class _OpenRouterSTTAdapter(STTAdapter):
     ) -> str:
         import base64
 
-        import httpx
-
         fmt = _openrouter_stt_format(mime, filename)
         body: Dict[str, Any] = {
             "model": self.model,
@@ -4414,7 +4429,7 @@ class _OpenRouterSTTAdapter(STTAdapter):
             "Content-Type": "application/json",
         }
 
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with _ai_mode_http_client(self.ai_mode_entry, 120.0) as client:
             response = await client.post(url, headers=headers, json=body)
 
         if response.status_code >= 400:

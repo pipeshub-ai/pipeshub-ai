@@ -605,7 +605,9 @@ export function parseSSEEvents(buffer: string): { events: StreamEvent[]; remaind
  * the partial answer stays in the conversation in the web app, under the same notice.
  */
 export function slackFailureText(row: BotResponse): string {
-  return isCutOffAnswer(row.errorCode) ? CUT_OFF_FAIL_REASON : resolveSlackErrorMessage(row.content);
+  return isCutOffAnswer(row.errorCode)
+    ? CUT_OFF_FAIL_REASON
+    : resolveSlackErrorMessage(row.content);
 }
 
 export function finalTurnRow(messages: BotResponse[]): BotResponse | null {

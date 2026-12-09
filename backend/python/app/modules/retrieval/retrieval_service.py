@@ -368,6 +368,8 @@ class _QueryPlan:
 
     dense: list | None = None
     sparse: list | None = None
+    # The model that produced ``dense``: a settings refresh during the embed may already have replaced the cached one.
+    embedding_model: str | None = None
     collections: list[str] | None = None
     access_notices: list[dict[str, str]] = field(default_factory=list)  # codes for the viewer; the client words them
     access_apps: list[dict[str, Any]] = field(default_factory=list)  # the connectors those codes came from, for the empty-result variant
@@ -3294,7 +3296,7 @@ class RetrievalService:
         return names or None
 
     async def _resolve_search_collections(
-        self, org_id: str, user_id: str | None = None
+        self, org_id: str, user_id: str | None = None, *, embedding_model: str | None = None
     ) -> list[str]:
         """Which collection(s) this org's search should fan out to.
 
@@ -3304,12 +3306,14 @@ class RetrievalService:
         nothing in. Falling back to a fabricated name would, under a strategy
         that resolves per org or per connector, name a collection belonging to
         nobody.
+
+        ``embedding_model`` is the model of the query vectors to search with; without it, the cached instance's.
         """
         connector_names = await self._accessible_connector_names(user_id, org_id)
         return await self.collection_registry.resolve_for_query(
             QueryContext(
                 org_id=org_id, accessible_connector_names=connector_names,
-                embedding_model=self._query_embedding_model(),
+                embedding_model=embedding_model or self._query_embedding_model(),
             )
         )
 
@@ -3348,11 +3352,13 @@ class RetrievalService:
             return await self._run_searches(
                 queries, filter, limit, org_id, user_id,
                 dense_query_embeddings, sparse_query_embeddings, plan=plan, record_cut=record_cut,
+                embedding_model=plan.embedding_model,
             )
 
         dense_embeddings = await self.get_embedding_model_instance()
         if not dense_embeddings:
             raise ValueError("No dense embeddings found")
+        embedding_model = self.get_embedding_model_name(dense_embeddings)
         # Read before the next await, while it still describes the instance just returned.
         attempt_timeout, deadline = self._query_embed_bounds()
         # Read with it: the config the vectors below come from, the key they are cached under.
@@ -3401,10 +3407,12 @@ class RetrievalService:
         if plan is not None:
             plan.dense = dense_query_embeddings
             plan.sparse = sparse_query_embeddings
+            plan.embedding_model = embedding_model
 
         return await self._run_searches(
             queries, filter, limit, org_id, user_id,
             dense_query_embeddings, sparse_query_embeddings, plan=plan, record_cut=record_cut,
+            embedding_model=embedding_model,
         )
 
     async def _run_searches(
@@ -3419,6 +3427,7 @@ class RetrievalService:
         *,
         plan: "_QueryPlan | None" = None,
         record_cut: RecordCut | None = None,
+        embedding_model: str | None = None,
     ) -> list[dict[str, Any]]:
         """Everything downstream of embedding: build requests, fan out, dedupe.
 
@@ -3455,7 +3464,7 @@ class RetrievalService:
         if plan is not None and plan.collections is not None:
             collections = plan.collections
         else:
-            collections = await self._resolve_search_collections(org_id, user_id)
+            collections = await self._resolve_search_collections(org_id, user_id, embedding_model=embedding_model)
             if plan is not None:
                 plan.collections = collections
         search_trace.note_path(collections=collections)

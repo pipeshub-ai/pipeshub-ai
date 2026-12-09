@@ -188,6 +188,31 @@ class TestCreate:
 
         assert len(runtime.hooks.wrapper(HookEvent.PRE_MODEL_CALL)._stack) >= 1
 
+    async def test_a_compact_turn_keeps_the_project_instructions(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A cpu project chat is built with the compact prompt: the project's instructions go to it too."""
+        from app.agents.agent_loop import factory as factory_module
+        from app.agents.agent_loop.private_turn import PROFILE_STATE_KEY
+        from app.agents.chat_modes.private_mode import ChatProfile
+        from app.ai_mode.budget import STARTING_BUDGETS
+        from app.ai_mode.contract import load_contract
+        from app.ai_mode.resolver import ResolvedMode
+
+        contract = load_contract()
+        resolved = ResolvedMode("cpu", contract.policy("cpu"), "stored", False, None, contract.version, {})
+        context = make_context(llm=FakeChatModel())
+        context.project_instructions = "Cite the runbook first."
+        context.tool_state[PROFILE_STATE_KEY] = ChatProfile(resolved, STARTING_BUDGETS["cpu"])
+        built: list[tuple[Any, ...]] = []
+        real = factory_module.CompactPromptBuilder
+
+        def spy(*args: Any) -> Any:  # noqa: ANN401
+            built.append(args)
+            return real(*args)
+
+        monkeypatch.setattr(factory_module, "CompactPromptBuilder", spy)
+        await PipesHubAgentFactory().create(context, context.llm, "react", query="hello")
+        assert built and built[0][1] == "Cite the runbook first."
+
     async def test_event_emitter_wired_when_context_has_event_sink(self) -> None:
         sink = MagicMock()
         context = make_context(llm=FakeChatModel(), event_sink=sink)

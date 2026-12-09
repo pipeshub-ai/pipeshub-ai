@@ -2835,14 +2835,14 @@ class BlobStorage(Transformer):
     ) -> tuple[str | None, int | None]:
         """Upload a raw binary file (e.g. PDF) to storage for later retrieval via the buffer endpoint.
 
-        Filed under ``attachments/{record_id}`` unless ``document_path`` names another folder."""
+        ``document_path`` files it somewhere other than ``attachments/<record_id>``."""
         import os
 
         try:
             headers, nodejs_endpoint, storage_type = await self._get_auth_and_config(org_id)
             file_size_bytes = len(binary_data)
             doc_name_no_ext = os.path.splitext(file_name)[0]
-            folder = document_path or f"attachments/{record_id}"
+            document_path = document_path or f"attachments/{record_id}"
 
             # Single session for all HTTP steps in this upload (local: one POST; cloud: placeholder + signed URL + PUT).
             async with _borrowed_session() as session:
@@ -2856,7 +2856,7 @@ class BlobStorage(Transformer):
                             "file", binary_data, filename=file_name, content_type=content_type
                         )
                         form_data.add_field("documentName", doc_name_no_ext)
-                        form_data.add_field("documentPath", folder)
+                        form_data.add_field("documentPath", document_path)
                         form_data.add_field("isVersionedFile", "false")
                         form_data.add_field("extension", extension)
                         form_data.add_field("recordId", record_id)
@@ -2883,7 +2883,7 @@ class BlobStorage(Transformer):
                     # S3/cloud: placeholder → signed URL → raw upload
                     placeholder_data = {
                         "documentName": doc_name_no_ext,
-                        "documentPath": folder,
+                        "documentPath": document_path,
                         "extension": extension,
                         "isVersionedFile": False,
                         "recordId": record_id,

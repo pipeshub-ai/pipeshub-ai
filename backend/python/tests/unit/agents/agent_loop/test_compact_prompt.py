@@ -11,8 +11,10 @@ from app.agent_loop_lib.tools.registry import ToolRegistry
 from app.agents.agent_loop.compact_prompt import (
     COMPACT_SYSTEM_PROMPT,
     CUSTOM_INSTRUCTIONS_MAX_TOKENS,
+    PROJECT_INSTRUCTIONS_MAX_TOKENS,
     CompactPromptBuilder,
     CompactSchemaTool,
+    compact_project_section,
     compact_system_prompt,
     grant_profile_tools,
 )
@@ -128,3 +130,31 @@ class TestWorkspaceInstructions:
         with caplog.at_level(logging.WARNING):
             assert compact_system_prompt("Be brief.").endswith("Be brief.")
         assert "custom_instructions_cut" not in caplog.text
+
+
+class TestProjectInstructions:
+    """A project chat keeps its author's instructions on the compact profile, after the org's shared block: they are
+    the chat's own, so a local server never shares them between conversations."""
+
+    def test_they_follow_the_org_block_and_are_never_in_the_shared_one(self) -> None:
+        builder = CompactPromptBuilder("Answer in British English.", "Cite the runbook first.")
+        stable, volatile = builder.build_blocks(None, None, None, [], {})  # type: ignore[arg-type]
+        assert stable == compact_system_prompt("Answer in British English.")
+        assert "runbook" not in stable
+        assert volatile.startswith("## Project Instructions\n") and volatile.endswith("Cite the runbook first.")
+        assert builder.build(None, None, None, [], {}) == f"{stable}\n\n{volatile}"  # type: ignore[arg-type]
+
+    def test_a_chat_outside_a_project_gets_the_same_bytes_as_before(self) -> None:
+        builder = CompactPromptBuilder("Be brief.", None)
+        assert builder.build_blocks(None, None, None, [], {}) == (compact_system_prompt("Be brief."), "")  # type: ignore[arg-type]
+        assert compact_project_section("   ") == ""
+
+    def test_long_ones_are_cut_to_the_cap_and_logged_with_counts_only(self, caplog: pytest.LogCaptureFixture) -> None:
+        secret = "Never mention Project Falcon. " * 200
+        with caplog.at_level(logging.WARNING):
+            section = compact_project_section(secret)
+        kept = section.split("\n\n", 1)[1]
+        assert 0 < estimate_tokens(kept) <= PROJECT_INSTRUCTIONS_MAX_TOKENS and secret.startswith(kept)
+        [line] = [r for r in caplog.records if r.getMessage() == "compact_prompt.project_instructions_cut"]
+        assert line.kept_tokens <= PROJECT_INSTRUCTIONS_MAX_TOKENS
+        assert "Falcon" not in caplog.text

@@ -775,7 +775,10 @@ class PipesHubAgentFactory:
             _mark("f:sandbox")
             skill_manager = await build_skill_manager(context, transport_registry)
             if skill_manager is not None:
-                register_skill_tools(tool_registry, skill_manager)
+                register_skill_tools(
+                    tool_registry, skill_manager, run_skill_files=context.skill_sandbox_files,
+                    code_execution=sandbox_manager is not None,
+                )
                 log_event(logger, "skills.enabled", level=logging.DEBUG, skills=catalog_size(skill_manager))
 
         _mark("f:sandbox+skills")
@@ -1125,7 +1128,7 @@ class PipesHubAgentFactory:
             tool_names = grant_profile_tools(tool_registry, chat_profile.tools, compact_schemas=chat_profile.compact)
             tool_disclosure, pinned_toolsets = "eager", []
         if chat_profile.compact:
-            prompt_builder = CompactPromptBuilder(context.custom_instructions)
+            prompt_builder = CompactPromptBuilder(context.custom_instructions, context.project_instructions)
 
         spec = AgentSpec(
             name="pipeshub-agent",

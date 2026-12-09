@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
@@ -27,6 +28,7 @@ SAVED_BGE_M3 = {"embedding": [
 def saved_settings(monkeypatch) -> dict:
     """The install's saved AI model settings as the prefetch reads them; bge-m3 saved unless a test says otherwise."""
     box = {"settings": SAVED_BGE_M3}
+    monkeypatch.delenv(prefetch.NEW_INSTALL_ENV, raising=False)
 
     def read() -> object:
         if isinstance(box["settings"], BaseException):
@@ -85,11 +87,24 @@ def test_fetch_downloads_the_pinned_revisions_the_int8_reranker_files_and_doclin
     docling.assert_called_once_with()
 
 
-def _cache(root: Path, repo: str, revision: str, files: tuple[str, ...]) -> None:
-    snapshot = root / f"models--{repo.replace('/', '--')}" / "snapshots" / revision
+# A sentence-transformers snapshot as the hub serves it: the transformer at the root, then pooling and normalize.
+_MODULES = json.dumps([
+    {"path": "", "type": "sentence_transformers.models.Transformer"},
+    {"path": "1_Pooling", "type": "sentence_transformers.models.Pooling"},
+    {"path": "2_Normalize", "type": "sentence_transformers.models.Normalize"},
+])
+ST_FILES = (*prefetch._REQUIRED, "model.safetensors", "tokenizer.json", "1_Pooling/config.json")
+
+
+def _cache(root: Path, repo: str, revision: str, files: tuple[str, ...], ref: str | None = None) -> None:
+    folder = root / f"models--{repo.replace('/', '--')}"
+    snapshot = folder / "snapshots" / revision
     for name in files:
         (snapshot / name).parent.mkdir(parents=True, exist_ok=True)
-        (snapshot / name).write_text("{}")
+        (snapshot / name).write_text(_MODULES if name == "modules.json" else "{}")
+    if ref:
+        (folder / "refs").mkdir(exist_ok=True)
+        (folder / "refs" / ref).write_text(revision)
 
 
 @pytest.fixture
@@ -100,10 +115,10 @@ def hub(tmp_path, monkeypatch) -> Path:
 
 
 def _fill(hub: Path) -> None:
-    _cache(hub, PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION, prefetch._REQUIRED)
-    _cache(hub, CPU_RERANKER_MODEL, CPU_RERANKER_REVISION, prefetch._REQUIRED + prefetch._RERANKER_INT8)
-    for repo in prefetch.DOCLING_REPOS:
-        _cache(hub, repo, "abc", ("config.json",))
+    _cache(hub, PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION, ST_FILES)
+    _cache(hub, CPU_RERANKER_MODEL, CPU_RERANKER_REVISION, ST_FILES + prefetch._RERANKER_INT8)
+    for repo, (ref, files) in prefetch.DOCLING_FILES.items():
+        _cache(hub, repo, "a" * 40, files, ref=ref)
 
 
 def test_the_check_passes_on_a_full_cache_and_names_each_gap(hub, capsys) -> None:
@@ -122,12 +137,85 @@ def test_the_check_passes_on_a_full_cache_and_names_each_gap(hub, capsys) -> Non
 
 def test_another_revision_in_the_cache_does_not_count(hub) -> None:
     _fill(hub)
-    _cache(hub, PRIVATE_MODE_EMBEDDING_MODEL, "0" * 40, prefetch._REQUIRED)
+    _cache(hub, PRIVATE_MODE_EMBEDDING_MODEL, "0" * 40, ST_FILES)
     import shutil
 
     shutil.rmtree(hub / f"models--{PRIVATE_MODE_EMBEDDING_MODEL.replace('/', '--')}" / "snapshots"
                   / PRIVATE_MODE_EMBEDDING_REVISION)
     assert prefetch.missing() == [PRIVATE_MODE_EMBEDDING_MODEL]
+
+
+def _snapshot_dir(hub: Path, repo: str, revision: str) -> Path:
+    return hub / f"models--{repo.replace('/', '--')}" / "snapshots" / revision
+
+
+@pytest.mark.parametrize("gone", ["model.safetensors", "tokenizer.json", "1_Pooling/config.json"])
+def test_a_snapshot_cut_short_is_missing_though_its_metadata_is_there(hub, gone) -> None:
+    """An interrupted download keeps the small files it finished first: the weights, the tokenizer and each module's
+    files are what the offline load needs."""
+    _fill(hub)
+    (_snapshot_dir(hub, PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION) / gone).unlink()
+    assert prefetch.missing() == [PRIVATE_MODE_EMBEDDING_MODEL]
+
+
+def test_the_rerankers_dense_and_layer_norm_modules_need_their_weights(hub) -> None:
+    _fill(hub)
+    snapshot = _snapshot_dir(hub, CPU_RERANKER_MODEL, CPU_RERANKER_REVISION)
+    (snapshot / "modules.json").write_text(json.dumps([
+        {"path": "", "type": "sentence_transformers.base.modules.transformer.Transformer"},
+        {"path": "2_Dense", "type": "sentence_transformers.base.modules.dense.Dense"},
+        {"path": "3_LayerNorm", "type": "sentence_transformers.sentence_transformer.modules.layer_norm.LayerNorm"},
+    ]))
+    for name in ("2_Dense/config.json", "2_Dense/model.safetensors", "3_LayerNorm/config.json"):
+        (snapshot / name).parent.mkdir(exist_ok=True)
+        (snapshot / name).write_text("{}")
+    assert prefetch.missing() == [CPU_RERANKER_MODEL]
+    (snapshot / "3_LayerNorm" / "model.safetensors").write_text("{}")
+    assert prefetch.missing() == []
+
+
+def test_a_sharded_checkpoint_needs_every_shard(hub) -> None:
+    _fill(hub)
+    snapshot = _snapshot_dir(hub, PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION)
+    (snapshot / "model.safetensors").unlink()
+    shards = {"a": "model-00001-of-00002.safetensors", "b": "model-00002-of-00002.safetensors"}
+    (snapshot / "model.safetensors.index.json").write_text(json.dumps({"weight_map": shards}))
+    (snapshot / shards["a"]).write_text("{}")
+    assert prefetch.missing() == [PRIVATE_MODE_EMBEDDING_MODEL]
+    (snapshot / shards["b"]).write_text("{}")
+    assert prefetch.missing() == []
+
+
+def test_an_unreadable_modules_file_is_missing(hub) -> None:
+    _fill(hub)
+    (_snapshot_dir(hub, PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION) / "modules.json").write_text("{")
+    assert prefetch.missing() == [PRIVATE_MODE_EMBEDDING_MODEL]
+
+
+@pytest.mark.parametrize("repo", list(prefetch.DOCLING_FILES))
+def test_a_docling_repository_without_its_model_files_is_missing(hub, repo) -> None:
+    """A folder an interrupted download left, or files at a revision Docling does not ask for, do not count."""
+    _fill(hub)
+    ref, files = prefetch.DOCLING_FILES[repo]
+    (_snapshot_dir(hub, repo, "a" * 40) / files[-1]).unlink()
+    assert prefetch.missing() == [repo]
+    (hub / f"models--{repo.replace('/', '--')}" / "refs" / ref).unlink()
+    _cache(hub, repo, "b" * 40, files, ref="other")
+    assert prefetch.missing() == [repo]
+
+
+def test_the_docling_files_checked_are_the_ones_the_installed_docling_loads() -> None:
+    from docling.datamodel.pipeline_options import ThreadedPdfPipelineOptions
+    from docling.models.stages.table_structure.table_structure_model import (
+        TableStructureModel,
+    )
+
+    layout = ThreadedPdfPipelineOptions().layout_options.model_spec
+    assert prefetch.DOCLING_FILES[layout.repo_id][0] == layout.revision
+    with patch("docling.models.stages.table_structure.table_structure_model.download_hf_model") as download:
+        TableStructureModel.download_models()
+    assert prefetch.DOCLING_FILES[download.call_args.kwargs["repo_id"]][0] == download.call_args.kwargs["revision"]
+    assert set(prefetch.DOCLING_REPOS) == {layout.repo_id, download.call_args.kwargs["repo_id"]}
 
 
 def test_the_fetch_refuses_to_run_offline(monkeypatch, capsys) -> None:
@@ -152,21 +240,71 @@ def test_a_failed_fetch_exits_1(monkeypatch, capsys) -> None:
         (SAVED_BGE_M3, PRIVATE_MODE_EMBEDDING_MODEL),
         ({}, DEFAULT_EMBEDDING_MODEL),
         ({"embedding": []}, DEFAULT_EMBEDDING_MODEL),
-        (TimeoutError("store not started"), DEFAULT_EMBEDDING_MODEL),
         ({"embedding": [{"provider": "default", "isDefault": True}]}, DEFAULT_EMBEDDING_MODEL),
         ({"embedding": [{"provider": "sentenceTransformers", "configuration": {"model": "org/st"}}]}, "org/st"),
         ({"embedding": [{"provider": "openAI", "isDefault": True, "configuration": {"model": "x"}}]}, None),
         ({"embedding": [{"provider": "default", "configuration": {"model": " BAAI/bge-m3 "}}]}, PRIVATE_MODE_EMBEDDING_MODEL),
         ({"embedding": [{"provider": "huggingFace", "configuration": {"model": "org/a,org/b"}}]}, "org/a"),
     ],
-    ids=["saved-bge-m3", "none-saved", "empty", "unreadable", "entry-without-model", "sentence-transformers", "hosted",
+    ids=["saved-bge-m3", "none-saved", "empty", "entry-without-model", "sentence-transformers", "hosted",
          "padded-name", "legacy-comma-list"],
 )
 def test_the_embedder_covered_is_the_one_the_app_resolves(saved_settings, settings, used) -> None:
     """The prefetch follows the app's own rule: the saved entry, else the fallback the app embeds with when none is
-    saved, which is also what settings that cannot be read count as."""
+    saved."""
     saved_settings["settings"] = settings
     assert prefetch.embedder() == used
+
+
+@pytest.mark.parametrize("declared", ["true", None], ids=["new-install", "no-stack-ci-or-image-build"])
+def test_settings_that_cannot_be_read_count_as_none_saved_where_no_store_is_expected(
+    declared: str | None, saved_settings, monkeypatch
+) -> None:
+    saved_settings["settings"] = TimeoutError("no store")
+    if declared is not None:
+        monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, declared)
+    assert prefetch.embedder() == DEFAULT_EMBEDDING_MODEL
+
+
+def test_the_ci_and_image_build_download_needs_no_settings_store(saved_settings, monkeypatch) -> None:
+    """The workflow's `python -m app.ai_mode.prefetch`, with no stack and nothing declared, downloads and exits 0."""
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+    saved_settings["settings"] = TimeoutError("no store in CI")
+    with patch.object(prefetch, "fetch"), patch.object(prefetch, "missing", return_value=[]):
+        assert prefetch.main([]) == 0
+
+
+def test_an_existing_install_needs_its_settings(saved_settings, monkeypatch) -> None:
+    monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "false")
+    saved_settings["settings"] = TimeoutError("store stopped")
+    with pytest.raises(prefetch.UnresolvedSettings):
+        prefetch.embedder()
+
+
+def test_an_existing_install_whose_settings_cannot_be_read_is_not_certified(
+    hub, saved_settings, capsys, monkeypatch
+) -> None:
+    """Its saved embedder is unknown: the check covers the rest and exits 2, never 0, and a gap still exits 1."""
+    monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "false")
+    _fill(hub)
+    saved_settings["settings"] = TimeoutError("store stopped")
+    assert prefetch.main(["--check"]) == prefetch.UNRESOLVED_EXIT
+    err = capsys.readouterr().err
+    assert "was not checked" in err and DEFAULT_EMBEDDING_MODEL not in err
+    (_snapshot_dir(hub, PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION) / "tokenizer.json").unlink()
+    assert prefetch.main(["--check"]) == 1
+
+
+def test_the_fetch_on_unreadable_settings_fetches_the_rest_and_certifies_nothing(saved_settings, monkeypatch) -> None:
+    monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "false")
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+    saved_settings["settings"] = TimeoutError("store stopped")
+    with patch.object(prefetch, "fetch") as fetch, patch.object(prefetch, "missing", return_value=[]) as check:
+        assert prefetch.main([]) == prefetch.UNRESOLVED_EXIT
+    fetch.assert_called_once_with(())
+    check.assert_called_once_with(None)
 
 
 def test_with_no_embedding_model_saved_the_check_needs_the_fallback_the_app_loads(hub, saved_settings, capsys) -> None:
@@ -175,15 +313,14 @@ def test_with_no_embedding_model_saved_the_check_needs_the_fallback_the_app_load
 
     assert prefetch.main(["--check"]) == 1
     assert DEFAULT_EMBEDDING_MODEL in capsys.readouterr().err
-    _cache(hub, DEFAULT_EMBEDDING_MODEL, "f" * 40, prefetch._REQUIRED)
-    (hub / f"models--{DEFAULT_EMBEDDING_MODEL.replace('/', '--')}" / "refs").mkdir()
-    (hub / f"models--{DEFAULT_EMBEDDING_MODEL.replace('/', '--')}" / "refs" / "main").write_text("f" * 40)
+    _cache(hub, DEFAULT_EMBEDDING_MODEL, "f" * 40, ST_FILES, ref="main")
     assert prefetch.main(["--check"]) == 0
 
 
 def test_with_no_embedding_model_saved_the_fetch_downloads_the_fallback_too(saved_settings, monkeypatch) -> None:
     monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+    monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "true")
     saved_settings["settings"] = TimeoutError("store not started")
     with patch.object(prefetch, "fetch") as fetch, patch.object(prefetch, "missing", return_value=[]) as check:
         assert prefetch.main(["org/extra"]) == 0
@@ -203,6 +340,7 @@ def test_a_store_that_never_answers_counts_as_unreadable_within_the_timeout(monk
     import threading
 
     monkeypatch.undo()  # the real reader, with its store held forever
+    monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "true")
     release = threading.Event()
 
     class Hung:
@@ -230,6 +368,7 @@ def test_a_store_not_started_yet_logs_no_error_and_says_so_once(monkeypatch, cap
     import sys
 
     monkeypatch.undo()  # the real reader
+    monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "true")
 
     class NotStarted:
         def __init__(self, logger) -> None:
@@ -247,7 +386,7 @@ def test_a_store_not_started_yet_logs_no_error_and_says_so_once(monkeypatch, cap
     printing = [h for h in quiet.handlers if isinstance(h, logging.StreamHandler) and h.stream in (sys.stderr, sys.stdout)]
     assert printing == [], quiet.handlers
     err = capsys.readouterr().err
-    assert err.count("INFO the saved AI model settings cannot be read yet") == 1
+    assert err.count("INFO no AI model settings can be read") == 1
     assert "ERROR" not in err and "Failed to get config" not in err
 
 

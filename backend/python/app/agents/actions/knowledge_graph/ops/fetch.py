@@ -290,7 +290,24 @@ def _showing_note(record: dict[str, Any], outcome: Any) -> str:  # noqa: ANN401 
     return _SHOWING_FORMAT.format(shown=shown, total=len(sections)) if shown < len(sections) else ""
 
 
-async def execute_fetch_record(
+# One Private-mode turn's fetches, one at a time: the agent runs a response's tool calls together, and each fetch reads
+# the turn's fetch reserve, awaits its records, then charges what it rendered.
+_PRIVATE_FETCH_LOCK_KEY = "private_fetch_lock"
+
+
+async def execute_fetch_record(*, context: "AgentContext", **kwargs: Any) -> tuple["ToolOutput", Any]:  # noqa: ANN401
+    """Fetch one or more records end-to-end (``_execute_fetch_record``). In a Private mode the turn's fetches run one
+    at a time, so two in one response never both size their render from the same reserve."""
+    from app.agents.agent_loop.private_turn import fetch_tokens_left
+
+    if fetch_tokens_left(context) is None:
+        return await _execute_fetch_record(context=context, **kwargs)
+    lock = context.tool_state.setdefault(_PRIVATE_FETCH_LOCK_KEY, asyncio.Lock())
+    async with lock:
+        return await _execute_fetch_record(context=context, **kwargs)
+
+
+async def _execute_fetch_record(
     *,
     context: "AgentContext",
     virtual_records: dict[str, Any],
@@ -322,6 +339,7 @@ async def execute_fetch_record(
     from app.agents.agent_loop.answer_rules import READ_RECORDS_IN_FULL_STATE_KEY
     from app.agents.agent_loop.private_turn import (
         fetch_chars_within,
+        fetch_text_within,
         fetch_tokens_left,
         note_fetch_spent,
     )
@@ -617,6 +635,12 @@ async def execute_fetch_record(
             parts.append(rendered)
 
         text = "\n".join(parts)
+        if private_tokens is not None:
+            # The render is sized in characters from a sample of the records; the reserve is in tokens, so a read of
+            # denser text (CJK after ASCII) is cut here to what is left once the notes below are counted.
+            text = fetch_text_within(
+                text, private_tokens, (focus_note if focus and selected_now else "") + entity_note + CITE_BLOCK_REFS_HINT,
+            )
         if focus and selected_now:
             text += focus_note
         text += entity_note

@@ -103,6 +103,31 @@ def fetch_chars_within(tokens: int, records: list[dict[str, Any]]) -> int:
     return int(tokens * min(per_token, 4.0) * 0.9)
 
 
+_CUT_TO_RESERVE_NOTE: Final = "\n[record continues; cut to fit this turn's room for a read]"
+
+
+def fetch_text_within(text: str, tokens: int, tail: str = "") -> str:
+    """A fetch's rendered ``text``, as it is when it and ``tail`` (the notes that follow it) fit ``tokens`` by
+    `estimate_tokens`; else cut at a line within them, with a fixed note. The render is sized in characters from a
+    sample of the records, so a read of denser text (CJK after ASCII) is held to the reserve here."""
+    from app.ai_mode.tokens import estimate_tokens
+
+    room = tokens - estimate_tokens(tail)
+    if estimate_tokens(text) <= room:
+        return text
+    room = max(0, room - estimate_tokens(_CUT_TO_RESERVE_NOTE))
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if estimate_tokens(text[:middle]) <= room:
+            low = middle
+        else:
+            high = middle - 1
+    cut = text[:low]
+    line_end = cut.rfind("\n")
+    return (cut[:line_end] if line_end > 0 else cut) + _CUT_TO_RESERVE_NOTE
+
+
 def note_fetch_spent(context: AgentContext | Any, text: str) -> None:  # noqa: ANN401
     """Counts a fetch_record result against the turn's evidence budget."""
     from app.ai_mode.tokens import estimate_tokens
@@ -151,6 +176,6 @@ async def seed_private_history(agent: Agent, context: AgentContext, profile: Cha
 
 __all__ = [
     "FETCH_SPENT_STATE_KEY", "HISTORY_TOKENS_STATE_KEY", "MESSAGE_BUDGET_STATE_KEY", "PROFILE_STATE_KEY", "SHOWN_STATE_KEY",
-    "evidence_share", "fetch_chars_within", "fetch_tokens_left", "note_fetch_spent", "private_stream_text",
+    "evidence_share", "fetch_chars_within", "fetch_text_within", "fetch_tokens_left", "note_fetch_spent", "private_stream_text",
     "seed_private_history", "shown_record_ids", "turn_profile",
 ]

@@ -230,6 +230,8 @@ def _within_budget(units: list[Unit], records: dict[str, Any], budget: int, quer
 
 
 def _trimmed_to(unit: Unit, records: dict[str, Any], room: int, query: str) -> Unit | None:
+    """``unit`` shortened to fit ``room``, its shape and citation metadata kept: a text's tail is cut; a table or
+    group keeps the blocks that best match ``query`` (`_blocks_within`). None when nothing useful fits."""
     content = unit.get("content")
     if isinstance(content, tuple):
         return _blocks_within(unit, records, room, query)
@@ -243,6 +245,14 @@ def _trimmed_to(unit: Unit, records: dict[str, Any], room: int, query: str) -> U
         else:
             high = middle - 1
     return {**unit, "content": content[:low]} if low else None
+
+
+def fit_to_budget(selection: SelectedEvidence, records: dict[str, Any], budget: int, query: str = "") -> list[Unit]:
+    """Cut ``selection``'s units again to ``budget``, after enrichment added related tables and record headers,
+    and keep its counts true to what is returned. ``query`` picks the blocks a cut table or group keeps."""
+    selection.units = _within_budget(selection.units, records, budget, query)
+    selection.counts["kept"] = len(selection.units)
+    return selection.units
 
 
 def _blocks_within(unit: Unit, records: dict[str, Any], room: int, query: str) -> Unit | None:
@@ -265,9 +275,40 @@ def _blocks_within(unit: Unit, records: dict[str, Any], room: int, query: str) -
             low = middle
         else:
             high = middle - 1
-    if not low:
-        return None
-    trimmed = first(low)
+    if low:
+        trimmed = first(low)
+    else:
+        # No whole block fits (one long block, a blockquote of one paragraph): the best text block is shortened
+        # instead, keeping its identity, so the group's only passage is not lost.
+        texts_first = [i for i in best if texts[i]]
+        if not texts_first:
+            # Nothing but a caption to show (a table of picture rows): its caption is cut instead.
+            if not summary:
+                return None
+            low, high = 0, len(summary)
+            while low < high:
+                middle = (low + high + 1) // 2
+                if evidence_tokens_of([{**unit, "content": (summary[:middle], [])}], records) <= room:
+                    low = middle
+                else:
+                    high = middle - 1
+            return {**unit, "content": (summary[:low], [])} if low else None
+        best = [texts_first[0], *[i for i in best if i != texts_first[0]]]
+        lead_child, text = children[best[0]], texts[best[0]]
+
+        def shortened(chars: int) -> Unit:
+            return {**unit, "content": (summary, [{**lead_child, "content": text[:chars]}])}
+
+        short_low, short_high = 0, len(text)
+        while short_low < short_high:
+            middle = (short_low + short_high + 1) // 2
+            if evidence_tokens_of([shortened(middle)], records) <= room:
+                short_low = middle
+            else:
+                short_high = middle - 1
+        if not short_low:
+            return None
+        trimmed = shortened(short_low)
     # The unit's own block (its link, its citation's fallback, the blocks recorded as shown) and its hit were the
     # search's match, which the cut may have dropped: they become the best block shown.
     lead = children[best[0]]

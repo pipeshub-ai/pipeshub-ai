@@ -103,11 +103,32 @@ def compact_system_prompt(custom_instructions: str | None) -> str:
     return f"{COMPACT_SYSTEM_PROMPT}{_CUSTOM_HEADER}{kept}"
 
 
-class CompactPromptBuilder:
-    """`SystemPromptBuilder` for the compact profile: one fixed text, whatever the turn."""
+PROJECT_INSTRUCTIONS_MAX_TOKENS: Final = 300
 
-    def __init__(self, custom_instructions: str | None = None) -> None:
+
+def compact_project_section(project_instructions: str | None) -> str:
+    """A project chat's instructions, cut to `PROJECT_INSTRUCTIONS_MAX_TOKENS`; empty for a chat outside a project."""
+    from app.agents.agent_loop.prompt_builder import _PROJECT_INSTRUCTIONS_PREAMBLE
+
+    text = (project_instructions or "").strip()
+    if not text:
+        return ""
+    kept = _within(text, PROJECT_INSTRUCTIONS_MAX_TOKENS).rstrip()
+    if kept != text:
+        logger.warning(
+            "compact_prompt.project_instructions_cut",
+            extra={"instruction_tokens": estimate_tokens(text), "kept_tokens": estimate_tokens(kept)},
+        )
+    return f"## Project Instructions\n{_PROJECT_INSTRUCTIONS_PREAMBLE}\n\n{kept}"
+
+
+class CompactPromptBuilder:
+    """`SystemPromptBuilder` for the compact profile: one fixed text for the org, then this chat's project
+    instructions, which are not shared between conversations (the volatile block)."""
+
+    def __init__(self, custom_instructions: str | None = None, project_instructions: str | None = None) -> None:
         self._prompt = compact_system_prompt(custom_instructions)
+        self._project = compact_project_section(project_instructions)
 
     def build(
         self,
@@ -117,7 +138,7 @@ class CompactPromptBuilder:
         todos: list[Todo],
         extra_sections: dict[str, str],
     ) -> str:
-        return self._prompt
+        return "\n\n".join(block for block in (self._prompt, self._project) if block)
 
     def build_blocks(
         self,
@@ -127,7 +148,7 @@ class CompactPromptBuilder:
         todos: list[Todo],
         extra_sections: dict[str, str],
     ) -> tuple[str, str]:
-        return self._prompt, ""
+        return self._prompt, self._project
 
 
 class CompactSchemaTool(Tool):
@@ -197,4 +218,4 @@ def grant_profile_tools(registry: ToolRegistry, allowed: tuple[str, ...], *, com
     return granted
 
 
-__all__ = ["COMPACT_SYSTEM_PROMPT", "CUSTOM_INSTRUCTIONS_MAX_TOKENS", "CompactPromptBuilder", "compact_system_prompt", "CompactSchemaTool", "grant_profile_tools"]
+__all__ = ["COMPACT_SYSTEM_PROMPT", "CUSTOM_INSTRUCTIONS_MAX_TOKENS", "PROJECT_INSTRUCTIONS_MAX_TOKENS", "CompactPromptBuilder", "compact_project_section", "compact_system_prompt", "CompactSchemaTool", "grant_profile_tools"]

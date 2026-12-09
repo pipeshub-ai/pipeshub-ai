@@ -189,14 +189,16 @@ async def build_configured_transport(
     provider: str, entry: dict[str, object], model_name: str, model_key: str
 ) -> LLMTransport | None:
     from app.agents.agent_loop.direct_transport import build_direct_transport
+    from app.ai_mode.guard import install_ai_mode_guards
     from app.utils.aimodels import get_generator_model_async
 
     cloud = CLOUD_TRANSPORTS.get(provider)
     if cloud is not None:
         configuration = entry.get("configuration")
-        return _thinking_kept(
-            cloud(cast("dict[str, object]", configuration) if isinstance(configuration, dict) else {}, model_name, model_key)
-        )
+        transport = cloud(cast("dict[str, object]", configuration) if isinstance(configuration, dict) else {}, model_name, model_key)
+        # The route's admission check runs before the provider-slot wait; the request hook checks the mode again on
+        # every send, the SDK's retries included.
+        return _thinking_kept(install_ai_mode_guards(transport, "llm", provider, entry))
     llm = await get_generator_model_async(provider, entry, model_name)  # pyright: ignore[reportArgumentType]
     if type(llm).__name__ not in OPENAI_FAMILY_MODELS:
         return _thinking_kept(build_direct_transport(llm, model_name=model_name, model_key=model_key))
