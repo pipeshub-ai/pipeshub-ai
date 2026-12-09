@@ -1278,7 +1278,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           ...state.slots,
           [slotId]: {
             ...existing,
-            ...(runChanged ? { pendingApprovals: [], interactionWaiting: null, queuedSteers: [] } : {}),
+            ...(runChanged ? { pendingApprovals: [], interactionWaiting: null, interactionWaits: {}, queuedSteers: [] } : {}),
             ...patch,
           },
         },
