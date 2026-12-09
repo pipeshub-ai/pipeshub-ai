@@ -482,6 +482,8 @@ export interface ComposerInputExtension {
    * plain chat's own hints, or replaces them with `only`. Unset: the plain chat's hints alone.
    */
   hints?: { list: readonly string[]; only?: boolean };
+  /** This chat's turns always run on the classic chat, so the composer offers no "New agent harness" switch. */
+  classicOnly?: boolean;
 }
 
 export interface ComposerFieldProps extends ComposerInputProps {
