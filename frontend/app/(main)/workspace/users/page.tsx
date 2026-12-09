@@ -231,7 +231,12 @@ function UsersPageContent() {
       if (pendingId) {
         // Not on this page (the list holds 25, or a search left from before narrows it): look the person up.
         const match = result.users.find((u) => u.userId === pendingId) ?? (await UsersApi.findListedUser(pendingId));
-        if (match) openProfilePanel(match);
+        // While it was looked up, a newer list request may own the restoring, or another panel been chosen: then
+        // this one opens nothing (a newer request still restores while the address names the person).
+        if (isStale() || pendingProfileUserIdRef.current !== pendingId) return;
+        const panels = useUsersStore.getState();
+        const chosen = panels.isInvitePanelOpen || (panels.isProfilePanelOpen && panels.profileUser?.userId !== pendingId);
+        if (match && !chosen) openProfilePanel(match);
         // Always clear so subsequent fetches don't re-open
         pendingProfileUserIdRef.current = null;
       }
@@ -263,6 +268,11 @@ function UsersPageContent() {
   useEffect(() => {
     const panel = searchParams.get('panel');
     const urlKey = panel ?? '';
+    // A profile still being restored from the address is no longer wanted once the address names another panel.
+    const restoring = pendingProfileUserIdRef.current;
+    if (restoring && (panel !== 'profile' || searchParams.get('userId') !== restoring)) {
+      pendingProfileUserIdRef.current = null;
+    }
 
     if (pendingUrlRef.current === urlKey) {
       pendingUrlRef.current = null;
