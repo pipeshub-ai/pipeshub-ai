@@ -449,6 +449,17 @@ async def _build_csv_blocks(
     )
 
 
+_FALSE_PARAM_VALUES = frozenset({"false", "0", "no", "off"})
+
+
+def send_user_info_param(request: Request) -> bool:
+    """``?sendUserInfo=`` as a bool. Query values are strings, and the prompt builders only drop the caller's
+    name, email and organisation on ``False``. Off when any value (the parameter may repeat) is a false value;
+    absent or any other value keeps the default (on)."""
+    values = request.query_params.getlist("sendUserInfo")
+    return not any(str(value).strip().lower() in _FALSE_PARAM_VALUES for value in values)
+
+
 # Dependency injection functions
 async def get_retrieval_service(request: Request) -> RetrievalService:
     container: QueryAppContainer = request.app.container
@@ -2795,7 +2806,7 @@ async def _stream_chat_via_agent_loop(
         "userId": user_id,
         "orgId": org_id,
         "userEmail": user.get("email") or "",
-        "sendUserInfo": request.query_params.get("sendUserInfo", True),
+        "sendUserInfo": send_user_info_param(request),
         "isServiceAccount": bool(user.get("isServiceAccount")),
     }
 

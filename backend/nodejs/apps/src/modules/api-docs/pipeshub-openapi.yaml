@@ -1032,6 +1032,41 @@ components:
         startDate: { type: string, format: date-time }
         endDate: { type: string, format: date-time }
         graceEndsAt: { type: string, format: date-time }
+    LicenseInstallResult:
+      type: object
+      required: [installed, alreadyInstalled, status]
+      properties:
+        installed:
+          type: boolean
+        alreadyInstalled:
+          type: boolean
+        status:
+          $ref: '#/components/schemas/LicenseStatus'
+    LicenseSubscription:
+      type: object
+      required: [status, plan, seats, currentPeriodEnd, cancelAtPeriodEnd, licenseExpiresAt]
+      additionalProperties: false
+      description: The purchased subscription as the billing service has it. The key itself is never answered.
+      properties:
+        status:
+          type: string
+          description: "Stripe's subscription status: `active`, `past_due` (a renewal declined, Stripe retrying), `canceled`, …"
+        plan:
+          type: string
+          example: enterprise_annual
+        seats:
+          type: integer
+        currentPeriodEnd:
+          type: string
+          format: date-time
+          nullable: true
+          description: When Stripe next charges; with `cancelAtPeriodEnd`, when the subscription ends.
+        cancelAtPeriodEnd:
+          type: boolean
+        licenseExpiresAt:
+          type: string
+          format: date-time
+          description: The newest key's end date. Keys last 30 days and are refreshed daily.
     LicenseStatus:
       type: object
       additionalProperties: false
@@ -1058,7 +1093,7 @@ components:
             status: { type: string }
         ignored:
           type: integer
-          description: Installed files that do not count here (signature, trusted key or web address).
+          description: Installed files that do not count here (signature, trusted key, installation or web address).
         upgradeGrace:
           type: object
           nullable: true
@@ -2138,9 +2173,8 @@ components:
       description: |
         An AI mode: `cloud`, or a Private mode (`cpu`, `gpu_small`, `gpu_large`) for models that run on this
         machine or a private network. Choosing a Private mode saves the mode and its settings, and moves model
-        defaults and roles to models marked local after a health check. Model calls are not yet restricted by
-        the mode: a default or role left on a model that is not local is still called. Later versions may add
-        modes.
+        defaults and roles to models marked local after a health check. In a Private mode every model call stays
+        on local models: a call to a model that is not local is refused. Later versions may add modes.
       enum: [cloud, cpu, gpu_small, gpu_large]
     AiModeOverrides:
       type: object
@@ -2405,7 +2439,7 @@ components:
               to: { type: string }
         blocked:
           type: array
-          description: Models that are not local. They stay configured; the mode does not yet stop calls to them.
+          description: Models that are not local. They stay configured, and calls to them are refused in the mode.
           items:
             type: object
             additionalProperties: false
@@ -2453,9 +2487,7 @@ components:
                   More values may be added.
         unresolved:
           type: array
-          description: |
-            Defaults and roles left on a model that is not local. The mode does not yet stop calls to them: they
-            still go to that model.
+          description: Defaults and roles left on a model that is not local; calls to them are refused in the mode.
           items:
             type: object
             additionalProperties: false
@@ -3309,8 +3341,8 @@ components:
       required: [name, ask, when]
       description: "The `schedule_create` tool's arguments: exactly `contracts/harness/ext/pipeshub/api/schedule-create-arguments.schema.json` (lengths in code points, as sent), which the worker validates by before it asks the person, and which a test holds this component to; vectors in `contracts/harness/vectors/schedule-create-arguments.json`"
       properties:
-        name: { type: string, minLength: 1, maxLength: 120, pattern: '\S' }
-        ask: { type: string, minLength: 1, maxLength: 10000, pattern: '\S', description: What each run is asked }
+        name: { type: string, minLength: 1, maxLength: 120, pattern: '[^\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]' }
+        ask: { type: string, minLength: 1, maxLength: 10000, pattern: '[^\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]', description: What each run is asked }
         when:
           anyOf:
             - type: object
@@ -6671,6 +6703,17 @@ components:
           properties:
             isAuthenticated:
               type: boolean
+            deauthReason:
+              type: string
+              nullable: true
+              description: |
+                Why the sign-in provider signed this credential out (for example
+                `refresh_token_invalid`), or null. Set only while `isAuthenticated` is false; the
+                server then needs a reconnect, and `toolsErrorCode` is `auth_expired`. A refused
+                refresh sets `toolsErrorCode` to `auth_expired` before the sign-out, too, and so does
+                an API token or header the server refused (HTTP 401), until any live discovery of the server's
+                tools with that token works (for example a Refresh, or a tools read or agent import that finds no
+                cached tools) or the token is replaced. A chat call never clears it, and this listing doesn't clear a mark it reports.
             tools:
               type: array
               items:
@@ -7459,8 +7502,8 @@ components:
         client_secret:
           type: string
           description: |
-            Client secret, here or in the `Authorization: Basic` header. Introspection needs it for public and
-            confidential clients alike: missing or wrong - `401 invalid_client`.
+            Client secret, here or in the `Authorization: Basic` header. Required for a confidential client
+            (missing or wrong - `401 invalid_client`); a public client sends only `client_id`.
       required:
         - token
     OAuthIntrospectResponse:
@@ -7730,8 +7773,8 @@ components:
           type: array
           items:
             type: string
-          description: Client authentication methods the introspection endpoint accepts.
-          example: ["client_secret_basic", "client_secret_post"]
+          description: Client authentication methods the introspection endpoint accepts. `none` is a public client that sends only `client_id`.
+          example: ["none", "client_secret_basic", "client_secret_post"]
         subject_types_supported:
           type: array
           items:
@@ -14029,12 +14072,13 @@ components:
           type: array
           items:
             type: string
-            format: objectId
-            pattern: '^[0-9a-fA-F]{24}$'
+            format: uuid
+          maxItems: 200
           description: |
-            Limit the AI's knowledge scope to specific records/documents.
-            When provided, only these records will be searched for context.
-          example: ["507f1f77bcf86cd799439011", "507f1f77bcf86cd799439012"]
+            Record ids (UUIDs) to limit this turn to, with everything under
+            them. The same as listing them in `filters.records`; both lists
+            are merged.
+          example: ["9c65ca7d-feef-4612-910c-d8acf2e9fcc6"]
         filters:
           $ref: '#/components/schemas/Filters'
         appliedFilters:
@@ -14501,11 +14545,12 @@ components:
           type: array
           items:
             type: string
-            format: objectId
-            pattern: '^[0-9a-fA-F]{24}$'
+            format: uuid
+          maxItems: 200
           description: |
-            Optional record ids to include as context for this turn. Each id
-            must be a 24-character MongoDB ObjectId.
+            Record ids (UUIDs) to limit this turn to, with everything under
+            them. The same as listing them in `filters.records`; both lists
+            are merged.
         filters:
           allOf:
             - $ref: '#/components/schemas/Filters'
@@ -14982,6 +15027,16 @@ components:
             The follow-up question or message content. Held to the same
             100,000-character limit as the first message of a conversation.
           example: "Can you elaborate on the revenue trends?"
+        recordIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+          maxItems: 200
+          description: |
+            Record ids (UUIDs) to limit this turn to, with everything under
+            them. The same as listing them in `filters.records`; both lists
+            are merged.
         filters:
           $ref: '#/components/schemas/Filters'
         appliedFilters:
@@ -15245,6 +15300,16 @@ components:
             User follow-up prompt to append to the existing agent conversation.
             Saved as a new `user_query` message before the upstream AI stream
             starts.
+        recordIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+          maxItems: 200
+          description: |
+            Record ids (UUIDs) to limit this turn to, with everything under
+            them. The same as listing them in `filters.records`; both lists
+            are merged.
         filters:
           allOf:
             - $ref: '#/components/schemas/Filters'
@@ -20746,12 +20811,10 @@ components:
             maxLength: 100
         shareWithOrg:
           type: boolean
-          default: false
-          description: Share agent with the organization
+          description: Share agent with the organization. Left unchanged when omitted, except that setting isServiceAccount to true on a regular agent also shares it with the organization.
         isServiceAccount:
           type: boolean
-          default: false
-          description: Mark agent as a service account
+          description: Mark agent as a service account. Left unchanged when omitted.
         serviceAccountUserId:
           type: string
           nullable: true
@@ -23904,7 +23967,7 @@ components:
       additionalProperties: false
       description: |
         Success response from getAIModelsProviders. Returns the stored models
-        bucket map. Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
+        bucket map. Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
       required:
         - status
         - models
@@ -23926,7 +23989,7 @@ components:
       description: |
         Success response from getModelsByType. Returns stored provider entries
         for a single model type bucket (not the flattened available-models shape).
-        Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
+        Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
       required:
         - status
         - models
@@ -25116,13 +25179,45 @@ components:
           description: Custom system prompt text used for Agent chat mode
 
     # AI Model Provider Management Schemas
+    AIModelRateLimit:
+      type: object
+      nullable: true
+      additionalProperties: false
+      x-pipeshub-stability: beta
+      description: |
+        **Beta.** The rate limit your provider gives this model on this credential, as the provider's
+        dashboard shows it. PipesHub paces indexing requests across all of its processes to stay under
+        it; you do not need to enter a lower number. Search requests are counted against the limit but
+        are not delayed, so a burst of searches can briefly exceed it. If other applications use the same
+        key, enter the part of the limit PipesHub may use.
+
+        Embedding models only: a non-null value on another model type is rejected with 400. Ignored by
+        the built-in local embedding providers.
+
+        The object is written as a whole: a key left out means no limit of that kind. A null or
+        absent key means no limit of that kind is known. With every key null, PipesHub behaves as if `rateLimit` were null.
+      properties:
+        requestsPerMinute:
+          type: integer
+          minimum: 1
+          maximum: 1000000000
+          nullable: true
+          description: Requests per minute (RPM). Null or absent means no request limit is set.
+          example: 3000
+        tokensPerMinute:
+          type: integer
+          minimum: 1
+          maximum: 1000000000
+          nullable: true
+          description: Tokens per minute (TPM). Null or absent means no token limit is set.
+          example: 1000000
     AIModelProviderConfiguration:
       type: object
       description: |
         Provider-specific configuration stored on each AI model entry.
 
         **Read shape:** user-facing GET responses return only `model`,
-        `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, and the
+        `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the
         `identityForwarding*` settings (when stored). Values are copied as-is,
         except that the value of a credential-bearing header template (such as
         `Authorization`) is replaced by `****************`; send the placeholder
@@ -25248,6 +25343,15 @@ components:
             choose one. Applies only when `isReasoning` is true. Empty or absent
             means the platform default (`high`). `none` is accepted for
             compatibility and treated as `low`.
+        rateLimit:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/AIModelRateLimit'
+          description: |
+            Provider rate limit for this model (beta, embedding models only). Returned by GET. On
+            update, leave the key out to keep the stored value, or send `null` to clear it. A
+            non-null value on any other model type is rejected with 400.
         identityForwardingEnabled:
           type: boolean
           description: Forward the caller's identity to the gateway. Written through the connection identity-forwarding route.
@@ -30566,7 +30670,7 @@ components:
         unused): any the stored configuration lacks is filled in on read.
 
         Each entry's `configuration` is cut down to the public allowlist
-        (`model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`,
+        (`model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`,
         and the saved `identityForwarding*` settings), so provider credentials
         such as API keys, and the identity forwarding service API key, are never
         returned here. A credential-bearing header template value reads as
@@ -31789,6 +31893,20 @@ components:
         note:
           type: string
           description: Present when the state is `partial`; says how many files failed to index.
+        failedFiles:
+          type: array
+          maxItems: 50
+          description: Only in `GET /local-repos/{repoKey}` (not in the list or a push's answer), and only when `indexing.failed` is not zero. The files that failed to index (at most 50, ordered by path; `indexing.failed` counts them all), each with the reason stored for it.
+          items:
+            type: object
+            properties:
+              path:
+                type: string
+                description: The file's path in the repository.
+              reason:
+                type: string
+                nullable: true
+                description: The reason stored for the record; null when none was stored. Some processing stages store the error's own text.
         error:
           type: string
           description: Why the state is `failed` or `stuck`.
@@ -31822,7 +31940,7 @@ components:
               type: object
               additionalProperties:
                 type: integer
-              description: Files left out altogether, by reason (the client's counts, and the server's `sensitive`, `ignored_path`, `generated` and `gitattributes`, the last for files the root `.gitattributes` marks `linguist-generated` or `linguist-vendored`).
+              description: Files left out altogether, by reason (the client's counts, and the server's `sensitive`, `ignored_path`, `generated`, `gitattributes`, for files the root `.gitattributes` marks `linguist-generated` or `linguist-vendored`, and `gitignore`, for files that were pushed but that the repository's own `.gitignore` files match). A reason both sides use is one count, their sum; a client's `gitignore` count, for files it did not push, adds to the server's.
         codeGraph:
           type: string
           description: Status of the repository's code graph (`ready`, `building`, `no_code`, ...)
@@ -31853,6 +31971,77 @@ components:
                 maxUserBytes:
                   type: integer
   responses:
+    LicenseUnauthorized:
+      description: Unauthorized - Valid bearer token required
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    LicenseNotAdmin:
+      description: "The caller is not an admin of this organization, or an OAuth access token lacks the `org:admin` scope (`Insufficient scope. Required: org:admin`). Nothing is sent to the billing service."
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    LicenseBillingRateLimited:
+      description: >-
+        Too many requests: the billing service's rate limit (per address), with `reasonCode` `rate_limited` or
+        `too_many_checkouts` (ten open checkouts for this install), or this API's own limiter
+        (`RateLimitErrorResponse`). Retry after `Retry-After` seconds when it is sent.
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying, when known.
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            anyOf:
+              - $ref: '#/components/schemas/RateLimitErrorResponse'
+              - $ref: '#/components/schemas/ErrorResponse'
+    LicenseBillingUnreachable:
+      description: "`reasonCode` `unreachable`: the billing service could not be reached, failed, or answered something unusable (such as a code request with no usable `requestId`, a checkout link that is not its own redirect, or a portal link that is not https). A key can still be got from PipesHub and installed with `POST /license`. A checkout also answers 502, with no `reasonCode`, when another purchase was being saved at the same moment, and any route when the install's registration could not be saved; trying again works."
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    LicenseCodeSent:
+      description: The code was emailed
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [requestId, expiresAt]
+            additionalProperties: false
+            properties:
+              requestId:
+                type: string
+                minLength: 1
+                maxLength: 255
+                pattern: '^[\w.:-]+$'
+                description: Pass back with the code.
+              expiresAt:
+                type: string
+                format: date-time
+                description: When the code stops working (10 minutes).
+    LicenseCodeRefused:
+      description: "A malformed body; the code was refused (`reasonCode` `wrong_code`, `too_many_tries` or `code_expired`); or the key was refused (`code` `HTTP_LICENSE_<REASON>`, as for `POST /license`)."
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    LicenseNoCheckout:
+      description: "`reasonCode` `no_checkout`: this purchase was not started from this install (or was dropped when a sixth was started), and the billing service was not asked; or `not_found` from the billing service."
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    LicenseNoSubscription:
+      description: "`reasonCode` `no_subscription`: no purchased key is installed here, and the billing service was not asked; or `license_not_found` from the billing service."
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     DataExplorerForbidden:
       description: The caller is not an org admin, is a service, its token lacks `data_explorer:read`, or the token is limited to some connections.
       content:
@@ -32156,6 +32345,36 @@ components:
                       nullable: true
                       description: The credential fields the calling user saved for a non-OAuth instance, with every secret field, and any field the toolset's schema does not declare, replaced by the mask `••••••••`; a field the schema declares as not secret (such as a site URL or an email) is returned as stored, unless its value is an object or it is an OAuth client-secret field, which are masked too; an empty value is returned empty. Null when the user saved none or the instance uses OAuth. Absent on registry-only entries.
                       additionalProperties: true
+  requestBodies:
+    LicenseEmailedCode:
+      description: The request from the matching start route and the code from the email.
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [requestId, code]
+            properties:
+              requestId:
+                type: string
+                minLength: 1
+                maxLength: 255
+                pattern: '^[\w.:-]+$'
+              code:
+                type: string
+                pattern: '^\d{6}$'
+    LicenseCheckoutId:
+      description: The checkout Stripe returned from (`checkout_id` on the return address).
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [checkoutId]
+            properties:
+              checkoutId:
+                type: string
+                pattern: '^chk_[A-Za-z0-9_-]{8,64}$'
 security:
   - bearerAuth: []
   - oauth2: []
@@ -32411,6 +32630,26 @@ paths:
                     format: int64
                   nodes:
                     type: integer
+                  writeNeededBytes:
+                    type: integer
+                    format: int64
+                    nullable: true
+                    description: Memory needed while indexing - the search figure plus the vectors the largest segment merge reads.
+                  writeStatus:
+                    type: string
+                    nullable: true
+                    enum:
+                      - ok
+                      - insufficient
+                      - unknown
+                    description: The indexing verdict, separate from `status` - the same rules applied to `writeNeededBytes`, so a report can be `status` ok and `writeStatus` insufficient. Like `status`, it is never insufficient while the index itself is under 1 GiB, even when `writeNeededBytes` exceeds `availableBytes`, so ok there does not prove indexing fits.
+                  recommendation:
+                    type: string
+                    nullable: true
+                    enum:
+                      - cap_segments
+                      - null
+                    description: '`cap_segments` when indexing would fit with segments capped (QDRANT_MAX_SEGMENT_SIZE_KB) and does not without; null otherwise.'
         '400':
           $ref: '#/components/responses/XssRejected'
         '401':
@@ -35747,7 +35986,7 @@ paths:
                 grant_types_supported: ["authorization_code", "client_credentials", "refresh_token"]
                 token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"]
                 revocation_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"]
-                introspection_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"]
+                introspection_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"]
                 code_challenge_methods_supported: ["S256"]
   /.well-known/oauth-authorization-server:
     get:
@@ -35791,7 +36030,7 @@ paths:
                 grant_types_supported: ["authorization_code", "client_credentials", "refresh_token"]
                 token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"]
                 revocation_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"]
-                introspection_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"]
+                introspection_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"]
                 code_challenge_methods_supported: ["S256"]
   /.well-known/jwks.json:
     get:
@@ -44103,7 +44342,7 @@ paths:
                   status:
                     $ref: '#/components/schemas/LicenseStatus'
         '400':
-          description: "The file was refused. `code` is `HTTP_LICENSE_<REASON>`: MALFORMED, UNSUPPORTED_FORMAT, NO_TRUSTED_KEY, BAD_SIGNATURE, ISSUED_IN_FUTURE, INVALID_DATES, EXPIRED, NEVER_IN_FORCE, ADDRESS_REQUIRED or WRONG_ADDRESS."
+          description: "The file was refused. `code` is `HTTP_LICENSE_<REASON>`: MALFORMED, UNSUPPORTED_FORMAT, NO_TRUSTED_KEY, BAD_SIGNATURE, ISSUED_IN_FUTURE, INVALID_DATES, EXPIRED, NEVER_IN_FORCE, ADDRESS_REQUIRED, WRONG_ADDRESS or WRONG_INSTALL (a key the billing service bound to an installation, refused because this installation has no stored install ID yet or a different one)."
           content:
             application/json:
               schema:
@@ -44257,6 +44496,638 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RateLimitErrorResponse'
+  /license/trial/start:
+    post:
+      tags:
+        - Organizations
+      summary: Start a 14-day trial
+      description: |
+        Asks the billing service, server to server, to email a 6-digit trial code to the address. Registers this
+        install with the billing service first if it has not yet: the install ID it issues is stored and binds every
+        key it issues to this install; its registration token stays in this install's configuration store and is
+        never answered. Refused without calling the billing service when any licence key was ever installed here.
+        Nothing is sent to the billing service except through the `/license` trial, development key, purchase and
+        subscription routes, each pressed by an admin, and the daily refresh of a purchased key.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: startLicenseTrial
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        description: The address to email the code to, and the name the key shows.
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  format: email
+                  maxLength: 254
+                orgName:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  description: The name on the key. Without it, the key shows the email's company domain.
+      responses:
+        '200':
+          $ref: '#/components/responses/LicenseCodeSent'
+        '400':
+          description: "A malformed body."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '409':
+          description: "No trial for this install. `reasonCode`: `email_used`, `domain_used` or `install_used` (the billing service's trial limits), `already_licensed` (a paid key is held), or `install_licensed` (a key was installed here; the billing service was not asked)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: "`reasonCode` `disposable_email`: a throwaway address."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/trial/verify:
+    post:
+      tags:
+        - Organizations
+      summary: Verify the trial code and install the trial key
+      description: |
+        Sends the code to the billing service; the trial key it answers with is installed exactly as
+        `POST /license` installs a pasted key, so a key that fails its checks is refused the same way.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: verifyLicenseTrial
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        $ref: '#/components/requestBodies/LicenseEmailedCode'
+      responses:
+        '200':
+          description: The trial key is installed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LicenseInstallResult'
+        '400':
+          $ref: '#/components/responses/LicenseCodeRefused'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '404':
+          description: "`reasonCode` `not_found`: the billing service knows no such code request."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: "No trial. `reasonCode` `install_licensed`: a key was installed since the code was sent, so the trial is not installed (found before the billing service is asked, it is not asked; found as the trial key is about to be written, its key is not installed and the key in force stays). Or the billing service's trial limits, as for `POST /license/trial/start`."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/email/start:
+    post:
+      tags:
+        - Organizations
+      summary: Email a code to verify the admin's address
+      description: |
+        The first step of a development key or a purchase. Asks the billing service to email a 6-digit code to
+        the address, registering this install first if it has not yet (as for `POST /license/trial/start`).
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: startLicenseEmailCheck
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        description: The address to verify.
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  format: email
+                  maxLength: 254
+      responses:
+        '200':
+          $ref: '#/components/responses/LicenseCodeSent'
+        '400':
+          description: "A malformed body."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '422':
+          description: "`reasonCode` `disposable_email`: a throwaway address."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/email/verify:
+    post:
+      tags:
+        - Organizations
+      summary: Verify the admin's address
+      description: |
+        Trades the emailed code for an email token, which stays in this install's configuration store for the hour
+        it holds and is never answered. `POST /license/development` and `POST /license/checkout` use it.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: verifyLicenseEmail
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        $ref: '#/components/requestBodies/LicenseEmailedCode'
+      responses:
+        '200':
+          description: The address is verified
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [verified, expiresAt]
+                additionalProperties: false
+                properties:
+                  verified:
+                    type: boolean
+                    enum: [true]
+                  expiresAt:
+                    type: string
+                    format: date-time
+                    description: Until when the check holds (an hour).
+        '400':
+          $ref: '#/components/responses/LicenseCodeRefused'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '404':
+          description: "`reasonCode` `not_found`: the billing service knows no such code request."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/development:
+    post:
+      tags:
+        - Organizations
+      summary: Get or renew the free development key
+      description: |
+        For the address verified in the last hour (`POST /license/email/verify`), asks the billing service for a
+        development key (10 users, a year, not for production use) and installs it as `POST /license` installs a
+        pasted key. Asked again from the same address, the key is renewed for a year from then.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: getLicenseDevelopmentKey
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        description: The name the key shows.
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                orgName:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+      responses:
+        '200':
+          description: The development key is installed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LicenseInstallResult'
+        '400':
+          description: "A malformed body; `reasonCode` `email_not_verified` (verify the address first: none was verified in the last hour, or the billing service no longer accepts the check); or the key was refused (`code` `HTTP_LICENSE_<REASON>`, as for `POST /license`)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '409':
+          description: "`reasonCode` `development_used` (this address has a development key on another install, or this install one for another address) or `already_licensed` (a paid key is held)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: "`reasonCode` `disposable_email`: a throwaway address."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/checkout:
+    post:
+      tags:
+        - Organizations
+      summary: Start buying a subscription
+      description: |
+        For the address verified in the last hour, opens a checkout on the billing service. Its poll token is kept
+        in this install's configuration store (the last five checkouts: a sixth started drops the oldest, whose key,
+        if it is paid later, then arrives only by email to be installed by hand), never sent to the browser; the
+        browser gets only `url`, the billing service's redirect to Stripe's payment page. Stripe returns to
+        `/workspace/license?checkout_id=…&result=success` (or `result=cancel`), where the page polls
+        `POST /license/checkout/poll`. Sends this install's web address (`FRONTEND_PUBLIC_URL`) and the licence page
+        on it as where to return.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: startLicenseCheckout
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        description: The plan and how many users to buy.
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [plan, seats]
+              properties:
+                plan:
+                  type: string
+                  enum: [enterprise_monthly, enterprise_annual]
+                  description: Billed each month or each year.
+                seats:
+                  type: integer
+                  minimum: 1
+                  maximum: 1000
+                  description: Larger orders go through sales.
+                orgName:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  description: The name on the key. Without it, the name given on Stripe's page.
+      responses:
+        '200':
+          description: Send the browser to the checkout
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, launchOffer]
+                additionalProperties: false
+                properties:
+                  url:
+                    type: string
+                    format: uri
+                    description: "The billing service's `/v1/checkouts/{checkoutId}/redirect`: https, or the configured billing service's own address in development."
+                  launchOffer:
+                    type: boolean
+                    description: The launch offer applies to this purchase; Stripe's page shows the discount.
+        '400':
+          description: "A malformed body; `reasonCode` `no_address` (`FRONTEND_PUBLIC_URL` is not set) or `email_not_verified` (verify the address first)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '422':
+          description: "`reasonCode` `disposable_email`: a throwaway address."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/checkout/poll:
+    post:
+      tags:
+        - Organizations
+      summary: Read a purchase's status and install its key once paid
+      description: |
+        Asks the billing service, with the poll token kept here, for the checkout's status. Payment is confirmed
+        only here, never by the return address. Once `paid`, the key is installed as `POST /license` installs one,
+        the billing service is told which install uses it (a check-in whose failure changes nothing), and the poll
+        token is removed. A paid checkout whose key was revoked answers `refunded`.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: pollLicenseCheckout
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        $ref: '#/components/requestBodies/LicenseCheckoutId'
+      responses:
+        '200':
+          description: The checkout's status, and the install result once paid
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [checkout, emailedTo]
+                    additionalProperties: false
+                    properties:
+                      checkout:
+                        type: string
+                        enum: [open, processing, expired, failed, refunded]
+                      emailedTo:
+                        type: string
+                        nullable: true
+                        description: The payer's email, masked.
+                  - allOf:
+                      - $ref: '#/components/schemas/LicenseInstallResult'
+                      - type: object
+                        required: [checkout, emailedTo]
+                        properties:
+                          checkout:
+                            type: string
+                            enum: [paid]
+                          emailedTo:
+                            type: string
+                            nullable: true
+        '400':
+          description: "A malformed body, or the key was refused (`code` `HTTP_LICENSE_<REASON>`, as for `POST /license`)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '404':
+          $ref: '#/components/responses/LicenseNoCheckout'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/checkout/returned:
+    post:
+      tags:
+        - Organizations
+      summary: Report a return from Stripe without payment
+      description: |
+        Tells the billing service, with the poll token kept here, that the admin came back without paying.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: reportLicenseCheckoutReturned
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        $ref: '#/components/requestBodies/LicenseCheckoutId'
+      responses:
+        '200':
+          description: Reported
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+        '400':
+          description: "A malformed body."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '404':
+          $ref: '#/components/responses/LicenseNoCheckout'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/subscription:
+    get:
+      tags:
+        - Organizations
+      summary: Read the purchased subscription
+      description: |
+        Asks the billing service for the subscription of the newest purchased key installed here (the key is the
+        credential, sent server to server and never answered). A newer key it brings (a renewal, a seat change or
+        the 30-day refresh) is installed as `POST /license` installs one. `subscription` is null with no purchased
+        key here, or when the billing service revoked the key (`revoked`): nothing new is installed then, and the
+        key held runs to its end and its grace. The periodic licence check makes the same request once a day.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: getLicenseSubscription
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      responses:
+        '200':
+          description: The subscription, or null
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [subscription, revoked, keyUpdated]
+                additionalProperties: false
+                properties:
+                  subscription:
+                    type: object
+                    nullable: true
+                    allOf:
+                      - $ref: '#/components/schemas/LicenseSubscription'
+                  revoked:
+                    type: boolean
+                    description: The billing service revoked the key (a lost dispute, or a refund).
+                  keyUpdated:
+                    type: boolean
+                    description: A newer key was installed by this request.
+        '400':
+          description: "The newer key was refused (`code` `HTTP_LICENSE_<REASON>`, as for `POST /license`)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '404':
+          description: "`reasonCode` `license_not_found`: the billing service has no subscription for the key."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/subscription/seats:
+    post:
+      tags:
+        - Organizations
+      summary: Change the subscription's seats
+      description: |
+        Refused below the number of people already holding a seat. Otherwise asks the billing service to change the
+        seats (Stripe charges or credits the pro-rata difference on the card on file) and installs the new key it
+        answers with. Sending the current count changes nothing.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: changeLicenseSeats
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [seats]
+              properties:
+                seats:
+                  type: integer
+                  minimum: 1
+                  maximum: 1000
+      responses:
+        '200':
+          description: The seats changed and the new key is installed
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/LicenseInstallResult'
+                  - type: object
+                    required: [subscription]
+                    properties:
+                      subscription:
+                        $ref: '#/components/schemas/LicenseSubscription'
+        '400':
+          description: "A malformed body; `reasonCode` `seats_in_use` (fewer seats than people already hold one); or the new key was refused (`code` `HTTP_LICENSE_<REASON>`)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '402':
+          description: "`reasonCode` `payment_failed`: the pro-rata charge was declined; nothing changed. Fix the card in the billing portal."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '404':
+          $ref: '#/components/responses/LicenseNoSubscription'
+        '409':
+          description: "`reasonCode` `subscription_not_active`: the subscription is past due or cancelled; settle it in the billing portal first."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '410':
+          description: "`reasonCode` `license_expired` (the key held has ended; the daily refresh fetches a fresh one) or `license_revoked`."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/subscription/portal:
+    post:
+      tags:
+        - Organizations
+      summary: Open the billing portal
+      description: |
+        A short-lived link to Stripe's billing portal for the purchased key's subscription: card, invoices and
+        cancelling at the end of the paid period. Stripe returns to the licence page. Create it on click.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: openLicenseBillingPortal
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      responses:
+        '200':
+          description: Send the browser to the portal
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url]
+                additionalProperties: false
+                properties:
+                  url:
+                    type: string
+                    format: uri
+                    description: An https address (or the configured billing service's own address in development).
+        '400':
+          description: "`reasonCode` `no_address`: `FRONTEND_PUBLIC_URL` is not set."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '404':
+          $ref: '#/components/responses/LicenseNoSubscription'
+        '410':
+          description: "`reasonCode` `license_revoked`."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
   /org:
     post:
       tags:
@@ -45147,7 +46018,7 @@ paths:
         Only `custom` groups can be created. The validator accepts any non-empty `type`; the
         controller then refuses `admin`, `everyone` and `standard` (the system groups) and any
         other value with `400 HTTP_BAD_REQUEST`. The names `admin`, `everyone` and `standard`
-        are refused the same way (the check is case-sensitive, so `Standard` is allowed).
+        are refused the same way, in any case (`Standard` and ` Admin ` too).
 
         **Validation:**
 
@@ -45584,7 +46455,8 @@ paths:
 
             - `VALIDATION_ERROR`: missing body, missing, blank or non-string `name`, or an invalid
               `groupId` format (must be a 24-character hex ObjectId)
-            - `HTTP_BAD_REQUEST`: new name `admin`, `everyone` or `standard`, or another group with
+            - `HTTP_BAD_REQUEST`: new name `admin`, `everyone` or `standard` in any case (a
+              `standard` group may take back the name `standard`), or another group with
               the same name already exists in the organization ("Group already exists")
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
@@ -45600,7 +46472,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Groups of type `admin` or `everyone` cannot be renamed ("Not Allowed"), the caller is
+            Groups of type `admin` or `everyone` cannot be renamed, the caller is
             not an admin of this organization, or an OAuth token without the `usergroup:write` scope.
           content:
             application/json:
@@ -54577,7 +55449,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '504':
           description: |
-            The AI service did not answer in time. The conversation is marked
+            The AI service did not answer in time: it answered 504 itself, or
+            the answer took longer than the server's deadline for a non-streamed
+            turn (90 seconds unless the deployment sets
+            `NON_STREAMING_RUN_DEADLINE_S`), so the call was aborted. The AI
+            service stops the run when it sees the call gone, so a tool may
+            still be finishing when this response arrives. `error.code` is `HTTP_GATEWAY_TIMEOUT`. Use the streaming
+            route for questions that need longer. The conversation is marked
             `Failed`; that save is best effort, so if it fails the conversation
             keeps its previous status. The AI service may have started the turn,
             so sending the message again may repeat work it had started.
@@ -57328,7 +58206,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '504':
           description: |
-            The AI service did not answer in time. The conversation is marked
+            The AI service did not answer in time: it answered 504 itself, or
+            the answer took longer than the server's deadline for a non-streamed
+            turn (90 seconds unless the deployment sets
+            `NON_STREAMING_RUN_DEADLINE_S`), so the call was aborted. The AI
+            service stops the run when it sees the call gone, so a tool may
+            still be finishing when this response arrives. `error.code` is `HTTP_GATEWAY_TIMEOUT`. Use the streaming
+            route for questions that need longer. The conversation is marked
             `Failed`; that save is best effort, so if it fails the conversation
             keeps its previous status. The AI service may have started the turn,
             so sending the message again may repeat work it had started.
@@ -65160,7 +66044,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '504':
           description: |
-            The AI service did not answer in time. The conversation is marked
+            The AI service did not answer in time: it answered 504 itself, or
+            the answer took longer than the server's deadline for a non-streamed
+            turn (90 seconds unless the deployment sets
+            `NON_STREAMING_RUN_DEADLINE_S`), so the call was aborted. The AI
+            service stops the run when it sees the call gone, so a tool may
+            still be finishing when this response arrives. `error.code` is `HTTP_GATEWAY_TIMEOUT`. Use the streaming
+            route for questions that need longer. The conversation is marked
             `Failed`; that save is best effort, so if it fails the conversation
             keeps its previous status. The AI service may have started the turn,
             so sending the message again may repeat work it had started.
@@ -66534,7 +67424,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '504':
           description: |
-            The AI service did not answer in time. The conversation is marked
+            The AI service did not answer in time: it answered 504 itself, or
+            the answer took longer than the server's deadline for a non-streamed
+            turn (90 seconds unless the deployment sets
+            `NON_STREAMING_RUN_DEADLINE_S`), so the call was aborted. The AI
+            service stops the run when it sees the call gone, so a tool may
+            still be finishing when this response arrives. `error.code` is `HTTP_GATEWAY_TIMEOUT`. Use the streaming
+            route for questions that need longer. The conversation is marked
             `Failed`; that save is best effort, so if it fails the conversation
             keeps its previous status. The AI service may have started the turn,
             so sending the message again may repeat work it had started.
@@ -77974,7 +78870,7 @@ paths:
         - Local Repositories
       summary: Get a local repository and its indexing status
       description: |
-        `state` is `empty` (nothing committed), `syncing`, `indexing`, `ready`, `partial` (searchable, but some files failed to index; see `indexing.failed`), `failed` or `stuck` (the commit is
+        `state` is `empty` (nothing committed), `syncing`, `indexing`, `ready`, `partial` (searchable, but some files failed to index; see `indexing.failed` and `failedFiles`), `failed` or `stuck` (the commit is
         more than two minutes old and no sync is running; commit again). Polling also restarts a sync that was
         coalesced with a newer commit.
       operationId: getLocalRepo
@@ -77994,6 +78890,8 @@ paths:
           description: The token lacks the required scope
         '404':
           description: No such repository for this user, or one outside the token's connection limit
+        '503':
+          description: The repository's connector or its failed files could not be read from the graph just now; try again
     delete:
       tags:
         - Local Repositories
@@ -83917,7 +84815,7 @@ paths:
       summary: Get models by type
       description: |
         Get all configured models of a specific type (admin-only). Each entry's `configuration`
-        includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, and the
+        includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the
         saved `identityForwarding*` settings (when stored). Unless `reveal=true` is passed, the
         service API key is omitted and a credential-bearing header template value reads as
         `****************`. `message` is `Found {n} {modelType} models`, or
@@ -84304,8 +85202,8 @@ paths:
         deployment's settings, and what each mode's card shows. `cloud` sends model calls wherever the
         configured models are. Choosing a Private mode (`cpu`, `gpu_small`, `gpu_large`) saves the mode and
         its settings (lighter defaults for slower hardware), and moves model defaults and roles to models
-        marked local after a health check. Model calls are not yet restricted by the mode: a default or role
-        left on a model that is not local is still called.
+        marked local after a health check. In a Private mode every model call stays on local models: a call to
+        a model that is not local is refused.
 
         A mode change applies to new requests within 30 seconds (5 seconds on a key-value store without
         change notifications).
@@ -84450,7 +85348,7 @@ paths:
         not on a local model to that type's first local model (by `modelKey`), and each role the same way
         by its model type. The embedding model is never moved. A type with no local model, and a
         non-local default or role of `slm`, `ocr`, `reasoning` or `multiModal`, is listed in `unresolved`:
-        it stays where it is, and the mode does not yet stop calls to it. Every model that is not local is
+        it stays where it is, and calls to it are refused in that mode. Every model that is not local is
         listed in `blocked`.
         Choosing `cloud` re-points nothing.
 
@@ -84587,10 +85485,17 @@ paths:
                       configuration:
                         type: object
                         additionalProperties: true
+                        properties:
+                          rateLimit:
+                            type: object
+                            nullable: true
+                            allOf:
+                              - $ref: '#/components/schemas/AIModelRateLimit'
+                            description: Provider rate limit for this model (beta, embedding models only). A non-null value on another model type, or a malformed one, is refused with 400.
                         description: |
                           Non-secret settings that differ for this model, applied over the shared `configuration`.
                           Only the model's public settings apply (those reads return as stored, such as
-                          `defaultReasoningEffort`); credentials, the endpoint, `model` and `modelFriendlyName`
+                          `defaultReasoningEffort` and `rateLimit`); credentials, the endpoint, `model` and `modelFriendlyName`
                           stay shared, and any other key is ignored. `contextLength` goes in the field of its own.
       responses:
         '200':
@@ -88320,7 +89225,7 @@ paths:
         as stored and without an envelope: `{}` when nothing has been
         configured, otherwise the model-type buckets plus `modelRoles`. Each
         entry's `configuration` includes `model`, `modelFriendlyName`,
-        `dimensions`, `defaultReasoningEffort`, and the saved
+        `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the saved
         `identityForwarding*` settings (when stored). Provider credentials (API
         keys and the like) and the service API key are never returned; a
         credential-bearing header template value reads as `****************`.
@@ -88478,7 +89383,7 @@ paths:
         Retrieve all configured AI model provider entries grouped by model type
         (admin-only). Returns the stored KV shape under `models`, not the flattened
         list from getAvailableModelsByType. Each entry's `configuration` includes
-        `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, and the
+        `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the
         saved `identityForwarding*` settings (when stored). The service API key is
         never returned; a credential-bearing header template value reads as
         `****************`.

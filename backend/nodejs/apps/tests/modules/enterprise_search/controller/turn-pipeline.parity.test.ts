@@ -64,9 +64,11 @@ describe('by default a follow-up behaves as before', () => {
       expect(String(question!.authorUserId)).to.equal(String(ACTORS.A.userId))
       expect(String(answer!.requestedBy)).to.equal(String(ACTORS.A.userId))
       for (const row of [question!, answer!]) {
-        expect(row).to.not.have.any.keys('runId', 'clientMessageId', 'filesShared', 'shareToolResults')
+        expect(row).to.not.have.any.keys('clientMessageId', 'filesShared', 'shareToolResults')
       }
-      expect(Object.keys(question!).filter((k) => !inert.includes(k))).to.not.include('runId')
+      // The answer keeps the run the AI backend ran under (the body's), so a file that run wrote finds it.
+      expect(question).to.not.have.property('runId')
+      expect(answer!.runId).to.equal('client-run-1')
       expect(w.session(kind).activeRun ?? null).to.equal(null)
       expect(w.session(kind).status).to.equal('Complete')
       expect(w.session(kind).rev, 'rev still moves').to.be.greaterThan(0)
@@ -84,7 +86,7 @@ describe('by default a follow-up behaves as before', () => {
       const sent = w.s.ai.calls.find((c) => chatPath(kind).test(c.url))!
       expect(sent.body).to.deep.equal(legacyPayload(kind, w.s.ids[kind], priorHistory, priorLabel))
       expect(turn.res.headers).to.not.have.property('x-run-id')
-      expect(w.rows(kind).at(-1)).to.not.have.any.keys('runId')
+      expect(w.rows(kind).at(-1)!.runId).to.equal('client-run-1')
       expect(w.session(kind).activeRun ?? null).to.equal(null)
     })
   }

@@ -79,7 +79,9 @@ if [[ $EUID -ne 0 ]] && \
               SANDBOX_MODE SANDBOX_BROKER_WAIT_SECS DOCKER_HOST MONGO_URI \
               PIPESHUB_ENGINES HARNESS_ENGINE_RUNS PIPESHUB_APP_PINNED AGENT_HARNESS_WORKER_ENABLED \
               HARNESS_ENGINE_IMAGE_REGISTRY PIPESHUB_ENGINES_WITHOUT_GVISOR ENGINES_DOCTOR_WAIT_SECS PG_MONITOR_PASSWORD \
-              PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT; do
+              PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT PIPESHUB_AI_MODE HF_TOKEN LOCAL_LLM_SLOTS LOCAL_LLM_CTX \
+              LOCAL_LLM_THREADS LOCAL_LLM_GID LOCAL_LLM_API_KEY_FILE LOCAL_LLM_MODEL_FILE LOCAL_LLM_MODELS_DIR \
+              LOCAL_LLM_MEMORY_LIMIT; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -202,6 +204,10 @@ ENGINES_ENV_CHANGED=false
 ENGINES_BUILT=""
 ENGINES_PULLED=""
 CLI_VERSION=""
+CLI_AI_MODE=""
+CLI_MODEL_URL=""
+CLI_MODEL_KEY_FILE=""
+CLI_MODEL_KEY=""
 
 # ── CLI argument parsing ──────────────────────────────────────────────────────
 usage() {
@@ -260,6 +266,22 @@ Options:
                        changes nothing. Exits 0 ready, 1 not ready, 2 when the app could not be
                        asked. --enable-engines, an install and --upgrade run it at the end while
                        engines are on
+      --ai-mode MODE   Hold the install to an AI mode: cpu, gpu_small or gpu_large (every model call stays on this
+                       network; an admin cannot pick a cloud model), or cloud (the admin's choice, the default).
+                       It is a floor: it replaces Cloud, but an org that has already saved a Private mode keeps it.
+                       cpu also starts a local chat model (llama.cpp, profile local-ai) and downloads its weights
+                       (about 5.2 GB; set HF_TOKEN after accepting the Gemma terms on Hugging Face). Then add it in
+                       Workspace -> AI Models as an OpenAI-compatible model at http://local-llm:8080/v1, declared
+                       local. gpu_small and gpu_large expect your own GPU model server on this network. Later
+                       runs (--reconfigure, --upgrade) keep the mode and its settings; only --ai-mode changes them.
+                       Run without sudo, the key's group must be one only you are in (or set LOCAL_LLM_GID)
+      --model-url URL  With --ai-mode: the model server on another machine of this private network
+                       (deployment/model-server), e.g. http://10.0.0.5:8080/v1. A public address or name is refused,
+                       and so are user info and numbers not written as four plain decimals. Needs python3
+                       No local model server is started on this host
+      --model-key-file PATH
+                       With --model-url: the file holding that server's key (written by install-model-server.sh;
+                       absolute, or relative to this directory)
       --stop           Stop the running stack (data preserved)
       --uninstall      Stop and remove ALL data volumes (irreversible)
       --delete-postgres  With --uninstall: also delete the PostgreSQL data volume. Without it, --yes keeps that volume and an
@@ -327,6 +349,9 @@ while [[ $# -gt 0 ]]; do
         [[ "$CLAUDE_CODE_BINARY" == /* ]] || CLAUDE_CODE_BINARY="${INVOKED_DIR}/${CLAUDE_CODE_BINARY}"
       fi ;;
     --doctor)            FLAG_DOCTOR=true ;;
+    --ai-mode)           [[ $# -lt 2 || -z "$2" ]] && die "--ai-mode requires a mode (cpu, gpu_small, gpu_large or cloud)"; CLI_AI_MODE="$2"; shift ;;
+    --model-url)         [[ $# -lt 2 ]] && die "--model-url requires the model server's URL"; CLI_MODEL_URL="$2"; shift ;;
+    --model-key-file)    [[ $# -lt 2 ]] && die "--model-key-file requires a file"; CLI_MODEL_KEY_FILE="$2"; shift ;;
     --stop)              FLAG_STOP=true ;;
     --uninstall)         FLAG_UNINSTALL=true ;;
     --delete-postgres)   FLAG_DELETE_POSTGRES=true ;;
@@ -335,6 +360,11 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+case "$CLI_AI_MODE" in
+  ""|cpu|gpu_small|gpu_large|cloud) ;;
+  *) die "--ai-mode must be cpu, gpu_small, gpu_large or cloud, not '${CLI_AI_MODE}'" ;;
+esac
 
 if [[ -n "$OFFLINE_BUNDLE" ]]; then
   $FLAG_BUILD && die "--offline-bundle loads release images; it cannot be combined with --build."
@@ -527,7 +557,7 @@ agent_harness_requested() { # -> true|false
 # to it). An image without the label predates the sandbox broker: this installer then sets it up as the upstream
 # installer did (SANDBOX_MODE=docker, no broker), so a release image that is not published yet breaks nothing.
 APP_IMAGE_CAPABILITIES_LABEL="ai.pipeshub.capabilities"
-APP_IMAGE_CAPABILITIES_ALL="sandbox-broker,secret-key-file,agent-harness,engine-build-files"
+APP_IMAGE_CAPABILITIES_ALL="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode"
 
 # -> the label's list; "none" when the image has no label; "unknown" when neither the local copy nor the registry can
 # be read (an image not pulled yet with no registry access, or no buildx): this release's own list is assumed then.
@@ -766,6 +796,125 @@ optional_env_line() {
   fi
 }
 
+# Whether an address may serve a Private AI mode's model to another machine: RFC 1918, carrier-grade NAT (100.64/10)
+# or IPv6 unique-local (fc00::/7), written plainly (IPv4 as four decimal numbers without leading zeros, no IPv6 zone).
+# Loopback and link-local cannot be reached from another machine, a cloud metadata address never serves a model, and
+# anything public would leave the network. install.sh and model-server/install-model-server.sh hold the same copy.
+private_model_address() {
+  python3 -I -c '
+import ipaddress, re, sys
+text = sys.argv[1]
+try:
+    ip = ipaddress.ip_address(text)
+except ValueError:
+    sys.exit(1)
+if ip.version == 4 and not re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}", text):
+    sys.exit(1)
+if ip.version == 6:
+    if getattr(ip, "scope_id", None):
+        sys.exit(1)
+    ip = ip.ipv4_mapped or ip
+private = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "100.64.0.0/10", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")]
+metadata = {ipaddress.ip_address(a) for a in ("100.100.100.200", "fd00:ec2::254")}
+sys.exit(0 if ip not in metadata and any(ip.version == n.version and ip in n for n in private) else 1)
+' "$1" 2>/dev/null
+}
+
+# Whether group $1 may read the model server's key: this user is in it, no other account is (as a member or by its
+# primary group), and it is no common group. A group that cannot be looked up counts as shared.
+# shortcut: accounts a directory service does not list (getent passwd) are not seen; ask for sudo if that matters.
+group_is_only_mine() {
+  local gid="$1" me line m accounts
+  me="$(id -un)" || return 1
+  [[ " $(id -G) " == *" ${gid} "* ]] || return 1
+  line="$(getent group "$gid" 2>/dev/null)" || return 1
+  case "${line%%:*}" in ""|users|staff|wheel|admin|adm|sudo|docker|everyone) return 1 ;; esac
+  for m in $(printf '%s' "${line##*:}" | tr ',' ' '); do [[ "$m" == "$me" ]] || return 1; done
+  accounts="$(getent passwd 2>/dev/null)" || return 1
+  printf '%s\n' "$accounts" | awk -F: -v g="$gid" -v me="$me" '$4 == g && $1 != me { o = 1 } END { exit !o }' && return 1
+  return 0
+}
+
+# Every address a host name resolves to here, one per line (nothing when it does not resolve).
+resolve_model_host() {
+  if command -v getent >/dev/null 2>&1; then getent ahosts "$1" 2>/dev/null | awk '{print $1}' | sort -u
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import socket,sys
+try: print("\n".join(sorted({a[4][0] for a in socket.getaddrinfo(sys.argv[1], None)})))
+except OSError: pass' "$1"
+  fi
+}
+
+# Why the model server URL is refused (printed), or nothing (status 0). URL parsers disagree on user info, backslashes,
+# percent-encoding and numbers not written as four plain decimals, so those are refused; the host is then read with
+# python3's urllib.parse. A name is resolved here, and every address it has must be private. The app checks the address
+# again whenever it connects; this catches a wrong URL before anything is written.
+model_url_refusal() {
+  local url="$1" host addrs a
+  host="$(python3 -I -c '
+import re, sys
+from urllib.parse import urlsplit
+def refuse(why):
+    print(why)
+    sys.exit(1)
+url = sys.argv[1]
+if not re.fullmatch(r"[\x21-\x7e]+", url) or "\\" in url or "@" in url:
+    refuse("it may hold only printable ASCII, with no space, backslash or @ (no user name or password)")
+authority = re.match(r"(?i)https?://([^/?#]*)", url)
+if authority is None:
+    refuse("it must start with http:// or https://")
+if not authority.group(1) or "%" in authority.group(1):
+    refuse("its host must be written out, with no percent-encoding or zone")
+try:
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    parts.port
+except ValueError:
+    refuse("its host or port does not parse")
+host = host[:-1] if host.endswith(".") else host
+if ":" not in host:
+    if re.fullmatch(r"0x[0-9a-f]*|[0-9]+", host.split(".")[-1]) \
+            and not re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}", host):
+        refuse("write its address as four decimal numbers without leading zeros")
+    if not re.fullmatch(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*", host):
+        refuse("it names no valid host")
+print(host)
+' "$url" 2>/dev/null)" || { echo "${host:-it could not be checked: python3 is needed on this host}"; return 1; }
+  if [[ "$host" == *:* || "$host" =~ ^[0-9.]+$ ]]; then
+    addrs="$host"
+  else
+    addrs="$(resolve_model_host "$host")"
+    [[ -n "$addrs" ]] || { echo "${host} does not resolve on this host, so its address cannot be checked; use its private IP"; return 1; }
+  fi
+  for a in $addrs; do
+    private_model_address "$a" || { echo "${host} is not on a private network (${a}); the model server must be reached on a private address"; return 1; }
+  done
+  return 0
+}
+
+# Whether a value can be saved in .env as written. The installer sources .env with Bash and Compose reads it as an env
+# file; unquoted, both read these characters literally. No quoting reads the same in both (Compose escapes a quote
+# inside single quotes, Bash cannot; Compose interpolates $ unquoted and in double quotes), so any other is refused.
+ENV_STORABLE_HINT="it holds a character that cannot be saved in .env as written (only letters, digits and . _ : / ? = % + , @ [ ] - are read the same by this installer and by Compose)"
+env_value_storable() { local re='^[][A-Za-z0-9._:/?=%+,@-]*$'; [[ "$1" =~ $re ]]; }
+
+# The bundled server's key file, as Compose mounts it: LOCAL_LLM_API_KEY_FILE, read from this directory (the project's)
+# when relative.
+local_llm_key_file() {
+  local f="${LOCAL_LLM_API_KEY_FILE:-./local-ai/api-key}"
+  [[ "$f" == /* ]] || f="${SCRIPT_DIR}/${f#./}"
+  printf '%s' "$f"
+}
+# What the bundled server's key file held when its container was last removed to be created again (cksum).
+LOCAL_LLM_KEY_STARTED="${SCRIPT_DIR}/local-ai/.key-started"
+
+# Whether this install runs its own model server (profile local-ai) rather than one on another machine.
+ai_mode_uses_bundled_server() {
+  local url="$CLI_MODEL_URL"
+  [[ -z "$url" && -z "$CLI_AI_MODE" ]] && url="$(_unquote "$(_saved_env_val PIPESHUB_LOCAL_LLM_URL)")"
+  [[ -z "$url" || "$url" == "http://local-llm:8080/v1" ]]
+}
+
 # The opt-in PostgreSQL profiles are not derived from a selector: keep the ones already set (in the shell or in the saved .env), and
 # postgres and postgres-migrate whenever the document-store override is in use, since it depends on services of both.
 # postgres-metrics is on wherever PostgreSQL runs (the postgres profile, or either PostgreSQL override) unless PIPESHUB_PG_METRICS=off.
@@ -776,12 +925,195 @@ opt_in_profiles() {
       echo "$o"
     fi
   done
+  # The bundled local model server runs while the install is held to cpu (--ai-mode cpu).
+  if [[ "$(ai_mode_floor)" == cpu ]] && ai_mode_uses_bundled_server; then echo "local-ai"; fi
   [[ "${PG_METRICS_CHOICE:-}" == off ]] && return 0
   if [[ ",${have}," == *,postgres,* || ",${have}," == *,postgres-metrics,* \
      || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* \
      || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-only.yml* ]]; then
     echo postgres-metrics
   fi
+}
+
+# The AI mode the install is held to (blank: none, the admin's choice): this run's --ai-mode, else the one saved in .env.
+# Read from the flag, not PIPESHUB_AI_MODE: the saved .env is loaded over the shell's variables.
+ai_mode_floor() {
+  case "$CLI_AI_MODE" in
+    "") _unquote "$(_saved_env_val PIPESHUB_AI_MODE)" ;;
+    cloud) ;;
+    *) printf '%s' "$CLI_AI_MODE" ;;
+  esac
+}
+
+# --model-url is checked before anything is written.
+if [[ -n "$CLI_MODEL_URL" || -n "$CLI_MODEL_KEY_FILE" ]]; then
+  case "$CLI_AI_MODE" in cpu|gpu_small|gpu_large) ;; *) die "--model-url needs --ai-mode cpu, gpu_small or gpu_large" ;; esac
+  [[ -n "$CLI_MODEL_URL" ]] || die "--model-key-file needs --model-url"
+  [[ -n "$CLI_MODEL_KEY_FILE" ]] || die "--model-url needs --model-key-file (the key install-model-server.sh wrote)"
+  [[ -r "$CLI_MODEL_KEY_FILE" && -s "$CLI_MODEL_KEY_FILE" ]] || die "cannot read the model key file ${CLI_MODEL_KEY_FILE}"
+  CLI_MODEL_KEY_FILE="$(cd "$(dirname "$CLI_MODEL_KEY_FILE")" && pwd)/$(basename "$CLI_MODEL_KEY_FILE")"
+  _refusal="$(model_url_refusal "$CLI_MODEL_URL")" || die "refusing --model-url ${CLI_MODEL_URL}: ${_refusal}"
+  env_value_storable "$CLI_MODEL_URL" || die "refusing --model-url ${CLI_MODEL_URL}: ${ENV_STORABLE_HINT}"
+  # The app sends the file's first line, as the key the server reads from its own copy. Read once: the value checked
+  # here is the one saved, whatever happens to the file meanwhile.
+  CLI_MODEL_KEY="$(head -n 1 "$CLI_MODEL_KEY_FILE" | tr -d '\r\n')"
+  [[ -n "$CLI_MODEL_KEY" ]] || die "refusing ${CLI_MODEL_KEY_FILE}: it holds no key on its first line, which is the key the app sends"
+  env_value_storable "$CLI_MODEL_KEY" || die "refusing the key in ${CLI_MODEL_KEY_FILE}: ${ENV_STORABLE_HINT}"
+fi
+
+# Write the AI mode's settings to .env (--ai-mode). cpu also gets the bundled model server: its key (only the app and
+# the server hold it), its size, and its weights, which are downloaded and checked against their pinned checksum.
+# The local model server's own user and group: not a login user's, so no user's `pkill` can stop it.
+LOCAL_LLM_SERVER_UID=10001
+# The bundled server's weights and both slots' KV cache, held in memory (it gets no swap). Measured for Gemma 4 E4B
+# Q4_0 with 2 x 8K slots, both near full: 5.6 GiB of anonymous memory.
+LOCAL_LLM_RESIDENT_MB=6144
+# -> the MB the bundled server holds for this model file. The 26B weights alone are 14,439,363,584 bytes (13,771 MiB).
+# shortcut: the 26B floor is its weights plus 2.6 GiB for the KV cache and buffers, not measured; measure it as E4B's was.
+local_llm_resident_mb() {
+  case "$1" in
+    gemma-4-26B_q4_0-it.gguf) echo 16384 ;;
+    *) echo "$LOCAL_LLM_RESIDENT_MB" ;;
+  esac
+}
+
+# Writes KEY=VALUE to .env and to the shell's copy: .env was sourced with `set -a`, and Compose prefers the exported
+# value to --env-file's, so a changed setting written to .env alone would not reach this launch.
+ai_mode_set_env() { # args: key value
+  printf -v "$1" '%s' "$2"
+  export "${1?}"
+  persist_env_var "$1" "$2"
+}
+
+apply_ai_mode() {
+  local mode="$CLI_AI_MODE" url="$CLI_MODEL_URL" key threads cpus key_file gid
+  if [[ -z "$mode" ]]; then
+    # No --ai-mode: the mode this install was given is applied again, with the model server it was given.
+    mode="$(ai_mode_floor)"
+    [[ -n "$mode" ]] || return 0
+    url="$(_unquote "$(_saved_env_val PIPESHUB_LOCAL_LLM_URL)")"
+    [[ "${url%/}" == "http://local-llm:8080/v1" ]] && url=""
+    # A saved URL gets the check --model-url gets (a hand edit of .env could point it anywhere), before any request.
+    # Cloud uses no model server: its stale URL is blanked below, as it always was.
+    if [[ -n "$url" && "$mode" != cloud ]]; then
+      local refusal
+      refusal="$(model_url_refusal "$url")" || die "refusing the saved PIPESHUB_LOCAL_LLM_URL ${url}: ${refusal}"
+      env_value_storable "$url" || die "refusing the saved PIPESHUB_LOCAL_LLM_URL ${url}: ${ENV_STORABLE_HINT}"
+    fi
+  fi
+  # An image from before the Private AI modes ignores the floor and calls any model: such a mode is not applied or
+  # reported on it (a cached image under --no-pull included). Cloud needs nothing of the image.
+  if [[ "$mode" != cloud ]] && ! image_can ai-mode "$(app_image_capabilities)"; then
+    die "${APP_IMAGE_REPO}:${IMAGE_TAG:-latest} predates the Private AI modes, so it would not hold model calls to local \
+models. Use a release that has them (without --no-pull, a cached image is refreshed), or --ai-mode cloud. For a mirror \
+whose image labels cannot be read, set PIPESHUB_IMAGE_CAPABILITIES."
+  fi
+  # The bundled server reads its key with this group: checked before anything is written.
+  if [[ "$mode" == cpu && -z "$url" ]]; then
+    # The key lives in a 0600 file the server reads as a Compose file secret (a read-only service takes no other kind),
+    # and in .env for the app. An existing key is kept: the file's, else the one an earlier install put in .env.
+    key_file="$(local_llm_key_file)"
+    key=""
+    [[ -s "$key_file" ]] && key="$(head -n 1 "$key_file" | tr -d '\r\n')"
+    [[ -n "$key" ]] || key="$(_unquote "$(_saved_env_val LOCAL_LLM_API_KEY)")"
+    env_value_storable "$key" || die "The local model's key (${key_file}, else LOCAL_LLM_API_KEY in .env): ${ENV_STORABLE_HINT}"
+    # The model directory and key file this launch uses are saved below, so a run without them in the shell uses the
+    # same ones. Compose reads a bare directory name as a named volume: it is saved ./NAME, the directory it means.
+    case "${LOCAL_LLM_MODELS_DIR:-/}" in /*|./*|../*) ;; *) LOCAL_LLM_MODELS_DIR="./${LOCAL_LLM_MODELS_DIR}" ;; esac
+    local v
+    for v in LOCAL_LLM_MODELS_DIR LOCAL_LLM_API_KEY_FILE; do
+      env_value_storable "${!v:-}" || die "${v} (${!v}): ${ENV_STORABLE_HINT}"
+    done
+    if [[ "$(id -u)" == 0 ]]; then
+      gid="$LOCAL_LLM_SERVER_UID"
+    else
+      gid="${LOCAL_LLM_GID:-$(id -g)}"
+      group_is_only_mine "$gid" || die "The local model's key would be readable by group ${gid}, which other accounts share, \
+which you are not in, or which cannot be checked. Re-run with sudo (the key then belongs to the model server's own \
+user, 0600), or set LOCAL_LLM_GID to a group only you are in."
+    fi
+    # No swap: a limit below what the server holds restarts it in a loop, and a host smaller than the limit takes
+    # memory from the other services or kills them. A size this cannot read is refused, so the floor always holds.
+    local limit_mb floor_mb model_file="${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"
+    floor_mb="$(local_llm_resident_mb "$model_file")"
+    limit_mb="$(_parse_mem_mb "${LOCAL_LLM_MEMORY_LIMIT:-12G}")" || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT}) \
+is not a size Compose reads (a number, then optionally b, k, m, g, t or p, with or without i and b, such as 12G or \
+12GiB). Fix it in .env or unset it (default 12G)."
+    if [[ "$limit_mb" == 0 ]]; then
+      # Compose reads 0 as no limit: nothing can restart the server for its size, but its memory may be swapped out.
+      warn "LOCAL_LLM_MEMORY_LIMIT=${LOCAL_LLM_MEMORY_LIMIT} sets no memory limit on the local model, so its weights \
+may be swapped out and answers slow to a crawl. Set a size (default 12G) to keep it in memory."
+    else
+      (( limit_mb >= floor_mb )) || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT:-12G}) is below the \
+${floor_mb} MB ${model_file} holds in memory (it gets no swap). Raise it in .env, or unset it (default 12G) for the default model."
+      (( ${TOTAL_RAM_MB:-0} == 0 || TOTAL_RAM_MB >= limit_mb )) || die "This machine has ${TOTAL_RAM_MB} MB of RAM, less \
+than the local model's LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT:-12G}), which it keeps in memory with no swap. \
+Use a larger machine, or run the model on its own machine (deployment/model-server, --model-url)."
+    fi
+  fi
+  ai_mode_set_env PIPESHUB_AI_MODE "$(ai_mode_floor)"
+  if [[ "$mode" == cloud ]]; then
+    ai_mode_set_env PIPESHUB_LOCAL_LLM_URL ""
+    success "AI mode: cloud (the admin chooses the models)"
+    return 0
+  fi
+  # Turned on by --ai-mode; applying the saved mode again keeps whatever the admin set since.
+  [[ -n "$CLI_AI_MODE" ]] && ai_mode_set_env PIPESHUB_PRIVATE_AI_MODES true
+  if [[ -n "$url" ]]; then
+    # The app sends this key to that URL alone; .env is 0600. Without --model-key-file the saved key stays.
+    ai_mode_set_env PIPESHUB_LOCAL_LLM_URL "$url"
+    [[ -n "$CLI_MODEL_KEY" ]] && ai_mode_set_env LOCAL_LLM_API_KEY "$CLI_MODEL_KEY"
+    local root="${url%/}"; root="${root%/v1}"
+    if curl -fsS --max-time 5 "${root}/health" >/dev/null 2>&1; then
+      success "The model server at ${url} answers its health check"
+    else
+      warn "The model server at ${url} does not answer yet (firewall, or still loading); the app retries."
+    fi
+    success "AI mode: ${mode}, with the model server at ${url} (add it in Workspace -> AI Models as an OpenAI-compatible model at that URL, declared local)"
+    return 0
+  fi
+  if [[ "$mode" != cpu ]]; then
+    ai_mode_set_env PIPESHUB_LOCAL_LLM_URL ""
+    success "AI mode: ${mode}. Add your GPU model server in Workspace -> AI Models, declared local."
+    return 0
+  fi
+  [[ -n "$key" ]] || key="$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  mkdir -p "$(dirname "$key_file")"
+  (umask 077 && printf '%s\n' "$key" > "$key_file")
+  # The server runs as its own user (LOCAL_LLM_SERVER_UID), never a login user, whose shell could signal it. As root
+  # the key file goes to that user, 0600; otherwise it stays the installer's, 0640, readable by a group only the
+  # installer is in (checked above), which the server runs with.
+  if [[ "$(id -u)" == 0 ]]; then
+    chown "${LOCAL_LLM_SERVER_UID}:${gid}" "$key_file"
+    chmod 600 "$key_file"
+  else
+    chgrp "$gid" "$key_file" || die "Cannot give the local model's key file to group ${gid}."
+    chmod 640 "$key_file"
+  fi
+  ai_mode_set_env LOCAL_LLM_GID "$gid"
+  cpus="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)"
+  threads=$(( cpus > 16 ? 16 : cpus ))
+  ai_mode_set_env LOCAL_LLM_API_KEY "$key"
+  ai_mode_set_env PIPESHUB_LOCAL_LLM_URL "http://local-llm:8080/v1"
+  ai_mode_set_env LOCAL_LLM_MODEL_FILE "${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"
+  ai_mode_set_env LOCAL_LLM_SLOTS "${LOCAL_LLM_SLOTS:-2}"
+  ai_mode_set_env LOCAL_LLM_CTX "${LOCAL_LLM_CTX:-16384}"
+  ai_mode_set_env LOCAL_LLM_THREADS "${LOCAL_LLM_THREADS:-$threads}"
+  [[ -n "${LOCAL_LLM_MODELS_DIR:-}" ]] && ai_mode_set_env LOCAL_LLM_MODELS_DIR "$LOCAL_LLM_MODELS_DIR"
+  [[ -n "${LOCAL_LLM_API_KEY_FILE:-}" ]] && ai_mode_set_env LOCAL_LLM_API_KEY_FILE "$LOCAL_LLM_API_KEY_FILE"
+  # The limit accepted above, kept for later runs and for a plain `docker compose up`; without the space Compose allows
+  # before the unit ("12 G"), which would break the .env this script sources.
+  [[ -n "${LOCAL_LLM_MEMORY_LIMIT:-}" ]] && ai_mode_set_env LOCAL_LLM_MEMORY_LIMIT "${LOCAL_LLM_MEMORY_LIMIT// /}"
+  # The helper does not read .env: it is given the directory Compose mounts, in the printed command and the download.
+  local models_dir="${LOCAL_LLM_MODELS_DIR:-./local-ai/models}"
+  if $FLAG_PRINT_ENV_ONLY; then
+    info "Download the local model before starting: ${SCRIPT_DIR}/scripts/local-ai-model.sh $(printf '%q' "$models_dir") ${LOCAL_LLM_MODEL_FILE}"
+  else
+    # The server runs as its own user (10001): the weights must be readable by it, whatever this shell's umask.
+    (umask 022 && "${SCRIPT_DIR}/scripts/local-ai-model.sh" "$models_dir" \
+      "$LOCAL_LLM_MODEL_FILE") || die "The local model could not be downloaded or checked; see above. Run the install again when it can be."
+  fi
+  success "AI mode: cpu, with a local chat model at http://local-llm:8080/v1 (add it in Workspace -> AI Models, declared local)"
 }
 
 # Derive the COMPOSE_PROFILES that the *currently configured* services require,
@@ -2471,6 +2803,11 @@ if $FLAG_DOCTOR; then
   exit "$_doctor_rc"
 fi
 
+# Every profile of the Compose files: --stop and --uninstall enable them all, or a service of a profile left out (the
+# bundled model server, the sandbox broker, web search) keeps running and holding its memory, since Compose skips a
+# disabled profile's services in `down` and in orphan removal. installer_test.sh checks it against the files.
+ALL_COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,sandbox-broker,postgres,postgres-migrate,postgres-metrics,search-searxng,fetch-crawl4ai,local-ai"
+
 if $FLAG_STOP; then
   header "Stopping PipesHub"
   if [[ -f "$ENV_FILE" ]]; then set -a; . "$ENV_FILE"; set +a; fi
@@ -2482,7 +2819,7 @@ if $FLAG_STOP; then
   # profile stays attached to the network and blocks its removal
   # ("Resource is still in use"). --remove-orphans clears containers left by a
   # previously-active profile too.
-  export COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,postgres,postgres-migrate,postgres-metrics"
+  export COMPOSE_PROFILES="$ALL_COMPOSE_PROFILES"
   docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" down --remove-orphans
   success "PipesHub stopped (project ${PROJECT_NAME}). Data volumes are preserved."
   info "To start again: ./install.sh"
@@ -2505,7 +2842,7 @@ if $FLAG_UNINSTALL; then
   # profile was active for this deployment.  Without this, volumes from a
   # previously-used profile (e.g. arango_data after switching to neo4j) would
   # be silently left behind.
-  export COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,postgres,postgres-migrate,postgres-metrics"
+  export COMPOSE_PROFILES="$ALL_COMPOSE_PROFILES"
   # `down -v` with the postgres profile would delete the database with everything else: keep it unless asked.
   _keep_pg=false
   _pg_vol=""
@@ -3430,6 +3767,19 @@ if ! ${SKIP_WIZARD:-false}; then
   # model endpoints reach internal addresses again without anyone noticing.
   PIPESHUB_BLOCK_PRIVATE_ADDRESSES="$(get_existing_val PIPESHUB_BLOCK_PRIVATE_ADDRESSES "${PIPESHUB_BLOCK_PRIVATE_ADDRESSES:-}")"
 
+  # And every Private AI mode setting --ai-mode wrote or the admin set since: the mode and its switch, and the model
+  # server's URL, key, key file, group and size. Saved values only, so that changing the mode takes --ai-mode;
+  # apply_ai_mode applies it again.
+  AI_MODE_ENV_LINES=""
+  for _k in PIPESHUB_AI_MODE PIPESHUB_PRIVATE_AI_MODES PIPESHUB_LOCAL_LLM_URL LOCAL_LLM_API_KEY LOCAL_LLM_API_KEY_FILE \
+            LOCAL_LLM_GID LOCAL_LLM_MODEL_FILE LOCAL_LLM_MODELS_DIR LOCAL_LLM_SLOTS LOCAL_LLM_CTX LOCAL_LLM_THREADS \
+            LOCAL_LLM_MEMORY_LIMIT; do
+    if [[ -f "$ENV_FILE" ]] && grep -qE "^${_k}=" "$ENV_FILE"; then
+      AI_MODE_ENV_LINES="${AI_MODE_ENV_LINES}${_k}=$(get_existing_val "$_k" "")"$'\n'
+    fi
+  done
+  [[ -n "$AI_MODE_ENV_LINES" ]] && AI_MODE_ENV_LINES="# ── Private AI mode (install.sh --ai-mode) ──"$'\n'"${AI_MODE_ENV_LINES}"
+
   # App container memory. An explicit APP_MEMORY_LIMIT always wins -- from the
   # environment for scripted installs, or from an existing .env so
   # --reconfigure never silently resizes a tuned deployment. Only a fresh
@@ -3654,6 +4004,8 @@ $(optional_env_line APP_MEMSWAP_LIMIT "$APP_MEMSWAP_LIMIT" "16G")
 # AI model endpoints on private or internal addresses are then refused.
 $(optional_env_line PIPESHUB_BLOCK_PRIVATE_ADDRESSES "$PIPESHUB_BLOCK_PRIVATE_ADDRESSES" "true")
 
+${AI_MODE_ENV_LINES}
+
 # ── Qdrant ───────────────────────────────────────────────────────────────────
 QDRANT_API_KEY=${QDRANT_API_KEY}
 # Qdrant's container memory limit, also given to the app for the Services page
@@ -3704,6 +4056,10 @@ PIPESHUB_SIGNED_URL_CACHE_SECONDS=0
 # arguments together) before it is stopped as a runaway. Blank keeps the
 # built-in 1000000; 0 removes the limit.
 PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS=
+# Model turns one agent chat may take before it answers (deep research has its
+# own cap). Blank keeps the built-in 15 and 30; at most 200.
+PIPESHUB_AGENT_MAX_TURNS=
+PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH=
 
 # ── Agent harness ────────────────────────────────────────────────────────────
 # The agent harness (Beta) and its switch (ADR-OPS-06), on by default: true starts the worker and its gateways,
@@ -3821,16 +4177,42 @@ PROJECT_NAME="$_project_name"
 # Docker requires memswap_limit >= memory (or -1 for unlimited swap); if a user
 # raises APP_MEMORY_LIMIT without also raising APP_MEMSWAP_LIMIT, that would
 # otherwise only surface as a cryptic Docker error at container start. Only
-# checked for the G/M-suffixed forms documented in env.template — anything
-# else (e.g. -1, plain byte counts) is left to Docker's own validation.
+# checked for sizes _parse_mem_mb reads — anything else (e.g. -1) is left to
+# Docker's own validation.
+# Whole MiB in a size as Compose reads it (go-units RAMInBytes): a decimal number (a fraction or exponent allowed), an
+# optional space, then optionally b, or k, m, g, t or p followed by nothing, b or ib, in any case; binary multiples; a
+# bare number is bytes. 0 means no limit and prints 0; any other size under 1 MiB prints 1. Status 1 for anything
+# Compose refuses: no number, a negative one, another suffix, or more bytes than fit in 64 bits.
+# shortcut: hexadecimal floats (0x1p4g), which Go also parses, are refused; nobody writes a memory size so.
 _parse_mem_mb() {
-  [[ "$1" =~ ^([0-9]+)[gG]$ ]] && { echo $(( ${BASH_REMATCH[1]} * 1024 )); return; }
-  [[ "$1" =~ ^([0-9]+)[mM]$ ]] && { echo "${BASH_REMATCH[1]}"; return; }
-  return 1
+  local v="$1" num sfx mul
+  [[ "$v" == *[0-9.\ ]* ]] || return 1
+  sfx="${v##*[0-9. ]}"
+  num="${v%"$sfx"}"
+  [[ "$num" == *" " ]] && num="${num% }"
+  [[ "$num" =~ ^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$ ]] || return 1
+  sfx="$(printf '%s' "$sfx" | tr 'A-Z' 'a-z')"
+  case "$sfx" in
+    ""|b) mul=1 ;;
+    k|kb|kib) mul=1024 ;;
+    m|mb|mib) mul=1048576 ;;
+    g|gb|gib) mul=1073741824 ;;
+    t|tb|tib) mul=1099511627776 ;;
+    p|pb|pib) mul=1125899906842624 ;;
+    *) return 1 ;;
+  esac
+  awk -v n="$num" -v m="$mul" 'BEGIN {
+    b = n * m
+    if (b < 0 || b > 9223372036854775808) exit 1
+    b = int(b); mib = int(b / 1048576)
+    if (mib == 0 && b > 0) mib = 1
+    printf "%.0f\n", mib
+  }'
 }
 _app_mem_mb="$(_parse_mem_mb "${APP_MEMORY_LIMIT:-10G}")" || _app_mem_mb=""
 _app_memswap_mb="$(_parse_mem_mb "${APP_MEMSWAP_LIMIT:-16G}")" || _app_memswap_mb=""
-if [[ -n "$_app_mem_mb" && -n "$_app_memswap_mb" ]] && (( _app_memswap_mb < _app_mem_mb )); then
+# 0 is Docker's "not set" (no swap limit of its own): only a positive swap limit is compared.
+if [[ -n "$_app_mem_mb" && -n "$_app_memswap_mb" ]] && (( _app_memswap_mb != 0 && _app_memswap_mb < _app_mem_mb )); then
   die "APP_MEMSWAP_LIMIT (${APP_MEMSWAP_LIMIT:-16G}) must be >= APP_MEMORY_LIMIT (${APP_MEMORY_LIMIT:-10G}). Raise APP_MEMSWAP_LIMIT in .env (or raise both together) before launching."
 fi
 # Resolve APP_PORT from .env when wizard was skipped (upgrade / reuse)
@@ -4040,6 +4422,7 @@ if [[ "$DATA_STORE" == "neo4j" ]]; then
   fi
 fi
 
+apply_ai_mode
 # Repair COMPOSE_PROFILES if it disagrees with the configured services. Without
 # this, reusing an .env written by an older installer (or hand-edited) can start
 # the app while leaving its graph DB / broker container down, so the health
@@ -5201,6 +5584,33 @@ _USE_BUILD=false
 _is_tty=false; [[ -t 1 ]] && _is_tty=true
 _PROGRESS=(--progress "$(resolve_compose_progress "$_is_tty")")
 
+# The bundled model server, just before the start of a real launch (once the images are verified). Compose leaves a
+# running service of a profile that is no longer selected: a launch without the bundled server removes this project's
+# local-llm container if Docker still has one, so it does not keep the model in memory. Docker is asked, not the saved
+# profiles: a --print-env-only run or a --reconfigure drops local-ai from .env with the server still running, and a
+# removal that failed must be tried again on the next launch. llama.cpp reads its key once, at start, and Compose
+# recreates a container for a changed configuration, not for a changed secret file: a server not started with this
+# key file's contents is removed, so `up` creates it again.
+prepare_local_model_server() {
+  local key_sum existing
+  if [[ ",${COMPOSE_PROFILES:-}," != *",local-ai,"* ]]; then
+    # A failed lookup is tried as a removal, which says if it fails.
+    existing="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" --profile local-ai \
+      ps -a -q local-llm 2>/dev/null)" || existing=unknown
+    [[ -n "$existing" ]] || return 0
+    docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" --profile local-ai rm -f -s local-llm \
+      >/dev/null 2>&1 || warn "Could not remove the bundled model server (local-llm); remove it with docker compose rm -f -s local-llm."
+    return 0
+  fi
+  key_sum="$(cksum <"$(local_llm_key_file)" 2>/dev/null)"
+  [[ "$key_sum" != "$(cat "$LOCAL_LLM_KEY_STARTED" 2>/dev/null)" ]] || return 0
+  if docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" rm -f -s local-llm >/dev/null 2>&1; then
+    mkdir -p "$(dirname "$LOCAL_LLM_KEY_STARTED")" && (umask 077 && printf '%s\n' "$key_sum" >"$LOCAL_LLM_KEY_STARTED")
+  else
+    warn "Could not replace the bundled model server (local-llm) for its new key; run docker compose up -d --force-recreate local-llm."
+  fi
+}
+
 compose_up()        { docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d "$@"; }
 compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" logs --tail 30 2>&1 || true; }
 
@@ -5557,6 +5967,7 @@ if $_USE_BUILD; then
   persist_requested_image_source
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch build; fi
+  prepare_local_model_server
   if ! compose_up_with_mongo_heal "up --build" --build; then
     die "Fix the error above and re-run install.sh."
   fi
@@ -5609,6 +6020,7 @@ else
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch; fi
   info "Starting containers..."
+  prepare_local_model_server
   if ! compose_up_with_mongo_heal "up"; then
     die "Fix the error above and re-run install.sh."
   fi

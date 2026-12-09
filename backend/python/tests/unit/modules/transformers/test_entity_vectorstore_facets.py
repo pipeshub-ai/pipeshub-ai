@@ -95,7 +95,7 @@ class TestIndexes:
         db.create_index = create_index  # type: ignore[method-assign]
         await _store(db).ensure_collection()
         for facet in ("recordType", "itemType", "groupType"):
-            assert (f"metadata.{facet}", {"type": "keyword"}) in created
+            assert any(f == f"metadata.{facet}" and schema["type"] == "keyword" for f, schema in created)
 
 
 class TestPayloadOnlyWrites:

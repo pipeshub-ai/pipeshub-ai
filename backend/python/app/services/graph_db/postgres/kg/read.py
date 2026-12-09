@@ -16,6 +16,7 @@ a node is decided: the walk follows the hierarchy of each node, kg evaluates the
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -273,7 +274,8 @@ async def class_verdicts(tx: Tx, org: str, classes: dict[int, list[list[Any]]], 
 CLASS_CACHE_MAX = env_int("PG_KG_CLASS_CACHE_MAX", 300_000, lo=0)
 # A class document longer than this (characters of JSON) is parsed, and its index built, off the event loop: 2 MB (50,000 classes) took 0.5-1 s of the loop.
 PARSE_INLINE_MAX = 100_000
-CLASS_CACHE = METRICS_BACKEND.counter("pipeshub_kg_class_cache_total", "Connector class reads, by where their index came from (hit: kept for the epoch; miss: read and built), "
+CLASS_CACHE = METRICS_BACKEND.counter("pipeshub_kg_class_cache_total", "Connector class reads, by where their index came from (hit: kept for the epoch; shared: built by "
+                                       "a unit of the same epoch this one waited for; miss: read and built), "
                                        "and indexes built but not kept (stale: read across a write; full: larger than the cap)", ["result"])
 CLASS_CACHE_SIZE = METRICS_BACKEND.gauge("pipeshub_kg_class_cache_clauses", "Clauses of connector classes this process keeps, every connector", [])
 
@@ -287,12 +289,22 @@ class ClassIndex:
     covers the classes too: a class is content-addressed (``kg.w_classes_set`` refuses other content under a taken id, and ids come from a sequence), and a row is stamped
     with a class only by a write to kg.records, after or with the class itself. So a snapshot of an epoch holds every class a row of that epoch names."""
     n: int                                                     # classes of the connector
+    ids: frozenset[int]                                        # their ids: a row stamped with any other class is not judged by this index
     unvouched: frozenset[int]                                  # classes naming a literal kg cannot vouch for
     always: tuple[tuple[int, bool], ...]                       # (class, has @self) of the clauses with no literal but @self
     anchors: dict[Any, tuple[tuple[int, tuple, bool], ...]]
     by_id: dict[str, tuple[Any, ...]]                          # node id -> its literal sks (deleted ones too, as the read by id matches them)
     live: frozenset[Any]                                       # literal sks that are not deleted
     clauses: int                                               # what the cache counts against CLASS_CACHE_MAX
+
+
+@dataclass(frozen=True)
+class OverBound:
+    """A connector with at least ``n`` classes (:data:`CLASSES_AT` counts up to its bound and one more), kept for the epoch it was counted at, so that a request of that
+    epoch asks no count again. A class deleted at the same epoch (``kg.w_classes_delete``) can leave it over a bound its connector now meets: that connector's pages are
+    then decided window by window, as they were before the delete, until the next write moves the epoch."""
+    n: int
+    clauses: int = 0                                           # nothing for the cap to count but its place
 
 
 def index_classes(classes: Iterable[tuple[int, list[list[Any]]]], answers: dict[Any, tuple[str, bool]]) -> ClassIndex:
@@ -302,9 +314,10 @@ def index_classes(classes: Iterable[tuple[int, list[list[Any]]]], answers: dict[
     unvouched: set[int] = set()
     always: list[tuple[int, bool]] = []
     anchors: dict[Any, list[tuple[int, tuple, bool]]] = {}
-    n = clauses = 0
+    ids: set[int] = set()
+    clauses = 0
     for c, cl in classes:
-        n += 1
+        ids.add(c)
         clauses += len(cl)
         sets = [set(clause) for clause in cl]
         if any(not s <= seen for s in sets):
@@ -320,8 +333,20 @@ def index_classes(classes: Iterable[tuple[int, list[list[Any]]]], answers: dict[
     by_id: dict[str, list[Any]] = {}
     for sk, (i, _) in answers.items():
         by_id.setdefault(i, []).append(sk)
-    return ClassIndex(n=n, unvouched=frozenset(unvouched), always=tuple(always), anchors={k: tuple(v) for k, v in anchors.items()},
+    return ClassIndex(n=len(ids), ids=frozenset(ids), unvouched=frozenset(unvouched), always=tuple(always), anchors={k: tuple(v) for k, v in anchors.items()},
                       by_id={k: tuple(v) for k, v in by_id.items()}, live=frozenset(sk for sk, (_, gone) in answers.items() if not gone), clauses=clauses)
+
+
+def merge_index(a: ClassIndex, b: ClassIndex) -> ClassIndex:
+    """One index of the classes of ``a`` and of ``b`` (other classes, indexed against literal answers of the same epoch)."""
+    anchors = dict(a.anchors)
+    for lit, filed in b.anchors.items():
+        anchors[lit] = anchors.get(lit, ()) + filed
+    by_id = dict(a.by_id)
+    for i, sks in b.by_id.items():
+        by_id[i] = tuple(dict.fromkeys(by_id.get(i, ()) + sks))
+    return ClassIndex(n=a.n + b.n, ids=a.ids | b.ids, unvouched=a.unvouched | b.unvouched, always=a.always + b.always, anchors=anchors, by_id=by_id, live=a.live | b.live,
+                      clauses=a.clauses + b.clauses)
 
 
 def judge(ix: ClassIndex, granted: Collection[Any], *, by_sk: bool = False) -> tuple[set[int], set[int]]:
@@ -346,7 +371,7 @@ class EpochKept:
     """Values derived from an org's kg rows that a kg epoch covers (kg.records and kg.links, plus rows only written together with them), each kept for one epoch under its
     key, least recently used first. A value is kept only when every statement it was read from saw the epoch it is kept under; an older epoch's never replaces a newer one.
     Bounded by ``cap()`` in units of ``size`` (read at each keep, so a test or a setting can change it). Nothing that depends on a viewer, a grant, a membership or a
-    connector's state may be kept here: no write mark counts those (kg_0034)."""
+    connector's state may be kept here: no write mark counts those (kg_0034). Instances: :data:`CLASSES_KEPT` and :data:`ROOT_FACTS_KEPT`."""
 
     def __init__(self, cap: Callable[[], int], size: Callable[[Any], int], gauge: Any) -> None:  # noqa: ANN401
         self.by_key: OrderedDict[Hashable, tuple[int, Any]] = OrderedDict()
@@ -370,18 +395,20 @@ class EpochKept:
         self.by_key.move_to_end(key)
         return got[1]
 
-    def keep(self, key: Hashable, epoch: int, value: Any) -> bool:  # noqa: ANN401
+    def keep(self, key: Hashable, epoch: int, value: Any, *, evict: bool = True) -> bool:  # noqa: ANN401
         """Keep ``value`` (read at ``epoch``), evicting the least recently used. False when it is larger than the cap, or the cap is 0 (not kept). ``size`` must be positive,
-        or entries the cap cannot evict would pile up."""
+        or entries the cap cannot evict would pile up. ``evict=False``: kept only in the room left, never in place of another key's value."""
         with self._lock:
-            return self._keep(key, epoch, value)
+            return self._keep(key, epoch, value, evict=evict)
 
-    def _keep(self, key: Hashable, epoch: int, value: Any) -> bool:  # noqa: ANN401
+    def _keep(self, key: Hashable, epoch: int, value: Any, *, evict: bool = True) -> bool:  # noqa: ANN401
         got = self.by_key.get(key)
         if got is not None and got[0] > epoch:
             return True
         size, cap = self._size(value), self._cap()
         if cap <= 0 or size > cap:
+            return False
+        if not evict and self.used - (self._size(got[1]) if got is not None else 0) + size > cap:
             return False
         if got is not None:
             self._drop(key)
@@ -402,6 +429,22 @@ def _classes_kept() -> EpochKept:
 
 
 CLASSES_KEPT = _classes_kept()
+# What a root browse reads of kg's rows to judge the viewer's chain-tops (``grant_marks.RootFacts``: the rows behind the grants and their judges, the App's hidden rows), per
+# connector and epoch, up to this many entries in all: about 150 bytes each, so about 45 MB a process. Facts past the cap are read, not kept.
+ROOT_FACTS_MAX = env_int("PG_KG_ROOT_FACTS_MAX", 300_000, lo=0)
+ROOT_FACTS = METRICS_BACKEND.counter("pipeshub_kg_root_facts_total", "Root browses judged from kg's rows, by where the rows' facts came from (hit: all kept for the epoch; partial; "
+                                     "miss), facts read but not kept (full: past the cap), and kept facts a fresh read disagreed with (differ: PG_KG_ROOT_FACTS_VALIDATE)", ["result"])
+ROOT_FACTS_SIZE = METRICS_BACKEND.gauge("pipeshub_kg_root_facts_entries", "Root browse facts this process keeps, every connector", [])
+
+
+def _root_facts_kept() -> EpochKept:
+    return EpochKept(lambda: ROOT_FACTS_MAX, lambda f: max(f.size, 1), ROOT_FACTS_SIZE)
+
+
+ROOT_FACTS_KEPT = _root_facts_kept()
+# The newest epoch a root browse of each org has read in this process: facts are kept only from a second read at the same epoch, so a sync, whose every commit moves the
+# epoch, never pays for keeping facts no later browse can use.
+ROOT_SEEN: dict[str, int] = {}
 
 
 def _lines(doc: str) -> Iterator[tuple[int, list[list[Any]]]]:
@@ -418,13 +461,44 @@ def _index(doc: str, answers: dict[Any, tuple[str, bool]]) -> ClassIndex:
     return index_classes(_lines(doc), answers)
 
 
-async def connector_classes(tx: Tx, org: str, app_sk: int, bound: int, *, sorts_off_held: bool = False) -> ClassIndex | None:
-    """The index of the connector's classes at the epoch this unit reads: kept from an earlier unit of that epoch, or read (:data:`CLASSES_AT` and the literals they name)
-    and built. None when the connector has more than ``bound`` classes. ``sorts_off_held``: the caller's unit already reads with sorts off."""
+# The connector indexes this process is building now, per event loop, org, connector, bound and epoch: (set once the build has ended, its answer when every statement of it
+# saw that epoch). Concurrent pages of an epoch that found nothing kept each built the same index: four at once in a process read the classes four times and parsed them four
+# times (a connector of 49,000 classes: 0.5 s of CPU each, 1.2-1.8 s each together). A unit of the same epoch waits for that build and takes its answer instead.
+_BUILDING: dict[tuple[int, str, int, int, int], tuple[asyncio.Event, list[ClassIndex | None]]] = {}
+
+
+async def connector_classes(tx: Tx, org: str, app_sk: int, bound: int, *, sorts_off_held: bool = False, evict: bool = True) -> ClassIndex | None:
+    """The index of the connector's classes at the epoch this unit reads: kept from an earlier unit of that epoch, built by one this unit waited for, or read
+    (:data:`CLASSES_AT` and the literals they name) and built. None when the connector has more than ``bound`` classes (that count is kept for the epoch too: :class:`OverBound`).
+    ``sorts_off_held``: the caller's unit already reads with sorts off. ``evict=False`` (a warm-up): the index is kept only in the room the cache has left."""
     epoch = await tx.fetchval(EPOCH, org)
-    if (ix := CLASSES_KEPT.at((org, app_sk), epoch)) is not None:
+    # a count kept for a lower bound than this caller's says nothing of this one: read again
+    if (ix := CLASSES_KEPT.at((org, app_sk), epoch)) is not None and (ix.n > bound or not isinstance(ix, OverBound)):
         CLASS_CACHE.inc("hit")
         return None if ix.n > bound else ix
+    key = (id(asyncio.get_running_loop()), org, app_sk, bound, epoch)
+    if (flight := _BUILDING.get(key)) is not None:
+        # this unit's transaction is idle meanwhile: past SHARED_WAIT_S it builds the index itself
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(flight[0].wait(), SHARED_WAIT_S)
+        if flight[1]:
+            CLASS_CACHE.inc("shared")
+            # kept as this unit's own build would keep it: a warm-up keeps an index only in the room left, and a page that waited for it would otherwise leave it unkept
+            if (ix := flight[1][0]) is not None and CLASSES_KEPT.at((org, app_sk), epoch) is None and not CLASSES_KEPT.keep((org, app_sk), epoch, ix, evict=evict):
+                CLASS_CACHE.inc("full")
+            return ix
+    mine: tuple[asyncio.Event, list[ClassIndex | None]] = (asyncio.Event(), [])
+    _BUILDING.setdefault(key, mine)
+    try:
+        return await _build(tx, org, app_sk, bound, epoch, mine[1], sorts_off_held=sorts_off_held, evict=evict)
+    finally:
+        mine[0].set()                                          # built, or not (a failed read, a statement of another epoch): a waiter builds it itself
+        if _BUILDING.get(key) is mine:
+            del _BUILDING[key]
+
+
+async def _build(tx: Tx, org: str, app_sk: int, bound: int, epoch: int, out: list[ClassIndex | None], *, sorts_off_held: bool, evict: bool) -> ClassIndex | None:
+    """:func:`connector_classes` read and built in this unit, kept when every statement saw ``epoch``, and then also put in ``out`` for the units waiting for it."""
     CLASS_CACHE.inc("miss")
     # The connector's classes are read in the order of their index with sorts off (as the literals after them are), so the plan is that index whatever the statistics say:
     # with sorts on, statistics that put the organisation at a few classes made it a bitmap read of the organisation's classes, then a sort.
@@ -433,6 +507,9 @@ async def connector_classes(tx: Tx, org: str, app_sk: int, bound: int, *, sorts_
     try:
         got = await tx.fetchrow(CLASSES_AT, org, app_sk, bound + 1)
         if got["n"] > bound:
+            if got["epoch"] == epoch:                          # a count of this epoch's snapshot: a connector over the bound is not counted again until a write
+                CLASSES_KEPT.keep((org, app_sk), epoch, OverBound(got["n"]), evict=evict)
+                out.append(None)
             return None
         epochs.add(got["epoch"])
         doc = got["doc"]
@@ -448,8 +525,10 @@ async def connector_classes(tx: Tx, org: str, app_sk: int, bound: int, *, sorts_
     ix = await to_thread_in(None, _index, doc, answers) if len(doc) > PARSE_INLINE_MAX else _index(doc, answers)
     if epochs != {epoch}:
         CLASS_CACHE.inc("stale")                               # a statement saw a write the epoch read did not (read committed): used for this unit only
-    elif not CLASSES_KEPT.keep((org, app_sk), epoch, ix):
+        return ix
+    if not CLASSES_KEPT.keep((org, app_sk), epoch, ix, evict=evict):
         CLASS_CACHE.inc("full")
+    out.append(ix)                                             # handed over from the build itself, not only from the cache, which keeps nothing more once it is full
     return ix
 
 
@@ -526,7 +605,6 @@ async def decide(tx: Tx, org: str, ids: list[str], access: dict[str, Any]) -> De
 
 
 async def _read(tx: Tx, org: str, ids: list[str], access: dict[str, Any]) -> tuple[Decision, list[dict[str, Any]]]:
-    await tx.fetchval(PROFILE)
     d = await decide(tx, org, ids, access)
     return d, (await access_sql.admitted_rows(tx, org, sorted(d.admit)) if d.admit else [])
 
@@ -536,11 +614,11 @@ class _Kept(Exception):
         self.value = value
 
 
-async def in_savepoint(tx: Tx, fn: Callable[[Tx], Awaitable[Any]]) -> Any:  # noqa: ANN401
+async def in_savepoint(tx: Tx, fn: Callable[[Tx], Awaitable[Any]], *, profiled: bool = False) -> Any:  # noqa: ANN401
     """``fn`` inside a longer read-only transaction, in a savepoint that is always rolled back: the settings it makes (:data:`PROFILE`) end with it, and a statement
-    of it that fails (its own timeout) leaves the transaction usable."""
+    of it that fails (its own timeout) leaves the transaction usable. ``profiled``: ``fn`` runs under :data:`PROFILE`, set in the savepoint's own round trip."""
     try:
-        async with tx.savepoint("kg_read"):
+        async with tx.savepoint("kg_read", prelude=PROFILE if profiled else None):
             raise _Kept(await fn(tx))
     except _Kept as k:
         return k.value
@@ -549,7 +627,8 @@ async def in_savepoint(tx: Tx, fn: Callable[[Tx], Awaitable[Any]]) -> Any:  # no
 async def accessible_rows(run: Callable[[Callable[[Tx], Awaitable[Any]]], Awaitable[Any]], org: str, ids: list[str], vrids: list[str], access: dict[str, Any],
                           walk: Callable[[list[str], list[str], dict[str, Any]], Awaitable[list[dict[str, Any]]]], db: KernelDB | None = None,
                           sample_run: Callable[[Callable[[Tx], Awaitable[Any]]], Awaitable[Any]] | None = None) -> list[dict[str, Any]]:
-    """``access.accessible_rows`` with kg answering for the nodes it may. ``run`` opens a read unit (one snapshot, the kg planner profile); ``walk(ids, vrids, access)`` is the walk.
+    """``access.accessible_rows`` with kg answering for the nodes it may. ``run`` opens a read unit (one snapshot) under the kg planner profile (:data:`PROFILE`, as
+    ``in_savepoint(..., profiled=True)`` sets it); ``walk(ids, vrids, access)`` is the walk.
     With ``db``, a share of the answers kg gave is repeated by the walk off this call's path (:mod:`net`), and a difference takes the connector back to the walk; the samples
     read by ``sample_run`` (default ``run``), which must outlive the call."""
     if access.get("probe"):                                            # grants tested from the node: the walk reads them (access.probe_grants)

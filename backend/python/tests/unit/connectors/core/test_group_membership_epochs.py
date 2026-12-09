@@ -54,7 +54,8 @@ def _processor(tx_store, events) -> DataSourceEntitiesProcessor:
         return result
 
     provider.execute_in_transaction = AsyncMock(side_effect=in_transaction)
-    proc = DataSourceEntitiesProcessor(MagicMock(), provider, AsyncMock())
+    # Nothing saved: no address has changed hands, so every grant is admitted.
+    proc = DataSourceEntitiesProcessor(MagicMock(), provider, AsyncMock(get_config=AsyncMock(return_value=None)))
     proc.org_id = ORG
     proc.messaging_producer = AsyncMock()
     return proc

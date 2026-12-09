@@ -27,13 +27,20 @@ def read_role(role: str | None) -> str | None:
 RECORD_OWN_ACCESS_TYPES = frozenset({"DIRECT", "GROUP", "ORGANIZATION"})
 
 
+#: A record's access paths, nearest first: the user's own grant before a group's, a record group's, the organisation's and a knowledge base's.
+ACCESS_PATH_ORDER = ("DIRECT", "GROUP", "RECORD_GROUP", "NESTED_RECORD_GROUP", "DIRECT_USER_RECORD_GROUP", "INHERITED_RECORD_GROUP",
+                     "GROUP_INHERITED_RECORD_GROUP", "ORGANIZATION", "ORG_RECORD_GROUP", "KNOWLEDGE_BASE", "KNOWLEDGE_BASE_TEAM")
+
+
 def best_record_access(access: list[dict], access_rule: str | None) -> dict:
     """The access path whose role a record's details show: the highest. A record whose rule needs its own grant (RESTRICTED, PARENT_AND_GRANT) takes
     it from its own grants alone, as the role reads do: a grant on what it inherits from never sets it (READER, read access, when none is listed)."""
     if access_rule in ("RESTRICTED", "PARENT_AND_GRANT"):
         access = [a for a in access if a.get("type") in RECORD_OWN_ACCESS_TYPES] or [{"type": "CONNECTOR", "role": PermissionType.READ.value}]
     rank = {"OWNER": 3, "WRITER": 2, "READER": 1}
-    return max(access, key=lambda a: rank.get(read_role(a.get("role", "")), 0))
+    # Equal roles: the nearest path wins, in the order Neo4j lists them; ArangoDB's UNION_DISTINCT leaves its order undefined.
+    near = {t: -i for i, t in enumerate(ACCESS_PATH_ORDER)}
+    return max(access, key=lambda a: (rank.get(read_role(a.get("role", "")), 0), near.get(a.get("type"), -len(near))))
 
 
 class EntityType(str, Enum):

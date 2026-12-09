@@ -296,7 +296,7 @@
       },
       "aiMode": {
         "title": "Modo de IA",
-        "description": "Elige el modo de IA"
+        "description": "Elige dónde se ejecutan las llamadas de IA"
       }
     },
     "systemConfig": "Configuración del sistema",
@@ -378,8 +378,8 @@
       "completedDescription": "Ya está todo listo. Si quiere saber más, consulte la <docs>documentación</docs>."
     },
     "stepAiMode": {
-      "title": "Elige un modo de IA",
-      "intro": "El modo predeterminado es el de modelos en la nube, salvo que esta implementación fije un modo privado. Al elegir un modo privado, se guarda, tus asignaciones de modelos pasan a modelos marcados como locales y se comprueba su estado. El modo todavía no restringe las llamadas a modelos. Puedes cambiarlo más tarde en Configuración → Modelos de IA."
+      "title": "¿Dónde deben ejecutarse las llamadas de IA?",
+      "intro": "Se siguen usando los modelos en la nube salvo que esta implementación fije un modo privado o cambies a uno. Puedes cambiarlo más tarde en Configuración → Modelos de IA."
     }
   },
   "nav": {
@@ -1134,8 +1134,15 @@
     "forkOriginUnavailable": "el chat original ya no está disponible",
     "regenerate": "Regenerar",
     "answerHidden": {
-      "lost": "Esta respuesta usó contenido al que ya no tienes acceso.",
-      "unconfirmed": "No pudimos confirmar tu acceso. Inténtalo de nuevo.",
+      "lost": "Esta respuesta está oculta porque usó una fuente a la que ya no tienes acceso, por ejemplo un conector o un archivo cuyo uso compartido cambió. Pide acceso a tu administrador si lo necesitas, o vuelve a preguntar para obtener una respuesta con lo que puedes abrir ahora.",
+      "lostReader": "Esta respuesta está oculta porque usó una fuente a la que no tienes acceso, por ejemplo un conector o un archivo cuyo uso compartido cambió. Pide acceso a tu administrador si lo necesitas.",
+      "notTheirs": {
+        "personal": "Esta respuesta está oculta porque se creó con el acceso de la persona que preguntó, y tú no lo tienes.",
+        "agent": "Esta respuesta está oculta porque usó un agente que no puedes usar.",
+        "deleted": "Esta respuesta está oculta porque se eliminó una fuente que usó.",
+        "stopped": "La persona que preguntó detuvo esta respuesta."
+      },
+      "unconfirmed": "No pudimos comprobar tu acceso a las fuentes que usó esta respuesta, así que está oculta por ahora. Inténtalo de nuevo en un momento.",
       "askAgain": "Preguntar de nuevo"
     },
     "readAloud": "Leer en voz alta",
@@ -2538,7 +2545,11 @@
         "deleteError": "Error al eliminar el grupo",
         "managePermissions": "Gestionar permisos",
         "deleteSystemTooltip": "Solo se pueden eliminar los grupos personalizados",
-        "deleteSuccess": "Grupo eliminado"
+        "deleteSuccess": "Grupo eliminado",
+        "deleteConfirmTitle": "¿Eliminar grupo?",
+        "deleteConfirmMessage": "Se eliminará «{{name}}» y sus miembros perderán los permisos que les otorga. Esta acción no se puede deshacer.",
+        "deleteConfirmButton": "Eliminar grupo",
+        "deleting": "Eliminando…"
       },
       "create": {
         "accessComingSoon": "Permisos de acceso próximamente",
@@ -3018,6 +3029,7 @@
         "serviceAccountLoading": "Cargando cuentas de servicio…",
         "serviceAccountNone": "Todavía no hay cuentas de servicio. Crea una en Espacio de trabajo → Cuentas de servicio y vuelve aquí.",
         "serviceAccountLoadError": "No se han podido cargar las cuentas de servicio. Inténtalo de nuevo en un momento.",
+        "clientCredentialsAdminOnly": "Solo un administrador puede crear una aplicación que use credenciales de cliente.",
         "serviceAccountRetry": "Reintentar",
         "errorServiceAccountRequired": "Elige la cuenta de servicio en cuyo nombre actúa esta aplicación.",
         "returnToAppsButton": "Volver a aplicaciones OAuth 2.0",
@@ -3162,6 +3174,14 @@
       },
       "fetchingModels": "Cargando modelos…",
       "savedLeaveBlank": "Guardado — déjelo en blanco para conservar",
+      "rateLimitTitle": "Límite de tasa del proveedor",
+      "rateLimitHelp": "Introduzca los límites que su proveedor muestra para esta clave. PipesHub regula la indexación para mantenerse por debajo y cuenta las búsquedas dentro de ellos, pero nunca retrasa una búsqueda. Deje ambos vacíos para no tener límite.",
+      "rateLimitRpmLabel": "Solicitudes por minuto (RPM)",
+      "rateLimitTpmLabel": "Tokens por minuto (TPM)",
+      "rateLimitPlaceholder": "Sin límite",
+      "rateLimitInvalid": "Introduzca un número entero de 1 a {{max}}, o déjelo vacío para no tener límite.",
+      "rateLimitLowRpm": "Por debajo de {{floor}} solicitudes por minuto, la indexación será muy lenta.",
+      "rateLimitLowTpm": "Por debajo de {{floor}} tokens por minuto, los fragmentos grandes son lentos y se rechaza un texto que necesite más de 60 segundos de esta tasa. Con este límite, el fragmento más grande que cabe es de unos {{chunk}} tokens. Aun así puede guardar.",
       "modelPickerEmpty": "Ningún modelo coincide con la búsqueda.",
       "modelPickerDefault": "Predeterminado",
       "modelPickerFriendlyName": "Nombre para {{model}}",
@@ -3275,7 +3295,7 @@
         "advanced": "Avanzado",
         "use": "Usar este modo",
         "propagation": "Se aplica a las nuevas solicitudes en 30 segundos.",
-        "privateGuarantee": "Al elegirlo se guarda el modo, las asignaciones de modelos pasan a modelos marcados como locales y se comprueba su estado. El modo todavía no restringe las llamadas a modelos.",
+        "privateGuarantee": "Cada llamada de IA se queda en los modelos que marques como locales.",
         "modes": {
           "cloud": {
             "name": "Modelos en la nube",
@@ -3315,7 +3335,8 @@
           "EMBEDDING_NOT_LOCAL": "Cambia primero el modelo de embeddings en la configuración de embeddings; esto vuelve a indexar.",
           "CAPS_TOO_LOW": "Los servidores de modelos locales son demasiado pequeños para este modo.",
           "SETTINGS_LOCKED": "La configuración de modelos de IA de este espacio de trabajo se gestiona en otro lugar y aquí es de solo lectura.",
-          "PRIVATE_ENDPOINTS_BLOCKED": "La política de endpoints de modelos bloquea las direcciones de red privadas."
+          "PRIVATE_ENDPOINTS_BLOCKED": "La política de endpoints de modelos bloquea las direcciones de red privadas.",
+          "BELOW_DEPLOYMENT_FLOOR": "Esta implementación está configurada en un modo privado, por lo que no se puede elegir este modo."
         },
         "liveness": {
           "live": "Inmediato",
@@ -3396,9 +3417,10 @@
           "loading": "Calculando qué cambia…",
           "roles": "Roles movidos a modelos locales",
           "defaults": "Valores predeterminados movidos a modelos locales",
-          "blocked": "Modelos no marcados como locales (el modo todavía no impide su uso)",
+          "blocked": "Modelos que no se usarán en este modo",
           "policy": "Ajustes que cambian con el modo",
-          "unresolved": "Roles sin modelo local (se quedan como están)",
+          "unresolved": "Roles sin modelo local (se usa el modelo predeterminado en su lugar)",
+          "unresolvedDefaults": "Modelos sin sustituto local (las llamadas que los necesitan se rechazan en este modo)",
           "noChanges": "No cambia nada más.",
           "change": "{{name}}: {{from}} → {{to}}",
           "confirm": "Aplicar",
@@ -3453,7 +3475,7 @@
       },
       "locality": {
         "label": "Se ejecuta en esta red (local)",
-        "hint": "Los modos de IA privados pasan las asignaciones de modelos a modelos marcados como locales. El endpoint debe ser una dirección de loopback, privada o interna.",
+        "hint": "Los modos de IA privados solo usan modelos marcados como locales. El endpoint debe ser una dirección de loopback, privada o interna.",
         "notPrivate": "Este endpoint tiene una dirección pública, así que el modelo no se puede marcar como local. Usa un nombre de host de loopback, privado o interno.",
         "chip": "Local",
         "removed": "El endpoint de este modelo no está en una dirección local, así que ya no está marcado como local."
@@ -4833,17 +4855,20 @@
       "accessCheck": {
         "open": "Comprobar el acceso de una persona",
         "title": "Comprobar el acceso de una persona",
-        "description": "Compruebe si una persona puede leer un registro de este conector y, si no, por qué.",
+        "description": "Compruebe si una persona puede leer un elemento de este conector y, si no, por qué.",
         "personLabel": "Persona",
-        "personPlaceholder": "Elegir una persona",
+        "personPlaceholder": "Buscar por nombre o correo",
         "peopleLoading": "Cargando personas...",
+        "peopleNoMatches": "Nadie coincide con ese nombre o correo.",
+        "peopleMore": "Se muestran {{shown}} de {{total}}. Siga escribiendo un nombre o un correo para acotar la lista.",
+        "peopleMatches": "Personas que coinciden",
         "peopleFailed": "No pudimos cargar la lista de personas.",
-        "recordLabel": "Registro",
-        "recordHint": "Busque por nombre o pegue el ID de un registro. La búsqueda solo muestra registros que usted puede abrir.",
+        "recordLabel": "Elemento",
+        "recordHint": "Busque por nombre o pegue un ID de elemento. La búsqueda solo muestra elementos que puede abrir.",
         "recordSearching": "Buscando...",
-        "recordSearchFailed": "La búsqueda falló. Aún puede pegar el ID de un registro.",
-        "recordNoMatches": "Ningún registro que pueda abrir coincide. Aún puede pegar el ID de un registro.",
-        "recordMatches": "Registros encontrados",
+        "recordSearchFailed": "La búsqueda falló. Aún puede pegar un ID de elemento.",
+        "recordNoMatches": "No coincide nada que pueda abrir. Aun así puede pegar un ID de elemento.",
+        "recordMatches": "Elementos encontrados",
         "check": "Comprobar",
         "checking": "Comprobando...",
         "close": "Cerrar",
@@ -4853,20 +4878,20 @@
         "pathLabel": "Ubicación: {{path}}",
         "reference": "Referencia: {{ref}} (facilítela al soporte si el motivo parece incorrecto)",
         "verdict": {
-          "granted": "{{name}} puede ver este registro.",
-          "denied": "{{name}} no puede ver este registro."
+          "granted": "{{name}} puede ver este elemento.",
+          "denied": "{{name}} no puede ver este elemento."
         },
         "reason": {
           "granted": "Si no aparece en la búsqueda, puede que aún no esté indexado o que el conector siga sincronizando.",
           "not_linked": "{{name}} no tiene ninguna cuenta vinculada a este conector.",
           "no_grant": "Nada en {{container}} da acceso a {{name}}.",
           "restricted_container": "{{container}} está limitado a otras personas.",
-          "item_restricted": "Este registro tiene su propio límite y {{name}} no está incluido.",
-          "parent_not_readable": "{{name}} no puede abrir un elemento superior que este registro necesita.",
-          "pending_rewrite": "La carpeta de este registro se está actualizando.",
+          "item_restricted": "Este elemento tiene su propio límite y {{name}} no está incluido.",
+          "parent_not_readable": "{{name}} no puede abrir un elemento superior del que depende este elemento.",
+          "pending_rewrite": "La carpeta de este elemento se está actualizando.",
           "syncing": "El conector no ha terminado de sincronizar esta parte.",
           "scheme_unreadable": "El conector no puede leer las reglas de acceso de esta área, por lo que está oculta para todos.",
-          "deleted_at_source": "Este registro se eliminó en el origen.",
+          "deleted_at_source": "Este elemento se eliminó en el origen.",
           "unexplained": "No podemos mostrar el motivo."
         },
         "next": {
@@ -4883,11 +4908,11 @@
         },
         "errors": {
           "failed": "No pudimos comprobarlo. Inténtelo de nuevo.",
-          "notFound": "No encontramos esa persona o ese registro en este conector.",
+          "notFound": "No encontramos esa persona o ese elemento en este conector.",
           "rateLimited": "Demasiadas comprobaciones. Inténtelo de nuevo en un minuto."
         },
         "peopleRetry": "Reintentar",
-        "askedAbout": "Sobre el registro {{record}}"
+        "askedAbout": "Sobre {{record}}"
       },
       "access": {
         "title": "Acceso",
@@ -6791,8 +6816,6 @@
       "keyPlaceholder": "Pega aquí el archivo de la clave de licencia",
       "upload": "Subir archivo",
       "install": "Instalar clave",
-      "getTrial": "Obtener una clave de prueba",
-      "requestExtension": "Solicitar una prórroga de 14 días",
       "toasts": {
         "installed": "Clave de licencia instalada",
         "alreadyInstalled": "Esta clave de licencia ya está instalada"
@@ -6800,13 +6823,86 @@
       "errors": {
         "badSignature": "La firma de esta clave no coincide. Es posible que el archivo se modificara después de emitirse o que no lo emitiera PipesHub. Pega el archivo exactamente como lo recibiste.",
         "wrongAddress": "Esta clave es para otra dirección web. Una clave solo funciona en la dirección que abren tus usuarios, definida como FRONTEND_PUBLIC_URL. Solicita una clave emitida para la dirección de esta instalación.",
+        "wrongInstall": "Esta clave se emitió para otra instalación. Una clave solo funciona en la instalación que la obtuvo.",
         "expired": "Esta clave ya ha terminado. Consigue una clave nueva e instálala.",
         "malformed": "Esto no es un archivo de clave de licencia. Pega el archivo completo, incluidas las llaves de apertura y cierre.",
         "generic": "No se pudo instalar la clave de licencia. Inténtalo de nuevo.",
         "fileRead": "No se pudo leer el archivo. Inténtalo de nuevo o pega la clave."
       },
       "startsOn": "Esta clave empieza el {{date}}.",
-      "keyLacksPermissionSync": "Esta clave no incluye la sincronización de permisos. Los conectores de toda la empresa que copian los accesos de su origen quedan limitados a la persona que los creó. No se ha eliminado nada: instala una clave que incluya la sincronización de permisos y el acceso de cada conector volverá cuando una sincronización completa lea todo su origen."
+      "keyLacksPermissionSync": "Esta clave no incluye la sincronización de permisos. Los conectores de toda la empresa que copian los accesos de su origen quedan limitados a la persona que los creó. No se ha eliminado nada: instala una clave que incluya la sincronización de permisos y el acceso de cada conector volverá cuando una sincronización completa lea todo su origen.",
+      "needMoreTime": "¿Necesita más tiempo? Escriba a <mail>{{email}}</mail>.",
+      "procurement": {
+        "trialTitle": "Prueba gratuita de 14 días",
+        "trialDescription": "Prueba todas las funciones, incluida la sincronización de permisos, para hasta 100 usuarios. Sin tarjeta. Te enviamos un código por correo para confirmar tu dirección.",
+        "startTrial": "Iniciar prueba de 14 días",
+        "emailLabel": "Correo electrónico del trabajo",
+        "sendCode": "Enviar código",
+        "codeSent": "Hemos enviado un código de 6 dígitos a {{email}}. Es válido durante 10 minutos.",
+        "codeLabel": "Código de 6 dígitos",
+        "verify": "Verificar e instalar",
+        "cancel": "Cancelar",
+        "trialInstalled": "Clave de prueba instalada",
+        "buyTitle": "Comprar una licencia",
+        "buyDescription": "Facturación mensual o anual con tarjeta, a través de Stripe. Primero te enviamos un código por correo para confirmar tu dirección. La clave se instala aquí cuando vuelves del pago y se renueva automáticamente mientras la suscripción esté activa.",
+        "buy": "Comprar",
+        "seatsLabel": "Número de usuarios",
+        "billingEmailLabel": "Correo para el recibo y la clave",
+        "continueToPayment": "Continuar al pago",
+        "claiming": "Instalando la clave que compraste…",
+        "pending": "Esperando el pago. La clave también llegará por correo y podrás pegarla abajo cuando llegue.",
+        "checkAgain": "Comprobar de nuevo",
+        "purchaseInstalled": "Clave de licencia instalada. Gracias por tu compra.",
+        "cancelled": "Pago cancelado. No se ha cobrado nada.",
+        "planLabel": "Facturación",
+        "planAnnual": "Anual",
+        "planMonthly": "Mensual",
+        "continue": "Continuar",
+        "devTitle": "Clave de desarrollo gratuita",
+        "devDescription": "Para desarrollo y pruebas: hasta 10 usuarios durante un año, no apta para producción. Te enviamos un código por correo para confirmar tu dirección. Vuelve a obtenerla con la misma dirección para renovarla otro año.",
+        "getDevKey": "Obtener una clave de desarrollo gratuita",
+        "devInstalled": "Clave de desarrollo instalada",
+        "processing": "Tu pago bancario se está procesando. Te enviaremos la clave por correo cuando se confirme; entonces selecciona Comprobar de nuevo.",
+        "checkoutClosed": "Este pago no se completó o su enlace caducó. No se ha cobrado nada. Vuelve a iniciar la compra.",
+        "refunded": "Esta compra se reembolsó, así que no tiene clave.",
+        "subscriptionTitle": "Suscripción",
+        "subscriptionDescription": "Esta instalación obtiene una clave nueva cada día mientras la suscripción esté activa.",
+        "subscriptionSeats": "{{seats}} usuarios, facturación {{plan}}",
+        "renewsOn": "Se renueva el {{date}}",
+        "cancelledEndsOn": "Cancelada, termina el {{date}}",
+        "pastDue": "El último pago falló. Actualiza tu tarjeta en Gestionar suscripción para conservar tu licencia.",
+        "revoked": "Esta suscripción se revocó. La clave de aquí sigue funcionando hasta que termine y después durante un periodo de gracia de 14 días.",
+        "changeSeats": "Cambiar plazas",
+        "seatsChanged": "Plazas cambiadas. La nueva clave está instalada.",
+        "manageSubscription": "Gestionar suscripción",
+        "subscriptionLoadFailed": "No se pudo leer la suscripción. La clave de aquí sigue funcionando; inténtalo más tarde.",
+        "errors": {
+          "domain_used": "Tu empresa ya ha tenido una prueba. Compra una licencia o contacta con PipesHub si necesitas más tiempo.",
+          "email_used": "Esta dirección de correo ya ha tenido una prueba.",
+          "install_used": "Esta instalación ya ha tenido una prueba.",
+          "install_licensed": "Esta instalación ya tiene una clave de licencia, así que no puede iniciar una prueba.",
+          "wrong_code": "Ese código no es correcto. Revisa el correo e inténtalo de nuevo.",
+          "too_many_tries": "Demasiados códigos incorrectos. Envía uno nuevo.",
+          "unreachable": "No se pudo contactar con el servicio de facturación de PipesHub desde este servidor. Obtén una clave de PipesHub y pégala abajo.",
+          "no_address": "Define FRONTEND_PUBLIC_URL con la dirección web que abren tus usuarios y reinicia antes de comprar.",
+          "no_checkout": "No se ha iniciado ninguna compra desde esta instalación. Si has pagado, la clave llegará por correo; pégala abajo.",
+          "disposable_email": "Las claves no se envían a direcciones de correo desechables. Usa tu correo del trabajo.",
+          "code_expired": "Este código ha caducado. Envía uno nuevo.",
+          "not_found": "No se encontró esa solicitud de código. Envía un código nuevo.",
+          "already_licensed": "Esta instalación o este correo ya tiene una licencia de pago.",
+          "development_used": "Ya existe una clave de desarrollo para este correo en otra instalación, o para otro correo en esta.",
+          "email_not_verified": "Vuelve a confirmar tu correo. La confirmación dura una hora.",
+          "seats_in_use": "Ya hay más personas con plaza. Elige un número mayor o quita personas primero.",
+          "payment_failed": "La tarjeta fue rechazada, así que no cambió nada. Actualízala en Gestionar suscripción.",
+          "subscription_not_active": "La suscripción no está activa. Resuélvelo primero en Gestionar suscripción.",
+          "license_expired": "La clave de aquí ha terminado. Se sustituye en la próxima actualización diaria, o abre Gestionar suscripción.",
+          "license_revoked": "Esta suscripción se revocó.",
+          "rate_limited": "Demasiadas solicitudes. Espera un minuto y vuelve a intentarlo.",
+          "too_many_checkouts": "Se iniciaron demasiadas compras desde esta instalación. Vuelve a intentarlo dentro de una hora.",
+          "no_subscription": "No hay ninguna clave comprada instalada aquí.",
+          "generic": "Algo ha salido mal. Inténtalo de nuevo."
+        }
+      }
     }
   },
   "filePreview": {
@@ -6871,6 +6967,7 @@
     "identityLoadError": "No se pudieron cargar las cuentas de servicio.",
     "identityRetry": "Reintentar",
     "identityNone": "Aún no hay cuentas de servicio. Crea una en Espacio de trabajo → Cuentas de servicio.",
+    "identityAdminOnly": "Solo un administrador puede cambiar la identidad con la que busca este agente. Pídeselo a uno.",
     "nameRequired": "El nombre es obligatorio",
     "saveAsServiceAgentFirst": "Guarde el agente como agente de servicio primero, luego configure las credenciales del conjunto de herramientas.",
     "hidePalette": "Ocultar paleta",
@@ -11570,6 +11667,7 @@
       "keys": {
         "title": "Atajos",
         "expand": "expandir",
+        "toggle": "expandir o contraer",
         "hide": "ocultar",
         "fit": "ajustar a la pantalla",
         "clear": "quitar la selección",

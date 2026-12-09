@@ -19,6 +19,7 @@ on:
       - 'backend/python/app/core/**'
       - 'backend/python/app/services/vector_db/collection_pin.py'
       - 'backend/python/app/services/pg_*.py'
+      - 'backend/python/app/services/llm_gateway/rate_bucket*.py'
       - 'backend/python/app/services/messaging/**'
       # The window of the coalesced re-purge runs on the state tables in PostgreSQL mode (PgWindowStore).
       - 'backend/python/app/services/paid_cache/**'
@@ -57,6 +58,20 @@ on:
       - 'backend/python/app/modules/indexing/vector_membership_backfill.py'
       # The page-limit un-index routine runs against the PostgreSQL graph in graph_db/postgres/test_unindex_record_pg.py.
       - 'backend/python/app/modules/indexing/unindex.py'
+      # The release of an abandoned virtual record (points, stored content, mapping row) runs on the PostgreSQL graph in
+      # graph_db/test_vrid_mapping_release_real_backends.py and graph_db/postgres/test_vrid_mapping_release_pg.py.
+      - 'backend/python/app/modules/transformers/blob_storage.py'
+      - 'backend/python/app/modules/transformers/swap_commit.py'
+      - 'backend/python/app/modules/transformers/vectorstore.py'
+      - 'backend/python/app/events/events.py'
+      - 'backend/python/app/events/processor.py'
+      - 'backend/python/app/modules/indexing/run.py'
+      - 'backend/python/app/modules/indexing/stored_content_cleanup.py'
+      - 'backend/python/app/services/vector_db/membership.py'
+      - 'backend/python/tests/integration/graph_db/test_vrid_mapping_release_real_backends.py'
+      - 'backend/python/tests/integration/graph_db/postgres/test_vrid_mapping_release_pg.py'
+      - 'backend/python/tests/integration/graph_db/vrid_mapping_release_cases.py'
+      - 'backend/python/tests/support/vrid_release_world.py'
       - 'backend/python/app/modules/indexing/taxonomy_cleanup.py'
       - 'backend/python/app/modules/transformers/graphdb.py'
       - 'backend/python/tests/support/unindex_world.py'
@@ -99,6 +114,9 @@ on:
       - 'backend/python/tests/integration/graph_permissions/loaders.py'
       - 'backend/python/tests/integration/graph_permissions/test_record_property_projection.py'
       - 'backend/python/tests/integration/graph_permissions/write_path_support.py'
+      - 'backend/python/tests/integration/graph_permissions/source_account_writes.py'
+      - 'backend/python/tests/support/in_memory_config.py'
+      - 'backend/python/app/connectors/core/base/data_processor/**'
       - 'backend/python/app/modules/record_metadata/**'
       - 'backend/python/pyproject.toml'
       - 'backend/nodejs/apps/src/libs/db/**'
@@ -152,11 +170,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # On a pull request PostgreSQL 17 runs only the shards that hold the plan tests (EXPLAIN-based index-seek and no-scan gates):
-        # 2 (tests/integration/pg_runtime), 4 and 5 (tests/integration/graph_db/postgres). The failures seen on 17 alone were in those
-        # gates, whose plans differ between versions; the nightly and manual runs keep both versions in every shard. Moving a plan test
-        # to another shard means dropping that shard from this list.
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pg":"17","shard":1},{"pg":"17","shard":3},{"pg":"17","shard":6},{"pg":"17","shard":7},{"pg":"17","shard":8},{"pg":"17","shard":9},{"pg":"17","shard":10},{"pg":"17","shard":11}]' || '[]') }}
+        # On a pull request PostgreSQL 17 runs only the shards that hold the plan tests (EXPLAIN-based index-seek and no-scan gates, in the files that
+        # run EXPLAIN or read plan_gate): shards 1 to 5 (shard 1 the pinned plan gates, 2 also tests/integration/pg_runtime). The plan
+        # (scripts/pg_runtime_shards.py, PLAN_SHARDS) puts those files in shards 1 to 5 and nowhere else, whatever the durations say, and shard-times
+        # expects exactly these legs (expected_legs); scripts/test_pg_runtime_shards.py holds the three together. The failures seen on 17 alone were in
+        # those gates, whose plans differ between versions; the nightly and manual runs keep both versions in every shard.
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pg":"17","shard":6},{"pg":"17","shard":7},{"pg":"17","shard":8},{"pg":"17","shard":9},{"pg":"17","shard":10},{"pg":"17","shard":11}]' || '[]') }}
         pg: ['17', '18']
         # Every shard runs the same command with its own number. scripts/pg_runtime_shards.py (a pytest plugin, --pg-shard) splits
         # tests/integration/graph_db/postgres by the per-test seconds in scripts/pg_runtime_shard_durations.json, so no file or test is
@@ -277,6 +296,29 @@ jobs:
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/py-graph.collected" "${args[@]}"
           python -m pytest "${args[@]}" --timeout=600 --durations=30 --junitxml="$RUNNER_TEMP/py-graph-junit.xml"
 
+      # The PostgreSQL suites that write through the processor again, with every connector keeping its accounts as SourceAccount nodes
+      # (PERM_SOURCE_ACCOUNTS=1, tests/support/in_memory_config.py): what anyone reads must not change. Its skips are designed (the address
+      # registry's immediate hand-over, the case of the setting off). Under a minute, in shard 4.
+      - name: PostgreSQL processor suites with the source-account writers on
+        if: ${{ matrix.shard == 4 }}
+        working-directory: backend/python
+        env:
+          PERM_SOURCE_ACCOUNTS: '1'
+        run: |
+          PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
+          eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh" pipeshub_accounts)"
+          sel=(tests/integration/graph_db/postgres/test_identity.py tests/integration/graph_db/postgres/test_source_account_writers.py -m integration -p no:cacheprovider)
+          python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/accounts.collected" "${sel[@]}"
+          python -m pytest "${sel[@]}" --timeout=600 -rs --junitxml="$RUNNER_TEMP/accounts-junit.xml"
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/accounts-junit.xml" --collected "$RUNNER_TEMP/accounts.collected" \
+            --allow 'test_identity::test_a_group_rewrite_after_an_address_changed_hands_admits_only_the_account_holding_it' \
+            --allow 'test_source_account_writers::test_with_the_setting_off_nothing_new_is_written_and_everyone_reads_what_they_did'
+          # The licence gate's write side on PostgreSQL too (permission-conformance.yml runs its Neo4j and ArangoDB cases the same way).
+          lic=(tests/integration/graph_db/test_licence_gate_write_real_backends.py -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
+          python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/licence.collected" "${lic[@]}"
+          python -m pytest "${lic[@]}" --timeout=600 -rs --junitxml="$RUNNER_TEMP/licence-junit.xml"
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/licence-junit.xml" --collected "$RUNNER_TEMP/licence.collected"
+
       # Per-test times of this shard: the input of the shard plan (scripts/pg_runtime_shards.py report).
       - name: Upload test timings
         if: ${{ !cancelled() }}
@@ -365,7 +407,9 @@ jobs:
           path: junit
 
       - name: Every shard stays within its budget
-        run: python3 scripts/pg_runtime_shards.py report --write "$RUNNER_TEMP/durations.json" --source "pg-runtime run ${{ github.run_id }}" junit/*
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: python3 scripts/pg_runtime_shards.py report --event "$EVENT_NAME" --write "$RUNNER_TEMP/durations.json" --source "pg-runtime run ${{ github.run_id }}" junit/*
 
       - name: Upload refreshed per-test times
         if: ${{ !cancelled() }}

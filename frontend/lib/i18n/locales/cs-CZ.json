@@ -412,7 +412,7 @@
       },
       "aiMode": {
         "title": "Režim AI",
-        "description": "Vyberte režim AI"
+        "description": "Zvolte, kde poběží volání AI"
       }
     },
     "systemConfig": "Konfigurace systému",
@@ -494,8 +494,8 @@
       "completedDescription": "Vše je připraveno. Pokud se chcete dozvědět více, podívejte se do <docs>dokumentace</docs>."
     },
     "stepAiMode": {
-      "title": "Vyberte režim AI",
-      "intro": "Výchozí jsou cloudové modely, pokud toto nasazení neurčuje soukromý režim. Volba soukromého režimu ho uloží, přesune vaše přiřazení modelů na modely označené jako místní a ověří jejich stav. Režim zatím volání modelů neomezuje. Později to můžete změnit v Nastavení → Modely AI."
+      "title": "Kde mají běžet volání AI?",
+      "intro": "Cloudové modely se používají i nadále, pokud toto nasazení neurčuje soukromý režim a vy na něj nepřepnete. Později to můžete změnit v Nastavení → Modely AI."
     }
   },
   "nav": {
@@ -1262,8 +1262,15 @@
     "forkOriginUnavailable": "původní chat již není dostupný",
     "regenerate": "Vygenerovat znovu",
     "answerHidden": {
-      "lost": "Tato odpověď použila obsah, ke kterému již nemáte přístup.",
-      "unconfirmed": "Nepodařilo se ověřit váš přístup. Zkuste to znovu.",
+      "lost": "Tato odpověď je skrytá, protože použila zdroj, ke kterému už nemáte přístup, například konektor nebo soubor, jehož sdílení se změnilo. Pokud ho potřebujete, požádejte správce, nebo se zeptejte znovu a dostanete odpověď z toho, co můžete otevřít teď.",
+      "lostReader": "Tato odpověď je skrytá, protože použila zdroj, ke kterému nemáte přístup, například konektor nebo soubor, jehož sdílení se změnilo. Pokud ho potřebujete, požádejte správce.",
+      "notTheirs": {
+        "personal": "Tato odpověď je skrytá, protože vznikla s přístupem osoby, která se ptala, a ten vy nemáte.",
+        "agent": "Tato odpověď je skrytá, protože použila agenta, kterého nemůžete používat.",
+        "deleted": "Tato odpověď je skrytá, protože zdroj, který použila, byl smazán.",
+        "stopped": "Osoba, která se ptala, tuto odpověď zastavila."
+      },
+      "unconfirmed": "Nepodařilo se ověřit váš přístup ke zdrojům, které tato odpověď použila, proto je zatím skrytá. Zkuste to za chvíli znovu.",
       "askAgain": "Zeptat se znovu"
     },
     "readAloud": "Přečíst nahlas",
@@ -2704,7 +2711,11 @@
         "deleteSuccess": "Skupina byla smazána",
         "deleteError": "Skupinu se nepodařilo smazat",
         "managePermissions": "Spravovat oprávnění",
-        "deleteSystemTooltip": "Smazat lze pouze vlastní skupiny"
+        "deleteSystemTooltip": "Smazat lze pouze vlastní skupiny",
+        "deleteConfirmTitle": "Smazat skupinu?",
+        "deleteConfirmMessage": "Skupina „{{name}}“ bude smazána a její členové ztratí oprávnění, která jim dává. Tuto akci nelze vrátit.",
+        "deleteConfirmButton": "Smazat skupinu",
+        "deleting": "Mazání…"
       },
       "create": {
         "title": "Vytvořit skupinu",
@@ -3189,6 +3200,7 @@
         "serviceAccountLoading": "Načítání servisních účtů…",
         "serviceAccountNone": "Zatím neexistují žádné servisní účty. Vytvořte jeden v Pracovní prostor → Servisní účty a pak se sem vraťte.",
         "serviceAccountLoadError": "Servisní účty se nepodařilo načíst. Zkuste to za okamžik znovu.",
+        "clientCredentialsAdminOnly": "Aplikaci, která používá klientské přihlašovací údaje, může vytvořit pouze administrátor.",
         "serviceAccountRetry": "Zkusit znovu",
         "errorServiceAccountRequired": "Vyberte servisní účet, jehož jménem tato aplikace jedná."
       }
@@ -3424,6 +3436,14 @@
       },
       "fetchingModels": "Načítání modelů…",
       "savedLeaveBlank": "Uloženo — ponechte prázdné, chcete-li zachovat",
+      "rateLimitTitle": "Limit rychlosti poskytovatele",
+      "rateLimitHelp": "Zadejte limity, které poskytovatel zobrazuje pro tento klíč. PipesHub tempo indexování řídí tak, aby zůstalo pod nimi, a vyhledávání do nich započítává, ale nikdy je nezpožďuje. Pro žádný limit nechte obě pole prázdná.",
+      "rateLimitRpmLabel": "Požadavků za minutu (RPM)",
+      "rateLimitTpmLabel": "Tokenů za minutu (TPM)",
+      "rateLimitPlaceholder": "Bez limitu",
+      "rateLimitInvalid": "Zadejte celé číslo od 1 do {{max}} nebo nechte pole prázdné pro žádný limit.",
+      "rateLimitLowRpm": "Pod {{floor}} požadavků za minutu bude indexování velmi pomalé.",
+      "rateLimitLowTpm": "Pod {{floor}} tokenů za minutu jsou velké bloky pomalé a text, který potřebuje více než 60 sekund této rychlosti, je odmítnut. Při tomto limitu je největší blok, který se do limitu vejde, asi {{chunk}} tokenů. Přesto můžete uložit.",
       "modelPickerEmpty": "Vašemu hledání neodpovídají žádné modely.",
       "modelPickerDefault": "Výchozí",
       "modelPickerFriendlyName": "Zobrazovaný název pro {{model}}",
@@ -3538,7 +3558,7 @@
         "advanced": "Pokročilé",
         "use": "Použít tento režim",
         "propagation": "Pro nové požadavky platí do 30 sekund.",
-        "privateGuarantee": "Volba uloží režim, přesune přiřazení modelů na modely označené jako místní a ověří jejich stav. Režim zatím volání modelů neomezuje.",
+        "privateGuarantee": "Každé volání AI zůstává u modelů, které označíte jako místní.",
         "modes": {
           "cloud": {
             "name": "Cloudové modely",
@@ -3578,7 +3598,8 @@
           "EMBEDDING_NOT_LOCAL": "Nejprve změňte model embeddingů v nastavení embeddingů; tím se znovu indexuje.",
           "CAPS_TOO_LOW": "Místní servery modelů jsou pro tento režim příliš malé.",
           "SETTINGS_LOCKED": "Nastavení modelů AI tohoto pracovního prostoru se spravuje jinde a zde je jen pro čtení.",
-          "PRIVATE_ENDPOINTS_BLOCKED": "Zásada pro koncové body modelů blokuje soukromé síťové adresy."
+          "PRIVATE_ENDPOINTS_BLOCKED": "Zásada pro koncové body modelů blokuje soukromé síťové adresy.",
+          "BELOW_DEPLOYMENT_FLOOR": "Toto nasazení je nastaveno na soukromý režim, proto tento režim nelze zvolit."
         },
         "liveness": {
           "live": "Okamžitě",
@@ -3659,9 +3680,10 @@
           "loading": "Zjišťuje se, co se změní…",
           "roles": "Role přesunuté na místní modely",
           "defaults": "Výchozí hodnoty přesunuté na místní modely",
-          "blocked": "Modely neoznačené jako místní (režim zatím jejich použití nebrání)",
+          "blocked": "Modely, které se v tomto režimu nepoužijí",
           "policy": "Nastavení, která se mění s režimem",
-          "unresolved": "Role bez místního modelu (zůstávají beze změny)",
+          "unresolved": "Role bez místního modelu (místo něj se použije výchozí model)",
+          "unresolvedDefaults": "Modely bez místní náhrady (volání, která je potřebují, jsou v tomto režimu odmítnuta)",
           "noChanges": "Nic dalšího se nemění.",
           "change": "{{name}}: {{from}} → {{to}}",
           "confirm": "Použít",
@@ -3716,7 +3738,7 @@
       },
       "locality": {
         "label": "Běží v této síti (místní)",
-        "hint": "Soukromé režimy AI přesouvají přiřazení modelů na modely označené jako místní. Koncový bod musí mít adresu loopback, soukromou nebo interní.",
+        "hint": "Soukromé režimy AI používají pouze modely označené jako místní. Koncový bod musí mít adresu loopback, soukromou nebo interní.",
         "notPrivate": "Tento koncový bod má veřejnou adresu, proto model nelze označit jako místní. Použijte název hostitele loopback, soukromý nebo interní.",
         "chip": "Místní",
         "removed": "Koncový bod tohoto modelu nemá místní adresu, proto už není označen jako místní."
@@ -5109,17 +5131,20 @@
       "accessCheck": {
         "open": "Zkontrolovat přístup osoby",
         "title": "Zkontrolovat přístup osoby",
-        "description": "Zjistěte, zda osoba může číst záznam z tohoto konektoru, a proč ne.",
+        "description": "Zjistěte, zda osoba může číst položku z tohoto konektoru, a proč ne.",
         "personLabel": "Osoba",
-        "personPlaceholder": "Vyberte osobu",
+        "personPlaceholder": "Hledejte podle jména nebo e-mailu",
         "peopleLoading": "Načítání osob...",
+        "peopleNoMatches": "Tomuto jménu ani e-mailu nikdo neodpovídá.",
+        "peopleMore": "Zobrazeno {{shown}} z {{total}}. Pište dál jméno nebo e-mail a seznam se zúží.",
+        "peopleMatches": "Odpovídající osoby",
         "peopleFailed": "Seznam osob se nepodařilo načíst.",
-        "recordLabel": "Záznam",
-        "recordHint": "Vyhledejte podle názvu, nebo vložte ID záznamu. Hledání ukazuje jen záznamy, které můžete otevřít.",
+        "recordLabel": "Položka",
+        "recordHint": "Hledejte podle názvu, nebo vložte ID položky. Hledání ukazuje jen položky, které můžete otevřít.",
         "recordSearching": "Hledání...",
-        "recordSearchFailed": "Hledání se nezdařilo. ID záznamu můžete i tak vložit.",
-        "recordNoMatches": "Žádný záznam, který můžete otevřít, neodpovídá. ID záznamu můžete i tak vložit.",
-        "recordMatches": "Nalezené záznamy",
+        "recordSearchFailed": "Hledání se nezdařilo. ID položky můžete i tak vložit.",
+        "recordNoMatches": "Neodpovídá nic, co můžete otevřít. ID položky můžete přesto vložit.",
+        "recordMatches": "Nalezené položky",
         "check": "Zkontrolovat",
         "checking": "Kontroluje se...",
         "close": "Zavřít",
@@ -5129,20 +5154,20 @@
         "pathLabel": "Umístění: {{path}}",
         "reference": "Reference: {{ref}} (předejte ji podpoře, pokud se důvod zdá chybný)",
         "verdict": {
-          "granted": "{{name}} tento záznam vidí.",
-          "denied": "{{name}} tento záznam nevidí."
+          "granted": "{{name}} tuto položku vidí.",
+          "denied": "{{name}} tuto položku nevidí."
         },
         "reason": {
           "granted": "Pokud ve vyhledávání chybí, možná ještě není indexován nebo konektor stále synchronizuje.",
           "not_linked": "{{name}} nemá k tomuto konektoru propojený účet.",
           "no_grant": "Nic v {{container}} nedává osobě {{name}} přístup.",
           "restricted_container": "{{container}} je omezeno na jiné osoby.",
-          "item_restricted": "Tento záznam má vlastní omezení a {{name}} v něm není.",
-          "parent_not_readable": "{{name}} nemůže otevřít nadřazenou položku, kterou tento záznam potřebuje.",
-          "pending_rewrite": "Složka tohoto záznamu se právě aktualizuje.",
+          "item_restricted": "Tato položka má vlastní omezení a {{name}} v něm není.",
+          "parent_not_readable": "{{name}} nemůže otevřít nadřazenou položku, kterou tato položka vyžaduje.",
+          "pending_rewrite": "Složka této položky se právě aktualizuje.",
           "syncing": "Konektor ještě nedokončil synchronizaci této části.",
           "scheme_unreadable": "Konektor nemůže přečíst pravidla přístupu pro tuto oblast, proto je skrytá pro všechny.",
-          "deleted_at_source": "Tento záznam byl smazán ve zdroji.",
+          "deleted_at_source": "Tato položka byla smazána ve zdroji.",
           "unexplained": "Důvod nelze zobrazit."
         },
         "next": {
@@ -5159,11 +5184,11 @@
         },
         "errors": {
           "failed": "Kontrolu se nepodařilo provést. Zkuste to znovu.",
-          "notFound": "Tato osoba nebo záznam v tomto konektoru nebyl nalezen.",
+          "notFound": "Tato osoba nebo položka nebyla v tomto konektoru nalezena.",
           "rateLimited": "Příliš mnoho kontrol. Zkuste to znovu za minutu."
         },
         "peopleRetry": "Zkusit znovu",
-        "askedAbout": "K záznamu {{record}}"
+        "askedAbout": "Položka: {{record}}"
       },
       "access": {
         "title": "Přístup",
@@ -6985,8 +7010,6 @@
       "keyPlaceholder": "Sem vložte soubor s licenčním klíčem",
       "upload": "Nahrát soubor",
       "install": "Nainstalovat klíč",
-      "getTrial": "Získat zkušební klíč",
-      "requestExtension": "Požádat o prodloužení o 14 dní",
       "toasts": {
         "installed": "Licenční klíč byl nainstalován",
         "alreadyInstalled": "Tento licenční klíč už je nainstalovaný"
@@ -6994,13 +7017,86 @@
       "errors": {
         "badSignature": "Podpis tohoto klíče nesouhlasí. Soubor mohl být po vydání změněn, nebo ho nevydal PipesHub. Vložte soubor přesně tak, jak jste ho obdrželi.",
         "wrongAddress": "Tento klíč je pro jinou webovou adresu. Klíč funguje jen na adrese, kterou otevírají vaši uživatelé (nastavené jako FRONTEND_PUBLIC_URL). Požádejte o klíč vydaný pro adresu této instalace.",
+        "wrongInstall": "Tento klíč byl vydán pro jinou instalaci. Klíč funguje jen na instalaci, která ho získala.",
         "expired": "Platnost tohoto klíče už skončila. Získejte nový klíč a nainstalujte ho.",
         "malformed": "Toto není soubor s licenčním klíčem. Vložte celý soubor včetně úvodní a koncové složené závorky.",
         "generic": "Licenční klíč se nepodařilo nainstalovat. Zkuste to znovu.",
         "fileRead": "Soubor se nepodařilo přečíst. Zkuste to znovu, nebo klíč vložte."
       },
       "startsOn": "Tento klíč začíná platit {{date}}.",
-      "keyLacksPermissionSync": "Tento klíč nezahrnuje synchronizaci oprávnění. Celofiremní konektory, které přebírají přístupová práva ze svého zdroje, jsou omezené na osobu, která je vytvořila. Nic nebylo smazáno: nainstalujte klíč se synchronizací oprávnění a přístup ke každému konektoru se obnoví, jakmile úplná synchronizace přečte celý jeho zdroj."
+      "keyLacksPermissionSync": "Tento klíč nezahrnuje synchronizaci oprávnění. Celofiremní konektory, které přebírají přístupová práva ze svého zdroje, jsou omezené na osobu, která je vytvořila. Nic nebylo smazáno: nainstalujte klíč se synchronizací oprávnění a přístup ke každému konektoru se obnoví, jakmile úplná synchronizace přečte celý jeho zdroj.",
+      "needMoreTime": "Potřebujete více času? Napište na <mail>{{email}}</mail>.",
+      "procurement": {
+        "trialTitle": "Bezplatná 14denní zkušební verze",
+        "trialDescription": "Vyzkoušejte všechny funkce včetně synchronizace oprávnění až pro 100 uživatelů. Karta není potřeba. Na e-mail vám pošleme kód k ověření adresy.",
+        "startTrial": "Spustit 14denní zkušební verzi",
+        "emailLabel": "Pracovní e-mail",
+        "sendCode": "Poslat kód",
+        "codeSent": "Poslali jsme 6místný kód na {{email}}. Platí 10 minut.",
+        "codeLabel": "6místný kód",
+        "verify": "Ověřit a nainstalovat",
+        "cancel": "Zrušit",
+        "trialInstalled": "Zkušební klíč nainstalován",
+        "buyTitle": "Koupit licenci",
+        "buyDescription": "Účtováno měsíčně nebo ročně kartou přes Stripe. Nejprve vám e-mailem pošleme kód k ověření adresy. Klíč se sem nainstaluje, až se vrátíte z platby, a obnovuje se automaticky, dokud předplatné běží.",
+        "buy": "Koupit",
+        "seatsLabel": "Počet uživatelů",
+        "billingEmailLabel": "E-mail pro doklad a klíč",
+        "continueToPayment": "Pokračovat k platbě",
+        "claiming": "Instaluje se zakoupený klíč…",
+        "pending": "Čeká se na platbu. Klíč přijde také e-mailem a pak ho můžete vložit níže.",
+        "checkAgain": "Zkontrolovat znovu",
+        "purchaseInstalled": "Licenční klíč nainstalován. Děkujeme za nákup.",
+        "cancelled": "Platba zrušena. Nic nebylo účtováno.",
+        "planLabel": "Fakturace",
+        "planAnnual": "Ročně",
+        "planMonthly": "Měsíčně",
+        "continue": "Pokračovat",
+        "devTitle": "Bezplatný vývojový klíč",
+        "devDescription": "Pro vývoj a testování: až 10 uživatelů na rok, ne pro produkční provoz. E-mailem vám pošleme kód k ověření adresy. Získejte ho znovu ze stejné adresy a prodloužíte ho o další rok.",
+        "getDevKey": "Získat bezplatný vývojový klíč",
+        "devInstalled": "Vývojový klíč nainstalován",
+        "processing": "Vaše bankovní platba se zpracovává. Až projde, pošleme vám klíč e-mailem; pak vyberte Zkontrolovat znovu.",
+        "checkoutClosed": "Tato platba neproběhla nebo vypršel její odkaz. Nic nebylo účtováno. Začněte nákup znovu.",
+        "refunded": "Tento nákup byl vrácen, takže nemá klíč.",
+        "subscriptionTitle": "Předplatné",
+        "subscriptionDescription": "Tato instalace si každý den stahuje nový klíč, dokud předplatné běží.",
+        "subscriptionSeats": "{{seats}} uživatelů, fakturace {{plan}}",
+        "renewsOn": "Obnoví se {{date}}",
+        "cancelledEndsOn": "Zrušeno, končí {{date}}",
+        "pastDue": "Poslední platba selhala. Aktualizujte kartu ve Správě předplatného, abyste si licenci udrželi.",
+        "revoked": "Toto předplatné bylo odvoláno. Klíč zde funguje až do svého konce a pak ještě 14 dní ochranné lhůty.",
+        "changeSeats": "Změnit počet míst",
+        "seatsChanged": "Počet míst změněn. Nový klíč je nainstalován.",
+        "manageSubscription": "Správa předplatného",
+        "subscriptionLoadFailed": "Předplatné se nepodařilo načíst. Klíč zde funguje dál; zkuste to později.",
+        "errors": {
+          "domain_used": "Vaše společnost už zkušební verzi měla. Kupte licenci, nebo kontaktujte PipesHub, pokud potřebujete více času.",
+          "email_used": "Tato e-mailová adresa už zkušební verzi měla.",
+          "install_used": "Tato instalace už zkušební verzi měla.",
+          "install_licensed": "Tato instalace už má licenční klíč, takže nemůže spustit zkušební verzi.",
+          "wrong_code": "Tento kód není správný. Zkontrolujte e-mail a zkuste to znovu.",
+          "too_many_tries": "Příliš mnoho chybných kódů. Pošlete si nový.",
+          "unreachable": "Fakturační služba PipesHub není z tohoto serveru dostupná. Získejte klíč přímo od PipesHub a vložte ho níže.",
+          "no_address": "Před nákupem nastavte FRONTEND_PUBLIC_URL na webovou adresu, kterou otevírají vaši uživatelé, a restartujte.",
+          "no_checkout": "Z této instalace nebyl zahájen žádný nákup. Pokud jste zaplatili, klíč přijde e-mailem; vložte ho níže.",
+          "disposable_email": "Klíče se neposílají na jednorázové e-mailové adresy. Použijte pracovní e-mail.",
+          "code_expired": "Platnost tohoto kódu vypršela. Pošlete si nový.",
+          "not_found": "Tento požadavek na kód nebyl nalezen. Pošlete si nový kód.",
+          "already_licensed": "Tato instalace nebo e-mail už má placenou licenci.",
+          "development_used": "Vývojový klíč už patří tomuto e-mailu na jiné instalaci, nebo jinému e-mailu na této.",
+          "email_not_verified": "Ověřte svůj e-mail znovu. Ověření platí hodinu.",
+          "seats_in_use": "Místo už má více lidí. Zvolte vyšší číslo, nebo nejprve odeberte lidi.",
+          "payment_failed": "Karta byla zamítnuta, takže se nic nezměnilo. Aktualizujte ji ve Správě předplatného.",
+          "subscription_not_active": "Předplatné není aktivní. Nejprve to vyřešte ve Správě předplatného.",
+          "license_expired": "Klíč zde skončil. Při příští denní aktualizaci se nahradí, nebo otevřete Správu předplatného.",
+          "license_revoked": "Toto předplatné bylo odvoláno.",
+          "rate_limited": "Příliš mnoho požadavků. Počkejte minutu a zkuste to znovu.",
+          "too_many_checkouts": "Z této instalace bylo zahájeno příliš mnoho nákupů. Zkuste to znovu za hodinu.",
+          "no_subscription": "Není zde nainstalován žádný zakoupený klíč.",
+          "generic": "Něco se pokazilo. Zkuste to znovu."
+        }
+      }
     }
   },
   "filePreview": {
@@ -7065,6 +7161,7 @@
     "identityLoadError": "Servisní účty se nepodařilo načíst.",
     "identityRetry": "Zkusit znovu",
     "identityNone": "Zatím žádné servisní účty. Vytvořte jeden v Pracovní prostor → Servisní účty.",
+    "identityAdminOnly": "Identitu, pod kterou tento agent vyhledává, může změnit pouze správce. Požádejte o to některého z nich.",
     "nameRequired": "Pro pokračování zadejte název.",
     "saveAsServiceAgentFirst": "Nejprve uložte agenta jako servisního agenta a poté nastavte přihlašovací údaje sad nástrojů.",
     "hidePalette": "Skrýt paletu",
@@ -11771,6 +11868,7 @@
       "keys": {
         "title": "Klávesové zkratky",
         "expand": "rozbalit",
+        "toggle": "rozbalit nebo sbalit",
         "hide": "skrýt",
         "fit": "přizpůsobit obrazovce",
         "clear": "zrušit výběr",

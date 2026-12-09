@@ -202,6 +202,10 @@ class Processor:
         self.document_extraction = document_extractor
         self.sink_orchestrator = sink_orchestrator
         self.stage_ingress = stage_ingress
+        # The sink releases abandoned copies (a swap that failed, an orphaned write) through the pipeline's one release owner.
+        release = getattr(indexing_pipeline, "release_abandoned_virtual_record", None)
+        if release is not None:
+            sink_orchestrator.bind_release_owner(release)
 
         # Initialize Docling client for external service
         self.docling_client = DoclingClient()
@@ -2247,12 +2251,8 @@ class Processor:
                 )
             if write:
                 await write.renew()
-            await self.indexing_pipeline.rewrite_or_delete_vector_membership(virtual_record_id)
-            if write:
-                await write.renew()
-            await self.sink_orchestrator.blob_storage.delete_storage_docs_for_vrid(
-                org_id, virtual_record_id
-            )
+            # One awaited release under the copy's guard: points, stored content, then the mapping row.
+            await self.indexing_pipeline.release_abandoned_virtual_record(org_id, virtual_record_id)
 
     async def _drop_code_blocks(self, record_id: str) -> None:
         """Remove a code file's previous blocks when it no longer has any.
