@@ -20,6 +20,7 @@ from app.agents.agent_loop.compact_prompt import (
 )
 from app.agents.chat_modes.private_mode import FETCH_TOOL, PROFILE_TOOLS, SEARCH_TOOL
 from app.ai_mode.tokens import estimate_tokens
+from tests.support.log_capture import assert_not_logged
 
 if TYPE_CHECKING:
     import pytest
@@ -154,12 +155,12 @@ class TestWorkspaceInstructions:
         assert secret.startswith(block)
         [line] = [r for r in caplog.records if r.getMessage() == "compact_prompt.custom_instructions_cut"]
         assert line.instruction_tokens == estimate_tokens(secret.strip()) and line.kept_tokens <= 300
-        assert "Falcon" not in caplog.text
+        assert_not_logged(caplog.records, "Falcon")
 
     def test_short_ones_are_not_cut(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.WARNING):
             assert compact_system_prompt("Be brief.").endswith("Be brief.")
-        assert "custom_instructions_cut" not in caplog.text
+        assert not [r for r in caplog.records if r.getMessage() == "compact_prompt.custom_instructions_cut"]
 
 
 class TestProjectInstructions:
@@ -187,7 +188,7 @@ class TestProjectInstructions:
         assert 0 < estimate_tokens(kept) <= PROJECT_INSTRUCTIONS_MAX_TOKENS and secret.startswith(kept)
         [line] = [r for r in caplog.records if r.getMessage() == "compact_prompt.project_instructions_cut"]
         assert line.kept_tokens <= PROJECT_INSTRUCTIONS_MAX_TOKENS
-        assert "Falcon" not in caplog.text
+        assert_not_logged(caplog.records, "Falcon")
 
 
 class TestResponseLanguage:
