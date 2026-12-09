@@ -229,7 +229,8 @@ type Indexed = Record<string, unknown>;
  * A machine code a Python route refused with: the error middleware relays it as `error.reasonCode`. Lower or upper
  * snake case (the AI mode's refusals are `AI_MODE_*`), never mixed: a word, never a sentence or an id.
  */
-export const REASON_CODE_PATTERN = /^(?:[a-z][a-z0-9_]{1,63}|[A-Z][A-Z0-9_]{1,63})$/;
+export const REASON_CODE_PATTERN =
+  /^(?:[a-z][a-z0-9_]{1,63}|[A-Z][A-Z0-9_]{1,63})$/;
 
 interface RelayedRefusal {
   reasonCode: string;
