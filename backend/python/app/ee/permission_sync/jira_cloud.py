@@ -323,7 +323,14 @@ class JiraCloudPermissionsMixin:
                 return None
 
             grants_data = grants_response.json()
-            permission_grants = grants_data.get("permissions", [])
+            permission_grants = grants_data.get("permissions")
+            if not isinstance(permission_grants, list):
+                # Not a scheme that grants nobody: read as one, everyone would lose the project.
+                self.logger.warning(
+                    f"Permission grants for scheme {scheme_id} ({project_key}) came back without a grant list; "
+                    "keeping the project's stored access"
+                )
+                return None
             self._browse_issue_holders[project_key] = browse_issue_holders(permission_grants)
 
             # Step 3: Resolve each BROWSE_PROJECTS grant to holders. Isolate per-grant so a
@@ -394,7 +401,11 @@ class JiraCloudPermissionsMixin:
             )
             if grants.status != HttpStatusCode.OK.value:
                 return None
-            return browse_issue_holders(grants.json().get("permissions", []))
+            permission_grants = grants.json().get("permissions")
+            if not isinstance(permission_grants, list):  # not a scheme that grants nobody
+                self.logger.warning("Permission grants of %s came back without a grant list", project_key)
+                return None
+            return browse_issue_holders(permission_grants)
         except Exception as e:
             self.logger.warning("Could not read the permission scheme of %s: %s", project_key, e)
             return None
@@ -803,10 +814,13 @@ class JiraCloudPermissionsMixin:
                         )
                     # The groups past a refusal (403) are unknown, so every project's stored
                     # grants, the groups and roles they name, every stored group, and each
-                    # project's roles are kept.
-                    self._note_unread(response.status, ("projects", ""))
-                    self._note_unread(response.status, ("user_groups", ""))
-                    self._note_unread(response.status, ("project_role_ids", ""))
+                    # project's roles are kept. A list that answers 400 ("the request is not valid") or 404 does not say
+                    # there are no groups: read as that, a full sync would unlink every one of them.
+                    status = None if response.status in (
+                        HttpStatusCode.BAD_REQUEST.value, HttpStatusCode.NOT_FOUND.value) else response.status
+                    self._note_unread(status, ("projects", ""))
+                    self._note_unread(status, ("user_groups", ""))
+                    self._note_unread(status, ("project_role_ids", ""))
                     break
 
                 groups_data = response.json()
@@ -907,7 +921,13 @@ class JiraCloudPermissionsMixin:
                         continue
 
                     role_data = role_response.json()
-                    actors = role_data.get("actors", [])
+                    actors = role_data.get("actors") if isinstance(role_data, dict) else None
+                    if not isinstance(actors, list):
+                        # Not a role nobody holds: saved as one, everyone would lose what it grants.
+                        self.logger.warning("  %s: role %s came back without an actor list", project_key, role_name)
+                        self._note_unread(None)
+                        role_skipped = True
+                        continue
                     role_name_display = role_data.get("name", role_name)
 
                     app_role = AppRole(

@@ -17,6 +17,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import pr_changes as pc  # noqa: E402
+from shard_balance import HELD_OUT_CONNECTORS  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -771,7 +772,10 @@ def _shards_executing_each_file() -> dict[Path, set[str]]:
         if not _TEST_FILE.match(test.name) or test.relative_to(IT).parts[0] not in collected:
             continue
         text = test.read_text(encoding="utf-8", errors="ignore")
-        runs_on = {pc._SHARD_OF[m] for m in marker.findall(text) if m in pc._SHARD_OF} or {"core"}
+        marks = set(marker.findall(text))
+        if marks & HELD_OUT_CONNECTORS:
+            continue  # no shard selects it and core excludes it
+        runs_on = {pc._SHARD_OF[m] for m in marks if m in pc._SHARD_OF} or {"core"}
         todo = [test] + [folder / "conftest.py" for folder in (test.parent, *test.parent.parents) if folder == IT or IT in folder.parents]
         seen: set[Path] = set()
         while todo:

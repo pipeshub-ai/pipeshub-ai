@@ -86,6 +86,7 @@
         "deployment/docker-compose/integration/docker-compose.integration.drupal-wiki-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.github-teams-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.gitlab-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.jira-cloud-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.linear-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.neo4j.yml",
         "deployment/docker-compose/integration/docker-compose.integration.salesforce-sim.yml",

@@ -1366,6 +1366,7 @@ class TestJiraCloudSyncOrder:
         conn = _connector(
             JiraConnector, data_source=MagicMock(), connector_name="JIRA", _user_bulk_forbidden=False,
             _user_bulk_refused=False, _user_read_unfinished=False, _user_listing=None,
+            _authenticated_jira_account_id=None,
         )
         conn.data_entities_processor = MagicMock(
             org_id="org", get_all_app_users=AsyncMock(return_value=[]),

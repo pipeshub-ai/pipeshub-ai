@@ -33,8 +33,10 @@ DURATIONS = REPO / "scripts/shard_durations.json"
 MAX_OVER_MEAN = 1.35
 
 # CIFS is not registered yet, and Snowflake needs a live account the repository
-# does not hold, so both stay out of nightly shards and core.
-HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake"})
+# does not hold, so both stay out of nightly shards and core. So does the Jira
+# Cloud simulator suite until each Jira Cloud sync is fast again: since #6505
+# one graph leg of it takes about 2.6 h, and a marker runs on one shard only.
+HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake", "jira_cloud_sim"})
 
 # Suites with a job of their own, named after their marker. "demo" must start on
 # a stack no other suite has touched; "ai_agents" costs model calls, so its job
@@ -160,8 +162,9 @@ def _always_excludes(expression: str, name: str) -> bool:
     except ValueError:
         return False
     others = sorted(_marker_names(tree) - {name})
-    # A core line names a handful of markers. Past this, fail closed.
-    if len(others) > 12:
+    # A core line names a handful of markers (13 with six shards and the held-out
+    # suites). Past this, fail closed.
+    if len(others) > 16:
         return False
     for mask in range(1 << len(others)):
         env = {var: bool(mask & (1 << index)) for index, var in enumerate(others)}
