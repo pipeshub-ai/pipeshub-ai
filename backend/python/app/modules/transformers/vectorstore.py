@@ -144,6 +144,7 @@ from app.services.messaging.precision_flip import FenceMoved, PrecisionFlip
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.resource_governor.feedback import get_default_downstream_feedback
 from app.services.spend_guard.retry_policy import RetryKind
+from app.services.vector_db import membership_seq
 from app.services.vector_db.collection_epoch import POINT_EPOCH, Fence
 from app.services.vector_db.collection_locator import VirtualRecordCollectionLocator
 from app.services.vector_db.collection_pin import IMAGE_TAG, CollectionPinStore
@@ -152,7 +153,6 @@ from app.services.vector_db.const.const import (
     CONTENT_REV_FIELD,
     VIRTUAL_RECORD_ID_FIELD,
 )
-from app.services.vector_db import membership_seq
 from app.services.vector_db.errors import PartialResult, VectorsNotFetchable
 from app.services.vector_db.filters import OrgRequired, org_for_filter
 from app.services.vector_db.interface.vector_db import IVectorDBService
