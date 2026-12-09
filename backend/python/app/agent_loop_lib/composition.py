@@ -251,6 +251,6 @@ def skills_resource_limits() -> tuple[int, int]:
     from app.utils.env_config import env_int
 
     return (
-        env_int("PIPESHUB_SKILLS_MAX_RESOURCE_FILE_BYTES", 1024 * 1024),
-        env_int("PIPESHUB_SKILLS_MAX_RESOURCE_BYTES", 5 * 1024 * 1024),
+        env_int("PIPESHUB_SKILLS_MAX_RESOURCE_FILE_BYTES", 25 * 1024 * 1024),
+        env_int("PIPESHUB_SKILLS_MAX_RESOURCE_BYTES", 50 * 1024 * 1024),
     )

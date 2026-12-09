@@ -1371,6 +1371,7 @@ class _BatchEmbedding:
     service_name: str
     gateway: EmbeddingGateway | None
     dimension: int  # of the vectors this embedder returns: what a reservation for the batch is sized with
+    model: str | None = None  # the name the collection's manifest knows the embedder by
 
     @property
     def gate(self) -> BulkGate | None:
@@ -2986,9 +2987,9 @@ class VectorStore(Transformer):
         self.region_name = (
             configuration.get("region") if configuration else None
         )
-        # Ollama / OpenAI-compatible / LM Studio multimodal providers need the
-        # configured endpoint to reach the right server.
-        self.base_url = configuration.get("endpoint") if configuration else None
+        from app.services.embeddings.multimodal.factory import configured_base_url
+
+        self.base_url = configured_base_url(provider, configuration)
         self.locality = locality
         if provider == EmbeddingProvider.AWS_BEDROCK.value and configuration:
             self.aws_access_key_id = configuration.get("awsAccessKeyId")
@@ -3330,6 +3331,7 @@ class VectorStore(Transformer):
             service_name=self.embedding_provider or EmbeddingProvider.DEFAULT.value,
             gateway=None if local else get_embedding_gateway(),
             dimension=self.embedding_size or 0,
+            model=self.model_name,
         )
 
     async def _embed_once(
@@ -3683,6 +3685,7 @@ class VectorStore(Transformer):
         try:
             await self._write_embedded_batch(
                 documents, sparse, dense_embeddings, witnessed, reservation, record_id, collection_name, guard, fence,
+                batch_settings.model,
             )
         finally:
             if reservation is not None:
@@ -3721,9 +3724,11 @@ class VectorStore(Transformer):
         collection_name: str,
         guard: Any,  # noqa: ANN401 - the precision guard
         fence: Fence,
+        model: str | None,
     ) -> None:
 
-        # The precision of this batch is compared with the index's, right before anything is written.
+        # The model of this batch is compared with the collection's, and its precision with the index's, right before anything is written.
+        await self.collection_registry.check_writer_model(collection_name, model)
         batch_precision: str | None = None
         if witnessed:
             batch_precision, batch_fallback = witnessed[-1]

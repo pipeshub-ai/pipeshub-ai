@@ -23,6 +23,10 @@ from app.connectors.core.base.data_processor.source_accounts import (
     grant_fence,
     source_accounts_key,
 )
+from app.connectors.core.base.sync_point.sync_point import SyncDataPointType, SyncPoint
+from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
+from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync_id
+from app.core.org_context import for_org
 from app.models.entities import AppUser
 from app.models.permission import EntityType, Permission, PermissionType
 from tests.support.settle import settle
@@ -77,7 +81,7 @@ class _Directory:
         node = self.nodes.get(email.lower())
         return SimpleNamespace(id=node, email=email) if node else None
 
-    async def _remove(self, connector_id: str, email: str) -> int:
+    async def _remove(self, connector_id: str, email: str, **_: object) -> int:
         self.calls.append(("remove", email))
         return 3
 
@@ -113,7 +117,7 @@ def _saved(config: _Config) -> dict:
     merged: dict[str, dict] = {"linked": {}, "reused": {}}
     for bucket in range(BUCKETS):
         for part, values in (config.saved.get(source_accounts_key(CONNECTOR, bucket)) or {}).items():
-            merged[part].update(values)
+            merged.setdefault(part, {}).update(values)
     return merged
 
 
@@ -140,6 +144,313 @@ async def test_an_address_taken_after_the_old_account_was_withdrawn_loses_its_gr
 
     assert directory.calls[0] == ("remove", "ana@x.com")
     assert _saved(config)["reused"] == {"ana@x.com": "new-oid"}
+
+
+@pytest.mark.asyncio
+async def test_two_live_accounts_listed_with_one_address_are_no_change_of_hands(world) -> None:
+    """A source may list two live accounts with one address (here in different case). Run after run, in either order,
+    nothing is removed, the address is not marked re-used, grants naming either account still pass, and once the first
+    run is saved nothing is saved again."""
+    directory, accounts, config = world
+    pair = [_user("dave@x.com", "acc-dave-new"), _user("DAVE@x.com", "acc-dave-twin")]
+    await _admit(directory, accounts, pair)
+    saved = _saved(config)
+    config.set_config = AsyncMock(side_effect=AssertionError("nothing changed, nothing saved"))
+
+    for _ in range(3):
+        await _admit(directory, accounts, pair)
+        await _admit(directory, accounts, list(reversed(pair)))
+
+    assert [c for c in directory.calls if c[0] == "remove"] == []
+    assert saved == {"reused": {}, "linked": {"dave@x.com": "acc-dave-new"},
+                     "shared": {"dave@x.com": ["acc-dave-new", "acc-dave-twin"]}}
+    await accounts.ensure_loaded()
+    assert accounts.admits("dave@x.com", "acc-dave-new") and accounts.admits("Dave@x.com", "acc-dave-twin")
+    assert accounts.admits("dave@x.com", None)
+
+
+@pytest.mark.asyncio
+async def test_a_new_account_listed_alone_after_two_live_ones_still_takes_the_address_over(world) -> None:
+    directory, accounts, config = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-a"), _user("dave@x.com", "acc-b")])
+    directory.calls.clear()
+
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-c")])
+
+    assert directory.calls == [("remove", "dave@x.com"), ("link", ["acc-c"])]
+    assert _saved(config)["reused"] == {"dave@x.com": "acc-c"}
+
+
+@pytest.mark.asyncio
+async def test_an_old_account_gone_with_two_live_accounts_listed_is_a_change_of_hands_once(world) -> None:
+    """The address's account is gone and two live accounts are listed with it: its grants go once, and grants naming
+    either live account are taken while one naming only the address is not."""
+    directory, accounts, config = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-old")])
+    directory.calls.clear()
+    pair = [_user("dave@x.com", "acc-b"), _user("DAVE@x.com", "acc-c")]
+
+    for _ in range(3):
+        await _admit(directory, accounts, pair)
+
+    assert [c for c in directory.calls if c[0] == "remove"] == [("remove", "dave@x.com")]
+    assert _saved(config)["reused"] == {"dave@x.com": ["acc-b", "acc-c"]}
+    await accounts.ensure_loaded()
+    assert accounts.admits("dave@x.com", "acc-b") and accounts.admits("dave@x.com", "acc-c")
+    assert not accounts.admits("dave@x.com", "acc-old") and not accounts.admits("dave@x.com", None)
+
+
+@pytest.mark.asyncio
+async def test_a_stored_link_to_a_replaced_account_is_judged_once(world) -> None:
+    """A second PipesHub user with the address (in other case) keeps its link to the replaced account: the change of hands
+    is judged once, not again on every listing."""
+    directory, accounts, _ = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-old")])
+    links = directory.processor.get_app_user_links.side_effect
+
+    async def with_stale_link(connector_id: str) -> list[SimpleNamespace]:
+        return [*await links(connector_id), SimpleNamespace(id="node-twin", source_user_id="acc-old", email="DAVE@x.com")]
+
+    directory.processor.get_app_user_links.side_effect = with_stale_link
+    pair = [_user("dave@x.com", "acc-b"), _user("DAVE@x.com", "acc-c")]
+    for _ in range(3):
+        await _admit(directory, accounts, pair)
+
+    assert [c for c in directory.calls if c[0] == "remove"] == [("remove", "dave@x.com")]
+
+
+@pytest.mark.asyncio
+async def test_an_account_that_stays_listed_after_sharing_an_address_keeps_it(world) -> None:
+    """Of two live accounts listed with an address, the one still listed later is no change of hands, whichever one the
+    address was noted with; after an earlier change of hands it is still admitted by id."""
+    directory, accounts, _ = world
+    await _admit(directory, accounts, [_user("ana@x.com", "acc-a"), _user("ana@x.com", "acc-b")])
+    await _admit(directory, accounts, [_user("ana@x.com", "acc-b")])
+
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-old")])
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-c"), _user("dave@x.com", "acc-b")])
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-b")])
+
+    assert [c for c in directory.calls if c[0] == "remove"] == [("remove", "dave@x.com")]
+    await accounts.ensure_loaded()
+    assert accounts.admits("dave@x.com", "acc-b") and not accounts.admits("dave@x.com", "acc-old")
+
+
+@pytest.mark.asyncio
+async def test_a_shared_address_split_over_the_pages_of_one_run_is_no_change_of_hands(world) -> None:
+    """A connector that lists users a page per call: the run is judged as one listing, in either page order."""
+    directory, accounts, _ = world
+    for run, pages in (("r1", ("acc-b", "acc-c")), ("r2", ("acc-c", "acc-b")), ("r3", ("acc-b", "acc-c"))):
+        token = set_run_sync_id(run)
+        try:
+            for sid in pages:
+                await _admit(directory, accounts, [_user("dave@x.com", sid), _user(f"{sid}@x.com", sid)])
+        finally:
+            reset_run_sync_id(token)
+    assert [c for c in directory.calls if c[0] == "remove"] == []
+
+
+async def _pages(directory: _Directory, accounts: SourceAccounts, run: str, *pages: list[AppUser], full: bool = True) -> None:
+    """One sync run whose user listing comes a page per call: a full sync's (every user listed), or an incremental one."""
+    token = set_run_sync_id(run)
+    directory.processor._full_sync_run = (lambda _c: FullSyncSeen()) if full else (lambda _c: None)
+    try:
+        for page in pages:
+            await _admit(directory, accounts, page)
+    finally:
+        directory.processor._full_sync_run = lambda _c: None
+        reset_run_sync_id(token)
+
+
+@pytest.mark.asyncio
+async def test_an_old_account_gone_with_its_successors_on_two_pages_is_a_change_of_hands_once(world) -> None:
+    """Judged once the listing is whole: before the run's first grant write, not at the first page."""
+    directory, accounts, config = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-old")])
+    directory.calls.clear()
+    await _pages(directory, accounts, "r1", [_user("dave@x.com", "acc-b")], [_user("dave@x.com", "acc-c")])
+    assert [c for c in directory.calls if c[0] == "remove"] == [], "nothing is removed while the listing may go on"
+
+    async with grant_fence().shared():
+        pass
+
+    assert [c for c in directory.calls if c[0] == "remove"] == [("remove", "dave@x.com")]
+    assert _saved(config)["reused"] == {"dave@x.com": ["acc-b", "acc-c"]}
+    await accounts.ensure_loaded()
+    assert accounts.admits("dave@x.com", "acc-b") and not accounts.admits("dave@x.com", "acc-old")
+
+
+@pytest.mark.asyncio
+async def test_an_account_on_a_later_page_than_a_new_one_with_its_address_keeps_it(world) -> None:
+    """The account an address had is listed on a later page than a new account with that address: no change of hands."""
+    directory, accounts, _ = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-a")])
+    directory.calls.clear()
+    await _pages(directory, accounts, "r1", [_user("dave@x.com", "acc-b")], [_user("dave@x.com", "acc-a")])
+    async with grant_fence().shared():
+        pass
+    await _pages(directory, accounts, "r2", [_user("dave@x.com", "acc-b")], [_user("dave@x.com", "acc-a")])
+    async with grant_fence().shared():
+        pass
+    assert [c for c in directory.calls if c[0] == "remove"] == []
+    await accounts.ensure_loaded()
+    assert accounts.admits("dave@x.com", "acc-a") and accounts.admits("dave@x.com", "acc-b")
+
+
+@pytest.mark.asyncio
+async def test_a_listing_left_open_is_judged_when_the_next_run_lists(world) -> None:
+    """No grant written after the listing: the next run's listing judges it first, with the earlier run's accounts."""
+    directory, accounts, _ = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-old")])
+    directory.calls.clear()
+    await _pages(directory, accounts, "r1", [_user("dave@x.com", "acc-b")])
+    await _pages(directory, accounts, "r2", [_user("bo@x.com", "acc-bo")])
+    assert [c for c in directory.calls if c[0] == "remove"] == [("remove", "dave@x.com")]
+
+
+@pytest.mark.asyncio
+async def test_a_listing_left_open_is_judged_only_under_its_own_org() -> None:
+    """A grant write bound to another org does not judge this org's open listing; one bound to its own org does."""
+    directory, config = _Directory(), _Config()
+    directory.processor.org_id = "org-a"
+    accounts = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-old")])
+    directory.calls.clear()
+    await _pages(directory, accounts, "r1", [_user("dave@x.com", "acc-b")])
+
+    with for_org("org-b", job="test"):
+        async with grant_fence().shared():
+            pass
+    assert [c for c in directory.calls if c[0] == "remove"] == [], "another org's write leaves it open"
+
+    with for_org("org-a", job="test"):
+        async with grant_fence().shared():
+            pass
+    assert [c for c in directory.calls if c[0] == "remove"] == [("remove", "dave@x.com")]
+
+
+def _sync_point(directory: _Directory, connector_id: str = CONNECTOR) -> SyncPoint:
+    tx = MagicMock(update_sync_point=AsyncMock(side_effect=lambda *_: directory.calls.append(("sync point",))))
+    provider = MagicMock()
+    provider.transaction.return_value.__aenter__ = AsyncMock(return_value=tx)
+    provider.transaction.return_value.__aexit__ = AsyncMock(return_value=False)
+    return SyncPoint(connector_id, "o1", SyncDataPointType.USERS, provider)
+
+
+async def _grant_write() -> None:
+    async with grant_fence().shared():
+        pass
+
+
+@pytest.mark.asyncio
+async def test_a_sync_point_saved_between_pages_keeps_an_account_on_the_later_page(world) -> None:
+    """The connector saves its user sync point after page 1; the address's account is on page 2: no change of hands."""
+    directory, accounts, _ = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-a")])
+    directory.calls.clear()
+    token = set_run_sync_id("r1")
+    try:
+        await _admit(directory, accounts, [_user("dave@x.com", "acc-b")])
+        await _sync_point(directory).update_sync_point("users", {"page": 1})
+        await _admit(directory, accounts, [_user("dave@x.com", "acc-a")])
+    finally:
+        reset_run_sync_id(token)
+    await _grant_write()
+
+    assert [c for c in directory.calls if c[0] == "remove"] == []
+    await accounts.ensure_loaded()
+    assert accounts.admits("dave@x.com", "acc-a") and accounts.admits("dave@x.com", "acc-b")
+
+
+@pytest.mark.asyncio
+async def test_a_listing_left_open_survives_a_restart_after_its_sync_point(world) -> None:
+    """The sync point moves past the listing and the process stops before any grant write. The next process's incremental
+    listing, which does not name the earlier account, judges nothing: it may simply not have listed it. The next full
+    listing without it takes the earlier account's grants, once."""
+    directory, accounts, config = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-old")])
+    directory.calls.clear()
+    await _pages(directory, accounts, "r1", [_user("dave@x.com", "acc-b")])
+    await _sync_point(directory, "another-connector").update_sync_point("users", {"cursor": "1"})
+    await _sync_point(directory).update_sync_point("users", {"cursor": "2"})
+    assert [c for c in directory.calls if c[0] == "remove"] == [], "saved, not judged, at the sync point"
+    grant_fence().unsettled.discard(accounts)   # the process stops: what it held in memory is gone
+
+    restarted = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+    await _pages(directory, restarted, "r2", [_user("bo@x.com", "acc-bo")], full=False)
+    await _grant_write()
+    assert [c for c in directory.calls if c[0] == "remove"] == [], "an incremental listing judges nothing it left out"
+    assert _saved(config)["open"] == {"dave@x.com": ["acc-b"]}, "still open, for a full listing"
+
+    again = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+    await _pages(directory, again, "r3", [_user("bo@x.com", "acc-bo")], [_user("dave@x.com", "acc-b")])
+    await _grant_write()
+
+    assert [c for c in directory.calls if c[0] == "remove"] == [("remove", "dave@x.com")]
+    assert _saved(config)["reused"]["dave@x.com"] == "acc-b"
+    assert not _saved(config).get("open"), "judged: nothing left open"
+
+
+@pytest.mark.asyncio
+async def test_an_incremental_listing_judges_at_once_an_account_the_source_reports_deleted(world) -> None:
+    """Positive evidence needs no full listing: the source lists the earlier account among its deleted ones, so a new
+    account with the address takes it over at once, as before."""
+    directory, accounts, _ = world
+    directory.link([_user("dave@x.com", "acc-a")])          # linked before this state was kept
+    directory.deleted["dave@x.com"] = "acc-a"                # the source still lists it among its deleted accounts
+    directory.calls.clear()
+    await _pages(directory, accounts, "r1", [_user("dave@x.com", "acc-b")], full=False)
+    await _grant_write()
+
+    assert [c for c in directory.calls if c[0] == "remove"] == [("remove", "dave@x.com")]
+
+
+@pytest.mark.asyncio
+async def test_an_incremental_listing_judges_at_once_an_account_that_was_withdrawn(world) -> None:
+    """The connector withdrew the earlier account (its link is gone): a new account with the address takes it over at
+    once, whatever the listing."""
+    directory, accounts, _ = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-a")])
+    gone = _user("dave@x.com", "acc-a").model_copy(update={"id": "node-dave@x.com"})
+    await accounts.note_withdrawn([gone])        # what withdraw_app_user_access does first
+    _withdraw(directory, "acc-a")
+    directory.calls.clear()
+    await _pages(directory, accounts, "r1", [_user("dave@x.com", "acc-b")], full=False)
+    await _grant_write()
+
+    assert [c for c in directory.calls if c[0] == "remove"] == [("remove", "dave@x.com")]
+
+
+@pytest.mark.asyncio
+async def test_an_incremental_listing_never_judges_an_account_it_did_not_list(world) -> None:
+    directory, accounts, config = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-a")])
+    directory.calls.clear()
+    await _pages(directory, accounts, "r1", [_user("dave@x.com", "acc-b")], full=False)
+    await _grant_write()
+    await _pages(directory, accounts, "r2", [_user("bo@x.com", "acc-bo")], full=False)
+    await _grant_write()
+
+    assert [c for c in directory.calls if c[0] == "remove"] == []
+    assert _saved(config)["open"] == {"dave@x.com": ["acc-b"]}
+    await accounts.ensure_loaded()
+    assert accounts.admits("dave@x.com", "acc-a"), "the earlier account keeps its grants until a full listing"
+
+
+@pytest.mark.asyncio
+async def test_a_listing_resumed_after_a_restart_keeps_an_account_it_lists(world) -> None:
+    directory, accounts, config = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-a")])
+    directory.calls.clear()
+    await _pages(directory, accounts, "r1", [_user("dave@x.com", "acc-b")])
+    await _sync_point(directory).update_sync_point("users", {"cursor": "1"})
+
+    grant_fence().unsettled.discard(accounts)   # the process stops
+    restarted = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+    await _pages(directory, restarted, "r2", [_user("dave@x.com", "acc-a")])
+    await _grant_write()
+
+    assert [c for c in directory.calls if c[0] == "remove"] == []
 
 
 @pytest.mark.asyncio
@@ -307,6 +618,34 @@ def _processor(config: _Config) -> tuple[DataSourceEntitiesProcessor, MagicMock]
 
 
 @pytest.mark.asyncio
+async def test_a_change_of_hands_removes_the_grants_of_every_user_with_the_address() -> None:
+    """Two PipesHub users whose addresses differ only in case: a grant naming the address may have reached either, so
+    both lose the connector's grants, each once."""
+    processor, tx = _processor(_Config())
+    processor.skips_permission_writes = AsyncMock(return_value=False)
+    tx.get_user_by_email = AsyncMock(return_value=SimpleNamespace(id="u-dave"))
+    tx.remove_user_access_to_connector = AsyncMock(return_value=2)
+
+    assert await processor.remove_user_access_to_connector(CONNECTOR, "dave@x.com", also=["u-twin", "u-dave"]) == 4
+    assert [c.args for c in tx.remove_user_access_to_connector.await_args_list] == [(CONNECTOR, "u-dave"), (CONNECTOR, "u-twin")]
+
+
+@pytest.mark.asyncio
+async def test_a_removal_that_fails_after_another_committed_still_drops_the_access_lists() -> None:
+    """The first user's removal may have committed on its own when the second fails: the access lists go anyway."""
+    processor, tx = _processor(_Config())
+    processor.skips_permission_writes = AsyncMock(return_value=False)
+    processor._access_changed = AsyncMock()
+    tx.get_user_by_email = AsyncMock(return_value=SimpleNamespace(id="u-dave"))
+    tx.remove_user_access_to_connector = AsyncMock(side_effect=[2, RuntimeError("store down")])
+
+    with pytest.raises(RuntimeError):
+        await processor.remove_user_access_to_connector(CONNECTOR, "dave@x.com", also=["u-twin"])
+
+    processor._access_changed.assert_awaited_once_with({CONNECTOR})
+
+
+@pytest.mark.asyncio
 async def test_linking_a_source_account_checks_who_held_its_address_first() -> None:
     config = _Config()
     processor, tx = _processor(config)
@@ -315,7 +654,7 @@ async def test_linking_a_source_account_checks_who_held_its_address_first() -> N
 
     await processor.on_new_app_users([_user("ana@x.com", "new")])
 
-    processor.remove_user_access_to_connector.assert_awaited_once_with(CONNECTOR, "ana@x.com")
+    processor.remove_user_access_to_connector.assert_awaited_once_with(CONNECTOR, "ana@x.com", also=["u-ana"])
     tx.batch_upsert_app_users.assert_awaited_once()
     assert processor.source_accounts(CONNECTOR).reused == {"ana@x.com": "new"}
 

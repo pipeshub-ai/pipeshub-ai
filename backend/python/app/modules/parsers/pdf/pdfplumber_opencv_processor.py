@@ -34,6 +34,7 @@ from app.modules.parsers.pdf.opencv_layout_analyzer import (
     LayoutRegion,
     LayoutRegionType,
 )
+from app.modules.parsers.pdf.page_ocr import PdfPagesParsed, plan_page_ocr
 from app.services.messaging.config import messaging_env
 from app.services.paid_cache.access import remember_cache
 from app.services.resource_governor.kinds import ParseKind
@@ -270,6 +271,21 @@ class PDFPlumberOpenCVProcessor:
                 f"Page {pd.page_number}: detected {len(pd.regions)} layout regions"
             )
         return pages_data
+
+    async def parse_document_with_page_ocr(
+        self, doc_name: str, content: bytes | BytesIO | SpoolHandle
+    ) -> PdfPagesParsed:
+        """``parse_document``, then the pages without a text layer read by OCR: the one place that does both.
+
+        Looking for those pages comes first, and the AI settings are read only when there are some, so a text PDF
+        pays almost nothing and an unreadable settings store stops the record before the layout parse.
+        """
+        if isinstance(content, BytesIO):
+            content.seek(0)
+            content = content.read()
+        plan = await plan_page_ocr(content, self.config, self.logger)
+        pages = await self.parse_document(doc_name, content)
+        return await plan.apply(content, pages)
 
     async def create_blocks(
         self,
