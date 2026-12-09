@@ -1140,6 +1140,11 @@ class PipesHubAgentFactory:
         if chat_profile.tools is not None:
             tool_names = grant_profile_tools(tool_registry, chat_profile.tools, compact_schemas=chat_profile.compact)
             tool_disclosure, pinned_toolsets = "eager", []
+            if not tool_names:
+                # None of the profile's tools is on this request (internal search off): no tools at all. The kernel
+                # reads an empty grant as "every registered tool", so what was loaded is withdrawn.
+                for name in tool_registry.names():
+                    tool_registry.withdraw(name)
         if chat_profile.compact:
             prompt_builder = CompactPromptBuilder(
                 context.custom_instructions, context.project_instructions, context.response_language,

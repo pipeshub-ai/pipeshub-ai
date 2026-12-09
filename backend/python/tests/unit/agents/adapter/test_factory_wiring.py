@@ -293,6 +293,24 @@ class TestCreate:
         await PipesHubAgentFactory().create(context, context.llm, "react", query="hi")
         assert bool(wraps) is wrapped
 
+    async def test_a_fixed_profile_with_none_of_its_tools_offers_no_tools(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.agents.agent_loop import factory as factory_module
+        from app.agents.agent_loop.private_turn import PROFILE_STATE_KEY
+        from app.agents.chat_modes.private_mode import ChatProfile
+        from app.ai_mode.budget import STARTING_BUDGETS
+        from app.ai_mode.contract import load_contract
+        from app.ai_mode.resolver import ResolvedMode
+
+        contract = load_contract()
+        context = make_context(llm=FakeChatModel())
+        context.tool_state[PROFILE_STATE_KEY] = ChatProfile(
+            ResolvedMode("cpu", contract.policy("cpu"), "stored", False, None, contract.version, {}), STARTING_BUDGETS["cpu"],
+        )
+        # internal search off: neither of the profile's tools is on the request.
+        monkeypatch.setattr(factory_module, "grant_profile_tools", lambda *_a, **_k: [])
+        _agent, runtime, _goal, _ = await PipesHubAgentFactory().create(context, context.llm, "react", query="hi")
+        assert runtime.tool_registry.schemas(None) == []
+
     async def test_no_history_seeding_without_previous_conversations(self) -> None:
         context = make_context(llm=FakeChatModel())
         factory = PipesHubAgentFactory()
