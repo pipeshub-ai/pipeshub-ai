@@ -137,6 +137,31 @@ async def test_a_gitignore_that_was_pushed_does_not_leave_out_what_the_client_se
     assert sorted(env.graph.records) == [".gitignore", "a.local", "app.py", "secrets", "secrets/key.py"]
 
 
+async def test_a_newly_marked_file_whose_record_cannot_be_removed_is_not_reported_excluded_yet(env):
+    push(env.repo, **{"a.local": "x = 1\n", "app.py": "a = 1\n"})
+    await env.c.run_sync()
+    assert "a.local" in env.graph.records
+    push(env.repo, **{".gitattributes": "*.local linguist-generated\n"})
+    with patch.object(env.c, "_delete", AsyncMock(side_effect=lambda ids: list(ids))):  # every delete fails: retried next sync
+        await env.c.run_sync()
+    assert "a.local" in env.graph.records and "a.local" not in env.repo.meta().get("excludedFiles", {})
+    await env.c.run_sync()  # the retry removes the record: now it is reported
+    assert "a.local" not in env.graph.records and env.repo.meta()["excludedFiles"] == {"a.local": "gitattributes"}
+
+
+async def test_a_marked_file_whose_record_the_prune_cannot_remove_after_new_rules_is_not_reported_excluded_yet(env):
+    push(env.repo, **{"a.local": "x = 1\n", "app.py": "a = 1\n"})
+    await env.c.run_sync()
+    # New linguist rules reset the file list, so only the prune of unseen records can retire a.local's record.
+    push(env.repo, **{".gitattributes": "*.local linguist-generated\ngen/** linguist-generated\n"})
+    with patch.object(env.c, "_delete", AsyncMock(side_effect=lambda ids: list(ids))):  # every delete fails: retried next sync
+        await env.c.run_sync()
+    assert "a.local" in env.graph.records and "a.local" not in env.repo.meta().get("excludedFiles", {})
+    await env.c.run_sync()
+    assert "a.local" not in env.graph.records and env.repo.meta()["excludedFiles"] == {"a.local": "gitattributes"}
+
+
+
 def test_the_root_resolution_refuses_a_missing_mirror(tmp_path, monkeypatch):
     monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
     c, _ = connector()

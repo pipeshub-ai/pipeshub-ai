@@ -1203,8 +1203,15 @@
     "forkOriginUnavailable": "原始對話已無法使用",
     "regenerate": "重新產生",
     "answerHidden": {
-      "lost": "此回答使用了您已無權存取的內容。",
-      "unconfirmed": "無法確認您的存取權限，請重試。",
+      "lost": "此回答已隱藏，因為它使用了您已無法存取的來源，例如共用設定已變更的連接器或檔案。如有需要，請聯絡管理員，或重新提問，根據您現在可以開啟的內容取得回答。",
+      "lostReader": "此回答已隱藏，因為它使用了您無權存取的來源，例如共用設定已變更的連接器或檔案。如有需要，請聯絡管理員。",
+      "notTheirs": {
+        "personal": "此回答已隱藏，因為它是使用提問者的存取權限產生的，而您沒有這些權限。",
+        "agent": "此回答已隱藏，因為它使用了您無法使用的代理程式。",
+        "deleted": "此回答已隱藏，因為它使用的某個來源已被刪除。",
+        "stopped": "提問者停止了此回答。"
+      },
+      "unconfirmed": "我們無法檢查您對此回答所用來源的存取權限，因此暫時隱藏。請稍後再試。",
       "askAgain": "重新提問"
     },
     "readAloud": "朗讀",
@@ -3034,6 +3041,7 @@
         "serviceAccountLoading": "正在載入服務帳號…",
         "serviceAccountNone": "目前還沒有服務帳號。請在「工作區 → 服務帳號」中建立一個，然後返回此處。",
         "serviceAccountLoadError": "無法載入服務帳號。請稍後再試。",
+        "clientCredentialsAdminOnly": "只有管理員可以建立使用用戶端憑證的應用程式。",
         "serviceAccountRetry": "重試",
         "errorServiceAccountRequired": "請選擇此應用程式代表其行事的服務帳號。"
       }
@@ -3263,6 +3271,14 @@
       },
       "fetchingModels": "正在載入模型…",
       "savedLeaveBlank": "已儲存 — 留空則保持不變",
+      "rateLimitTitle": "供應商速率限制",
+      "rateLimitHelp": "輸入供應商為此金鑰顯示的限制。PipesHub 會控制索引速度以保持在限制之下，並把搜尋計入限制，但絕不延遲搜尋。兩項都留空表示不限制。",
+      "rateLimitRpmLabel": "每分鐘請求數（RPM）",
+      "rateLimitTpmLabel": "每分鐘權杖數（TPM）",
+      "rateLimitPlaceholder": "無限制",
+      "rateLimitInvalid": "請輸入 1 到 {{max}} 之間的整數，或留空表示不限制。",
+      "rateLimitLowRpm": "每分鐘請求數低於 {{floor}} 時，索引會非常慢。",
+      "rateLimitLowTpm": "每分鐘權杖數低於 {{floor}} 時，大型區塊會很慢，需要超過 60 秒此速率的文字會被拒絕。在此限制下，不超出限制的最大區塊約為 {{chunk}} 個權杖。仍然可以儲存。",
       "modelPickerEmpty": "沒有符合搜尋的模型。",
       "modelPickerDefault": "預設",
       "modelPickerFriendlyName": "{{model}} 的顯示名稱",
@@ -11345,6 +11361,7 @@
       "keys": {
         "title": "快速鍵",
         "expand": "展開",
+        "toggle": "展開或收合",
         "hide": "隱藏",
         "fit": "符合螢幕",
         "clear": "取消選取",

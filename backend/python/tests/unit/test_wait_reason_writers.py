@@ -22,12 +22,12 @@ APP = Path(__file__).resolve().parents[2] / "app"
 FRONTEND = Path(__file__).resolve().parents[4] / "frontend" / "lib" / "utils"
 
 # Trees whose ``reason`` is not a record's field (agent tools, the harness, connector API replies, telemetry) or that exist
-# in one edition only.
+# in one build only.
 NOT_RECORDS = (
     "agents/", "agent_loop_lib/", "harness/", "control_plane/", "toolsets/", "telemetry", "connectors/sources/localKB/",
     "connectors/api/", "sandbox/", "capacity/", "core/", "utils/query_decompose", "utils/streaming", "utils/chat_helpers",
     "modules/retrieval",
-    "ee/",  # the paid tree: the writers only the paid edition has sit outside this shared inventory
+    "ee/",  # a separately licensed tree: its writers sit outside this shared inventory
 )
 _STATUS_CALL = re.compile(r"update|set|reset|write|mark|requeue|persist|status|fields|dict", re.IGNORECASE)
 _QUERY_WRITE = re.compile(r"(\breason\s*:|\.reason\s*=|\bSET\b[^;]*\breason\b)")
@@ -46,6 +46,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('api/routes/chatbot.py', 'dict', 'outcome.reason'): 1,
     ('api/routes/health.py', 'dict', 'error[:_PROVIDER_REASON_MAX_CHARS]'): 1,
     ('api/routes/health.py', 'dict', 'shown'): 3,
+    ('api/routes/local_repos.py', 'dict', "r.get('reason')"): 1,
     ('api/routes/mcp_servers.py', 'keyword', "'provider_error'"): 1,
     ('api/routes/mcp_servers.py', 'keyword', 'reason'): 1,
     ('api/routes/mcp_servers.py', 'keyword', "response['error']"): 1,

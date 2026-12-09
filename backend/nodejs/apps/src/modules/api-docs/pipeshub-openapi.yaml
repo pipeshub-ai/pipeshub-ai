@@ -6687,7 +6687,10 @@ components:
                 Why the sign-in provider signed this credential out (for example
                 `refresh_token_invalid`), or null. Set only while `isAuthenticated` is false; the
                 server then needs a reconnect, and `toolsErrorCode` is `auth_expired`. A refused
-                refresh sets `toolsErrorCode` to `auth_expired` before the sign-out, too.
+                refresh sets `toolsErrorCode` to `auth_expired` before the sign-out, too, and so does
+                an API token or header the server refused (HTTP 401), until any live discovery of the server's
+                tools with that token works (for example a Refresh, or a tools read or agent import that finds no
+                cached tools) or the token is replaced. A chat call never clears it, and this listing doesn't clear a mark it reports.
             tools:
               type: array
               items:
@@ -14046,12 +14049,13 @@ components:
           type: array
           items:
             type: string
-            format: objectId
-            pattern: '^[0-9a-fA-F]{24}$'
+            format: uuid
+          maxItems: 200
           description: |
-            Limit the AI's knowledge scope to specific records/documents.
-            When provided, only these records will be searched for context.
-          example: ["507f1f77bcf86cd799439011", "507f1f77bcf86cd799439012"]
+            Record ids (UUIDs) to limit this turn to, with everything under
+            them. The same as listing them in `filters.records`; both lists
+            are merged.
+          example: ["9c65ca7d-feef-4612-910c-d8acf2e9fcc6"]
         filters:
           $ref: '#/components/schemas/Filters'
         appliedFilters:
@@ -14518,11 +14522,12 @@ components:
           type: array
           items:
             type: string
-            format: objectId
-            pattern: '^[0-9a-fA-F]{24}$'
+            format: uuid
+          maxItems: 200
           description: |
-            Optional record ids to include as context for this turn. Each id
-            must be a 24-character MongoDB ObjectId.
+            Record ids (UUIDs) to limit this turn to, with everything under
+            them. The same as listing them in `filters.records`; both lists
+            are merged.
         filters:
           allOf:
             - $ref: '#/components/schemas/Filters'
@@ -14953,6 +14958,16 @@ components:
             The follow-up question or message content. Held to the same
             100,000-character limit as the first message of a conversation.
           example: "Can you elaborate on the revenue trends?"
+        recordIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+          maxItems: 200
+          description: |
+            Record ids (UUIDs) to limit this turn to, with everything under
+            them. The same as listing them in `filters.records`; both lists
+            are merged.
         filters:
           $ref: '#/components/schemas/Filters'
         appliedFilters:
@@ -15214,6 +15229,16 @@ components:
             User follow-up prompt to append to the existing agent conversation.
             Saved as a new `user_query` message before the upstream AI stream
             starts.
+        recordIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+          maxItems: 200
+          description: |
+            Record ids (UUIDs) to limit this turn to, with everything under
+            them. The same as listing them in `filters.records`; both lists
+            are merged.
         filters:
           allOf:
             - $ref: '#/components/schemas/Filters'
@@ -20686,12 +20711,10 @@ components:
             maxLength: 100
         shareWithOrg:
           type: boolean
-          default: false
-          description: Share agent with the organization
+          description: Share agent with the organization. Left unchanged when omitted, except that setting isServiceAccount to true on a regular agent also shares it with the organization.
         isServiceAccount:
           type: boolean
-          default: false
-          description: Mark agent as a service account
+          description: Mark agent as a service account. Left unchanged when omitted.
         serviceAccountUserId:
           type: string
           nullable: true
@@ -23844,7 +23867,7 @@ components:
       additionalProperties: false
       description: |
         Success response from getAIModelsProviders. Returns the stored models
-        bucket map. Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
+        bucket map. Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
       required:
         - status
         - models
@@ -23866,7 +23889,7 @@ components:
       description: |
         Success response from getModelsByType. Returns stored provider entries
         for a single model type bucket (not the flattened available-models shape).
-        Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
+        Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
       required:
         - status
         - models
@@ -25056,13 +25079,45 @@ components:
           description: Custom system prompt text used for Agent chat mode
 
     # AI Model Provider Management Schemas
+    AIModelRateLimit:
+      type: object
+      nullable: true
+      additionalProperties: false
+      x-pipeshub-stability: beta
+      description: |
+        **Beta.** The rate limit your provider gives this model on this credential, as the provider's
+        dashboard shows it. PipesHub paces indexing requests across all of its processes to stay under
+        it; you do not need to enter a lower number. Search requests are counted against the limit but
+        are not delayed, so a burst of searches can briefly exceed it. If other applications use the same
+        key, enter the part of the limit PipesHub may use.
+
+        Embedding models only: a non-null value on another model type is rejected with 400. Ignored by
+        the built-in local embedding providers.
+
+        The object is written as a whole: a key left out means no limit of that kind. A null or
+        absent key means no limit of that kind is known. With every key null, PipesHub behaves as if `rateLimit` were null.
+      properties:
+        requestsPerMinute:
+          type: integer
+          minimum: 1
+          maximum: 1000000000
+          nullable: true
+          description: Requests per minute (RPM). Null or absent means no request limit is set.
+          example: 3000
+        tokensPerMinute:
+          type: integer
+          minimum: 1
+          maximum: 1000000000
+          nullable: true
+          description: Tokens per minute (TPM). Null or absent means no token limit is set.
+          example: 1000000
     AIModelProviderConfiguration:
       type: object
       description: |
         Provider-specific configuration stored on each AI model entry.
 
         **Read shape:** user-facing GET responses return only `model`,
-        `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, and the
+        `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the
         `identityForwarding*` settings (when stored). Values are copied as-is,
         except that the value of a credential-bearing header template (such as
         `Authorization`) is replaced by `****************`; send the placeholder
@@ -25188,6 +25243,15 @@ components:
             choose one. Applies only when `isReasoning` is true. Empty or absent
             means the platform default (`high`). `none` is accepted for
             compatibility and treated as `low`.
+        rateLimit:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/AIModelRateLimit'
+          description: |
+            Provider rate limit for this model (beta, embedding models only). Returned by GET. On
+            update, leave the key out to keep the stored value, or send `null` to clear it. A
+            non-null value on any other model type is rejected with 400.
         identityForwardingEnabled:
           type: boolean
           description: Forward the caller's identity to the gateway. Written through the connection identity-forwarding route.
@@ -30506,7 +30570,7 @@ components:
         unused): any the stored configuration lacks is filled in on read.
 
         Each entry's `configuration` is cut down to the public allowlist
-        (`model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`,
+        (`model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`,
         and the saved `identityForwarding*` settings), so provider credentials
         such as API keys, and the identity forwarding service API key, are never
         returned here. A credential-bearing header template value reads as
@@ -31729,6 +31793,20 @@ components:
         note:
           type: string
           description: Present when the state is `partial`; says how many files failed to index.
+        failedFiles:
+          type: array
+          maxItems: 50
+          description: Only in `GET /local-repos/{repoKey}` (not in the list or a push's answer), and only when `indexing.failed` is not zero. The files that failed to index (at most 50, ordered by path; `indexing.failed` counts them all), each with the reason stored for it.
+          items:
+            type: object
+            properties:
+              path:
+                type: string
+                description: The file's path in the repository.
+              reason:
+                type: string
+                nullable: true
+                description: The reason stored for the record; null when none was stored. Some processing stages store the error's own text.
         error:
           type: string
           description: Why the state is `failed` or `stuck`.
@@ -31762,7 +31840,7 @@ components:
               type: object
               additionalProperties:
                 type: integer
-              description: Files left out altogether, by reason (the client's counts, and the server's `sensitive`, `ignored_path`, `generated` and `gitattributes`, the last for files the root `.gitattributes` marks `linguist-generated` or `linguist-vendored`).
+              description: Files left out altogether, by reason (the client's counts, and the server's `sensitive`, `ignored_path`, `generated`, `gitattributes`, for files the root `.gitattributes` marks `linguist-generated` or `linguist-vendored`, and `gitignore`, for files that were pushed but that the repository's own `.gitignore` files match). A reason both sides use is one count, their sum; a client's `gitignore` count, for files it did not push, adds to the server's.
         codeGraph:
           type: string
           description: Status of the repository's code graph (`ready`, `building`, `no_code`, ...)
@@ -55271,7 +55349,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '504':
           description: |
-            The AI service did not answer in time. The conversation is marked
+            The AI service did not answer in time: it answered 504 itself, or
+            the answer took longer than the server's deadline for a non-streamed
+            turn (90 seconds unless the deployment sets
+            `NON_STREAMING_RUN_DEADLINE_S`), so the call was aborted. The AI
+            service stops the run when it sees the call gone, so a tool may
+            still be finishing when this response arrives. `error.code` is `HTTP_GATEWAY_TIMEOUT`. Use the streaming
+            route for questions that need longer. The conversation is marked
             `Failed`; that save is best effort, so if it fails the conversation
             keeps its previous status. The AI service may have started the turn,
             so sending the message again may repeat work it had started.
@@ -58020,7 +58104,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '504':
           description: |
-            The AI service did not answer in time. The conversation is marked
+            The AI service did not answer in time: it answered 504 itself, or
+            the answer took longer than the server's deadline for a non-streamed
+            turn (90 seconds unless the deployment sets
+            `NON_STREAMING_RUN_DEADLINE_S`), so the call was aborted. The AI
+            service stops the run when it sees the call gone, so a tool may
+            still be finishing when this response arrives. `error.code` is `HTTP_GATEWAY_TIMEOUT`. Use the streaming
+            route for questions that need longer. The conversation is marked
             `Failed`; that save is best effort, so if it fails the conversation
             keeps its previous status. The AI service may have started the turn,
             so sending the message again may repeat work it had started.
@@ -65830,7 +65920,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '504':
           description: |
-            The AI service did not answer in time. The conversation is marked
+            The AI service did not answer in time: it answered 504 itself, or
+            the answer took longer than the server's deadline for a non-streamed
+            turn (90 seconds unless the deployment sets
+            `NON_STREAMING_RUN_DEADLINE_S`), so the call was aborted. The AI
+            service stops the run when it sees the call gone, so a tool may
+            still be finishing when this response arrives. `error.code` is `HTTP_GATEWAY_TIMEOUT`. Use the streaming
+            route for questions that need longer. The conversation is marked
             `Failed`; that save is best effort, so if it fails the conversation
             keeps its previous status. The AI service may have started the turn,
             so sending the message again may repeat work it had started.
@@ -67204,7 +67300,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '504':
           description: |
-            The AI service did not answer in time. The conversation is marked
+            The AI service did not answer in time: it answered 504 itself, or
+            the answer took longer than the server's deadline for a non-streamed
+            turn (90 seconds unless the deployment sets
+            `NON_STREAMING_RUN_DEADLINE_S`), so the call was aborted. The AI
+            service stops the run when it sees the call gone, so a tool may
+            still be finishing when this response arrives. `error.code` is `HTTP_GATEWAY_TIMEOUT`. Use the streaming
+            route for questions that need longer. The conversation is marked
             `Failed`; that save is best effort, so if it fails the conversation
             keeps its previous status. The AI service may have started the turn,
             so sending the message again may repeat work it had started.
@@ -78644,7 +78746,7 @@ paths:
         - Local Repositories
       summary: Get a local repository and its indexing status
       description: |
-        `state` is `empty` (nothing committed), `syncing`, `indexing`, `ready`, `partial` (searchable, but some files failed to index; see `indexing.failed`), `failed` or `stuck` (the commit is
+        `state` is `empty` (nothing committed), `syncing`, `indexing`, `ready`, `partial` (searchable, but some files failed to index; see `indexing.failed` and `failedFiles`), `failed` or `stuck` (the commit is
         more than two minutes old and no sync is running; commit again). Polling also restarts a sync that was
         coalesced with a newer commit.
       operationId: getLocalRepo
@@ -78664,6 +78766,8 @@ paths:
           description: The token lacks the required scope
         '404':
           description: No such repository for this user, or one outside the token's connection limit
+        '503':
+          description: The repository's connector or its failed files could not be read from the graph just now; try again
     delete:
       tags:
         - Local Repositories
@@ -84587,7 +84691,7 @@ paths:
       summary: Get models by type
       description: |
         Get all configured models of a specific type (admin-only). Each entry's `configuration`
-        includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, and the
+        includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the
         saved `identityForwarding*` settings (when stored). Unless `reveal=true` is passed, the
         service API key is omitted and a credential-bearing header template value reads as
         `****************`. `message` is `Found {n} {modelType} models`, or
@@ -85257,10 +85361,17 @@ paths:
                       configuration:
                         type: object
                         additionalProperties: true
+                        properties:
+                          rateLimit:
+                            type: object
+                            nullable: true
+                            allOf:
+                              - $ref: '#/components/schemas/AIModelRateLimit'
+                            description: Provider rate limit for this model (beta, embedding models only). A non-null value on another model type, or a malformed one, is refused with 400.
                         description: |
                           Non-secret settings that differ for this model, applied over the shared `configuration`.
                           Only the model's public settings apply (those reads return as stored, such as
-                          `defaultReasoningEffort`); credentials, the endpoint, `model` and `modelFriendlyName`
+                          `defaultReasoningEffort` and `rateLimit`); credentials, the endpoint, `model` and `modelFriendlyName`
                           stay shared, and any other key is ignored. `contextLength` goes in the field of its own.
       responses:
         '200':
@@ -88990,7 +89101,7 @@ paths:
         as stored and without an envelope: `{}` when nothing has been
         configured, otherwise the model-type buckets plus `modelRoles`. Each
         entry's `configuration` includes `model`, `modelFriendlyName`,
-        `dimensions`, `defaultReasoningEffort`, and the saved
+        `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the saved
         `identityForwarding*` settings (when stored). Provider credentials (API
         keys and the like) and the service API key are never returned; a
         credential-bearing header template value reads as `****************`.
@@ -89148,7 +89259,7 @@ paths:
         Retrieve all configured AI model provider entries grouped by model type
         (admin-only). Returns the stored KV shape under `models`, not the flattened
         list from getAvailableModelsByType. Each entry's `configuration` includes
-        `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, and the
+        `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the
         saved `identityForwarding*` settings (when stored). The service API key is
         never returned; a credential-bearing header template value reads as
         `****************`.
