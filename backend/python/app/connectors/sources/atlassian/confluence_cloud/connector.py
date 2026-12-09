@@ -254,7 +254,8 @@ def atlassian_error(response: HTTPResponse) -> str:
         return "no readable error body"
     if not isinstance(body, dict):
         return "no readable error body"
-    first = (body.get("errors") or [None])[0]  # v2: {"errors": [{"code", "title", "detail"}]}
+    errors = body.get("errors")
+    first = errors[0] if isinstance(errors, list) and errors else None  # v2: {"errors": [{"code", "title", "detail"}]}
     if isinstance(first, dict):
         code, message = first.get("code"), first.get("detail") or first.get("title")
     else:  # v1 and the API gateway: {"statusCode"/"code", "message"}

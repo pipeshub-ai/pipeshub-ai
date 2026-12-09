@@ -3589,6 +3589,15 @@ class TestRefusedSiteListing:
         self.renew.assert_not_awaited()
         assert "HTTP 403, 403: Current user not permitted to use Confluence" in caplog.text, "Atlassian's reason is logged"
 
+    @pytest.mark.parametrize("errors", [{"permission": "denied"}, "denied", [], ["denied"], None])
+    async def test_an_unexpected_errors_shape_still_fails_the_run(self, api, db, checkpoints, caplog, errors) -> None:
+        api.on("GET", f"{V1}/search/user", json_response(
+            {"errors": errors, "statusCode": 403, "message": "Forbidden"}, status=403))
+
+        await self._refused(db, checkpoints, caplog, "user list")
+
+        assert "HTTP 403, 403: Forbidden" in caplog.text, "the top-level reason is logged when errors is not a list of objects"
+
     async def test_a_missing_space_list_fails_the_run_with_one_reconnect_notice(
         self, api, db, checkpoints, caplog
     ) -> None:
