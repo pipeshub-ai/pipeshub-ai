@@ -2,8 +2,8 @@
 
 import json
 import logging
-import threading
 from collections.abc import Iterator
+from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -11,6 +11,9 @@ import pytest
 
 from tests.support.eventually import until
 from tests.support.log_capture import failure_line
+
+if TYPE_CHECKING:
+    import threading
 
 
 @pytest.fixture(autouse=True)
