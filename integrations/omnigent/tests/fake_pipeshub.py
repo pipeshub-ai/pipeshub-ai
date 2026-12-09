@@ -2,8 +2,8 @@
 """A stand-in PipesHub for testing setup.sh's password and OAuth sign-in offline.
 
 Usage: fake_pipeshub.py PORT_FILE LOG_FILE MODE
-MODE is ok, sso (sign-in needs another step) or pat-refused (token creation
-fails). Every request is appended to LOG_FILE as one JSON line.
+MODE is ok, sso (sign-in needs another step), pat-refused (token creation
+fails) or bad-init (initAuth answers with something other than a JSON object). Every request is appended to LOG_FILE as one JSON line.
 """
 
 import json
@@ -45,8 +45,12 @@ class Handler(BaseHTTPRequestHandler):
             }) + "\n")
         authed = self.headers.get("Authorization") == f"Bearer {SESSION}"
         if self.path == "/api/v1/userAccount/initAuth":
+            if MODE == "bad-init":
+                return self._reply(200, "not json", {"x-session-token": "pre-auth"})
             return self._reply(200, {"allowedMethods": ["password"]}, {"x-session-token": "pre-auth"})
         if self.path == "/api/v1/userAccount/authenticate":
+            if self.headers.get("x-session-token") != "pre-auth":
+                return self._reply(401, {"error": {"message": "missing pre-auth session"}})
             if MODE == "sso":
                 return self._reply(200, {"nextStep": 1})
             return self._reply(200, {"accessToken": SESSION, "refreshToken": "session-refresh"})

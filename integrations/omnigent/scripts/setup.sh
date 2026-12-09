@@ -130,12 +130,15 @@ ACCESS_TOKEN=""
 
 # The files below hold a password, client secret, sign-in session or new token:
 # remove them however setup ends, including Ctrl-C.
+INIT_HEADERS=""
+INIT_BODY=""
+PREAUTH_HEADER=""
 AUTH_REQUEST=""
 AUTH_BODY=""
 TOKEN_REQUEST=""
 SESSION_HEADER=""
 PAT_BODY=""
-trap 'rm -f -- "$AUTH_REQUEST" "$AUTH_BODY" "$TOKEN_REQUEST" "$SESSION_HEADER" "$PAT_BODY"' EXIT
+trap 'rm -f -- "$INIT_HEADERS" "$INIT_BODY" "$PREAUTH_HEADER" "$AUTH_REQUEST" "$AUTH_BODY" "$TOKEN_REQUEST" "$SESSION_HEADER" "$PAT_BODY"' EXIT
 trap 'exit 130' INT TERM
 
 case "$AUTH_METHOD" in
@@ -174,7 +177,9 @@ case "$AUTH_METHOD" in
     if [[ "$HTTP_CODE" != "200" ]]; then
       die "initAuth failed with HTTP ${HTTP_CODE}"
     fi
-    SESSION_TOKEN="$(awk -F': ' 'tolower($1)=="x-session-token"{gsub(/\r/,"",$2); print $2}' "$INIT_HEADERS")"
+    # The pre-auth session goes straight from the response into a private header
+    # file: on a multi-step policy it has passed the password step once used.
+    PREAUTH_HEADER="$(awk -F': ' 'tolower($1)=="x-session-token"{gsub(/\r/,"",$2); print "x-session-token: " $2}' "$INIT_HEADERS" | private_tmp)"
     ALLOWED="$(python3 - "$INIT_BODY" <<'PY'
 import json,sys
 try:
@@ -190,7 +195,7 @@ print(",".join(methods) if isinstance(methods, list) else "")
 PY
 )" || die "initAuth response was malformed"
     rm -f "$INIT_HEADERS" "$INIT_BODY"
-    [[ -n "$SESSION_TOKEN" ]] || die "initAuth did not return x-session-token"
+    [[ -s "$PREAUTH_HEADER" ]] || die "initAuth did not return x-session-token"
     if [[ -n "$ALLOWED" && ",${ALLOWED}," != *",password,"* ]]; then
       die "this PipesHub org does not allow password login (allowed: ${ALLOWED}). Use --auth token or --auth oauth."
     fi
@@ -200,9 +205,9 @@ PY
     HTTP_CODE="$(curl -sS -o "$AUTH_BODY" -w '%{http_code}' \
       -X POST "${ORIGIN}/api/v1/userAccount/authenticate" \
       -H "Content-Type: application/json" \
-      -H "x-session-token: ${SESSION_TOKEN}" \
+      -H @"$PREAUTH_HEADER" \
       --data-binary @"$AUTH_REQUEST" || true)"
-    rm -f "$AUTH_REQUEST"
+    rm -f "$AUTH_REQUEST" "$PREAUTH_HEADER"
     PASSWORD=""
     if [[ "$HTTP_CODE" != "200" ]]; then
       msg="$(python3 - "$AUTH_BODY" <<'PY'

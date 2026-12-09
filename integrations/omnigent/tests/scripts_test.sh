@@ -238,7 +238,7 @@ rm -rf "${MAT}"
 SECRET_VARS='token|PASSWORD|CLIENT_SECRET|PIPESHUB_MCP_TOKEN|PIPESHUB_REFRESH_TOKEN|ACCESS_TOKEN|NEW_TOKEN'
 if grep -n -- '--token' "${ROOT}/scripts/run.sh" "${ROOT}/scripts/setup.sh" \
   || grep -nE "python3 [^|]*\"\\\$\{?(${SECRET_VARS})\}?\"" "${ROOT}"/scripts/*.sh \
-  || grep -nE -- '-H "Authorization: Bearer \$' "${ROOT}"/scripts/*.sh; then
+  || grep -nE -- '-H "(Authorization: Bearer|x-session-token:) ?\$' "${ROOT}"/scripts/*.sh; then
   fail "a script passes a secret as a command-line argument"
 else
   pass "the scripts pass secrets through the environment or a private file"
@@ -309,6 +309,14 @@ if [[ "$PW_STATUS" -ne 0 && ! -e "${CREDENTIALS_FILE}" && -z "$(ls -A "$PW_TMP")
   pass "a refused token creation fails setup with the server's reason and writes nothing"
 else
   fail "a refused token creation fails setup with the server's reason and writes nothing (status ${PW_STATUS}): ${PW_OUT}"
+fi
+rm -rf "$PW_TMP" "$PW_LOG"
+
+run_password_setup bad-init
+if [[ "$PW_STATUS" -ne 0 && ! -e "${CREDENTIALS_FILE}" && -z "$(ls -A "$PW_TMP")" ]]; then
+  pass "a malformed initAuth answer fails setup and leaves no files"
+else
+  fail "a malformed initAuth answer fails setup and leaves no files (status ${PW_STATUS}): $(ls -A "$PW_TMP") ${PW_OUT}"
 fi
 rm -rf "$PW_TMP" "$PW_LOG"
 
