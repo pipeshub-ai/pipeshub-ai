@@ -839,3 +839,49 @@ async def test_a_failed_flush_is_left_to_the_record_to_log_and_names_its_flush(g
                 await w.drain()
     assert raised.value.details["flush_index"] == 1
     assert [r.getMessage() for r in caplog.records if r.name == pw.logger.name] == [], "the writer logged a failure it raises"
+
+
+async def test_a_write_cancelled_in_flight_when_the_record_leaves_is_noted_as_unconfirmed(gates) -> None:
+    # The record fails (here: raises) while a flush of its is inside the store's write: the writer's exit cancels that flush, and the
+    # store may still apply it, so its points must be noted as unconfirmed, as for a write the store stopped waiting for.
+    in_write, never = asyncio.Event(), asyncio.Event()
+
+    class Store(FakeStore):
+        async def upsert_points(self, **kw) -> None:
+            in_write.set()
+            await never.wait()
+
+    noted: list[tuple[PrecisionKey, list]] = []
+
+    async def on_unconfirmed(key, docs) -> None:
+        noted.append((key, list(docs)))
+
+    key = PrecisionKey("fp32", "e1", False)
+    docs = ["d0", "d1", "d2"]
+    with pytest.raises(RuntimeError, match="record failed"):
+        async with writer(Store(), gates, batch_points=3, on_unconfirmed=on_unconfirmed) as w:
+            await w.push(points(3), docs, await gates[0].reserve(charge(points(3))), key)
+            assert await until(in_write.is_set)
+            raise RuntimeError("record failed")
+    assert noted == [(key, docs)]
+
+
+async def test_a_write_cancelled_in_flight_without_a_precision_notes_nothing(gates) -> None:
+    in_write, never = asyncio.Event(), asyncio.Event()
+
+    class Store(FakeStore):
+        async def upsert_points(self, **kw) -> None:
+            in_write.set()
+            await never.wait()
+
+    noted: list = []
+
+    async def on_unconfirmed(key, docs) -> None:
+        noted.append(key)
+
+    with pytest.raises(RuntimeError):
+        async with writer(Store(), gates, batch_points=3, on_unconfirmed=on_unconfirmed) as w:
+            await w.push(points(3), [None] * 3, await gates[0].reserve(charge(points(3))), KEY)
+            assert await until(in_write.is_set)
+            raise RuntimeError("record failed")
+    assert noted == []

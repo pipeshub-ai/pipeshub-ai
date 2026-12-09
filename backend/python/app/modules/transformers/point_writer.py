@@ -16,6 +16,7 @@ What it guarantees:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import logging
 import time
@@ -40,6 +41,7 @@ from app.modules.transformers.vector_budget import (
 from app.services.messaging.precision_flip import PrecisionFlip
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import VectorWriteNotCompleted
+from app.services.vector_db.precision_guard import run_despite_cancellation
 from app.telemetry.modules.vector_write_metrics import (
     VECTOR_WRITE_FLUSHES,
     VECTOR_WRITE_POINTS,
@@ -405,6 +407,14 @@ class PointWriter:
                         # The store stopped waiting for the write, which it may still apply: it is as unconfirmed as a cancelled one.
                         if flush.key.precision and self._on_unconfirmed is not None:
                             await self._on_unconfirmed(flush.key, flush.docs)
+                        raise
+                    except asyncio.CancelledError:
+                        # Cancelled while the write was in flight (a sibling flush failed and the record is leaving, or the record
+                        # was cancelled): the store may still apply it, so its points are noted as unconfirmed, then the
+                        # cancellation goes on. A cancellation during the confirm below is noted by the confirm itself.
+                        if flush.key.precision and self._on_unconfirmed is not None:
+                            with contextlib.suppress(Exception):  # the note logs its own failure; the cancellation must still be raised
+                                await run_despite_cancellation(self._on_unconfirmed(flush.key, flush.docs))
                         raise
                     if flush.key.precision and self._confirm is not None:
                         await self._confirm(flush.key, flush.docs)
