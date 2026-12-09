@@ -239,7 +239,7 @@ async def test_a_failed_read_ahead_of_classes_is_logged_once_and_each_window_rea
     assert [r["id"] for r in page["rows"]] == expected[:2]
     assert calls[0] == "prime" and len(calls) > 1, calls
     fields = failure_line(caplog.records, "graph.provider.step_failed", "internal", logging.WARNING, "secret-class-read-text")
-    assert (fields.get("op"), fields.get("step")) == ("admit", "window_classes_ahead"), fields
+    assert (fields.get("op"), fields.get("step")) == ("prime", "window_classes_ahead"), fields
 
 
 async def test_a_refusal_rewind_reads_no_row_again_and_stays_within_the_scan_budget(pg_db, monkeypatch) -> None:

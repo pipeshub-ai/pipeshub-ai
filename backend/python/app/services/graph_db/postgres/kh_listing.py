@@ -394,7 +394,7 @@ class WindowClasses:
             got = await self._classes(new, [])
         except Exception as e:      # each window's admit reads its own classes again, as before
             error_class.log_failure(self._owner.logger, "graph.provider.step_failed", e, include_error_text=False, level=logging.WARNING,
-                                    op="admit", step="window_classes_ahead")
+                                    op="prime", step="window_classes_ahead")
             return
         if got is not None:
             self._keep(new, got)
