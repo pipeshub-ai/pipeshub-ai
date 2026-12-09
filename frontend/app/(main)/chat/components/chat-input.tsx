@@ -64,7 +64,7 @@ import { useScrollEdges } from '@/lib/hooks/use-scroll-edges';
 import { PromptLibraryDialog } from '@/chat/components/prompt-library/prompt-library-dialog';
 import { touchTarget, TOUCH_TARGET_PX } from '@/app/components/ui/responsive';
 import { FILL_COMPOSER_COMMAND, useCommandStore } from '@/lib/store/command-store';
-import { toast } from '@/lib/store/toast-store';
+import { isToastActive, toast } from '@/lib/store/toast-store';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { canSteerSlot, steerRunningTask, untilSlotIdle } from '@/chat/steering';
 import { slotWaitingCount } from '@/chat/interactions';
@@ -513,16 +513,23 @@ export function ChatInput({
   /** id of the `UploadedFile` currently shown in the text preview dialog (composer, pre-send). */
   const [textPreviewFileId, setTextPreviewFileId] = useState<string | null>(null);
   const { t, i18n } = useTranslation();
-  // Enter while a file uploads says why nothing was sent: once per info toast's 4 s, however often it is pressed.
-  const uploadHintAt = useRef(0);
+  // Enter while a file uploads says why nothing was sent: one hint at a time, however often it is pressed, and again
+  // once that one has gone (closed, timed out or replaced). Once the uploads are done, a hint still up or waiting its
+  // turn behind another toast goes: it would only say something no longer true.
+  const uploading = uploadedFiles.some((f) => f.status === 'uploading');
+  const uploadHint = useRef<string | null>(null);
   const waitForUploads = (): boolean => {
-    if (!uploadedFiles.some((f) => f.status === 'uploading')) return false;
-    if (Date.now() - uploadHintAt.current > 4000) {
-      uploadHintAt.current = Date.now();
-      toast.info(t('chat.waitingForUpload'));
+    if (!uploading) return false;
+    if (uploadHint.current === null || !isToastActive(uploadHint.current)) {
+      uploadHint.current = toast.info(t('chat.waitingForUpload'));
     }
     return true;
   };
+  useEffect(() => {
+    if (uploading || uploadHint.current === null) return;
+    toast.dismiss(uploadHint.current);
+    uploadHint.current = null;
+  }, [uploading]);
   // UXINT-5: while a card waits, the box says so; what is typed steers the run and the card stays.
   // A question ended its run: typing starts a new one and skips it (D6). An approval holds a running task: typing steers it.
   const waitingForYou = useChatStore((s) => {

@@ -196,7 +196,7 @@ import { ChatInput } from '../chat-input';
 import { ASSISTANT_CTX, useChatStore } from '@/chat/store';
 import { applyConversationModelInfoToStore } from '@/chat/utils/apply-conversation-model-info';
 import { useCommandStore } from '@/lib/store/command-store';
-import { useToastStore } from '@/lib/store/toast-store';
+import { toast, useToastStore } from '@/lib/store/toast-store';
 import { useCommandCatalog } from '@/chat/commands';
 import { useWorkspaceHeads } from '@/chat/builtin-results';
 import { chatSlots, useAuthStore } from '@/config';
@@ -834,6 +834,39 @@ describe('ChatInput — typing and sending', () => {
 });
 
 describe('ChatInput — attachments', () => {
+  /** The hint toasts in the store that have not left: shown or waiting their turn. */
+  const hints = () =>
+    useToastStore.getState().toasts.filter((t) => t.title === 'Waiting for the upload to finish…' && !t.isExiting);
+
+  it('says it again when its hint was closed while the file still uploads, however soon Enter is pressed', async () => {
+    const upload = deferred<AttachmentRef>();
+    renderInput({ onUploadFile: vi.fn(() => upload.promise) });
+    pick(pdf());
+    type('Summarise the attached report');
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(hints()).toHaveLength(1);
+    act(() => toast.dismiss(hints()[0]!.id));
+    expect(hints()).toHaveLength(0);
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(hints()).toHaveLength(1);
+    await act(async () => upload.resolve(ref('rec-1')));
+  });
+
+  it('a hint waiting behind an action toast is dropped once the upload is done, never shown late or twice', async () => {
+    const upload = deferred<AttachmentRef>();
+    renderInput({ onUploadFile: vi.fn(() => upload.promise) });
+    pick(pdf());
+    type('Summarise the attached report');
+    act(() => {
+      toast.info('Chat archived', { action: { label: 'Undo', onClick: () => undefined } });
+    });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(hints().map((t) => t.isWaiting)).toEqual([true]);
+    await act(async () => upload.resolve(ref('rec-1')));
+    expect(hints()).toHaveLength(0);
+  });
+
   it('uploads a picked file straight away and sends its reference with the message', async () => {
     const upload = deferred<AttachmentRef>();
     const onUploadFile = vi.fn(() => upload.promise);
