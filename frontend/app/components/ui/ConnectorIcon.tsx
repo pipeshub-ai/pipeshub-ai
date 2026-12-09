@@ -347,6 +347,11 @@ const FUZZY_MATCH_RULES: Array<[string, ConnectorType, boolean?]> = [
   ['knowledge-base', 'knowledge-base'],
 ];
 
+// Matched against the whole name only: "Microsoft Forms" is not Google Forms.
+const BARE_GOOGLE_NAMES = new Map<string, ConnectorType>([
+  ['meet', 'google-meet'], ['forms', 'google-forms'], ['slides', 'google-slides'],
+]);
+
 /**
  * Resolve any arbitrary connector string to a ConnectorType.
  * Uses direct key match first, then fuzzy includes-based matching.
@@ -360,6 +365,8 @@ export function resolveConnectorType(input: string): ConnectorType {
   // Normalize: lowercase, replace spaces/underscores with hyphens
   const normalized = input.toLowerCase().replace(/[_\s]+/g, '-');
   if (normalized in CONNECTOR_ICONS) return normalized as ConnectorType;
+  const bare = BARE_GOOGLE_NAMES.get(normalized);
+  if (bare) return bare;
 
   // Fuzzy match
   const words = normalized.split(/[^a-z0-9]+/);

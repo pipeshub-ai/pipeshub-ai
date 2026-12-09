@@ -1773,6 +1773,34 @@ describe('OAuthTokenService - branch coverage', () => {
       const result = await service.revokeToken('token', 'client-1')
       expect(result).to.be.true
     })
+
+    it('should revoke a refresh token sent with an access_token hint', async () => {
+      const accessStub = sinon.stub(OAuthAccessToken, 'updateOne').resolves({ modifiedCount: 0 } as any)
+      const refreshStub = sinon.stub(OAuthRefreshToken, 'updateOne').resolves({ modifiedCount: 1 } as any)
+
+      const result = await service.revokeToken('token', 'client-1', 'access_token')
+      expect(result).to.be.true
+      expect(accessStub.calledBefore(refreshStub)).to.be.true
+      expect(refreshStub.firstCall.args[0]).to.deep.include({ clientId: { $eq: 'client-1' } })
+    })
+
+    it('should revoke an access token sent with a refresh_token hint', async () => {
+      const accessStub = sinon.stub(OAuthAccessToken, 'updateOne').resolves({ modifiedCount: 1 } as any)
+      const refreshStub = sinon.stub(OAuthRefreshToken, 'updateOne').resolves({ modifiedCount: 0 } as any)
+
+      const result = await service.revokeToken('token', 'client-1', 'refresh_token')
+      expect(result).to.be.true
+      expect(refreshStub.calledBefore(accessStub)).to.be.true
+      expect(accessStub.firstCall.args[0]).to.deep.include({ clientId: { $eq: 'client-1' } })
+    })
+
+    it('should return false without throwing for an unknown token with a hint', async () => {
+      sinon.stub(OAuthAccessToken, 'updateOne').resolves({ modifiedCount: 0 } as any)
+      sinon.stub(OAuthRefreshToken, 'updateOne').resolves({ modifiedCount: 0 } as any)
+
+      const result = await service.revokeToken('token', 'client-1', 'refresh_token')
+      expect(result).to.be.false
+    })
   })
 
   // =========================================================================

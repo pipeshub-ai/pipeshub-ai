@@ -1203,8 +1203,15 @@
     "forkOriginUnavailable": "原始对话已不可用",
     "regenerate": "重新生成",
     "answerHidden": {
-      "lost": "此回答使用了您已无权访问的内容。",
-      "unconfirmed": "无法确认您的访问权限，请重试。",
+      "lost": "此回答已隐藏，因为它使用了您已无法访问的来源，例如共享设置已更改的连接器或文件。如有需要，请联系管理员，或重新提问，根据您现在可以打开的内容获取回答。",
+      "lostReader": "此回答已隐藏，因为它使用了您无权访问的来源，例如共享设置已更改的连接器或文件。如有需要，请联系管理员。",
+      "notTheirs": {
+        "personal": "此回答已隐藏，因为它是使用提问者的访问权限生成的，而您没有这些权限。",
+        "agent": "此回答已隐藏，因为它使用了您无法使用的智能体。",
+        "deleted": "此回答已隐藏，因为它使用的某个来源已被删除。",
+        "stopped": "提问者停止了此回答。"
+      },
+      "unconfirmed": "我们无法检查您对此回答所用来源的访问权限，因此暂时隐藏。请稍后重试。",
       "askAgain": "重新提问"
     },
     "readAloud": "朗读",
@@ -3034,6 +3041,7 @@
         "serviceAccountLoading": "正在加载服务账户…",
         "serviceAccountNone": "目前还没有服务账户。请在“工作区 → 服务账户”中创建一个，然后返回此处。",
         "serviceAccountLoadError": "无法加载服务账户。请稍后重试。",
+        "clientCredentialsAdminOnly": "只有管理员可以创建使用客户端凭据的应用。",
         "serviceAccountRetry": "重试",
         "errorServiceAccountRequired": "请选择此应用程序代表其行事的服务账户。"
       }
@@ -3263,6 +3271,14 @@
       },
       "fetchingModels": "正在加载模型…",
       "savedLeaveBlank": "已保存 — 留空则保持不变",
+      "rateLimitTitle": "提供商速率限制",
+      "rateLimitHelp": "输入提供商为此密钥显示的限制。PipesHub 会控制索引速度以保持在限制之下，并把搜索计入限制，但绝不延迟搜索。两项都留空表示不限制。",
+      "rateLimitRpmLabel": "每分钟请求数（RPM）",
+      "rateLimitTpmLabel": "每分钟令牌数（TPM）",
+      "rateLimitPlaceholder": "无限制",
+      "rateLimitInvalid": "请输入 1 到 {{max}} 之间的整数，或留空表示不限制。",
+      "rateLimitLowRpm": "每分钟请求数低于 {{floor}} 时，索引会非常慢。",
+      "rateLimitLowTpm": "每分钟令牌数低于 {{floor}} 时，大文本块会很慢，需要超过 60 秒此速率的文本会被拒绝。在此限制下，不超出限制的最大文本块约为 {{chunk}} 个令牌。仍然可以保存。",
       "modelPickerEmpty": "没有与搜索匹配的模型。",
       "modelPickerDefault": "默认",
       "modelPickerFriendlyName": "{{model}} 的显示名称",
@@ -11345,6 +11361,7 @@
       "keys": {
         "title": "快捷键",
         "expand": "展开",
+        "toggle": "展开或收起",
         "hide": "隐藏",
         "fit": "适应屏幕",
         "clear": "取消选择",

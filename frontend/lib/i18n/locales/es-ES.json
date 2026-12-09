@@ -1134,8 +1134,15 @@
     "forkOriginUnavailable": "el chat original ya no está disponible",
     "regenerate": "Regenerar",
     "answerHidden": {
-      "lost": "Esta respuesta usó contenido al que ya no tienes acceso.",
-      "unconfirmed": "No pudimos confirmar tu acceso. Inténtalo de nuevo.",
+      "lost": "Esta respuesta está oculta porque usó una fuente a la que ya no tienes acceso, por ejemplo un conector o un archivo cuyo uso compartido cambió. Pide acceso a tu administrador si lo necesitas, o vuelve a preguntar para obtener una respuesta con lo que puedes abrir ahora.",
+      "lostReader": "Esta respuesta está oculta porque usó una fuente a la que no tienes acceso, por ejemplo un conector o un archivo cuyo uso compartido cambió. Pide acceso a tu administrador si lo necesitas.",
+      "notTheirs": {
+        "personal": "Esta respuesta está oculta porque se creó con el acceso de la persona que preguntó, y tú no lo tienes.",
+        "agent": "Esta respuesta está oculta porque usó un agente que no puedes usar.",
+        "deleted": "Esta respuesta está oculta porque se eliminó una fuente que usó.",
+        "stopped": "La persona que preguntó detuvo esta respuesta."
+      },
+      "unconfirmed": "No pudimos comprobar tu acceso a las fuentes que usó esta respuesta, así que está oculta por ahora. Inténtalo de nuevo en un momento.",
       "askAgain": "Preguntar de nuevo"
     },
     "readAloud": "Leer en voz alta",
@@ -3022,6 +3029,7 @@
         "serviceAccountLoading": "Cargando cuentas de servicio…",
         "serviceAccountNone": "Todavía no hay cuentas de servicio. Crea una en Espacio de trabajo → Cuentas de servicio y vuelve aquí.",
         "serviceAccountLoadError": "No se han podido cargar las cuentas de servicio. Inténtalo de nuevo en un momento.",
+        "clientCredentialsAdminOnly": "Solo un administrador puede crear una aplicación que use credenciales de cliente.",
         "serviceAccountRetry": "Reintentar",
         "errorServiceAccountRequired": "Elige la cuenta de servicio en cuyo nombre actúa esta aplicación.",
         "returnToAppsButton": "Volver a aplicaciones OAuth 2.0",
@@ -3166,6 +3174,14 @@
       },
       "fetchingModels": "Cargando modelos…",
       "savedLeaveBlank": "Guardado — déjelo en blanco para conservar",
+      "rateLimitTitle": "Límite de tasa del proveedor",
+      "rateLimitHelp": "Introduzca los límites que su proveedor muestra para esta clave. PipesHub regula la indexación para mantenerse por debajo y cuenta las búsquedas dentro de ellos, pero nunca retrasa una búsqueda. Deje ambos vacíos para no tener límite.",
+      "rateLimitRpmLabel": "Solicitudes por minuto (RPM)",
+      "rateLimitTpmLabel": "Tokens por minuto (TPM)",
+      "rateLimitPlaceholder": "Sin límite",
+      "rateLimitInvalid": "Introduzca un número entero de 1 a {{max}}, o déjelo vacío para no tener límite.",
+      "rateLimitLowRpm": "Por debajo de {{floor}} solicitudes por minuto, la indexación será muy lenta.",
+      "rateLimitLowTpm": "Por debajo de {{floor}} tokens por minuto, los fragmentos grandes son lentos y se rechaza un texto que necesite más de 60 segundos de esta tasa. Con este límite, el fragmento más grande que cabe es de unos {{chunk}} tokens. Aun así puede guardar.",
       "modelPickerEmpty": "Ningún modelo coincide con la búsqueda.",
       "modelPickerDefault": "Predeterminado",
       "modelPickerFriendlyName": "Nombre para {{model}}",
@@ -11643,6 +11659,7 @@
       "keys": {
         "title": "Atajos",
         "expand": "expandir",
+        "toggle": "expandir o contraer",
         "hide": "ocultar",
         "fit": "ajustar a la pantalla",
         "clear": "quitar la selección",

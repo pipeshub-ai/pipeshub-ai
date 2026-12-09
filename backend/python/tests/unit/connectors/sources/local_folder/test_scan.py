@@ -148,6 +148,23 @@ def test_hard_links_are_refused_and_not_walked(tmp_path):
     assert [e.rel for e in scan.walk(root)] == ["ok.txt"]
 
 
+def test_only_files_a_gitignore_leaves_out_are_collected_as_gitignore(tmp_path) -> None:
+    write(tmp_path, ".gitignore", "*.local\nbuild-cache/\n")
+    write(tmp_path, "a.local")
+    write(tmp_path, "build-cache/deep/x.py")  # a whole folder the .gitignore excludes: its files are named
+    write(tmp_path, "build-cache/node_modules/y.js")  # but not what the defaults leave out anyway
+    write(tmp_path, "node_modules/z.js")
+    write(tmp_path, "big.py", "x" * 50)  # too big: left out, but not by the .gitignore
+    write(tmp_path, "big.local", "x" * 50)  # ignored, but too big as well: the .gitignore is not the only reason
+    os.link(tmp_path / "node_modules/z.js", tmp_path / "linked.local")  # ignored, but a hard link as well
+    write(tmp_path, "app.py")
+    skipped: dict[str, str] = {}
+    assert sorted(e.rel for e in scan.walk(tmp_path, max_bytes=30, skipped=skipped)) == [".gitignore", "app.py"]
+    assert skipped == {"a.local": "gitignore", "build-cache/deep/x.py": "gitignore"}
+    off: dict[str, str] = {}
+    assert "a.local" in {e.rel for e in scan.walk(tmp_path, use_gitignore=False, skipped=off)} and off == {}
+
+
 def test_malformed_ignore_line_is_skipped_not_fatal(tmp_path):
     (tmp_path / ".gitignore").write_text("[z-a]\n*.log\n")
     (tmp_path / "a.py").write_text("x")

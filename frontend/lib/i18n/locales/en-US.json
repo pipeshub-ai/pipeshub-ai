@@ -1206,8 +1206,15 @@
     "forkOriginUnavailable": "the original chat is no longer available",
     "regenerate": "Regenerate",
     "answerHidden": {
-      "lost": "This answer used content you can no longer access.",
-      "unconfirmed": "We couldn't confirm your access. Try again.",
+      "lost": "This answer is hidden because it used a source you no longer have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it, or ask again to get an answer from what you can open now.",
+      "lostReader": "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.",
+      "notTheirs": {
+        "personal": "This answer is hidden because it was made with the access of the person who asked, which you don't have.",
+        "agent": "This answer is hidden because it used an agent you can't use.",
+        "deleted": "This answer is hidden because a source it used was deleted.",
+        "stopped": "The person who asked stopped this answer."
+      },
+      "unconfirmed": "We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.",
       "askAgain": "Ask again"
     },
     "readAloud": "Read aloud",
@@ -3063,6 +3070,7 @@
         "serviceAccountLoading": "Loading service accounts…",
         "serviceAccountNone": "There are no service accounts yet. Create one in Workspace → Service accounts, then come back.",
         "serviceAccountLoadError": "Could not load service accounts. Try again in a moment.",
+        "clientCredentialsAdminOnly": "Only an administrator can create an application that uses client credentials.",
         "serviceAccountRetry": "Try again",
         "errorServiceAccountRequired": "Choose the service account this application acts as."
       }
@@ -3294,6 +3302,14 @@
       },
       "fetchingModels": "Loading models…",
       "savedLeaveBlank": "Saved — leave blank to keep",
+      "rateLimitTitle": "Provider rate limit",
+      "rateLimitHelp": "Enter the limits your provider shows for this key. PipesHub paces indexing to stay under them and counts searches against them, but never delays a search. Leave both empty for no limit.",
+      "rateLimitRpmLabel": "Requests per minute (RPM)",
+      "rateLimitTpmLabel": "Tokens per minute (TPM)",
+      "rateLimitPlaceholder": "No limit",
+      "rateLimitInvalid": "Enter a whole number from 1 to {{max}}, or leave it empty for no limit.",
+      "rateLimitLowRpm": "Below {{floor}} requests per minute, indexing will be very slow.",
+      "rateLimitLowTpm": "Below {{floor}} tokens per minute, large chunks are slow, and a text that needs more than 60 seconds of this rate is refused. At this limit the largest chunk that stays within it is about {{chunk}} tokens. You can still save.",
       "modelPickerEmpty": "No models match your search.",
       "modelPickerDefault": "Default",
       "modelPickerFriendlyName": "Friendly name for {{model}}",
@@ -11442,6 +11458,7 @@
       "keys": {
         "title": "Shortcuts",
         "expand": "expand",
+        "toggle": "expand or collapse",
         "hide": "hide",
         "fit": "fit to screen",
         "clear": "clear selection",

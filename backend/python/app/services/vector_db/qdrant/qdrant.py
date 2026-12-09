@@ -134,6 +134,7 @@ from app.services.vector_db.wire_executor import vector_wire_executor
 from app.utils.env_config import env_choice
 from app.utils.error_class import log_failure
 from app.utils.logger import create_logger
+from app.utils.logging_fields import log_event
 from app.utils.threaded import settle_through_cancellation
 
 if TYPE_CHECKING:
@@ -786,6 +787,7 @@ class QdrantService(IVectorDBService):
         self._version: Optional[tuple[int, int, int]] = None
         self._version_expires_at = 0.0
         self._dense_quantization_cache: dict[str, tuple[float, DenseQuantization]] = {}
+        self._reconcile_deferred_logged: set[str] = set()
 
     @property
     def client(self) -> Optional[AsyncQdrantClient]:
@@ -1194,15 +1196,21 @@ class QdrantService(IVectorDBService):
 
         await self._require_server_for(config, collection_name)
         info = await self.client.get_collection(collection_name)  # type: ignore
-        if not _optimizers_idle(info):
-            logger.debug(
-                f"Deferring storage-layout reconcile for '{collection_name}' — "
-                "a rebuild is still in progress"
-            )
-            return None
-
         pending = _pending_storage_patches(info, config)
         if not pending:
+            self._reconcile_deferred_logged.discard(collection_name)
+            return None
+
+        if not _optimizers_idle(info):
+            # Once per collection per process: under steady indexing this defers on every call.
+            if collection_name not in self._reconcile_deferred_logged:
+                self._reconcile_deferred_logged.add(collection_name)
+                log_event(
+                    logger,
+                    "vector_db.storage_reconcile.deferred",
+                    collection=collection_name,
+                    pending=",".join(p.field for p in pending),
+                )
             return None
 
         pending_patch = pending[0]
@@ -1210,10 +1218,12 @@ class QdrantService(IVectorDBService):
             collection_name=collection_name, **pending_patch.kwargs
         )
         self._forget_dense_quantization(collection_name)
-        logger.debug(
-            f"Storage-layout reconcile on '{collection_name}': set {pending_patch.field}. "
-            f"Qdrant rewrites segments in the background; {len(pending) - 1} "
-            "change(s) still pending."
+        log_event(
+            logger,
+            "vector_db.storage_reconcile.applied",
+            collection=collection_name,
+            field=pending_patch.field,
+            remaining=len(pending) - 1,
         )
         return pending_patch.field
 
