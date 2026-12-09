@@ -1139,10 +1139,14 @@ export function ChatInput({
   const activeCommandName = commandState.phase === 'args' ? commandState.command.name : null;
   const commandBlocked =
     commandState.phase === 'args' && commandState.preview !== null && !commandState.preview.ok;
+  // Cleared only when set, as the mentions above: a call on every keystroke queues a render per key even when it keeps
+  // the value, and fast typing then trips React's nested-update limit.
+  const commandMenuRef = useRef({ menuAnnouncement, showAllBuiltins });
+  commandMenuRef.current = { menuAnnouncement, showAllBuiltins };
   useEffect(() => {
     if (harnessOn && message.startsWith('/')) void useCommandCatalog.getState().load();
-    setMenuAnnouncement(null);
-    if (message === '') setShowAllBuiltins(false);
+    if (commandMenuRef.current.menuAnnouncement !== null) setMenuAnnouncement(null);
+    if (message === '' && commandMenuRef.current.showAllBuiltins) setShowAllBuiltins(false);
   }, [harnessOn, message]);
   useEffect(() => {
     if (activeCommandName) void useCommandCatalog.getState().loadBody(activeCommandName);
