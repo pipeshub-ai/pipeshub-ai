@@ -20,6 +20,7 @@ CORE_TOOLS = [
     "pipeshub_directory",
     "pipeshub_download_record",
     "pipeshub_indexing_status",
+    "pipeshub_show_citations",
     "pipeshub_chat",
     "pipeshub_agents",
 ]

@@ -343,10 +343,14 @@ def main() -> int:
             parsed = json.loads(text) if text.strip().startswith("{") else None
         except json.JSONDecodeError:
             parsed = None
-        if isinstance(parsed, dict) and isinstance(parsed.get("hits"), list):
-            ids = [h.get("recordId") for h in parsed["hits"] if isinstance(h, dict)]
+        # JSON (PIPESHUB_MCP_RESULT_FORMAT=json) lists them under `records`.
+        rows = None
+        if isinstance(parsed, dict):
+            rows = parsed.get("records") or parsed.get("hits")
+        if isinstance(rows, list):
+            ids = [r.get("recordId") for r in rows if isinstance(r, dict) and r.get("recordId")]
         else:
-            ids = re.findall(r"recordId:\s*([0-9A-Za-z_-]+)", text)
+            ids = re.findall(r"recordId\"?:\s*\"?([0-9A-Za-z_-]+)", text)
         record_id = ids[0] if ids else None
         print(f"PASS  pipeshub_search (hits={len(ids)})")
     except UnreachableError as exc:

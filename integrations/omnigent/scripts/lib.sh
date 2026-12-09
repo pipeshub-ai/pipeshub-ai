@@ -136,13 +136,23 @@ PY
   chmod 600 "${CONFIG_FILE}"
 }
 
+# Copy stdin to a new file only the owner can read and print its path. curl
+# reads secrets from it (@file), so they never appear in its argv.
+private_tmp() {
+  local f
+  f="$(mktemp)"
+  chmod 600 "$f"
+  cat >"$f"
+  printf '%s\n' "$f"
+}
+
 jwt_is_expired() {
   # Exit 0 when expired (or unknown/unparseable — force re-auth path only when
   # clearly expired). Exit 1 when the token is still valid.
-  local token="$1"
-  python3 - "$token" <<'PY'
-import base64, json, sys, time
-token = sys.argv[1]
+  # The token reaches python3 through the environment, not its argv.
+  JWT_TO_CHECK="$1" python3 - <<'PY'
+import base64, json, os, sys, time
+token = os.environ["JWT_TO_CHECK"]
 parts = token.split(".")
 if len(parts) < 2:
     raise SystemExit(1)  # unknown shape; try the request

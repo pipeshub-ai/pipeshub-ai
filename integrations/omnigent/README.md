@@ -53,8 +53,8 @@ PipesHub contains private data, so `/mcp` requires a credential.
 
 | Method | When to use | How |
 | --- | --- | --- |
-| Personal access token | Fastest / portable | In PipesHub, **Workspace settings → Developer settings → Personal access tokens → New token**, keep the default scopes, then paste it into `setup.sh` or set `PIPESHUB_MCP_TOKEN` |
-| Password login | Local/self-hosted password orgs only | `setup.sh --auth password --email you@example.com` |
+| Personal access token | Fastest / portable | In PipesHub, **Personal settings → Developer settings → Personal access tokens → New token**, keep the default scopes, then paste it into `setup.sh` or set `PIPESHUB_MCP_TOKEN` |
+| Password login | **No longer works** with current PipesHub, whose `/mcp` refuses sign-in session tokens (setup ends with MCP auth failed, HTTP 401). Use a personal access token | `setup.sh --auth password --email you@example.com` |
 | OAuth client credentials | CI / service accounts | Set `PIPESHUB_CLIENT_ID` and `PIPESHUB_CLIENT_SECRET` |
 
 Examples:
@@ -62,9 +62,6 @@ Examples:
 ```bash
 # Token from the environment (non-interactive)
 PIPESHUB_MCP_TOKEN='...' ./scripts/setup.sh --url http://localhost:3000 --auth token --non-interactive
-
-# Local password login
-./scripts/setup.sh --url http://localhost:3000 --auth password --email admin@example.com
 
 # OAuth app for CI
 PIPESHUB_CLIENT_ID='...' PIPESHUB_CLIENT_SECRET='...' \
@@ -104,9 +101,10 @@ allows under **Workspace settings → MCP access**:
 | `pipeshub__pipeshub_search` | **Default.** Find passages and their records |
 | `pipeshub__pipeshub_get_record_content` | **Default, after search.** Read a whole record; also finds one from a link, issue key or ID, and reads a whole Slack thread |
 | `pipeshub__pipeshub_sources` | The connectors and collections you can read |
-| `pipeshub__pipeshub_directory` | Login users, groups, teams, `whoami` |
+| `pipeshub__pipeshub_directory` | Login users, teams, `whoami` |
 | `pipeshub__pipeshub_download_record` | Download the original file by `recordId` |
 | `pipeshub__pipeshub_indexing_status` | Whether a collection has finished indexing |
+| `pipeshub__pipeshub_show_citations` | Called once before the answer with the passages it relies on; the answer then cites them as [1], [2] |
 | `pipeshub__pipeshub_chat` | Optional: PipesHub's own assistant (needs `conversation:chat`) |
 | `pipeshub__pipeshub_agents` | List org agents; then chat with `agentId` |
 | `pipeshub__pipeshub_code_*` | Experimental: the code graph of indexed repositories (symbols, callers, what a change affects, the pull requests that changed a file). Offered only to users with an indexed repository and `code:read` |

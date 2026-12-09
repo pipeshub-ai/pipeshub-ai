@@ -292,7 +292,7 @@ Use PipesHub with any MCP-compatible client to bring your enterprise context int
 
 #### Connecting an Omnigent agent
 
-First, create a personal access token: **Workspace settings → Developer
+First, create a personal access token: **Personal settings → Developer
 settings → Personal access tokens → New token**. Pick an expiry (7, 30, 90 or
 365 days) and keep the default scopes. It runs as *you*, so results respect
 your own per-user permissions, unlike an OAuth app's client-credentials flow.

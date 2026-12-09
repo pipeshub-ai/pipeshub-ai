@@ -154,6 +154,7 @@ EXPECTED_TOOLS=(
   pipeshub_directory
   pipeshub_download_record
   pipeshub_indexing_status
+  pipeshub_show_citations
   pipeshub_chat
   pipeshub_agents
   pipeshub_code_repos
@@ -231,11 +232,16 @@ else
 fi
 rm -rf "${MAT}"
 
-# --- the scripts never put the token on a command line ---
-if grep -n -- '--token' "${ROOT}/scripts/run.sh" "${ROOT}/scripts/setup.sh"; then
-  fail "run.sh / setup.sh pass the token as a command-line argument"
+# --- the scripts never put a secret on a command line ---
+# A --token flag, a secret passed to python3 as an argument, or a bearer
+# header given to curl inline would all show in the process list.
+SECRET_VARS='token|PASSWORD|CLIENT_SECRET|PIPESHUB_MCP_TOKEN|PIPESHUB_REFRESH_TOKEN|ACCESS_TOKEN|NEW_TOKEN'
+if grep -n -- '--token' "${ROOT}/scripts/run.sh" "${ROOT}/scripts/setup.sh" \
+  || grep -nE "python3 [^|]*\"\\\$\{?(${SECRET_VARS})\}?\"" "${ROOT}"/scripts/*.sh \
+  || grep -nE -- '-H "Authorization: Bearer \$' "${ROOT}"/scripts/*.sh; then
+  fail "a script passes a secret as a command-line argument"
 else
-  pass "run.sh / setup.sh pass the token through the environment"
+  pass "the scripts pass secrets through the environment or a private file"
 fi
 
 # --- AGENTS.md search-then-read routing ---

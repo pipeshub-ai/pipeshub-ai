@@ -73,10 +73,12 @@ if jwt_is_expired "${PIPESHUB_MCP_TOKEN}"; then
     info "Access token expired; attempting refresh ..."
     ORIGIN="${PIPESHUB_URL}"
     REFRESH_BODY="$(mktemp)"
+    REFRESH_HEADER="$(printf 'Authorization: Bearer %s\n' "${PIPESHUB_REFRESH_TOKEN}" | private_tmp)"
     HTTP_CODE="$(curl -sS -o "$REFRESH_BODY" -w '%{http_code}' \
       -X POST "${ORIGIN}/api/v1/userAccount/refresh/token" \
-      -H "Authorization: Bearer ${PIPESHUB_REFRESH_TOKEN}" \
+      -H @"$REFRESH_HEADER" \
       -H 'Content-Type: application/json' || true)"
+    rm -f "$REFRESH_HEADER"
     if [[ "$HTTP_CODE" == "200" ]]; then
       NEW_TOKEN="$(python3 - "$REFRESH_BODY" <<'PY'
 import json,sys
