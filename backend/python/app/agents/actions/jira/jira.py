@@ -153,7 +153,7 @@ class GetIssueInput(BaseModel):
 
 class SearchIssuesInput(BaseModel):
     """Schema for searching issues using JQL"""
-    jql: str = Field(description="JQL query with time filter")
+    jql: str = Field(description="JQL query")
     maxResults: Optional[int] = Field(default=50, description="Max results")
 
 
@@ -2540,7 +2540,7 @@ class Jira:
         ),
         parameters=[
             ToolParameter(name="project_key", type=ParameterType.STRING, description="Project key (e.g., 'PA')", required=True),
-            ToolParameter(name="days", type=ParameterType.INTEGER, description="Days to look back (default 30)", required=False),
+            ToolParameter(name="days", type=ParameterType.INTEGER, description="Only issues updated in the last N days (default: no date limit)", required=False),
             ToolParameter(name="max_results", type=ParameterType.INTEGER, description="Max results to return (default 50)", required=False),
         ],
         tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
@@ -2555,10 +2555,11 @@ class Jira:
     ) -> tuple[bool, str]:
         """Get issues from a project with configurable time range"""
         try:
-            # Escape project key and add time filter to avoid unbounded query errors
+            # The project clause bounds the query; a date limit applies only when asked for,
+            # so older issues stay reachable.
             escaped_project_key = project_key.replace('"', '\\"')
-            time_filter = days or 30  # Default to 30 days if not specified
-            jql = f'project = "{escaped_project_key}" AND updated >= -{time_filter}d ORDER BY updated DESC'
+            time_clause = f" AND updated >= -{days}d" if days else ""
+            jql = f'project = "{escaped_project_key}"{time_clause} ORDER BY updated DESC'
 
             # Use enhanced search endpoint (standard search has been removed - 410 Gone)
             response = await self.client.search_and_reconsile_issues_using_jql_post(
@@ -2711,8 +2712,10 @@ class Jira:
             "- Use `assignee = currentUser()` for 'my tickets' or 'assigned to me'\n"
             "- Do NOT call search_users first - currentUser() auto-resolves\n"
             "\n"
-            "REQUIRED TIME FILTER (prevents unbounded query errors):\n"
-            "- Always include: `AND updated >= -30d` or `AND created >= -7d`\n"
+            "BOUNDED QUERY (prevents unbounded query errors):\n"
+            "- Always include at least one restriction, e.g. `project = \"PA\"`, `assignee = currentUser()` or a date\n"
+            "- Add a date filter (`updated >= -30d`) only when the user asks about a time span; "
+            "leave it out when searching past issues or history\n"
             "\n"
             "JQL SYNTAX RULES:\n"
             "- Unresolved issues: `resolution IS EMPTY` (not `resolution = Unresolved`)\n"
@@ -2720,12 +2723,12 @@ class Jira:
             "- Status values: `status = \"Open\"` with quotes\n"
             "\n"
             "EXAMPLES:\n"
-            "- `project = \"PA\" AND assignee = currentUser() AND resolution IS EMPTY AND updated >= -30d`\n"
+            "- `project = \"PA\" AND assignee = currentUser() AND resolution IS EMPTY`\n"
             "- `project = \"PA\" AND status = \"In Progress\" AND updated >= -7d`\n"
-            "- `reporter = currentUser() AND created >= -30d ORDER BY created DESC`"
+            "- `project = \"PA\" AND summary ~ \"timeout\" ORDER BY created DESC`"
         ),
         parameters=[
-            ToolParameter(name="jql", type=ParameterType.STRING, description="JQL query string with time filter", required=True),
+            ToolParameter(name="jql", type=ParameterType.STRING, description="JQL query string", required=True),
             ToolParameter(name="maxResults", type=ParameterType.INTEGER, description="Max results to return (default 50)", required=False),
         ],
         tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],

@@ -436,6 +436,14 @@ class TestSearchPaging:
         assert [i["key"] for i in data["data"]["issues"]] == ["PA-1", "PA-2"]
         assert data["has_more"] is True
 
+    async def test_project_issues_have_no_date_limit_unless_asked(self, jira, api) -> None:
+        api.on("POST", SEARCH, search_pages((["PA-1"], None)))
+
+        ok, _ = result(await jira.get_issues("PA"))
+
+        assert ok is True
+        assert api.calls("POST", SEARCH)[0].body["jql"] == 'project = "PA" ORDER BY updated DESC'
+
 
 class TestSearchUsers:
     async def test_more_matches_than_shown_are_reported(self, jira, api) -> None:
