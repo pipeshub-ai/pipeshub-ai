@@ -367,7 +367,7 @@ def test_a_replacement_repository_does_not_join_or_inherit_the_failure_of_the_wo
         return out
 
     monkeypatch.setattr(store.Repo, "_changes_code", paused)
-    old_status = repo.request_commit()
+    repo.request_commit()
     assert inside.wait(30)
     old_run = store._builds[str(repo.dir)]
     repo.destroy()

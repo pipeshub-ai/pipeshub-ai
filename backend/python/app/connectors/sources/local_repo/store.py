@@ -10,6 +10,7 @@ only by an opaque key, so it cannot choose a path on the server.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import errno
 import fcntl
 import hashlib
@@ -20,7 +21,6 @@ import re
 import shutil
 import sqlite3
 import tempfile
-import contextvars
 import threading
 import time
 import unicodedata

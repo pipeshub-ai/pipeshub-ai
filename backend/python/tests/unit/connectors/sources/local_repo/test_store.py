@@ -442,7 +442,7 @@ def test_concurrent_uploads_into_two_repositories_cannot_both_spend_the_last_of_
         return real_write(self, *a, **k)
 
     class Watched:  # the user's lock of the second repository, told to say when the second upload comes to take it
-        def __init__(self, inner):
+        def __init__(self, inner) -> None:
             self.inner = inner
 
         def __enter__(self):  # noqa: ANN204
