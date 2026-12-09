@@ -13,7 +13,8 @@ suspect.** OnnxTR's read of a page is kept. Only a replaceable OnnxTR line (unde
 suspect: look-alikes of another script) may be replaced, and only by a more confident re-read line whose box overlaps
 it (``_same_line``) and whose script, by Unicode block, is one only the second engine reads
 (``SECOND_ENGINE_SCRIPTS``). Such a re-read line that overlaps none of OnnxTR's lines is added in reading order. A
-re-read line in Latin is never used, and one in a script no engine reads is never added. Nothing is dropped: a page
+re-read line in Latin is used only on a page OnnxTR read poorly, and then only for its low-confidence lines
+(``merge_page``); one in a script no engine reads is never added. Nothing is dropped: a page
 with text in a script the chain cannot read (letters the re-read could not find, look-alike lines it found nothing
 for, a re-read line in another script) or a low mean confidence keeps all its text and is listed with the reason
 (``OcrResult.unread``), so the record is partial. A document whose own text layer is in another script is not read.
@@ -165,8 +166,11 @@ def merge_page(first: OcrPage, reread: OcrPage, threshold: float = 0.85) -> tupl
     a more confident re-read line in such a script whose box overlaps it, and only when the line is replaceable (under
     ``threshold``, the chain's ``OCR_NON_LATIN_CONFIDENCE``, or suspect): a confident line that is not suspect is never
     replaced or removed. Such a re-read line that overlaps none of OnnxTR's is added before the first line below it.
-    A re-read line in Latin is never used; one in a script no engine reads is never added (``unsupported_script``). A
-    look-alike line of OnnxTR's that the re-read found nothing for also says ``unsupported_script``."""
+    A re-read line in Latin (or of digits and signs only) is used only on a page OnnxTR read poorly (its mean confidence
+    under ``threshold``): there it may take the low-confidence lines it overlaps when it is more confident and has at
+    least their words, never where it also overlaps a confident line; an unmatched one is added only when it is itself
+    at or above ``threshold``. One in a script no engine reads is never added (``unsupported_script``). A look-alike
+    line of OnnxTR's that the re-read found nothing for also says ``unsupported_script``."""
     replaced: dict[int, list[OcrLine]] = {}
     gone: set[int] = set()
     added: list[OcrLine] = []
@@ -260,7 +264,7 @@ def trusted(result: OcrResult, threshold: float, first: OcrResult | None = None)
 
 def pages_in_other_scripts(result: OcrResult, threshold: float) -> list[int]:
     """The pages of a Latin read likely to hold another script: a mean word confidence under ``threshold``, or a line
-    of look-alike words. A re-read never takes Latin text from them (``merge_page``)."""
+    of look-alike words. A re-read never takes a confident Latin line from them (``merge_page``)."""
     out = []
     for page in result.pages:
         confidence = mean_confidence(page)
