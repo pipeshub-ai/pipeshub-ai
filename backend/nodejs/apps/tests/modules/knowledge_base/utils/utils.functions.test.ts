@@ -422,6 +422,8 @@ describe('knowledge_base/utils - functional tests', () => {
 
     describe('a document stored without versions', () => {
       const NOT_VERSIONED = { error: { code: 'HTTP_BAD_REQUEST', message: 'This document cannot be versioned' } }
+      const replaceFlat = () =>
+        uploadNextVersionToStorage(makeReq(), makeFile('report.pdf'), 'flat-doc', makeKVS() as any, defaultStorageConfig, 'service-token')
 
       it('replaces the stored file in place', async () => {
         nock(STORAGE_URL)
@@ -538,6 +540,7 @@ describe('knowledge_base/utils - functional tests', () => {
           .get('/api/v1/document/internal/flat-doc')
           .reply(200, { _id: 'flat-doc', documentName: 'report', extension: '.pdf', isVersionedFile: false })
         nock(STORAGE_URL).get('/api/v1/document/internal/flat-doc/buffer').reply(200, Buffer.from('old content'))
+        nock(STORAGE_URL).get('/api/v1/document/internal/flat-doc/buffer').reply(200, Buffer.from('file content'))
         const written: string[] = []
         nock(STORAGE_URL)
           .put('/api/v1/document/internal/flat-doc/buffer')
@@ -563,6 +566,38 @@ describe('knowledge_base/utils - functional tests', () => {
         expect(written).to.have.length(2)
         expect(written[1]).to.include('old content')
         expect(written[1]).to.not.include('file content')
+      })
+
+      it('hands back a restore that leaves a file another update replaced since', async () => {
+        nock(STORAGE_URL)
+          .post('/api/v1/document/internal/flat-doc/uploadNextVersion')
+          .reply(400, NOT_VERSIONED)
+        nock(STORAGE_URL)
+          .get('/api/v1/document/internal/flat-doc')
+          .reply(200, { _id: 'flat-doc', documentName: 'report', extension: '.pdf', isVersionedFile: false })
+        nock(STORAGE_URL).get('/api/v1/document/internal/flat-doc/buffer').reply(200, Buffer.from('old content'))
+        nock(STORAGE_URL).get('/api/v1/document/internal/flat-doc/buffer').reply(200, Buffer.from('later content'))
+        let writes = 0
+        nock(STORAGE_URL)
+          .put('/api/v1/document/internal/flat-doc/buffer')
+          .times(2)
+          .reply(() => {
+            writes += 1
+            return [200, 'stored']
+          })
+
+        const result = await uploadNextVersionToStorage(
+          makeReq(),
+          makeFile('report.pdf'),
+          'flat-doc',
+          makeKVS() as any,
+          defaultStorageConfig,
+          'service-token',
+        )
+        await result.restorePrevious!()
+
+        expect(writes).to.equal(1)
+        nock.cleanAll()
       })
 
       it('replaces nothing when the bytes it would replace cannot be read', async () => {
@@ -629,6 +664,26 @@ describe('knowledge_base/utils - functional tests', () => {
           expect(put.isDone()).to.be.false
         })
 
+        it('refuses with a 413 when the stored bytes are over the limit, whatever the row says', async () => {
+          nock(STORAGE_URL)
+            .post('/api/v1/document/internal/flat-doc/uploadNextVersion')
+            .reply(400, NOT_VERSIONED)
+          nock(STORAGE_URL)
+            .get('/api/v1/document/internal/flat-doc')
+            .reply(200, { _id: 'flat-doc', documentName: 'report', extension: '.pdf', isVersionedFile: false, sizeInBytes: 12 })
+          nock(STORAGE_URL).get('/api/v1/document/internal/flat-doc/buffer').reply(200, Buffer.allocUnsafe(BUFFER_WRITE_MAX_BYTES + 1))
+          const put = nock(STORAGE_URL).put('/api/v1/document/internal/flat-doc/buffer').reply(200, 'stored')
+
+          try {
+            await replace()
+            expect.fail('Should have thrown')
+          } catch (error: any) {
+            expect(error.statusCode).to.equal(413)
+          }
+          expect(put.isDone()).to.be.false
+          nock.cleanAll()
+        })
+
         it('refuses with a 413 when the new file is over the limit', async () => {
           const put = flatDocument(12)
           // Not zero-filled: only its length is read before the refusal.
@@ -666,6 +721,24 @@ describe('knowledge_base/utils - functional tests', () => {
           expect(error.response?.status).to.equal(503)
         }
       })
+
+      for (const status of [401, 403]) {
+        it(`passes on a lookup's ${status}, a refusal of our token, instead of the 400`, async () => {
+          nock(STORAGE_URL)
+            .post('/api/v1/document/internal/flat-doc/uploadNextVersion')
+            .reply(400, NOT_VERSIONED)
+          nock(STORAGE_URL)
+            .get('/api/v1/document/internal/flat-doc')
+            .reply(status, { error: { message: 'Invalid token' } })
+
+          try {
+            await replaceFlat()
+            expect.fail('Should have thrown')
+          } catch (error: any) {
+            expect(error.response?.status).to.equal(status)
+          }
+        })
+      }
 
       it("passes on a versioned document's own refusal", async () => {
         nock(STORAGE_URL)

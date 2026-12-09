@@ -133,11 +133,15 @@ describe('updateRecord: a new file storage refuses', () => {
     const DOC = '/api/v1/document/internal/doc-1'
     const OLD_BYTES = '%PDF-1.4\nold version\n%%EOF\n'
 
-    const storageWithFlatDocument = (): string[] => {
+    const NEW_BYTES = '%PDF-1.4\n%%EOF\n'
+
+    // `current` is what storage holds when a restore checks the file: our new bytes unless another update replaced them.
+    const storageWithFlatDocument = (current: string = NEW_BYTES): string[] => {
       const written: string[] = []
       nock(STORAGE).post(`${DOC}/uploadNextVersion`).reply(400, { error: { message: 'This document cannot be versioned' } })
       nock(STORAGE).get(DOC).reply(200, { _id: 'doc-1', documentName: 'report', extension: 'pdf', isVersionedFile: false })
       nock(STORAGE).get(`${DOC}/buffer`).reply(200, Buffer.from(OLD_BYTES), { 'Content-Type': 'application/octet-stream' })
+      nock(STORAGE).get(`${DOC}/buffer`).reply(200, Buffer.from(current), { 'Content-Type': 'application/octet-stream' })
       nock(STORAGE)
         .put(`${DOC}/buffer`)
         .times(2)
@@ -148,7 +152,7 @@ describe('updateRecord: a new file storage refuses', () => {
       return written
     }
 
-    it('puts the old bytes back when the record update fails', async () => {
+    it('puts the old bytes back when the connector refuses the update', async () => {
       const written = storageWithFlatDocument()
       execute.onThirdCall().resolves({ statusCode: 409, data: { detail: 'This record was changed by someone else.' } } as any)
 
@@ -156,8 +160,18 @@ describe('updateRecord: a new file storage refuses', () => {
 
       expect(next.firstCall.args[0].statusCode).to.equal(409)
       expect(written).to.have.length(2)
-      expect(written[0]).to.include('%PDF-1.4\n%%EOF\n')
+      expect(written[0]).to.include(NEW_BYTES)
       expect(written[1]).to.include(OLD_BYTES)
+    })
+
+    it('leaves the file alone when another update replaced it since', async () => {
+      const written = storageWithFlatDocument('%PDF-1.4\nsomeone else\n%%EOF\n')
+      execute.onThirdCall().resolves({ statusCode: 409, data: { detail: 'This record was changed by someone else.' } } as any)
+
+      const next = await run()
+
+      expect(next.firstCall.args[0].statusCode).to.equal(409)
+      expect(written).to.have.length(1)
     })
 
     it('keeps the new bytes when the record update succeeds', async () => {
@@ -167,17 +181,29 @@ describe('updateRecord: a new file storage refuses', () => {
 
       expect(next.called).to.be.false
       expect(written).to.have.length(1)
-      expect(written[0]).to.include('%PDF-1.4\n%%EOF\n')
+      expect(written[0]).to.include(NEW_BYTES)
     })
 
-    it('puts the old bytes back when the record update throws, and passes on its error', async () => {
+    // The connector saves before it can fail with a 5xx, and a lost answer says nothing, so the update may have
+    // been saved with the new bytes.
+    it('keeps the new bytes when the connector answers a 5xx', async () => {
+      const written = storageWithFlatDocument()
+      execute.onThirdCall().resolves({ statusCode: 500, data: { detail: 'PipesHub could not update this file.' } } as any)
+
+      const next = await run()
+
+      expect(next.firstCall.args[0].statusCode).to.equal(502)
+      expect(written).to.have.length(1)
+    })
+
+    it('keeps the new bytes when the record update gets no answer, and passes on its error', async () => {
       const restorePrevious = sinon.stub().resolves()
       sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves({ documentId: 'doc-1', documentName: 'report', restorePrevious })
       execute.onThirdCall().rejects(new ServiceUnavailableError('The connector service is unavailable.'))
 
       const next = await run()
 
-      expect(restorePrevious.calledOnce).to.be.true
+      expect(restorePrevious.called).to.be.false
       expect(next.firstCall.args[0].statusCode).to.equal(503)
     })
   })

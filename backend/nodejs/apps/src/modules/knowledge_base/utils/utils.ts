@@ -839,6 +839,28 @@ export interface NextVersionResult extends StorageResponseMetadata {
 
 const IN_PLACE_RETRY_MS = 500;
 
+const readStoredBuffer = async (
+  storageUrl: string,
+  documentId: string,
+  storageToken: string,
+): Promise<Buffer> => {
+  const response = await axiosInstance.get<ArrayBuffer>(
+    `${storageUrl}/api/v1/document/internal/${documentId}/buffer`,
+    {
+      headers: { Authorization: `Bearer ${storageToken}` },
+      responseType: 'arraybuffer',
+      maxContentLength: BUFFER_WRITE_MAX_BYTES,
+    },
+  );
+  return Buffer.from(response.data);
+};
+
+// axios stops a read past `maxContentLength` with this error and no response.
+const exceededReadCap = (error: unknown): boolean =>
+  axios.isAxiosError(error) &&
+  !error.response &&
+  /maxContentLength/.test(error.message);
+
 const bareExtension = (ext: string | undefined): string =>
   (ext ?? '').trim().replace(/^\./, '').toLowerCase();
 
@@ -899,23 +921,30 @@ const replaceStoredFile = async (
   }
   // Both the new bytes and the old ones (put back if the record update fails) go through the buffer
   // route, which takes no more than this.
+  const tooLarge = (): LargePayloadError =>
+    new LargePayloadError(
+      `This file keeps no versions, so it is replaced in place, which works only for files up to ${BUFFER_WRITE_MAX_BYTES / (1024 * 1024)} MB. Upload it as a new file instead.`,
+    );
   if (
     Math.max(file.buffer.length, document.sizeInBytes ?? 0) >
     BUFFER_WRITE_MAX_BYTES
   ) {
-    throw new LargePayloadError(
-      `This file keeps no versions, so it is replaced in place, which works only for files up to ${BUFFER_WRITE_MAX_BYTES / (1024 * 1024)} MB. Upload it as a new file instead.`,
-    );
+    throw tooLarge();
   }
   // The record update comes after this write; read the old bytes first so a failed update can restore them.
-  const previous = await axiosInstance.get<ArrayBuffer>(
-    `${storageUrl}/api/v1/document/internal/${documentId}/buffer`,
-    {
-      headers: { Authorization: `Bearer ${storageToken}` },
-      responseType: 'arraybuffer',
-    },
-  );
-  const previousBytes = Buffer.from(previous.data);
+  // `sizeInBytes` is the row's word, not the object's, so the read itself is capped: a backup the restore
+  // could not write back is refused before anything is replaced.
+  let previousBytes: Buffer;
+  try {
+    previousBytes = await readStoredBuffer(
+      storageUrl,
+      documentId,
+      storageToken,
+    );
+  } catch (error) {
+    if (exceededReadCap(error)) throw tooLarge();
+    throw error;
+  }
   await putStoredBuffer(
     storageUrl,
     documentId,
@@ -927,15 +956,28 @@ const replaceStoredFile = async (
   return {
     documentId: document._id ?? documentId,
     documentName: document.documentName ?? file.originalname,
-    restorePrevious: () =>
-      putStoredBuffer(
+    restorePrevious: async () => {
+      // Another update may have replaced the file since: its bytes are left alone, not overwritten by ours.
+      const current = await readStoredBuffer(
+        storageUrl,
+        documentId,
+        storageToken,
+      );
+      if (!current.equals(file.buffer)) {
+        logger.warn('Not restoring a file replaced again since', {
+          documentId,
+        });
+        return;
+      }
+      await putStoredBuffer(
         storageUrl,
         documentId,
         storageToken,
         previousBytes,
         file.originalname,
         file.mimetype,
-      ),
+      );
+    },
   };
 };
 
@@ -1003,7 +1045,15 @@ export const uploadNextVersionToStorage = async (
         // answer (5xx, unreachable) is reported as such, never hidden behind that refusal.
         const lookupStatus = (lookupError as { response?: { status?: number } })
           .response?.status;
-        if (lookupStatus !== undefined && lookupStatus < 500) throw error;
+        // A 401 or 403 refuses our scoped token, so it is passed on to be answered as our failure.
+        if (
+          lookupStatus !== undefined &&
+          lookupStatus < 500 &&
+          lookupStatus !== 401 &&
+          lookupStatus !== 403
+        ) {
+          throw error;
+        }
         throw lookupError;
       }
       if (document && !document.isVersionedFile) {

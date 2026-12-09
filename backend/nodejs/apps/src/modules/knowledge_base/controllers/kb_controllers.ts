@@ -1497,24 +1497,20 @@ export const updateRecord =
       // Blob is already uploaded at this point, so indexing service will find new content.
 
       // Call the Python service to update the record
-      let response: Awaited<ReturnType<typeof executeConnectorCommand>>;
-      try {
-        response = await executeConnectorCommand(
-          `${appConfig.connectorBackend}/api/v1/kb/record/${encodeURIComponent(recordId)}`,
-          HttpMethod.PUT,
-          req.headers as Record<string, string>,
-          {
-            updates: updatedData,
-            fileMetadata: fileMetadata,
-          },
-        );
-        if (response.statusCode < 200 || response.statusCode >= 300) {
-          throw handleBackendError(response, 'update record');
-        }
-      } catch (updateError) {
-        // A file replaced in place has no earlier version to fall back to: put its old bytes back, or the
-        // record would go on describing a file that is gone.
-        if (restorePreviousFile) {
+      const response = await executeConnectorCommand(
+        `${appConfig.connectorBackend}/api/v1/kb/record/${encodeURIComponent(recordId)}`,
+        HttpMethod.PUT,
+        req.headers as Record<string, string>,
+        {
+          updates: updatedData,
+          fileMetadata: fileMetadata,
+        },
+      );
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        // A file replaced in place has no earlier version to fall back to. The connector answers a 4xx before it
+        // saves anything, so the old bytes go back; after a 5xx or no answer the update may have been saved, so the
+        // new bytes stay with it.
+        if (restorePreviousFile && response.statusCode < 500) {
           try {
             await restorePreviousFile();
           } catch (restoreError) {
@@ -1525,7 +1521,7 @@ export const updateRecord =
             });
           }
         }
-        throw updateError;
+        throw handleBackendError(response, 'update record');
       }
 
       const updateRecordResponse = response.data as any;
