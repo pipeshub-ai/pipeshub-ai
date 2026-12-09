@@ -414,6 +414,32 @@ describe('aiModelDestinationChanged', () => {
   })
 })
 
+describe('Bedrock endpoint_url is a destination', () => {
+  const vpce = 'https://vpce-0a1.bedrock-runtime.eu-west-1.vpce.amazonaws.com'
+
+  it('counts a new, moved or cleared endpoint_url as a changed destination', () => {
+    expect(aiModelDestinationChanged({ endpoint_url: vpce }, {}, 'bedrock')).to.equal(true)
+    expect(aiModelDestinationChanged({ endpoint_url: 'https://evil.test' }, { endpoint_url: vpce }, 'bedrock')).to.equal(true)
+    expect(aiModelDestinationChanged({ endpoint_url: '' }, { endpoint_url: vpce }, 'bedrock')).to.equal(true)
+    expect(aiModelDestinationChanged({ endpoint_url: null }, { endpoint_url: vpce }, 'bedrock')).to.equal(true)
+  })
+
+  it('keeps the destination when endpoint_url is omitted, repeated or blank over blank', () => {
+    expect(aiModelDestinationChanged({ model: 'm' }, { endpoint_url: vpce }, 'bedrock')).to.equal(false)
+    expect(aiModelDestinationChanged({ endpoint_url: `${vpce}/` }, { endpoint_url: vpce }, 'bedrock')).to.equal(false)
+    expect(aiModelDestinationChanged({ endpoint_url: '' }, {}, 'bedrock')).to.equal(false)
+  })
+
+  it('refuses a connection-wide secret across models on different endpoint_urls', () => {
+    const member = (modelKey: string, endpoint_url?: string) => ({
+      modelType: 'llm',
+      entry: { provider: 'bedrock', modelKey, configuration: { model: 'm', ...(endpoint_url ? { endpoint_url } : {}) } } as any,
+    })
+    expect(connectionEndpointsDifferBody([member('a'), member('b', vpce)])?.error_code).to.equal('credential_reentry_required')
+    expect(connectionEndpointsDifferBody([member('a', vpce), member('b', vpce)])).to.equal(null)
+  })
+})
+
 describe('one definition of the same endpoint', () => {
   it('counts a blank endpoint and the provider default as different in both checks', () => {
     const blank = { endpoint: '' }

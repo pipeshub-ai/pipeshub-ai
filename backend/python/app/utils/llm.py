@@ -297,11 +297,17 @@ async def build_embeddings(
 
 async def build_multimodal_embeddings(config_service: ConfigurationService, provider_config: Any) -> Any:  # noqa: ANN401 - MultimodalProviderConfig and its provider
     """The image-embedding provider for ``provider_config``, built only inside the org's region pin."""
-    from app.services.embeddings.multimodal.factory import MultimodalEmbeddingFactory
+    from app.services.embeddings.multimodal.factory import (
+        MultimodalEmbeddingFactory,
+        endpoint_field,
+    )
 
     configuration = {
         field: value
-        for field, value in (("region", provider_config.region_name), ("endpoint", provider_config.base_url))
+        for field, value in (
+            ("region", provider_config.region_name),
+            (endpoint_field(provider_config.provider), provider_config.base_url),
+        )
         if value
     }
     await require_placement(
