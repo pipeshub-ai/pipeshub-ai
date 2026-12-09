@@ -146,7 +146,7 @@ describe('Storage internal upload over HTTP: a MongoDB timeout on a writer-token
       .toConstantValue(new AuthMiddleware(Logger.getInstance(), new AuthTokenService(JWT_SECRET, SCOPED_JWT_SECRET)))
     container
       .bind<StorageController>('StorageController')
-      .toConstantValue(new StorageController(defaultConfig, Logger.getInstance(), kv as unknown as KeyValueStoreService))
+      .toConstantValue(new StorageController(defaultConfig, Logger.getInstance(), kv as unknown as KeyValueStoreService, SCOPED_JWT_SECRET))
 
     // An in-memory collection behind DocumentModel: create, find by id or by idempotency key, claim, release.
     documents.clear()
