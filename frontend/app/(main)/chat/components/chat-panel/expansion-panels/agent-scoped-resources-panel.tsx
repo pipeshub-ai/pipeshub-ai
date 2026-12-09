@@ -234,7 +234,10 @@ function useScopedResourceSource(scope: ScopedResourcesSource) {
   const agentSelectedTools = useChatStore((s) => s.agentStreamTools);
   const setAgentKnowledgeScope = useChatStore((s) => s.setAgentKnowledgeScope);
   const setAgentStreamTools = useChatStore((s) => s.setAgentStreamTools);
-  const agentId = useChatStore((s) => s.agentSidebarAgentId);
+  // The agent's rail names it; an agent's group chat shows the main rail instead, and its chat names the agent.
+  const agentId = useChatStore(
+    (s) => s.agentSidebarAgentId ?? (s.activeSlotId ? s.slots[s.activeSlotId]?.threadAgentId ?? null : null),
+  );
   const scopedCaps = useChatStore((s) =>
     agentId ? (s.scopedAgentCapabilities[agentId] ?? DEFAULT_AGENT_CAPS) : DEFAULT_AGENT_CAPS
   );

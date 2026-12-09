@@ -19,6 +19,7 @@ import { AgentScopedChatSidebar } from './agent-scoped-chat-sidebar';
 import { AgentMoreChatsSidebar } from './agent-more-chats-sidebar';
 import { ProjectConversationsRail } from './project-conversations-sidebar';
 import { useSidebarConversations } from './use-sidebar-conversations';
+import { usePageAgentId } from '../page-agent';
 import { useOpenChatSeenMark } from '@/lib/harness-jobs/use-seen-marks';
 
 /**
@@ -35,7 +36,8 @@ function ChatSidebarRoot() {
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const agentId = searchParams.get('agentId');
+  // The agent's own rail, unless the chat open is one of its chats that belongs on the main chat page.
+  const agentId = usePageAgentId();
   const projectsEnabled = useFeatureFlagsStore(selectProjectsEnabled);
   // A thread can't be scoped to both an agent and a project — agentId wins.
   const rawProjectId = searchParams.get('projectId');

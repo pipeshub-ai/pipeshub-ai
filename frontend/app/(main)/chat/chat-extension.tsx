@@ -153,6 +153,12 @@ export interface ChatExtension {
   conversationPath(conversationId: string, agentId?: string | null): string;
   /** A chat left this person's lists (archived, left, deleted, removed, moved into a project): forget what is kept of it beside them. */
   conversationRemoved(conversationId: string): void;
+  /**
+   * An agent's chat (its link carries `agentId`) that opens on the main chat page rather than on the agent's: the main
+   * rail, the chat's own title in its bar, and New chat starts a main chat. It still loads and answers through its agent.
+   * `slot` is the chat's open slot and `row` its loaded list row, each when there is one.
+   */
+  agentChatOnMainPage(chat: { slot?: ChatSlot; row?: Conversation }): boolean;
   slot: {
     /** Fields of a fresh slot. */
     defaults(isNew: boolean): Partial<ChatSlot>;
@@ -306,6 +312,7 @@ export const defaultChatExtension: ChatExtension = {
   conversationPath: (conversationId, agentId) =>
     agentId ? `/api/v1/agents/${agentId}/conversations/${conversationId}` : `/api/v1/conversations/${conversationId}`,
   conversationRemoved: () => undefined,
+  agentChatOnMainPage: () => false,
   slot: {
     defaults: () => NO_FIELDS,
     ownerFields: () => NO_FIELDS,
