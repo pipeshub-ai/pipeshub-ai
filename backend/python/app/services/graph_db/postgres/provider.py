@@ -38,8 +38,8 @@ from app.services.graph_db.postgres.lookups import LookupsMixin
 from app.services.graph_db.postgres.organizations import OrganizationsMixin
 from app.services.graph_db.postgres.people import PeopleMixin
 from app.services.graph_db.postgres.permissions import PermissionsMixin
-from app.services.graph_db.postgres.record_filter import RecordFilterMixin
 from app.services.graph_db.postgres.property_sweep import PropertySweepMixin
+from app.services.graph_db.postgres.record_filter import RecordFilterMixin
 from app.services.graph_db.postgres.records import RecordsMixin
 from app.services.graph_db.postgres.sync_state import SyncStateMixin
 from app.services.graph_db.postgres.taxonomy import TaxonomyMixin
