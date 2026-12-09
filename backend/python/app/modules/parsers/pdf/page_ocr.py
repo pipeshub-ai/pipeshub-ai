@@ -341,9 +341,10 @@ async def plan_page_ocr(
     try:
         # Read before any model is built: an outage is retried, a mode this release does not know sends nothing.
         if (await indexing_mode()).private:
-            # The generic OCR route already read these pages with the mode's own provider: nothing is left here.
+            # Nothing is sent. Pages the generic OCR route read have a text layer by now and are not selected; any still
+            # selected (a parse that did not go through that route) are left as parsed and named as unread.
             logger.info("page_ocr.skipped", extra={"reason": "ai_mode", "pages": len(scan.selected)})
-            return PageOcrPlan(empty, None, logger)
+            return PageOcrPlan(scan, None, logger)
         handler = await _vlm_ocr_handler(config, logger)
     except Exception as e:
         if must_propagate(e):

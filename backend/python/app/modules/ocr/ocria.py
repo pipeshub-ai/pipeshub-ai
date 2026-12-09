@@ -56,6 +56,8 @@ LICENSE_NOTICE: Final = (
 )
 MARKER: Final = "ENABLED.json"
 MODEL_PACKAGE: Final = "ocria-nano"
+# Rendered pages handed to LiteParse per run; each run's pixels are let go before the next pages render.
+BATCH_PAGES: Final = 8
 LOCK_DIR: Final = Path(__file__).with_name("liteparse")
 
 
@@ -137,35 +139,51 @@ def ocria_pages(pdf: bytes, page_numbers: Sequence[int], limits: OcrLimits, dead
     lit = lit_path(folder)
     if not lit.is_file():
         raise OcrBackendError("the LiteParse runtime for OCRia-nano-1 is not installed")
-    numbers, images = [], []
+    pages: list[OcrPage] = []
     failed: list[int] = []
+    numbers: list[int] = []
+    images: list[tuple[object, int]] = []
+
+    def read_batch() -> None:
+        """Hand the pages rendered so far to LiteParse in one PDF, then let their pixels go."""
+        if not images:
+            return
+        with tempfile.TemporaryDirectory(prefix="ocria-") as work:
+            source, target = os.path.join(work, "in.pdf"), os.path.join(work, "out.json")
+            first, dpi = images[0]
+            first.save(source, "PDF", resolution=dpi, save_all=True, append_images=[im for im, _ in images[1:]])  # type: ignore[attr-defined]
+            images.clear()
+            env = {"PATH": os.environ.get("PATH", ""), "HOME": work, "LITEPARSE_MODEL_DIR": str(folder / "models")}
+            left = max(1.0, deadline_s - (time.monotonic() - started))
+            try:
+                done = subprocess.run(
+                    [str(lit), "parse", source, "--format", "json", "--ocr-backend", MODEL_PACKAGE, "-o", target],
+                    env=env, capture_output=True, timeout=left, check=False,
+                )
+            except subprocess.TimeoutExpired:
+                failed.extend(numbers)
+                numbers.clear()
+                return
+            if done.returncode != 0 or not os.path.exists(target):
+                raise OcrBackendError(f"LiteParse exited with {done.returncode}")
+            parsed = json.loads(Path(target).read_text(encoding="utf-8")).get("pages") or []
+        read = [page_from_items(page, numbers[i]) for i, page in enumerate(parsed) if i < len(numbers)]
+        pages.extend(read)
+        failed.extend(n for n in numbers if n not in {p.page_number for p in read})
+        numbers.clear()
+
+    # At most BATCH_PAGES rendered pages are held at once: a 300-page scan at the pixel cap would otherwise keep
+    # gigabytes of pixels until the PDF for LiteParse is written.
     for number, image, dpi in page_images(pdf, page_numbers, limits, deadline_s):
         if image is None:
             failed.append(number)
-        else:
-            numbers.append(number)
-            images.append((image, dpi))
-    if not images:
-        return OcrResult(ocria_identity(), (), tuple(failed))
-    with tempfile.TemporaryDirectory(prefix="ocria-") as work:
-        source, target = os.path.join(work, "in.pdf"), os.path.join(work, "out.json")
-        first, dpi = images[0]
-        first.save(source, "PDF", resolution=dpi, save_all=True, append_images=[im for im, _ in images[1:]])
-        env = {"PATH": os.environ.get("PATH", ""), "HOME": work, "LITEPARSE_MODEL_DIR": str(folder / "models")}
-        left = max(1.0, deadline_s - (time.monotonic() - started))
-        try:
-            done = subprocess.run(
-                [str(lit), "parse", source, "--format", "json", "--ocr-backend", MODEL_PACKAGE, "-o", target],
-                env=env, capture_output=True, timeout=left, check=False,
-            )
-        except subprocess.TimeoutExpired:
-            return OcrResult(ocria_identity(), (), tuple(sorted([*failed, *numbers])))
-        if done.returncode != 0 or not os.path.exists(target):
-            raise OcrBackendError(f"LiteParse exited with {done.returncode}")
-        parsed = json.loads(Path(target).read_text(encoding="utf-8")).get("pages") or []
-    pages = [page_from_items(page, numbers[i]) for i, page in enumerate(parsed) if i < len(numbers)]
-    read = {p.page_number for p in pages}
-    return OcrResult(ocria_identity(), tuple(pages), tuple(sorted([*failed, *(n for n in numbers if n not in read)])))
+            continue
+        numbers.append(number)
+        images.append((image, dpi))
+        if len(images) >= BATCH_PAGES:
+            read_batch()
+    read_batch()
+    return OcrResult(ocria_identity(), tuple(pages), tuple(sorted(failed)))
 
 
 class OcriaProvider:
