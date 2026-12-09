@@ -251,7 +251,10 @@ async def prefetch_retrieval(
 
     # TARGETED_RETRIEVAL: the first-turn context is held to what one search
     # result may hold, a few passages per record, like the search tool's.
-    targeted = targeted_retrieval_enabled()
+    # A Private mode's evidence cut has already sized the passages to its
+    # token budget: trimming one it admitted drops text it paid for (a form's
+    # cells that sit far from the matched one).
+    targeted = targeted_retrieval_enabled() and knowledge.selection is None
     per_record = passages_per_record(limit) if targeted else 0
     omitted: dict[str, int] = {}
     if targeted:

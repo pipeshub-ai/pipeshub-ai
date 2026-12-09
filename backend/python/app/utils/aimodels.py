@@ -1748,6 +1748,12 @@ def model_default_reasoning_effort(config: dict[str, Any]) -> str | None:
     return value
 
 
+def _is_local_entry(provider: str, config: dict[str, Any]) -> bool:
+    from app.ai_mode.provider_targets import entry_is_local
+
+    return entry_is_local("llm", {**config, "provider": config.get("provider") or provider})
+
+
 def _reasoning_effort_kwargs(
     reasoning_effort: str | None,
     config: dict[str, Any],
@@ -1883,8 +1889,14 @@ def _reasoning_effort_kwargs(
     if api_mode == LLMApiMode.NO_REASONING_WITH_TOOLS.value:
         return {}
 
-    effort_input = reasoning_effort or model_default_reasoning_effort(config) or DEFAULT_REASONING_EFFORT
-    if effort_input == "none" and not config.get("allowDisabledReasoning"):
+    local = _is_local_entry(provider, config)
+    if local:
+        # A local model thinks only when someone chose an effort, and "none" is off: its server starts with thinking
+        # off, and a Private mode turns it on per request, capped (app/ai_mode/local_wire.py).
+        effort_input = reasoning_effort or model_default_reasoning_effort(config) or "none"
+    else:
+        effort_input = reasoning_effort or model_default_reasoning_effort(config) or DEFAULT_REASONING_EFFORT
+    if effort_input == "none" and not config.get("allowDisabledReasoning") and not local:
         # "none" is no longer offered as a UI choice (see the docstring
         # above) — floor it unconditionally rather than only when a
         # REASONING_MANDATORY fact happens to be learned for this model.
@@ -2813,6 +2825,9 @@ def _get_generator_model_impl(
             reasoning_effort, config, provider=provider,
             base_url=configuration["endpoint"], model_name=model_name, api_mode=api_mode,
         ))
+        if _is_local_entry(provider, config):
+            # Keeps the thinking a local server streams, so it reaches the chat as reasoning.
+            from app.utils.local_chat_model import ChatOpenAI
         return _guard_clients(ChatOpenAI(**openai_compat_kwargs), _OPENAI_ROOT_CLIENTS, configuration.get("endpoint"))
 
     elif provider == LLMProvider.LM_STUDIO.value:

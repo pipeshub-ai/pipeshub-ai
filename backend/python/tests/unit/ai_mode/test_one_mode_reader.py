@@ -82,6 +82,15 @@ def _probed_prompt() -> int:
     return probed.max_prompt_tokens
 
 
+async def test_the_chat_profile_reads_the_shared_resolver_and_the_probed_budget(world: ModeConfig) -> None:
+    from app.agents.chat_modes import private_mode
+
+    assert private_mode._resolver_for(world) is runtime.shared_resolver(world)
+    profile = await private_mode.chat_profile(world, "org-1")
+    assert profile.private
+    assert profile.budget.max_prompt_tokens == _probed_prompt()
+
+
 async def test_retrieval_cuts_evidence_to_the_probed_budget(world: ModeConfig) -> None:
     from app.modules.retrieval.retrieval_service import RetrievalService
 

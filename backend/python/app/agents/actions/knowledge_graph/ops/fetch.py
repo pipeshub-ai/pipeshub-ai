@@ -252,7 +252,71 @@ def _focused_read_note(query: str) -> str:
     )
 
 
-async def execute_fetch_record(
+# Below this a Private-mode fetch would show too little to help; it says so instead of sending a fragment.
+MIN_PRIVATE_FETCH_TOKENS = 120
+NO_ROOM_NOTE = (
+    "[No room is left in this turn to read more of this record. Answer from the passages you have, "
+    "and say what they do not cover.]"
+)
+# Fixed text, so the line costs the same every time and a record's bytes do not depend on the call.
+_SHOWING_FORMAT = "\n[showing {shown} of {total} sections]"
+SHOWING_NOTE_CHARS = len(_SHOWING_FORMAT.format(shown=99_999, total=99_999))
+
+
+def _private_selection(context: "AgentContext", record: dict[str, Any]) -> dict[str, Any]:
+    """How a Private-mode fetch picks a record's parts: the blocks of it this turn already showed, then the query's
+    hits, then their neighbours, then headings; no opening slice."""
+    from app.agents.agent_loop.private_turn import SHOWN_STATE_KEY
+    from app.agents.chat_modes.evidence import block_index_of_url
+
+    record_id = str(record.get("id") or "")
+    state = context.tool_state or {}
+    shown = [
+        index
+        for unit in state.get("final_results") or ()
+        if ((unit or {}).get("metadata") or {}).get("recordId") == record_id
+        and (index := block_index_of_url(unit.get("block_web_url") or "", record_id)) is not None
+    ]
+    # A passage of several blocks was stored under its first block only; the others were shown too.
+    shown += [
+        index
+        for passage in state.get(SHOWN_STATE_KEY) or ()
+        for url, _ in getattr(passage, "blocks", ())
+        if (index := block_index_of_url(url, record_id)) is not None
+    ]
+    return {"first": list(dict.fromkeys(shown)), "opening_share": 0.0, "headings_after_hits": True}
+
+
+def _showing_note(record: dict[str, Any], outcome: Any) -> str:  # noqa: ANN401 - RecordRenderOutcome
+    """The one line a Private-mode fetch adds when it showed part of a record: how many of its sections."""
+    containers = record.get("block_containers") or {}
+    sections = {
+        b.get("index", 0)
+        for b in (containers.get("blocks") or [])
+        if isinstance(b, dict) and b.get("parent_block_index") is None
+    }
+    shown = len(sections & set(outcome.shown_blocks))
+    return _SHOWING_FORMAT.format(shown=shown, total=len(sections)) if shown < len(sections) else ""
+
+
+# One Private-mode turn's fetches, one at a time: the agent runs a response's tool calls together, and each fetch reads
+# the turn's fetch reserve, awaits its records, then charges what it rendered.
+_PRIVATE_FETCH_LOCK_KEY = "private_fetch_lock"
+
+
+async def execute_fetch_record(*, context: "AgentContext", **kwargs: Any) -> tuple["ToolOutput", Any]:  # noqa: ANN401
+    """Fetch one or more records end-to-end (``_execute_fetch_record``). In a Private mode the turn's fetches run one
+    at a time, so two in one response never both size their render from the same reserve."""
+    from app.agents.agent_loop.private_turn import fetch_tokens_left
+
+    if fetch_tokens_left(context) is None:
+        return await _execute_fetch_record(context=context, **kwargs)
+    lock = context.tool_state.setdefault(_PRIVATE_FETCH_LOCK_KEY, asyncio.Lock())
+    async with lock:
+        return await _execute_fetch_record(context=context, **kwargs)
+
+
+async def _execute_fetch_record(
     *,
     context: "AgentContext",
     virtual_records: dict[str, Any],
@@ -282,6 +346,12 @@ async def execute_fetch_record(
     from app.agent_loop_lib.tools.base import ToolOutput
     from app.agents.actions.knowledge_graph.ops.id_recovery import unresolved_id_hint
     from app.agents.agent_loop.answer_rules import READ_RECORDS_IN_FULL_STATE_KEY
+    from app.agents.agent_loop.private_turn import (
+        fetch_chars_within,
+        fetch_text_within,
+        fetch_tokens_left,
+        note_fetch_spent,
+    )
     from app.agents.agent_loop.tool_adapter import _to_tool_output
     from app.harness.knowledge.caller import caller_user_id_of
     from app.modules.agents.qna.chat_state import remember_record_ids
@@ -363,6 +433,11 @@ async def execute_fetch_record(
         # never more than the read it replaces.
         budget.max_chars = min(budget.max_chars, focused_limit * max(len(record_ids), 1))
 
+    # A Private mode reads within what the turn's evidence has left (None: today's sizing).
+    private_tokens = fetch_tokens_left(context)
+    if private_tokens is not None and private_tokens < MIN_PRIVATE_FETCH_TOKENS:
+        return ToolOutput(success=True, data=NO_ROOM_NOTE), citation_ref_mapper
+
     config_service = getattr(context, "config_service", None) or getattr(context.graph_provider, "config_service", None)
     structured_tool = create_fetch_full_record_tool(
         virtual_records,
@@ -417,12 +492,16 @@ async def execute_fetch_record(
 
     if isinstance(result, dict) and result.get("ok") and result.get("records"):
         parts: list[str] = []
+        rendered_of: dict[str, str] = {}
         ref_mapper = citation_ref_mapper
         records = result["records"]
         # Without `is_multimodal_llm` a record that IS an image (an uploaded
         # PNG whose only block is an IMAGE) renders to an empty string.
         # `collected_images` keeps the images out of the text join so they
         # can ride the multipart return below instead of being dropped.
+        if private_tokens is not None:
+            budget.max_chars = min(budget.max_chars, fetch_chars_within(private_tokens, records))
+            budget.charge_framing_chars(len(records) * SHOWING_NOTE_CHARS)
         image_budget: ImageBudget = context.tool_state.setdefault("image_budget", ImageBudget())
         admission = admission_from_state(context.tool_state)
         collected_images: list[dict[str, Any]] = []
@@ -507,6 +586,7 @@ async def execute_fetch_record(
                     org_id=context.org_id,
                     budget=budget,
                     reserve=estimate_frame_chars(record, selection=True),
+                    **(_private_selection(context, record) if private_tokens is not None else {}),
                 )
             # The character allowance bounds size. A block count only limits
             # an in-order read of a record too large for its share, or what
@@ -560,9 +640,23 @@ async def execute_fetch_record(
                     )
                     budget.charge_framing(note)
                     rendered += note
+            if private_tokens is not None:
+                rendered += _showing_note(record, outcome)
             parts.append(rendered)
+            rendered_of[record_key] = rendered
 
         text = "\n".join(parts)
+        cut_short: set[str] = set()
+        if private_tokens is not None:
+            # The render is sized in characters from a sample of the records; the reserve is in tokens, so a read of
+            # denser text (CJK after ASCII) is cut here to what is left once the notes below are counted.
+            within = fetch_text_within(
+                text, private_tokens, (focus_note if focus and selected_now else "") + entity_note + CITE_BLOCK_REFS_HINT,
+            )
+            if within != text:
+                # The cut keeps a prefix: a record whose render it does not hold whole was not read to its end.
+                cut_short = {key for key, rendered in rendered_of.items() if rendered not in within}
+            text = within
         if focus and selected_now:
             text += focus_note
         text += entity_note
@@ -580,6 +674,8 @@ async def execute_fetch_record(
             result.get("not_indexed_records"),
         )
         text += _recovery_hint()
+        if private_tokens is not None:
+            note_fetch_spent(context, text)
 
         read_now = {
             str(record["id"]): record.get("record_name") or ""
@@ -602,7 +698,9 @@ async def execute_fetch_record(
             )
             # A continuation that rendered nothing (an offset past the end)
             # read nothing, so it cannot finish a record.
-            complete = outcome.complete and (outcome.blocks_rendered > 0 or start_block == 0)
+            complete = (
+                outcome.complete and (outcome.blocks_rendered > 0 or start_block == 0) and record_key not in cut_short
+            )
             if complete:
                 context.full_records_fetched.add(rid)
                 context.tool_state.setdefault("full_records_fetched", set()).add(rid)
@@ -619,6 +717,7 @@ async def execute_fetch_record(
                     "complete": complete,
                     "truncatedBy": (
                         None if complete
+                        else "reserve" if record_key in cut_short
                         else outcome.stop_reason or ("past_end" if outcome.complete else "chars")
                     ),
                     "requestedMaxBlocks": requested_max,

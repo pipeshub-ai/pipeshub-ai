@@ -3590,6 +3590,8 @@ export const getAvailableModelsByType =
               modelFriendlyName: modelDisplayName(config, modelName),
             }),
             ...(defaultReasoningEffort && { defaultReasoningEffort }),
+            // A model the admin declared local: the chat says thinking is off by default and slower there.
+            ...(config.locality === 'local' && { locality: 'local' as const }),
           };
           markDefault = false; // Only mark first model as default
           flattenedModels.push(flattenedModel);
