@@ -24,6 +24,7 @@ Only the standard library is imported at module level: the embedding server impo
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import posixpath
@@ -117,6 +118,7 @@ def _snapshot(repo: str, revision: str | None, *, local_files_only: bool) -> str
 def fetch(extra_models: tuple[str, ...] = ()) -> None:
     """Download every Private-mode model (and ``extra_models``, at their current revision) into the cache."""
     from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import EntryNotFoundError
 
     from app.modules.parsers.pdf.docling_models import fetch as fetch_docling
 
@@ -126,6 +128,11 @@ def fetch(extra_models: tuple[str, ...] = ()) -> None:
         hf_hub_download(_RERANKER, name, revision=_RERANKER_REVISION)
     for repo in extra_models:
         _snapshot(repo, None, local_files_only=False)
+        if not _cached(repo, None, "modules.json"):
+            # Asked for alone, a file the repository lacks is recorded in the cache as absent: the check then tells a
+            # plain checkpoint from a download cut short before its modules.json.
+            with contextlib.suppress(EntryNotFoundError):
+                hf_hub_download(repo, "modules.json")
     fetch_docling()
 
 
@@ -196,11 +203,18 @@ def _cached(repo: str, revision: str | None, name: str) -> str | None:
 
 def _loadable(repo: str, revision: str | None, extra: tuple[str, ...] = ()) -> bool:
     """Whether the snapshot holds what sentence-transformers loads: each module's config, weights (every shard of a
-    sharded checkpoint) and tokenizer, plus ``extra``."""
-    if not all(_cached(repo, revision, f) for f in _REQUIRED + extra):
+    sharded checkpoint) and tokenizer, plus ``extra``. A plain Transformers checkpoint, one the cache records as having
+    no ``modules.json``, loads as one Transformer module at the root, then pooling that reads no file."""
+    from huggingface_hub import _CACHED_NO_EXIST, try_to_load_from_cache
+
+    plain = try_to_load_from_cache(repo, "modules.json", revision=revision) is _CACHED_NO_EXIST
+    if not all(_cached(repo, revision, f) for f in (() if plain else _REQUIRED) + extra):
         return False
     try:
-        for module in json.loads(Path(_cached(repo, revision, "modules.json") or "").read_text()):
+        modules = [{"type": "Transformer"}] if plain else json.loads(
+            Path(_cached(repo, revision, "modules.json") or "").read_text()
+        )
+        for module in modules:
             folder = module.get("path") or ""
             for group in _MODULE_FILES.get(str(module.get("type") or "").rsplit(".", 1)[-1], ()):
                 found = next((p for f in group if (p := _cached(repo, revision, posixpath.join(folder, f)))), None)

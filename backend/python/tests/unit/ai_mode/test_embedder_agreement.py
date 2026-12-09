@@ -12,9 +12,11 @@ from app.ai_mode import prefetch
 from app.config.constants.ai_models import (
     DEFAULT_EMBEDDING_MODEL,
     LOCAL_EMBEDDING_PROVIDERS,
+    PRIVATE_MODE_EMBEDDING_MODEL,
     embedder_in_use,
 )
 from app.modules.retrieval.retrieval_service import RetrievalService
+from tests.support.embed_rate_state import isolated_embed_rate_state  # noqa: F401 - fixture
 
 SEED = 20261208  # the seed the worlds were first drawn with; rotate when the case list changes
 PROVIDERS = ["default", "huggingFace", "sentenceTransformers", "openAI", "ollama", "openAICompatible"]
@@ -89,7 +91,7 @@ def app_builds(settings: object) -> tuple[str, str] | None:
 
 
 @pytest.mark.parametrize("n", range(300))
-def test_the_prefetch_covers_what_the_app_builds(n: int) -> None:
+def test_the_prefetch_covers_what_the_app_builds(n: int, isolated_embed_rate_state: None) -> None:  # noqa: F811 - a fixture argument
     rng = random.Random(SEED * 1000 + n)
     settings = world(rng)
     real = app_builds(settings)
@@ -102,7 +104,15 @@ def test_the_prefetch_covers_what_the_app_builds(n: int) -> None:
     assert embedder_in_use(settings) == real
 
 
-def test_unreadable_settings_mean_the_fallback_unless_an_existing_install_is_declared(monkeypatch) -> None:
+@pytest.mark.parametrize(("floor", "fallback"), [(None, DEFAULT_EMBEDDING_MODEL), ("cpu", PRIVATE_MODE_EMBEDDING_MODEL)])
+def test_unreadable_settings_mean_the_fallback_unless_an_existing_install_is_declared(
+    monkeypatch, floor: str | None, fallback: str
+) -> None:
+    if floor is None:
+        monkeypatch.delenv("PIPESHUB_AI_MODE", raising=False)
+    else:
+        monkeypatch.setenv("PIPESHUB_AI_MODE", floor)
+
     def boom() -> object:
         raise TimeoutError
     with patch.object(prefetch, "_saved_settings", boom):
@@ -114,4 +124,4 @@ def test_unreadable_settings_mean_the_fallback_unless_an_existing_install_is_dec
                 monkeypatch.delenv(prefetch.NEW_INSTALL_ENV, raising=False)
             else:
                 monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, declared)
-            assert prefetch.embedder() == DEFAULT_EMBEDDING_MODEL
+            assert prefetch.embedder() == fallback

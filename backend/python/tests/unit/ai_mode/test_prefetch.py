@@ -83,9 +83,28 @@ def test_fetch_downloads_the_pinned_revisions_the_int8_reranker_files_and_doclin
         ("org/extra", None),
     ]
     assert all(c.kwargs["local_files_only"] is False for c in snapshot.call_args_list)
-    assert {c.args[1] for c in single.call_args_list} == set(prefetch._RERANKER_INT8)
-    assert all(c.kwargs["revision"] == CPU_RERANKER_REVISION for c in single.call_args_list)
+    reranker = [c for c in single.call_args_list if c.args[0] == CPU_RERANKER_MODEL]
+    assert {c.args[1] for c in reranker} == set(prefetch._RERANKER_INT8)
+    assert all(c.kwargs["revision"] == CPU_RERANKER_REVISION for c in reranker)
+    # The extra model's snapshot holds no modules.json: asking for it alone records whether the repository has one.
+    assert [c.args for c in single.call_args_list if c.args[0] != CPU_RERANKER_MODEL] == [("org/extra", "modules.json")]
     docling.assert_called_once_with()
+
+
+def test_a_repository_without_modules_json_does_not_fail_the_fetch() -> None:
+    from huggingface_hub.errors import EntryNotFoundError
+
+    def single(repo: str, name: str, **_k: object) -> str:
+        if name == "modules.json":
+            raise EntryNotFoundError("404")
+        return "path"
+
+    with (
+        patch("huggingface_hub.snapshot_download"),
+        patch("huggingface_hub.hf_hub_download", side_effect=single),
+        patch("app.modules.parsers.pdf.docling_models.fetch"),
+    ):
+        prefetch.fetch(("org/plain",))
 
 
 # A sentence-transformers snapshot as the hub serves it: the transformer at the root, then pooling and normalize.
@@ -185,6 +204,50 @@ def test_a_sharded_checkpoint_needs_every_shard(hub) -> None:
     assert prefetch.missing() == [PRIVATE_MODE_EMBEDDING_MODEL]
     (snapshot / shards["b"]).write_text("{}")
     assert prefetch.missing() == []
+
+
+PLAIN_FILES = ("config.json", "model.safetensors", "tokenizer.json")
+
+
+def _plain(hub: Path, files: tuple[str, ...] = PLAIN_FILES, *, no_modules_json: bool = True) -> Path:
+    """A plain Transformers checkpoint at main, and the cache's record that the repository has no modules.json."""
+    _cache(hub, "org/plain", "c" * 40, files, ref="main")
+    if no_modules_json:
+        marker = hub / "models--org--plain" / ".no_exist" / ("c" * 40) / "modules.json"
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+    return _snapshot_dir(hub, "org/plain", "c" * 40)
+
+
+def test_a_plain_transformers_checkpoint_loads_without_modules_json(hub) -> None:
+    """sentence-transformers builds a Transformer and pooling from config, weights and tokenizer when the repository
+    has no modules.json (SentenceTransformer._load_default_modules)."""
+    _fill(hub)
+    _plain(hub)
+    assert prefetch.missing("org/plain") == []
+
+
+@pytest.mark.parametrize("gone", PLAIN_FILES)
+def test_a_plain_checkpoint_cut_short_is_missing(hub, gone) -> None:
+    _fill(hub)
+    (_plain(hub) / gone).unlink()
+    assert prefetch.missing("org/plain") == ["org/plain"]
+
+
+def test_a_plain_checkpoint_needs_every_shard(hub) -> None:
+    _fill(hub)
+    snapshot = _plain(hub, ("config.json", "tokenizer.json"))
+    (snapshot / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {"a": "model-1.safetensors"}}))
+    assert prefetch.missing("org/plain") == ["org/plain"]
+    (snapshot / "model-1.safetensors").write_text("{}")
+    assert prefetch.missing("org/plain") == []
+
+
+def test_a_snapshot_without_modules_json_is_missing_unless_the_repository_has_none(hub) -> None:
+    """A download cut short before its modules.json would load with the wrong pooling: only a recorded absence counts."""
+    _fill(hub)
+    _plain(hub, no_modules_json=False)
+    assert prefetch.missing("org/plain") == ["org/plain"]
 
 
 def test_an_unreadable_modules_file_is_missing(hub) -> None:
