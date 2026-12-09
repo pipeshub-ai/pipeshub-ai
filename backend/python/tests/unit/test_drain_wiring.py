@@ -22,18 +22,20 @@ class _Stop(Exception):
 
 
 @pytest.mark.asyncio
-async def test_the_parsing_startup_installs_the_stop_notice() -> None:
+async def test_the_parsing_startup_installs_the_shutdown_gate_with_the_stop_notice() -> None:
     from app.parsing_main import lifespan
 
     installed = MagicMock()
     with (
-        patch("app.parsing_main.install_drain_notice", installed),
+        patch("app.parsing_main.install_shutdown_gate", installed),
         patch("app.parsing_main._get_initialized_container", new=AsyncMock(side_effect=_Stop)),
         pytest.raises(_Stop),
     ):
         async with lifespan(MagicMock()):
             pass
-    installed.assert_called_once_with()
+    from app.services.parsing.drain import set_drain_notice
+
+    installed.assert_called_once_with(on_stop=set_drain_notice)
 
 
 @pytest.mark.asyncio

@@ -58,6 +58,20 @@ on:
       - 'backend/python/app/modules/indexing/vector_membership_backfill.py'
       # The page-limit un-index routine runs against the PostgreSQL graph in graph_db/postgres/test_unindex_record_pg.py.
       - 'backend/python/app/modules/indexing/unindex.py'
+      # The release of an abandoned virtual record (points, stored content, mapping row) runs on the PostgreSQL graph in
+      # graph_db/test_vrid_mapping_release_real_backends.py and graph_db/postgres/test_vrid_mapping_release_pg.py.
+      - 'backend/python/app/modules/transformers/blob_storage.py'
+      - 'backend/python/app/modules/transformers/swap_commit.py'
+      - 'backend/python/app/modules/transformers/vectorstore.py'
+      - 'backend/python/app/events/events.py'
+      - 'backend/python/app/events/processor.py'
+      - 'backend/python/app/modules/indexing/run.py'
+      - 'backend/python/app/modules/indexing/stored_content_cleanup.py'
+      - 'backend/python/app/services/vector_db/membership.py'
+      - 'backend/python/tests/integration/graph_db/test_vrid_mapping_release_real_backends.py'
+      - 'backend/python/tests/integration/graph_db/postgres/test_vrid_mapping_release_pg.py'
+      - 'backend/python/tests/integration/graph_db/vrid_mapping_release_cases.py'
+      - 'backend/python/tests/support/vrid_release_world.py'
       - 'backend/python/app/modules/indexing/taxonomy_cleanup.py'
       - 'backend/python/app/modules/transformers/graphdb.py'
       - 'backend/python/tests/support/unindex_world.py'
