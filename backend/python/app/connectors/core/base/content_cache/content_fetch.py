@@ -197,8 +197,10 @@ class ContentCache:
         budget: Budget,
         members: Mapping[str, Sequence[str]] | None = None,
         limits: tuple[float | None, float | None] | None = None,
+        observe: bool = True,
     ) -> ChunkResult:
-        """One chunk of ``plan.shas`` into ``content.git``; a failure is in the result, not raised."""
+        """One chunk of ``plan.shas`` into ``content.git``; a failure is in the result, not raised. ``observe=False``: the
+        fetch teaches the observer nothing (a few blobs fetched for one read would skew rates learned from sync chunks)."""
         wanted = tuple(dict.fromkeys(plan.shas))
         if any(not is_sha(sha) for sha in wanted):
             raise ValueError("a want is not a 40-hex object name")
@@ -211,6 +213,7 @@ class ContentCache:
         dropped: list[str] = []
         if limits is None and self._liveness is not None:
             limits = self._liveness(plan)
+        observer = self._observer if observe else None
         for attempt in (1, 2):
             ticket = None
             if self._ledger is not None:
@@ -222,12 +225,12 @@ class ContentCache:
                     held = self._ledger.committed()
                     return ChunkResult(0, (), 0, GitFailure("admission", "busy" if held else "alone"), not_our_ref=tuple(dropped))
             try:
-                outcome = await self._fetch_once(key, remote, remaining, plan, stop, members, limits, ticket)
+                outcome = await self._fetch_once(key, remote, remaining, plan, stop, members, limits, ticket, observer)
             finally:
                 if ticket is not None and self._ledger is not None:
                     self._ledger.release(ticket)
-            if outcome.failure is None and outcome.run is not None and self._observer is not None:
-                self._observer(
+            if outcome.failure is None and outcome.run is not None and observer is not None:
+                observer(
                     FetchObservation.of(
                         "chunk", outcome.run, received=outcome.result.bytes_received,
                         blob_bytes=sum(outcome.result.sizes.values()), objects=len(remaining),
@@ -258,6 +261,7 @@ class ContentCache:
         members: Mapping[str, Sequence[str]] | None,
         limits: tuple[float | None, float | None] | None,
         ticket: str | None = None,
+        observer: Callable[[FetchObservation], None] | None = None,
     ) -> _Once:
         staging = layout.staging_dir(self.cache_dir, key, uuid.uuid4().hex)
         try:
@@ -286,14 +290,14 @@ class ContentCache:
                 progress_of=lambda: tree_size(staging / "objects"),
                 on_spawn=lambda pid: self._spawned(staging, pid, ticket),
                 git_bin=self._git,
-                sample_memory=self._observer is not None,
+                sample_memory=observer is not None,
             )
-            if run.stopped:
+            if run.stopped or stop.reason() is not None:  # a stop after git exited: nothing is admitted into content.git
                 return _Once(ChunkResult(0, (), 0, GitFailure("stopped")))
             if run.stalled:
-                if run.stall == "deadline" and self._observer is not None:
+                if run.stall == "deadline" and observer is not None:
                     # a kill at the deadline is a rate sample (bytes received over the run): see ``observe_fetch``
-                    self._observer(
+                    observer(
                         FetchObservation.of(
                             "chunk", run, received=run.progress_bytes, units=len(wanted), killed=True,
                             expected_bytes=float(limits[2]) if limits and len(limits) > 2 else 0.0,
@@ -334,7 +338,11 @@ class ContentCache:
         if loose:
             return _Once(ChunkResult(0, (), 0, GitFailure("other", "loose_objects")))
         content = self.content_dir(key) / "objects" / "pack"
-        content.mkdir(parents=True, exist_ok=True)
+        try:
+            content.mkdir(exist_ok=True)
+        except FileNotFoundError:
+            # content.git was removed during the fetch (its connector was deleted and swept): never made again here
+            return _Once(ChunkResult(0, (), 0, GitFailure("other", "content_gone")))
         moved: list[str] = []
         received = 0
         fetched = 0
@@ -355,7 +363,8 @@ class ContentCache:
                 if part.exists():
                     os.replace(part, content / part.name)
             moved.append(base)
-        self._chunks.setdefault((key, plan.index), []).extend(moved)
+        if plan.index >= 0:  # a read's own fetch (index -1) is no sync chunk: its packs go by their manifests
+            self._chunks.setdefault((key, plan.index), []).extend(moved)
         checked = await self._read(
             self.content_dir(key),
             ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"],

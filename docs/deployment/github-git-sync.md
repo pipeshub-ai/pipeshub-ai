@@ -4,6 +4,16 @@ The GitHub connector reads a repository's file list and file contents over git s
 needed blobs by id) instead of one REST call per file. Per-file REST stays as the fallback: any failure of git, of its startup
 probe, or a repository git cannot list is served by REST, and a sync never fails because git was unavailable.
 
+At index time a file is read from the cache by its blob id. A file the cache does not hold (a chunk of blobs the sync could
+not fetch and left to REST, or an evicted one) is fetched from git by its id first; reads that miss at the same time share
+one fetch, which starts once no other miss has joined it for 25 ms (at most 150 ms). Each such fetch adds one pack to the cache until the next full sync of the
+repository evicts it. The cache repository has no refs: never consolidate its packs with a plain `git repack -a -d` (it
+deletes every object); use `--keep-unreachable`. Only when that fetch fails, is refused, or takes longer than 60 s does the read use REST. After a fetch fails or
+stalls at the host, reads of that repository use REST at once for 60 s, doubling with each further failure up to 30 minutes, and a
+fetch that succeeds ends the wait. These fetches are not counted in the measurements that choose between git and REST for
+a sync. A file found over the content limit only then is
+stored with content indexing off and the same reason a sync gives, not as a failure.
+
 ## Settings
 
 | Variable | Compose / Helm value | Default | Meaning |
