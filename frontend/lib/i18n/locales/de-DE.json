@@ -2627,16 +2627,16 @@
       },
       "seeWhatsInEnterprise": "Was Enterprise bietet",
       "sidebarCard": {
-        "title": "Pro und Enterprise",
+        "title": "Business und Enterprise",
         "body": "Berechtigungssynchronisierung, SAML-Anmeldung, Mandantenfähigkeit, Audit-Logs und mehr.",
         "action": "Pläne ansehen",
         "dismiss": "Pläne-Karte ausblenden",
-        "bodyPro": "Sie nutzen Pro. Die Enterprise Edition bietet zusätzlich Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr."
+        "bodyPro": "Sie nutzen Business. Die Enterprise Edition bietet zusätzlich Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr."
       },
       "overview": {
         "currentEdition": "Ihr Plan: {{plan}}",
         "title": "Pläne",
-        "subtitle": "Die Community Edition ist kostenlos. Pro bietet zusätzlich Berechtigungssynchronisierung und SAML-Anmeldung und wird online gekauft. Die Enterprise Edition bietet alles Weitere auf dieser Seite und wird mit unserem Team eingerichtet.",
+        "subtitle": "Die Community Edition ist kostenlos. Business bietet zusätzlich Berechtigungssynchronisierung und SAML-Anmeldung und wird online gekauft. Die Enterprise Edition bietet alles Weitere auf dieser Seite und wird mit unserem Team eingerichtet.",
         "seePreview": "Vorschau",
         "seePreviewLabel": "Vorschau: {{name}}",
         "plans": {
@@ -2654,17 +2654,17 @@
             "current": "Ihr aktueller Plan"
           },
           "pro": {
-            "name": "Pro",
+            "name": "Business",
             "summary": "Für Teams, deren Suche berücksichtigen muss, wer was sehen darf. Online gekauft, monatlich oder jährlich abgerechnet.",
             "lead": "Alles aus Community, dazu:",
-            "buy": "Pro kaufen",
+            "buy": "Business kaufen",
             "manage": "Lizenz verwalten",
             "current": "Ihr aktueller Plan"
           },
           "enterprise": {
             "name": "Enterprise Edition",
             "summary": "Für größere Organisationen. Preis auf Anfrage.",
-            "lead": "Alles aus Pro, dazu:",
+            "lead": "Alles aus Business, dazu:",
             "seeAll": "Alle Funktionen ansehen"
           }
         },
@@ -2672,7 +2672,7 @@
           "title": "Editionen vergleichen",
           "feature": "Funktion",
           "community": "Community",
-          "pro": "Pro",
+          "pro": "Business",
           "enterprise": "Enterprise",
           "pricing": "Preis auf Anfrage",
           "proPricing": "Online kaufen",
@@ -2694,11 +2694,11 @@
             "answer": "Ja. Sie bleibt Open Source und kostenlos."
           },
           "proVsEnterprise": {
-            "question": "Was ist der Unterschied zwischen Pro und der Enterprise Edition?",
-            "answer": "Pro ist ein Lizenzschlüssel für diese Installation, den Sie online kaufen. Er aktiviert Berechtigungssynchronisierung und SAML-Anmeldung. Die Enterprise Edition ist ein eigener Build, den unser Team mit Ihnen einrichtet: alles aus Pro und dazu alles Weitere auf dieser Seite."
+            "question": "Was ist der Unterschied zwischen Business und der Enterprise Edition?",
+            "answer": "Business ist ein Lizenzschlüssel für diese Installation, den Sie online kaufen. Er aktiviert Berechtigungssynchronisierung und SAML-Anmeldung. Die Enterprise Edition ist ein eigener Build, den unser Team mit Ihnen einrichtet: alles aus Business und dazu alles Weitere auf dieser Seite."
           },
           "getPro": {
-            "question": "Wie erhalte ich Pro?",
+            "question": "Wie erhalte ich Business?",
             "answer": "Auf der Seite „{{license}}“: per Karte kaufen, eine kostenlose 14-tägige Testversion starten oder einen kostenlosen Entwicklungsschlüssel zum Testen holen."
           },
           "preview": {
@@ -3829,8 +3829,8 @@
       },
       "edition": {
         "title": "Plan",
-        "description": "Open Source und selbst gehostet. Pro bietet zusätzlich Berechtigungssynchronisierung und SAML-Anmeldung; die Enterprise Edition bietet Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr.",
-        "descriptionPro": "Pro umfasst Berechtigungssynchronisierung und SAML-Anmeldung; die Seite „{{license}}“ zeigt, was der Schlüssel dieser Installation abdeckt. Die Enterprise Edition bietet zusätzlich Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr."
+        "description": "Open Source und selbst gehostet. Business bietet zusätzlich Berechtigungssynchronisierung und SAML-Anmeldung; die Enterprise Edition bietet Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr.",
+        "descriptionPro": "Business umfasst Berechtigungssynchronisierung und SAML-Anmeldung; die Seite „{{license}}“ zeigt, was der Schlüssel dieser Installation abdeckt. Die Enterprise Edition bietet zusätzlich Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr."
       }
     },
     "mcpAccess": {
@@ -6282,21 +6282,30 @@
         "toggleError": "Verfügbarkeit des Skills konnte nicht aktualisiert werden",
         "conflict": "Dieser Skill wurde an anderer Stelle geändert",
         "conflictDescription": "Laden Sie die neueste Version und wenden Sie Ihre Änderungen anschließend erneut an.",
-        "conflictReload": "Neu laden"
+        "conflictReload": "Neu laden",
+        "fileRefused": "{{path}} konnte nicht hinzugefügt werden, daher wurde der Skill nicht erstellt",
+        "resourceReplaced": "{{path}} ersetzt",
+        "resourceRemoved": "{{path}} entfernt"
       },
       "builtinReadOnly": "Dieser Skill ist integriert und kann nicht bearbeitet werden.",
       "editorPanel": {
         "createTitle": "Neuer Skill",
         "reviewTitle": "Vorschlag prüfen und bearbeiten",
-        "requiredHint": "Erforderlich: {{fields}}",
-        "bodyHint": "Beschreiben Sie die Anweisungen, die der Agent bei der Verwendung dieses Skills befolgen soll. Verwenden Sie Markdown-Überschriften, Listen und Codeblöcke."
+        "bodyHint": "Beschreiben Sie die Anweisungen, die der Agent bei der Verwendung dieses Skills befolgen soll. Verwenden Sie Markdown-Überschriften, Listen und Codeblöcke.",
+        "uploading": "Wird hochgeladen: {{percent}} %",
+        "creating": "Wird erstellt…",
+        "closeWhileSaving": "Der Skill wird gespeichert. Sie können dies schließen, sobald es fertig ist.",
+        "discardTitle": "Änderungen verwerfen?",
+        "discardBody": "Ihre Änderungen an diesem Skill sind nicht gespeichert. Wenn Sie ihn jetzt schließen, gehen sie verloren.",
+        "keepEditing": "Weiter bearbeiten"
       },
       "tabs": {
         "content": "Inhalt",
         "metadata": "Metadaten",
         "resources": "Ressourcen",
         "versions": "Versionen",
-        "command": "Befehl"
+        "command": "Befehl",
+        "resourcesCount": "Ressourcen ({{count}})"
       },
       "form": {
         "name": "Name",
@@ -6318,7 +6327,10 @@
         "replacedBy": "Ersetzt durch",
         "noReplacement": "Kein Ersatz",
         "typeNameToConfirm": "Geben Sie zur Bestätigung „{{name}}“ ein",
-        "replacedBy_withName": "Ersetzt durch {{name}}"
+        "replacedBy_withName": "Ersetzt durch {{name}}",
+        "nameTooLong": "Ein Name darf höchstens {{max}} Zeichen lang sein.",
+        "nameReserved": "{{name}} ist der Name eines integrierten Skills. Wählen Sie einen anderen Namen.",
+        "nameTaken": "Es gibt bereits einen Skill namens {{name}}. Wählen Sie einen anderen Namen."
       },
       "dangerZone": {
         "title": "Kritische Aktionen",
@@ -6336,7 +6348,32 @@
         "empty": "Noch keine Ressourcen enthalten.",
         "addNew": "Ressource hinzufügen",
         "path": "Pfad",
-        "content": "Inhalt"
+        "content": "Inhalt",
+        "download": "{{path}} herunterladen",
+        "remove": "{{path}} entfernen",
+        "downloadError": "Die Datei konnte nicht heruntergeladen werden",
+        "replaceTitle": "{{path}} ersetzen?",
+        "replaceBody": "{{path}} ist bereits vorhanden. Wenn Sie diesen Text hinzufügen, wird die vorhandene Datei ersetzt.",
+        "stagedHint": "Diese Dateien werden mit dem Skill gespeichert, wenn Sie ihn erstellen.",
+        "addText": "Textdatei hinzufügen",
+        "refused": "Diese Art von Datei kann einem Skill nicht hinzugefügt werden.",
+        "pathAbsolute": "{{path}}: Ein Pfad darf nicht mit / beginnen.",
+        "pathBackslash": "{{path}}: Verwenden Sie im Pfad Schrägstriche (/).",
+        "pathTraversal": "{{path}}: Ein Pfad darf keine leeren Teile und keine Teile . oder .. enthalten.",
+        "pathReserved": "SKILL.md ist die eigene Datei des Skills. Verwenden Sie einen anderen Namen.",
+        "fileTooLarge": "{{path}} ist größer als 25 MB.",
+        "totalTooLarge": "Die Dateien eines Skills und SKILL.md dürfen zusammen höchstens 50 MB groß sein.",
+        "tooManyFiles": "Ein Skill kann höchstens {{max}} Dateien haben.",
+        "replaceStagedBody": "{{path}} ist bereits in der Liste. Wenn Sie diese Datei hinzufügen, wird sie ersetzt.",
+        "pathTooLong": "{{path}}: Ein Pfad darf höchstens 255 Zeichen lang sein.",
+        "pathHiddenChars": "{{path}}: Ein Pfad darf keine Steuer- oder unsichtbaren Zeichen enthalten.",
+        "pathTooDeep": "{{path}}: Ein Pfad darf höchstens 32 Ordner tief sein.",
+        "pathAlias": "{{path}} und {{other}} unterscheiden sich nur in Groß-/Kleinschreibung oder Unicode-Form, daher kann ein Skill nicht beide enthalten.",
+        "view": "{{path}} anzeigen",
+        "previewCut": "Die ersten 200 KB werden angezeigt. Laden Sie die Datei herunter, um alles zu sehen.",
+        "previewError": "Die Datei konnte nicht geöffnet werden",
+        "removeTitle": "{{path}} löschen?",
+        "removeBody": "Dadurch wird {{path}} aus dem Skill entfernt. Frühere Versionen im Verlauf des Skills behalten die Datei."
       },
       "versions": {
         "empty": "Noch kein Versionsverlauf.",
@@ -6344,7 +6381,11 @@
         "updatedBy": "Aktualisiert von {{who}}",
         "rollback": "Zurücksetzen",
         "rollbackTitle": "Auf Version {{version}} zurücksetzen?",
-        "rollbackBody": "Dadurch wird eine neue Version mit dem Inhalt von Version {{version}} erstellt. Der Versionsverlauf bleibt erhalten."
+        "rollbackBody": "Dadurch wird eine neue Version mit den Anweisungen und Dateien von v{{version}} erstellt. Dateien, die nach v{{version}} hinzugefügt wurden, werden aus dem Skill entfernt, bleiben aber im Versionsverlauf erhalten.",
+        "view": "Anzeigen",
+        "viewLabel": "v{{version}} anzeigen",
+        "viewTitle": "Anweisungen in v{{version}}",
+        "viewError": "Diese Version konnte nicht geladen werden"
       },
       "import": {
         "title": "Skill importieren",
@@ -6363,11 +6404,12 @@
         "source": "Quelle: {{source}}",
         "resourceCount_one": "{{count}} Ressource",
         "resourceCount_other": "{{count}} Ressourcen",
-        "skippedBinary_one": "{{count}} Binärdatei wurde übersprungen (noch nicht unterstützt)",
-        "skippedBinary_other": "{{count}} Binärdateien wurden übersprungen (noch nicht unterstützt)",
         "nameHint": "Kleinbuchstaben im Kebab-Case. Ändern Sie den Namen, wenn der ursprüngliche Name bereits von einem integrierten Skill verwendet wird (z. B. pptx).",
         "nameInvalid": "Der Name darf nur Kleinbuchstaben, Zahlen und einzelne Bindestriche enthalten.",
-        "originalName": "Ursprünglicher Name: {{name}}"
+        "originalName": "Ursprünglicher Name: {{name}}",
+        "skippedBinary_one": "{{count}} Datei wurde nicht importiert. Siehe die Warnungen.",
+        "skippedBinary_other": "{{count}} Dateien wurden nicht importiert. Siehe die Warnungen.",
+        "filesLabel": "Dateien im Paket"
       },
       "candidates": {
         "title": "Ausstehende Skill-Vorschläge",
@@ -6736,7 +6778,7 @@
     },
     "license": {
       "title": "Lizenz",
-      "subtitle": "Installieren Sie den Pro-Lizenzschlüssel für diese Installation und sehen Sie, was er abdeckt.",
+      "subtitle": "Installieren Sie den Business-Lizenzschlüssel für diese Installation und sehen Sie, was er abdeckt.",
       "loadFailed": "Der Lizenzstatus konnte nicht geladen werden. Laden Sie die Seite neu, um es erneut zu versuchen.",
       "upgradeGrace": "Diese Installation übernimmt Zugriffsrechte aus ihren Quellen, wofür ein Lizenzschlüssel nötig ist. Die Berechtigungssynchronisierung bleibt bis {{date}} aktiv. Damit sie aktiv bleibt, installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, der an diesem Datum noch gilt.",
       "permissionSyncOff": "Die Berechtigungssynchronisierung ist aus. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat.",
@@ -6750,9 +6792,9 @@
         "none": "Kein Lizenzschlüssel"
       },
       "type": {
-        "trial": "Pro-Testversion",
-        "pro": "Pro",
-        "development": "Pro-Entwicklungsschlüssel"
+        "trial": "Business-Testversion",
+        "pro": "Business",
+        "development": "Business-Entwicklungsschlüssel"
       },
       "notForProduction": "Nicht für den Produktivbetrieb",
       "unlimitedSeats": "Unbegrenzt",
@@ -6780,6 +6822,7 @@
       },
       "errors": {
         "badSignature": "Die Signatur dieses Schlüssels stimmt nicht. Die Datei wurde nach der Ausstellung womöglich geändert oder nicht von PipesHub ausgestellt. Fügen Sie die Datei genau so ein, wie Sie sie erhalten haben.",
+        "addressRequired": "Dieser Schlüssel nennt nicht die Webadresse, für die er gilt. Bitten Sie PipesHub um einen Schlüssel für die Adresse, die Ihre Benutzer öffnen.",
         "wrongAddress": "Dieser Schlüssel gilt für eine andere Webadresse. Ein Schlüssel funktioniert nur unter der Adresse, die Ihre Benutzer öffnen (festgelegt als FRONTEND_PUBLIC_URL). Fordern Sie einen Schlüssel für die Adresse dieser Installation an.",
         "wrongInstall": "Dieser Schlüssel wurde für eine andere Installation ausgestellt. Ein Schlüssel funktioniert nur auf der Installation, die ihn erhalten hat.",
         "expired": "Dieser Schlüssel ist bereits abgelaufen. Fordern Sie einen neuen Schlüssel an und installieren Sie ihn.",
@@ -6791,8 +6834,8 @@
       "keyLacksPermissionSync": "Dieser Schlüssel umfasst keine Berechtigungssynchronisierung. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat.",
       "needMoreTime": "Sie brauchen mehr Zeit? Schreiben Sie an <mail>{{email}}</mail>.",
       "procurement": {
-        "trialTitle": "Kostenlose 14-tägige Pro-Testversion",
-        "trialDescription": "Testen Sie Pro, einschließlich Berechtigungssynchronisierung und SAML-Anmeldung, für bis zu 100 Benutzer. Keine Karte nötig. Wir senden Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen.",
+        "trialTitle": "Kostenlose 14-tägige Business-Testversion",
+        "trialDescription": "Testen Sie Business, einschließlich Berechtigungssynchronisierung und SAML-Anmeldung, für bis zu 100 Benutzer. Keine Karte nötig. Wir senden Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen.",
         "startTrial": "14-Tage-Test starten",
         "emailLabel": "Geschäftliche E-Mail-Adresse",
         "sendCode": "Code senden",
@@ -6801,8 +6844,8 @@
         "verify": "Bestätigen und installieren",
         "cancel": "Abbrechen",
         "trialInstalled": "Testschlüssel installiert",
-        "buyTitle": "Pro kaufen",
-        "buyDescription": "Pro aktiviert Berechtigungssynchronisierung und SAML-Anmeldung. Monatlich oder jährlich per Karte über Stripe abgerechnet. Zuerst senden wir Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen. Der Schlüssel wird hier installiert, wenn Sie vom Bezahlen zurückkommen, und automatisch erneuert, solange das Abonnement läuft.",
+        "buyTitle": "Business kaufen",
+        "buyDescription": "Business aktiviert Berechtigungssynchronisierung und SAML-Anmeldung. Monatlich oder jährlich per Karte über Stripe abgerechnet. Zuerst senden wir Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen. Der Schlüssel wird hier installiert, wenn Sie vom Bezahlen zurückkommen, und automatisch erneuert, solange das Abonnement läuft.",
         "buy": "Kaufen",
         "seatsLabel": "Anzahl der Benutzer",
         "billingEmailLabel": "E-Mail-Adresse für Beleg und Schlüssel",
@@ -6816,7 +6859,7 @@
         "planAnnual": "Jährlich",
         "planMonthly": "Monatlich",
         "continue": "Weiter",
-        "devTitle": "Kostenloser Pro-Entwicklungsschlüssel",
+        "devTitle": "Kostenloser Business-Entwicklungsschlüssel",
         "devDescription": "Für Entwicklung und Tests: bis zu 10 Benutzer für ein Jahr, nicht für den Produktivbetrieb. Wir senden Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen. Holen Sie ihn mit derselben Adresse erneut, um ihn um ein weiteres Jahr zu verlängern.",
         "getDevKey": "Kostenlosen Entwicklungsschlüssel holen",
         "devInstalled": "Entwicklungsschlüssel installiert",
@@ -6835,7 +6878,7 @@
         "manageSubscription": "Abonnement verwalten",
         "subscriptionLoadFailed": "Das Abonnement konnte nicht gelesen werden. Der Schlüssel hier funktioniert weiter; versuchen Sie es später erneut.",
         "errors": {
-          "domain_used": "Ihr Unternehmen hatte bereits eine Testversion. Kaufen Sie Pro oder wenden Sie sich an PipesHub, wenn Sie mehr Zeit brauchen.",
+          "domain_used": "Ihr Unternehmen hatte bereits eine Testversion. Kaufen Sie Business oder wenden Sie sich an PipesHub, wenn Sie mehr Zeit brauchen.",
           "email_used": "Diese E-Mail-Adresse hatte bereits eine Testversion.",
           "install_used": "Diese Installation hatte bereits eine Testversion.",
           "install_licensed": "Diese Installation hat bereits einen Lizenzschlüssel und kann daher keine Testversion starten.",

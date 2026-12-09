@@ -50,6 +50,7 @@ from app.utils.logger import create_logger
 from app.utils.model_egress import (
     address_refusal,
     env_proxy_applies,
+    guard_botocore_client,
     guard_httpx_client,
     guarded_async_client,
     is_platform_endpoint,
@@ -702,10 +703,19 @@ def _create_bedrock_client(
     are used when both are set. Otherwise, including when only one is set, the
     boto3 default credential chain (env vars, ~/.aws, EC2 IAM role, ECS task role)
     is used when the caller passes ``allow_ambient``; without it the model is refused.
+
+    ``endpoint_url`` (optional) sends the ``bedrock-runtime`` client to a private endpoint instead of the regional one;
+    it must pass ``require_allowed_endpoint``, and every connection to it dials only an address that passes
+    ``model_egress`` (``guard_botocore_client``).
     """
     import boto3
 
     region = configuration.get("region") or os.environ.get("AWS_DEFAULT_REGION")
+    # Optional: a private endpoint for the runtime service (for example an interface VPC endpoint). Empty keeps the regional endpoint.
+    # The control-plane client keeps its own endpoint: it is a different service with its own address.
+    endpoint_url = (configuration.get("endpoint_url") or "").strip() if service_name == "bedrock-runtime" else ""
+    if endpoint_url:
+        require_allowed_endpoint(endpoint_url)
     aws_access_key = (configuration.get("awsAccessKeyId") or "").strip()
     aws_secret_key = (configuration.get("awsAccessSecretKey") or "").strip()
 
@@ -728,7 +738,11 @@ def _create_bedrock_client(
         )
         session = boto3.Session(region_name=region)
 
-    return session.client(service_name, config=_bedrock_client_config(sdk_retries))
+    if not endpoint_url:
+        return session.client(service_name, config=_bedrock_client_config(sdk_retries))
+    client = session.client(service_name, config=_bedrock_client_config(sdk_retries), endpoint_url=endpoint_url)
+    guard_botocore_client(client, endpoint_url)
+    return client
 
 
 _EMBEDDING_MODEL_NAME_MISSING = "Enter the embedding model's name, then try again."

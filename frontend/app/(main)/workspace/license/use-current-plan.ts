@@ -9,7 +9,8 @@ import type { LicenseStatusView } from './types';
 
 /**
  * The plan this installation is on, as admins see it named: Community Edition without a key in force,
- * Pro while one is (a trial and a development key are Pro too). Enterprise Edition is a separate build,
+ * Business while one is (a trial and a development key are Business too). In code the plan keeps the
+ * key's type name, `pro`; only what admins read says Business. Enterprise Edition is a separate build,
  * never this one.
  */
 export type CurrentPlan = 'community' | 'pro' | 'proTrial' | 'proDevelopment';
@@ -52,7 +53,7 @@ export function useCurrentPlan(): CurrentPlan | undefined {
   return error ? undefined : data;
 }
 
-/** The translation key of `plan`'s name: the edition's, or the license type's for Pro and its trial and development keys. */
+/** The translation key of `plan`'s name: the edition's, or the license type's for Business and its trial and development keys. */
 export const planLabelKey = (plan: CurrentPlan): string =>
   ({
     community: 'workspace.enterprise.overview.plans.community.name',

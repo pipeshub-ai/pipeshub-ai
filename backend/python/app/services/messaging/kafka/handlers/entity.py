@@ -935,21 +935,33 @@ class EntityEventService(BaseEventService):
             await self._unlink_source_accounts(existing_user_id)
             await notify_principals_changed(org_id)      # again, for what the unlink changed
             self.logger.info("Soft-deleted graph user %s", existing_user_id)
+            # A failed skill erasure (its files' storage unreachable) must not keep the user's credentials: the
+            # cleanup below runs first, and the failure is raised after it, so the event is redelivered.
+            skills_failed: Exception | None = None
             # A suspended user may come back with their skills; an heir takes them over (_after_user_deactivated).
             if payload.get("reason") != "suspend" and not _heir_of(payload):
-                # Skills may be stamped under the graph key (REST) or the user id (run time).
-                erased, reassigned = await erase_skill_author(
-                    self.graph_provider, org_id, [existing_user_id, payload.get("userId")],
-                )
-                self.logger.info(
-                    "Skills of deleted graph user %s: erased=%s, passed to the org=%s", existing_user_id, erased, reassigned
-                )
+                try:
+                    # Skills may be stamped under the graph key (REST) or the user id (run time).
+                    erased, reassigned = await erase_skill_author(
+                        self.graph_provider, org_id, [existing_user_id, payload.get("userId")],
+                    )
+                    self.logger.info(
+                        "Skills of deleted graph user %s: erased=%s, passed to the org=%s",
+                        existing_user_id, erased, reassigned,
+                    )
+                except Exception as e:
+                    error_class.log_failure(
+                        self.logger, "entity_event.step_failed", e, step="erase_skill_author", target_user_id=user_id,
+                    )
+                    skills_failed = e
             if payload.get("userId"):
                 await self._remove_mcp_data("user", payload["orgId"], payload["userId"])
                 await self._remove_personal_toolsets("user", payload["orgId"], payload["userId"])
                 await self._remove_api_toolset_data(payload["orgId"], payload["userId"])
                 await self._remove_personal_oauth_apps(org_id, user_id)
             await self._after_user_deactivated(payload, existing_user_id)
+            if skills_failed is not None:
+                raise skills_failed
             return True
 
         except SchemaValidationError:
