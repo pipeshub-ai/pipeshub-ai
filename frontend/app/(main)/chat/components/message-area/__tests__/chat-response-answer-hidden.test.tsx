@@ -133,6 +133,18 @@ describe('ChatResponse hidden answer', () => {
     expect(request).not.toHaveProperty('appliedFilters');
   });
 
+  it("Ask again in an agent chat sends an unscoped question on the agent's own sources, not on none", () => {
+    useChatStore.setState({ agentKnowledgeDefaults: { apps: ['jira-1'], kb: ['kb-1', 'kb-2'] } });
+    const request: Record<string, unknown> = { query: 'q', agentId: 'agent-1', filters: { apps: ['composer'], kb: [] }, appliedFilters: { apps: [], kb: [] } };
+    buildRequest.mockReturnValueOnce(request as never);
+    renderRow({ answerHidden: { redacted: true, reason: 'no_longer_accessible' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Ask again' }));
+
+    expect(request.filters).toEqual({ apps: ['jira-1'], kb: ['kb-1', 'kb-2'] });
+    expect(request).not.toHaveProperty('appliedFilters');
+    useChatStore.setState({ agentKnowledgeDefaults: { apps: [], kb: [] } });
+  });
+
   describe('where the list sends its questions itself (a group chat)', () => {
     const node = (id: string) => ({ id, name: id, nodeType: '', connector: '' });
     const att = { recordId: 'r1', recordName: 'a.pdf', mimeType: 'application/pdf', extension: 'pdf', virtualRecordId: 'v1' };

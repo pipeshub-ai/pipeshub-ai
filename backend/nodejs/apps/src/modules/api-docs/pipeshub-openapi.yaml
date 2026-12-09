@@ -13636,8 +13636,13 @@ components:
           description: Whether the agent may use deeper, higher-latency retrieval for this turn.
     Filters:
       type: object
+      nullable: true
       additionalProperties: false
       description: |
+        `null`, for `filters` or for any list in it, means not given: the request runs as if
+        it were left out. On an agent turn that is the agent's own knowledge of that kind.
+        An empty list keeps its meaning: none of that kind.
+
         What retrieval is narrowed to for a turn: whole apps, and selections below app
         level (record groups, folders, records). The keys are a union. For **org assistant**
         chat streams, send explicit lists. For **agent** chat streams, send explicit id lists,
@@ -13663,6 +13668,7 @@ components:
       properties:
         apps:
           type: array
+          nullable: true
           items:
             type: string
             pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
@@ -13671,6 +13677,7 @@ components:
             Each element must be a valid UUID.
         kb:
           type: array
+          nullable: true
           items:
             type: string
             pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
@@ -13679,6 +13686,7 @@ components:
             Each element must be a valid UUID.
         recordGroups:
           type: array
+          nullable: true
           items:
             type: string
             pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
@@ -13688,6 +13696,7 @@ components:
             Each element must be a valid UUID.
         records:
           type: array
+          nullable: true
           items:
             type: string
             pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
@@ -13697,6 +13706,7 @@ components:
             Each element must be a valid UUID.
         recordsExact:
           type: array
+          nullable: true
           items:
             type: string
             pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
@@ -13865,6 +13875,9 @@ components:
         Rich filter state selected by the user, used for display and persistence only.
         This mirrors the active selection shown in the UI and is distinct from the
         machine-readable `filters` field used for retrieval scoping.
+        On a saved user message it is absent when the turn was sent without a scope (in an
+        agent chat: the agent's own knowledge). When a request sent `filters` but no
+        `appliedFilters`, it holds the ids the turn was narrowed to, without names.
       properties:
         apps:
           type: array
@@ -14289,12 +14302,10 @@ components:
         - type: object
           description: |
             Request body for `POST /conversations/stream`. The public stream
-            requires an explicit universal execution mode; the legacy modes
+            runs in `agent` mode when `chatMode` is left out; the legacy modes
             the non-streaming route accepts are refused here. Unlike
             `POST /conversations/create`, a `query` of only whitespace is not
             refused: the turn runs and the conversation is titled with it.
-          required:
-            - chatMode
           properties:
             codingEngine:
               $ref: '#/components/schemas/NewChatCodingEngine'
@@ -14313,6 +14324,8 @@ components:
                 - agent
                 - internal_search
                 - web_search
+              default: agent
+              description: Execution mode. Omitted, the turn runs in `agent` mode.
             compareTurn:
               type: boolean
               description: |
@@ -14477,12 +14490,10 @@ components:
         - type: object
           description: |
             Request body for `POST /agents/{agentKey}/conversations/stream`.
-            `query` and `chatMode` are required; all other fields are
-            optional overrides. Unknown fields are stripped during validation.
+            `query` is required; `chatMode` defaults to `quick`, as on the
+            non-streaming route. All other fields are optional overrides. Unknown fields are stripped during validation.
             Unlike the non-streaming route, a `query` of only whitespace is
             accepted and starts a conversation.
-          required:
-            - chatMode
           properties:
             codingEngine:
               $ref: '#/components/schemas/NewChatCodingEngine'
@@ -14536,6 +14547,10 @@ components:
             Optional retrieval scope (`apps` / `kb`) for this turn. Each id must
             be a valid UUID. Omit for agent defaults; send `{ "apps": [], "kb": [] }`
             to force no knowledge sources for this turn.
+            Omitted, or `null`, the turn searches the agent's own knowledge and nothing
+            else, and the saved user message carries no `appliedFilters`. A scope sent
+            here can only narrow the agent's knowledge: an id the agent was not given is
+            dropped.
         appliedFilters:
           allOf:
             - $ref: '#/components/schemas/AppliedFilters'
@@ -15111,12 +15126,10 @@ components:
           description: |
             Request body for
             `POST /conversations/{conversationId}/messages/stream`. The public
-            stream requires an explicit universal execution mode; the legacy
+            stream runs in `agent` mode when `chatMode` is left out; the legacy
             modes the non-streaming route accepts are refused here. Unlike the
             non-streaming route, a `query` of only whitespace is not refused:
             the turn runs with it.
-          required:
-            - chatMode
           properties:
             harness:
               $ref: '#/components/schemas/AssistantHarness'
@@ -15131,6 +15144,8 @@ components:
                 - agent
                 - internal_search
                 - web_search
+              default: agent
+              description: Execution mode. Omitted, the turn runs in `agent` mode.
             compareTurn:
               type: boolean
               description: |
@@ -15199,10 +15214,8 @@ components:
         - type: object
           description: |
             Request body for `POST /agents/{agentKey}/conversations/{conversationId}/messages/stream`.
-            `query` and `chatMode` are required; all other fields are
-            optional overrides. Unknown fields are stripped during validation.
-          required:
-            - chatMode
+            `query` is required; `chatMode` defaults to `quick`, as on the
+            non-streaming route. All other fields are optional overrides. Unknown fields are stripped during validation.
           properties:
             harness:
               $ref: '#/components/schemas/AssistantHarness'

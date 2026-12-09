@@ -162,7 +162,11 @@ describe('PostgreSQL conversation row shapes', () => {
   it('a message is stored with the defaults the document schema applied', () => {
     const s = storedMessage({ messageType: 'bot_response', content: 'x' })
     expect(s.modelInfo).to.deep.equal({ chatMode: 'quick' })
-    expect(s.appliedFilters).to.deep.equal({ apps: [], kb: [], recordGroups: [], records: [], recordsExact: [] })
+    // No scope sent: none stored, so a reopened agent chat reads it as the agent's own knowledge.
+    expect(s.appliedFilters).to.equal(null)
+    // A scope sent with some lists gets the others filled in, as the document schema does.
+    expect(storedMessage({ messageType: 'user_query', content: 'q', appliedFilters: { kb: [] } }).appliedFilters)
+      .to.deep.equal({ apps: [], kb: [], recordGroups: [], records: [], recordsExact: [] })
     expect(s.metadata).to.equal(null)
     expect(storedModelInfo({ modelKey: 'k', modelName: null as never })).to.deep.equal({ modelKey: 'k', chatMode: 'quick' })
     expect(storedModelInfo({ modelKey: 'k', modelNote: 'n' })).to.deep.equal({ modelKey: 'k', chatMode: 'quick' })
@@ -181,6 +185,12 @@ describe('PostgreSQL conversation row shapes', () => {
     id: P, session_id: O, seq: 1, message_type: 'bot_response' as const, content: 'c', content_format: 'MARKDOWN', status: null, confidence: null,
     citations: [], follow_up_questions: [], feedback: [], metadata: null, model_info: {}, applied_filters: {}, attachments: [], reference_data: [], tools: [],
     reasoning: [], parts: [], label_ver: null, unavailable_tools: [], created_at: new Date(), updated_at: new Date(), ...over,
+  })
+
+  it('a message row without stored filters has no appliedFilters, one with filters keeps them', () => {
+    expect(messageDto(msg({ applied_filters: null }), O).dto).to.not.have.property('appliedFilters')
+    const kept = messageDto(msg({ applied_filters: { apps: [], kb: [{ id: 'kb-1' }] } }), O).dto
+    expect(kept.appliedFilters).to.deep.equal({ apps: [], kb: [{ id: 'kb-1' }] })
   })
 
   it('a message row maps to the document shape, details included', () => {

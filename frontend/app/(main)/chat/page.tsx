@@ -540,21 +540,20 @@ function ChatContent() {
           const freshStore = useChatStore.getState();
           const existing = freshStore.getSlotByConvId(conversationId, { forAgentId: agentId });
           if (existing?.slot.isInitialized) {
-            const lastWithFilters = [...existing.slot.messages].reverse().find(
+            // The latest question decides: one sent with no scope ran on the agent's own sources.
+            const latest = [...existing.slot.messages].reverse().find(
               (msg) =>
                 msg.role === 'user' &&
-                (msg.metadata as { custom?: { appliedFilters?: import('./types').AppliedFilters } })
-                  ?.custom?.appliedFilters != null &&
                 chatExtension.history.restoresFiltersOf(msg.metadata?.custom ?? {}, { isOwner: existing.slot.isOwner === true })
             );
             const af = (
-              lastWithFilters?.metadata as {
+              latest?.metadata as {
                 custom?: { appliedFilters?: import('./types').AppliedFilters };
               }
             )?.custom?.appliedFilters;
             // Every bucket, not only apps and collections: a folder or record
             // the agent chat was narrowed to stays in its scope.
-            if (af) restoreAppliedFilters(af, true);
+            if (latest) restoreAppliedFilters(af, true);
           }
         }
       } catch (error) {
@@ -702,13 +701,15 @@ function ChatContent() {
         // to find the last user message that carried appliedFilters.
         const cachedSlot = store.slots[existing.slotId];
         if (cachedSlot?.isInitialized) {
+          // In an agent chat the latest question decides, even with no scope (the agent's own sources).
           const lastWithFilters = [...cachedSlot.messages]
             .reverse()
             .find(
               (msg) =>
                 msg.role === 'user' &&
-                (msg.metadata as { custom?: { appliedFilters?: AppliedFilters } } | undefined)?.custom
-                  ?.appliedFilters != null &&
+                (Boolean(urlAgentId) ||
+                  (msg.metadata as { custom?: { appliedFilters?: AppliedFilters } } | undefined)?.custom
+                    ?.appliedFilters != null) &&
                 chatExtension.history.restoresFiltersOf(msg.metadata?.custom ?? {}, { isOwner: cachedSlot.isOwner === true })
             );
           const af = (lastWithFilters?.metadata as { custom?: { appliedFilters?: AppliedFilters } } | undefined)
@@ -875,12 +876,20 @@ function ChatContent() {
 
         // Restore filter state from the most recent user message that carried filters.
         // This brings back the selected connectors/collections after a hard refresh.
+        // In an agent chat the latest question decides, even when it carried no scope: it ran on the
+        // agent's own sources (an API caller that sent no filters).
+        const forAgentChat = Boolean(historyAndShareAgentId);
         const lastFiltered = [...messages]
           .reverse()
-          .find((msg) => msg.messageType === 'user_query' && msg.appliedFilters && chatExtension.history.restoresFiltersOf(msg, { isOwner }));
+          .find(
+            (msg) =>
+              msg.messageType === 'user_query' &&
+              (forAgentChat || msg.appliedFilters) &&
+              chatExtension.history.restoresFiltersOf(msg, { isOwner })
+          );
 
-        if (lastFiltered?.appliedFilters) {
-          restoreAppliedFilters(lastFiltered.appliedFilters, Boolean(historyAndShareAgentId), projectId);
+        if (lastFiltered && (forAgentChat || lastFiltered.appliedFilters)) {
+          restoreAppliedFilters(lastFiltered.appliedFilters, forAgentChat, projectId);
         }
 
         const { messages: formattedMessages, unansweredAskUserQuestion } = loadHistoricalMessages(messages, {

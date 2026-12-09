@@ -197,7 +197,23 @@ export const REQUEST_FILTER_KEYS = Object.keys(filtersShape).filter(
  * records (with everything under them) and single records — plus `entityFilters`. Classification
  * names (departments, topics...) are internal-only for now. A key outside this list is refused with the allowed list.
  */
-export const requestFiltersSchema = z
+/**
+ * `null` means "not given": JSON clients and generated SDKs send an unset field as null. A null
+ * `filters`, or a null list in it, is dropped before the schema reads it, so the request runs as if
+ * the field were left out (in an agent chat: the agent's own sources). An empty list keeps its
+ * meaning: nothing of that kind.
+ */
+const withoutNulls = (value: unknown): unknown => {
+  if (value === null) return undefined;
+  if (typeof value !== 'object' || Array.isArray(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).filter(
+      ([, v]) => v !== null,
+    ),
+  );
+};
+
+const filtersObjectSchema = z
   .object(filtersShape)
   .loose()
   .superRefine((filters, ctx) => {
@@ -220,4 +236,8 @@ export const requestFiltersSchema = z
       ) <= MAX_FILTER_IDS,
     { message: `At most ${MAX_FILTER_IDS} ids may be selected in one request` },
   )
+  .optional();
+
+export const requestFiltersSchema = z
+  .preprocess(withoutNulls, filtersObjectSchema)
   .optional();

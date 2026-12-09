@@ -484,9 +484,13 @@ export const ChatResponse = React.memo(function ChatResponse({
         recordsExact: (appliedFilters.recordsExact ?? []).map((r) => r.id),
       });
     } else {
-      // An unscoped question stays unscoped, whatever the composer holds now.
+      // An unscoped question stays unscoped, whatever the composer holds now. In an agent chat that
+      // is the agent's own sources (a question sent through the API without a scope); empty lists
+      // would search none of them.
       delete request.appliedFilters;
-      request.filters = { apps: [], kb: [] };
+      request.filters = request.agentId
+        ? { ...useChatStore.getState().agentKnowledgeDefaults }
+        : { apps: [], kb: [] };
     }
     if (attachments && attachments.length > 0) request.attachments = attachments;
     void streamMessageForSlot(answerSlotId, question, request);

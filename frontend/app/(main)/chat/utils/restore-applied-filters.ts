@@ -51,12 +51,26 @@ export function filtersFromAppliedFilters(applied: AppliedFilters): ChatKnowledg
  * collections, which it keeps apart.
  */
 export function restoreAppliedFilters(
-  applied: AppliedFilters,
+  applied: AppliedFilters | null | undefined,
   forAgentChat: boolean,
   projectId?: string | null
 ): void {
   const store = useChatStore.getState();
+  if (applied == null) {
+    // The question carried no scope (an API caller that sent no filters): the agent's own sources.
+    if (forAgentChat) store.setAgentKnowledgeScope(null);
+    return;
+  }
   const kept = restorable(applied);
+  // A node the viewer cannot read (no id) still counts: the chat was narrowed, only not to anything they can see.
+  const narrowed = BUCKETS.some((bucket) => (applied[bucket] ?? []).some((node) => node?.mentioned !== true));
+  if (forAgentChat && !narrowed) {
+    // Every list empty. Questions sent through the API without filters were stored this way before
+    // a missing scope was stored as none, so an agent chat reopens on the agent's own sources. The
+    // cost: a chat in which someone switched every source off reopens with them on again.
+    store.setAgentKnowledgeScope(null);
+    return;
+  }
   if (forAgentChat || projectId) {
     const ids = (bucket: (typeof BUCKETS)[number]) => (kept[bucket] ?? []).map((node) => node.id);
     const scope: ChatKnowledgeFilters = {
@@ -75,6 +89,8 @@ export function restoreAppliedFilters(
   const meta: Record<string, CollectionMeta> = {};
   for (const bucket of BUCKETS) {
     for (const node of kept[bucket] ?? []) {
+      // A scope an API caller sent is stored by id alone; the pill then looks its name up.
+      if (!node.name) continue;
       names[node.id] = node.name;
       // Where it sits in the tree is not stored with a message; keep it when this session knows it.
       const ancestorIds = store.collectionMetaCache[node.id]?.ancestorIds;

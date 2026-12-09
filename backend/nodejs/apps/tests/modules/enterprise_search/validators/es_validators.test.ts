@@ -423,11 +423,12 @@ describe('enterprise_search/validators/es_validators', () => {
       })
     }
 
-    it('should reject an omitted universal stream chatMode', () => {
+    it('runs an omitted universal stream chatMode in agent mode', () => {
       const result = enterpriseSearchStreamCreateSchema.safeParse({
         body: { query: 'hello' },
       })
-      expect(result.success).to.be.false
+      expect(result.success).to.be.true
+      expect((result as any).data.body.chatMode).to.equal('agent')
     })
 
     it('keeps the answer to a tool approval card', () => {
@@ -1167,12 +1168,13 @@ describe('enterprise_search/validators/es_validators', () => {
       })
     }
 
-    it('should reject an omitted universal follow-up chatMode', () => {
+    it('runs an omitted universal follow-up chatMode in agent mode', () => {
       const result = addMessageStreamParamsSchema.safeParse({
         params,
         body: { query: 'follow up' },
       })
-      expect(result.success).to.be.false
+      expect(result.success).to.be.true
+      expect((result as any).data.body.chatMode).to.equal('agent')
     })
 
     it('should leave the non-stream add-message schema backward compatible', () => {
@@ -1496,12 +1498,13 @@ describe('enterprise_search/validators/es_validators', () => {
       })
     }
 
-    it('should reject an omitted agent chatMode', () => {
+    it('runs an omitted agent chatMode in quick mode, as the non-streaming routes do', () => {
       const result = agentStreamCreateSchema.safeParse({
         params: validParams,
         body: { query: 'hello' },
       })
-      expect(result.success).to.be.false
+      expect(result.success).to.be.true
+      expect((result as any).data.body.chatMode).to.equal('quick')
     })
 
     it('should strip quickMode and caller context from agent stream create body', () => {
@@ -1559,12 +1562,13 @@ describe('enterprise_search/validators/es_validators', () => {
       })
     }
 
-    it('should reject an omitted agent follow-up chatMode', () => {
+    it('runs an omitted agent follow-up chatMode in quick mode', () => {
       const result = agentAddMessageParamsSchema.safeParse({
         params: validParams,
         body: { query: 'follow up' },
       })
-      expect(result.success).to.be.false
+      expect(result.success).to.be.true
+      expect((result as any).data.body.chatMode).to.equal('quick')
     })
   })
 

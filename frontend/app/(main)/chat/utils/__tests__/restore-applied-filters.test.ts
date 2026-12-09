@@ -150,3 +150,45 @@ describe('appliedFiltersFromNodes', () => {
     });
   });
 });
+
+describe('restoreAppliedFilters: an agent chat with no scope of its own', () => {
+  it('opens on the agent\'s own sources when the question carried no scope (an API caller sent no filters)', () => {
+    useChatStore.getState().setAgentKnowledgeScope({ apps: ['stale'], kb: [] });
+    restoreAppliedFilters(undefined, true);
+    expect(useChatStore.getState().agentKnowledgeScope).toBeNull();
+    useChatStore.getState().setAgentKnowledgeScope({ apps: ['stale'], kb: [] });
+    restoreAppliedFilters(null, true);
+    expect(useChatStore.getState().agentKnowledgeScope).toBeNull();
+  });
+
+  it('opens on the agent\'s own sources when every list is empty, as older API questions were stored', () => {
+    useChatStore.getState().setAgentKnowledgeScope({ apps: ['stale'], kb: [] });
+    restoreAppliedFilters({ apps: [], kb: [], recordGroups: [], records: [], recordsExact: [] }, true);
+    expect(useChatStore.getState().agentKnowledgeScope).toBeNull();
+  });
+
+  it('opens on the agent\'s own sources when the only sources were named with @ in that question', () => {
+    const named = { ...node('eng', 'Engineering Handbook', 'app', 'KB'), mentioned: true };
+    restoreAppliedFilters({ apps: [named], kb: [] }, true);
+    expect(useChatStore.getState().agentKnowledgeScope).toBeNull();
+  });
+
+  it('keeps a narrowed scope, also one an API caller sent as ids without names', () => {
+    restoreAppliedFilters({ apps: [], kb: [{ id: 'kb-1' } as AppliedFilterNode] }, true);
+    const store = useChatStore.getState();
+    expect(store.agentKnowledgeScope).toEqual({ apps: [], kb: ['kb-1'] });
+    expect(store.collectionNamesCache).not.toHaveProperty('kb-1');
+  });
+
+  it('keeps a shared chat narrowed to sources the viewer cannot read narrowed, not widened to the agent\'s', () => {
+    const restricted = { redacted: true, reason: 'no_access', name: 'Restricted source' } as unknown as AppliedFilterNode;
+    restoreAppliedFilters({ apps: [restricted], kb: [] }, true);
+    expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: [], kb: [] });
+  });
+
+  it('leaves the composer filters of a chat without an agent alone when the question carried no scope', () => {
+    useChatStore.getState().setFilters({ apps: ['jira-1'], kb: [] });
+    restoreAppliedFilters(undefined, false);
+    expect(useChatStore.getState().settings.filters.apps).toEqual(['jira-1']);
+  });
+});
