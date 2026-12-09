@@ -239,9 +239,9 @@ describe('FU-7: engine action chips', () => {
 describe('the run the panel shows', () => {
   const answer = (custom: Record<string, unknown>) => ({ role: 'assistant' as const, id: 'm', content: [], metadata: { custom } });
   const slot = (patch: Partial<ChatSlot> = {}) =>
-    ({ convId: 'conv-1', threadAgentId: null, durableRun: null, lastDurableRun: null, messages: [], isOwner: true, ...patch }) as Pick<
+    ({ convId: 'conv-1', threadAgentId: null, durableRun: null, lastDurableRun: null, messages: [], isOwner: true, durable: true, ...patch }) as Pick<
       ChatSlot,
-      'convId' | 'threadAgentId' | 'durableRun' | 'lastDurableRun' | 'messages' | 'isOwner'
+      'convId' | 'threadAgentId' | 'durableRun' | 'lastDurableRun' | 'messages' | 'isOwner' | 'durable'
     >;
   const enginePart: MessagePart = { type: 'engine_task', taskId: 'run-engine', runId: 'run-engine', frames: [] };
 
@@ -260,6 +260,8 @@ describe('the run the panel shows', () => {
     const older = [answer({ durableRunId: 'older' }), { role: 'user', id: 'u', content: [] }, answer({})] as ChatSlot['messages'];
     expect(latestAnswerRunId(older)).toBeNull();
     expect(activityRunId(slot())).toBeNull();
+    // Today's loop saves its run id too: in a chat not on the harness the saved id names no harness run.
+    expect(activityRunId(slot({ durable: false, messages: [answer({ durableRunId: 'legacy' })] as ChatSlot['messages'] }))).toBeNull();
   });
 
   it('none from saved messages in someone else\'s conversation (D-5)', () => {
