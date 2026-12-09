@@ -337,7 +337,11 @@ class NamedEntityGraphWriter:
     ) -> None:
         """One transaction: the record's mention edges (``new_tos`` with their ``properties``) and value rows."""
         record_from = f"{CollectionNames.RECORDS.value}/{record_id}"
-        async with self._store.transaction() as tx:
+        # A real transaction even where NEO4J_EXPLICIT_TRANSACTIONS is false: the value rows are written before the mention
+        # edges are read, so as auto-commits a failed read or edge write would leave new values with the old edges.
+        # shortcut: NEO4J_CREATE_TRANSACTIONS=false still auto-commits each statement; split the edge read from its writes if
+        # that kill switch is run on purpose.
+        async with self._store.transaction(explicit=True) as tx:
             # First, so it holds even where a "transaction" is a series of auto-commits
             # (Neo4j without explicit transactions): a normal write drops any pending
             # retry, and a retry's write goes on only while its retry is still the one
