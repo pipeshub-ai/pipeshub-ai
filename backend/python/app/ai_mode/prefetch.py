@@ -13,8 +13,9 @@ no value (a CI job or an image build, with no stack at all) cover the default mo
 A Private mode makes no call to a public model hub at run time: ``process_monitor.sh`` turns the hub clients offline
 (``HF_HUB_OFFLINE=1``), so the embedder, the reranker and Docling's layout and table models must already be in
 HF_HOME, the model volume (Compose: ``pipeshub_hf_cache``). Run this once with a route out, in the app container
-(``docker compose run --rm --no-deps --entrypoint /usr/local/bin/docker-entrypoint.sh pipeshub-ai sh -c
-'cd /app/python && python -m app.ai_mode.prefetch'``: the service's own entrypoint ignores the command), or on
+(``docker compose run --rm --no-deps --entrypoint /usr/local/bin/docker-entrypoint.sh -e HF_HUB_OFFLINE=
+-e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c 'cd /app/python && python -m app.ai_mode.prefetch'``: the service's own
+entrypoint ignores the command, and a saved ``HF_HUB_OFFLINE=1`` would stop the download), or on
 a connected machine with HF_HOME set to a folder you then copy into the volume. The embedder and the reranker are
 pinned to the revisions their quality and latency were measured on.
 

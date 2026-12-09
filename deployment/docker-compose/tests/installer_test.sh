@@ -2952,7 +2952,7 @@ ROWS
 # The embedder's threads leave the same-host model server's threads and the reranker's free, so a chat turn is not
 # slowed by indexing; never under 2 (the torch default); an explicit value is kept.
 (
-  fn="$(extract_fn cpu_embedder_for_new_install "$INNER_INSTALLER")"
+  fn="$(extract_fn cpu_embedder_for_new_install "$INNER_INSTALLER"; extract_fn ai_mode_set_env "$INNER_INSTALLER")"
   embedder_threads() { # host_cores model_server_threads [rerank_threads] [explicit]
     (
       info() { :; }; persist_env_var() { [[ "$1" == EMBEDDING_SERVER_THREADS ]] && echo "$2"; return 0; }
@@ -2971,6 +2971,17 @@ ROWS
   check_exact "an unreadable rerank setting counts as the default 4" "$(embedder_threads 64 16 many)" "44"
   check_exact "an explicit EMBEDDING_SERVER_THREADS is kept" "$(embedder_threads 64 16 2 8)" "8"
   check_exact "an unreadable model server thread count reserves every core (the embedder keeps 2)" "$(embedder_threads 64 lots)" "2"
+  # .env was sourced with `set -a`, so its empty settings are exported, and Compose prefers them to --env-file's: the
+  # resolved values must reach this launch's environment, not only .env.
+  launched="$(
+    info() { :; }; persist_env_var() { :; }
+    eval "$fn"
+    export EMBEDDING_SERVER_RUNTIME= EMBEDDING_SERVER_MAX_SEQ_LENGTH= EMBEDDING_SERVER_RERANK_THREADS= EMBEDDING_SERVER_THREADS=
+    cpu_embedder_for_new_install false 16 0
+    env | grep '^EMBEDDING_SERVER_' | sort | tr '\n' ' '
+  )"
+  check_exact "a new install's embedder defaults are exported to this launch, over empty exported values" "$launched" \
+    "EMBEDDING_SERVER_MAX_SEQ_LENGTH=384 EMBEDDING_SERVER_RERANK_THREADS=4 EMBEDDING_SERVER_RUNTIME=openvino EMBEDDING_SERVER_THREADS=12 "
 )
 
 # The model server on another machine (--model-url): only a private address is accepted, before anything is
@@ -3528,7 +3539,10 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   out="$(FLOOR=cpu; CHECK_RC=1; FETCH_RC=1; run)"
   check "a failed fetch stops the install" "$out" "DIE "
   check "the stop names the command" "$out" "python -m app.ai_mode.prefetch"
-  check "with the image's entrypoint" "$out" "--entrypoint /usr/local/bin/docker-entrypoint.sh pipeshub-ai sh -c"
+  check "with the image's entrypoint, not held offline by a saved HF_HUB_OFFLINE" "$out" \
+    "--entrypoint /usr/local/bin/docker-entrypoint.sh -e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c"
+  check "the documented manual fetch is not held offline either" "$(cat "$COMPOSE_DIR/ADVANCED_DEPLOYMENT.md")" \
+    "-e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c 'cd /app/python && python -m app.ai_mode.prefetch'"
   check "the stop names the air-gapped route (HF_HOME copied into the volume)" "$out" "pf_pipeshub_hf_cache"
   # Exit 2: the rest is in the volume but the saved embedding model could not be looked up (its store is down).
   out="$(FLOOR=cpu; CHECK_RC=2; run)"

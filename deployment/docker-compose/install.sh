@@ -988,16 +988,16 @@ cpu_embedder_for_new_install() { # args: env_existed(true|false; anything else c
     info "Embedder runtime left as it is: changing it on an existing install means re-indexing (EMBEDDING_SERVER_RUNTIME)."
     return 0
   fi
-  persist_env_var EMBEDDING_SERVER_RUNTIME "${EMBEDDING_SERVER_RUNTIME:-openvino}"
-  persist_env_var EMBEDDING_SERVER_MAX_SEQ_LENGTH "${EMBEDDING_SERVER_MAX_SEQ_LENGTH:-384}"
+  ai_mode_set_env EMBEDDING_SERVER_RUNTIME "${EMBEDDING_SERVER_RUNTIME:-openvino}"
+  ai_mode_set_env EMBEDDING_SERVER_MAX_SEQ_LENGTH "${EMBEDDING_SERVER_MAX_SEQ_LENGTH:-384}"
   rerank="${EMBEDDING_SERVER_RERANK_THREADS:-4}"
-  persist_env_var EMBEDDING_SERVER_RERANK_THREADS "$rerank"
+  ai_mode_set_env EMBEDDING_SERVER_RERANK_THREADS "$rerank"
   [[ "$rerank" =~ ^[1-9][0-9]*$ ]] || rerank=4
   # An unreadable model server size reserves every core, so the embedder never oversubscribes it.
   [[ "$llm" =~ ^[0-9]+$ ]] || llm="$2"
   # Indexing must not slow a chat turn: the model server's threads and the reranker's are left free.
   left=$(( $2 - llm - rerank ))
-  persist_env_var EMBEDDING_SERVER_THREADS "${EMBEDDING_SERVER_THREADS:-$(( left > 2 ? left : 2 ))}"
+  ai_mode_set_env EMBEDDING_SERVER_THREADS "${EMBEDDING_SERVER_THREADS:-$(( left > 2 ? left : 2 ))}"
 }
 
 # Writes KEY=VALUE to .env and to the shell's copy: .env was sourced with `set -a`, and Compose prefers the exported
@@ -1176,7 +1176,7 @@ prefetch_private_models() {
   fi
   die "Could not fetch the AI mode's models (this needs a route to huggingface.co); the stack was not started.
   Where huggingface.co is reachable, re-run install.sh, or run:
-    docker compose -p ${PROJECT_NAME} run --rm --no-deps --entrypoint /usr/local/bin/docker-entrypoint.sh pipeshub-ai sh -c '${fetch}'
+    docker compose -p ${PROJECT_NAME} run --rm --no-deps --entrypoint /usr/local/bin/docker-entrypoint.sh -e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c '${fetch}'
   Air-gapped: run '${fetch}' on a connected machine with HF_HOME set to an empty folder, copy that folder into
   the volume ${PROJECT_NAME}_pipeshub_hf_cache, then re-run install.sh (it checks the volume and downloads nothing)."
 }
