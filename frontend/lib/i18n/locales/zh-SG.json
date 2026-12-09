@@ -2677,16 +2677,16 @@
       },
       "seeWhatsInEnterprise": "查看企业版功能",
       "sidebarCard": {
-        "title": "Pro 和企业版",
+        "title": "Business 和企业版",
         "body": "权限同步、SAML 登录、多租户、审计日志等。",
         "action": "查看方案",
         "dismiss": "隐藏方案卡片",
-        "bodyPro": "您正在使用 Pro。企业版还提供多租户、SCIM 预配、审计日志等。"
+        "bodyPro": "您正在使用 Business。企业版还提供多租户、SCIM 预配、审计日志等。"
       },
       "overview": {
         "currentEdition": "您的方案：{{plan}}",
         "title": "方案",
-        "subtitle": "社区版免费。Pro 增加权限同步和 SAML 登录，可在线购买。企业版增加本页其余全部功能，由我们的团队与您一起部署。",
+        "subtitle": "社区版免费。Business 增加权限同步和 SAML 登录，可在线购买。企业版增加本页其余全部功能，由我们的团队与您一起部署。",
         "seePreview": "预览",
         "seePreviewLabel": "预览{{name}}",
         "plans": {
@@ -2704,17 +2704,17 @@
             "current": "您的当前方案"
           },
           "pro": {
-            "name": "Pro",
+            "name": "Business",
             "summary": "适合搜索必须遵循“谁能看到什么”的团队。在线购买，按月或按年计费。",
             "lead": "包含社区版的全部功能，另外还有：",
-            "buy": "购买 Pro",
+            "buy": "购买 Business",
             "manage": "管理许可证",
             "current": "您的当前方案"
           },
           "enterprise": {
             "name": "企业版",
             "summary": "适合规模较大的组织。价格请咨询。",
-            "lead": "包含 Pro 的全部功能，另外还有：",
+            "lead": "包含 Business 的全部功能，另外还有：",
             "seeAll": "查看全部功能"
           }
         },
@@ -2722,7 +2722,7 @@
           "title": "版本对比",
           "feature": "功能",
           "community": "社区版",
-          "pro": "Pro",
+          "pro": "Business",
           "enterprise": "企业版",
           "pricing": "价格请咨询",
           "proPricing": "在线购买",
@@ -2744,11 +2744,11 @@
             "answer": "会。它将继续开源且免费。"
           },
           "proVsEnterprise": {
-            "question": "Pro 和企业版有什么区别？",
-            "answer": "Pro 是您为此安装在线购买的许可证密钥，用于开启权限同步和 SAML 登录。企业版是由我们的团队与您一起部署的独立版本：包含 Pro 的全部功能，以及本页的其余功能。"
+            "question": "Business 和企业版有什么区别？",
+            "answer": "Business 是您为此安装在线购买的许可证密钥，用于开启权限同步和 SAML 登录。企业版是由我们的团队与您一起部署的独立版本：包含 Business 的全部功能，以及本页的其余功能。"
           },
           "getPro": {
-            "question": "如何获得 Pro？",
+            "question": "如何获得 Business？",
             "answer": "在“{{license}}”页面：用银行卡购买、开始 14 天免费试用，或获取用于测试的免费开发密钥。"
           },
           "preview": {
@@ -3968,8 +3968,8 @@
       },
       "edition": {
         "title": "方案",
-        "description": "开源，自行托管。Pro 增加权限同步和 SAML 登录；企业版增加多租户、SCIM 预配、审计日志等。",
-        "descriptionPro": "Pro 包含权限同步和 SAML 登录；“{{license}}”页面会显示此安装的密钥涵盖哪些内容。企业版还提供多租户、SCIM 预配、审计日志等。"
+        "description": "开源，自行托管。Business 增加权限同步和 SAML 登录；企业版增加多租户、SCIM 预配、审计日志等。",
+        "descriptionPro": "Business 包含权限同步和 SAML 登录；“{{license}}”页面会显示此安装的密钥涵盖哪些内容。企业版还提供多租户、SCIM 预配、审计日志等。"
       },
       "dataCollectionActive": "正在收集使用数据并发送到已配置的指标服务器。关闭此项即可停止。"
     },
@@ -6769,7 +6769,7 @@
     },
     "license": {
       "title": "许可证",
-      "subtitle": "为此安装安装 Pro 许可证密钥，并查看其涵盖的内容。",
+      "subtitle": "为此安装安装 Business 许可证密钥，并查看其涵盖的内容。",
       "loadFailed": "无法加载许可证状态。请刷新页面重试。",
       "upgradeGrace": "此安装实例会从数据源复制访问权限，这需要许可证密钥。权限同步将保持开启至 {{date}}。请安装包含权限同步、且在该日期仍然有效的密钥以保持开启。",
       "permissionSyncOff": "权限同步已关闭。从数据源复制访问权限的全公司连接器现在仅限其创建者使用。没有删除任何内容：安装包含权限同步的密钥后，当某次完整同步读完连接器的全部数据源时，其访问权限就会恢复。",
@@ -6783,9 +6783,9 @@
         "none": "无许可证密钥"
       },
       "type": {
-        "trial": "Pro 试用",
-        "pro": "Pro",
-        "development": "Pro 开发密钥"
+        "trial": "Business 试用",
+        "pro": "Business",
+        "development": "Business 开发密钥"
       },
       "notForProduction": "不可用于生产环境",
       "unlimitedSeats": "不限",
@@ -6813,6 +6813,7 @@
       },
       "errors": {
         "badSignature": "此密钥的签名不匹配。文件可能在签发后被修改，或并非由 PipesHub 签发。请按收到时的原样粘贴文件。",
+        "addressRequired": "此密钥未注明适用的网址。请向 PipesHub 索取为您的用户所访问地址签发的密钥。",
         "wrongAddress": "此密钥适用于其他网址。密钥只能在用户访问的地址（即 FRONTEND_PUBLIC_URL）上使用。请申请为此安装实例地址签发的密钥。",
         "wrongInstall": "此密钥是为其他安装签发的。密钥只能在获取它的安装上使用。",
         "expired": "此密钥已到期。请获取新密钥并安装。",
@@ -6824,8 +6825,8 @@
       "keyLacksPermissionSync": "此密钥不包含权限同步。从数据源复制访问权限的全公司连接器仅限其创建者使用。没有删除任何内容：安装包含权限同步的密钥后，当某次完整同步读完连接器的全部数据源时，其访问权限就会恢复。",
       "needMoreTime": "需要更多时间？请发送邮件至 <mail>{{email}}</mail>。",
       "procurement": {
-        "trialTitle": "14 天免费试用 Pro",
-        "trialDescription": "试用 Pro，包括权限同步和 SAML 登录，最多 100 名用户。无需银行卡。我们会通过邮件向您发送验证码以确认您的地址。",
+        "trialTitle": "14 天免费试用 Business",
+        "trialDescription": "试用 Business，包括权限同步和 SAML 登录，最多 100 名用户。无需银行卡。我们会通过邮件向您发送验证码以确认您的地址。",
         "startTrial": "开始 14 天试用",
         "emailLabel": "工作邮箱",
         "sendCode": "发送验证码",
@@ -6834,8 +6835,8 @@
         "verify": "验证并安装",
         "cancel": "取消",
         "trialInstalled": "试用密钥已安装",
-        "buyTitle": "购买 Pro",
-        "buyDescription": "Pro 会开启权限同步和 SAML 登录。通过 Stripe 用银行卡按月或按年付费。我们会先发送验证码到您的邮箱以确认地址。付款返回后，密钥会安装到这里，并在订阅期间自动续期。",
+        "buyTitle": "购买 Business",
+        "buyDescription": "Business 会开启权限同步和 SAML 登录。通过 Stripe 用银行卡按月或按年付费。我们会先发送验证码到您的邮箱以确认地址。付款返回后，密钥会安装到这里，并在订阅期间自动续期。",
         "buy": "购买",
         "seatsLabel": "用户数",
         "billingEmailLabel": "接收收据和密钥的邮箱",
@@ -6849,7 +6850,7 @@
         "planAnnual": "按年",
         "planMonthly": "按月",
         "continue": "继续",
-        "devTitle": "免费 Pro 开发密钥",
+        "devTitle": "免费 Business 开发密钥",
         "devDescription": "用于开发和测试：最多 10 位用户，有效期一年，不可用于生产环境。我们会发送验证码到您的邮箱以确认地址。用同一地址再次获取即可续期一年。",
         "getDevKey": "获取免费开发密钥",
         "devInstalled": "开发密钥已安装",
@@ -6868,7 +6869,7 @@
         "manageSubscription": "管理订阅",
         "subscriptionLoadFailed": "无法读取订阅。这里的密钥仍可使用；请稍后重试。",
         "errors": {
-          "domain_used": "贵公司已经试用过。请购买 Pro，如需更多时间请联系 PipesHub。",
+          "domain_used": "贵公司已经试用过。请购买 Business，如需更多时间请联系 PipesHub。",
           "email_used": "此邮箱地址已使用过试用。",
           "install_used": "此安装已使用过试用。",
           "install_licensed": "此安装已有许可证密钥，因此无法开始试用。",

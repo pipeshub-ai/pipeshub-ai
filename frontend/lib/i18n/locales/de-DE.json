@@ -2616,16 +2616,16 @@
       },
       "seeWhatsInEnterprise": "Was Enterprise bietet",
       "sidebarCard": {
-        "title": "Pro und Enterprise",
+        "title": "Business und Enterprise",
         "body": "Berechtigungssynchronisierung, SAML-Anmeldung, Mandantenfähigkeit, Audit-Logs und mehr.",
         "action": "Pläne ansehen",
         "dismiss": "Pläne-Karte ausblenden",
-        "bodyPro": "Sie nutzen Pro. Die Enterprise Edition bietet zusätzlich Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr."
+        "bodyPro": "Sie nutzen Business. Die Enterprise Edition bietet zusätzlich Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr."
       },
       "overview": {
         "currentEdition": "Ihr Plan: {{plan}}",
         "title": "Pläne",
-        "subtitle": "Die Community Edition ist kostenlos. Pro bietet zusätzlich Berechtigungssynchronisierung und SAML-Anmeldung und wird online gekauft. Die Enterprise Edition bietet alles Weitere auf dieser Seite und wird mit unserem Team eingerichtet.",
+        "subtitle": "Die Community Edition ist kostenlos. Business bietet zusätzlich Berechtigungssynchronisierung und SAML-Anmeldung und wird online gekauft. Die Enterprise Edition bietet alles Weitere auf dieser Seite und wird mit unserem Team eingerichtet.",
         "seePreview": "Vorschau",
         "seePreviewLabel": "Vorschau: {{name}}",
         "plans": {
@@ -2643,17 +2643,17 @@
             "current": "Ihr aktueller Plan"
           },
           "pro": {
-            "name": "Pro",
+            "name": "Business",
             "summary": "Für Teams, deren Suche berücksichtigen muss, wer was sehen darf. Online gekauft, monatlich oder jährlich abgerechnet.",
             "lead": "Alles aus Community, dazu:",
-            "buy": "Pro kaufen",
+            "buy": "Business kaufen",
             "manage": "Lizenz verwalten",
             "current": "Ihr aktueller Plan"
           },
           "enterprise": {
             "name": "Enterprise Edition",
             "summary": "Für größere Organisationen. Preis auf Anfrage.",
-            "lead": "Alles aus Pro, dazu:",
+            "lead": "Alles aus Business, dazu:",
             "seeAll": "Alle Funktionen ansehen"
           }
         },
@@ -2661,7 +2661,7 @@
           "title": "Editionen vergleichen",
           "feature": "Funktion",
           "community": "Community",
-          "pro": "Pro",
+          "pro": "Business",
           "enterprise": "Enterprise",
           "pricing": "Preis auf Anfrage",
           "proPricing": "Online kaufen",
@@ -2683,11 +2683,11 @@
             "answer": "Ja. Sie bleibt Open Source und kostenlos."
           },
           "proVsEnterprise": {
-            "question": "Was ist der Unterschied zwischen Pro und der Enterprise Edition?",
-            "answer": "Pro ist ein Lizenzschlüssel für diese Installation, den Sie online kaufen. Er aktiviert Berechtigungssynchronisierung und SAML-Anmeldung. Die Enterprise Edition ist ein eigener Build, den unser Team mit Ihnen einrichtet: alles aus Pro und dazu alles Weitere auf dieser Seite."
+            "question": "Was ist der Unterschied zwischen Business und der Enterprise Edition?",
+            "answer": "Business ist ein Lizenzschlüssel für diese Installation, den Sie online kaufen. Er aktiviert Berechtigungssynchronisierung und SAML-Anmeldung. Die Enterprise Edition ist ein eigener Build, den unser Team mit Ihnen einrichtet: alles aus Business und dazu alles Weitere auf dieser Seite."
           },
           "getPro": {
-            "question": "Wie erhalte ich Pro?",
+            "question": "Wie erhalte ich Business?",
             "answer": "Auf der Seite „{{license}}“: per Karte kaufen, eine kostenlose 14-tägige Testversion starten oder einen kostenlosen Entwicklungsschlüssel zum Testen holen."
           },
           "preview": {
@@ -3818,8 +3818,8 @@
       },
       "edition": {
         "title": "Plan",
-        "description": "Open Source und selbst gehostet. Pro bietet zusätzlich Berechtigungssynchronisierung und SAML-Anmeldung; die Enterprise Edition bietet Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr.",
-        "descriptionPro": "Pro umfasst Berechtigungssynchronisierung und SAML-Anmeldung; die Seite „{{license}}“ zeigt, was der Schlüssel dieser Installation abdeckt. Die Enterprise Edition bietet zusätzlich Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr."
+        "description": "Open Source und selbst gehostet. Business bietet zusätzlich Berechtigungssynchronisierung und SAML-Anmeldung; die Enterprise Edition bietet Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr.",
+        "descriptionPro": "Business umfasst Berechtigungssynchronisierung und SAML-Anmeldung; die Seite „{{license}}“ zeigt, was der Schlüssel dieser Installation abdeckt. Die Enterprise Edition bietet zusätzlich Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr."
       },
       "dataCollectionActive": "Nutzungsdaten werden erfasst und an den konfigurierten Metrikserver gesendet. Schalten Sie dies aus, um es zu beenden."
     },
@@ -6726,7 +6726,7 @@
     },
     "license": {
       "title": "Lizenz",
-      "subtitle": "Installieren Sie den Pro-Lizenzschlüssel für diese Installation und sehen Sie, was er abdeckt.",
+      "subtitle": "Installieren Sie den Business-Lizenzschlüssel für diese Installation und sehen Sie, was er abdeckt.",
       "loadFailed": "Der Lizenzstatus konnte nicht geladen werden. Laden Sie die Seite neu, um es erneut zu versuchen.",
       "upgradeGrace": "Diese Installation übernimmt Zugriffsrechte aus ihren Quellen, wofür ein Lizenzschlüssel nötig ist. Die Berechtigungssynchronisierung bleibt bis {{date}} aktiv. Damit sie aktiv bleibt, installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, der an diesem Datum noch gilt.",
       "permissionSyncOff": "Die Berechtigungssynchronisierung ist aus. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat.",
@@ -6740,9 +6740,9 @@
         "none": "Kein Lizenzschlüssel"
       },
       "type": {
-        "trial": "Pro-Testversion",
-        "pro": "Pro",
-        "development": "Pro-Entwicklungsschlüssel"
+        "trial": "Business-Testversion",
+        "pro": "Business",
+        "development": "Business-Entwicklungsschlüssel"
       },
       "notForProduction": "Nicht für den Produktivbetrieb",
       "unlimitedSeats": "Unbegrenzt",
@@ -6770,6 +6770,7 @@
       },
       "errors": {
         "badSignature": "Die Signatur dieses Schlüssels stimmt nicht. Die Datei wurde nach der Ausstellung womöglich geändert oder nicht von PipesHub ausgestellt. Fügen Sie die Datei genau so ein, wie Sie sie erhalten haben.",
+        "addressRequired": "Dieser Schlüssel nennt nicht die Webadresse, für die er gilt. Bitten Sie PipesHub um einen Schlüssel für die Adresse, die Ihre Benutzer öffnen.",
         "wrongAddress": "Dieser Schlüssel gilt für eine andere Webadresse. Ein Schlüssel funktioniert nur unter der Adresse, die Ihre Benutzer öffnen (festgelegt als FRONTEND_PUBLIC_URL). Fordern Sie einen Schlüssel für die Adresse dieser Installation an.",
         "wrongInstall": "Dieser Schlüssel wurde für eine andere Installation ausgestellt. Ein Schlüssel funktioniert nur auf der Installation, die ihn erhalten hat.",
         "expired": "Dieser Schlüssel ist bereits abgelaufen. Fordern Sie einen neuen Schlüssel an und installieren Sie ihn.",
@@ -6781,8 +6782,8 @@
       "keyLacksPermissionSync": "Dieser Schlüssel umfasst keine Berechtigungssynchronisierung. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat.",
       "needMoreTime": "Sie brauchen mehr Zeit? Schreiben Sie an <mail>{{email}}</mail>.",
       "procurement": {
-        "trialTitle": "Kostenlose 14-tägige Pro-Testversion",
-        "trialDescription": "Testen Sie Pro, einschließlich Berechtigungssynchronisierung und SAML-Anmeldung, für bis zu 100 Benutzer. Keine Karte nötig. Wir senden Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen.",
+        "trialTitle": "Kostenlose 14-tägige Business-Testversion",
+        "trialDescription": "Testen Sie Business, einschließlich Berechtigungssynchronisierung und SAML-Anmeldung, für bis zu 100 Benutzer. Keine Karte nötig. Wir senden Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen.",
         "startTrial": "14-Tage-Test starten",
         "emailLabel": "Geschäftliche E-Mail-Adresse",
         "sendCode": "Code senden",
@@ -6791,8 +6792,8 @@
         "verify": "Bestätigen und installieren",
         "cancel": "Abbrechen",
         "trialInstalled": "Testschlüssel installiert",
-        "buyTitle": "Pro kaufen",
-        "buyDescription": "Pro aktiviert Berechtigungssynchronisierung und SAML-Anmeldung. Monatlich oder jährlich per Karte über Stripe abgerechnet. Zuerst senden wir Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen. Der Schlüssel wird hier installiert, wenn Sie vom Bezahlen zurückkommen, und automatisch erneuert, solange das Abonnement läuft.",
+        "buyTitle": "Business kaufen",
+        "buyDescription": "Business aktiviert Berechtigungssynchronisierung und SAML-Anmeldung. Monatlich oder jährlich per Karte über Stripe abgerechnet. Zuerst senden wir Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen. Der Schlüssel wird hier installiert, wenn Sie vom Bezahlen zurückkommen, und automatisch erneuert, solange das Abonnement läuft.",
         "buy": "Kaufen",
         "seatsLabel": "Anzahl der Benutzer",
         "billingEmailLabel": "E-Mail-Adresse für Beleg und Schlüssel",
@@ -6806,7 +6807,7 @@
         "planAnnual": "Jährlich",
         "planMonthly": "Monatlich",
         "continue": "Weiter",
-        "devTitle": "Kostenloser Pro-Entwicklungsschlüssel",
+        "devTitle": "Kostenloser Business-Entwicklungsschlüssel",
         "devDescription": "Für Entwicklung und Tests: bis zu 10 Benutzer für ein Jahr, nicht für den Produktivbetrieb. Wir senden Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen. Holen Sie ihn mit derselben Adresse erneut, um ihn um ein weiteres Jahr zu verlängern.",
         "getDevKey": "Kostenlosen Entwicklungsschlüssel holen",
         "devInstalled": "Entwicklungsschlüssel installiert",
@@ -6825,7 +6826,7 @@
         "manageSubscription": "Abonnement verwalten",
         "subscriptionLoadFailed": "Das Abonnement konnte nicht gelesen werden. Der Schlüssel hier funktioniert weiter; versuchen Sie es später erneut.",
         "errors": {
-          "domain_used": "Ihr Unternehmen hatte bereits eine Testversion. Kaufen Sie Pro oder wenden Sie sich an PipesHub, wenn Sie mehr Zeit brauchen.",
+          "domain_used": "Ihr Unternehmen hatte bereits eine Testversion. Kaufen Sie Business oder wenden Sie sich an PipesHub, wenn Sie mehr Zeit brauchen.",
           "email_used": "Diese E-Mail-Adresse hatte bereits eine Testversion.",
           "install_used": "Diese Installation hatte bereits eine Testversion.",
           "install_licensed": "Diese Installation hat bereits einen Lizenzschlüssel und kann daher keine Testversion starten.",

@@ -2836,16 +2836,16 @@
       },
       "seeWhatsInEnterprise": "Co nabízí edice Enterprise",
       "sidebarCard": {
-        "title": "Pro a Enterprise",
+        "title": "Business a Enterprise",
         "body": "Synchronizace oprávnění, přihlášení přes SAML, multitenance, auditní protokoly a další.",
         "action": "Zobrazit plány",
         "dismiss": "Skrýt kartu s plány",
-        "bodyPro": "Používáte Pro. Edice Enterprise přidává multitenanci, zřizování přes SCIM, auditní protokoly a další."
+        "bodyPro": "Používáte Business. Edice Enterprise přidává multitenanci, zřizování přes SCIM, auditní protokoly a další."
       },
       "overview": {
         "currentEdition": "Váš plán: {{plan}}",
         "title": "Plány",
-        "subtitle": "Edice Community je zdarma. Pro přidává synchronizaci oprávnění a přihlášení přes SAML a kupuje se online. Edice Enterprise přidává vše ostatní na této stránce a nastaví ji s vámi náš tým.",
+        "subtitle": "Edice Community je zdarma. Business přidává synchronizaci oprávnění a přihlášení přes SAML a kupuje se online. Edice Enterprise přidává vše ostatní na této stránce a nastaví ji s vámi náš tým.",
         "seePreview": "Náhled",
         "seePreviewLabel": "Náhled: {{name}}",
         "plans": {
@@ -2863,17 +2863,17 @@
             "current": "Váš aktuální plán"
           },
           "pro": {
-            "name": "Pro",
+            "name": "Business",
             "summary": "Pro týmy, jejichž vyhledávání musí respektovat, kdo co smí vidět. Kupuje se online, účtuje se měsíčně nebo ročně.",
             "lead": "Vše z edice Community a navíc:",
-            "buy": "Koupit Pro",
+            "buy": "Koupit Business",
             "manage": "Spravovat licenci",
             "current": "Váš aktuální plán"
           },
           "enterprise": {
             "name": "Edice Enterprise",
             "summary": "Pro větší organizace. Cena na vyžádání.",
-            "lead": "Vše z Pro a navíc:",
+            "lead": "Vše z Business a navíc:",
             "seeAll": "Zobrazit všechny funkce"
           }
         },
@@ -2881,7 +2881,7 @@
           "title": "Srovnání edic",
           "feature": "Funkce",
           "community": "Community",
-          "pro": "Pro",
+          "pro": "Business",
           "enterprise": "Enterprise",
           "pricing": "Cena na vyžádání",
           "proPricing": "Nákup online",
@@ -2903,11 +2903,11 @@
             "answer": "Ano. Zůstane open source a zdarma."
           },
           "proVsEnterprise": {
-            "question": "Jaký je rozdíl mezi Pro a edicí Enterprise?",
-            "answer": "Pro je licenční klíč pro tuto instalaci, který koupíte online. Zapne synchronizaci oprávnění a přihlášení přes SAML. Edice Enterprise je samostatné sestavení, které s vámi nastaví náš tým: vše z Pro a navíc vše ostatní na této stránce."
+            "question": "Jaký je rozdíl mezi Business a edicí Enterprise?",
+            "answer": "Business je licenční klíč pro tuto instalaci, který koupíte online. Zapne synchronizaci oprávnění a přihlášení přes SAML. Edice Enterprise je samostatné sestavení, které s vámi nastaví náš tým: vše z Business a navíc vše ostatní na této stránce."
           },
           "getPro": {
-            "question": "Jak získám Pro?",
+            "question": "Jak získám Business?",
             "answer": "Na stránce {{license}}: kupte ho kartou, spusťte bezplatnou 14denní zkušební verzi, nebo si vezměte bezplatný vývojový klíč pro testování."
           },
           "preview": {
@@ -4138,8 +4138,8 @@
       },
       "edition": {
         "title": "Plán",
-        "description": "Open source a vlastní hosting. Pro přidává synchronizaci oprávnění a přihlášení přes SAML; edice Enterprise přidává multitenanci, zřizování přes SCIM, auditní protokoly a další.",
-        "descriptionPro": "Pro zahrnuje synchronizaci oprávnění a přihlášení přes SAML; stránka {{license}} ukazuje, co klíč této instalace pokrývá. Edice Enterprise přidává multitenanci, zřizování přes SCIM, auditní protokoly a další."
+        "description": "Open source a vlastní hosting. Business přidává synchronizaci oprávnění a přihlášení přes SAML; edice Enterprise přidává multitenanci, zřizování přes SCIM, auditní protokoly a další.",
+        "descriptionPro": "Business zahrnuje synchronizaci oprávnění a přihlášení přes SAML; stránka {{license}} ukazuje, co klíč této instalace pokrývá. Edice Enterprise přidává multitenanci, zřizování přes SCIM, auditní protokoly a další."
       },
       "dataCollectionActive": "Data o využití se shromažďují a odesílají na nakonfigurovaný server metrik. Vypnutím tohoto přepínače to zastavíte."
     },
@@ -7002,7 +7002,7 @@
     },
     "license": {
       "title": "Licence",
-      "subtitle": "Nainstalujte licenční klíč Pro pro tuto instalaci a podívejte se, co pokrývá.",
+      "subtitle": "Nainstalujte licenční klíč Business pro tuto instalaci a podívejte se, co pokrývá.",
       "loadFailed": "Stav licence se nepodařilo načíst. Obnovte stránku a zkuste to znovu.",
       "upgradeGrace": "Tato instalace přebírá přístupová práva ze svých zdrojů, k čemuž je potřeba licenční klíč. Synchronizace oprávnění zůstane zapnutá do {{date}}. Aby zůstala zapnutá i potom, nainstalujte klíč se synchronizací oprávnění, který bude v tu chvíli stále platit.",
       "permissionSyncOff": "Synchronizace oprávnění je vypnutá. Celofiremní konektory, které přebírají přístupová práva ze svého zdroje, jsou omezené na osobu, která je vytvořila. Nic nebylo smazáno: nainstalujte klíč se synchronizací oprávnění a přístup ke každému konektoru se obnoví, jakmile úplná synchronizace přečte celý jeho zdroj.",
@@ -7016,9 +7016,9 @@
         "none": "Žádný licenční klíč"
       },
       "type": {
-        "trial": "Pro – zkušební verze",
-        "pro": "Pro",
-        "development": "Pro – vývojový klíč"
+        "trial": "Business – zkušební verze",
+        "pro": "Business",
+        "development": "Business – vývojový klíč"
       },
       "notForProduction": "Není pro produkční provoz",
       "unlimitedSeats": "Neomezeně",
@@ -7046,6 +7046,7 @@
       },
       "errors": {
         "badSignature": "Podpis tohoto klíče nesouhlasí. Soubor mohl být po vydání změněn, nebo ho nevydal PipesHub. Vložte soubor přesně tak, jak jste ho obdrželi.",
+        "addressRequired": "Tento klíč neuvádí webovou adresu, pro kterou platí. Požádejte PipesHub o klíč vydaný pro adresu, kterou otevírají vaši uživatelé.",
         "wrongAddress": "Tento klíč je pro jinou webovou adresu. Klíč funguje jen na adrese, kterou otevírají vaši uživatelé (nastavené jako FRONTEND_PUBLIC_URL). Požádejte o klíč vydaný pro adresu této instalace.",
         "wrongInstall": "Tento klíč byl vydán pro jinou instalaci. Klíč funguje jen na instalaci, která ho získala.",
         "expired": "Platnost tohoto klíče už skončila. Získejte nový klíč a nainstalujte ho.",
@@ -7057,8 +7058,8 @@
       "keyLacksPermissionSync": "Tento klíč nezahrnuje synchronizaci oprávnění. Celofiremní konektory, které přebírají přístupová práva ze svého zdroje, jsou omezené na osobu, která je vytvořila. Nic nebylo smazáno: nainstalujte klíč se synchronizací oprávnění a přístup ke každému konektoru se obnoví, jakmile úplná synchronizace přečte celý jeho zdroj.",
       "needMoreTime": "Potřebujete více času? Napište na <mail>{{email}}</mail>.",
       "procurement": {
-        "trialTitle": "Bezplatná 14denní zkušební verze Pro",
-        "trialDescription": "Vyzkoušejte Pro včetně synchronizace oprávnění a přihlášení přes SAML až pro 100 uživatelů. Karta není potřeba. Pošleme vám e-mailem kód pro ověření adresy.",
+        "trialTitle": "Bezplatná 14denní zkušební verze Business",
+        "trialDescription": "Vyzkoušejte Business včetně synchronizace oprávnění a přihlášení přes SAML až pro 100 uživatelů. Karta není potřeba. Pošleme vám e-mailem kód pro ověření adresy.",
         "startTrial": "Spustit 14denní zkušební verzi",
         "emailLabel": "Pracovní e-mail",
         "sendCode": "Poslat kód",
@@ -7067,8 +7068,8 @@
         "verify": "Ověřit a nainstalovat",
         "cancel": "Zrušit",
         "trialInstalled": "Zkušební klíč nainstalován",
-        "buyTitle": "Koupit Pro",
-        "buyDescription": "Pro zapne synchronizaci oprávnění a přihlášení přes SAML. Účtováno měsíčně nebo ročně kartou přes Stripe. Nejprve vám e-mailem pošleme kód k ověření adresy. Klíč se sem nainstaluje, až se vrátíte z platby, a obnovuje se automaticky, dokud předplatné běží.",
+        "buyTitle": "Koupit Business",
+        "buyDescription": "Business zapne synchronizaci oprávnění a přihlášení přes SAML. Účtováno měsíčně nebo ročně kartou přes Stripe. Nejprve vám e-mailem pošleme kód k ověření adresy. Klíč se sem nainstaluje, až se vrátíte z platby, a obnovuje se automaticky, dokud předplatné běží.",
         "buy": "Koupit",
         "seatsLabel": "Počet uživatelů",
         "billingEmailLabel": "E-mail pro doklad a klíč",
@@ -7082,7 +7083,7 @@
         "planAnnual": "Ročně",
         "planMonthly": "Měsíčně",
         "continue": "Pokračovat",
-        "devTitle": "Bezplatný vývojový klíč Pro",
+        "devTitle": "Bezplatný vývojový klíč Business",
         "devDescription": "Pro vývoj a testování: až 10 uživatelů na rok, ne pro produkční provoz. E-mailem vám pošleme kód k ověření adresy. Získejte ho znovu ze stejné adresy a prodloužíte ho o další rok.",
         "getDevKey": "Získat bezplatný vývojový klíč",
         "devInstalled": "Vývojový klíč nainstalován",
@@ -7101,7 +7102,7 @@
         "manageSubscription": "Správa předplatného",
         "subscriptionLoadFailed": "Předplatné se nepodařilo načíst. Klíč zde funguje dál; zkuste to později.",
         "errors": {
-          "domain_used": "Vaše společnost už zkušební verzi měla. Kupte Pro, nebo kontaktujte PipesHub, pokud potřebujete více času.",
+          "domain_used": "Vaše společnost už zkušební verzi měla. Kupte Business, nebo kontaktujte PipesHub, pokud potřebujete více času.",
           "email_used": "Tato e-mailová adresa už zkušební verzi měla.",
           "install_used": "Tato instalace už zkušební verzi měla.",
           "install_licensed": "Tato instalace už má licenční klíč, takže nemůže spustit zkušební verzi.",
