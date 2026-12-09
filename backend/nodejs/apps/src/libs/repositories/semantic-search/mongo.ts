@@ -6,6 +6,7 @@ import EnterpriseSemanticSearch, {
 import { BadRequestError } from '../../errors/http.errors';
 import { sessionOf } from '../mongo';
 import { toPlain } from '../plain';
+import { redactableRecordIds } from '../conversation/record-redaction';
 import type { Tx } from '../uow';
 import type {
   CitationDto,
@@ -264,5 +265,28 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
           .lean()
       : [];
     return docs.map((d) => toPlain<CitationDto>(d));
+  }
+
+  async dropRecords(
+    orgId: string,
+    recordIds: readonly string[],
+  ): Promise<number> {
+    // A map key cannot hold a dot or start with a dollar, so no search lists such an id.
+    const ids = redactableRecordIds(recordIds).filter(
+      (id) => !id.includes('.') && !id.startsWith('$'),
+    );
+    if (!mongoose.Types.ObjectId.isValid(orgId) || ids.length === 0) return 0;
+    // The driver's write: the schema's map would cast the path.
+    const changed = await EnterpriseSemanticSearch.collection.updateMany(
+      {
+        orgId: oid(orgId),
+        $or: ids.map((id) => ({ [`records.${id}`]: { $exists: true } })),
+      },
+      {
+        $unset: Object.fromEntries(ids.map((id) => [`records.${id}`, ''])),
+        $set: { updatedAt: new Date() },
+      },
+    );
+    return changed.modifiedCount;
   }
 }

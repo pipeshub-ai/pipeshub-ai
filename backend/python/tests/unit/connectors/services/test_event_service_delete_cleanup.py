@@ -172,6 +172,28 @@ class TestPaidResultsGoWithTheConnector:
         assert purge.await_args.args[2:] == ("o1", ["r1"])
 
 
+class TestConversationTextGoesWithTheConnector:
+    @pytest.mark.parametrize(
+        "result", [{"success": True}, {"success": False, "partial": True, "error": "server gone"}],
+    )
+    @pytest.mark.asyncio
+    async def test_the_listed_records_are_published_for_redaction_whatever_the_outcome(self, result: dict) -> None:
+        from types import SimpleNamespace
+
+        from app.config.constants.arangodb import EventTypes
+
+        svc = _service(result)
+        svc.graph_provider.get_records_by_status = AsyncMock(return_value=[SimpleNamespace(id="r1"), SimpleNamespace(id="r2")])
+        svc.graph_provider.get_existing_keys = AsyncMock(return_value=set())
+
+        await _delete(svc, None)
+
+        sent = [c.kwargs["message"] for c in svc.app_container.messaging_producer.send_message.await_args_list]
+        redactions = [m for m in sent if m["eventType"] == EventTypes.REDACT_CONVERSATION_RECORDS.value]
+        assert [m["payload"]["recordIds"] for m in redactions] == [["r1", "r2"]]
+        assert redactions[0]["payload"]["orgId"] == "o1"
+
+
 class TestReplaySetGoesWithTheConnector:
     @pytest.mark.asyncio
     async def test_the_records_replay_sets_are_gone_before_the_graph_delete(self, monkeypatch: pytest.MonkeyPatch) -> None:

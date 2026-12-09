@@ -43,6 +43,7 @@ from app.connectors.services.vector_cleanup_events import (
     build_connector_cleanup_events,
     build_gone_connector_cleanup_events,
     log_cleanup_publish_failure,
+    publish_conversation_redaction,
 )
 from app.connectors.sources.localKB.handlers.delete_lease import lease_is_held
 from app.core.org_context import for_org, spawn_in_request
@@ -438,6 +439,15 @@ def _connector_finisher(
                 result = await graph_provider.delete_connector_instance(connector_id=connector_id, org_id=org_id)
             finally:
                 await notify_principals_changed(org_id)
+
+            async def publish(event: dict[str, Any]) -> None:
+                if await kafka_service.publish_event("record-events", event) is False:
+                    raise RuntimeError("the message broker did not accept the event")
+
+            # Whatever the outcome: the consumer redacts only the records the graph no longer holds.
+            await publish_conversation_redaction(
+                publish, logger, org_id=org_id, record_ids=record_ids, subject=f"connector {connector_id}",
+            )
             if config_service is not None and result.get("success"):
                 await purge_paid_results(config_service, logger, org_id, record_ids)
             elif config_service is not None:

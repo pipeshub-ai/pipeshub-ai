@@ -18435,6 +18435,11 @@ components:
         hideWeburl:
           type: boolean
           nullable: true
+        recordDeleted:
+          type: boolean
+          description: |
+            The record was deleted. The citation keeps its id, `chunkIndex`, `recordId` and position fields;
+            `content` is empty, `recordName` is empty and the other text fields are gone.
         connector:
           type: string
           nullable: true
@@ -64829,6 +64834,118 @@ paths:
                       type: string
         '400':
           description: The body is not a list of 1 to 500 conversation ids.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/records/redact:
+    post:
+      tags:
+        - Internal Conversations
+      summary: Remove deleted records' text from stored conversations (service-to-service)
+      description: |
+        For each record id, in the org named by the scoped token: every citation of the record keeps its id,
+        `chunkIndex`, `recordId` and position and loses its text (`content` empty, `metadata.recordDeleted`
+        true), and the answers that cite or read the record lose the results of their tool calls. An answer's
+        own text is not changed. Idempotent. The indexing and connectors services call it after a record
+        delete. Saved searches that list the record lose its entry in `records`.
+        Not callable with a user's bearer token.
+      operationId: internalRedactConversationRecords
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - recordIds
+              properties:
+                recordIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+      responses:
+        '200':
+          description: How many citations, messages and saved searches this call changed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - citations
+                  - messages
+                  - searches
+                properties:
+                  citations:
+                    type: integer
+                    minimum: 0
+                  messages:
+                    type: integer
+                    minimum: 0
+                  searches:
+                    type: integer
+                    minimum: 0
+        '400':
+          description: The body is not a list of 1 to 200 record ids.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/records/cited:
+    post:
+      tags:
+        - Internal Conversations
+      summary: A page of the records unredacted citations name (service-to-service)
+      description: |
+        The record ids that citations not yet redacted name in the org named by the scoped token, in order after
+        `after`, read from at most `limit` citations. Web pages and live items are left out. `next` is where
+        the following page starts, null at the end. The connectors service's deleted-record sweep calls it.
+        Not callable with a user's bearer token.
+      operationId: internalCitedConversationRecords
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                after:
+                  type: string
+                  nullable: true
+                  minLength: 1
+                  maxLength: 128
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 5000
+      responses:
+        '200':
+          description: The page of record ids.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - recordIds
+                  - next
+                properties:
+                  recordIds:
+                    type: array
+                    items:
+                      type: string
+                  next:
+                    type: string
+                    nullable: true
+        '400':
+          description: The body is not valid.
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
 

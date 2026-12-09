@@ -80,6 +80,7 @@ import type {
   HarnessVersionDto,
   ErasureRequestDto,
   SessionDeletionDto,
+  RecordRedactionDto,
   UserSessionDto,
   MessageLabelRow,
   AnswerConsentDto,
@@ -118,6 +119,13 @@ import type { Importable, ImportStats, NeutralDoc } from '../import';
 import { importConversationDocs } from './pg-import';
 import * as answerShares from './answer-shares/pg';
 import { unusedCitationIds } from './citations';
+import {
+  REDACT_PAGE,
+  namesGraphRecord,
+  partsWithoutToolResults,
+  redactableRecordIds,
+  redactedCitationMetadata,
+} from './record-redaction';
 import { kernelTx } from '../pg';
 
 const ACTIVE_RUN_WINDOW_MS = 10 * 60 * 1000;
@@ -3770,6 +3778,136 @@ export class PgConversationRepository
         for (const r of rows) marked.add(r.id);
       }
       return marked.size;
+    });
+  }
+
+  async redactRecordText(
+    orgId: string,
+    recordIds: readonly string[],
+  ): Promise<RecordRedactionDto> {
+    const ids = redactableRecordIds(recordIds);
+    if (!oidOf(orgId) || ids.length === 0) return { citations: 0, messages: 0 };
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const done: RecordRedactionDto = { citations: 0, messages: 0 };
+      // Every citation of the records, redacted ones too: a call that stopped after them must still find their rows.
+      const cited = (
+        await k.query<{ id: string }>(
+          `/* pipeshub:conversation.redact_cited */ SELECT c.id FROM conversation.citations c
+            WHERE c.org_id = $1 AND c.record_id = ANY($2::text[]) ORDER BY c.id`,
+          [k.orgId, ids],
+        )
+      ).rows.map((r) => r.id);
+      const rowIds = new Set<string>();
+      const sessions = new Set<string>();
+      for (let i = 0; i < cited.length; i += REDACT_PAGE) {
+        const { rows } = await k.query<{ id: string; session_id: string }>(
+          `/* pipeshub:conversation.redact_citing_rows */ SELECT DISTINCT m.id, m.session_id
+            FROM unnest($2::text[]) AS x(id) JOIN conversation.chat_messages m
+              ON m.org_id = $1 AND m.citations <> '[]'::jsonb
+             AND m.citations @> jsonb_build_array(jsonb_build_object('citationId', x.id))`,
+          [k.orgId, cited.slice(i, i + REDACT_PAGE)],
+        );
+        for (const r of rows) {
+          rowIds.add(r.id);
+          sessions.add(r.session_id);
+        }
+      }
+      const readers = await k.query<{ id: string }>(
+        `/* pipeshub:conversation.redact_reading_rows */ SELECT DISTINCT m.id
+          FROM unnest($2::text[]) AS x(id) JOIN conversation.chat_messages m
+            ON m.org_id = $1 AND m.harness ? 'sourcesRead'
+           AND (m.harness->'sourcesRead'->'recordIds') @> jsonb_build_array(x.id)`,
+        [k.orgId, ids],
+      );
+      for (const r of readers.rows) rowIds.add(r.id);
+      const sessionIds = [...sessions];
+      for (let i = 0; i < sessionIds.length; i += REDACT_PAGE) {
+        // A row from before `sourcesRead` cannot say what its tools read; one beside a row citing the record may hold it.
+        const { rows } = await k.query<{ id: string }>(
+          `/* pipeshub:conversation.redact_unknown_rows */ SELECT m.id FROM conversation.chat_messages m
+            WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.parts <> '[]'::jsonb
+              AND (m.harness IS NULL OR NOT m.harness ? 'sourcesRead')`,
+          [k.orgId, sessionIds.slice(i, i + REDACT_PAGE)],
+        );
+        for (const r of rows) rowIds.add(r.id);
+      }
+      const rowList = [...rowIds];
+      const now = new Date();
+      for (let i = 0; i < rowList.length; i += REDACT_PAGE) {
+        const { rows } = await k.query<{ id: string; parts: unknown }>(
+          `/* pipeshub:conversation.redact_row_parts */ SELECT m.id, m.parts FROM conversation.chat_messages m
+            WHERE m.org_id = $1 AND m.id = ANY($2::text[])`,
+          [k.orgId, rowList.slice(i, i + REDACT_PAGE)],
+        );
+        for (const r of rows) {
+          const parts = partsWithoutToolResults(r.parts);
+          if (parts === null) continue;
+          await k.query(
+            `/* pipeshub:conversation.redact_row_write */ UPDATE conversation.chat_messages
+              SET parts = $3::jsonb, updated_at = $4 WHERE org_id = $1 AND id = $2`,
+            [k.orgId, r.id, JSON.stringify(parts), now],
+          );
+          done.messages += 1;
+        }
+      }
+      // The citations last: an unredacted one is how a later pass finds what a stopped call left.
+      for (let i = 0; i < cited.length; i += REDACT_PAGE) {
+        const { rows } = await k.query<{ id: string; metadata: unknown }>(
+          `/* pipeshub:conversation.redact_citations_read */ SELECT c.id, c.metadata FROM conversation.citations c
+            WHERE c.org_id = $1 AND c.id = ANY($2::text[]) AND NOT c.metadata @> '{"recordDeleted": true}'::jsonb`,
+          [k.orgId, cited.slice(i, i + REDACT_PAGE)],
+        );
+        for (const r of rows) {
+          await k.query(
+            `/* pipeshub:conversation.redact_citation_write */ UPDATE conversation.citations
+              SET content = '', record_name = NULL, metadata = $3::jsonb, updated_at = $4 WHERE org_id = $1 AND id = $2`,
+            [
+              k.orgId,
+              r.id,
+              JSON.stringify(redactedCitationMetadata(r.metadata)),
+              now,
+            ],
+          );
+          done.citations += 1;
+        }
+      }
+      return done;
+    });
+  }
+
+  async listCitedRecordIds(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<{ recordIds: string[]; next: string | null }> {
+    if (!oidOf(orgId) || limit <= 0) return { recordIds: [], next: null };
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{
+        record_id: string;
+        citation_type: string;
+        metadata: unknown;
+      }>(
+        `/* pipeshub:conversation.cited_records */ SELECT c.record_id, c.citation_type, c.metadata
+          FROM conversation.citations c
+          WHERE c.org_id = $1 AND ($2::text IS NULL OR c.record_id > $2::text)
+            AND NOT c.metadata @> '{"recordDeleted": true}'::jsonb
+          ORDER BY c.record_id LIMIT $3`,
+        [k.orgId, after, limit],
+      );
+      const recordIds = [
+        ...new Set(
+          rows.flatMap((r) =>
+            namesGraphRecord(r.citation_type, r.metadata) ? [r.record_id] : [],
+          ),
+        ),
+      ];
+      const last = rows[rows.length - 1]?.record_id;
+      return {
+        recordIds,
+        next: rows.length === limit && last !== undefined ? last : null,
+      };
     });
   }
 

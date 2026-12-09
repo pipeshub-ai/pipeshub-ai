@@ -52,6 +52,7 @@ from app.connectors.services.vector_cleanup_events import (
     build_gone_connector_cleanup_events,
     build_stored_document_cleanup_events,
     log_cleanup_publish_failure,
+    publish_conversation_redaction,
 )
 from app.connectors.core.base.data_processor.data_source_entities_processor import RestoreRefused
 from app.core.db.errors import CommitOutcomeUnknown
@@ -1456,6 +1457,11 @@ class KnowledgeBaseService:
                 # epoch moves too, so no reader check stored before it is used after it.
                 await notify_principals_changed(org_id)
                 await notify_kb_records_changed(kb_id, org_id)
+            # Whatever the outcome: the consumer redacts only the records the graph no longer holds.
+            await publish_conversation_redaction(
+                lambda event: self._publish_with_retry(event, kb_id),
+                self.logger, org_id=org_id, record_ids=paid_result_record_ids, subject=f"KB {kb_id}",
+            )
 
             if result and result.get("success"):
                 # Vector cleanup for every record at once (one connector-scoped

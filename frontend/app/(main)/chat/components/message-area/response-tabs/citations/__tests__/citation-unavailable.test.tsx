@@ -104,3 +104,24 @@ describe('a citation the shared viewer cannot read', () => {
     }
   });
 });
+
+describe('a citation of a deleted record', () => {
+  // What the conversation store keeps once the record is deleted: its place, no text.
+  const deleted = {
+    citationId: 'c9',
+    citationData: {
+      _id: 'c9',
+      content: '',
+      chunkIndex: 3,
+      citationType: 'vectordb|document',
+      metadata: { recordId: 'r9', recordName: '', orgId: 'o1', mimeType: 'application/pdf', recordDeleted: true, previewRenderable: false, hideWeburl: true },
+    },
+  };
+
+  it('keeps its number, shows as unavailable and is no source', () => {
+    const maps = buildCitationMapsFromApi([readable, deleted] as unknown as CitationApiResponse[]);
+    expect(maps.citationsOrder[3]).toBe('c9');
+    expect(maps.citations['c9']).toMatchObject({ chunkIndex: 3, unavailable: true, recordId: '', recordName: '', content: '' });
+    expect(maps.sourcesOrder).toEqual(['r1']);
+  });
+});

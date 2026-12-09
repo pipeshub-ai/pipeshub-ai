@@ -1,5 +1,8 @@
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
-import { withServedAssistantMode } from '../validators/es_validators';
+import {
+  CITED_RECORDS_MAX,
+  withServedAssistantMode,
+} from '../validators/es_validators';
 import {
   asTurnSession,
   buildMessageSortOptions,
@@ -6421,6 +6424,51 @@ export const conversationsExistInternal = async (
     res
       .status(HTTP_STATUS.OK)
       .json({ existing: states.map((s) => s.sessionId) });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** A record delete: the records' text leaves the conversations of the token's org; what changed. */
+export const redactRecordsInternal = async (
+  req: AuthenticatedServiceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    if (!orgId) throw new BadRequestError('Organization ID is required');
+    const { recordIds } = req.body as { recordIds: string[] };
+    const changed = await convRepo().redactRecordText(orgId, recordIds);
+    const searchesChanged = await searches().dropRecords(orgId, recordIds);
+    res.status(HTTP_STATUS.OK).json({ ...changed, searches: searchesChanged });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** The deleted-record sweep: a page of the records the unredacted citations of the token's org name. */
+export const citedRecordsInternal = async (
+  req: AuthenticatedServiceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    if (!orgId) throw new BadRequestError('Organization ID is required');
+    const { after, limit } = req.body as {
+      after?: string | null;
+      limit?: number;
+    };
+    res
+      .status(HTTP_STATUS.OK)
+      .json(
+        await convRepo().listCitedRecordIds(
+          orgId,
+          after ?? null,
+          limit ?? CITED_RECORDS_MAX,
+        ),
+      );
   } catch (error) {
     next(error);
   }

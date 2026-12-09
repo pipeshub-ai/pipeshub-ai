@@ -1,0 +1,130 @@
+import { expect } from 'chai';
+import sinon from 'sinon';
+import {
+  namesGraphRecord,
+  partsWithoutToolResults,
+  redactableRecordIds,
+  redactedCitationMetadata,
+} from '../../../src/libs/repositories/conversation/record-redaction';
+import { setConversationRepository } from '../../../src/libs/repositories/conversation';
+import { setSemanticSearchRepository } from '../../../src/libs/repositories/semantic-search';
+import {
+  citedRecordsInternal,
+  redactRecordsInternal,
+} from '../../../src/modules/enterprise_search/controller/es_controller';
+
+/** What a deleted record leaves in the conversations of its org, and the two internal routes that act on it. */
+
+const response = (): any => {
+  const res: any = { status: sinon.stub(), json: sinon.stub() };
+  res.status.returns(res);
+  return res;
+};
+
+describe('conversation record redaction', () => {
+  describe('a redacted citation', () => {
+    it('keeps its record id and place and none of the text read from the record', () => {
+      const metadata = {
+        orgId: 'o', recordId: 'r', mimeType: 'application/pdf', origin: 'UPLOAD', extension: 'pdf', connector: 'KB',
+        connectorId: 'kb1', recordType: 'FILE', sourceKind: 'indexed', blockNum: [3], pageNum: [1], recordVersion: 2,
+        recordName: 'salaries.pdf', blockText: 'Carol earns 185k', sheetName: 'Pay', topics: ['pay'], categories: 'HR',
+        subcategoryLevel1: 'x', departments: ['HR'], webUrl: 'https://x/salaries', externalRecordId: 'e1',
+        bounding_box: [{ x: 1, y: 2 }], previewRenderable: true, hideWeburl: false, connectorInstanceName: 'HR drive',
+      };
+      expect(redactedCitationMetadata(metadata)).to.deep.equal({
+        orgId: 'o', recordId: 'r', mimeType: 'application/pdf', origin: 'UPLOAD', extension: 'pdf', connector: 'KB',
+        connectorId: 'kb1', recordType: 'FILE', sourceKind: 'indexed', blockNum: [3], pageNum: [1], recordVersion: 2,
+        recordName: '', previewRenderable: false, hideWeburl: true, recordDeleted: true,
+      });
+      expect(redactedCitationMetadata(undefined)).to.deep.equal({
+        recordName: '', previewRenderable: false, hideWeburl: true, recordDeleted: true,
+      });
+    });
+  });
+
+  describe('an answer that cited or read it', () => {
+    it("loses every tool result, sub-agents' too, and keeps the rest of each part", () => {
+      const parts = [
+        { type: 'text', content: 'prose' },
+        { type: 'tool_call', toolName: 'search', args: '{"q":"pay"}', resultPreview: 'p', resultSummary: 's', resultView: { rows: [] } },
+        { type: 'sub_agent', runId: 'r', parts: [{ type: 'tool_call', toolName: 'fetch_record', resultPreview: 'p' }, { type: 'text', content: 'inner' }] },
+        'not a part',
+      ];
+      expect(partsWithoutToolResults(parts)).to.deep.equal([
+        { type: 'text', content: 'prose' },
+        { type: 'tool_call', toolName: 'search', args: '{"q":"pay"}' },
+        { type: 'sub_agent', runId: 'r', parts: [{ type: 'tool_call', toolName: 'fetch_record' }, { type: 'text', content: 'inner' }] },
+        'not a part',
+      ]);
+    });
+
+    it('is left alone when it holds no tool result', () => {
+      expect(partsWithoutToolResults([{ type: 'text', content: 'x' }, { type: 'sub_agent', parts: [{ type: 'text' }] }])).to.equal(null);
+      expect(partsWithoutToolResults(undefined)).to.equal(null);
+      expect(partsWithoutToolResults([])).to.equal(null);
+    });
+  });
+
+  it('takes each record id once, and only a non-empty string of a sane length', () => {
+    expect(redactableRecordIds(['a', 'a', '', 7, null, 'x'.repeat(129), 'b'])).to.deep.equal(['a', 'b']);
+  });
+
+  it('a sweep asks the graph only about citations of records: not a web page, a repository file or a live item', () => {
+    expect(namesGraphRecord('vectordb|document', { recordId: 'r' })).to.equal(true);
+    expect(namesGraphRecord('web|search', { recordId: 'r' })).to.equal(false);
+    expect(namesGraphRecord('vectordb|document', { recordId: 'r', origin: 'WEB_SEARCH' })).to.equal(false);
+    expect(namesGraphRecord('vectordb|document', { recordId: 'r', origin: 'REPOSITORY' })).to.equal(false);
+    expect(namesGraphRecord('vectordb|document', { recordId: 'r', sourceKind: 'live' })).to.equal(false);
+    expect(namesGraphRecord('vectordb|document', { recordId: 'live:drive:1' })).to.equal(false);
+    expect(namesGraphRecord('vectordb|document', { recordId: '' })).to.equal(false);
+    expect(namesGraphRecord('vectordb|document', null)).to.equal(false);
+  });
+
+  describe('the internal routes', () => {
+    afterEach(() => {
+      sinon.restore();
+      setConversationRepository();
+      setSemanticSearchRepository();
+    });
+
+    it("redact the token's org's records and answer what changed", async () => {
+      const redact = sinon.stub().resolves({ citations: 2, messages: 3 });
+      setConversationRepository({ redactRecordText: redact } as never);
+      const drop = sinon.stub().resolves(1);
+      setSemanticSearchRepository({ dropRecords: drop } as never);
+      const res = response();
+      const next = sinon.stub();
+      await redactRecordsInternal({ tokenPayload: { orgId: 'o1' }, body: { recordIds: ['r1'] } } as any, res, next);
+      expect(next.called).to.equal(false);
+      expect(redact.calledOnceWithExactly('o1', ['r1'])).to.equal(true);
+      expect(drop.calledOnceWithExactly('o1', ['r1'])).to.equal(true);
+      expect(res.json.calledWith({ citations: 2, messages: 3, searches: 1 })).to.equal(true);
+    });
+
+    it("list a page of the token's org's cited records, from the start by default", async () => {
+      const list = sinon.stub().resolves({ recordIds: ['r1'], next: null });
+      setConversationRepository({ listCitedRecordIds: list } as never);
+      const res = response();
+      await citedRecordsInternal({ tokenPayload: { orgId: 'o1' }, body: {} } as any, res, sinon.stub());
+      expect(list.calledOnceWithExactly('o1', null, 5000)).to.equal(true);
+      await citedRecordsInternal({ tokenPayload: { orgId: 'o1' }, body: { after: 'r1', limit: 10 } } as any, response(), sinon.stub());
+      expect(list.secondCall.args).to.deep.equal(['o1', 'r1', 10]);
+      expect(res.json.calledWith({ recordIds: ['r1'], next: null })).to.equal(true);
+    });
+
+    it('refuse a token without an org, and pass a store failure on', async () => {
+      const redact = sinon.stub().rejects(new Error('store down'));
+      const list = sinon.stub().rejects(new Error('store down'));
+      setConversationRepository({ redactRecordText: redact, listCitedRecordIds: list } as never);
+      for (const handler of [redactRecordsInternal, citedRecordsInternal]) {
+        const refused = sinon.stub();
+        await handler({ tokenPayload: {}, body: { recordIds: ['r1'] } } as any, response(), refused);
+        expect(refused.calledOnce).to.equal(true);
+        const failed = sinon.stub();
+        await handler({ tokenPayload: { orgId: 'o1' }, body: { recordIds: ['r1'] } } as any, response(), failed);
+        expect((failed.firstCall.args[0] as Error).message).to.equal('store down');
+      }
+      expect(redact.calledOnce && list.calledOnce).to.equal(true);
+    });
+  });
+});

@@ -1432,6 +1432,8 @@ export interface CitationApiResponse {
       recordName: string;
       recordId: string;
       connector: string;
+      /** The record was deleted: the citation keeps its place and no text of it. */
+      recordDeleted?: boolean;
       /** Connector instance the record came from; absent on older saved answers */
       connectorId?: string;
       connectorInstanceName?: string;

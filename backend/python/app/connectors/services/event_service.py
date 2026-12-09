@@ -72,6 +72,7 @@ from app.connectors.services.vector_cleanup_events import (
     build_connector_cleanup_events,
     build_gone_connector_cleanup_events,
     log_cleanup_publish_failure,
+    publish_conversation_redaction,
 )
 from app.connectors.sources.local_repo.cleanup import remove_mirror
 from app.connectors.sources.local_repo.store import LOCAL_REPO_CONNECTOR_NAME
@@ -2061,6 +2062,11 @@ class EventService:
             finally:
                 # Whether or not it finished, the cascade may have removed the app's grants.
                 await notify_principals_changed(org_id)
+            # Whatever the outcome: the consumer redacts only the records the graph no longer holds.
+            await publish_conversation_redaction(
+                lambda event: self.app_container.messaging_producer.send_message(topic="record-events", message=event),
+                self.logger, org_id=org_id, record_ids=paid_result_record_ids, subject=f"connector {connector_id}",
+            )
 
             if not result.get("success"):
                 # What this attempt did delete: the retry lists only what is left.

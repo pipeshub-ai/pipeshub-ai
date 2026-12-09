@@ -80,6 +80,10 @@ from app.modules.indexing.connector_off_events import (
 from app.modules.indexing.connector_off_events import (
     resuming_enrichment as record_resuming_enrichment,
 )
+from app.modules.indexing.conversation_redaction import (
+    gone_record_ids,
+    redact_record_text,
+)
 from app.modules.indexing.deleted_org import org_deleted
 from app.modules.indexing.duplicate_reconcile import (
     DuplicateReconciler,
@@ -448,6 +452,11 @@ class RecordEventHandler(BaseEventService):
         )
         if producer is not None and sink is not None:
             sink.trash_cleanup_publisher = self._publish_record_events
+
+    async def _redact_conversations(self, org_id: str, record_ids: list[str]) -> None:
+        """Deleted records' text leaves the org's stored conversations (through Node). Raises, so the broker
+        redelivers; Node's redaction is idempotent."""
+        await redact_record_text(self.config_service, org_id, record_ids)
 
     async def _publish_record_events(self, events: list[dict]) -> bool:
         """Publish whole record events (``eventType``, ``timestamp``, ``payload``); True when the broker took every one."""
@@ -2711,6 +2720,22 @@ class RecordEventHandler(BaseEventService):
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=batch_org))
                 return
 
+            if event_type == EventTypes.REDACT_CONVERSATION_RECORDS.value:
+                org_id = payload.get("orgId")
+                record_ids = payload.get("recordIds") or []
+                if not org_id or not isinstance(record_ids, list):
+                    raise ProcessingError(
+                        "redactConversationRecords carries no orgId or recordIds",
+                        details={"payload_keys": sorted(payload.keys())},
+                    )
+                # Only what the graph no longer holds: a connector delete that stopped part way publishes these too.
+                gone = await gone_record_ids(self.event_processor.graph_provider, record_ids)
+                if gone:
+                    await self._redact_conversations(org_id, gone)
+                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id="conversation_redaction", count=len(record_ids)))
+                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id="conversation_redaction", count=len(record_ids)))
+                return
+
             if event_type == EventTypes.DELETE_STORED_DOCUMENTS.value:
                 org_id = payload.get("orgId")
                 document_ids = payload.get("documentIds") or []
@@ -2837,6 +2862,9 @@ class RecordEventHandler(BaseEventService):
                             record_id,
                         )
                     await self._request_code_edge_build_for_deleted(payload)
+                    if org_id:
+                        # The record's text in stored conversations goes too. A failure raises, so the broker redelivers.
+                        await self._redact_conversations(org_id, [record_id])
                 await self._hand_over_shared_copy(payload, org_id)
                 # Yield both events since delete is complete
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))

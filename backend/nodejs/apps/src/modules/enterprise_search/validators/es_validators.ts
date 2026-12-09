@@ -1,6 +1,7 @@
 import { z, ZodRawShape } from 'zod';
 import { sessionRepositorySchema } from '../../agent-harness/domain/repository';
 import { runGatesSchema } from '../../agent-harness/domain/run-gates';
+import { REDACT_RECORDS_MAX } from '../../../libs/repositories/conversation/record-redaction';
 import { contract } from '../../agent-harness/contracts/zod-contract';
 import {
   MAX_FILTER_IDS,
@@ -1990,6 +1991,31 @@ export const carriedAttachmentsSchema = z.object({
         .array(z.string().min(1).max(128))
         .min(1)
         .max(CARRIED_ATTACHMENTS_MAX),
+    })
+    .strict(),
+});
+
+/** A deleted-record redaction: the records whose text leaves the org's conversations (the org is the token's). */
+export const redactRecordsSchema = z.object({
+  body: z
+    .object({
+      recordIds: z
+        .array(z.string().min(1).max(128))
+        .min(1)
+        .max(REDACT_RECORDS_MAX),
+    })
+    .strict(),
+});
+
+/** Citations read in one page of the deleted-record sweep. */
+export const CITED_RECORDS_MAX = 5000;
+
+/** The deleted-record sweep's page: the records the org's unredacted citations name, after `after` (the org is the token's). */
+export const citedRecordsSchema = z.object({
+  body: z
+    .object({
+      after: z.string().min(1).max(128).nullable().optional(),
+      limit: z.number().int().min(1).max(CITED_RECORDS_MAX).optional(),
     })
     .strict(),
 });

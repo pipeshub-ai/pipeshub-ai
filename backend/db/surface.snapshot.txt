@@ -2472,6 +2472,7 @@ index conversation.chat_messages_content_trgm on conversation.chat_messages uniq
 index conversation.chat_messages_org_id_id_key on conversation.chat_messages unique=true exclusion=false valid=true def=1e0c4e2d5fb905bc1c3794c5da91eca0
 index conversation.chat_messages_pkey on conversation.chat_messages unique=true exclusion=false valid=true def=dcf3429f060ea4628716ac468a4a0892
 index conversation.chat_messages_share_marks on conversation.chat_messages unique=false exclusion=false valid=true def=dd8c35e797302b0937baad77af2ff58d
+index conversation.chat_messages_sources_read on conversation.chat_messages unique=false exclusion=false valid=true def=e70ddfbfad46463b01167ade9b0cb013
 index conversation.chat_session_members_by_user on conversation.chat_session_members unique=false exclusion=false valid=true def=2dd10822abf05244c456f4626881c201
 index conversation.chat_session_members_pkey on conversation.chat_session_members unique=true exclusion=false valid=true def=88abc22eb02684fd771d6b2fd618fbe2
 index conversation.chat_sessions_agent on conversation.chat_sessions unique=false exclusion=false valid=true def=d7b4f3cf3cb745ab920f2fb7128a803e
@@ -2492,6 +2493,7 @@ index conversation.semantic_search_members_by_user on conversation.semantic_sear
 index conversation.semantic_search_members_pkey on conversation.semantic_search_members unique=true exclusion=false valid=true def=47fc089f0ad23e20b90919c90e7671f4
 index conversation.semantic_searches_by_user on conversation.semantic_searches unique=false exclusion=false valid=true def=9a480d28e67f5fb38dde0e7f96244463
 index conversation.semantic_searches_pkey on conversation.semantic_searches unique=true exclusion=false valid=true def=5afcff0ea8f2d669186c57738eb82fd3
+index conversation.semantic_searches_record_keys on conversation.semantic_searches unique=false exclusion=false valid=true def=efc881031bff208c36ff0ba5bde93c41
 index graph.edges_app_by_grantee on graph.edges unique=false exclusion=false valid=true def=306a9d11fd913275baf326b80dbd1c04
 index graph.edges_by_neighbour_in on graph.edges unique=false exclusion=false valid=true def=45e665142a6e336eb541b79f46f98cae
 index graph.edges_by_neighbour_out on graph.edges unique=false exclusion=false valid=true def=442cf41b6fe034fa520658aeee43de80

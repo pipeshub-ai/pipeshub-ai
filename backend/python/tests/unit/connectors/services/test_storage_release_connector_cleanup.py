@@ -194,3 +194,21 @@ class TestConnectorFinisherForgetsTheReplaySets:
         assert await storage_release._connector_finisher(MagicMock(), graph, kafka, None, config)(ORG, KB) == {"success": False}
 
         of_gone.assert_awaited_once_with(graph, config, ANY, ORG, ["r1", "r2"])
+
+class TestConnectorFinisherRedactsTheConversations:
+    @pytest.mark.parametrize("result", [{"success": True, "virtual_record_ids": []}, {"success": False, "partial": True, "error": "x"}])
+    @pytest.mark.asyncio
+    async def test_the_listed_records_are_published_for_redaction_whatever_the_outcome(self, monkeypatch: pytest.MonkeyPatch, result: dict) -> None:
+        from app.config.constants.arangodb import EventTypes
+
+        _, graph, kafka = finisher_with(monkeypatch, result)
+        graph.get_document = AsyncMock(return_value=DELETING_CONNECTOR)
+        monkeypatch.setattr(storage_release, "connector_record_ids", AsyncMock(return_value=["r1", "r2"]))
+        monkeypatch.setattr(storage_release, "purge_paid_results", AsyncMock())
+        monkeypatch.setattr(storage_release, "purge_paid_results_of_gone", AsyncMock())
+
+        await storage_release._connector_finisher(MagicMock(), graph, kafka, None, MagicMock())(ORG, KB)
+
+        sent = [c.args[1] for c in kafka.publish_event.await_args_list]
+        redactions = [e for e in sent if e["eventType"] == EventTypes.REDACT_CONVERSATION_RECORDS.value]
+        assert [e["payload"] for e in redactions] == [{"orgId": ORG, "recordIds": ["r1", "r2"], "chunkIndex": 0, "chunkCount": 1}]

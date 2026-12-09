@@ -30,6 +30,7 @@ import type {
 import type { Importable, ImportStats, NeutralDoc } from '../import';
 import { importSearchDocs } from './pg-import';
 import { kernelTx } from '../pg';
+import { redactableRecordIds } from '../conversation/record-redaction';
 
 interface SearchRow {
   id: string;
@@ -458,6 +459,24 @@ export class PgSemanticSearchRepository
         [k.orgId, want],
       );
       return rows.map((r) => citationDto(r, false) as unknown as CitationDto);
+    });
+  }
+
+  async dropRecords(
+    orgId: string,
+    recordIds: readonly string[],
+  ): Promise<number> {
+    const ids = redactableRecordIds(recordIds);
+    if (!oidOf(orgId) || ids.length === 0) return 0;
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const r = await k.query(
+        `/* pipeshub:search.drop_records */ UPDATE conversation.semantic_searches
+          SET records = records - $2::text[], updated_at = $3
+          WHERE org_id = $1 AND records ?| $2::text[]`,
+        [k.orgId, ids, new Date()],
+      );
+      return r.rowCount ?? 0;
     });
   }
 }

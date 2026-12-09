@@ -278,4 +278,39 @@ describe('MongoConversationRepository against a real MongoDB', function () {
 
     expect(carried.sort()).to.deep.equal(['agent-1', 'chat-1']);
   });
+
+  it("a deleted record's text is in no stored citation or message document, read raw, and its sweeps use their indexes", async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const SECRET = 'Carol earns 185000';
+    const [cit] = await repo.createCitations([{
+      content: SECRET, chunkIndex: 1, citationType: 'vectordb|document',
+      metadata: { orgId: org, recordId: 'gone', mimeType: 'm', recordName: `${SECRET}.pdf`, origin: 'UPLOAD', blockText: SECRET, sheetName: SECRET },
+    }]);
+    const s = await repo.openSession(
+      { orgId: org, userId: user, initiator: user, lastActivityAt: 1, status: 'Complete', sessionType: 'chat' },
+      { messageType: 'user_query', content: 'q' },
+    );
+    await repo.appendMessages(s._id, org, [{
+      messageType: 'bot_response', content: 'the answer', createdAt: new Date(), updatedAt: new Date(),
+      citations: [{ citationId: cit!._id }],
+      parts: [{ type: 'tool_call', toolCallId: 't', toolName: 'search', status: 'completed', resultPreview: SECRET, resultSummary: SECRET, resultView: { rows: [[SECRET]] } }],
+      sourcesRead: { recordIds: ['gone'], complete: true },
+    } as never]);
+
+    await repo.redactRecordText(org, ['gone']);
+
+    const rawCitation = await mongoose.connection.collection('citations').findOne({ _id: new mongoose.Types.ObjectId(cit!._id) });
+    expect(JSON.stringify(rawCitation)).to.not.include('185000');
+    expect(rawCitation!.metadata).to.include({ recordId: 'gone', recordDeleted: true });
+    const rawRows = await mongoose.connection.collection('chatSessionMessages').find({ sessionId: new mongoose.Types.ObjectId(s._id) }).toArray();
+    expect(JSON.stringify(rawRows)).to.not.include('185000');
+    expect(rawRows.map((r) => r.content)).to.include('the answer');
+
+    const reading = await ChatSessionMessage.find({ orgId: new mongoose.Types.ObjectId(org), 'sourcesRead.recordIds': { $in: ['gone'] } }).explain('queryPlanner');
+    expect(JSON.stringify(reading)).to.not.include('COLLSCAN');
+    const cited = await mongoose.connection.collection('citations').find({ 'metadata.orgId': org, 'metadata.recordId': { $gt: 'a' } }).sort({ 'metadata.recordId': 1 }).explain('queryPlanner');
+    expect(JSON.stringify(cited)).to.not.include('COLLSCAN');
+  });
 });

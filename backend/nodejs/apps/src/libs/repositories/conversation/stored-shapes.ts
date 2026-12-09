@@ -58,6 +58,8 @@ const CITATION_METADATA = [
   'previewRenderable',
   'hideWeburl',
   'updatedAt',
+  // A citation of a deleted record (`record-redaction.ts`): a fork's copy stays redacted.
+  'recordDeleted',
 ] as const;
 
 export function shapeCitationMetadata(v: unknown): Obj {

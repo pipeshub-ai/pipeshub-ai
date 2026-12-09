@@ -35,6 +35,13 @@ import * as answerShares from './answer-shares/mongo';
 import * as rows from './row-writer/mongo';
 import * as lists from './list/mongo';
 import { unusedCitationIds } from './citations';
+import {
+  REDACT_PAGE,
+  namesGraphRecord,
+  partsWithoutToolResults,
+  redactableRecordIds,
+  redactedCitationMetadata,
+} from './record-redaction';
 import type {
   AgentArchiveGroup,
   AnswerClosureDoc,
@@ -73,6 +80,7 @@ import type {
   HarnessLedgerDto,
   ErasureRequestDto,
   SessionDeletionDto,
+  RecordRedactionDto,
   UserSessionDto,
   ShareMarkRow,
   DeletedSessionCursor,
@@ -2871,6 +2879,159 @@ export class MongoConversationRepository implements ConversationRepository {
       },
     );
     return marked.modifiedCount;
+  }
+
+  async redactRecordText(
+    orgId: string,
+    recordIds: readonly string[],
+  ): Promise<RecordRedactionDto> {
+    const ids = redactableRecordIds(recordIds);
+    const done: RecordRedactionDto = { citations: 0, messages: 0 };
+    if (!validIds(orgId) || ids.length === 0) return done;
+    const org = oid(orgId);
+    // Every citation of the records, redacted ones too: a call that stopped after them must still find their rows.
+    const cited = (
+      await Citation.find(
+        { 'metadata.orgId': orgId, 'metadata.recordId': { $in: ids } },
+        { _id: 1 },
+      ).lean()
+    ).map((c) => c._id);
+    const rowIds = new Set<string>();
+    const sessions = new Set<string>();
+    for (let i = 0; i < cited.length; i += REDACT_PAGE) {
+      const rows = await ChatSessionMessage.find(
+        {
+          orgId: org,
+          'citations.citationId': { $in: cited.slice(i, i + REDACT_PAGE) },
+        },
+        { _id: 1, sessionId: 1 },
+      ).lean();
+      for (const r of rows) {
+        rowIds.add(String(r._id));
+        sessions.add(String(r.sessionId));
+      }
+    }
+    const readers = await ChatSessionMessage.find(
+      { orgId: org, 'sourcesRead.recordIds': { $in: ids } },
+      { _id: 1 },
+    ).lean();
+    for (const r of readers) rowIds.add(String(r._id));
+    const sessionIds = [...sessions];
+    for (let i = 0; i < sessionIds.length; i += REDACT_PAGE) {
+      // A row from before `sourcesRead` cannot say what its tools read; one beside a row citing the record may hold it.
+      const unknown = await ChatSessionMessage.find(
+        {
+          orgId: org,
+          sessionId: { $in: oids(sessionIds.slice(i, i + REDACT_PAGE)) },
+          sourcesRead: { $exists: false },
+          'parts.0': { $exists: true },
+        },
+        { _id: 1 },
+      ).lean();
+      for (const r of unknown) rowIds.add(String(r._id));
+    }
+    const rowList = [...rowIds];
+    for (let i = 0; i < rowList.length; i += REDACT_PAGE) {
+      const rows = await ChatSessionMessage.find(
+        { _id: { $in: oids(rowList.slice(i, i + REDACT_PAGE)) }, orgId: org },
+        { _id: 1, parts: 1 },
+      ).lean();
+      const writes = rows.flatMap((r) => {
+        const parts = partsWithoutToolResults(r.parts);
+        return parts === null
+          ? []
+          : [
+              {
+                updateOne: {
+                  filter: { _id: r._id, orgId: org },
+                  update: { $set: { parts } },
+                },
+              },
+            ];
+      });
+      if (writes.length === 0) continue;
+      // row-writer-exempt: a deleted record's tool results are emptied on other chats' rows, unstamped: their readers see it at their next full read
+      const written = await ChatSessionMessage.bulkWrite(writes, {
+        ordered: false,
+      });
+      done.messages += written.modifiedCount;
+    }
+    // The citations last: an unredacted one is how a later pass finds what a stopped call left.
+    for (let i = 0; i < cited.length; i += REDACT_PAGE) {
+      const docs = await Citation.find(
+        {
+          _id: { $in: cited.slice(i, i + REDACT_PAGE) },
+          'metadata.orgId': orgId,
+          'metadata.recordDeleted': { $ne: true },
+        },
+        { _id: 1, metadata: 1 },
+      ).lean();
+      if (docs.length === 0) continue;
+      const now = new Date();
+      // The driver's write: a cast through the schema would put its defaults back into the kept metadata.
+      const written = await Citation.collection.bulkWrite(
+        docs.map((d) => ({
+          updateOne: {
+            filter: { _id: d._id, 'metadata.orgId': orgId },
+            update: {
+              $set: {
+                content: '',
+                metadata: redactedCitationMetadata(d.metadata),
+                updatedAt: now,
+              },
+            },
+          },
+        })),
+        { ordered: false },
+      );
+      done.citations += written.modifiedCount;
+    }
+    return done;
+  }
+
+  async listCitedRecordIds(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<{ recordIds: string[]; next: string | null }> {
+    if (!validIds(orgId) || limit <= 0) return { recordIds: [], next: null };
+    const docs = await Citation.find(
+      {
+        'metadata.orgId': orgId,
+        'metadata.recordId':
+          after === null ? { $exists: true } : { $gt: after },
+        'metadata.recordDeleted': { $ne: true },
+      },
+      {
+        _id: 0,
+        citationType: 1,
+        'metadata.recordId': 1,
+        'metadata.origin': 1,
+        'metadata.sourceKind': 1,
+      },
+    )
+      .sort({ 'metadata.recordId': 1 })
+      .limit(limit)
+      .lean<
+        Array<{
+          citationType?: string;
+          metadata: { recordId: string; origin?: string; sourceKind?: string };
+        }>
+      >();
+    const recordIds = [
+      ...new Set(
+        docs.flatMap((d) =>
+          namesGraphRecord(d.citationType, d.metadata)
+            ? [d.metadata.recordId]
+            : [],
+        ),
+      ),
+    ];
+    const last = docs[docs.length - 1]?.metadata.recordId;
+    return {
+      recordIds,
+      next: docs.length === limit && last !== undefined ? last : null,
+    };
   }
 
   async findAttachmentCarriers(

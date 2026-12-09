@@ -1,0 +1,175 @@
+"""``conversationRecordRedaction`` redacts, through Node, the cited records the graph no longer holds, and nothing else."""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.config.constants.arangodb import CollectionNames
+from app.modules.indexing.conversation_redaction import REDACT_PATH
+from app.scripts.conversation_record_redaction import sweep
+from app.services.janitor.tasks.conversation_record_redaction import (
+    CITED_PATH,
+    ConversationRecordRedactionTask,
+)
+from tests.unit.services.janitor.support import FakeGraph, make_ctx
+
+if TYPE_CHECKING:
+    from app.services.janitor.task import BatchResult
+
+RECORDS = CollectionNames.RECORDS.value
+
+
+class Graph(FakeGraph):
+    async def get_existing_keys(self, collection: str, keys: list[str], transaction: str | None = None) -> set[str]:
+        self._check("get_existing_keys")
+        return {k for k in keys if self.has(collection, k)}
+
+
+class Node:
+    """Node's two routes over a store of citations: each org's cited record ids, and the redaction of some of them."""
+
+    def __init__(self, cited: dict[str, list[str]], *, fail: str | None = None) -> None:
+        self.cited = {org: sorted(set(ids)) for org, ids in cited.items()}
+        self.fail = fail
+        self.calls: list[tuple[str, str, dict]] = []
+        self.redacted: list[tuple[str, list[str]]] = []
+
+    async def post(self, url: str, *, json: dict, headers: dict) -> tuple[int, Any]:
+        path = url.removeprefix("http://node")
+        org = headers["Authorization"].removeprefix("Bearer ")  # the test token below is the org
+        self.calls.append((path, org, json))
+        if self.fail == path:
+            return 503, None
+        if path == CITED_PATH:
+            after, limit = json.get("after"), json["limit"]
+            rest = [r for r in self.cited.get(org, []) if after is None or r > after]
+            page = rest[:limit]
+            return 200, {"recordIds": page, "next": page[-1] if len(rest) > limit else None}
+        assert path == REDACT_PATH
+        self.redacted.append((org, json["recordIds"]))
+        self.cited[org] = [r for r in self.cited.get(org, []) if r not in json["recordIds"]]
+        return 200, {"citations": len(json["recordIds"]), "messages": 0}
+
+
+@pytest.fixture(autouse=True)
+def _endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.services.janitor.node_call.nodejs_endpoint", AsyncMock(return_value="http://node"))
+    # The token is the org it was minted for, so Node above can tell which org asked.
+    monkeypatch.setattr("app.services.janitor.node_call.mint_service_token", lambda _secret, claims: claims["orgId"])
+
+
+def _config() -> AsyncMock:
+    config = AsyncMock()
+    config.get_config.return_value = {"scopedJwtSecret": "secret"}
+    return config
+
+
+def _graph(*live: str, orgs: list[str] | None = None) -> Graph:
+    graph = Graph(orgs or ["org-a"])
+    for org in graph.orgs:
+        # Each org holds some record no citation names.
+        graph.put(RECORDS, f"other-{org}", orgId=org)
+    for key in live:
+        graph.put(RECORDS, key, orgId="org-a")
+    return graph
+
+
+async def _run(task: ConversationRecordRedactionTask, graph: Graph, cursor: dict | None = None, *, dry_run: bool = False) -> BatchResult:
+    return await task.run_batch(make_ctx(graph, cursor=cursor, dry_run=dry_run, config=_config()))
+
+
+async def test_backfills_records_deleted_before_it_ran_and_keeps_live_ones() -> None:
+    graph, node = _graph("live-1", "live-2"), Node({"org-a": ["gone-1", "live-1", "gone-2", "live-2"]})
+
+    result = await _run(ConversationRecordRedactionTask(node), graph)
+
+    assert node.redacted == [("org-a", ["gone-1", "gone-2"])]
+    assert result.processed == 4 and result.deleted == 2 and result.failed == 0
+    assert result.cursor == {} and not result.more
+
+
+async def test_a_graph_outage_redacts_nothing_and_keeps_the_cursor() -> None:
+    graph, node = _graph("live-1"), Node({"org-a": ["gone-1", "live-1"]})
+    graph.fail_on.add("get_existing_keys")
+
+    result = await _run(ConversationRecordRedactionTask(node), graph, {"org": "org-a", "phase": "citations", "after": "a"})
+
+    assert node.redacted == []
+    assert result.failed == 1 and result.cursor is None
+
+
+async def test_node_failing_to_list_or_to_redact_keeps_the_cursor() -> None:
+    for path in (CITED_PATH, REDACT_PATH):
+        node = Node({"org-a": ["gone-1"]}, fail=path)
+        result = await _run(ConversationRecordRedactionTask(node), _graph())
+        assert result.failed == 1 and result.cursor is None and node.redacted == []
+
+
+async def test_an_org_whose_graph_holds_no_record_is_skipped_not_redacted() -> None:
+    node = Node({"org-a": ["r1", "r2"]})
+
+    result = await _run(ConversationRecordRedactionTask(node), Graph(["org-a"]))
+
+    assert node.redacted == []
+    assert result.skipped == 2 and result.cursor == {}
+
+
+async def test_resumes_from_its_cursor_page_by_page_and_org_by_org() -> None:
+    graph = _graph("live-1", orgs=["org-a", "org-b"])
+    node = Node({"org-a": ["gone-1", "gone-2", "live-1"], "org-b": ["gone-b"]})
+    task = ConversationRecordRedactionTask(node, page=2)
+
+    first = await _run(task, graph)
+    assert first.more and first.cursor == {"org": "org-a", "phase": "citations", "after": "gone-2"}
+    second = await _run(task, graph, first.cursor)
+    assert second.cursor == {"org": "org-b", "phase": "citations", "after": None}
+    third = await _run(task, graph, second.cursor)
+    assert third.cursor == {} and not third.more
+
+    cited = [(org, body.get("after")) for path, org, body in node.calls if path == CITED_PATH]
+    assert cited == [("org-a", None), ("org-a", "gone-2"), ("org-b", None)]
+    assert node.redacted == [("org-a", ["gone-1", "gone-2"]), ("org-b", ["gone-b"])]
+
+
+async def test_a_second_pass_finds_nothing_and_catches_a_fork_copy_made_meanwhile() -> None:
+    graph, node = _graph("live-1"), Node({"org-a": ["gone-1", "live-1"]})
+    task = ConversationRecordRedactionTask(node)
+    await _run(task, graph)
+
+    again = await _run(task, graph)
+    assert again.deleted == 0 and node.redacted == [("org-a", ["gone-1"])]
+
+    # A fork copied the citation, text and all, while the redaction ran: Node lists it unredacted again.
+    node.cited["org-a"].append("gone-1")
+    healed = await _run(task, graph)
+    assert healed.deleted == 1 and node.redacted[-1] == ("org-a", ["gone-1"])
+
+
+async def test_dry_run_counts_and_changes_nothing() -> None:
+    node = Node({"org-a": ["gone-1", "live-1"]})
+    result = await _run(ConversationRecordRedactionTask(node), _graph("live-1"), dry_run=True)
+    assert result.deleted == 1 and node.redacted == []
+
+
+async def test_the_operator_command_runs_every_batch_once_or_one_org() -> None:
+    graph = _graph("live-1", orgs=["org-a", "org-b"])
+    node = Node({"org-a": ["gone-1", "gone-2", "live-1"], "org-b": ["gone-b"]})
+    log = logging.getLogger("test")
+
+    totals = await sweep(ConversationRecordRedactionTask(node, page=1), graph, _config(), log, org="org-b")
+    assert totals == {"processed": 1, "redacted": 1, "skipped": 0, "failed": 0, "finished": True}
+    assert node.redacted == [("org-b", ["gone-b"])]
+
+    totals = await sweep(ConversationRecordRedactionTask(node, page=1), graph, _config(), log)
+    assert totals["finished"] and totals["redacted"] == 2
+    assert await sweep(ConversationRecordRedactionTask(node), graph, _config(), log) == {
+        "processed": 1, "redacted": 0, "skipped": 0, "failed": 0, "finished": True,
+    }
+
+    graph.fail_on.add("get_existing_keys")
+    failed = await sweep(ConversationRecordRedactionTask(node), graph, _config(), log)
+    assert failed["failed"] == 1 and not failed["finished"]
