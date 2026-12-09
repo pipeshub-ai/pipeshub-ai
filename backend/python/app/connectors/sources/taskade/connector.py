@@ -89,9 +89,9 @@ TASKADE_PROJECT_URL = "https://www.taskade.com/d/{project_id}"
 _BATCH_SIZE = 20
 # Containers and projects named in a notification; the rest are counted.
 _MAX_NAMED = 5
-# Projects whose Markdown a sync keeps for indexing to stream, and the largest one it keeps.
-_CACHE_ENTRIES = 1000
+# The Markdown a sync keeps for indexing to stream: the largest project it keeps, and the total.
 _CACHE_MAX_BYTES = 2 * 1024 * 1024
+_CACHE_TOTAL_BYTES = 64 * 1024 * 1024
 
 CONNECTOR_TASKADE_INFO = (
     "Only you can search the content synced by this connector. It reads the workspaces, folders and projects "
@@ -211,8 +211,9 @@ class TaskadeConnector(BaseConnector):
         self._token: Optional[str] = None
         self._retired_clients: list[TaskadeClient] = []
         # project id -> (revision, Markdown) built by the last sync, so indexing streams it without a second
-        # paced read of every task note. In memory and bounded; a miss reads the project again.
+        # paced read of every task note. In memory and bounded by size; a miss reads the project again.
         self._content_cache: OrderedDict[str, tuple[str, str]] = OrderedDict()
+        self._cache_bytes = 0
 
     @classmethod
     async def create_connector(
@@ -522,13 +523,20 @@ class TaskadeConnector(BaseConnector):
         self.logger.warning("Skipping Taskade %s: %s", what, reason)
 
     def _remember(self, project_id: str, revision: str, markdown: str) -> None:
-        if len(markdown.encode("utf-8")) > _CACHE_MAX_BYTES:
-            self._content_cache.pop(project_id, None)
+        self._forget(project_id)
+        size = len(markdown.encode("utf-8"))
+        if size > _CACHE_MAX_BYTES:
             return
         self._content_cache[project_id] = (revision, markdown)
-        self._content_cache.move_to_end(project_id)
-        while len(self._content_cache) > _CACHE_ENTRIES:
-            self._content_cache.popitem(last=False)
+        self._cache_bytes += size
+        while self._cache_bytes > _CACHE_TOTAL_BYTES:
+            _, (_, oldest) = self._content_cache.popitem(last=False)
+            self._cache_bytes -= len(oldest.encode("utf-8"))
+
+    def _forget(self, project_id: str) -> None:
+        kept = self._content_cache.pop(project_id, None)
+        if kept is not None:
+            self._cache_bytes -= len(kept[1].encode("utf-8"))
 
     async def _notify_skipped(self) -> None:
         named = ", ".join(self._skipped[:_MAX_NAMED])
@@ -600,6 +608,8 @@ class TaskadeConnector(BaseConnector):
 
     async def reindex_records(self, record_results: list[Record]) -> None:
         """Re-queue the records; indexing streams each one again, so it reads the project as it is now."""
+        for record in record_results:
+            self._forget(record.external_record_id)
         if record_results:
             await self.data_entities_processor.reindex_existing_records(record_results)
 
@@ -647,6 +657,7 @@ class TaskadeConnector(BaseConnector):
         clients = [*self._retired_clients, *([self.client] if self.client is not None else [])]
         self._retired_clients, self.client, self.data_source, self._token = [], None, None, None
         self._content_cache.clear()
+        self._cache_bytes = 0
         for client in clients:
             try:
                 await client.get_client().close()

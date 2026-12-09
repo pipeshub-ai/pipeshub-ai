@@ -430,12 +430,27 @@ class TestStream:
         assert not any(path.endswith("/note") for path in taskade.paths())
 
     @pytest.mark.asyncio
-    async def test_reindex_requeues_the_records(self, connector: TaskadeConnector, processor: FakeProcessor) -> None:
+    async def test_reindex_requeues_the_records_and_reads_them_as_they_are_now(
+        self, connector: TaskadeConnector, processor: FakeProcessor, taskade: FakeTaskade
+    ) -> None:
         await connector.init()
         await connector.run_sync()
+        taskade.notes["p1/t4"] = "Edited after the sync"
         await connector.reindex_records([processor.records["p1"]])
 
         assert processor.reindexed == [processor.records["p1"]]
+        assert "Edited after the sync" in await _body(await connector.stream_record(processor.records["p1"]))
+
+    def test_the_kept_content_is_bounded_by_size(self, connector: TaskadeConnector, monkeypatch) -> None:
+        from app.connectors.sources.taskade import connector as module
+
+        monkeypatch.setattr(module, "_CACHE_TOTAL_BYTES", 10)
+        connector._remember("a", "r1", "12345")
+        connector._remember("b", "r2", "12345")
+        connector._remember("c", "r3", "12345")
+        assert list(connector._content_cache) == ["b", "c"] and connector._cache_bytes == 10
+        connector._remember("b", "r4", "123")
+        assert list(connector._content_cache) == ["c", "b"] and connector._cache_bytes == 8
 
 
 class TestConnectionChecks:
