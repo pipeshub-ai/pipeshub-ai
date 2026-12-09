@@ -35,6 +35,8 @@ def keep_placeholder(
     error: BaseException,
     stored: Any | None,  # noqa: ANN401 - the stored record, any record type
     read_again: list[str] | None,
+    *,
+    scoped_missing: bool | None = None,
 ) -> bool:
     """Whether to store the link with the placeholder values the mail gives (no name, no size, a generic type).
 
@@ -44,11 +46,14 @@ def keep_placeholder(
     placeholder values would replace its name, type and size and leave its indexed content under a record that can
     no longer be indexed. After a failure that passes, the link is not stored either: it is added to `read_again`,
     so the caller reads the mail again on the next sync, which stores the record, or replaces a placeholder an
-    earlier sync left.
+    earlier sync left. `scoped_missing` says no record exists under the link's own id when `stored` is a record
+    kept under an older id: that record is kept, and the mail is still read again so it moves to the link's id.
     """
     passed = lookup_passed_failure(error)
     is_placeholder = stored is not None and getattr(stored, "record_name", None) == PLACEHOLDER_NAME
-    if passed and read_again is not None and (stored is None or is_placeholder):
+    if scoped_missing is None:
+        scoped_missing = stored is None
+    if passed and read_again is not None and (scoped_missing or is_placeholder):
         read_again.append(drive_file_id)
     summary = http_error_summary(error)
     if stored is not None:

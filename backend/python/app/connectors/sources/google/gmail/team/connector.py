@@ -982,7 +982,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                 stored = [r for r in (existing_record, *older) if r is not None]
                 if not keep_placeholder(
                     self.logger, drive_file_id, message_id, drive_lookup_error, stored[0] if stored else None,
-                    read_again,
+                    read_again, scoped_missing=existing_record is None,
                 ):
                     if stored:
                         # Not written, so a full sync in progress would unlink them afterwards.

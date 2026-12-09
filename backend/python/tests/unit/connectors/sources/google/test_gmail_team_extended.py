@@ -1319,7 +1319,8 @@ class TestUnreadableDriveLink:
             "user@ex.com", "msg-1", dict(link), [], "user@ex.com:OTHERS", read_again) is None
         processor.on_record_deleted.assert_not_awaited()
         processor.note_kept_records.assert_called_once_with(connector.connector_id, ["rec-old"])
-        assert read_again == []
+        # Nothing is stored under the scoped id yet, so the mail is read again: an incremental sync would not.
+        assert read_again == ["drive-123"]
         self._drive_answering(mock_gc, metadata={"id": "drive-123", "name": "Q3 plan.pdf",
                                                  "mimeType": "application/pdf", "size": "41107"})
         moved = await connector._process_gmail_attachment(
