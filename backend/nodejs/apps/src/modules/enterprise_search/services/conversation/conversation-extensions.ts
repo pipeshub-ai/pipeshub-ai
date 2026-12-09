@@ -1,5 +1,6 @@
 import { RequestHandler, Router } from 'express';
 import { Container } from 'inversify';
+import type { SessionRoleLookup } from '../../../agent-harness/ports/session-roles';
 import { z, ZodRawShape } from 'zod';
 import { AuthenticatedUserRequest } from '../../../../libs/middlewares/types';
 import { Logger } from '../../../../libs/services/logger.service';
@@ -300,6 +301,11 @@ export interface ConversationRouteExtension {
     container: Container,
     appConfig: AppConfig,
   ): RequestHandler | undefined;
+  /**
+   * The participants' roles the turn routes' role guards read, when the build's access is more than the
+   * conversation's direct shares (a team's role, say); undefined (the default) reads the stored shares.
+   */
+  sessionRoles(container: Container): SessionRoleLookup | undefined;
 }
 
 /**
@@ -423,6 +429,7 @@ const defaults = (): ConversationExtensions => ({
     requestFields: () => ({}),
     mountNotificationRoutes: () => undefined,
     createAgent: () => undefined,
+    sessionRoles: () => undefined,
   },
   projects: { settings: () => undefined },
   lifecycle: {
