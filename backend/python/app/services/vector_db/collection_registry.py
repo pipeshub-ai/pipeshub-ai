@@ -75,6 +75,8 @@ LivenessProbe = Callable[[DeleteContext, str], Awaitable[bool]]
 
 _FLIGHT_GENERATION_RETRIES = 3
 _SECOND_RESET_ATTEMPTS = 3
+# Rewrites of a collection's label after a later relabel moved its epoch, while further relabels keep moving it.
+_LABEL_REPAIR_ATTEMPTS = 3
 _SECOND_RESET_WAITS = (0.2, 1.0)
 _FENCE_FIELDS = frozenset({CONTENT_REV_FIELD, EMBED_KEY_FIELD})
 # After a payload index could not be made, how long a collection waits before it is tried again: doubled on each
@@ -628,11 +630,19 @@ class CollectionRegistry:
         if relabel:
             await epochs.confirm_reset(ticket)
         token, model = await epochs.current_with_model(name)
-        if token != ticket.token and model is not None and not same_embedder(model, ctx.embedding_model):
-            # A relabel for another model moved the epoch after this one: whatever order the two records landed in,
-            # the label is the model of the current epoch, so it is written again and this writer is refused.
+        if token == ticket.token or model is None or same_embedder(model, ctx.embedding_model):
+            return
+        # A relabel for another model moved the epoch after this one: whatever order the two records landed in, the
+        # label is the model of the current epoch, so it is written again and this writer is refused. The write is
+        # kept only if the epoch it was read from is still current afterwards: a relabel after that read records its
+        # own model after it moves the epoch, so after this write; one before it is read again here.
+        for _ in range(_LABEL_REPAIR_ATTEMPTS):
             await self._manifest_store.record(self._manifest_entry(name, ctx, embedding_size, model))
-            raise EmbedderMismatchError(name)
+            now, now_model = await epochs.current_with_model(name)
+            if now == token or now_model is None:  # still current, or a drop moved it (it forgets the entry itself)
+                break
+            token, model = now, now_model
+        raise EmbedderMismatchError(name)
 
     def _manifest_entry(self, name: str, ctx: RecordContext, embedding_size: int, model: str | None) -> ManagedCollection:
         return ManagedCollection(

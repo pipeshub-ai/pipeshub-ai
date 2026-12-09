@@ -826,3 +826,47 @@ async def test_two_relabels_that_overlap_leave_the_label_of_the_epoch_that_is_cu
         await registry._record_in_manifest(RECORDS, RecordContext(org_id=ORG, embedding_model=M3), 4)
     assert await store._guard._pins.epochs.bound_model(RECORDS) == small
     assert (await manifest.get(RECORDS, fresh=True)).embedding_model == small
+
+
+@pytest.mark.asyncio
+async def test_a_label_rewritten_from_an_epoch_that_moved_again_ends_naming_the_current_one() -> None:
+    """A relabels to bge-m3; B relabels to bge-large after A's record, so A writes B's model back; C relabels to bge-m3
+    again between A's read of B's epoch and that write. The label must end naming C's model, the current epoch's."""
+    from app.services.vector_db.embedder_fingerprint import EmbedderMismatchError
+    from app.services.vector_db.strategy import RecordContext
+    from tests.unit.services.vector_db.test_collection_registry import _make_registry
+
+    db = _FakeDb()
+    store = _store(db, FP32)
+    registry = _make_registry(vector_db_service=db, config_service=store._guard._pins._config)
+    await registry._record_in_manifest(RECORDS, RecordContext(org_id=ORG, embedding_model="BAAI/bge-small-en-v1.5"), 4)
+
+    manifest = registry._manifest_store
+    record = manifest.record
+    state = {"calls": 0, "inside": False}
+
+    async def relabel(model: str) -> None:
+        state["inside"] = True
+        try:
+            await registry._record_in_manifest(RECORDS, RecordContext(org_id=ORG, embedding_model=model), 4)
+        finally:
+            state["inside"] = False
+
+    async def interleaved(entry) -> None:
+        if state["inside"]:
+            return await record(entry)
+        state["calls"] += 1
+        if state["calls"] == 1:  # A names bge-m3, then B relabels to bge-large
+            await record(entry)
+            return await relabel(LARGE)
+        if state["calls"] == 2:  # A is about to write back bge-large, read from B's epoch: C relabels to bge-m3 first
+            await relabel(M3)
+        return await record(entry)
+
+    manifest.record = interleaved
+    with pytest.raises(EmbedderMismatchError):
+        await registry._record_in_manifest(RECORDS, RecordContext(org_id=ORG, embedding_model=M3), 4)
+    manifest.record = record
+    assert state["calls"] >= 2
+    assert await store._guard._pins.epochs.bound_model(RECORDS) == M3
+    assert (await manifest.get(RECORDS, fresh=True)).embedding_model == M3, "the label names a model the current epoch is not bound to"

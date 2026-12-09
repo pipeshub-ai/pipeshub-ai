@@ -277,7 +277,7 @@ class FakeVectorDBService(IVectorDBService):
 def _make_config_service():
     store: dict = {}
 
-    async def get_config(key, default=None, raise_on_error=False):
+    async def get_config(key, default=None, raise_on_error=False, **_):  # use_cache, keep_in_cache: no cache here
         return store.get(key, default)
 
     async def set_config(key, value, **_):  # ttl_seconds, keep_in_cache: no expiry and no cache here
