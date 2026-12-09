@@ -1,7 +1,8 @@
 'use client';
 
 import useSWR from 'swr';
-import { SWR_NS, SWR_POLICY } from '@/lib/api/swr-cache';
+import { SWR_NS } from '@/lib/api/swr-cache';
+import { LICENSE_NOTICE_POLICY } from '@/app/components/license-notices/use-license-notice';
 import { useEnterprisePrompt } from '@/lib/hooks/use-enterprise-prompt';
 import { LicenseApi } from './api';
 import type { LicenseStatusView } from './types';
@@ -31,9 +32,10 @@ const LICENSE_STATUS_KEY = [SWR_NS.licenseStatus] as const;
 
 const fetchPlan = async (): Promise<CurrentPlan> => planOf(await LicenseApi.getStatus({ quiet: true }));
 
-// Read again every 5 minutes, as often as the server checks the license: a key ends or starts on its own
-// dates, and a failed read is tried again.
-const PLAN_POLICY = { ...SWR_POLICY.list5m, refreshInterval: 300_000 };
+// Read again every 5 minutes, as the license notice is (its short dedupe window lets every tick fetch): a key
+// ends or starts on its own dates. The poll stops while the last read failed, so a failed read is retried
+// with SWR's backoff instead.
+const PLAN_POLICY = { ...LICENSE_NOTICE_POLICY, shouldRetryOnError: true };
 
 /**
  * For admins (the license status is theirs only): undefined until known, and while it can't be read, so
@@ -41,8 +43,9 @@ const PLAN_POLICY = { ...SWR_POLICY.list5m, refreshInterval: 300_000 };
  */
 export function useCurrentPlan(): CurrentPlan | undefined {
   const isAdmin = useEnterprisePrompt();
-  const { data } = useSWR(isAdmin ? LICENSE_STATUS_KEY : null, fetchPlan, PLAN_POLICY);
-  return data;
+  const { data, error } = useSWR(isAdmin ? LICENSE_STATUS_KEY : null, fetchPlan, PLAN_POLICY);
+  // A failed refresh keeps the last answer in `data`: it may no longer be true, so it is not shown.
+  return error ? undefined : data;
 }
 
 /** The translation key of `plan`'s name: the edition's, or the license type's for Pro and its trial and development keys. */
