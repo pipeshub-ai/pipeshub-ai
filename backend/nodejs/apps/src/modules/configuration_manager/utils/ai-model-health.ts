@@ -14,6 +14,8 @@ export interface HealthCheckFlags {
   isDefault: boolean;
   contextLength?: number | null;
   becomesActive?: boolean;
+  /** The admin's mark that the model runs on this network: a Private AI mode refuses a model checked without it. */
+  locality?: 'local';
 }
 
 /**

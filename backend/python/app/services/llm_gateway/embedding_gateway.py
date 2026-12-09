@@ -171,6 +171,17 @@ class EmbeddingGateway:
             f"the embedding provider asks for {wait:.0f}s, more than a call may wait", retry_after=wait,
         )
 
+    def hand_back_throttle(self, exc: BaseException) -> EmbeddingRateLimited | None:
+        """For a request that will not be sent again by its caller: the error that hands a throttle's wait to the
+        caller, or None when ``exc`` is not a throttle that said how long to wait. It reads the failure only and spends
+        no retry-budget token, because nothing is retried."""
+        wait = retry_after_of(exc) or 0.0
+        if wait <= 0 or self.retry_kind(exc) is not RetryKind.THROTTLE:
+            return None
+        return EmbeddingRateLimited(
+            f"the embedding provider asks for {wait:.0f}s, more than a call may wait", retry_after=wait,
+        )
+
     def note_success(self) -> None:
         self._retry_budget.refund()
 
@@ -178,6 +189,10 @@ class EmbeddingGateway:
     def _dimension_key(embeddings: Embeddings) -> str | None:
         """What a model's vector size depends on: its class, model, endpoint, credential and requested dimensions. None
         (never cached) for a model that does not name itself, so two different models cannot share a size."""
+        # The rate-limit wrapper names neither the class nor the credentials: look at the client beneath it.
+        from app.services.llm_gateway.embed_rate import unwrap_embeddings
+
+        embeddings = unwrap_embeddings(embeddings)  # type: ignore[assignment]
         key = provider_key(embeddings)
         if ":?" in key:
             return None

@@ -38,6 +38,7 @@ from app.services.paid_cache.orphan import RecordGone, RecordHandBack, current_g
 from app.services.paid_cache.run import current_run
 from app.services.parsing.interface import (
     DOCLING_UNAVAILABLE_REASON,
+    DRAIN_MARK_HEADER,
     STORED_ROWS_PART,
     ParseErrorCode,
     ParseResult,
@@ -275,6 +276,11 @@ class ParsingClient(BaseServiceClient):
                     record_budget * PARSE_SHARE_OF_RECORD_BUDGET,
                 ),
                 org_id=org_id,
+                # A parse the service cut by stopping is sent again once, to a pod that is not stopping. Each send opens
+                # its own connection (HTTP/1.1, which allows the header), so a re-send within the call is not pinned to
+                # the pod that has just refused or is stopping.
+                extra_headers={"Connection": "close"},
+                resend_when_marked=DRAIN_MARK_HEADER,
             )
         except ServiceBackpressureError as exc:
             raise ParsingClientError(

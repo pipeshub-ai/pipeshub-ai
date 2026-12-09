@@ -3,7 +3,7 @@ import contextlib
 import contextvars
 import functools
 import uuid
-from collections.abc import AsyncIterator, Collection, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import PurePosixPath
@@ -56,6 +56,14 @@ from app.connectors.core.base.data_processor.record_organizations import (
     link_record_organization,
 )
 from app.connectors.core.base.data_processor.record_people import link_record_people
+from app.connectors.core.base.data_processor.source_accounts import (
+    ACCOUNTS,
+    NOT_SOURCE_ACCOUNTS,
+    SourceAccountGraph,
+    SourceAccounts,
+    grant_fence,
+    graph_mode_key,
+)
 from app.connectors.core.base.data_processor.storage_cleanup import StorageCleanupHelper
 from app.connectors.core.base.data_processor.system_files import (
     is_office_lock_file,
@@ -747,6 +755,70 @@ class DataSourceEntitiesProcessor:
         self._storage_cleanup: StorageCleanupHelper | None = None
         # Per connector, the nodes its running full sync has written so far.
         self._full_sync_runs: dict[str, FullSyncSeen] = {}
+        self._source_accounts: dict[str, SourceAccounts] = {}
+        self._account_graphs: dict[str, SourceAccountGraph | None] = {}
+
+    def source_accounts(self, connector_id: str, *, deleted_users: Callable[[], Awaitable[dict[str, str]]] | None = None) -> SourceAccounts:
+        """Which source account holds each address this connector's users were linked by (see SourceAccounts). A
+        connector whose source lists deleted accounts passes ``deleted_users`` (read once per connector)."""
+        accounts = self._source_accounts.get(connector_id)
+        if accounts is None:
+            accounts = self._source_accounts[connector_id] = SourceAccounts(
+                self, connector_id, self.config_service, self.logger
+            )
+        if deleted_users is not None:
+            accounts.deleted_users = deleted_users
+        return accounts
+
+    async def _account_graph(self, connector_id: str | None) -> SourceAccountGraph | None:
+        """The connector's accounts as SourceAccount nodes when its setting (``graph_mode_key``) turns that on; None (off,
+        the default) leaves every write as it was. Read once per process; an unreadable setting reads as off and is read
+        again on the next call, so a write is never made in a mode nobody chose."""
+        if not connector_id:
+            return None
+        if connector_id not in self._account_graphs:
+            try:
+                value = await self.config_service.get_config(graph_mode_key(connector_id), use_cache=False, raise_on_error=True)
+            except Exception as e:
+                self.logger.warning(f"Could not read the source-account mode of connector {connector_id}; writing as before: {e}")
+                return None
+            enabled = isinstance(value, dict) and value.get("enabled") is True
+            self._account_graphs[connector_id] = SourceAccountGraph(connector_id, self.org_id, self.logger) if enabled else None
+        return self._account_graphs[connector_id]
+
+    async def holds_source_account(self, connector_id: str, source_user_id: str) -> bool:
+        """Whether the connector keeps its accounts in the graph and has stored this one: a grant naming it by id is then written on it,
+        with or without a PipesHub user linked to it. A failed read raises."""
+        graph = await self._account_graph(connector_id)
+        if graph is None:
+            return False
+        async with self.data_store_provider.transaction() as tx_store:
+            return await graph.principal(tx_store, source_user_id) is not None
+
+    async def _account_principal(
+        self, tx_store: TransactionStore, connector_id: str | None, source_id: str | None
+    ) -> tuple[str, str] | None:
+        """The SourceAccount a grant naming the account ``source_id`` is written on; None to resolve it as before."""
+        graph = await self._account_graph(connector_id) if source_id else None
+        return await graph.principal(tx_store, source_id) if graph else None
+
+    async def _holds_address(self, connector_id: str | None, email: str, source_id: str | None, user_id: str) -> bool:
+        """Whether a grant naming ``email`` (and the source account ``source_id``, when the source named one) may be
+        written for the PipesHub user ``user_id``. A re-used address takes only grants naming the account that holds
+        it now; one naming only the address cannot be told apart from the earlier account's. An unreadable saved
+        state raises, so nothing is written unchecked."""
+        if not connector_id:
+            return True
+        accounts = self.source_accounts(connector_id)
+        await accounts.ensure_loaded([email])
+        if accounts.admits(email, source_id):
+            return True
+        self.logger.info(
+            "Skipped a grant on connector %s to user %s: its address belonged to another account (re-used, or a "
+            "deleted account still listed with it), and the grant does not name the account that holds it now",
+            connector_id, user_id,
+        )
+        return False
 
     # ==================== Full sync: what the sync saw ====================
     #
@@ -820,7 +892,8 @@ class DataSourceEntitiesProcessor:
         try:
             # A reindex's block must be able to roll back whole when its stamp check fails.
             options = {"explicit": True} if stamp is not None else {} if explicit is None else {"explicit": explicit}
-            async with self.data_store_provider.transaction(**options) as tx_store:
+            # Grants are judged and written inside: an address's change of hands waits for it (GrantFence).
+            async with grant_fence().shared(), self.data_store_provider.transaction(**options) as tx_store:
                 yield tx_store
                 if stamp is not None:
                     await stamp.check(tx_store)
@@ -3115,8 +3188,13 @@ class DataSourceEntitiesProcessor:
             from_collection = None
 
             if permission.entity_type == EntityType.USER.value:
-                if permission.email:
-                    resolved = await self._resolve_principal(permission.email, tx_store)
+                account = await self._account_principal(tx_store, record.connector_id, permission.external_id)
+                if account:
+                    from_id, from_collection = account
+                elif permission.email:
+                    resolved = await self._resolve_principal(
+                        permission.email, tx_store, account=(record.connector_id, permission.external_id)
+                    )
                     if resolved:
                         from_id, from_collection = resolved
                 elif permission.external_id:
@@ -3197,7 +3275,8 @@ class DataSourceEntitiesProcessor:
             await tx_store.batch_create_edges(edges, collection=CollectionNames.PERMISSION.value)
 
     async def _resolve_principal(
-        self, email: str, tx_store: TransactionStore, create_if_missing: bool = True
+        self, email: str, tx_store: TransactionStore, create_if_missing: bool = True,
+        *, account: tuple[str | None, str | None] | None = None,
     ) -> tuple[str, str] | None:
         """
         Resolve an email to the graph principal a permission edge can originate from,
@@ -3225,6 +3304,10 @@ class DataSourceEntitiesProcessor:
         than before for members, and at most two extra queries for an external
         collaborator — which is the only case that reaches past the first branch.
 
+        ``account`` is ``(connector_id, source id the grant names)`` for a grant from a connector: a user whose
+        address that connector saw pass to another account is resolved only when the grant names the current one
+        (``_holds_address``); otherwise None, and no Person stands in.
+
         None means the email has no principal. A lookup that fails raises instead:
         every caller writes the principals it is given, several by replacing what was
         there, so "could not be read" answered as None took a grant or a membership
@@ -3232,6 +3315,8 @@ class DataSourceEntitiesProcessor:
         """
         user = await tx_store.get_user_by_email(email, raise_on_error=True, org_id=self.org_id)
         if user:
+            if account and not await self._holds_address(account[0], email, account[1], user.id):
+                return None
             return (user.id, CollectionNames.USERS.value)
 
         person = await tx_store.get_person_by_email(email, self.org_id, raise_on_error=True)
@@ -6188,6 +6273,9 @@ class DataSourceEntitiesProcessor:
                         record_group.access_only = bool(existing_record_group.access_only or record_group.access_only)
                         if id(record_group) in gated_groups:
                             record_group.access_rule = existing_record_group.access_rule
+                            # The kept grants were written for the kept model: a group granted to fewer people
+                            # than its subtree must not start opening that subtree.
+                            record_group.permission_model = existing_record_group.permission_model
                         self.logger.debug(f"Updating existing record group with id: {record_group.id}")
                         # Ensure update timestamp is fresh for the edge
                         record_group.updated_at = get_epoch_timestamp_in_ms()
@@ -6401,9 +6489,14 @@ class DataSourceEntitiesProcessor:
                         from_collection = None
 
                         if permission.entity_type == EntityType.USER:
-                            resolved = None
-                            if permission.email:
-                                resolved = await self._resolve_principal(permission.email, tx_store)
+                            resolved = await self._account_principal(
+                                tx_store, record_group.connector_id, permission.external_id
+                            )
+                            if not resolved and permission.email:
+                                resolved = await self._resolve_principal(
+                                    permission.email, tx_store,
+                                    account=(record_group.connector_id, permission.external_id),
+                                )
 
                             if resolved:
                                 from_id, from_collection = resolved
@@ -6603,13 +6696,41 @@ class DataSourceEntitiesProcessor:
             users = [u for u in users if not await self.skips_permission_writes(u.connector_id)]
             if not users:
                 return
+            directory = users[0].app_name not in NOT_SOURCE_ACCOUNTS
+            graph = await self._account_graph(users[0].connector_id) if directory else None
 
-            async with self.data_store_provider.transaction() as tx_store:
-                await tx_store.batch_upsert_app_users(users, self.org_id)
+            async def link() -> None:
+                async with self.data_store_provider.transaction() as tx_store:
+                    await tx_store.batch_upsert_app_users(users, self.org_id)
+                    if graph:
+                        await graph.upsert(tx_store, users)
+
+            if not directory:
+                await link()
+            elif not await self.source_accounts(users[0].connector_id).before_link(users, write=link):
+                # Raised, not returned: a caller taking the call as done would move its checkpoint past these users.
+                raise RuntimeError(
+                    f"the stored users of connector {users[0].connector_id} could not be read; nobody is linked")
+            if graph:
+                await self._access_changed([users[0].connector_id])
 
         except Exception as e:
             self._log_failure(f"Transaction on_new_users failed: {str(e)}", e)
             raise e
+
+    async def withdraw_reported_unusable(self, connector_id: str, source_ids: set[str]) -> None:
+        """Withdraw the stored links of the accounts the source reported unusable (disabled, suspended, invited) on the
+        rows it returned. That is stated, not inferred from absence, so it holds when the listing was cut short too. A
+        failure is logged and tried again next sync, as it must not stop the rewrites that follow."""
+        if not source_ids:
+            return
+        try:
+            gone = [u for u in await self.get_app_user_links(connector_id) if u.source_user_id in source_ids]
+            if gone:
+                await self.withdraw_app_user_access(connector_id, gone)
+        except Exception as e:
+            self.logger.error(f"Withdrawing accounts connector {connector_id} reported unusable failed; tried again "
+                              f"next sync: {e}", exc_info=True)
 
     @retry_on_deadlock()
     async def withdraw_app_user_access(
@@ -6622,7 +6743,12 @@ class DataSourceEntitiesProcessor:
         The connector then writes them again for a user it lists again."""
         if await self.skips_permission_writes(connector_id):
             return
-        async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
+        if users and getattr(users[0], "app_name", None) not in NOT_SOURCE_ACCOUNTS:
+            await self.source_accounts(connector_id).note_withdrawn(users)
+        graph = await self._account_graph(connector_id)
+        # the SourceAccount writer reads and writes the connector's accounts under the lock the user listing holds
+        lock = self.source_accounts(connector_id).lock if graph else contextlib.nullcontext()
+        async with lock, self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
             for user_id in {u.id for u in users if u.id}:
                 # Grants first: where each statement commits alone (Neo4j without explicit transactions), a
                 # failure in between leaves a linked user short of grants until the retry, never grants
@@ -6634,6 +6760,8 @@ class DataSourceEntitiesProcessor:
                     connector_id, CollectionNames.APPS.value,
                     CollectionNames.USER_APP_RELATION.value,
                 )
+            if graph:
+                await graph.withdraw(tx_store, users)
         self.logger.info(f"Withdrew connector {connector_id} from {len(users)} user(s) no longer eligible at the source")
 
     @retry_on_deadlock()
@@ -6662,7 +6790,9 @@ class DataSourceEntitiesProcessor:
         read blocks making a link, never removing one. A link for this connector held by someone other
         than the current authenticator (it was authenticated again by another user, or by one who no
         longer exists) is removed on any Presence; a failed read of that user changes nothing.
-        Instances written before ``authenticatedBy`` existed fall back to the creator."""
+        An account the connector's source-account graph holds is linked as that account, whatever the
+        address says: signing the connector in as it shows the user holds it, also where two accounts
+        share the address. Instances written before ``authenticatedBy`` existed fall back to the creator."""
         if await self.skips_permission_writes(connector_id):
             return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED)
         marker: list[str] = []
@@ -6681,11 +6811,16 @@ class DataSourceEntitiesProcessor:
             # overwriting what another writer recorded meanwhile.
             await add_listed_authenticator(self.config_service, self.logger, connector_id, authenticator_key)
 
-        async with self.data_store_provider.transaction() as tx_store:
+        graph = (
+            await self._account_graph(connector_id)
+            if app_name is not None and app_name not in NOT_SOURCE_ACCOUNTS else None
+        )
+        lock = self.source_accounts(connector_id).lock if graph else contextlib.nullcontext()
+        async with lock, self.data_store_provider.transaction() as tx_store:
             result = await self._decide_authenticator_link(
                 tx_store, connector_id, created_by, email, source_user_id, app_name,
                 presence=presence, listing=listing, marker=marker, may_create=marker_read,
-                record_listed=record_listed,
+                record_listed=record_listed, graph=graph,
             )
 
         if result.linked_key and await self._listed_since(connector_id, result.linked_key):
@@ -6731,6 +6866,7 @@ class DataSourceEntitiesProcessor:
         marker: list[str],
         may_create: bool,
         record_listed: "Callable[[str], Awaitable[None]] | None",
+        graph: SourceAccountGraph | None = None,
     ) -> AuthenticatorLinkResult:
         """Apply the link decision inside the open transaction."""
         unchanged = AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED)
@@ -6768,6 +6904,27 @@ class DataSourceEntitiesProcessor:
                 await record_listed(authenticator_key)
             removed = await tx_store.remove_authenticated_as(connector_id)
             return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED if removed else AuthenticatorLink.UNCHANGED)
+
+        source_account = graph.node_id(source_user_id) if graph else None
+        if source_account and email and may_create:
+            # Signing the connector in as the account shows the user holds it, whatever the address says: linked even
+            # where two accounts share the address and the directory links neither.
+            if not await graph.stored(tx_store, [source_account]):
+                await graph.upsert(tx_store, [AppUser(
+                    app_name=app_name, connector_id=connector_id, source_user_id=source_user_id,
+                    email=email, full_name=email, org_id=self.org_id,
+                )], state="unlisted")
+            already = any(
+                link.get("connectorId") == connector_id and link.get("_to") == f"{ACCOUNTS}/{source_account}"
+                for link in await authenticator_links()
+            )
+            await tx_store.upsert_authenticated_as(
+                authenticator_key, source_account, connector_id, self.org_id, target_collection=ACCOUNTS,
+            )
+            if already:
+                return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED, linked_key=authenticator_key)
+            self.logger.info(f"Connector {connector_id}: user {authenticated_by} authenticated as source account {source_account}")
+            return AuthenticatorLinkResult(AuthenticatorLink.LINKED, authenticated_by, email, linked_key=authenticator_key)
 
         authenticator_email = (authenticator.get("email") or "").strip().lower()
         if email and authenticator_email == email.strip().lower():
@@ -7058,9 +7215,11 @@ class DataSourceEntitiesProcessor:
         to_collection = CollectionNames.GROUPS.value
 
         for member in members:
-            resolved = None
-            if member.email:
-                resolved = await self._resolve_principal(member.email, tx_store)
+            resolved = await self._account_principal(tx_store, user_group.connector_id, member.source_user_id)
+            if not resolved and member.email:
+                resolved = await self._resolve_principal(
+                    member.email, tx_store, account=(user_group.connector_id, member.source_user_id)
+                )
 
             if not resolved:
                 self.logger.warning(f"Could not resolve principal for email {member.email} for UserGroup permission.")
@@ -7138,11 +7297,21 @@ class DataSourceEntitiesProcessor:
                     to_collection = CollectionNames.ROLES.value
 
                     for member in members:
+                        account = await self._account_principal(tx_store, role.connector_id, member.source_user_id)
+                        if account:
+                            role_permissions.append(Permission(
+                                external_id=member.id, email=member.email, type=PermissionType.READ, entity_type=EntityType.USER,
+                            ).to_arango_permission(*account, to_id, to_collection))
+                            continue
                         user = None
                         if member.email:
                             # Find the user's internal DB ID. A read that fails is raised:
                             # answered as "no such user", the rewrite below dropped the member.
                             user = await tx_store.get_user_by_email(member.email, raise_on_error=True, org_id=self.org_id)
+                            if user and not await self._holds_address(
+                                role.connector_id, member.email, member.source_user_id, user.id
+                            ):
+                                continue
 
                         if not user:
                             self.logger.warning(f"Could not find user with email {member.email} for AppRole permission.")
@@ -7360,7 +7529,7 @@ class DataSourceEntitiesProcessor:
         failed read raises."""
         async with self.data_store_provider.transaction() as tx_store:
             links = await tx_store.get_app_user_links(self.org_id, connector_id)
-        return [SimpleNamespace(id=link["id"], source_user_id=link["sourceUserId"]) for link in links]
+        return [SimpleNamespace(id=link["id"], source_user_id=link["sourceUserId"], email=link.get("email")) for link in links]
 
     async def get_all_user_groups(self, connector_id: str, *, raise_on_error: bool = False) -> list[AppUserGroup]:
         async with self.data_store_provider.transaction() as tx_store:
@@ -7681,7 +7850,11 @@ class DataSourceEntitiesProcessor:
             # A user or group that could not be read is not one that is not there:
             # returning False on a failed read would leave the user in the group.
             user = await tx_store.get_user_by_email(user_email, raise_on_error=True, org_id=self.org_id)
-            if not user:
+            # With the connector's accounts in the graph, the membership may sit on the account that holds the address.
+            graph = await self._account_graph(connector_id)
+            members = [(user.id, CollectionNames.USERS.value)] if user else []
+            members += [(k, ACCOUNTS) for k in (await graph.holding(tx_store, user_email) if graph else [])]
+            if not members:
                 self.logger.warning(
                     f"Cannot remove member from group {external_group_id}: "
                     f"User with email {user_email} not found in database"
@@ -7703,12 +7876,8 @@ class DataSourceEntitiesProcessor:
             # Not delete_edge: ArangoDB's answers False when the delete fails, the
             # same answer as "was not a member".
             deleted = await tx_store.batch_delete_edges(
-                [{
-                    "from_id": user.id,
-                    "from_collection": CollectionNames.USERS.value,
-                    "to_id": user_group.id,
-                    "to_collection": CollectionNames.GROUPS.value,
-                }],
+                [{"from_id": key, "from_collection": coll, "to_id": user_group.id, "to_collection": CollectionNames.GROUPS.value}
+                 for key, coll in members],
                 collection=CollectionNames.PERMISSION.value,
             )
 
@@ -7741,7 +7910,8 @@ class DataSourceEntitiesProcessor:
         people: list[str] = []
         try:
             # a webhook event outside any sync: nothing else moves the viewer-scope version for this grant
-            async with self._drop_access_after({connector_id}), self._people_changed_after(people), self.data_store_provider.transaction() as tx_store:
+            async with self._drop_access_after({connector_id}), self._people_changed_after(people), grant_fence().shared(), \
+                    self.data_store_provider.transaction() as tx_store:
                 # 1. Look up the user by email
                 user = await tx_store.get_user_by_email(user_email, org_id=self.org_id)
                 if not user:
@@ -7749,6 +7919,8 @@ class DataSourceEntitiesProcessor:
                         f"Cannot add member to group {external_group_id}: "
                         f"User with email {user_email} not found in database"
                     )
+                    return False
+                if not await self._holds_address(connector_id, user_email, None, user.id):
                     return False
 
                 # 2. Look up the user group by external ID
@@ -7908,6 +8080,12 @@ class DataSourceEntitiesProcessor:
                 if external_id in run.groups_members_unsure:
                     await self._give_every_copy_all_stored_members(tx_store, group_ids, pending)
                     pending = []
+                # Recorded earlier in the sync: an address that changed hands since keeps no membership of its earlier
+                # account (the change of hands already removed it), so each member is judged again now.
+                accounts = self.source_accounts(connector_id)
+                await accounts.ensure_loaded([email for _, email in members.values() if email])
+                members = {user_id: (sid, email) for user_id, (sid, email) in members.items()
+                           if not email or accounts.admits(email, sid)}
                 changed: set[str] = set()
                 for group_id in pending:
                     # Whoever joins or leaves: what they may open changes with the group.
@@ -7924,7 +8102,8 @@ class DataSourceEntitiesProcessor:
                     await tx_store.replace_edges_to(group_id, groups, edges, CollectionNames.PERMISSION.value)
                 return group_ids, await self._member_user_ids(tx_store, changed)
 
-            group_ids, people = await self.data_store_provider.execute_in_transaction(give_members, external_id, members)
+            async with grant_fence().shared():      # judged and written with no change of hands in between
+                group_ids, people = await self.data_store_provider.execute_in_transaction(give_members, external_id, members)
             for group_id in group_ids:
                 run.add(groups, group_id)
             if people:
@@ -8645,7 +8824,7 @@ class DataSourceEntitiesProcessor:
         """Add permissions to a record."""
 
         await self.limit_if_licence_lapsed([record.connector_id])
-        async with self.data_store_provider.transaction() as tx_store:
+        async with grant_fence().shared(), self.data_store_provider.transaction() as tx_store:
             await self._handle_record_permissions(record, permissions, tx_store)
 
     @retry_on_deadlock()
@@ -8747,22 +8926,21 @@ class DataSourceEntitiesProcessor:
             # A user who could not be read is not a user who is not there: returning
             # here on a failed read would leave the permission in place unreported.
             user = await tx_store.get_user_by_email(user_email, raise_on_error=True, org_id=self.org_id)
-            if not user:
-                self.logger.warning(f"User with email {user_email} not found in database")
-                return
-
             if await self.skips_permission_writes(connector_id):
+                return
+            # With the connector's accounts in the graph, the grant may sit on the account that holds the address.
+            graph = await self._account_graph(connector_id)
+            holders = [(user.id, CollectionNames.USERS.value)] if user else []
+            holders += [(k, ACCOUNTS) for k in (await graph.holding(tx_store, user_email) if graph else [])]
+            if not holders:
+                self.logger.warning(f"User with email {user_email} not found in database")
                 return
 
             # Not delete_edge: ArangoDB's answers False when the delete fails, which
             # read here as "nothing to delete" and left the user with the permission.
             deleted = await tx_store.batch_delete_edges(
-                [{
-                    "from_id": user.id,
-                    "from_collection": CollectionNames.USERS.value,
-                    "to_id": record_id,
-                    "to_collection": CollectionNames.RECORDS.value,
-                }],
+                [{"from_id": key, "from_collection": coll, "to_id": record_id, "to_collection": CollectionNames.RECORDS.value}
+                 for key, coll in holders],
                 collection=CollectionNames.PERMISSION.value,
             )
 

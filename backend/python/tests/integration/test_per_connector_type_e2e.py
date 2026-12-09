@@ -10,11 +10,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.services.vector_db.collection_locator import VirtualRecordCollectionLocator
 from app.services.vector_db.collection_manifest import CollectionManifestStore
 from app.services.vector_db.collection_registry import CollectionRegistry
 from app.services.vector_db.membership import (
-    rewrite_or_delete_virtual_record,
+    rewrite_or_delete_virtual_record as _membership_rewrite,
+)
+from app.services.vector_db.membership import (
     sync_vector_membership,
 )
 from app.services.vector_db.models import (
@@ -29,6 +32,16 @@ from app.services.vector_db.strategy import DeleteContext, QueryContext, RecordC
 from tests.support.bound_org import bind_test_org
 from tests.support.in_memory_vector_db import InMemoryVectorDBService
 from tests.support.vector_db import make_config_service
+
+
+async def rewrite_or_delete_virtual_record(vector_db, locator, graph, vrid, logger, release_mapping=None):  # noqa: ANN201
+    """The release runs the way the pipeline wires it: the mapping row is dropped after the points."""
+
+    async def drop_row(ids):  # noqa: ANN202
+        await graph.delete_nodes(keys=ids, collection="virtualRecordToDocIdMapping")
+
+    return await _membership_rewrite(vector_db, locator, graph, vrid, logger, release_mapping or drop_row)
+
 
 pytestmark = pytest.mark.asyncio
 
@@ -181,8 +194,7 @@ class TestConnectorDeletion:
 
         pipeline = IndexingPipeline(
             logger=MagicMock(), config_service=MagicMock(),
-            graph_provider=graph, collection_registry=registry, vector_db_service=vdb,
-        )
+            graph_provider=graph, collection_registry=registry, vector_db_service=vdb, stored_content=StoredContentCleanup(MagicMock(), graph, AsyncMock()))
 
         await pipeline.purge_connector_by_virtual_record_ids(
             DeleteContext(org_id="org-1", connector_id="inst-1", connector_name="DRIVE"),
@@ -393,8 +405,7 @@ class TestConnectorDeleteEndToEnd:
             config_service=MagicMock(),
             graph_provider=graph,
             collection_registry=registry,
-            vector_db_service=vdb,
-        ), graph
+            vector_db_service=vdb, stored_content=StoredContentCleanup(MagicMock(), graph, AsyncMock())), graph
 
     async def test_a_shared_vrid_is_purged_from_the_deleted_connectors_collection(self):
         """Drive is deleted; Slack still has a record for the same content.

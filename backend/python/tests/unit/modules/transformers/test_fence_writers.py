@@ -400,7 +400,7 @@ async def test_the_entity_index_carries_a_payload_index_on_the_epoch_tag() -> No
     store = object.__new__(EntityVectorStore)
     store.logger = logging.getLogger("epoch-index")
     store.vector_db_service = AsyncMock()
-    store._index_ensures, store._drops = {}, 0
+    store._index_ensures, store._drops, store._pending_placement = {}, 0, {}
     await store._ensure_payload_indexes("entities")
     assert EMBED_EPOCH_FIELD in [c.kwargs["field_name"] for c in store.vector_db_service.create_index.await_args_list]
 

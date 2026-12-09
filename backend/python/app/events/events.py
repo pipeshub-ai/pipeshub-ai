@@ -7,7 +7,7 @@ import logging
 import os
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from bs4 import BeautifulSoup
 
@@ -124,7 +124,12 @@ from app.modules.pipeline.ingress import StageIngress
 from app.modules.transformers.pipeline import IndexingPipeline
 from app.modules.transformers.sink_orchestrator import SinkOrchestrator
 from app.modules.transformers.transformer import ENRICHMENT_DEFERRED, ENRICHMENT_FOLLOWS
-from app.services.base_client import ServiceUnavailableError
+from app.services.base_client import (
+    ServiceUnavailableError,
+    drained_error,
+    found_no_listener,
+    is_drained,
+)
 from app.services.cache.invalidation_hooks import notify_record_indexed
 from app.services.docling.client import (
     MAX_PAGES_ENV,
@@ -149,12 +154,18 @@ from app.services.messaging.config import (
     PipelineEventData,
     messaging_env,
 )
+from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
 from app.services.messaging.precision_flip import PrecisionFlip
 from app.services.paid_cache.access import abandon_run, complete_run, start_run
 from app.services.paid_cache.run import current_run as current_paid_run
 from app.services.paid_cache.run import refresh_requested
 from app.services.parsing.client import ParsingClient
-from app.services.parsing.interface import ParserProvider, UnsupportedFormatError
+from app.services.parsing.handback import ParseDrained
+from app.services.parsing.interface import (
+    ParseResult,
+    ParserProvider,
+    UnsupportedFormatError,
+)
 from app.services.parsing.text_fallback import (
     INDEXING_NOTE_KEY,
     is_clearable_parse_note,
@@ -167,6 +178,9 @@ from app.services.parsing.wait_reason import (
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
 from app.services.resource_governor import reader_tier
+from app.services.resource_governor.shape_estimate import is_text_reader
+from app.services.resource_governor.shape_scan import scan_spool
+from app.services.resource_governor.shape_scan import wanted as shape_scan_wanted
 from app.services.vector_db.filters import OrgRequired, org_for_filter
 from app.services.vector_db.strategies.single import SingleCollectionStrategy
 from app.services.vector_db.strategy import (
@@ -179,6 +193,7 @@ from app.utils.cpu_offload import offload_if_large
 from app.utils.error_class import log_failure
 from app.utils.file_signatures import SIGNATURE_BYTES, match_metadata_file_signature
 from app.utils.indexing_timing import note, stage
+from app.utils.logging_fields import log_event
 from app.utils.spool import SpoolHandle
 from app.utils.table_row_memory import (
     PreviousRows,
@@ -195,6 +210,9 @@ from app.utils.user_errors import (
     binary_text_file,
 )
 
+if TYPE_CHECKING:
+    from app.services.distributed.interface import IRetryTracker
+
 # The readers that take a file's bytes as text, which the .log/.cfg size cap applies to.
 _TEXT_ROUTES = frozenset({Route.TXT, Route.MD, Route.MDX, Route.CODE})
 #: The readers that take a spool file by its path or as a file object, so a large file of these types is never held
@@ -202,6 +220,17 @@ _TEXT_ROUTES = frozenset({Route.TXT, Route.MD, Route.MDX, Route.CODE})
 FILE_READING_ROUTES = frozenset({Route.PDF, Route.DOCX, Route.PPTX, Route.XLSX})
 #: A first-bytes look at the start of a file for a JSON object; more than this many bytes of leading space are not skipped.
 _JSON_PROBE_BYTES = 4096
+
+
+def _reads_capped_text(dispatch: Any, code_ext: str | None) -> bool:  # noqa: ANN401 - the file dispatch, or None
+    """Whether the parse reads a .log/.cfg held to ``TEXT_LOG_MAX_BYTES`` (its own capped-text reader, or ``bound_text``
+    before a text reader) rather than the whole file."""
+    if dispatch is None:
+        return False
+    file_type = getattr(dispatch, "file_type", None)
+    if file_type is not None and file_type.prep is file_types.Prep.CAPPED_TEXT:
+        return True
+    return dispatch.route in _TEXT_ROUTES and file_types.is_bounded_text(code_ext)
 
 
 def _first_non_space_byte(path: str, chunk: int = 64 * 1024) -> bytes:
@@ -255,9 +284,6 @@ def _is_code_file(mime_type: str | None, code_ext: str | None) -> bool:
     """
     return parser_identity.is_code_file(mime_type, code_ext)
 
-
-# Storage cleanups of abandoned virtual record ids still running in the background.
-_ABANDONED_VRID_CLEANUPS: set[asyncio.Task] = set()
 
 #: Whether a PDF whose page count is not known yet stays on the copy it names until the page limit decides. Only a test turns it
 #: off, to show that the half-moved-record matrix fails without it.
@@ -359,6 +385,74 @@ class EventProcessor:
         # Pure/synchronous — only used to compare "does this duplicate resolve
         # to the same collection as the record being processed", never for I/O.
         self.collection_strategy = collection_strategy or SingleCollectionStrategy()
+        # Counts the hand-backs of parses the parsing service cut by stopping (an ``IRetryTracker``). Assigned by the
+        # indexing service once its retry tracker exists; until then, and whenever it is None, such a cut is counted.
+        self.drain_requeue_tracker: "IRetryTracker | None" = None
+
+    async def _drained_handback(
+        self, exc: BaseException, *, org_id: str, record_id: str, revision: str
+    ) -> ParseDrained | None:
+        """The uncounted hand-back for a parse cut by the parsing service stopping, or None when this revision has had
+        its ``PARSE_DRAIN_REQUEUE_LIMIT`` of them, or no tracker counts them (the cut is then counted, as any other)."""
+        tracker = self.drain_requeue_tracker
+        drained = drained_error(exc)
+        if tracker is None or drained is None:
+            return None
+        limit = messaging_env.parse_drain_requeue_limit
+        key = f"parse-drain:{org_id}:{record_id}:{revision}"
+        try:
+            count, _ = await tracker.increment_and_check(key, max(limit, 1))
+        except Exception as counter_exc:
+            # The cut is then counted as an attempt, as any other.
+            log_failure(
+                self.logger, "index.parse_drain_count_failed", counter_exc, level=logging.WARNING,
+                include_error_text=False, record_id=record_id,
+            )
+            return None
+        if count > limit:
+            log_event(self.logger, "index.parse_drain_limit_reached", level=logging.INFO, record_id=record_id, count=count)
+            return None
+        return ParseDrained(
+            "The parsing service stopped while it was parsing this file; the file is parsed again without an attempt",
+            no_pod_listening=found_no_listener(drained),
+        )
+
+    async def _parse_or_hand_back(
+        self,
+        *,
+        record_id: str,
+        org_id: str,
+        record_name: str,
+        mime_type: str,
+        extension: str,
+        file_content: bytes,
+        provider: ParserProvider,
+        file_path: str | None,
+        content_rev: str | None,
+    ) -> ParseResult:
+        """Parse through the parsing service. A parse the service cut by stopping, which the client could not send again,
+        is handed back without an attempt while the revision's limit allows (``_drained_handback``); any other error, and
+        a cut past the limit, is raised unchanged."""
+        try:
+            return await self.parsing_client.parse(
+                file_content=file_content,
+                record_name=record_name,
+                mime_type=mime_type,
+                extension=extension,
+                org_id=org_id,
+                provider=provider,
+                file_path=file_path,
+            )
+        except Exception as exc:
+            if is_drained(exc) and not isinstance(exc, RequeueWithoutAttempt):
+                # Counted per source revision: the bytes sent can be a capped copy, the same for revisions that differ
+                # only in what the cap left out.
+                handback = await self._drained_handback(
+                    exc, org_id=org_id, record_id=record_id, revision=content_rev or content_revision(bytes(file_content))
+                )
+                if handback is not None:
+                    raise handback from exc
+            raise
 
     def _indexing_pipeline(self):
         """The single owner of vector-membership writes.
@@ -738,22 +832,27 @@ class EventProcessor:
         except Exception as exc:
             self.logger.warning("Record %s: could not restore the parsing status and checksum after a same-bytes skip: %s", record_id, exc)
 
-    async def _rewrite_or_delete_vrid_vectors(self, virtual_record_id: str) -> None:
+    async def _release_abandoned_vrid(self, org_id: str, virtual_record_id: str) -> None:
+        """Release a copy this run no longer needs: its points, then its stored content, then its mapping row.
+
+        Awaited, so the release finishes before the event goes on. A failure is logged and swallowed: the copy's mapping row
+        (or the marker the release wrote) stays for the orphan sweep, which retries it."""
         if not virtual_record_id or not isinstance(virtual_record_id, str):
             return
         pipeline = self._indexing_pipeline()
         if pipeline is None:
             self.logger.error(
-                "No indexing pipeline available — vectors for abandoned VRID %s "
-                "were not rewritten or deleted",
+                "No indexing pipeline available — abandoned VRID %s was not released",
                 virtual_record_id,
             )
             return
         try:
-            await pipeline.rewrite_or_delete_vector_membership(virtual_record_id)
+            await pipeline.release_abandoned_virtual_record(org_id, virtual_record_id)
         except Exception as e:
-            self.logger.error(
-                "Failed to rewrite/delete vectors for %s: %s", virtual_record_id, e
+            # Logged once, without the error's text (a storage error can echo a path or a name).
+            log_failure(
+                self.logger, "index.abandoned_release_failed", e, level=logging.ERROR,
+                virtual_record_id=virtual_record_id, include_error_text=False,
             )
 
     async def _begin_swap(
@@ -780,8 +879,7 @@ class EventProcessor:
         doc[PENDING_VIRTUAL_RECORD_ID] = new_vrid
         keep_old_copy.begin_swap(keep_old_copy.SwapRun(record_id, org_id, old_vrid, new_vrid, forced))
         if earlier and earlier not in (new_vrid, old_vrid):
-            self._spawn_abandoned_vrid_cleanup(org_id, earlier)
-            await self._rewrite_or_delete_vrid_vectors(earlier)
+            await self._release_abandoned_vrid(org_id, earlier)
 
     async def _clear_pending(self, doc: dict[str, Any]) -> None:
         """The record ends this run as a copy of another record's, or without indexing: it has no replacement copy pending any more. The
@@ -809,60 +907,7 @@ class EventProcessor:
         await self._clear_pending(doc)
         orphaned = marker.get(EMBED_VRID)
         if orphaned and orphaned != doc.get("virtualRecordId"):
-            self._spawn_abandoned_vrid_cleanup(org_id, orphaned)
-            await self._rewrite_or_delete_vrid_vectors(orphaned)
-
-    def _spawn_abandoned_vrid_cleanup(self, org_id: str, virtual_record_id: str) -> asyncio.Task:
-        task = asyncio.create_task(
-            self._cleanup_abandoned_vrid_storage(org_id, virtual_record_id),
-            name=f"abandoned-vrid-cleanup-{virtual_record_id}",
-        )
-        # Held until done: the event loop keeps only weak references to tasks.
-        _ABANDONED_VRID_CLEANUPS.add(task)
-        task.add_done_callback(_ABANDONED_VRID_CLEANUPS.discard)
-        return task
-
-    async def _cleanup_abandoned_vrid_storage(
-        self, org_id: str, virtual_record_id: str
-    ) -> None:
-        """Delete blob storage documents and the VRID mapping for an abandoned VRID.
-
-        Retries up to 3 times with exponential backoff on transient failures
-        (HTTP timeouts, connection errors) to prevent orphaned storage docs
-        from accumulating when the Node.js service is momentarily unavailable.
-        """
-        blob_storage = getattr(
-            getattr(self.processor, "sink_orchestrator", None),
-            "blob_storage",
-            None,
-        )
-        if blob_storage is None:
-            self.logger.error(
-                "No blob storage available — storage docs for abandoned VRID %s "
-                "were not cleaned up",
-                virtual_record_id,
-            )
-            return
-        max_attempts = 3
-        for attempt in range(1, max_attempts + 1):
-            try:
-                await blob_storage.delete_storage_docs_for_vrid(org_id, virtual_record_id)
-                return
-            except Exception as e:
-                if attempt < max_attempts:
-                    delay = 2 ** attempt
-                    self.logger.warning(
-                        "Cleanup attempt %d/%d for abandoned VRID %s failed: %s — "
-                        "retrying in %ds",
-                        attempt, max_attempts, virtual_record_id, e, delay,
-                    )
-                    await asyncio.sleep(delay)
-                else:
-                    self.logger.error(
-                        "Failed to clean up storage docs for abandoned VRID %s "
-                        "after %d attempts: %s",
-                        virtual_record_id, max_attempts, e,
-                    )
+            await self._release_abandoned_vrid(org_id, orphaned)
 
     async def _write_page_count(
         self,
@@ -1242,14 +1287,16 @@ class EventProcessor:
         # What the paid calls of this revision use is listed in its manifest, for retention by reference.
         paid_run = start_run(content_revision(bytes(file_content)), "index")
         try:
-            parse_result = await self.parsing_client.parse(
-                file_content=file_content,
+            parse_result = await self._parse_or_hand_back(
+                record_id=record_id,
+                org_id=org_id,
                 record_name=record_name,
                 mime_type=mime_type,
                 extension=extension,
-                org_id=org_id,
+                file_content=file_content,
                 provider=provider,
                 file_path=file_path,
+                content_rev=content_rev,
             )
         except BaseException:
             # Only wait for a pending wait-reason write: the failure path writes the record's reason next, and a late
@@ -1644,6 +1691,28 @@ class EventProcessor:
             and not self._use_service_pipeline()
         )
 
+    async def _spool_shape_fields(
+        self, dispatch: Any, spool: SpoolHandle | None, *, scans_for_secrets: bool, code_ext: str | None,  # noqa: ANN401 - the file dispatch, or None
+    ) -> dict[str, Any]:
+        """What START_PARSING tells the memory reservation of a spooled record: its reader, that the body is a
+        file, and for a text reader the whole-file density (counted in a worker thread, before the parse reads
+        the file). Nothing for a record that was not spooled, so its reservation is the flat one; nothing for a
+        record the parsing service or the secret scan reads, whose memory this process does not hold as measured;
+        nothing for a .log/.cfg the parse reads capped to its head and tail, whose whole-file size and density
+        describe text the parser never reads; nothing either while no governor is running here, since nothing
+        would read the density."""
+        if (
+            spool is None or dispatch is None or scans_for_secrets or self._use_service_pipeline()
+            or _reads_capped_text(dispatch, code_ext) or not shape_scan_wanted()
+        ):
+            return {}
+        reader = dispatch.route.value
+        fields: dict[str, Any] = {"reader": reader, "spooled": True}
+        if is_text_reader(reader):
+            result = await scan_spool(spool.path, reader)
+            fields["density"], fields["scan_reason"] = result.density, result.reason
+        return fields
+
     async def _spooled_md5(
         self, spool: SpoolHandle, record_type: str | None, mime_type: str | None, connector_name: str | None = None,
     ) -> str | None:
@@ -2016,8 +2085,7 @@ class EventProcessor:
 
     async def _release_pending_copy(self, org_id: str, pending: str) -> None:
         """Release the replacement copy a kept record no longer waits for, through the holder-checked deleters."""
-        self._spawn_abandoned_vrid_cleanup(org_id, pending)
-        await self._rewrite_or_delete_vrid_vectors(pending)
+        await self._release_abandoned_vrid(org_id, pending)
 
     async def vrid_has_stored_content(self, org_id: str, virtual_record_id: str) -> bool:
         return await self._vrid_has_stored_content(org_id, virtual_record_id)
@@ -2842,6 +2910,9 @@ class EventProcessor:
             scans_for_secrets = self._scans_for_secrets(
                 record_type, reads_as_code_file=reads_as_code_file
             )
+            shape_fields = await self._spool_shape_fields(
+                dispatch, spool, scans_for_secrets=scans_for_secrets, code_ext=code_ext
+            )
             if spool is not None and not self._reads_from_file(dispatch, spool, scans_for_secrets=scans_for_secrets):
                 # A parser that cannot read a file takes bytes: this is the one place a spool file is read whole.
                 file_content = await asyncio.to_thread(spool.read_bytes)
@@ -3264,8 +3335,7 @@ class EventProcessor:
                     if new_vrid != doc.get("virtualRecordId"):
                         await self.update_record_fields(doc, {"virtualRecordId": new_vrid})
                     if abandoned and abandoned != new_vrid:
-                        self._spawn_abandoned_vrid_cleanup(org_id, abandoned)
-                        await self._rewrite_or_delete_vrid_vectors(abandoned)
+                        await self._release_abandoned_vrid(org_id, abandoned)
 
                 if _DEFER_ISOLATION and late_page_limit is not None and checkpoint is None and route_is_pdf_for_limit:
                     # The page count is not known yet: the record stays on the copy it names, untouched, until the late check lets the
@@ -3365,6 +3435,7 @@ class EventProcessor:
                     record_id=record_id,
                     tier=parse_tier,
                     size_bytes=size_bytes,
+                    **shape_fields,
                     **(
                         {"pages": inspected.pages, "scanned": inspected.scanned}
                         if inspected.pages

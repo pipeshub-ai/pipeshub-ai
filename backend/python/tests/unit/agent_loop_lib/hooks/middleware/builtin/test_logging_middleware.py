@@ -38,5 +38,18 @@ async def test_no_arguments_results_or_answers(caplog: pytest.LogCaptureFixture)
         _next,
     )
 
-    assert len(caplog.records) == 3 and _SENTINEL not in caplog.text
-    assert caplog.records[-1].getMessage() == "post_agent: success=False end_event=agent_failed"
+    # Only this middleware's own records: a line another component writes while the test runs is not its concern.
+    own = [r for r in caplog.records if r.name == audit.logger.name]
+    assert len(own) == 3 and _SENTINEL not in caplog.text
+    assert own[-1].getMessage() == "post_agent: success=False end_event=agent_failed"
+
+
+async def test_a_record_another_logger_writes_meanwhile_does_not_count(caplog: pytest.LogCaptureFixture) -> None:
+    # The audit test counts this logger's records only: a stray line from elsewhere (a background thread of an earlier
+    # test, for one) arriving while it runs must not change what it sees.
+    caplog.set_level(logging.DEBUG)
+    await audit.audit_log_pre_tool()(ToolCallContext(tool_path="/toolsets/jira/create", tool_input={}), _next)
+    logging.getLogger("some-other-component").info("a line from somewhere else")
+
+    own = [r for r in caplog.records if r.name == audit.logger.name]
+    assert len(own) == 1 and len(caplog.records) == 2

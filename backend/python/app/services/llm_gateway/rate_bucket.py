@@ -149,6 +149,8 @@ class Ticket:
     charged: Cost
     wait_s: float
     wire_requests: int = 0  # requests the wire hooks counted under this ticket
+    wire_tokens: int | None = None  # input tokens the provider reported (usage) for those requests, when it did
+    wire_unreported: int = 0  # successful responses that carried no count
     seq: int = -1  # this admission's place in the key's grants (-1: the store gave none, so a refund keeps the old rule)
 
 
@@ -360,6 +362,11 @@ class LimitsRegistry:
             limits = self._limits.get(key)
         return None if limits is None or limits.is_empty else limits
 
+    def has_limits(self) -> bool:
+        """Whether any key has a limit in this process (one length read; no key needs to be known)."""
+        with self._lock:
+            return bool(self._limits)
+
     def set(self, key: BucketKey, limits: RateLimits | None) -> None:
         with self._lock:
             if limits is None or limits.is_empty:
@@ -428,6 +435,40 @@ def home_loop() -> asyncio.AbstractEventLoop:
     return _home
 
 
+_debit_gate: Callable[[], str | None] | None = None
+
+
+def set_debit_gate(gate: Callable[[], str | None] | None) -> None:
+    """A process that cannot yet reach the shared bucket (the query service before it holds the install secret and the
+    store) installs a gate: it returns None when debits may go out, else the reason they are skipped. Skipped debits are counted."""
+    global _debit_gate  # noqa: PLW0603 - one gate per process
+    _debit_gate = gate
+
+
+def _gate_reason() -> str | None:
+    gate = _debit_gate
+    if gate is None:
+        return None
+    try:
+        return gate()
+    except Exception:
+        return "gate_error"
+
+
+def debits_open() -> bool:
+    """Whether the process's gate lets rate-bucket writes go out. Counts nothing (a pause report is not a debit)."""
+    return _gate_reason() is None
+
+
+def debits_blocked() -> bool:
+    """True (and one skip counted) when the gate says a debit cannot go out yet."""
+    reason = _gate_reason()
+    if reason is None:
+        return False
+    METRICS[f"embed_rate_debit_skipped_total{{reason={reason}}}"] += 1
+    return True
+
+
 def member_id() -> str:
     host = os.getenv("HOSTNAME") or socket.gethostname()
     return host if os.getenv("WEB_CONCURRENCY", "1") in ("", "1") else f"{host}:p{os.getpid()}"
@@ -439,18 +480,19 @@ def member_id() -> str:
 WRITE_BUSY_TRIES = 4
 
 
-async def _write_call(bucket: RateBucket, op: str, args: dict[str, str]) -> None:
-    """Send one write. A BUSY reply to a write is a lock timeout: the operation was not applied, so it is sent again after a
-    short backoff (at most ``WRITE_BUSY_TRIES`` times) instead of being dropped. A call that raised may have committed and
-    is not repeated."""
+async def _write_call(bucket: RateBucket, op: str, args: dict[str, str]) -> bool:
+    """Send one write; True when the store applied it. A BUSY reply to a write is a lock timeout: the operation was not
+    applied, so it is sent again after a short backoff (at most ``WRITE_BUSY_TRIES`` times) instead of being dropped (False).
+    A call that raised may have committed and is not repeated."""
     for attempt in range(WRITE_BUSY_TRIES):
         reply = await bucket.engine.call(bucket.key, args)
         if reply.code != ops.BUSY:
-            return
+            return True
         if attempt + 1 < WRITE_BUSY_TRIES:
             await bucket.admitter._sleep(0.2 * 2**attempt * (1 + 0.5 * bucket.admitter._rand()))
     METRICS["embed_rate_write_dropped_total"] += 1
     logger.warning("embed_rate.write_dropped", extra={"op": op})
+    return False
 
 
 class _Writes:
@@ -459,7 +501,8 @@ class _Writes:
 
     def __init__(self, bucket: RateBucket) -> None:
         self._b = bucket
-        self._settle = [0.0, 0.0, False, -1]  # delta_r, delta_t, ok, epoch of an ok settle
+        self._settle = [0.0, 0.0, False, -1]  # delta_r, delta_t, ok, epoch of an ok settle: the corrections upward only
+        self._settle_down = [0.0, 0.0]  # the corrections downward, kept apart: the store converts the two at different rates
         self._unsent: tuple[float, float, int] | None = None  # the one refund that may rewind, with its ticket's seq (batched stores)
         self._debit: dict[str, list[float]] = {"index": [0.0, 0.0], "query": [0.0, 0.0]}
         self._timer: asyncio.TimerHandle | None = None
@@ -510,9 +553,11 @@ class _Writes:
 
     def _settle_now(self, delta_r: float, delta_t: float, *, ok: bool, epoch: int) -> None:
         if self._b.engine.batch_writes:
-            s = self._settle
-            s[0] += delta_r
-            s[1] += delta_t
+            s, down = self._settle, self._settle_down
+            # A correction upward is converted at the lowest limit recorded and one downward at no more than the settler's own,
+            # so the two are not netted before they reach the store: a net of zero would drop the difference in their time.
+            (down if delta_r < 0 else s)[0] += delta_r
+            (down if delta_t < 0 else s)[1] += delta_t
             if ok:
                 s[2], s[3] = True, max(int(s[3]), epoch)
             self._arm()
@@ -553,11 +598,15 @@ class _Writes:
     async def flush(self) -> None:
         self._timer = None
         s, self._settle = self._settle, [0.0, 0.0, False, -1]
+        down, self._settle_down = self._settle_down, [0.0, 0.0]
         unsent, self._unsent = self._unsent, None
         if unsent is not None:
             await self._send("SETTLE", cost_r=unsent[0], cost_t=unsent[1], ok=0, epoch=-1, seq=unsent[2])
-        if s[0] or s[1] or s[2]:
+        if s[0] or s[1] or (s[2] and not (down[0] or down[1])):
             await self._send("SETTLE", cost_r=s[0], cost_t=s[1], ok=int(bool(s[2])), epoch=int(s[3]) if s[2] else -1)
+            s[2] = False  # the ok settle went with this call
+        if down[0] or down[1] or s[2]:
+            await self._send("SETTLE", cost_r=down[0], cost_t=down[1], ok=int(bool(s[2])), epoch=int(s[3]) if s[2] else -1)
         for kind, d in list(self._debit.items()):
             if d[0] or d[1]:
                 self._debit[kind] = [0.0, 0.0]
@@ -596,6 +645,7 @@ class _Waiter:
     fut: asyncio.Future[Any] | None = None
     cancelled: bool = False
     store_waited_s: float = 0.0
+    paused_s: float = 0.0  # time parked on a provider pause: the part of the wait the call's allowance covers
     ticket: Ticket | None = None
     consumed: bool = False
 
@@ -689,6 +739,7 @@ class Admitter:
 
     async def _park(self, w: _Waiter, park: _Park, home: asyncio.AbstractEventLoop, left: float) -> None:
         """Wait out a pause, a mismatch or a store outage, but never past the admission deadline (``left`` seconds)."""
+        parked_at = self._clock()
         if w.allowance.release is not None:
             await w.allowance.release()
         if park.kind == "mismatch":
@@ -716,8 +767,16 @@ class Admitter:
             finally:
                 if park.kind == "store":
                     w.store_waited_s += self._clock() - t0
+                elif park.kind == "pause":
+                    w.paused_s += self._clock() - t0
         if w.allowance.reacquire is not None:
-            await w.allowance.reacquire()
+            # The deadline covers taking the reservation back too: another record may hold the byte budget past it.
+            remaining = left - (self._clock() - parked_at)
+            try:
+                await asyncio.wait_for(w.allowance.reacquire(), max(0.0, remaining))
+            except TimeoutError:
+                METRICS["embed_rate_admit_wait_capped_total"] += 1
+                raise EmbeddingRateLimited("embedding admission wait exceeded", retry_after=_RETRY_AFTER_S) from None
 
     # -- the home loop's side --
 
@@ -771,7 +830,9 @@ class Admitter:
                 _deliver(w, value_for(w))
 
     def _allowance_left(self, w: _Waiter) -> float:
-        return w.allowance.limit_s - w.allowance.slept_s - (self._clock() - w.enqueued_at)
+        # What the call may still spend on the provider's pauses (a 429 or Retry-After backoff). Time queued behind other
+        # waiters, which is the bucket's own fair queue and not the provider's, is not spent from it.
+        return w.allowance.limit_s - w.allowance.slept_s - w.paused_s
 
     async def _run(self) -> None:
         try:
@@ -939,19 +1000,21 @@ class RateBucket:
             dr, dt = max(0, dr), max(0, dt)
         self.writes.settle(dr, dt, ok=ok, epoch=ticket.epoch)  # after a send: today's rule, see the module text
 
-    async def throttled(self, ticket: Ticket | None, hint_s: float | None) -> None:
+    async def throttled(self, ticket: Ticket | None, hint_s: float | None) -> bool:
         """The provider answered 429: pause the key for the fleet. Escalates once per pause epoch; a caller with no ticket
-        sends epoch -1 and escalates only when no pause is running. Never raises."""
+        sends epoch -1 and escalates only when no pause is running. Never raises. True when the store confirmed the pause:
+        a caller that then waits for the next admission can skip its own delay, and one that gets False keeps it."""
         limits = self.limits
         if limits is None:
-            return
+            return False
         hint_us = int(min(max(hint_s, 0.0), 3600.0) * 1e6) if hint_s is not None and math.isfinite(hint_s) else 0
         epoch = ticket.epoch if ticket is not None and ticket.epoch >= 0 else -1
         try:
-            await _write_call(self, "THROTTLE", _args("THROTTLE", limits, member=self.member, hint_us=hint_us, epoch=epoch, rand=random.random()))
+            return await _write_call(self, "THROTTLE", _args("THROTTLE", limits, member=self.member, hint_us=hint_us, epoch=epoch, rand=random.random()))
         except Exception as e:
             METRICS["embed_rate_write_failed_total"] += 1
             logger.warning("embed_rate.throttle_failed", extra={"error_class": type(e).__name__})
+            return False
 
     async def debit(self, cost: Cost, *, kind: Literal["index", "query"]) -> None:
         """Charge load that is not admitted (queries, the wire floor). Never waits, never raises."""

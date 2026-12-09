@@ -372,7 +372,7 @@
       },
       "aiMode": {
         "title": "AI 모드",
-        "description": "AI 모드 선택"
+        "description": "AI 호출이 실행될 위치 선택"
       }
     },
     "systemConfig": "시스템 구성",
@@ -454,8 +454,8 @@
       "completedDescription": "이제 모두 준비되었습니다. 더 알아보려면 <docs>문서</docs>를 확인하세요."
     },
     "stepAiMode": {
-      "title": "AI 모드를 선택하세요",
-      "intro": "이 배포에서 비공개 모드를 지정하지 않으면 기본값은 클라우드 모델입니다. 비공개 모드를 선택하면 모드가 저장되고, 모델 할당이 로컬로 표시된 모델로 옮겨지며, 해당 모델의 상태를 확인합니다. 아직 모드가 모델 호출을 제한하지는 않습니다. 나중에 설정 → AI 모델에서 변경할 수 있습니다."
+      "title": "AI 호출을 어디에서 실행할까요?",
+      "intro": "이 배포에서 비공개 모드를 지정하지 않고 비공개 모드로 전환하지도 않으면 클라우드 모델이 계속 사용됩니다. 나중에 설정 → AI 모델에서 변경할 수 있습니다."
     }
   },
   "nav": {
@@ -1203,8 +1203,15 @@
     "forkOriginUnavailable": "원본 채팅을 더 이상 사용할 수 없습니다",
     "regenerate": "다시 생성",
     "answerHidden": {
-      "lost": "이 답변은 더 이상 접근할 수 없는 콘텐츠를 사용했습니다.",
-      "unconfirmed": "접근 권한을 확인하지 못했습니다. 다시 시도하세요.",
+      "lost": "이 답변은 더 이상 접근할 수 없는 소스(예: 공유 설정이 바뀐 커넥터나 파일)를 사용해서 숨겨졌습니다. 필요하면 관리자에게 요청하거나, 지금 열 수 있는 내용으로 답변을 받으려면 다시 질문하세요.",
+      "lostReader": "이 답변은 접근 권한이 없는 소스(예: 공유 설정이 바뀐 커넥터나 파일)를 사용해서 숨겨졌습니다. 필요하면 관리자에게 요청하세요.",
+      "notTheirs": {
+        "personal": "이 답변은 질문한 사람의 접근 권한으로 만들어져 숨겨졌습니다. 회원님에게는 그 권한이 없습니다.",
+        "agent": "이 답변은 사용할 수 없는 에이전트를 사용해서 숨겨졌습니다.",
+        "deleted": "이 답변은 사용한 소스가 삭제되어 숨겨졌습니다.",
+        "stopped": "질문한 사람이 이 답변을 중지했습니다."
+      },
+      "unconfirmed": "이 답변이 사용한 소스에 대한 접근 권한을 확인하지 못해 지금은 숨겨져 있습니다. 잠시 후 다시 시도하세요.",
       "askAgain": "다시 질문하기"
     },
     "readAloud": "소리 내어 읽기",
@@ -2545,7 +2552,11 @@
         "deleteSuccess": "그룹이 삭제되었습니다",
         "deleteError": "그룹 삭제에 실패했습니다",
         "managePermissions": "권한 관리",
-        "deleteSystemTooltip": "사용자 지정 그룹만 삭제할 수 있습니다"
+        "deleteSystemTooltip": "사용자 지정 그룹만 삭제할 수 있습니다",
+        "deleteConfirmTitle": "그룹을 삭제할까요?",
+        "deleteConfirmMessage": "\"{{name}}\" 그룹이 삭제되고 멤버는 이 그룹으로 받은 권한을 잃습니다. 되돌릴 수 없습니다.",
+        "deleteConfirmButton": "그룹 삭제",
+        "deleting": "삭제 중…"
       },
       "create": {
         "title": "그룹 생성",
@@ -2666,21 +2677,22 @@
       },
       "seeWhatsInEnterprise": "Enterprise 기능 보기",
       "sidebarCard": {
-        "title": "Enterprise Edition",
-        "body": "멀티 테넌시, SSO, SCIM 프로비저닝, 감사 로그 등.",
-        "action": "포함된 기능 보기",
-        "dismiss": "Enterprise Edition 카드 숨기기"
+        "title": "Business 및 Enterprise",
+        "body": "권한 동기화, SAML 로그인, 멀티 테넌시, 감사 로그 등.",
+        "action": "플랜 보기",
+        "dismiss": "플랜 카드 숨기기",
+        "bodyPro": "현재 Business를 사용 중입니다. Enterprise Edition은 멀티 테넌시, SCIM 프로비저닝, 감사 로그 등을 추가합니다."
       },
       "overview": {
-        "currentEdition": "현재 에디션: Community Edition",
-        "title": "Enterprise Edition",
-        "subtitle": "Community Edition의 모든 기능에 멀티 테넌시, SSO, SCIM 프로비저닝, 감사 로그, 비용 관리를 더합니다.",
+        "currentEdition": "현재 플랜: {{plan}}",
+        "title": "플랜",
+        "subtitle": "Community Edition은 무료입니다. Business는 권한 동기화와 SAML 로그인을 추가하며 온라인으로 구매합니다. Enterprise Edition은 이 페이지의 나머지 기능을 추가하며 저희 팀이 함께 설정합니다.",
         "seePreview": "미리 보기",
         "seePreviewLabel": "{{name}} 미리 보기",
         "plans": {
           "community": {
             "name": "Community Edition",
-            "yourPlan": "현재 에디션",
+            "yourPlan": "현재 플랜",
             "summary": "무료 오픈 소스, 직접 호스팅",
             "lead": "Community에 포함",
             "items": {
@@ -2689,12 +2701,20 @@
               "people": "사용자와 팀",
               "signIn": "비밀번호, 이메일 일회용 코드, Google, Microsoft 로그인"
             },
-            "current": "현재 사용 중인 에디션"
+            "current": "현재 사용 중인 플랜"
+          },
+          "pro": {
+            "name": "Business",
+            "summary": "누가 무엇을 볼 수 있는지 검색에 반영해야 하는 팀을 위한 플랜입니다. 온라인으로 구매하고 월간 또는 연간으로 결제합니다.",
+            "lead": "Community의 모든 기능에 더해:",
+            "buy": "Business 구매",
+            "manage": "라이선스 관리",
+            "current": "현재 사용 중인 플랜"
           },
           "enterprise": {
             "name": "Enterprise Edition",
             "summary": "규모가 큰 조직용. 가격은 문의해 주세요.",
-            "lead": "Community의 모든 기능에 더해:",
+            "lead": "Business의 모든 기능에 더해:",
             "seeAll": "모든 기능 보기"
           }
         },
@@ -2702,15 +2722,19 @@
           "title": "에디션 비교",
           "feature": "기능",
           "community": "Community",
+          "pro": "Business",
           "enterprise": "Enterprise",
           "pricing": "가격 문의",
+          "proPricing": "온라인 구매",
           "included": "포함",
           "notIncluded": "포함되지 않음",
           "communityHas": {
+            "permissionSync": "라이선스 키가 필요해지면 각 커넥터를 만든 사람으로 제한",
+            "samlSso": "비밀번호, 이메일 일회용 코드, Google, Microsoft",
             "scim": "수동 사용자 관리",
             "collaborativeChat": "읽기용 채팅 공유",
             "groups": "팀",
-            "sso": "비밀번호, 이메일 일회용 코드, Google, Microsoft"
+            "oidc": "Google, Microsoft"
           }
         },
         "faq": {
@@ -2718,6 +2742,14 @@
           "free": {
             "question": "Community Edition은 계속 무료인가요?",
             "answer": "네. 계속 오픈 소스이며 무료입니다."
+          },
+          "proVsEnterprise": {
+            "question": "Business와 Enterprise Edition의 차이는 무엇인가요?",
+            "answer": "Business는 온라인으로 구매하는 이 설치용 라이선스 키로, 권한 동기화와 SAML 로그인을 켭니다. Enterprise Edition은 저희 팀이 함께 설정하는 별도 빌드로, Business의 모든 기능에 이 페이지의 나머지 기능이 더해집니다."
+          },
+          "getPro": {
+            "question": "Business는 어떻게 받나요?",
+            "answer": "{{license}} 페이지에서 카드로 구매하거나, 14일 무료 체험을 시작하거나, 테스트용 무료 개발 키를 받으세요."
           },
           "preview": {
             "question": "기능을 먼저 미리 볼 수 있나요?",
@@ -2735,6 +2767,14 @@
           "cost": "비용 및 인덱싱"
         },
         "items": {
+          "permissionSync": {
+            "name": "권한 동기화",
+            "description": "검색, 채팅, 에이전트가 각 사용자에게 원본 앱에서 열 수 있는 내용만 보여 줍니다."
+          },
+          "samlSso": {
+            "name": "SAML 싱글 사인온",
+            "description": "Okta, OneLogin 또는 모든 SAML 2.0 공급자로 로그인합니다."
+          },
           "tenants": {
             "name": "멀티 테넌시",
             "description": "하나의 배포에서 팀, 지역, 고객마다 별도의 조직."
@@ -2763,10 +2803,6 @@
             "name": "사용자 앱 거버넌스",
             "description": "사용자가 연결한 OAuth 앱, 작업, MCP 서버를 검토하고 제거합니다."
           },
-          "sso": {
-            "name": "SSO(싱글 사인온)",
-            "description": "Okta, OneLogin 또는 SAML 2.0·OpenID Connect(OIDC) 공급자로 로그인합니다."
-          },
           "auditLogs": {
             "name": "감사 로그",
             "description": "모든 작업을 행위자, 시간, IP 주소, 결과별로 추적합니다. 필터, 알림, 내보내기."
@@ -2782,9 +2818,14 @@
           "indexingPriority": {
             "name": "인덱싱 우선순위",
             "description": "먼저 인덱싱할 레코드, 컬렉션, 업로드를 고릅니다."
+          },
+          "oidc": {
+            "name": "OpenID Connect(OIDC) 로그인",
+            "description": "모든 OpenID Connect 공급자로 로그인합니다."
           }
         }
-      }
+      },
+      "seePlans": "플랜 보기"
     },
     "teams": {
       "title": "팀",
@@ -3030,6 +3071,7 @@
         "serviceAccountLoading": "서비스 계정을 불러오는 중…",
         "serviceAccountNone": "아직 서비스 계정이 없습니다. 워크스페이스 → 서비스 계정에서 만든 다음 다시 돌아오세요.",
         "serviceAccountLoadError": "서비스 계정을 불러오지 못했습니다. 잠시 후 다시 시도하세요.",
+        "clientCredentialsAdminOnly": "클라이언트 자격 증명을 사용하는 애플리케이션은 관리자만 만들 수 있습니다.",
         "serviceAccountRetry": "다시 시도",
         "errorServiceAccountRequired": "이 애플리케이션이 대신 작업할 서비스 계정을 선택하세요."
       }
@@ -3259,6 +3301,14 @@
       },
       "fetchingModels": "모델을 불러오는 중…",
       "savedLeaveBlank": "저장됨 — 비워 두면 기존 값을 유지합니다",
+      "rateLimitTitle": "제공업체 속도 제한",
+      "rateLimitHelp": "제공업체가 이 키에 대해 표시하는 제한을 입력하세요. PipesHub는 그 아래에 머물도록 인덱싱 속도를 조절하고 검색을 제한에 포함해 계산하지만 검색을 지연시키지는 않습니다. 제한이 없으면 두 칸을 모두 비워 두세요.",
+      "rateLimitRpmLabel": "분당 요청 수(RPM)",
+      "rateLimitTpmLabel": "분당 토큰 수(TPM)",
+      "rateLimitPlaceholder": "제한 없음",
+      "rateLimitInvalid": "1에서 {{max}} 사이의 정수를 입력하거나, 제한이 없으면 비워 두세요.",
+      "rateLimitLowRpm": "분당 요청 수가 {{floor}} 미만이면 색인이 매우 느려집니다.",
+      "rateLimitLowTpm": "분당 토큰 수가 {{floor}} 미만이면 큰 청크가 느려지고, 이 속도로 60초가 넘게 걸리는 텍스트는 거부됩니다. 이 제한에서 제한 안에 들어가는 가장 큰 청크는 약 {{chunk}} 토큰입니다. 그래도 저장할 수 있습니다.",
       "modelPickerEmpty": "검색과 일치하는 모델이 없습니다.",
       "modelPickerDefault": "기본값",
       "modelPickerFriendlyName": "{{model}}의 표시 이름",
@@ -3371,7 +3421,7 @@
         "advanced": "고급",
         "use": "이 모드 사용",
         "propagation": "30초 이내에 새 요청에 적용됩니다.",
-        "privateGuarantee": "선택하면 모드가 저장되고, 모델 할당이 로컬로 표시된 모델로 옮겨지며, 해당 모델의 상태를 확인합니다. 아직 모드가 모델 호출을 제한하지는 않습니다.",
+        "privateGuarantee": "모든 AI 호출은 로컬로 표시한 모델에서만 처리됩니다.",
         "modes": {
           "cloud": {
             "name": "클라우드 모델",
@@ -3411,7 +3461,8 @@
           "EMBEDDING_NOT_LOCAL": "먼저 임베딩 설정에서 임베딩 모델을 변경하세요. 이 작업은 다시 색인합니다.",
           "CAPS_TOO_LOW": "로컬 모델 서버가 이 모드에 비해 너무 작습니다.",
           "SETTINGS_LOCKED": "이 워크스페이스의 AI 모델 설정은 다른 곳에서 관리되며 여기서는 읽기 전용입니다.",
-          "PRIVATE_ENDPOINTS_BLOCKED": "모델 엔드포인트 정책이 사설 네트워크 주소를 차단합니다."
+          "PRIVATE_ENDPOINTS_BLOCKED": "모델 엔드포인트 정책이 사설 네트워크 주소를 차단합니다.",
+          "BELOW_DEPLOYMENT_FLOOR": "이 배포는 비공개 모드로 설정되어 있어 이 모드를 선택할 수 없습니다."
         },
         "liveness": {
           "live": "즉시",
@@ -3492,9 +3543,10 @@
           "loading": "변경 사항을 계산하는 중…",
           "roles": "로컬 모델로 옮겨진 역할",
           "defaults": "로컬 모델로 옮겨진 기본값",
-          "blocked": "로컬로 표시되지 않은 모델(아직 모드가 사용을 막지 않음)",
+          "blocked": "이 모드에서 사용되지 않는 모델",
           "policy": "모드에 따라 바뀌는 설정",
-          "unresolved": "로컬 모델이 없는 역할(그대로 유지)",
+          "unresolved": "로컬 모델이 없는 역할(대신 기본 모델 사용)",
+          "unresolvedDefaults": "로컬 대체 모델이 없는 모델(이 모드에서는 해당 모델이 필요한 호출이 거부됨)",
           "noChanges": "그 밖에는 바뀌는 것이 없습니다.",
           "change": "{{name}}: {{from}} → {{to}}",
           "confirm": "적용",
@@ -3549,7 +3601,7 @@
       },
       "locality": {
         "label": "이 네트워크에서 실행(로컬)",
-        "hint": "비공개 AI 모드는 모델 할당을 로컬로 표시된 모델로 옮깁니다. 엔드포인트는 루프백, 사설 또는 내부 주소여야 합니다.",
+        "hint": "비공개 AI 모드는 로컬로 표시된 모델만 사용합니다. 엔드포인트는 루프백, 사설 또는 내부 주소여야 합니다.",
         "notPrivate": "이 엔드포인트는 공개 주소라서 모델을 로컬로 표시할 수 없습니다. 루프백, 사설 또는 내부 호스트 이름을 사용하세요.",
         "chip": "로컬",
         "removed": "이 모델의 엔드포인트가 로컬 주소가 아니므로 더 이상 로컬로 표시되지 않습니다."
@@ -3635,7 +3687,7 @@
         "superOrgs": "조직",
         "oauthApps": "커넥터 OAuth 앱",
         "serviceAccounts": "서비스 계정",
-        "enterprise": "Enterprise Edition",
+        "enterprise": "플랜",
         "aiAccounts": "AI 계정",
         "schedules": "스케줄",
         "memories": "메모리",
@@ -3915,9 +3967,9 @@
         "cancel": "계속 편집"
       },
       "edition": {
-        "title": "에디션",
-        "name": "Community Edition",
-        "description": "오픈 소스이며 직접 호스팅합니다. Enterprise Edition은 멀티 테넌시, SSO, SCIM 프로비저닝, 감사 로그 등을 더합니다."
+        "title": "플랜",
+        "description": "오픈 소스이며 직접 호스팅합니다. Business는 권한 동기화와 SAML 로그인을 추가하고, Enterprise Edition은 멀티 테넌시, SCIM 프로비저닝, 감사 로그 등을 추가합니다.",
+        "descriptionPro": "Business에는 권한 동기화와 SAML 로그인이 포함됩니다. 이 설치의 키에 포함된 내용은 {{license}} 페이지에서 확인할 수 있습니다. Enterprise Edition은 멀티 테넌시, SCIM 프로비저닝, 감사 로그 등을 추가합니다."
       }
     },
     "mcpAccess": {
@@ -4933,17 +4985,20 @@
       "accessCheck": {
         "open": "사용자의 접근 권한 확인",
         "title": "사용자의 접근 권한 확인",
-        "description": "이 커넥터의 레코드를 특정 사용자가 읽을 수 있는지, 읽을 수 없다면 이유가 무엇인지 확인합니다.",
+        "description": "이 커넥터의 항목을 특정 사용자가 읽을 수 있는지, 읽을 수 없다면 이유가 무엇인지 확인합니다.",
         "personLabel": "사용자",
-        "personPlaceholder": "사용자 선택",
+        "personPlaceholder": "이름 또는 이메일로 검색",
         "peopleLoading": "사용자를 불러오는 중...",
+        "peopleNoMatches": "이 이름이나 이메일과 일치하는 사용자가 없습니다.",
+        "peopleMore": "{{total}}명 중 {{shown}}명을 표시합니다. 이름이나 이메일을 계속 입력해 목록을 좁히세요.",
+        "peopleMatches": "일치하는 사용자",
         "peopleFailed": "사용자 목록을 불러오지 못했습니다.",
-        "recordLabel": "레코드",
-        "recordHint": "이름으로 검색하거나 레코드 ID를 붙여 넣으세요. 검색에는 열 수 있는 레코드만 표시됩니다.",
+        "recordLabel": "항목",
+        "recordHint": "이름으로 검색하거나 항목 ID를 붙여 넣으세요. 검색에는 열 수 있는 항목만 표시됩니다.",
         "recordSearching": "검색 중...",
-        "recordSearchFailed": "검색에 실패했습니다. 레코드 ID를 붙여 넣을 수는 있습니다.",
-        "recordNoMatches": "열 수 있는 레코드 중 일치하는 항목이 없습니다. 레코드 ID를 붙여 넣을 수는 있습니다.",
-        "recordMatches": "일치하는 레코드",
+        "recordSearchFailed": "검색에 실패했습니다. 항목 ID를 붙여 넣을 수는 있습니다.",
+        "recordNoMatches": "열 수 있는 항목 중 일치하는 것이 없습니다. 항목 ID는 붙여 넣을 수 있습니다.",
+        "recordMatches": "일치하는 항목",
         "check": "확인",
         "checking": "확인하는 중...",
         "close": "닫기",
@@ -4953,20 +5008,20 @@
         "pathLabel": "위치: {{path}}",
         "reference": "참조: {{ref}} (이유가 잘못된 것 같으면 지원팀에 전달하세요)",
         "verdict": {
-          "granted": "{{name}}님은 이 레코드를 볼 수 있습니다.",
-          "denied": "{{name}}님은 이 레코드를 볼 수 없습니다."
+          "granted": "{{name}}님은 이 항목을 볼 수 있습니다.",
+          "denied": "{{name}}님은 이 항목을 볼 수 없습니다."
         },
         "reason": {
           "granted": "검색에 나타나지 않는다면 아직 색인되지 않았거나 커넥터가 아직 동기화 중일 수 있습니다.",
           "not_linked": "{{name}}님의 계정이 이 커넥터에 연결되어 있지 않습니다.",
           "no_grant": "{{container}}의 어떤 항목도 {{name}}님에게 접근 권한을 주지 않습니다.",
           "restricted_container": "{{container}}은(는) 다른 사용자로 제한되어 있습니다.",
-          "item_restricted": "이 레코드에는 자체 제한이 있으며 {{name}}님은 포함되어 있지 않습니다.",
-          "parent_not_readable": "{{name}}님은 이 레코드에 필요한 상위 항목을 열 수 없습니다.",
-          "pending_rewrite": "이 레코드가 있는 폴더를 업데이트하는 중입니다.",
+          "item_restricted": "이 항목에는 자체 제한이 있으며 {{name}}님은 포함되어 있지 않습니다.",
+          "parent_not_readable": "{{name}}님은 이 항목에 필요한 상위 항목을 열 수 없습니다.",
+          "pending_rewrite": "이 항목이 있는 폴더를 업데이트하는 중입니다.",
           "syncing": "커넥터가 이 부분의 동기화를 아직 끝내지 않았습니다.",
           "scheme_unreadable": "커넥터가 이 영역의 접근 규칙을 읽을 수 없어 모든 사용자에게 숨겨져 있습니다.",
-          "deleted_at_source": "이 레코드는 원본에서 삭제되었습니다.",
+          "deleted_at_source": "이 항목은 원본에서 삭제되었습니다.",
           "unexplained": "이유를 표시할 수 없습니다."
         },
         "next": {
@@ -4983,11 +5038,11 @@
         },
         "errors": {
           "failed": "확인하지 못했습니다. 다시 시도하세요.",
-          "notFound": "이 커넥터에서 해당 사용자 또는 레코드를 찾을 수 없습니다.",
+          "notFound": "이 커넥터에서 해당 사용자 또는 항목을 찾을 수 없습니다.",
           "rateLimited": "확인 요청이 너무 많습니다. 1분 후에 다시 시도하세요."
         },
         "peopleRetry": "다시 시도",
-        "askedAbout": "레코드 {{record}} 관련"
+        "askedAbout": "{{record}} 관련"
       },
       "access": {
         "title": "접근",
@@ -6713,7 +6768,7 @@
     },
     "license": {
       "title": "라이선스",
-      "subtitle": "이 설치의 라이선스 키를 설치하고 적용 범위를 확인하세요.",
+      "subtitle": "이 설치의 Business 라이선스 키를 설치하고 포함된 내용을 확인하세요.",
       "loadFailed": "라이선스 상태를 불러오지 못했습니다. 페이지를 새로고침해 다시 시도하세요.",
       "upgradeGrace": "이 설치는 소스의 접근 권한을 복사하며, 여기에는 라이선스 키가 필요합니다. 권한 동기화는 {{date}}까지 계속 켜져 있습니다. 계속 사용하려면 권한 동기화가 포함되고 그 날짜에도 유효한 키를 설치하세요.",
       "permissionSyncOff": "권한 동기화가 꺼져 있습니다. 소스의 접근 권한을 복사하는 회사 전체 커넥터는 만든 사람만 사용할 수 있도록 제한됩니다. 삭제된 것은 없습니다. 권한 동기화가 포함된 키를 설치하면, 전체 동기화가 각 커넥터의 소스 전체를 읽은 뒤 접근 권한이 돌아옵니다.",
@@ -6727,14 +6782,14 @@
         "none": "라이선스 키 없음"
       },
       "type": {
-        "trial": "체험판",
-        "pro": "Pro",
-        "development": "개발용"
+        "trial": "Business 체험판",
+        "pro": "Business",
+        "development": "Business 개발 키"
       },
       "notForProduction": "프로덕션용 아님",
       "unlimitedSeats": "무제한",
       "fields": {
-        "type": "유형",
+        "type": "플랜",
         "licensee": "라이선스 대상",
         "seats": "사용자",
         "endDate": "종료일",
@@ -6751,22 +6806,94 @@
       "keyPlaceholder": "여기에 라이선스 키 파일을 붙여넣으세요",
       "upload": "파일 업로드",
       "install": "키 설치",
-      "getTrial": "체험판 키 받기",
-      "requestExtension": "14일 연장 요청",
       "toasts": {
         "installed": "라이선스 키를 설치했습니다",
         "alreadyInstalled": "이 라이선스 키는 이미 설치되어 있습니다"
       },
       "errors": {
         "badSignature": "이 키의 서명이 일치하지 않습니다. 발급 후 파일이 변경되었거나 PipesHub에서 발급한 키가 아닐 수 있습니다. 받은 그대로 파일을 붙여넣으세요.",
+        "addressRequired": "이 키에는 사용할 웹 주소가 지정되어 있지 않습니다. 사용자가 여는 주소용으로 발급된 키를 PipesHub에 요청하세요.",
         "wrongAddress": "이 키는 다른 웹 주소용입니다. 키는 사용자가 여는 주소(FRONTEND_PUBLIC_URL로 설정)에서만 작동합니다. 이 설치의 주소로 발급된 키를 요청하세요.",
+        "wrongInstall": "이 키는 다른 설치용으로 발급되었습니다. 키는 그것을 받은 설치에서만 작동합니다.",
         "expired": "이 키는 이미 종료되었습니다. 새 키를 받아 설치하세요.",
         "malformed": "라이선스 키 파일이 아닙니다. 여는 중괄호와 닫는 중괄호를 포함해 파일 전체를 붙여넣으세요.",
         "generic": "라이선스 키를 설치하지 못했습니다. 다시 시도하세요.",
         "fileRead": "파일을 읽을 수 없습니다. 다시 시도하거나 키를 붙여넣으세요."
       },
       "startsOn": "이 키는 {{date}}에 시작됩니다.",
-      "keyLacksPermissionSync": "이 키에는 권한 동기화가 포함되어 있지 않습니다. 소스의 접근 권한을 복사하는 회사 전체 커넥터는 만든 사람만 사용할 수 있도록 제한됩니다. 삭제된 것은 없습니다. 권한 동기화가 포함된 키를 설치하면, 전체 동기화가 각 커넥터의 소스 전체를 읽은 뒤 접근 권한이 돌아옵니다."
+      "keyLacksPermissionSync": "이 키에는 권한 동기화가 포함되어 있지 않습니다. 소스의 접근 권한을 복사하는 회사 전체 커넥터는 만든 사람만 사용할 수 있도록 제한됩니다. 삭제된 것은 없습니다. 권한 동기화가 포함된 키를 설치하면, 전체 동기화가 각 커넥터의 소스 전체를 읽은 뒤 접근 권한이 돌아옵니다.",
+      "needMoreTime": "시간이 더 필요하신가요? <mail>{{email}}</mail>(으)로 이메일을 보내 주세요.",
+      "procurement": {
+        "trialTitle": "14일 Business 무료 체험",
+        "trialDescription": "권한 동기화와 SAML 로그인을 포함한 Business를 최대 100명까지 사용해 보세요. 카드가 필요 없습니다. 주소 확인을 위해 이메일로 코드를 보내 드립니다.",
+        "startTrial": "14일 체험 시작",
+        "emailLabel": "업무용 이메일",
+        "sendCode": "코드 보내기",
+        "codeSent": "{{email}}(으)로 6자리 코드를 보냈습니다. 10분 동안 유효합니다.",
+        "codeLabel": "6자리 코드",
+        "verify": "확인 후 설치",
+        "cancel": "취소",
+        "trialInstalled": "체험 키가 설치되었습니다",
+        "buyTitle": "Business 구매",
+        "buyDescription": "Business는 권한 동기화와 SAML 로그인을 켭니다. Stripe를 통해 카드로 월간 또는 연간 결제합니다. 먼저 주소를 확인하기 위해 코드를 이메일로 보내 드립니다. 결제 후 돌아오면 키가 여기에 설치되고, 구독이 유지되는 동안 자동으로 갱신됩니다.",
+        "buy": "구매",
+        "seatsLabel": "사용자 수",
+        "billingEmailLabel": "영수증과 키를 받을 이메일",
+        "continueToPayment": "결제 계속하기",
+        "claiming": "구매한 키를 설치하는 중…",
+        "pending": "결제를 기다리는 중입니다. 키는 이메일로도 전송되며, 도착하면 아래에 붙여 넣을 수 있습니다.",
+        "checkAgain": "다시 확인",
+        "purchaseInstalled": "라이선스 키가 설치되었습니다. 구매해 주셔서 감사합니다.",
+        "cancelled": "결제가 취소되었습니다. 요금이 청구되지 않았습니다.",
+        "planLabel": "결제 주기",
+        "planAnnual": "연간",
+        "planMonthly": "월간",
+        "continue": "계속",
+        "devTitle": "무료 Business 개발 키",
+        "devDescription": "개발 및 테스트용: 1년 동안 최대 10명, 운영 환경에서는 사용할 수 없습니다. 주소를 확인하기 위해 코드를 이메일로 보내 드립니다. 같은 주소로 다시 받으면 1년 더 갱신됩니다.",
+        "getDevKey": "무료 개발 키 받기",
+        "devInstalled": "개발 키가 설치되었습니다",
+        "processing": "은행 결제를 처리하고 있습니다. 결제가 완료되면 키를 이메일로 보내 드립니다. 그때 다시 확인을 선택하세요.",
+        "checkoutClosed": "이 결제가 완료되지 않았거나 링크가 만료되었습니다. 요금은 청구되지 않았습니다. 구매를 다시 시작하세요.",
+        "refunded": "이 구매는 환불되어 키가 없습니다.",
+        "subscriptionTitle": "구독",
+        "subscriptionDescription": "구독이 유지되는 동안 이 설치는 매일 새 키를 받아옵니다.",
+        "subscriptionSeats": "사용자 {{seats}}명, {{plan}} 결제",
+        "renewsOn": "{{date}}에 갱신",
+        "cancelledEndsOn": "취소됨, {{date}}에 종료",
+        "pastDue": "마지막 결제가 실패했습니다. 라이선스를 유지하려면 구독 관리에서 카드를 업데이트하세요.",
+        "revoked": "이 구독은 취소되었습니다. 여기 있는 키는 종료일까지, 그 후 14일의 유예 기간 동안 작동합니다.",
+        "changeSeats": "좌석 변경",
+        "seatsChanged": "좌석이 변경되었습니다. 새 키가 설치되었습니다.",
+        "manageSubscription": "구독 관리",
+        "subscriptionLoadFailed": "구독 정보를 읽을 수 없습니다. 여기 있는 키는 계속 작동합니다. 나중에 다시 시도하세요.",
+        "errors": {
+          "domain_used": "회사에서 이미 체험판을 사용했습니다. Business를 구매하거나, 시간이 더 필요하면 PipesHub에 문의하세요.",
+          "email_used": "이 이메일 주소로 이미 체험을 사용했습니다.",
+          "install_used": "이 설치는 이미 체험을 사용했습니다.",
+          "install_licensed": "이 설치에는 이미 라이선스 키가 있어 체험을 시작할 수 없습니다.",
+          "wrong_code": "코드가 올바르지 않습니다. 이메일을 확인하고 다시 시도하세요.",
+          "too_many_tries": "잘못된 코드를 너무 많이 입력했습니다. 새 코드를 보내세요.",
+          "unreachable": "이 서버에서 PipesHub 결제 서비스에 연결할 수 없습니다. 대신 PipesHub에서 키를 받아 아래에 붙여 넣으세요.",
+          "no_address": "구매하기 전에 FRONTEND_PUBLIC_URL을 사용자가 여는 웹 주소로 설정하고 다시 시작하세요.",
+          "no_checkout": "이 설치에서 시작된 구매가 없습니다. 결제했다면 키가 이메일로 전송되니 아래에 붙여 넣으세요.",
+          "disposable_email": "일회용 이메일 주소로는 키를 보내지 않습니다. 업무용 이메일을 사용하세요.",
+          "code_expired": "이 코드는 만료되었습니다. 새 코드를 보내세요.",
+          "not_found": "해당 코드 요청을 찾을 수 없습니다. 새 코드를 보내세요.",
+          "already_licensed": "이 설치 또는 이메일에는 이미 유료 라이선스가 있습니다.",
+          "development_used": "개발 키가 이미 다른 설치에서 이 이메일에, 또는 이 설치에서 다른 이메일에 발급되어 있습니다.",
+          "email_not_verified": "이메일을 다시 확인하세요. 확인은 1시간 동안 유효합니다.",
+          "seats_in_use": "이미 그보다 많은 사람이 좌석을 사용 중입니다. 더 큰 수를 선택하거나 먼저 사람을 제거하세요.",
+          "payment_failed": "카드가 거절되어 아무것도 변경되지 않았습니다. 구독 관리에서 카드를 업데이트하세요.",
+          "subscription_not_active": "구독이 활성 상태가 아닙니다. 먼저 구독 관리에서 해결하세요.",
+          "license_expired": "여기 있는 키가 만료되었습니다. 다음 일일 갱신 때 교체되며, 구독 관리를 열 수도 있습니다.",
+          "license_revoked": "이 구독은 취소되었습니다.",
+          "rate_limited": "요청이 너무 많습니다. 1분 후에 다시 시도하세요.",
+          "too_many_checkouts": "이 설치에서 너무 많은 구매가 시작되었습니다. 1시간 후에 다시 시도하세요.",
+          "no_subscription": "여기에 구매한 키가 설치되어 있지 않습니다.",
+          "generic": "문제가 발생했습니다. 다시 시도하세요."
+        }
+      }
     }
   },
   "filePreview": {
@@ -6831,6 +6958,7 @@
     "identityLoadError": "서비스 계정을 불러오지 못했습니다.",
     "identityRetry": "다시 시도",
     "identityNone": "아직 서비스 계정이 없습니다. 워크스페이스 → 서비스 계정에서 만드세요.",
+    "identityAdminOnly": "이 에이전트가 검색에 사용하는 ID는 관리자만 변경할 수 있습니다. 관리자에게 변경을 요청하세요.",
     "nameRequired": "계속하려면 이름을 입력하세요.",
     "saveAsServiceAgentFirst": "먼저 에이전트를 서비스 에이전트로 저장한 후 툴셋 자격 증명을 구성하세요.",
     "hidePalette": "팔레트 숨기기",
@@ -11267,6 +11395,7 @@
       "keys": {
         "title": "단축키",
         "expand": "펼치기",
+        "toggle": "펼치기 또는 접기",
         "hide": "숨기기",
         "fit": "화면에 맞추기",
         "clear": "선택 해제",

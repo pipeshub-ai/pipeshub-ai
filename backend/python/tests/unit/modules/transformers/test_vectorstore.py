@@ -521,9 +521,8 @@ class TestCleanupOrphanedEmbeddings:
             return_value=[{"id": "rec-dup", "md5Checksum": "abc123"}]
         )
 
-        with patch(
-            "app.modules.transformers.vectorstore.rewrite_or_delete_virtual_record",
-            new_callable=AsyncMock,
+        with patch.object(
+            vs, "release_abandoned_virtual_record", new_callable=AsyncMock, create=True,
         ) as release:
             await vs._cleanup_orphaned_embeddings_if_needed(
                 "rec-1", "vr-1", "org-1", MagicMock(md5_hash="abc123")
@@ -531,7 +530,7 @@ class TestCleanupOrphanedEmbeddings:
 
         vs.graph_provider.find_duplicate_records.assert_not_called()
         release.assert_awaited_once()
-        assert release.await_args.args[3] == "vr-1"
+        assert release.await_args.args == ("org-1", "vr-1")
 
     @pytest.mark.asyncio
     async def test_missing_record_without_duplicates_deletes_embeddings(self):
@@ -557,9 +556,8 @@ class TestCleanupOrphanedEmbeddings:
             md5_hash="abc123",
         )
 
-        with patch(
-            "app.modules.transformers.vectorstore.rewrite_or_delete_virtual_record",
-            new_callable=AsyncMock,
+        with patch.object(
+            vs, "release_abandoned_virtual_record", new_callable=AsyncMock, create=True,
         ) as release:
             await vs._cleanup_orphaned_embeddings_if_needed(
                 "rec-1", "vr-1", "org-1", record
@@ -568,10 +566,7 @@ class TestCleanupOrphanedEmbeddings:
         # Never a raw delete: the graph decides whether any record still names the VRID.
         vs.delete_embeddings.assert_not_awaited()
         release.assert_awaited_once()
-        # Second arg is the locator, not a fixed collection name: the VRID's
-        # collections are derived from its graph records.
-        assert release.await_args.args[1] is vs.collection_locator
-        assert release.await_args.args[3] == "vr-1"
+        assert release.await_args.args == ("org-1", "vr-1")
 
     @pytest.mark.asyncio
     async def test_missing_record_without_md5_releases_virtual_record(self):
@@ -580,9 +575,8 @@ class TestCleanupOrphanedEmbeddings:
         vs.graph_provider.get_document = AsyncMock(return_value=None)
         vs.delete_embeddings = AsyncMock()
 
-        with patch(
-            "app.modules.transformers.vectorstore.rewrite_or_delete_virtual_record",
-            new_callable=AsyncMock,
+        with patch.object(
+            vs, "release_abandoned_virtual_record", new_callable=AsyncMock, create=True,
         ) as release:
             await vs._cleanup_orphaned_embeddings_if_needed(
                 "rec-1", "vr-1", "org-1"
@@ -1368,6 +1362,20 @@ class TestBuildTextDocuments:
         sentence_points = [d for d in docs if not d.metadata["isBlock"]]
         assert [d.page_content.strip() for d in sentence_points] == sentences
         assert [d.page_content for d in docs if d.metadata["isBlock"]] == [blocks[0].data]
+
+    def test_english_block_in_a_hindi_record_gets_a_point_per_sentence(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """One Hindi sentence makes lingua call the record hi; Hindi rules would not end the English sentences."""
+        from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
+        from app.modules.transformers.vectorstore import _build_text_documents
+        monkeypatch.setenv("EMBED_POINT_POLICY", "A")
+        monkeypatch.setenv("EMBED_SENTENCE_MIN_WORDS", "100")
+        monkeypatch.setenv("EMBED_SENTENCE_MIN_ALNUM", "5")
+        sentences = [f"Step {n} checks that the sync agent has finished reading every folder it was given." for n in range(10)]
+        sentences.append("फिर सेवा को दोबारा शुरू करें और लॉग देखें।")
+        blocks = plain_text_to_blocks(" ".join(sentences)).blocks
+        assert len(blocks) == 1 and len(blocks[0].data.split()) > 100
+        docs = _build_text_documents(blocks, "vr-1", "org-1", "hi")
+        assert [d.page_content.strip() for d in docs if not d.metadata["isBlock"]] == sentences
 
     def test_zero_min_words_splits_every_multi_sentence_block(self, monkeypatch):
         from app.models.blocks import Block

@@ -26,9 +26,10 @@ _DEFAULT_LIMITS = httpx.Limits(max_connections=1000, max_keepalive_connections=1
 
 
 def _uses_standard_transport(client: Any) -> bool:  # noqa: ANN401 - SDK clients and models are duck-typed across providers
-    return isinstance(
-        getattr(client, "_transport", None), (httpx.HTTPTransport, httpx.AsyncHTTPTransport)
-    )
+    transport = getattr(client, "_transport", None)
+    # A local model's wrapper (``app/ai_mode/local_wire.py``) is installed per model, after any copy: look through it.
+    inner = getattr(transport, "_inner", None)
+    return isinstance(inner if inner is not None else transport, (httpx.HTTPTransport, httpx.AsyncHTTPTransport))
 
 
 def _pool_of(client: Any) -> Any:  # noqa: ANN401 - SDK clients and models are duck-typed across providers
@@ -62,12 +63,15 @@ def _transport_settings(client: Any) -> tuple[Any, ...]:  # noqa: ANN401 - SDK c
 
 
 def _is_egress_guarded(client: Any) -> bool:  # noqa: ANN401 - SDK clients and models are duck-typed across providers
-    from app.utils.model_egress import VettedAsyncBackend, VettedSyncBackend
+    from app.utils.model_egress import (
+        VettedAsyncBackend,
+        VettedSyncBackend,
+        backend_wraps,
+    )
 
     pool = getattr(getattr(client, "_transport", None), "_pool", None)
-    return isinstance(
-        getattr(pool, "_network_backend", None), (VettedAsyncBackend, VettedSyncBackend)
-    )
+    # Another guard may wrap the vetted backend (a local model's dial guard).
+    return backend_wraps(getattr(pool, "_network_backend", None), (VettedAsyncBackend, VettedSyncBackend))
 
 
 def private_copy(client: Any, endpoint: str | None) -> Any:  # noqa: ANN401 - SDK clients and models are duck-typed across providers

@@ -9,6 +9,7 @@ import {
   callStartFrames,
   ENGINE_PROGRESS,
   engineProgressFrame,
+  INTERACTION_WAITING_FRAME,
   NOTICE_FRAME,
   UNKNOWN_EFFECT_FRAME,
   UNKNOWN_EFFECT_RESOLVED_FRAME,
@@ -93,6 +94,13 @@ interface ChildState {
   calls: Map<string, 'started' | 'ended'>;
   /** Asks a grant the child holds answers: said with their answer, not before (WP115-FU-2). */
   heldAsks: HeldAsks;
+  /** The child suspended on its open approvals and has not been claimed since. */
+  paused: boolean;
+  /**
+   * The last `interaction_waiting` this stream said for the child; null: none. A child the cursor holds cards of
+   * starts as paused (count -1): an earlier stream may have said so, and the child may have resumed since.
+   */
+  told: { count: number; paused: boolean } | null;
 }
 
 /**
@@ -170,6 +178,8 @@ export class ChildInteractions {
         primed: false,
         calls: new Map(),
         heldAsks: new HeldAsks(this.now),
+        paused: false,
+        told: client.size > 0 ? { count: -1, paused: true } : null,
       });
       (child.live ? added : settle).push(child.childRunId);
     }
@@ -212,7 +222,13 @@ export class ChildInteractions {
       if (event.runId !== childRunId) continue;
       state.heldAsks.apply(event);
       const data = event.data ?? {};
-      if (NOTICE_EVENTS.has(event.type)) {
+      if (event.type === 'run.suspended') {
+        state.paused =
+          data['reason'] === 'approval' &&
+          [...state.open.values()].some((card) => card.kind === 'approval');
+      } else if (event.type === 'run.claimed') {
+        state.paused = false;
+      } else if (NOTICE_EVENTS.has(event.type)) {
         for (const notice of state.builder.timeline.notices) {
           if (known.has(notice) || !RELAYED_NOTICES.has(notice.code)) continue;
           steps.push({
@@ -297,6 +313,7 @@ export class ChildInteractions {
     }
     steps.push(...this.calls(childRunId, state));
     for (const step of steps) say(step);
+    if (state.live) say(this.waiting(childRunId, state));
     if (!state.live) frames.push(...this.expire(childRunId, state));
     return frames;
   }
@@ -332,8 +349,39 @@ export class ChildInteractions {
         held: this.held(),
       });
     }
+    if (state.told?.paused === true) {
+      frames.push({
+        frame: this.custom(INTERACTION_WAITING_FRAME, {
+          count: 0,
+          paused: false,
+          childRunId,
+        }),
+        held: this.held(),
+      });
+    }
     this.children.delete(childRunId);
     return frames;
+  }
+
+  /**
+   * A child whose hold ran out suspends on its approvals while the parent waits on it (join), so the parent's own
+   * journal says nothing more: the parent's stream says the run waits on a person as a top-level run's does
+   * (`RunProjector.waiting`), counting the child's cards the client holds; null when that has not changed.
+   */
+  private waiting(childRunId: string, state: ChildState): AguiFrame | null {
+    const count = [...state.open.values()].filter(
+      (card) => card.kind === 'approval' && state.client.has(card.requestSeq),
+    ).length;
+    const paused = state.paused && count > 0;
+    const told = state.told;
+    if (!paused && told?.paused !== true) return null;
+    if (told?.paused === paused && told.count === count) return null;
+    state.told = { count, paused };
+    return this.custom(INTERACTION_WAITING_FRAME, {
+      count,
+      paused,
+      childRunId,
+    });
   }
 
   /** Records a card the child asked for; null for an interaction that is no card. */

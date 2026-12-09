@@ -1101,3 +1101,13 @@ def test_code_pieces_fit_a_lower_configured_embedding_limit(limit: str, monkeypa
     assert all(vs._token_len(d.page_content) <= int(limit) for d in docs)
     lines = {line for d in docs for line in d.page_content.split("\n")}
     assert all(line in lines for line in text.split("\n"))
+
+
+def test_a_store_whose_client_was_never_built_is_classified_without_a_limit() -> None:
+    """``embedding_rate_limit`` has a class default, so a store that never built a client (or was made without ``__init__``)
+    classifies as unlimited instead of raising AttributeError."""
+    from app.modules.transformers.vectorstore import VectorStore
+
+    store = object.__new__(VectorStore)
+    store.embedding_provider, store.embedding_endpoint = "openAICompatible", "http://10.0.0.5:8000/v1"
+    assert store._is_local_cpu_embedding() is True

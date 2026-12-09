@@ -641,7 +641,7 @@ class PlanCoverageTest(unittest.TestCase):
         for nodeid in (
             "tests/integration/pg_runtime/test_queue_contract.py::test_pg_ordered_claim_probes_the_key_index_on_a_cold_table",
             f"{G}/test_retype_probe_plan.py::test_the_retype_statements_read_by_key_within_the_batch_targets_grants",
-            f"{G}/test_kh_listing_flat.py::test_every_listing_statement_reads_the_connector_by_an_index_and_never_scans_the_organisation[before_analyze]",
+            f"{G}/test_kh_listing_flat.py::test_every_listing_statement_reads_the_connector_by_an_index_and_never_scans_the_organisation[after_first_load]",
         ):
             self.assertTrue(is_plan_test(nodeid), nodeid)
 
