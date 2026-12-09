@@ -469,6 +469,7 @@ class FolderConnector(BaseConnector):
                                           skipped=gitignored)
                      if _ext_allowed(e.rel, sync_filters)]
         )
+        await asyncio.to_thread(self._assert_root_present)  # a root that went during the walk read as an empty tree: nothing is reconciled against it
         for rel, why in gitignored.items():
             self._left_out(rel, why)
         self._repos = await asyncio.to_thread(self._find_repos, entries)

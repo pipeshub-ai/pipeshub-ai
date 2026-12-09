@@ -1,6 +1,6 @@
 """Manifest and diff logic of the server-side mirror of a pushed repository (no server, no database)."""
 
-# ruff: noqa: ANN201, ANN202
+# ruff: noqa: ANN201
 from __future__ import annotations
 
 import hashlib
@@ -425,7 +425,6 @@ def test_names_with_bidi_and_other_format_characters_are_refused(repo, path):
 
 def test_concurrent_uploads_into_two_repositories_cannot_both_spend_the_last_of_the_user_quota(tmp_path, monkeypatch):
     import threading
-    import time
     from concurrent.futures import ThreadPoolExecutor
 
     monkeypatch.setenv("PIPESHUB_LOCAL_REPO_MAX_USER_BYTES", "10")
@@ -434,20 +433,34 @@ def test_concurrent_uploads_into_two_repositories_cannot_both_spend_the_last_of_
     for r in (first, second):
         r.save_meta(name="x")
     real_write = store.Repo._put_object
+    inside, release, second_waits = threading.Event(), threading.Event(), threading.Event()
 
-    def slow_write(self, *a, **k):  # noqa: ANN202 - the quota was read before this write lands: without the user lock both uploads pass it
-        time.sleep(0.2)
+    def held_write(self, *a, **k):  # noqa: ANN202 - the first upload has read the quota and is held before it lands
+        if self is first:
+            inside.set()
+            assert release.wait(30)
         return real_write(self, *a, **k)
 
-    monkeypatch.setattr(store.Repo, "_put_object", slow_write)
-    go = threading.Barrier(2)
+    class Watched:  # the user's lock of the second repository, told to say when the second upload comes to take it
+        def __init__(self, inner):
+            self.inner = inner
 
-    def up(repo, path):  # noqa: ANN202
-        go.wait()
-        return push(repo, **{path: "x" * 6})
+        def __enter__(self):  # noqa: ANN204
+            second_waits.set()
+            return self.inner.__enter__()
 
+        def __exit__(self, *exc):  # noqa: ANN204
+            return self.inner.__exit__(*exc)
+
+    second._user_lock = Watched(second._user_lock)  # the same lock as the first repository's (one per user)
+    monkeypatch.setattr(store.Repo, "_put_object", held_write)
     with ThreadPoolExecutor(2) as pool:
-        results = list(pool.map(lambda a: up(*a), [(first, "a.py"), (second, "b.py")]))
+        one = pool.submit(push, first, **{"a.py": "x" * 6})
+        assert inside.wait(30)
+        two = pool.submit(push, second, **{"b.py": "x" * 6})
+        assert second_waits.wait(30)  # only now is the first let go: the second can have read the quota only after it
+        release.set()
+        results = [one.result(30), two.result(30)]
     assert sorted(len(stored) for stored, _ in results) == [0, 1]
     assert first.user_bytes() == 6
 
@@ -606,20 +619,22 @@ def test_a_failed_manifest_write_during_a_removal_leaves_the_staged_bytes_the_ma
 def test_a_page_stopped_at_the_deadline_is_resent_and_ends_with_manifest_and_bytes_in_agreement(repo, monkeypatch, stop_after):
     monkeypatch.setattr(store, "_DEADLINE_EVERY", 1)
     names = [f"d/f{i}.py" for i in range(6)]
+    gone = names[5]
     push(repo, **dict.fromkeys(names, "v1\n"))
     repo.commit()
     repo.store([{"path": names[2], "sha256": sha("v2\n"), "content": "v2\n"}])  # an uncommitted change
-    page = [entry(n, "v2\n" if n == names[2] else "v1\n") for n in names]
+    page = [entry(n, "v2\n" if n == names[2] else "v1\n") for n in names if n != gone]  # the deleted file is not in the page
     calls = iter(range(10**6))
     monkeypatch.setattr(store.time, "monotonic", lambda: 100.0 if next(calls) >= stop_after else 0.0)
-    d = repo.diff(page, False, [names[5]], deadline=50.0)
+    d = repo.diff(page, False, [gone], deadline=50.0)
     monkeypatch.undo()
     _agree(repo)
-    assert 0 <= d.processed <= 6
-    rest = repo.diff(page[d.processed:], False, [])  # the client sends what was not judged
+    assert 0 <= d.processed <= 5
+    rest = repo.diff(page[d.processed:], False, [gone][d.deleted_processed:])  # the client sends what was not judged, and the deletions not applied
     assert rest.processed == len(page) - d.processed
+    assert gone not in repo.manifest()  # the deletion was applied by one page or the other
     judged = d.unchanged + rest.unchanged + len(d.upload) + len(rest.upload) + len(d.rejected) + len(rest.rejected)
-    assert judged == 6 or (d.deleted_processed == 0 and d.processed == 0)  # a stop inside the deletions judged no entry yet
+    assert judged == 5 or (d.deleted_processed == 0 and d.processed == 0)  # a stop inside the deletions judged no entry yet
     _agree(repo)
 
 
@@ -810,11 +825,11 @@ def test_the_legacy_import_reads_a_committed_file_in_chunks_and_not_at_all_when_
     reads: list[int] = []
     real_open = type(big).open
 
-    def spying_open(self, *a, **k):
+    def spying_open(self, *a, **k):  # noqa: ANN202
         fh = real_open(self, *a, **k)
         real_read = fh.read
 
-        def read(n=-1):
+        def read(n=-1):  # noqa: ANN202
             reads.append(n)
             return real_read(n)
 
@@ -827,3 +842,34 @@ def test_the_legacy_import_reads_a_committed_file_in_chunks_and_not_at_all_when_
     reads.clear()
     assert store.Repo._is_committed_copy(big, digest, big.stat().st_size + 1) is False
     assert reads == []  # a different size is not read
+
+
+def test_the_pending_bytes_of_a_decomposed_file_name_are_counted_under_its_normalized_path(repo):
+    name = "cafe\u0301.py"  # as a client on another file system may spell it
+    text = "x = 1\n" * 20
+    d = repo.diff([{"path": name, "sha256": sha(text), "size": len(text)}], False, [])
+    assert d.upload == ["caf\u00e9.py"]
+    with repo._db().read() as conn:
+        assert int(store.ManifestDB.get_meta(conn, "pending_upload_bytes", "0")) == len(text)
+
+
+def test_the_store_summary_follows_a_diff_that_removes_staged_bytes(repo, tmp_path):
+    from app.connectors.sources.local_repo import budget
+
+    push(repo, **{"a.py": "a" * 3000, "b.py": "b" * 3000})
+    name = str(repo.dir.relative_to(tmp_path))
+    assert budget.read_summary(tmp_path, store._physical_of)[name] == 2 * 4096
+    repo.diff([], False, ["a.py"])  # the staged object of a.py is named by no other row: it goes
+    assert budget.read_summary(tmp_path, store._physical_of)[name] == 4096  # and the summary does not keep saying it is held
+
+
+def test_the_downgrade_export_is_made_durable_before_it_is_reported(repo, monkeypatch):
+    push(repo, **{"a.py": "a\n"})
+    repo.commit()
+    synced: list[str] = []
+    real_fsync = os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: (synced.append("file"), real_fsync(fd))[1])
+    real_folders = store._sync_folders
+    monkeypatch.setattr(store, "_sync_folders", lambda folders: (synced.append("folder"), real_folders(folders))[1])
+    assert repo.export_for_downgrade()["exported"] == 1
+    assert synced[-2:] == ["file", "folder"] or ("file" in synced and "folder" in synced[synced.index("file"):])  # the bytes, then the name

@@ -143,22 +143,19 @@ def test_a_build_that_cannot_take_its_lock_for_lack_of_space_ends_its_run_and_is
 
 def test_the_build_reports_progress(repo, monkeypatch):
     put(repo, **{f"f{i}.py": f"x = {i}\n" for i in range(30)})
-    seen = []
-    real = store.Repo._progress
+    ticks = iter(range(0, 10**6, 11))
+    monkeypatch.setattr(store, "_monotonic", lambda: float(next(ticks)))  # every report is due: ten seconds pass between two rows
+    real = store.Repo._changes_code
+    seen: list[dict] = []
 
-    def spy(db):
-        report = real(db)
+    def paused(self, *args, **kwargs):  # the generation is built and not yet published: what a client polling now would read
+        seen.append(self.commit_status()["progress"])
+        return real(self, *args, **kwargs)
 
-        def wrapped(done):
-            report(done)
-            seen.append(done)
-
-        return wrapped
-
-    monkeypatch.setattr(store.Repo, "_progress", staticmethod(spy))
+    monkeypatch.setattr(store.Repo, "_changes_code", paused)
     status = repo.request_commit()
     assert repo.wait_commit(status["epoch"], 60)
-    assert seen and max(seen) >= 29
+    assert seen and seen[0]["total"] == 30 and seen[0]["done"] >= 29  # the persisted progress advanced, not only the calls
 
 
 def test_the_janitor_starts_a_build_a_restart_cut_off_instead_of_leaving_the_commit_unpublished(repo):
@@ -221,23 +218,20 @@ def test_a_commit_that_queues_as_the_worker_ends_is_built_and_its_call_waits_for
     real = store.Repo._epochs
     seen = {"n": 0}
     told: list[int] = []
+    called = threading.Event()
 
     def epochs(self, db):
         out = real(self, db)
         if threading.current_thread().name.startswith("local-repo-commit"):
             seen["n"] += 1
             if seen["n"] == 2:  # the worker has just found nothing left, and a commit queues before it retires
-                self.request_commit(lambda: told.append(self.commit_status()["committedEpoch"]))
+                self.request_commit(lambda: (told.append(self.commit_status()["committedEpoch"]), called.set()))
         return out
 
     monkeypatch.setattr(store.Repo, "_epochs", epochs)
     status = repo.request_commit()
     assert repo.wait_commit(status["epoch"], 60)
-    deadline = threading.Event()
-    for _ in range(300):
-        if told:
-            break
-        deadline.wait(0.1)
+    assert called.wait(30)  # the follow-up's own call, signalled by the call itself
     assert told and told[0] >= status["epoch"] + 1  # called only once its own epoch is published, not when the worker that was ending left
 
 
@@ -321,3 +315,88 @@ def test_an_interrupt_in_the_build_thread_ends_the_run_and_is_not_swallowed(repo
     with pytest.raises(KeyboardInterrupt):
         repo._run_builds(run)
     assert run.done.is_set() and run.finished  # the run is ended for whoever waits, and the interrupt still reaches the thread
+
+
+def test_a_worker_runs_in_the_context_of_the_call_that_asked_for_the_commit(repo, monkeypatch):
+    import contextvars
+
+    var = contextvars.ContextVar("request_id", default="none")
+    put(repo, **{"a.py": "a = 1\n"})
+    real = store.Repo._build_generation
+    seen: list[str] = []
+
+    def spying(self, db, progress=None):
+        seen.append(var.get())
+        return real(self, db, progress)
+
+    monkeypatch.setattr(store.Repo, "_build_generation", spying)
+    var.set("req-42")  # what the middleware binds for the request
+    status = repo.request_commit()
+    assert repo.wait_commit(status["epoch"], 60)
+    assert seen == ["req-42"]  # a bare thread would start with the default and log without the fields of the request
+
+
+def test_the_epoch_a_call_asked_for_is_returned_even_when_another_commit_queued_a_later_one(repo, monkeypatch):
+    put(repo, **{"a.py": "a = 1\n"})
+    real = store.Repo._attach
+    done = {"b": False}
+
+    def attach(self, epoch, on_published):
+        real(self, epoch, on_published)
+        if not done["b"]:
+            done["b"] = True
+            put(repo, **{"b.py": "b = 1\n"})
+            repo.request_commit()  # another commit queues the next epoch before this call reads its status
+
+    monkeypatch.setattr(store.Repo, "_attach", attach)
+    status = repo.request_commit()
+    assert status["requestedEpoch"] == 1 and status["epoch"] >= 2  # the status is the latest; the call waits for its own
+    assert repo.wait_commit(status["requestedEpoch"], 60)
+
+
+def test_a_replacement_repository_does_not_join_or_inherit_the_failure_of_the_worker_of_the_one_it_replaced(repo, monkeypatch, tmp_path):
+    put(repo, **{"a.py": "a = 1\n"})
+    inside, release = threading.Event(), threading.Event()
+    real = store.Repo._changes_code
+
+    def paused(self, *args, **kwargs):
+        out = real(self, *args, **kwargs)
+        if not inside.is_set():
+            inside.set()
+            assert release.wait(30)
+        return out
+
+    monkeypatch.setattr(store.Repo, "_changes_code", paused)
+    old_status = repo.request_commit()
+    assert inside.wait(30)
+    old_run = store._builds[str(repo.dir)]
+    repo.destroy()
+    again = store.Repo("org1", "user1", KEY, base=tmp_path)
+    again.save_meta(name="shop2")
+    put(again, **{"z.py": "z = 1\n"})
+    release.set()
+    new_status = again.request_commit()  # queued while the old worker is still ending
+    assert old_run.done.wait(60) and isinstance(old_run.error, store.StoreError) and old_run.error.reason == "repository_removed"
+    assert again.wait_commit(new_status["requestedEpoch"], 60)  # built by a worker of its own
+    assert (again.current_tree() / "z.py").exists() and again.commit_status()["state"] != "failed"
+
+
+def test_an_object_that_cannot_be_removed_after_the_switch_does_not_fail_the_publication(repo, monkeypatch):
+    import errno
+    from pathlib import Path
+
+    put(repo, **{"a.py": "a = 1\n"})
+    orphan = repo._object(hashlib.sha256(b"orphan").hexdigest())
+    orphan.parent.mkdir(parents=True, exist_ok=True)
+    orphan.write_text("orphan")  # named by no row: the cleanup after the switch tries to remove it
+    real = Path.unlink
+
+    def refuse(self, *a, **k):
+        if self == orphan:
+            raise OSError(errno.EACCES, "Permission denied")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    status = repo.request_commit()
+    assert repo.wait_commit(status["epoch"], 60)  # the tree is switched and the rows are committed: this is not a failed publication
+    assert repo.commit_status()["committedEpoch"] >= status["epoch"] and (repo.current_tree() / "a.py").exists()

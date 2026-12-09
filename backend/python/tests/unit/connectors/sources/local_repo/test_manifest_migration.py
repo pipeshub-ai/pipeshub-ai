@@ -223,3 +223,18 @@ def test_a_migration_cut_off_after_its_rows_left_the_older_staging_is_cleaned_at
     new_repo(base).manifest()
     assert not repo.staging.exists()
     new_repo(base).manifest()  # and again: nothing to do
+
+
+def test_a_file_whose_bytes_the_import_could_not_vouch_for_and_that_the_commit_leaves_out_is_a_code_removal(base):
+    """The row is ``missing`` (its bytes do not match), so the next commit does not place it: the new tree drops a code file, and the graph owes a build."""
+    legacy = legacy_repo(base)
+    legacy.store([{"path": "a.py", "sha256": sha("v = 1\n"), "content": "v = 1\n"}, {"path": "b.py", "sha256": sha("b = 1\n"), "content": "b = 1\n"}])
+    legacy.commit()
+    legacy.store([{"path": "a.py", "sha256": sha("v = 2\n"), "content": "v = 2\n"}])
+    (legacy.staging / "a.py").unlink()
+    repo = new_repo(base)
+    repo.manifest()  # a.py is missing; the tree still serves it
+    before = repo.meta()["codeChangedAt"]
+    meta = repo.commit()
+    assert not (repo.current_tree() / "a.py").exists() and (repo.current_tree() / "b.py").exists()
+    assert meta["codeChangedAt"] > before  # the removal is seen from what was placed, not from the rows' names

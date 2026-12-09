@@ -94,17 +94,18 @@ describe('Local repositories gateway', () => {
   })
 
   it('passes a refusal of the connectors service on with its status and body, so a quota 413 keeps the list of stored files', async () => {
-    const run = async (answer: { statusCode: number; data: unknown }) => {
+    const run = async (answer: { statusCode: number; data: unknown; headers?: Record<string, string> }) => {
       execute.resolves(answer as never)
       const json = sinon.stub()
       const status = sinon.stub().returns({ json })
+      const setHeader = sinon.stub()
       const next = sinon.stub()
       await uploadLocalRepoFiles({ connectorBackend: 'x' } as never)(
         { user: { userId: 'u1' }, headers: {}, params: { repoKey: 'repo-key-0001' }, body: {} } as never,
-        { status } as never,
+        { status, setHeader } as never,
         next,
       )
-      return { status, json, next }
+      return { status, json, next, setHeader }
     }
     const quota = { detail: 'past 8 bytes', stored: ['a.py'], rejected: [{ path: 'b.py', reason: 'user_quota' }] }
     const q = await run({ statusCode: 413, data: quota })
@@ -115,6 +116,11 @@ describe('Local repositories gateway', () => {
     expect(coded.json.firstCall.args[0].detail.limit).to.equal(3) // the connectors service's own body stays
     const busy = await run({ statusCode: 503, data: { detail: { reasonCode: 'repository_busy', message: 'busy' } } })
     expect(busy.json.firstCall.args[0].error.reasonCode).to.equal('repository_busy')
+    expect(busy.setHeader.called).to.equal(false) // no header from the service, none sent
+    const waiting = await run({ statusCode: 503, data: { detail: { reasonCode: 'repository_busy', message: 'busy' } }, headers: { 'retry-after': '5' } })
+    expect(waiting.setHeader.calledWith('Retry-After', '5')).to.equal(true) // the service's own retry hint is passed on with the refusal
+    const odd = await run({ statusCode: 503, data: { detail: { reasonCode: 'repository_busy', message: 'busy' } }, headers: { 'retry-after': 'soon\r\nX: y' } })
+    expect(odd.setHeader.called).to.equal(false) // only a well-formed value
     const c = await run({ statusCode: 409, data: { detail: 'You already have 20 repositories' } })
     expect(c.status.calledWith(409)).to.equal(true)
     expect(c.json.firstCall.args[0]).to.deep.equal({ detail: 'You already have 20 repositories' })

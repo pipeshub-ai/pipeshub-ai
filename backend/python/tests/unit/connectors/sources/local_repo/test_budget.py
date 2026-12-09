@@ -84,7 +84,7 @@ def test_the_free_space_is_read_under_the_store_lock_with_the_promises_of_the_ot
 def test_the_budget_does_not_shrink_as_the_repository_grows(repo, monkeypatch):
     state = volume(monkeypatch, available=40 * GIB, used=10 * GIB)
     before = repo.budget().budget
-    put(repo, **{f"f{i}.py": "x" * 5000 for i in range(20)})
+    put(repo, **{f"f{i}.py": f"{i:04d}" + "x" * 4996 for i in range(20)})  # twenty different contents: twenty objects of two blocks
     state["available"] -= 20 * 8192  # what the files took from the volume
     after = repo.budget()
     assert after.terms["ownHeld"] == 20 * 8192 and after.budget >= before - 4096  # held bytes are added back: the repository's size is not charged twice
@@ -93,7 +93,7 @@ def test_the_budget_does_not_shrink_as_the_repository_grows(repo, monkeypatch):
 def test_a_push_does_not_move_the_others_estimate_because_held_bytes_are_counted_physically(repo, monkeypatch):
     state = volume(monkeypatch, available=40 * GIB, used=10 * GIB)
     repo.budget()
-    put(repo, **{f"f{i}.py": "x" * 100 for i in range(50)})  # 50 small files: 4 KiB each on disk, 100 bytes logically
+    put(repo, **{f"f{i}.py": f"{i:02d}" + "x" * 98 for i in range(50)})  # 50 small files, all different: 4 KiB each on disk, 100 bytes logically
     state["used"] += 50 * 4096
     state["available"] -= 50 * 4096
     terms = repo.budget().terms
@@ -284,3 +284,52 @@ def test_a_missing_row_s_recovery_upload_is_not_admitted_free_on_a_full_volume(r
     state["available"] = 1024
     stored, rejected = put(repo, **{"a.py": "a = 1\n"})
     assert stored == [] and rejected == [{"path": "a.py", "reason": "insufficient_space"}]
+
+
+def test_a_ledger_of_grants_that_cannot_be_read_admits_nothing_until_it_can(repo, monkeypatch, tmp_path):
+    import os
+    import time
+
+    volume(monkeypatch, available=40 * GIB, used=10 * GIB)
+    ledger = tmp_path / budget.RESERVATIONS
+    ledger.write_text("{not json")  # damaged, and recent: the grants it held may still be in force
+    with pytest.raises(store.StoreError) as exc:
+        put(repo, **{"a.py": "a = 1\n"})
+    assert exc.value.reason == "repository_busy" and repo.manifest() == {}
+    old = time.time() - budget.RESERVATION_TTL_SECONDS - 10
+    os.utime(ledger, (old, old))  # every grant it could have held has expired: it is safe to start again
+    assert put(repo, **{"a.py": "a = 1\n"})[0] == ["a.py"]
+    ledger.unlink()
+    assert put(repo, **{"b.py": "b = 1\n"})[0] == ["b.py"]  # a missing ledger is empty
+
+
+def test_a_replacement_by_bytes_already_held_adds_no_room_for_the_rest_of_the_batch(repo, monkeypatch):
+    state = volume(monkeypatch, available=40 * GIB, used=10 * GIB)
+    put(repo, **{"a.py": "a" * 8000, "b.py": "b" * 100})  # a.py holds two blocks; b.py's object is one
+    state["available"] = repo.budget().reserve  # no room at all above the reserve
+    stored, rejected = put(repo, **{"a.py": "b" * 100, "c.py": "c" * 100})
+    assert stored == ["a.py"] and rejected == [{"path": "c.py", "reason": "insufficient_space"}]  # a.py's old object is still on the disk
+
+
+def test_the_registration_budget_reads_the_repository_before_it_takes_the_store_lock(repo, monkeypatch):
+    volume(monkeypatch, available=40 * GIB, used=10 * GIB)
+    held = {"now": False}
+    real_lock = budget.store_lock
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def tracked(base, wait=60.0):
+        with real_lock(base, wait):
+            held["now"] = True
+            try:
+                yield
+            finally:
+                held["now"] = False
+
+    seen: list[bool] = []
+    real_inputs = store.Repo._budget_inputs
+    monkeypatch.setattr(budget, "store_lock", tracked)
+    monkeypatch.setattr(store.Repo, "_budget_inputs", lambda self: seen.append(held["now"]) or real_inputs(self))
+    repo.budget()
+    assert seen == [False]  # the repository lock comes before the store lock: an upload holds the one and waits for the other

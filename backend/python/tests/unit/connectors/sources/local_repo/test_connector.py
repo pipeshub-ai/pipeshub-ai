@@ -1012,3 +1012,21 @@ async def test_a_sync_whose_pinned_generation_is_gone_fails_and_keeps_every_reco
     with patch.object(env.c, "_stored_ids", evicted), pytest.raises(scan.PathRefused):
         await env.c.run_sync()  # a missing root is not an empty tree: nothing is reconciled
     assert {"a.py", "b.py"} <= set(env.graph.records)
+
+
+async def test_a_sync_whose_pinned_generation_goes_during_the_walk_fails_and_keeps_every_record(env):
+    import shutil
+
+    push(env.repo, **{"a.py": "a = 1\n", "b.py": "b = 1\n"})
+    await env.c.run_sync()
+    push(env.repo, **{"a.py": "a = 2\n"})
+    real_walk = scan.walk
+
+    def walk_then_evict(*args, **kwargs):
+        entries = list(real_walk(*args, **kwargs))
+        shutil.rmtree(env.c._pinned[0])  # retired after the first check, while the walk read it
+        return entries
+
+    with patch.object(scan, "walk", walk_then_evict), pytest.raises(scan.PathRefused):
+        await env.c.run_sync()
+    assert {"a.py", "b.py"} <= set(env.graph.records)  # nothing was reconciled against a tree that is gone

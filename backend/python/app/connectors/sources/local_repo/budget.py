@@ -180,12 +180,27 @@ RESERVATIONS = ".reservations.json"
 RESERVATION_TTL_SECONDS = 300  # a batch that died leaves its reservation; it stops counting after this
 
 
+class LedgerUnreadable(OSError):
+    """The ledger of the grants cannot be read: an admission that went on without it could spend a grant another batch still holds."""
+
+
 def _read_reservations(base: Path, now: float) -> dict[str, list[float]]:
+    """The grants still in force. A ledger that does not exist is empty; one that cannot be read or decoded is not: ``LedgerUnreadable``, so no
+    batch is admitted until it can be read (or is replaced by the next write, which only a batch that was admitted can make)."""
     try:
         data = json.loads((base / RESERVATIONS).read_text("utf-8"))
         return {str(k): [float(v[0]), float(v[1])] for k, v in data.items() if now - float(v[1]) <= RESERVATION_TTL_SECONDS}
-    except (OSError, ValueError, TypeError, IndexError):
+    except FileNotFoundError:
         return {}
+    except (ValueError, TypeError, IndexError, AttributeError) as exc:  # damaged content
+        try:
+            if now - (base / RESERVATIONS).stat().st_mtime > RESERVATION_TTL_SECONDS:
+                return {}  # every grant it ever held has expired: it is safe to start again
+        except OSError:
+            pass
+        raise LedgerUnreadable(str(exc)) from exc
+    except OSError as exc:
+        raise LedgerUnreadable(str(exc)) from exc
 
 
 def reserved_by_others(base: Path, name: str, now: float | None = None) -> int:

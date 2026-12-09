@@ -78997,7 +78997,8 @@ paths:
 
         A client that can send the rest of a page again sets `resumable: true`: the server then stops at its time budget (counted from the arrival
         of the request) and reports how many deletions were applied (`deletedProcessed`) and how many entries it judged (`processed`); the
-        client sends the entries from `processed` on again. Without it, and with `complete: true`, a page is always judged whole.
+        client sends the entries from `processed` on again. The server stops early only when `resumable` is true and `complete` is false: a page
+        with `complete: true` is always judged whole, whatever `resumable` says, and so is any page without `resumable`.
       operationId: diffLocalRepoManifest
       security:
         - bearerAuth: []
@@ -79198,8 +79199,9 @@ paths:
         Asks for the pushed files to be published as a new generation, and starts a sync once they are. Safe to call after every burst of changes.
 
         The publishing is a background build: this call waits a short time for a small repository and otherwise answers `202` at once. The
-        reply's `commit.epoch` is the commit asked for; the files are published when `commit.committedEpoch` reaches it, and `state` stays
-        `syncing` until then. A commit made while a build runs gets the next epoch when files were pushed since the build took its snapshot,
+        reply's `commit.epoch` is the repository's current commit epoch when the reply is made, which is the one this call asked for unless another
+        commit queued a later one meanwhile (then it is that later one); the files of this call are published when `commit.committedEpoch`
+        reaches the epoch it was given, and `state` stays `syncing` until then. A commit made while a build runs gets the next epoch when files were pushed since the build took its snapshot,
         and otherwise joins it. A build that failed is reported as `failed` with `commit.reason`; commit again to repeat it.
       operationId: commitLocalRepo
       security:

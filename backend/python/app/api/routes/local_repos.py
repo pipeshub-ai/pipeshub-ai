@@ -519,13 +519,13 @@ async def commit(request: Request, repo_key: str, body: CommitBody | None = None
     # A small repository is published before this call returns; a large one is not waited for (the proxy times out at 120 s): the reply carries
     # the epoch and the client polls ``commit`` in the status until ``committedEpoch`` reaches it.
     try:
-        await asyncio.to_thread(repo.wait_commit, status["epoch"], COMMIT_WAIT_SECONDS)
+        await asyncio.to_thread(repo.wait_commit, status["requestedEpoch"], COMMIT_WAIT_SECONDS)  # this call's own epoch, not a later one another commit queued
     except Exception:  # the failure is in the status; this reply says the commit was accepted (the build has logged it once, with its trace)
         logger.info("local repo: the commit of %s did not finish while this call waited; the status says why", repo.key)
     meta = await asyncio.to_thread(repo.meta)
     reasons = {k[:40]: min(v, 10_000_000) for k, v in (body.excluded if body else {}).items() if v > 0}
     meta = await asyncio.to_thread(repo.save_meta, clientExcluded=reasons)
-    if meta.get("connectorId") and (await asyncio.to_thread(repo.commit_status))["committedEpoch"] >= status["epoch"] and once.claim():
+    if meta.get("connectorId") and (await asyncio.to_thread(repo.commit_status))["committedEpoch"] >= status["requestedEpoch"] and once.claim():
         await _kick(request, repo, meta["connectorId"])  # a build still running is picked up by the status poll once it has published
     return JSONResponse(status_code=202, content=await _status(request, repo))
 

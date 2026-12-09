@@ -126,6 +126,13 @@ function proxy(
           // a client error, or a server refusal that names itself (repository_busy, disk_full): not an opaque failure of the service
           (status < 500 || 'error' in withReasonCode(status, refusal))
         ) {
+          // The service says when to come back (a busy repository: Retry-After); only a well-formed value is passed on.
+          const retryAfter =
+            connectorResponse.headers?.['retry-after'] ??
+            connectorResponse.headers?.['Retry-After'];
+          if (typeof retryAfter === 'string' && /^\d{1,9}$/.test(retryAfter)) {
+            res.setHeader('Retry-After', retryAfter);
+          }
           res.status(status).json(withReasonCode(status, refusal));
           return;
         }
