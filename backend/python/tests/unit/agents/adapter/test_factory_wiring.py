@@ -684,12 +684,12 @@ class TestAPrivateTurnsWindow:
 
     @staticmethod
     def _profile(mode: str):  # noqa: ANN205
+        import dataclasses
+
         from app.agents.chat_modes.private_mode import ChatProfile
         from app.ai_mode.budget import STARTING_BUDGETS
         from app.ai_mode.contract import load_contract
         from app.ai_mode.resolver import ResolvedMode
-
-        import dataclasses
 
         contract = load_contract()
         budget = STARTING_BUDGETS[mode]

@@ -151,7 +151,7 @@ class TestTransport:
         events: list[Any] = []
         with pytest.raises(TimeoutError):
             async for event in TextToolCallTransport(_TimesOut(text), _shown).stream(QUESTION, TOOLS):
-                events.append(event)
+                events.append(event)  # noqa: PERF401 - a comprehension would lose the events before the error
         assert "".join(e.delta for e in events if isinstance(e, TextDeltaEvent)) == (text if released else "")
 
     async def test_an_answer_streams_as_it_was(self) -> None:

@@ -23,12 +23,12 @@ def _cpu() -> ChatProfile:
                        STARTING_BUDGETS["cpu"])
 
 
-async def _quick(user_doc: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+async def _quick(user_doc: dict[str, Any]) -> tuple[object, dict[str, Any]]:
     from app.api.routes.agent import chat_stream
 
     seen: dict[str, Any] = {}
 
-    async def chat_turn(*, query_info: Any, **_: object):  # noqa: ANN202
+    async def chat_turn(*, query_info: object, **_: object):  # noqa: ANN202
         seen["query"] = query_info
         yield "data: done\n\n"
 
