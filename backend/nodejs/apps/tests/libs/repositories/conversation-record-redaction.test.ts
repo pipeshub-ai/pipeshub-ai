@@ -105,6 +105,8 @@ describe('conversation record redaction', () => {
       expect(next.called).to.equal(false);
       expect(redact.calledOnceWithExactly('o1', ['r1'])).to.equal(true);
       expect(drop.calledOnceWithExactly('o1', ['r1'])).to.equal(true);
+      // Saved searches before the citations: an unredacted citation is how the sweep finds a failed call's searches.
+      expect(drop.calledBefore(redact)).to.equal(true);
       expect(res.json.calledWith({ citations: 2, messages: 3, searches: 1 })).to.equal(true);
     });
 

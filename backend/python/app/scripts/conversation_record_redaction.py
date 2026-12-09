@@ -59,8 +59,14 @@ async def sweep(
     cursor: dict[str, Any] = {"org": org} if org else {}
     for _ in range(max_batches):
         ctx = SimpleNamespace(graph_provider=graph, raw_config_service=config, cursor=cursor, dry_run=dry_run, logger=logger)
-        with system("conversation_record_redaction"):
-            result = await task.run_batch(ctx)  # type: ignore[arg-type]
+        try:
+            with system("conversation_record_redaction"):
+                result = await task.run_batch(ctx)  # type: ignore[arg-type]
+        except Exception as exc:
+            # Nothing of the failed batch was redacted; a second run starts again from the first org.
+            logger.warning("conversation_record_redaction.batch_failed", extra={"error_type": type(exc).__name__})
+            totals["failed"] += 1
+            return totals
         totals["processed"] += result.processed
         totals["redacted"] += result.deleted
         totals["skipped"] += result.skipped

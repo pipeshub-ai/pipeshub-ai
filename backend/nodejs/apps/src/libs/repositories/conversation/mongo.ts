@@ -2977,6 +2977,7 @@ export class MongoConversationRepository implements ConversationRepository {
     }
     // Chats from before the message rows were split out, kept until the legacy drop: their rows carry no `sourcesRead`,
     // so a chat that cites the record loses every tool result it holds.
+    const legacyIds: mongoose.Types.ObjectId[] = [];
     for (const legacy of [Conversation, AgentConversation] as const) {
       for (let i = 0; i < cited.length; i += REDACT_PAGE) {
         const docs = await (legacy as typeof Conversation).collection
@@ -2991,6 +2992,7 @@ export class MongoConversationRepository implements ConversationRepository {
           )
           .toArray();
         for (const doc of docs) {
+          legacyIds.push(doc._id);
           const messages = (doc.messages ?? []) as Array<{ parts?: unknown }>;
           const set: Record<string, unknown> = {};
           messages.forEach((m, at) => {
@@ -3036,6 +3038,22 @@ export class MongoConversationRepository implements ConversationRepository {
         { ordered: false },
       );
       done.citations += written.modifiedCount;
+    }
+    // A legacy chat that was being copied into rows while this ran may have written them after the row pass above, from
+    // what it read before: its copy names the chat's id as its session, and goes through the row pass again.
+    for (let i = 0; i < legacyIds.length; i += REDACT_PAGE) {
+      const copied = await ChatSessionMessage.find(
+        {
+          orgId: org,
+          sessionId: { $in: legacyIds.slice(i, i + REDACT_PAGE) },
+          'parts.0': { $exists: true },
+        },
+        { _id: 1, parts: 1 },
+      ).lean();
+      for (const row of copied) {
+        if (await withoutToolResultsOf(row._id, org, row.parts))
+          done.messages += 1;
+      }
     }
     return done;
   }

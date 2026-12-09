@@ -6439,8 +6439,10 @@ export const redactRecordsInternal = async (
     const orgId = req.tokenPayload?.orgId as string | undefined;
     if (!orgId) throw new BadRequestError('Organization ID is required');
     const { recordIds } = req.body as { recordIds: string[] };
-    const changed = await convRepo().redactRecordText(orgId, recordIds);
+    // Saved searches first: the citations are redacted last, as an unredacted one is how the sweep finds what a
+    // failed call left, saved searches included.
     const searchesChanged = await searches().dropRecords(orgId, recordIds);
+    const changed = await convRepo().redactRecordText(orgId, recordIds);
     res.status(HTTP_STATUS.OK).json({ ...changed, searches: searchesChanged });
   } catch (error) {
     next(error);

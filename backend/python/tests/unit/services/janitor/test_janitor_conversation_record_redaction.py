@@ -9,11 +9,13 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
+from app.exceptions.indexing_exceptions import IndexingError
 from app.modules.indexing.conversation_redaction import REDACT_PATH
 from app.scripts.conversation_record_redaction import sweep
 from app.services.janitor.tasks.conversation_record_redaction import (
     CITED_PATH,
     ConversationRecordRedactionTask,
+    SweepFailedError,
 )
 from tests.unit.services.janitor.support import FakeGraph, make_ctx
 
@@ -96,17 +98,18 @@ async def test_a_graph_outage_redacts_nothing_and_keeps_the_cursor() -> None:
     graph, node = _graph("live-1"), Node({"org-a": ["gone-1", "live-1"]})
     graph.fail_on.add("get_existing_keys")
 
-    result = await _run(ConversationRecordRedactionTask(node), graph, {"org": "org-a", "phase": "citations", "after": "a"})
+    with pytest.raises(RuntimeError, match="get_existing_keys"):
+        await _run(ConversationRecordRedactionTask(node), graph, {"org": "org-a", "phase": "citations", "after": "a"})
 
     assert node.redacted == []
-    assert result.failed == 1 and result.cursor is None
 
 
 async def test_node_failing_to_list_or_to_redact_keeps_the_cursor() -> None:
     for path in (CITED_PATH, REDACT_PATH):
         node = Node({"org-a": ["gone-1"]}, fail=path)
-        result = await _run(ConversationRecordRedactionTask(node), _graph())
-        assert result.failed == 1 and result.cursor is None and node.redacted == []
+        with pytest.raises((SweepFailedError, IndexingError)):
+            await _run(ConversationRecordRedactionTask(node), _graph())
+        assert node.redacted == []
 
 
 async def test_an_org_whose_graph_holds_no_record_is_skipped_not_redacted() -> None:
@@ -173,3 +176,4 @@ async def test_the_operator_command_runs_every_batch_once_or_one_org() -> None:
     graph.fail_on.add("get_existing_keys")
     failed = await sweep(ConversationRecordRedactionTask(node), graph, _config(), log)
     assert failed["failed"] == 1 and not failed["finished"]
+

@@ -39,6 +39,10 @@ _PHASES = ("citations",)
 _RECORDS = CollectionNames.RECORDS.value
 
 
+class SweepFailedError(RuntimeError):
+    """Node could not answer the sweep; the runner retries the batch from its cursor."""
+
+
 class ConversationRecordRedactionTask:
     name = NAME
     interval_seconds = 86400.0
@@ -62,44 +66,33 @@ class ConversationRecordRedactionTask:
             return BatchResult(cursor={})
         org, phase, after = where
         result = BatchResult()
+        # A failure raises: the runner keeps the cursor and retries with its backoff. Nothing was redacted, since Node
+        # redacts a call's citations last.
         with for_org(org, job=f"janitor.{NAME}"):
             try:
                 answer: Any = await post_to_node(
                     ctx.raw_config_service, org, TokenScopes.CONVERSATION_PURGE, CITED_PATH,
                     {"after": after, "limit": self._page}, self._transport,
                 )
-                record_ids = answer.get("recordIds") if isinstance(answer, dict) else None
-                nxt = answer.get("next") if isinstance(answer, dict) else None
-                if not isinstance(record_ids, list) or not (nxt is None or isinstance(nxt, str)):
-                    raise ValueError("no page of cited records")
             except Exception as exc:
-                result.failed += 1
-                ctx.logger.warning("janitor %s: org %s: Node could not list cited records: %s", NAME, org, type(exc).__name__)
-                return result
+                raise SweepFailedError("Node could not list the cited records") from exc
+            record_ids = answer.get("recordIds") if isinstance(answer, dict) else None
+            nxt = answer.get("next") if isinstance(answer, dict) else None
+            if not isinstance(record_ids, list) or not (nxt is None or isinstance(nxt, str)):
+                raise SweepFailedError("Node answered no page of cited records")
             result.processed = len(record_ids)
-            try:
-                gone = await _gone(graph, org, [r for r in record_ids if isinstance(r, str) and r])
-            except Exception as exc:
-                # An outage is not a deletion: nothing is redacted, and the next run asks about this page again.
-                result.failed += 1
-                ctx.logger.warning("janitor %s: org %s: the graph could not say which records exist: %s", NAME, org, type(exc).__name__)
-                return result
+            # An outage is not a deletion: a failed graph read raises, and nothing is redacted.
+            gone = await _gone(graph, org, [r for r in record_ids if isinstance(r, str) and r])
             if gone is None:
                 result.skipped += len(record_ids)
-                ctx.logger.warning("janitor %s: org %s holds no record in the graph; its conversations are left as they are", NAME, org)
+                ctx.logger.warning("janitor.conversation_redaction.empty_graph", extra={"records": len(record_ids)})
                 nxt = None
             elif gone and ctx.dry_run:
                 result.deleted += len(gone)
-                ctx.logger.info("janitor %s dry-run: would redact %d deleted record(s) of org %s", NAME, len(gone), org)
             elif gone:
-                try:
-                    await redact_record_text(ctx.raw_config_service, org, gone, self._transport)
-                except Exception as exc:
-                    result.failed += 1
-                    ctx.logger.warning("janitor %s: org %s: Node did not redact: %s", NAME, org, type(exc).__name__)
-                    return result
+                await redact_record_text(ctx.raw_config_service, org, gone, self._transport)
                 result.deleted += len(gone)
-                ctx.logger.info("janitor %s: redacted %d deleted record(s) of org %s", NAME, len(gone), org)
+                ctx.logger.info("janitor.conversation_redaction.redacted", extra={"records": len(gone)})
 
         following = advance(orgs, _PHASES, org, phase, nxt, page_full=nxt is not None)
         result.cursor = following or {}
@@ -119,4 +112,4 @@ async def _gone(graph: IGraphDBProvider, org: str, record_ids: list[str]) -> lis
     return gone
 
 
-__all__ = ["CITED_PATH", "NAME", "ConversationRecordRedactionTask"]
+__all__ = ["CITED_PATH", "NAME", "ConversationRecordRedactionTask", "SweepFailedError"]

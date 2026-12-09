@@ -1,4 +1,4 @@
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import { Logger } from '../../../../libs/services/logger.service';
 import { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
 import { configPaths } from '../../paths/paths';
@@ -6,6 +6,8 @@ import { Conversation } from '../../../enterprise_search/schema/conversation.sch
 import { AgentConversation } from '../../../enterprise_search/schema/agent.conversation.schema';
 import { ChatSession } from '../../../enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../../enterprise_search/schema/chat.session.message.schema';
+import Citation from '../../../enterprise_search/schema/citation.schema';
+import { partsWithoutToolResults } from '../../../../libs/repositories/conversation/record-redaction';
 
 type LegacyModel = Model<any>;
 
@@ -17,7 +19,9 @@ interface ChatSessionsMigrationFlag {
   conversationsMigrated?: boolean;
   agentConversationsMigrated?: boolean;
   migratedAt?: Partial<Record<'chat' | 'agent', string>>;
-  totals?: Partial<Record<'chat' | 'agent', { sessions: number; messages: number }>>;
+  totals?: Partial<
+    Record<'chat' | 'agent', { sessions: number; messages: number }>
+  >;
 }
 
 interface CollectionSpec {
@@ -59,6 +63,24 @@ interface CollectionSpec {
  * return without completing, so this explicitly re-checks its flag rather
  * than relying on call order alone.
  */
+/** Whether a legacy chat's messages cite a citation whose record was deleted (`redactRecordText` marked it). */
+async function citesDeletedRecord(
+  messages: Array<{ citations?: Array<{ citationId?: Types.ObjectId }> }>,
+): Promise<boolean> {
+  const ids = messages.flatMap((m) =>
+    (m.citations ?? []).flatMap((c) =>
+      c.citationId === undefined ? [] : [c.citationId],
+    ),
+  );
+  if (ids.length === 0) return false;
+  return (
+    (await Citation.exists({
+      _id: { $in: ids },
+      'metadata.recordDeleted': true,
+    })) !== null
+  );
+}
+
 export class ChatSessionsMigration {
   private readonly batchSize: number;
 
@@ -223,12 +245,15 @@ export class ChatSessionsMigration {
         }
       }
 
-      this.logger.info(`Chat sessions migration progress for ${spec.legacyLabel}`, {
-        sessionsMigrated,
-        messagesMigrated,
-        errored,
-        elapsedMs: Date.now() - startedAt,
-      });
+      this.logger.info(
+        `Chat sessions migration progress for ${spec.legacyLabel}`,
+        {
+          sessionsMigrated,
+          messagesMigrated,
+          errored,
+          elapsedMs: Date.now() - startedAt,
+        },
+      );
     }
 
     if (errored > 0) {
@@ -239,11 +264,14 @@ export class ChatSessionsMigration {
       return { sessionsMigrated, messagesMigrated, errored };
     }
 
-    this.logger.info(`✅ Chat sessions migration for ${spec.legacyLabel} complete`, {
-      sessionsMigrated,
-      messagesMigrated,
-      elapsedMs: Date.now() - startedAt,
-    });
+    this.logger.info(
+      `✅ Chat sessions migration for ${spec.legacyLabel} complete`,
+      {
+        sessionsMigrated,
+        messagesMigrated,
+        elapsedMs: Date.now() - startedAt,
+      },
+    );
 
     return { sessionsMigrated, messagesMigrated, errored };
   }
@@ -285,17 +313,21 @@ export class ChatSessionsMigration {
           `Session ${String(doc._id)} has message(s) without an _id; refusing to copy (an _id-keyed upsert would collapse them)`,
         );
       }
-      const distinctMessageIdCount = new Set(
-        messageIds.map((id) => String(id)),
-      ).size;
+      const distinctMessageIdCount = new Set(messageIds.map((id) => String(id)))
+        .size;
       if (distinctMessageIdCount !== messages.length) {
         throw new Error(
           `Session ${String(doc._id)} has duplicate message _id(s): ${messages.length} messages but only ${distinctMessageIdCount} distinct ids`,
         );
       }
 
+      // A chat that cites a deleted record is copied without its tool results, as the record's redaction left the rest
+      // of the org's rows: it may have run on the legacy chat after this read it.
+      const redacted = await citesDeletedRecord(messages);
       const messageOps = messages.map((message, index) => {
         const { _id, ...rest } = message;
+        const parts = redacted ? partsWithoutToolResults(rest.parts) : null;
+        if (parts !== null) rest.parts = parts;
         return {
           updateOne: {
             filter: { _id },
@@ -339,7 +371,12 @@ export class ChatSessionsMigration {
       }
     }
 
-    const { messages: _messages, isMigrated: _isMigrated, __v: _v, ...sessionFields } = doc;
+    const {
+      messages: _messages,
+      isMigrated: _isMigrated,
+      __v: _v,
+      ...sessionFields
+    } = doc;
     await ChatSession.collection.updateOne(
       { _id: doc._id },
       {

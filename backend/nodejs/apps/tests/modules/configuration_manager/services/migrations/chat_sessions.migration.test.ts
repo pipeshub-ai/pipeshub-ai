@@ -8,6 +8,7 @@ import { Conversation } from '../../../../../src/modules/enterprise_search/schem
 import { AgentConversation } from '../../../../../src/modules/enterprise_search/schema/agent.conversation.schema';
 import { ChatSession } from '../../../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../../../../src/modules/enterprise_search/schema/chat.session.message.schema';
+import Citation from '../../../../../src/modules/enterprise_search/schema/citation.schema';
 
 const makeLogger = () => ({
   info: sinon.stub(),
@@ -286,6 +287,35 @@ describe('ChatSessionsMigration', () => {
     expect(written.conversationsMigrated).to.equal(true);
     expect(written.agentConversationsMigrated).to.equal(true);
   });
+
+  for (const deleted of [true, false]) {
+    it(`copies a chat that cites a ${deleted ? 'deleted' : 'live'} record ${deleted ? 'without' : 'with'} its tool results`, async () => {
+      const kv = makeKvStore({
+        [configPaths.chatKbFiltersMigration]: 'true',
+        [configPaths.chatSessionsMigration]: JSON.stringify({ agentConversationsMigrated: true }),
+      });
+      const citationId = new mongoose.Types.ObjectId();
+      const tool = { type: 'tool_call', toolName: 'search', resultPreview: 'Carol earns 185k' };
+      const legacyDoc = makeLegacyDoc({
+        messages: [
+          makeMessage({ messageType: 'bot_response', parts: [tool], citations: [{ citationId }] }),
+          makeMessage({ messageType: 'bot_response', parts: [tool] }),
+        ],
+      });
+      stubLegacyModel(Conversation, { batches: [[legacyDoc]] });
+      sinon.stub(AgentConversation, 'find');
+      stubChatSession();
+      const exists = sinon.stub(Citation, 'exists').resolves(deleted ? ({ _id: citationId } as never) : null);
+      const messageStubs = stubChatSessionMessage({ perDocCount: () => 2 });
+
+      await new ChatSessionsMigration(makeLogger() as any, kv as any).run();
+
+      expect((exists.firstCall.args[0] as any)['metadata.recordDeleted']).to.equal(true);
+      const ops = messageStubs.bulkWrite.firstCall.args[0];
+      const parts = ops.map((op: any) => op.updateOne.update.$setOnInsert.parts);
+      expect(parts).to.deep.equal(deleted ? [[{ type: 'tool_call', toolName: 'search' }], [{ type: 'tool_call', toolName: 'search' }]] : [[tool], [tool]]);
+    });
+  }
 
   it('migrates a zero-message conversation with nextSeq: 0 and skips the empty bulkWrite', async () => {
     const logger = makeLogger();
