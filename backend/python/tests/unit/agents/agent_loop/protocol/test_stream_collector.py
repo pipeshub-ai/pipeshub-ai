@@ -268,7 +268,7 @@ class TestRunDeadline:
         failed = [r for r in caplog.records if r.getMessage() == "chat.run_close_failed"]
         assert len(failed) == 1
         assert (failed[0].error_type, failed[0].outcome, failed[0].levelno) == ("OSError", "failure", logging.WARNING)
-        assert failed[0].error_message is None
+        assert getattr(failed[0], "error_message", None) is None
         assert "10.0.0.7" not in caplog.text
         assert not stream_collector._PENDING_CLOSES
 
