@@ -764,3 +764,27 @@ class TestKhWarmBeforeServing:
             await asyncio.wait_for(module.kh_warm_before_serving(store, logging.getLogger("test.kh_warm")), 5)
         line = failure_line(caplog.records, "graph.provider.step_failed", "internal" if how == "org_list_fails" else "timeout", logging.WARNING, "SECRET-driver-text")
         assert (line["op"], line["step"]) == ("kh_warm_before_serving", "classes")
+
+    @pytest.mark.asyncio
+    async def test_an_org_whose_warm_up_fails_logs_one_text_free_line_and_the_next_org_still_warms(self, caplog) -> None:
+        import logging
+
+        import app.containers.connector as module
+        from app.core.org_context import current_org_id
+        from tests.support.log_capture import failure_line
+
+        store = TestKhPlanKeeper._store(classes=True)
+        warmed: list[str] = []
+
+        async def warm() -> int:
+            if current_org_id() == "a" * 24:
+                raise RuntimeError("SECRET-driver-text")
+            warmed.append(current_org_id())
+            return 1
+        store.kh_warm_classes = warm
+        with caplog.at_level(logging.WARNING):
+            await module.kh_warm_before_serving(store, logging.getLogger("test.kh_warm"))
+        assert warmed == ["b" * 24]
+        line = failure_line(caplog.records, "graph.provider.step_failed", "internal", logging.WARNING, "SECRET-driver-text")
+        assert (line["op"], line["step"]) == ("kh_warm_before_serving", "classes")
+        assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == ["graph.provider.step_failed"]

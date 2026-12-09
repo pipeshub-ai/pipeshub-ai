@@ -286,7 +286,12 @@ async def kh_warm_before_serving(graph_provider: "IGraphDBProvider", logger: log
         return
 
     async def classes(_org_id: str) -> None:
-        await graph_provider.kh_warm_classes()
+        # Logged here, not raised: for_each_org would answer the failure with a line of its own, and the next org still warms.
+        try:
+            await graph_provider.kh_warm_classes()
+        except Exception as e:
+            error_class.log_failure(logger, "graph.provider.step_failed", e, level=logging.WARNING, include_error_text=False,
+                                    op="kh_warm_before_serving", step="classes")
     try:
         await asyncio.wait_for(for_each_org(graph_provider, "kh_warm_before_serving", classes, logger, raise_on_error=True), KH_WARM_BUDGET_SECONDS)
     except Exception as e:
