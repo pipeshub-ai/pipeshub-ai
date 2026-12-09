@@ -512,6 +512,8 @@ jobs:
       # share a shard with sharepoint_sim or the other TLS-fronted simulator suites. CONNSIM_BOX_REF, like the GitHub, Slack
       # and Google refs, is connectors-simulator's sim/it-batch1 (sim/pinned-people plus these suites' simulator changes).
       CONNSIM_BOX_REF: 4ea24c6aff7e33838269ac71cdf20f460c82687f
+      # The jira_sim suite's Jira simulator build: connectors-simulator's sim/it-batch1, like the refs above.
+      CONNSIM_JIRA_REF: 4ea24c6aff7e33838269ac71cdf20f460c82687f
       BOX_SIM_IMAGE: pipeshub/connectors-simulator:box-it
       NEEDS_BOX_SIM: ${{ (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'box_sim') && 'true' || 'false' }}
       # The slack_sim suite runs against the Slack simulator on dispatch only: it takes about two hours (every test
@@ -780,7 +782,7 @@ jobs:
           repository: pipeshub-ai/connectors-simulator
           # jira_sim needs the Jira simulator's issue index, which CONNSIM_REF lacks; only its dispatch run builds
           # connectors-simulator's sim/it-batch1, so the nightly Confluence, Notion and Gmail suites keep CONNSIM_REF.
-          ref: ${{ github.event.inputs.connectors == 'jira_sim' && env.CONNSIM_SLACK_REF || env.CONNSIM_REF }}
+          ref: ${{ github.event.inputs.connectors == 'jira_sim' && env.CONNSIM_JIRA_REF || env.CONNSIM_REF }}
           token: ${{ secrets.CONNSIM_REPO_TOKEN }}
           path: connectors-simulator
           persist-credentials: false
