@@ -1138,7 +1138,10 @@ class PipesHubAgentFactory:
 
         tool_names = edition_services.extend_tool_grant(tool_names, context, tool_registry)
         if chat_profile.tools is not None:
-            tool_names = grant_profile_tools(tool_registry, chat_profile.tools, compact_schemas=chat_profile.compact)
+            # The fixed profiles' tools are the knowledge tools: with internal search off they grant none, whatever
+            # else registered a fetch (an attachment's session grant).
+            profile_tools = chat_profile.tools if context.has_knowledge else ()
+            tool_names = grant_profile_tools(tool_registry, profile_tools, compact_schemas=chat_profile.compact)
             tool_disclosure, pinned_toolsets = "eager", []
             if not tool_names:
                 # None of the profile's tools is on this request (internal search off): no tools at all. The kernel

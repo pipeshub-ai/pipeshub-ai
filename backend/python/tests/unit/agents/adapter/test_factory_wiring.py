@@ -306,8 +306,17 @@ class TestCreate:
         context.tool_state[PROFILE_STATE_KEY] = ChatProfile(
             ResolvedMode("cpu", contract.policy("cpu"), "stored", False, None, contract.version, {}), STARTING_BUDGETS["cpu"],
         )
-        # internal search off: neither of the profile's tools is on the request.
-        monkeypatch.setattr(factory_module, "grant_profile_tools", lambda *_a, **_k: [])
+        context.has_knowledge = False  # internal search off
+        # Whatever else put the fetch tool on the request (an attachment's session grant), it is not offered.
+        real_grant = factory_module.session_tool_grant
+
+        def with_fetch(names: list[str], ctx: object, registry: object) -> list[str]:
+            from app.agents.chat_modes.private_mode import FETCH_TOOL
+
+            granted = real_grant(names, ctx, registry)
+            return [*granted, FETCH_TOOL] if registry.has(FETCH_TOOL) else granted  # type: ignore[attr-defined]
+
+        monkeypatch.setattr(factory_module, "session_tool_grant", with_fetch)
         _agent, runtime, _goal, _ = await PipesHubAgentFactory().create(context, context.llm, "react", query="hi")
         assert runtime.tool_registry.schemas(None) == []
 
