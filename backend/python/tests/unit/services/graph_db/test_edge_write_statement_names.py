@@ -6,8 +6,9 @@ every caller (classification, named entities, sync) landed in one ``_run_under_a
 scale run: 13,372 slow calls in that bucket). ArangoDB's edge writers reach theirs through ``_retry_clashes`` and
 ``_retry_write_conflicts``, which only forward too.
 """
-import asyncio
+import itertools
 import logging
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -32,7 +33,6 @@ class _Client:
     @db_query_log.query_logged("neo4j", "execute_query", describe=lambda e: (None, "internal", {}, True), skip=SKIP)
     @gcm.measured("neo4j", "execute_query", skip=SKIP)
     async def execute_query(self, query: str, parameters: dict | None = None, txn_id: str | None = None, **_: object) -> list:
-        await asyncio.sleep(0.005)      # over the 1 ms slow threshold set below
         return self.rows
 
 
@@ -45,13 +45,15 @@ class _ArangoClient:
     @db_query_log.query_logged("arango", "execute_aql", describe=lambda e: (None, "internal", {}, True), skip=SKIP)
     @gcm.measured("arango", "execute_aql", skip=SKIP)
     async def execute_aql(self, query: str, bind_vars: dict | None = None, txn_id: str | None = None, **_: object) -> list:
-        await asyncio.sleep(0.005)
         return [{}]
 
 
 @pytest.fixture(autouse=True)
 def _fresh(clean_graph_metrics: None, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     monkeypatch.setenv("DB_SLOW_QUERY_MS", "1")
+    # every reading of db_query_log's clock is a second after the last, so each call is over the 1 ms slow threshold
+    clock = itertools.count()
+    monkeypatch.setattr(db_query_log, "time", SimpleNamespace(perf_counter=lambda: float(next(clock))))
 
 
 @pytest.fixture
