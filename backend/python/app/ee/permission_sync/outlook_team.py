@@ -98,8 +98,9 @@ class OutlookPermissionsMixin:
     def _read_grants(self, ids: set[str]) -> list[Permission]:
         """READ for the delegates among ``ids``; anyone else is not granted."""
         delegates = self._delegates()
-        emails = sorted({self._user_email_by_id[i] for i in ids if i in delegates})
-        return [Permission(email=email, type=PermissionType.READ, entity_type=EntityType.USER) for email in emails]
+        # The Entra id goes with the address: a re-used address takes only a grant naming its current holder.
+        return [Permission(email=self._user_email_by_id[i], external_id=i, type=PermissionType.READ, entity_type=EntityType.USER)
+                for i in sorted(ids & delegates, key=lambda i: self._user_email_by_id[i])]
 
     async def _shared_mailbox_grants(self, exchange: ExchangeAdminClient, mailbox_id: str) -> tuple[list[Permission], set[str]]:
         """A shared mailbox's audience: the people Exchange gives Full Access, directly or through a group
@@ -122,9 +123,10 @@ class OutlookPermissionsMixin:
 
     async def _folder_readers(
         self, exchange: ExchangeAdminClient, mailbox_id: str, folder_ids: list[str], denied: set[str],
-    ) -> dict[str, set[str]]:
+    ) -> dict[str, dict[str, str] | None]:
         """Who can read each folder's mail in Outlook through the folder's own permissions, by Graph folder id, as
-        the emails of listed users. A failed read raises.
+        listed users' emails mapped to their Entra ids, or None for a folder not matched to an Exchange folder
+        (Graph could not translate its id, or Exchange did not list it). A failed read raises.
 
         A person's own entry on a folder wins over their groups' entries, and those over Default. They read a
         folder's mail when they have ReadItems on it and can open it: it is visible to them, and so is each folder
@@ -159,18 +161,20 @@ class OutlookPermissionsMixin:
             return False
 
         delegates = self._delegates()
-        readers: dict[str, set[str]] = {}
-        for folder_id, entry in entry_of.items():
-            if entry not in rights:
+        readers: dict[str, dict[str, str] | None] = {}
+        for folder_id in folder_ids:
+            entry = entry_of.get(folder_id)
+            if entry not in rights:  # not matched to an Exchange folder: unknown, so its stored access is kept
+                readers[folder_id] = None
                 continue
             candidates = rights[entry].candidates
             candidates = delegates if candidates is None else candidates & delegates
             ids = {u for u in candidates if READ_ITEMS in rights[entry](u) and visible(u, entry)} - denied
-            readers[folder_id] = {self._user_email_by_id[u] for u in ids}
+            readers[folder_id] = {self._user_email_by_id[u]: u for u in ids}
         return readers
 
     async def _folder_entry_ids(self, mailbox_id: str, folder_ids: list[str]) -> dict[str, bytes]:
-        """Graph folder id -> MAPI entry id. A folder Graph can't translate is left out (it gets no folder grants)."""
+        """Graph folder id -> MAPI entry id. A folder Graph can't translate is left out."""
         entries: dict[str, bytes] = {}
         for i in range(0, len(folder_ids), _TRANSLATE_BATCH):
             response = await self.external_outlook_client.users_translate_exchange_ids(

@@ -699,7 +699,8 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 raise
             self._skipped["shared mailboxes"] += 1
             if isinstance(e, _Refused):
-                self.logger.warning(f"A picked shared mailbox is not synced: no access to it, or it does not exist: {e}")
+                self.logger.warning(f"A picked shared mailbox is not synced: no access to it, it does not exist, or the "
+                                    f"connector was signed in without Mail.Read.Shared (sign in again on its Authorize tab): {e}")
             else:
                 self.logger.error(f"A picked shared mailbox was not synced: {e}")
                 self._full_sync_incomplete = True

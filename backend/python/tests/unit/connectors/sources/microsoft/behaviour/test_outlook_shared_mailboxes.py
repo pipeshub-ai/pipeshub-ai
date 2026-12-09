@@ -121,7 +121,10 @@ class Exchange:
             "Cy": {"ExternalDirectoryObjectId": "u-cy", "RecipientTypeDetails": "UserMailbox", "DisplayName": "Cy"},
         }
         # Each mailbox's folders (Get-MailboxFolderStatistics) and each folder's permissions, by (mailbox, folder).
-        self.folders: dict[str, list[dict]] = {}
+        # Exchange lists every folder Graph does: by default, the Inbox each mailbox serves in Graph.
+        self.folders: dict[str, list[dict]] = {
+            "u-ana": [exchange_folder(INBOX, folder_type="Inbox")], HELP: [exchange_folder(HELP_INBOX, folder_type="Inbox")],
+        }
         self.folder_permissions: dict[tuple[str, str], object] = {}
         # Who has a mailbox of their own (only they may be granted someone else's mail).
         self.user_mailboxes: object = [{"ExternalDirectoryObjectId": u} for u in ("u-ana", "u-bo", "u-cy")]
@@ -589,6 +592,31 @@ class TestFolderPermissions:
         assert readers(db) == {HELP_INBOX: [ANA, BO], HELP_SUB: [BO], HELP_PROJECTS: [BO]}
         assert all(db.record_groups[f].permission_model is None for f in readers(db))
         assert "h1" in db.records
+        assert connector.full_sync_coverage().complete is False
+
+    async def test_a_folder_not_matched_to_exchange_keeps_its_stored_access(self, connector, api, db, exchange) -> None:  # noqa: F811
+        grant_exchange_role(api)
+        serve_tenant(api)
+        serve_help_folders(api, exchange)
+        exchange.permissions[HELP] = [mailbox_permission(BO)]
+        exchange.folder_permissions[(HELP, HELP_INBOX)] = [*NO_ONE, folder_permission("Ana", "Reviewer")]
+        await connector.run_sync()
+        # Each grant names its Entra id too: a re-used address takes only a grant naming its current holder.
+        assert sorted((p.email, p.external_id) for p in db.record_group_permissions[HELP_INBOX]) == [(ANA, "u-ana"), (BO, "u-bo")]
+
+        exchange.folder_permissions[(HELP, HELP_INBOX)] = NO_ONE
+
+        def translate_all_but_the_inbox(request: httpx.Request) -> httpx.Response:
+            body = json.loads(translate(request).content)
+            body["value"] = [r for r in body["value"] if r["sourceId"] != HELP_INBOX]
+            return json_response(body)
+
+        api.on("POST", f"/v1.0/users/{HELP}/translateExchangeIds", translate_all_but_the_inbox)
+        await connector.run_sync()
+
+        # Ana keeps the Inbox: it could not be matched, so its permissions were not read.
+        assert readers(db) == {HELP_INBOX: [ANA, BO], HELP_SUB: [BO], HELP_PROJECTS: [BO]}
+        assert db.record_groups[HELP_INBOX].permission_model is None
         assert connector.full_sync_coverage().complete is False
 
     async def test_someone_without_a_mailbox_is_not_let_in(self, connector, api, db, exchange) -> None:  # noqa: F811

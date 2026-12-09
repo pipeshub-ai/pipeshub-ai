@@ -2503,17 +2503,17 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             record_groups = []
             for folder in folders:
                 is_top_level = folder.id in top_level_folder_ids
-                extra = [] if keep_folders else sorted(
-                    {e for e in folder_readers.get(folder.id, set()) if e.lower() not in audience}
-                )
-                if folder.id and (keep_folders or extra):
+                own = None if keep_folders else folder_readers.get(folder.id, {})
+                extra = [] if own is None else sorted(e for e in own if e.lower() not in audience)
+                if folder.id and (own is None or extra):
                     opened.add(folder.id)
                 record_group = self._transform_folder_to_record_group(
-                    folder, user, is_top_level, mailbox_external_id, own_readers=keep_folders or bool(extra)
+                    folder, user, is_top_level, mailbox_external_id, own_readers=own is None or bool(extra)
                 )
                 if record_group:
-                    record_groups.append((record_group, None if keep_folders else [*mailbox_grants, *(
-                        Permission(email=email, type=PermissionType.READ, entity_type=EntityType.USER) for email in extra
+                    record_groups.append((record_group, None if own is None else [*mailbox_grants, *(
+                        Permission(email=email, external_id=own[email], type=PermissionType.READ, entity_type=EntityType.USER)
+                        for email in extra
                     )]))
 
             self.logger.info(f"Syncing {len(record_groups)} folders for user {user.email}")
@@ -2538,14 +2538,14 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
     async def _read_folder_readers(
         self, user: AppUser, folders: list[MailFolder], denied: set[str] | None,
-    ) -> dict[str, set[str]] | None:
+    ) -> dict[str, dict[str, str] | None] | None:
         """The people each folder's own permissions let read it, by folder id. Read only when Exchange can be
         and the mailbox's Full Access was read (``denied`` given). None when the read fails: every folder then
         keeps its stored grants, and the run is marked incomplete so it is read again."""
         if denied is None or not self._exchange_access:
             return {}
         try:
-            return await self._folder_readers(
+            readers = await self._folder_readers(
                 self._exchange, user.source_user_id, [f.id for f in folders if f.id], denied,
             )
         except Exception as e:
@@ -2555,6 +2555,12 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             )
             self._full_sync_incomplete = True
             return None
+        if None in readers.values():
+            self.logger.warning(
+                f"Some folders of mailbox {user.source_user_id} were not matched to Exchange folders; they keep their stored access"
+            )
+            self._full_sync_incomplete = True
+        return readers
 
     async def _stop_unlisted_folders_inheriting(self, opened: set[str], listed: set[str]) -> None:
         """A stored folder this run did not list (filtered out, or a listing cut short) may still inherit from a
