@@ -463,6 +463,7 @@ class FolderConnector(BaseConnector):
         started = get_epoch_timestamp_in_ms()
 
         gitignored: dict[str, str] = {}  # files only a .gitignore leaves out: reported (_left_out), never indexed
+        await asyncio.to_thread(self._assert_root_present)
         entries = await asyncio.to_thread(
             lambda: [e for e in scan.walk(self.root, self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES, self.MAX_LINKS,
                                           skipped=gitignored)
@@ -644,6 +645,10 @@ class FolderConnector(BaseConnector):
                 failed.append(x)
                 self.logger.error("Folder: could not delete record for %s", x, exc_info=True)
         return failed
+
+    def _assert_root_present(self) -> None:
+        """A hook for a root that can go away while a sync reads it (the Local Repository's pinned generation): the walk reads a missing folder as an
+        empty tree, and reconciliation would then retire every stored record. The Folder's own root is not checked, as before."""
 
     def _refile_candidates(self, prev: dict[str, tuple[int, int, str]], kinds: dict[str, tuple[str, str | None]]) -> set[str]:
         """Paths whose stored record is read differently from the one the name would get now (a type the indexer

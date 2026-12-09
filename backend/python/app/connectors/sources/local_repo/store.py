@@ -532,10 +532,19 @@ class _Reservation:
         return self
 
     def __exit__(self, exc_type: object, *rest: object) -> None:
-        with _store_lock(self.base):
-            budget.clear_reservation(self.base, self.name)
-            if exc_type is None and self.held is not None:
-                budget.set_repo_bytes(self.base, self.name, self.held, _physical_of)
+        # The batch's rows are committed by now: a cache that cannot be updated (a full disk) must not turn that into a failure the client would
+        # retry as "not changed". The grant expires by itself, and the summary is rebuilt from the databases when it does not match its checksum.
+        try:
+            with _store_lock(self.base):
+                budget.clear_reservation(self.base, self.name)
+                if exc_type is None and self.held is not None:
+                    budget.set_repo_bytes(self.base, self.name, self.held, _physical_of)
+        except (OSError, StoreError, sqlite3.Error):
+            if exc_type is not None:
+                return  # the batch's own error is the one to raise
+            logger.warning("local repo: the store's byte summary could not be updated after a batch; it is rebuilt from the repositories", exc_info=True)
+            with contextlib.suppress(OSError):
+                (self.base / budget.SUMMARY).unlink(missing_ok=True)
 
 
 class _Build:
@@ -547,7 +556,7 @@ class _Build:
         self.thread: threading.Thread | None = None
         self.guard = threading.Lock()
         self.finished = False  # the build has published (or failed): a callback added now would never be called
-        self.on_published: list[Callable[[], None]] = []
+        self.on_published: list[tuple[int, Callable[[], None]]] = []  # (the epoch it waits for, the call)
 
 
 _builds: dict[str, _Build] = {}
@@ -593,6 +602,13 @@ class Repo:
                 if not create:
                     return None
                 self.dir.mkdir(parents=True, exist_ok=True)
+                with db.tx() as conn:
+                    ManifestDB.set_meta(conn, "incarnation", uuid.uuid4().hex)
+                self._write_json("files.json", json.loads(TOMBSTONE))  # see below
+            else:
+                # The release before the database treats a missing ``files.json`` as an empty repository and its next commit would publish nothing. A
+                # repository made on this release has the tombstone from the start, so a rollback is refused until ``export_for_downgrade``.
+                self._write_json("files.json", json.loads(TOMBSTONE))
             return db
 
     def _take_in_legacy(self, db: ManifestDB, legacy: Path) -> None:
@@ -728,6 +744,15 @@ class Repo:
 
     def _object(self, sha: str) -> Path:
         return self.objects / sha[:2] / sha
+
+    def _reusable_object(self, sha: str, size: int) -> bool:
+        """Whether the object of ``sha`` is held at the size of the incoming bytes, so storing them again writes nothing new (``_put_object`` checks
+        the hash and writes it again when it is damaged). A committed row whose staged object was removed at its commit has nothing to reuse."""
+        dest = self._object(sha)
+        try:
+            return dest.is_file() and not dest.is_symlink() and dest.stat().st_size == size
+        except OSError:
+            return False
 
     def _put_object(self, sha: str, data: bytes, written: list[Path]) -> int:
         """Make sure the bytes are under their sha (a temporary name, then a rename) and return their size on disk.
@@ -931,8 +956,30 @@ class Repo:
             run = _Build()
             _builds[str(self.dir)] = run
             run.thread = threading.Thread(target=self._run_builds, args=(run,), name=f"local-repo-commit-{self.key[:8]}", daemon=True)
-            run.thread.start()
+            try:
+                run.thread.start()
+            except BaseException:
+                # No thread (the process is out of them): the run must not stay listed as alive, or no later status read or janitor pass would
+                # start another. The queued epoch is in the database and is retried.
+                run.finished = True
+                run.done.set()
+                if _builds.get(str(self.dir)) is run:
+                    del _builds[str(self.dir)]
+                raise
             return run
+
+    def _attach(self, epoch: int, on_published: Callable[[], None] | None) -> None:
+        """Make sure a worker will build ``epoch`` and, with ``on_published``, that the call is made once it is published. A worker that has decided
+        to end (``finished``) is waited for and a new one started: the worker's last look at the queue and its retirement are one step under
+        ``run.guard``, so every epoch queued before that step is built by it and every one after finds it finished."""
+        while True:
+            run = self._start_build()
+            with run.guard:
+                if not run.finished:
+                    if on_published is not None:
+                        run.on_published.append((epoch, on_published))
+                    return
+            run.done.wait()
 
     def request_commit(self, on_published: Callable[[], None] | None = None) -> dict[str, Any]:
         """Ask for what is staged to be published, and return at once with the epoch to wait for.
@@ -952,11 +999,7 @@ class Repo:
                 if ManifestDB.get_meta(conn, "commit_state") in (None, "idle", "failed"):
                     ManifestDB.set_meta(conn, "commit_state", "queued")
                     ManifestDB.set_meta(conn, "commit_reason", "")
-        run = self._start_build()
-        if on_published is not None:
-            with run.guard:
-                if not run.finished:
-                    run.on_published.append(on_published)
+        self._attach(epoch, on_published)
         return self.commit_status()
 
     def wait_commit(self, epoch: int, timeout: float | None = None) -> bool:
@@ -1012,22 +1055,36 @@ class Repo:
         with db.read() as conn:
             return int(ManifestDB.get_meta(conn, "commit_epoch", "0") or 0) > int(ManifestDB.get_meta(conn, "committed_epoch", "0") or 0)
 
+    def _incarnation(self, db: ManifestDB) -> str | None:
+        """Which repository this database is: made with it, so a repository deleted and registered again under the same key is another one."""
+        try:
+            with db.read() as conn:
+                return ManifestDB.get_meta(conn, "incarnation")
+        except sqlite3.Error:
+            return None
+
+    def _epochs(self, db: ManifestDB) -> tuple[int, int]:
+        with db.read() as conn:
+            return int(ManifestDB.get_meta(conn, "commit_epoch", "0") or 0), int(ManifestDB.get_meta(conn, "committed_epoch", "0") or 0)
+
     def _run_builds(self, run: _Build) -> None:
         lock_fd: int | None = None
-        nothing_to_build = False
         try:
             # Opening the database and the build lock are part of the build: a failure here (a full disk cannot even open the lock file) is a failed
             # build, recorded like any other, and the thread still ends the run, so a status read or the janitor starts another when space is back.
             db = self._db()
             lock_fd = self._wait_build_lock(db)
             if lock_fd is None:  # nothing left to build: whoever held the lock published it
-                nothing_to_build = True
                 return
             while True:
-                with db.read() as conn:
-                    requested, done = int(ManifestDB.get_meta(conn, "commit_epoch", "0")), int(ManifestDB.get_meta(conn, "committed_epoch", "0"))
+                requested, done = self._epochs(db)
                 if done >= requested:
-                    break
+                    with run.guard:
+                        requested, done = self._epochs(db)  # the last look and the retirement are one step: a commit that queued before it is built here
+                        if done >= requested:
+                            run.finished = True  # and one that queues after it finds this run finished and gets a worker of its own
+                            break
+                    continue
                 try:
                     self._build_epoch(db, requested)
                 except StoreError as exc:
@@ -1036,6 +1093,8 @@ class Repo:
                     # staged at that sha with no object is bytes that were lost, and that is a failure to report.
                     if exc.reason != "staged_bytes_missing" or self._row_still_staged(db, getattr(exc, "path", None), getattr(exc, "sha", None)):
                         raise
+                    continue
+                self._call_published(run, requested)  # an epoch that is published is told at once, whatever a later one does
         except BaseException as exc:  # the failure is recorded and raised to whoever waits; the thread must not die silently
             run.error = exc
             log_failure(logger, "local_repo.commit_failed", exc, repo_key=self.key)
@@ -1048,35 +1107,76 @@ class Repo:
         finally:
             if lock_fd is not None:
                 os.close(lock_fd)
-            if nothing_to_build:
-                run.done.set()
-            else:
-                with run.guard:
-                    run.finished = True
-                    callbacks, run.on_published = run.on_published, []
-                run.done.set()
-                if run.error is None:
-                    for callback in callbacks:
-                        try:
-                            callback()
-                        except Exception:  # a callback must not end the build thread
-                            logger.warning("local repo: a commit callback failed", exc_info=True)
+            with run.guard:
+                run.finished = True
+                leftover, run.on_published = run.on_published, []
+            run.done.set()
+            self._settle(leftover, run.error)
+
+    @staticmethod
+    def _call(callbacks: list[Callable[[], None]]) -> None:
+        for callback in callbacks:
+            try:
+                callback()
+            except Exception:  # a callback must not end the build thread
+                logger.warning("local repo: a commit callback failed", exc_info=True)
+
+    def _call_published(self, run: _Build, published: int) -> None:
+        with run.guard:
+            ready = [cb for epoch, cb in run.on_published if epoch <= published]
+            run.on_published = [(epoch, cb) for epoch, cb in run.on_published if epoch > published]
+        self._call(ready)
+
+    def _settle(self, leftover: list[tuple[int, Callable[[], None]]], error: BaseException | None) -> None:
+        """What a worker that is ending still owes: the calls of epochs already published, and the calls of an epoch queued while it was ending, which
+        go to a worker of their own. The calls of an epoch whose build failed are not made: the status says it failed and a commit repeats it."""
+        if not leftover:
+            return
+        try:
+            db = self._db()
+            committed = self._epochs(db)[1] if db is not None else 0
+        except BaseException:  # the database cannot be read: the status poll starts the sync
+            logger.warning("local repo: the commit calls of %s could not be settled", self.key, exc_info=True)
+            return
+        self._call([cb for epoch, cb in leftover if epoch <= committed])
+        if error is None:
+            for epoch, cb in leftover:
+                if epoch > committed:
+                    try:
+                        self._attach(epoch, cb)
+                    except BaseException:
+                        logger.warning("local repo: a worker for the commit of %s could not be started; the janitor or a status read starts it", self.key, exc_info=True)
 
     def _build_epoch(self, db: ManifestDB, epoch: int) -> None:
-        with db.tx() as conn:
-            ManifestDB.set_meta(conn, "snapshot_seq", ManifestDB.get_meta(conn, "change_seq", "0"))
-            ManifestDB.set_meta(conn, "commit_state", "building")
-            ManifestDB.set_meta(conn, "commit_heartbeat", _now_ms())
-            ManifestDB.set_meta(conn, "commit_done", 0)
-            ManifestDB.set_meta(conn, "commit_total", ManifestDB.counters(conn)[0])
         meta = self.meta()
         current = self.current_tree()
         carried = current is not None and meta.get("pendingCodeChange") == current.name  # a commit that switched but did not finish
-        new_name, built, lost = self._build_generation(db, self._progress(db))
+        with db.read() as snap:
+            # One snapshot for the sequence and the rows: the rows this build places are exactly those at ``snapshot_seq``, so an upload that lands
+            # after this point stays staged until a commit asks for it (the next epoch), however soon after it lands.
+            snap.execute("BEGIN")
+            seq = ManifestDB.get_meta(snap, "change_seq", "0")
+            incarnation = ManifestDB.get_meta(snap, "incarnation")
+            total = ManifestDB.counters(snap)[0]
+            with db.tx() as conn:
+                ManifestDB.set_meta(conn, "snapshot_seq", seq)
+                ManifestDB.set_meta(conn, "commit_state", "building")
+                ManifestDB.set_meta(conn, "commit_heartbeat", _now_ms())
+                ManifestDB.set_meta(conn, "commit_done", 0)
+                ManifestDB.set_meta(conn, "commit_total", total)
+            self._snapshot = snap
+            try:
+                new_name, built, lost = self._build_generation(db, self._progress(db))
+            finally:
+                self._snapshot = None
         # Decided from the rows this build read (the staged ones it placed, and the paths of its snapshot), not from rows read at another moment: a
         # push that lands while this runs is built by the next epoch, and is then a change against the generation this one publishes.
         changed = self._changes_code(db, current, built, self._built_paths)
         with self._lock:  # the switch, the rows and the objects change together; a push waits for this, not for the build
+            if self._incarnation(db) != incarnation:
+                # The repository was deleted (and perhaps registered again under the key) while this built: its generation went with the folder, and
+                # the one now at this path is another repository's.
+                raise StoreError("repository_removed")
             meta = self.meta()
             if changed and meta.get("pendingCodeChange") != new_name:
                 self.save_meta(pendingCodeChange=new_name)
@@ -1206,7 +1306,8 @@ class Repo:
         link = os.link
         copies: list[Path] = []  # files made by copying: new bytes, which must be synced (a link shares an inode that is already durable)
         try:
-            with db.read() as conn:
+            snapshot = getattr(self, "_snapshot", None)
+            with (contextlib.nullcontext(snapshot) if snapshot is not None else db.read()) as conn:
                 made_dirs: set[str] = set()
                 for n, (path, sha, state) in enumerate(conn.execute("SELECT path, sha, state FROM files ORDER BY path")):
                     if progress is not None:
@@ -1521,7 +1622,7 @@ class Repo:
             self.objects.mkdir(parents=True, exist_ok=True)
             user_total = self.user_bytes()
             with _store_lock(base):  # admission: promise this batch part of the free bytes, so a batch of another repository cannot spend the same
-                admitted = self.budget()  # the free space is read here, with the promises of the others: a batch that finished meanwhile has been counted
+                admitted = self._budget_now()  # the free space is read here, with the promises of the others: a batch that finished meanwhile has been counted
                 promised = admitted.available - admitted.reserve - budget.reserved_by_others(base, name)
                 room = max(min(estimate, promised), 0)
                 budget.write_reservation(base, name, room)
@@ -1530,7 +1631,13 @@ class Repo:
                 held_before = int(ManifestDB.get_meta(conn, "physical_bytes", "0") or 0)
                 held = held_before
                 stored_bytes = 0
+                renewed = _monotonic()
                 for entry in files:
+                    if _monotonic() - renewed > budget.RESERVATION_TTL_SECONDS / 3:
+                        # A slow batch keeps its grant: it expires for a batch that died, and another repository must not be promised these bytes.
+                        with contextlib.suppress(OSError, StoreError), _store_lock(base):
+                            budget.renew_reservation(base, name)
+                        renewed = _monotonic()
                     try:
                         path = clean_path(entry.get("path"))
                     except StoreError as exc:
@@ -1564,7 +1671,7 @@ class Repo:
                     sha = hashlib.sha256(data).hexdigest()
                     # A replacement writes a new object and the old one stays until the janitor reclaims it, so it is credited with the old bytes only
                     # when it needs no new object: the same content again, or content whose object is already held.
-                    credit = _held(old[1], old[2]) if old and (old[0] == sha or self._object(sha).is_file()) else 0
+                    credit = _held(old[1], old[2]) if old and self._reusable_object(sha, len(data)) else 0
                     growth = budget.physical(len(data)) - credit
                     if growth > 0 and growth > room:
                         rejected.append({"path": path, "reason": "insufficient_space"})  # the volume cannot take it without eating into the reserve
@@ -1588,8 +1695,7 @@ class Repo:
                             count -= 1
                             total -= gone[1]
                             user_total -= gone[1]
-                            held -= _held(gone[1], gone[2])
-                            room += _held(gone[1], gone[2])
+                            held -= _held(gone[1], gone[2])  # the quotas follow the rows; ``room`` does not: the bytes of the file are still on the disk
                     conn.execute("INSERT INTO files (path, sha, size, blocks, state) VALUES (?, ?, ?, ?, ?) "
                                  "ON CONFLICT(path) DO UPDATE SET sha = excluded.sha, size = excluded.size, blocks = excluded.blocks, state = excluded.state",
                                  (path, sha, len(data), blocks, STAGED))
@@ -1644,7 +1750,13 @@ class Repo:
                 "manifestPageSource": "time" if by_time < by_body else source, "diffSecondsPerEntry": round(cost, 7)}
 
     def budget(self) -> budget.Budget:
-        """What a push may still take from the volume, and the terms it is made of (reported with the limits)."""
+        """What a push may still take from the volume, and the terms it is made of (reported with the limits). It samples the other writers into
+        files every writer of the volume shares, so it is read under the store-wide lock, like every other change to them."""
+        with _store_lock(self.dir.parents[2]):
+            return self._budget_now()
+
+    def _budget_now(self) -> budget.Budget:
+        """``budget`` for a caller that already holds the store-wide lock."""
         db = self._db()
         pending, rate, own, dirs = 0, 0.0, 0, 0
         if db is not None:
@@ -1659,8 +1771,9 @@ class Repo:
     def export_for_downgrade(self) -> dict[str, Any]:
         """Write ``files.json`` for the release without the database: committed rows only, at their committed sha.
 
-        Refused while any row is staged (commit first): the older release looks for staged bytes at ``staging/<path>``, where these are not, and
-        would publish the older file under the newer sha. Rows whose bytes are not held (missing) are left out, so the older release's next commit
+        Refused while any row is staged or any deletion is not yet committed (commit first): the older release looks for staged bytes at
+        ``staging/<path>``, where these are not, and would publish the older file under the newer sha, or drop a file the published tree still serves.
+        Rows whose bytes are not held (missing) are left out, so the older release's next commit
         drops those files from the tree until they are pushed again; they are listed in the result."""
         with self._lock:
             db = self._db()
@@ -1669,6 +1782,13 @@ class Repo:
             with db.read() as conn:
                 if conn.execute("SELECT 1 FROM files WHERE state = ? LIMIT 1", (STAGED,)).fetchone():
                     raise StoreError("staged_rows")
+                known = {p for (p,) in conn.execute("SELECT path FROM files")}
+            current = self.current_tree()
+            for dirpath, _dirs, names in os.walk(current, followlinks=False) if current else ():
+                rel_dir = os.path.relpath(dirpath, current).replace(os.sep, "/")
+                if any((name if rel_dir == "." else f"{rel_dir}/{name}") not in known for name in names):
+                    raise StoreError("unpublished_deletions")  # a deletion not yet committed: the tree still serves the file, the rows no longer name it
+            with db.read() as conn:
                 rows = {p: [sha, int(size)] for p, sha, size in conn.execute("SELECT path, sha, size FROM files WHERE state = ?", (COMMITTED,))}
                 missing = [r[0] for r in conn.execute("SELECT path FROM files WHERE state = ?", (MISSING,))]
             with db.tx() as conn:
@@ -1691,7 +1811,7 @@ class Repo:
                 return False
             try:
                 shutil.rmtree(self.dir)
-                with contextlib.suppress(OSError, StoreError):
+                with contextlib.suppress(OSError, StoreError, sqlite3.Error), _store_lock(self.dir.parents[2]):
                     budget.forget_repo(self.dir.parents[2], str(self.dir.relative_to(self.dir.parents[2])), _physical_of)
             except FileNotFoundError:
                 return True
@@ -1718,7 +1838,7 @@ def janitor_all(base: Path | None = None, max_seconds: float | None = None, *, r
     total = {"repositories": 0, "builds": 0, "objects": 0, "generations": 0, "temporary": 0, "stopped": 0}
     root = base or store_base()
     if revalidate:
-        with contextlib.suppress(OSError, ValueError, sqlite3.Error):
+        with contextlib.suppress(OSError, ValueError, sqlite3.Error, StoreError), _store_lock(root):
             budget.rebuild_summary(root, _physical_of)
     try:
         cursor = json.loads((root / JANITOR_CURSOR).read_text("utf-8"))
@@ -1739,7 +1859,7 @@ def janitor_all(base: Path | None = None, max_seconds: float | None = None, *, r
         time.sleep(0)  # yield: a commit or a push on another repository is not held up for the whole slice
         began = _monotonic()
         try:
-            key = json.loads(marker.read_text("utf-8")).get("repoKey")
+            key = read_json_object(marker).get("repoKey")  # a repo.json that is not an object is skipped like an unreadable one
             repo = Repo(marker.parent.parent.parent.name, marker.parent.parent.name, key, base=root)
             if repo.dir != marker.parent:
                 continue

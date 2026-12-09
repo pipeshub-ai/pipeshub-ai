@@ -520,8 +520,8 @@ async def commit(request: Request, repo_key: str, body: CommitBody | None = None
     # the epoch and the client polls ``commit`` in the status until ``committedEpoch`` reaches it.
     try:
         await asyncio.to_thread(repo.wait_commit, status["epoch"], COMMIT_WAIT_SECONDS)
-    except Exception:  # the failure is in the status; this reply says the commit was accepted
-        logger.warning("local repo: commit of %s failed", repo.key, exc_info=True)
+    except Exception:  # the failure is in the status; this reply says the commit was accepted (the build has logged it once, with its trace)
+        logger.info("local repo: the commit of %s did not finish while this call waited; the status says why", repo.key)
     meta = await asyncio.to_thread(repo.meta)
     reasons = {k[:40]: min(v, 10_000_000) for k, v in (body.excluded if body else {}).items() if v > 0}
     meta = await asyncio.to_thread(repo.save_meta, clientExcluded=reasons)

@@ -36,13 +36,17 @@ const REFUSAL_CODES: Record<number, string> = {
 export function withReasonCode(status: number, refusal: object): object {
   const detail = (refusal as { detail?: unknown }).detail;
   if (typeof detail !== 'object' || detail === null) return refusal;
-  const { reasonCode, message } = detail as { reasonCode?: unknown; message?: unknown };
+  const { reasonCode, message } = detail as {
+    reasonCode?: unknown;
+    message?: unknown;
+  };
   if (typeof reasonCode !== 'string') return refusal;
   return {
     ...refusal,
     error: {
       code: REFUSAL_CODES[status] ?? `HTTP_${status}`,
-      message: typeof message === 'string' ? message : 'The request was refused.',
+      message:
+        typeof message === 'string' ? message : 'The request was refused.',
       reasonCode,
     },
   };

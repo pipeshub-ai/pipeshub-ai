@@ -727,3 +727,41 @@ def test_a_batch_of_the_same_user_waits_for_the_user_lock_another_process_holds_
     finally:
         os.close(fd)
     assert push(mine, **{"a.py": "a = 1\n"})[0] == ["a.py"]  # released: the batch goes through
+
+
+def test_a_downgrade_export_is_refused_while_a_deletion_is_not_committed(repo):
+    push(repo, **{"a.py": "a = 1\n", "b.py": "b = 1\n"})
+    repo.commit()
+    repo.diff([{"path": "b.py", "sha256": sha("b = 1\n"), "size": 6}], True, [])  # a.py is gone from the rows; the tree still serves it
+    with pytest.raises(store.StoreError) as exc:
+        repo.export_for_downgrade()
+    assert exc.value.reason == "unpublished_deletions"
+    repo.commit()
+    assert repo.export_for_downgrade()["exported"] == 1
+
+
+def test_a_repository_made_on_this_release_has_the_guard_the_older_release_refuses_at(tmp_path, monkeypatch):
+    from tests.support.old_release import store as old
+
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    repo = store.Repo("org1", "user1", "repo-key-0001", base=tmp_path)
+    repo.save_meta(name="x")
+    push(repo, **{"a.py": "a = 1\n"})
+    repo.commit()
+    assert (repo.dir / "files.json").read_bytes().strip() == store.TOMBSTONE
+    with pytest.raises(old.StoreError):  # a missing manifest would read as an empty repository and its commit would publish nothing
+        old.Repo("org1", "user1", "repo-key-0001", base=tmp_path).commit()
+    assert (repo.current_tree() / "a.py").exists()
+
+
+def test_a_repo_json_that_is_not_an_object_is_skipped_by_the_janitor_pass(tmp_path, monkeypatch):
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    repos = []
+    for key in ("repo-key-0001", "repo-key-0002"):
+        r = store.Repo("org1", "user1", key, base=tmp_path)
+        r.save_meta(name=key)
+        push(r, **{"a.py": "a\n"})
+        repos.append(r)
+    sorted(repos, key=lambda r: str(r.dir))[0].dir.joinpath("repo.json").write_text("[]")
+    totals = store.janitor_all(tmp_path)
+    assert totals["repositories"] == 1

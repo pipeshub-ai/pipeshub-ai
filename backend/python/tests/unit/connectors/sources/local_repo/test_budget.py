@@ -61,7 +61,7 @@ def test_the_free_space_is_read_under_the_store_lock_with_the_promises_of_the_ot
     volume(monkeypatch, available=40 * GIB, used=10 * GIB)
     held = {"now": False}
     real_lock = budget.store_lock
-    real_budget = store.Repo.budget
+    real_budget = store.Repo._budget_now
 
     from contextlib import contextmanager
 
@@ -76,7 +76,7 @@ def test_the_free_space_is_read_under_the_store_lock_with_the_promises_of_the_ot
 
     seen: list[bool] = []
     monkeypatch.setattr(budget, "store_lock", tracked)
-    monkeypatch.setattr(store.Repo, "budget", lambda self: seen.append(held["now"]) or real_budget(self))
+    monkeypatch.setattr(store.Repo, "_budget_now", lambda self: seen.append(held["now"]) or real_budget(self))
     put(repo, **{"a.py": "a = 1\n"})
     assert seen and all(seen)  # a batch that finished between the read and the lock would otherwise be counted twice
 
@@ -178,3 +178,88 @@ def test_pending_bytes_come_from_the_diff_and_are_cleared_at_the_commit(repo, mo
     repo.wait_commit(status["epoch"], 30)
     with repo._db().read() as conn:
         assert store.ManifestDB.get_meta(conn, "pending_upload_bytes") == "0"
+
+
+def test_the_registration_budget_is_read_under_the_store_lock(repo, monkeypatch):
+    volume(monkeypatch, available=40 * GIB, used=10 * GIB)
+    held = {"now": False}
+    real_lock = budget.store_lock
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def tracked(base, wait=60.0):
+        with real_lock(base, wait):
+            held["now"] = True
+            try:
+                yield
+            finally:
+                held["now"] = False
+
+    seen: list[bool] = []
+    real_compute = budget.compute
+    monkeypatch.setattr(budget, "store_lock", tracked)
+    monkeypatch.setattr(budget, "compute", lambda **kw: seen.append(held["now"]) or real_compute(**kw))
+    repo.budget()  # what the registration reply and the status call
+    assert seen == [True]  # it samples into files every writer shares
+
+
+def test_writers_of_the_shared_budget_files_do_not_collide_on_a_temporary_file(tmp_path):
+    import threading
+
+    errors: list[BaseException] = []
+
+    def hammer(n):
+        try:
+            for i in range(60):
+                budget.write_summary(tmp_path, {f"o/u/r{n}": i})
+                budget.sample_others(tmp_path, i, 1000.0 + i * 100 + n)
+                budget.write_reservation(tmp_path, f"o/u/r{n}", i, now=1000.0)
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=hammer, args=(n,)) for n in range(8)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert errors == []  # one fixed temporary name made a rename lose the file another writer had just renamed
+
+
+def test_a_grant_is_kept_alive_by_a_slow_batch_and_expires_for_a_dead_one(tmp_path):
+    budget.write_reservation(tmp_path, "o/u/slow", 5000, now=1000.0)
+    budget.write_reservation(tmp_path, "o/u/dead", 7000, now=1000.0)
+    budget.renew_reservation(tmp_path, "o/u/slow", now=1000.0 + budget.RESERVATION_TTL_SECONDS - 10)
+    later = 1000.0 + budget.RESERVATION_TTL_SECONDS + 20
+    assert budget.reserved_by_others(tmp_path, "o/u/other", now=later) == 5000  # the dead one stopped counting, the slow one did not
+
+
+def test_a_batch_whose_rows_are_committed_is_not_reported_failed_when_the_summary_cannot_be_updated(repo, monkeypatch):
+    import errno
+
+    volume(monkeypatch, available=40 * GIB, used=10 * GIB)
+
+    def full(*a, **k):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(budget, "set_repo_bytes", full)
+    stored, rejected = put(repo, **{"a.py": "a = 1\n"})
+    assert stored == ["a.py"] and rejected == []  # the rows were committed: the client must not be told "not changed"
+    assert "a.py" in repo.manifest()
+
+
+def test_a_committed_row_whose_object_was_removed_gets_no_credit_for_a_full_volume(repo, monkeypatch):
+    state = volume(monkeypatch, available=40 * GIB, used=10 * GIB)
+    put(repo, **{"a.py": "v = 1\n"})
+    repo.commit()  # the commit removes the staged object: nothing is held to reuse
+    state["available"] = 1024
+    stored, rejected = put(repo, **{"a.py": "v = 1\n"})
+    assert stored == [] and rejected == [{"path": "a.py", "reason": "insufficient_space"}]  # it would write a new object
+
+
+def test_a_file_that_replaces_an_ancestor_file_does_not_hand_its_bytes_to_the_batch(repo, monkeypatch):
+    state = volume(monkeypatch, available=40 * GIB, used=10 * GIB)
+    put(repo, **{"a": "x = 1\n"})
+    reserve = repo.budget().reserve
+    state["available"] = reserve + 4096  # room for exactly one more block
+    stored, rejected = put(repo, **{"a/b.py": "b = 1\n", "c.py": "c = 1\n"})
+    # a/b.py takes the one block; the block of the file "a" is still on the disk, so it is not room for c.py
+    assert stored == ["a/b.py"] and rejected == [{"path": "c.py", "reason": "insufficient_space"}]

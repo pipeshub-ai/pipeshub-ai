@@ -25,3 +25,16 @@ Size the volume for the repositories you expect: about one copy of each reposito
 The store must be on a local file system (a Docker volume, a local disk, or a PersistentVolumeClaim attached to one pod). SQLite's write-ahead log keeps its index in shared memory, so a network file system shared by several pods (NFS, a ReadWriteMany volume) can corrupt a repository's database.
 
 The service runs one connectors worker. A second process on the same volume (a rolling restart, say) waits for a repository's file lock and is refused cleanly with `repository_busy` after the wait; it never writes at the same time as the first. This holds for a repository that already exists. The very first write of a new repository creates its folder under a lock of the process only, so two processes that create the same new repository at the same moment are not kept apart; the second write to it is. A user's upload batches (and so the user's quota) are serialised across processes.
+
+## Going back to the release without the database
+
+Each repository's manifest is a SQLite database. The release before it kept a JSON file, `files.json`, and treats a missing or unreadable one as an empty repository, so it must never be started on a store this release has written without the steps below. To protect against it, every repository this release writes has a `files.json` that holds only a marker; the older release refuses to commit such a repository (`state_unreadable`) instead of publishing an empty tree.
+
+To switch back deliberately:
+
+1. Stop every process of this release that writes to the store, so that nothing is uploaded or committed meanwhile.
+2. For each repository, commit what is staged (a commit publishes the staged files and the deletions) or discard it: the export is refused while any file is staged or any deletion is not yet committed, and a repository with unpublished work is not exported.
+3. Export each repository's manifest (`Repo.export_for_downgrade`). It writes the committed rows as `files.json` in the older format, clears the database's record of what it imported, and lists the rows it had to leave out because their bytes were not held (the older release's next commit drops those files until they are pushed again).
+4. Start the older release.
+
+When this release is started again on such a store, it takes in whatever manifest the older release left, classifying each entry by where its bytes are, and replaces it with the marker.

@@ -994,3 +994,21 @@ async def test_a_lower_configured_file_size_limit_still_applies_to_the_repositor
     with patch.object(mod, "load_connector_filters", AsyncMock(return_value=(FilterCollection(), FilterCollection()))):
         await c.run_sync()
     assert "s.csv" in graph.records and "data.csv" not in graph.records
+
+
+async def test_a_sync_whose_pinned_generation_is_gone_fails_and_keeps_every_record(env):
+    import shutil
+
+    push(env.repo, **{"a.py": "a = 1\n", "b.py": "b = 1\n"})
+    await env.c.run_sync()
+    assert {"a.py", "b.py"} <= set(env.graph.records)
+    push(env.repo, **{"a.py": "a = 2\n"})
+    real = env.c._stored_ids
+
+    async def evicted(kinds=None):
+        shutil.rmtree(env.c._pinned[0])  # the store let go of the generation this sync pinned (six newer ones, marks left by killed runs)
+        return await real(kinds)
+
+    with patch.object(env.c, "_stored_ids", evicted), pytest.raises(scan.PathRefused):
+        await env.c.run_sync()  # a missing root is not an empty tree: nothing is reconciled
+    assert {"a.py", "b.py"} <= set(env.graph.records)

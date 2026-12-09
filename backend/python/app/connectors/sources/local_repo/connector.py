@@ -151,6 +151,12 @@ class LocalRepoConnector(FolderConnector):
             self._excluded[entry.rel] = why
         return ok, role
 
+    def _assert_root_present(self) -> None:
+        """The generation this sync pinned must still be there: a missing one is not an empty repository. Its records are kept and the sync fails, and
+        the next one pins the current generation (the store keeps only the newest ones, and marks left by killed runs can crowd a live one out)."""
+        if self.root is None or not self.root.is_dir():
+            raise scan.PathRefused("the generation this sync was reading is gone; the next sync reads the current one")
+
     def _left_out(self, rel: str, why: str) -> None:
         self._excluded[rel] = why
 

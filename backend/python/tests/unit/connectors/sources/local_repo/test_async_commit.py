@@ -169,3 +169,116 @@ def test_the_janitor_starts_a_build_a_restart_cut_off_instead_of_leaving_the_com
     repo.janitor()  # no client reads the status: the janitor of a restarted process is the only one to notice
     assert repo.wait_commit(1, 60)
     assert (repo.current_tree() / "a.py").read_text() == "a = 1\n"
+
+
+def test_a_worker_thread_that_cannot_start_is_not_left_listed_as_running(repo, monkeypatch):
+    put(repo, **{"a.py": "a = 1\n"})
+    real_start = threading.Thread.start
+
+    def refuse(self):
+        if self.name.startswith("local-repo-commit"):
+            raise RuntimeError("can't start new thread")
+        return real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", refuse)
+    with pytest.raises(RuntimeError):
+        repo.request_commit()
+    assert not repo._build_alive()  # a run whose event is never set would keep every later commit and the janitor from starting a worker
+    monkeypatch.setattr(threading.Thread, "start", real_start)
+    status = repo.request_commit()
+    assert repo.wait_commit(status["epoch"], 60) and (repo.current_tree() / "a.py").exists()
+
+
+def test_the_call_of_an_epoch_that_is_published_is_made_even_when_a_later_epoch_of_the_same_worker_fails(repo, monkeypatch):
+    put(repo, **{"a.py": "a = 1\n"})
+    inside, release = threading.Event(), threading.Event()
+    real = store.Repo._build_generation
+    calls = []
+
+    def build(self, db, progress=None):
+        calls.append(1)
+        if len(calls) == 1:
+            inside.set()
+            assert release.wait(30)
+            return real(self, db, progress)
+        raise OSError("the disk went away")
+
+    monkeypatch.setattr(store.Repo, "_build_generation", build)
+    told: list[str] = []
+    first = repo.request_commit(lambda: told.append("first"))
+    assert inside.wait(30)
+    put(repo, **{"b.py": "b = 1\n"})  # lands during the build: it needs an epoch of its own
+    second = repo.request_commit(lambda: told.append("second"))
+    assert second["epoch"] == first["epoch"] + 1
+    release.set()
+    with pytest.raises(OSError):
+        repo.wait_commit(second["epoch"], 60)
+    assert told == ["first"]  # the first epoch was published and is told; the second failed and is not
+
+
+def test_a_commit_that_queues_as_the_worker_ends_is_built_and_its_call_waits_for_it(repo, monkeypatch):
+    put(repo, **{"a.py": "a = 1\n"})
+    real = store.Repo._epochs
+    seen = {"n": 0}
+    told: list[int] = []
+
+    def epochs(self, db):
+        out = real(self, db)
+        if threading.current_thread().name.startswith("local-repo-commit"):
+            seen["n"] += 1
+            if seen["n"] == 2:  # the worker has just found nothing left, and a commit queues before it retires
+                self.request_commit(lambda: told.append(self.commit_status()["committedEpoch"]))
+        return out
+
+    monkeypatch.setattr(store.Repo, "_epochs", epochs)
+    status = repo.request_commit()
+    assert repo.wait_commit(status["epoch"], 60)
+    deadline = threading.Event()
+    for _ in range(300):
+        if told:
+            break
+        deadline.wait(0.1)
+    assert told and told[0] >= status["epoch"] + 1  # called only once its own epoch is published, not when the worker that was ending left
+
+
+def test_an_upload_that_lands_after_the_snapshot_stays_staged_until_the_next_commit(repo, monkeypatch):
+    put(repo, **{"a.py": "a = 1\n"})
+    real = store.Repo._build_generation
+
+    def build(self, db, progress=None):
+        put(repo, **{"b.py": "b = 1\n"})  # between the snapshot sequence and the read of the rows, as a push from another request would
+        return real(self, db, progress)
+
+    monkeypatch.setattr(store.Repo, "_build_generation", build)
+    status = repo.request_commit()
+    assert repo.wait_commit(status["epoch"], 60)
+    tree = repo.current_tree()
+    assert (tree / "a.py").exists() and not (tree / "b.py").exists()  # b.py was not part of the snapshot this commit asked for
+    monkeypatch.setattr(store.Repo, "_build_generation", real)
+    again = repo.request_commit()
+    assert repo.wait_commit(again["epoch"], 60) and (repo.current_tree() / "b.py").exists()
+
+
+def test_a_build_of_a_repository_deleted_and_registered_again_does_not_publish_into_the_new_one(repo, monkeypatch, tmp_path):
+    put(repo, **{"a.py": "a = 1\n"})
+    inside, release = threading.Event(), threading.Event()
+    real = store.Repo._changes_code
+
+    def paused(self, *args, **kwargs):
+        out = real(self, *args, **kwargs)
+        inside.set()
+        assert release.wait(30)
+        return out
+
+    monkeypatch.setattr(store.Repo, "_changes_code", paused)
+    status = repo.request_commit()
+    assert inside.wait(30)
+    repo.destroy()
+    again = store.Repo("org1", "user1", KEY, base=tmp_path)
+    again.save_meta(name="shop2")
+    put(again, **{"z.py": "z = 1\n"})
+    release.set()
+    with pytest.raises(store.StoreError) as exc:
+        repo.wait_commit(status["epoch"], 60)
+    assert exc.value.reason == "repository_removed"
+    assert again.current_tree() is None or again.current_tree().exists()  # never a pointer at the generation that went with the old folder

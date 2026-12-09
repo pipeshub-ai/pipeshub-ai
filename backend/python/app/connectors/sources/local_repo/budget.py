@@ -17,15 +17,16 @@ import fcntl
 import json
 import os
 import sqlite3
+import tempfile
 import time
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from harness_core.contracts import canonical_digest
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
-    from pathlib import Path
 
 BLOCK = 4096
 SAMPLE_WINDOW_SECONDS = 3600
@@ -82,15 +83,25 @@ def store_lock(base: Path, wait_seconds: float = 60.0) -> Iterator[None]:
         os.close(fd)
 
 
+def _atomic_write(path: Path, text: str) -> None:
+    """Replace ``path`` with ``text`` through a temporary file of its own: two writers (a registration's sample and an upload's) never share one."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
 # ---- the summary: a cache of the repositories' physical bytes
 def _checksum(repos: dict[str, int]) -> str:
     return canonical_digest(repos)
 
 
 def write_summary(base: Path, repos: dict[str, int]) -> None:
-    tmp = base / f".{SUMMARY}.tmp"
-    tmp.write_text(json.dumps({"repos": repos, "total": sum(repos.values()), "sum": _checksum(repos)}), "utf-8")
-    os.replace(tmp, base / SUMMARY)
+    _atomic_write(base / SUMMARY, json.dumps({"repos": repos, "total": sum(repos.values()), "sum": _checksum(repos)}))
 
 
 def rebuild_summary(base: Path, physical_of: Callable[[Path], int]) -> dict[str, int]:
@@ -136,9 +147,7 @@ def sample_others(base: Path, others: int, now: float) -> list[tuple[float, int]
     samples = [(t, v) for t, v in samples if now - t <= SAMPLE_WINDOW_SECONDS]
     if not samples or now - samples[-1][0] >= SAMPLE_EVERY_SECONDS:
         samples.append((now, others))
-        tmp = base / f".{SAMPLES}.tmp"
-        tmp.write_text(json.dumps(samples), "utf-8")
-        os.replace(tmp, base / SAMPLES)
+        _atomic_write(base / SAMPLES, json.dumps(samples))
     return samples
 
 
@@ -188,14 +197,19 @@ def write_reservation(base: Path, name: str, amount: int, now: float | None = No
     now = time.time() if now is None else now
     held = _read_reservations(base, now)
     held[name] = [float(amount), now]
-    tmp = base / f".{RESERVATIONS}.tmp"
-    tmp.write_text(json.dumps(held), "utf-8")
-    os.replace(tmp, base / RESERVATIONS)
+    _atomic_write(base / RESERVATIONS, json.dumps(held))
+
+
+def renew_reservation(base: Path, name: str, now: float | None = None) -> None:
+    """Keep a grant alive while its batch is still working: its expiry is for a batch that died, not for one that is slow."""
+    now = time.time() if now is None else now
+    held = _read_reservations(base, now)
+    if name in held:
+        held[name][1] = now
+        _atomic_write(base / RESERVATIONS, json.dumps(held))
 
 
 def clear_reservation(base: Path, name: str) -> None:
     held = _read_reservations(base, time.time())
     if held.pop(name, None) is not None:
-        tmp = base / f".{RESERVATIONS}.tmp"
-        tmp.write_text(json.dumps(held), "utf-8")
-        os.replace(tmp, base / RESERVATIONS)
+        _atomic_write(base / RESERVATIONS, json.dumps(held))
