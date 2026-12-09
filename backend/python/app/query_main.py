@@ -550,6 +550,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.harness.inline import drain_on_termination
 
     drain_on_termination(app.state)
+    # The agent's navigate tool lists through the Knowledge Hub, and this service runs no plan keeper.
+    from app.containers.connector import kh_warm_before_serving
+
+    await kh_warm_before_serving(graph_provider, logger)
     # Each answer allocates and drops many short-lived objects; a gen-0 threshold
     # of 10,000 (default 700) makes young collections rarer while generations 1
     # and 2 keep their default ratios.
