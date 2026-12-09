@@ -11075,6 +11075,7 @@ components:
             isVLMOcrProcessed:
               type: boolean
               nullable: true
+              description: True when the last indexing sent the whole document to OCR (a scanned file); pages OCR could not read are named in indexingNote. False for a document read from its text layer, including one with a few pages read by OCR, after a re-index that read the text layer, and on a new record before it is first indexed. Null or absent on a record stored without the field.
             mimeType:
               type: string
               nullable: true
@@ -17904,6 +17905,7 @@ components:
         isVLMOcrProcessed:
           type: boolean
           nullable: true
+          description: True when the last indexing sent the whole document to OCR (a scanned file); pages OCR could not read are named in indexingNote. False for a document read from its text layer, including one with a few pages read by OCR, after a re-index that read the text layer, and on a new record before it is first indexed. Null or absent on a record stored without the field.
         deletedByUserId:
           type: string
           nullable: true

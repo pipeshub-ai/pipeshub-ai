@@ -272,6 +272,20 @@ def unreadable_pages_note(pages: list[int]) -> str:
     return f"Text on {label} {named} {_UNREADABLE_PAGES_SUFFIX}"
 
 
+_PAGE_DETECTION_FAILED_NOTE = (
+    "Pages without a text layer could not be looked for, so any such pages in this file may be missing from search and chat."
+)
+
+
+def page_detection_failed_note() -> str:
+    """The note on a record whose search for pages without a text layer failed; a clean re-parse clears it."""
+    return _PAGE_DETECTION_FAILED_NOTE
+
+
+def is_page_detection_failed_note(value: object) -> bool:
+    return value == _PAGE_DETECTION_FAILED_NOTE
+
+
 def is_unreadable_pages_note(value: object) -> bool:
     return isinstance(value, str) and value.endswith(_UNREADABLE_PAGES_SUFFIX)
 
