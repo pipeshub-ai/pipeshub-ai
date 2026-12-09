@@ -34,6 +34,7 @@ from app.modules.retrieval.context.ranking import overlap_scores, rank_units
 from app.modules.retrieval.context.renderer import render_knowledge
 from app.modules.retrieval.context.units import unit_block_indices
 from app.utils.chat_helpers import CitationRefMapper
+from tests.support.log_capture import assert_not_logged, failure_line
 
 _BUILDER = "app.modules.retrieval.context.builder"
 
@@ -66,14 +67,15 @@ def _unit(vrid: str, index: int, text: str, score: float) -> dict:
 class SpyReranker(IReranker):
     """Scores a passage by how many query words it holds, and keeps every passage it was shown."""
 
-    def __init__(self, *, fail: Exception | None = None, delay: float = 0.0, delay_after_call: int = 0) -> None:
+    def __init__(self, *, fail: Exception | None = None, hang: bool = False, hang_after_call: int = 0) -> None:
         self.seen: list[str] = []
         self.batches: list[list[str]] = []
         self.calls = 0
         self._fail = fail
-        self._delay = delay
-        # Calls up to this one answer at once; later ones take ``delay`` (a host that got busy mid-rerank).
-        self._delay_after_call = delay_after_call
+        self._hang = hang
+        # Calls up to this one answer at once; later ones never answer until the rerank's wait cancels them (a host
+        # that got busy mid-rerank).
+        self._hang_after_call = hang_after_call
 
     @property
     def model_name(self) -> str:
@@ -83,8 +85,8 @@ class SpyReranker(IReranker):
         self.calls += 1
         self.seen.extend(documents)
         self.batches.append(list(documents))
-        if self._delay and self.calls > self._delay_after_call:
-            await asyncio.sleep(self._delay)
+        if self._hang and self.calls > self._hang_after_call:
+            await asyncio.Event().wait()
         if self._fail is not None:
             raise self._fail
         words = set(query.lower().split())
@@ -141,7 +143,7 @@ class TestOnlyReadablePassagesAreScored:
         assert {u["virtual_record_id"] for u in chosen.units} <= set(access)
         assert chosen.unreadable_dropped == 3
         assert "evidence.unreadable_passage" in caplog.text
-        assert "SECRET" not in caplog.text
+        assert_not_logged(caplog.records, "SECRET")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("denied", [0, 1, 40])
@@ -228,16 +230,21 @@ class TestRerank:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "spy", [SpyReranker(fail=RerankerError("down")), SpyReranker(delay=0.2)], ids=["error", "timeout"],
+        ("spy", "error_class"),
+        [(SpyReranker(fail=RerankerError("down tides")), "internal"), (SpyReranker(hang=True), "timeout")],
+        ids=["error", "timeout"],
     )
-    async def test_a_failed_reranker_keeps_the_retrieval_order_and_gives_no_scores(self, spy) -> None:
+    async def test_a_failed_reranker_keeps_the_retrieval_order_and_gives_no_scores(self, spy, error_class, caplog) -> None:
         units, records, access = _world(readable=5, denied=0)
-        chosen = await select_evidence(
-            units, readable=access, records=records,
-            plan=_plan(reranker=spy, floor=100.0, rerank_timeout_s=0.05),
-        )
+        with caplog.at_level(logging.INFO, logger="app.modules.retrieval.context.evidence"):
+            chosen = await select_evidence(
+                units, readable=access, records=records,
+                plan=_plan(reranker=spy, floor=100.0, rerank_timeout_s=0.05),
+            )
         assert not chosen.reranked and chosen.top_score is None and not chosen.all_below_floor
         assert chosen.units == rank_units(units)
+        # Classed like every other failure; neither the error's text nor a passage is logged.
+        failure_line(caplog.records, "evidence.rerank_failed", error_class, logging.WARNING, "tides", "passage")
 
     @pytest.mark.asyncio
     async def test_the_floor_drops_weak_passages_but_never_all_of_them(self) -> None:
@@ -345,6 +352,22 @@ class TestTokenBudget:
         assert evidence_tokens_of(chosen.units, records) <= 300
 
     @pytest.mark.asyncio
+    async def test_a_tables_summary_too_large_for_the_room_is_shortened_beside_its_matched_row(self) -> None:
+        # A wide table's summary holds its full column list: alone it fills the room, so it gives way to the row.
+        records = {"a": _record("a")}
+        ddl = "CREATE TABLE tides (" + ", ".join(f"column_{i} VARCHAR(64)" for i in range(400)) + ")"
+        row = {"content": "Berth 7: spring tide 4.2 m on 12 March.", "block_type": "table_row", "block_index": 3,
+               "virtual_record_id": "a", "metadata": {"blockNum": [4]}}
+        table = {"virtual_record_id": "a", "block_index": 3, "block_type": GroupType.TABLE.value, "score": 0.9,
+                 "metadata": {"blockNum": [4]}, "hit_block_scores": {3: 0.9}, "content": (ddl, [row])}
+        chosen = await select_evidence([table], readable={"a": {}}, records=records, plan=_plan(evidence_tokens=300))
+        [kept] = chosen.units
+        summary, [shown] = kept["content"]
+        assert shown == row, "the matched row shows whole"
+        assert 0 < len(summary) < len(ddl) and ddl.startswith(summary)
+        assert evidence_tokens_of(chosen.units, records) <= 300
+
+    @pytest.mark.asyncio
     async def test_a_cut_prefers_a_search_hit_among_blocks_that_match_alike(self) -> None:
         records = {"a": _record("a")}
         rows = [{"content": f"Moon tides line {i}", "block_type": "text", "block_index": i, "virtual_record_id": "a"}
@@ -383,6 +406,21 @@ class TestTokenBudget:
         assert 0 < len(children[0]["content"]) < len(item["content"])
         assert children[0]["block_index"] == 3
         assert evidence_tokens_of(chosen.units, records) <= 400
+
+    @pytest.mark.asyncio
+    async def test_a_long_list_over_the_budget_keeps_the_matched_item_and_its_neighbours_in_order(self) -> None:
+        records = {"a": _record("a", blocks=40)}
+        items = [_unit("a", i, f"item {i} " + "tides " * 60, 0.9) for i in range(40)]
+        group = {**_unit("a", 0, "", 0.9), "block_type": GroupType.LIST.value, "content": ("", items),
+                 "hit_block_scores": {39: 0.9}}
+        chosen = await select_evidence([group], readable={"a": {}}, records=records, plan=_plan(evidence_tokens=600))
+
+        assert len(chosen.units) == 1
+        _, kept = chosen.units[0]["content"]
+        indices = [child["block_index"] for child in kept]
+        assert 39 in indices and 0 < len(indices) < len(items)
+        assert indices == list(range(40 - len(indices), 40)), "the nearest items, in document order"
+        assert evidence_tokens_of(chosen.units, records) <= 600
 
     @pytest.mark.asyncio
     async def test_a_large_passage_does_not_push_out_the_smaller_ones_after_it(self) -> None:
@@ -475,6 +513,49 @@ class TestBuilder:
         assert knowledge.selection.counts["kept"] == len(knowledge.ranked)
 
 
+    @pytest.mark.asyncio
+    async def test_a_header_of_related_records_over_the_budget_is_trimmed_before_the_only_hit(self) -> None:
+        records = {"a": _record("a")}
+        units = [_unit("a", 1, "the tides follow the moon", 0.9)]
+        related = [{"record_id": f"rel-{i}", "record_name": f"Related record {i} " + "name " * 20, "labels": ["CHILD"]}
+                   for i in range(50)]
+        links = {"mentioned_in": [{"record_id": f"m-{i}", "record_name": f"Mention {i}"} for i in range(5)]}
+
+        async def relate(records_map, *args, **kwargs) -> None:
+            records_map["a"]["node_relations"] = related
+            records_map["a"]["address_links"] = links
+
+        flatten, graph, _fk, links_patch = self._patches(units, records)
+        with flatten, graph, links_patch, patch(
+            f"{_BUILDER}.enrich_virtual_record_id_to_result_with_fk_children", side_effect=relate,
+        ):
+            knowledge = await KnowledgeContextBuilder(
+                blob_store=object(), graph_provider=None, org_id="o1", user_id="u1",
+            ).build([], {"a": {}}, is_multimodal_llm=False, include_fk_children=True, evidence=_plan(evidence_tokens=1_200))
+
+        assert [u["content"] for u in knowledge.ranked] == ["the tides follow the moon"]
+        shown = knowledge.virtual_record_id_to_result
+        assert not shown["a"]["node_relations"] and not shown["a"]["address_links"]
+        assert evidence_tokens_of(knowledge.ranked, shown) <= 1_200
+
+
+def test_related_records_go_before_the_only_passage_is_shortened() -> None:
+    """A header that leaves room for only part of the passage loses its optional related records first."""
+    from app.modules.retrieval.context.evidence import SelectedEvidence, fit_to_budget
+
+    unit = _unit("a", 1, "the tides follow the moon " * 60, 0.9)
+    bare = {"a": _record("a")}
+    budget = evidence_tokens_of([unit], bare) + RENDER_SLACK_TOKENS  # the whole passage fits without the relations
+    related = [{"record_id": f"rel-{i}", "record_name": f"Related {i}", "labels": ["CHILD"]} for i in range(8)]
+    records = {"a": {**_record("a"), "node_relations": related}}
+    assert evidence_tokens_of([unit], records) > budget - RENDER_SLACK_TOKENS  # with them it does not
+
+    kept = fit_to_budget(SelectedEvidence(units=[unit], language="en"), records, budget)
+
+    assert [u["content"] for u in kept] == [unit["content"]]
+    assert not records["a"]["node_relations"]
+
+
 class TestNothingRelevant:
     _TURN = {
         "first_turn": True, "knowledge_only": True, "has_attachments_or_selected_records": False,
@@ -546,7 +627,7 @@ class TestRerankOnABusyHost:
         units, records, access = _world(readable=40, denied=0)
         units[5] = _unit("r5", 1, "the tides follow the moon", 0.5 - 5 / 1000)
         units[30] = _unit("r30", 1, "tides moon tides moon", 0.5 - 30 / 1000)
-        spy = SpyReranker(delay=5.0, delay_after_call=1)
+        spy = SpyReranker(hang=True, hang_after_call=1)
         chosen = await select_evidence(
             units, readable=access, records=records,
             plan=_plan(reranker=spy, rerank_top_n=16, floor=100.0, rerank_timeout_s=0.2),
@@ -577,7 +658,7 @@ class TestRerankOnABusyHost:
                 return [hit for hit in hits if hit.index in (2, 0)]  # what came back before the deadline
 
         units, records, access = _world(readable=40, denied=0)
-        spy = ScoresAFew(delay=5.0, delay_after_call=1)
+        spy = ScoresAFew(hang=True, hang_after_call=1)
         chosen = await select_evidence(
             units, readable=access, records=records,
             plan=_plan(reranker=spy, rerank_top_n=16, rerank_timeout_s=0.2),
@@ -629,8 +710,8 @@ class TestRerankOnABusyHost:
         ("spy", "expected"),
         [
             (SpyReranker(), {"documents": 40, "scored": 40, "unscored": 0, "timeouts": 0, "errors": 0}),
-            (SpyReranker(delay=5.0, delay_after_call=2), {"documents": 40, "scored": 32, "unscored": 8, "timeouts": 1, "errors": 0}),
-            (SpyReranker(delay=5.0), {"documents": 40, "scored": 0, "unscored": 40, "timeouts": 1, "errors": 0}),
+            (SpyReranker(hang=True, hang_after_call=2), {"documents": 40, "scored": 32, "unscored": 8, "timeouts": 1, "errors": 0}),
+            (SpyReranker(hang=True), {"documents": 40, "scored": 0, "unscored": 40, "timeouts": 1, "errors": 0}),
             (SpyReranker(fail=RerankerError("down")), {"documents": 40, "scored": 0, "unscored": 40, "timeouts": 0, "errors": 1}),
         ],
         ids=["complete", "partial", "timeout", "error"],
@@ -644,7 +725,7 @@ class TestRerankOnABusyHost:
         [line] = [r for r in caplog.records if r.getMessage() == "evidence.selected"]
         assert line.levelno == logging.INFO
         assert {key: getattr(line, f"rerank_{key}") for key in expected} == expected
-        assert "tides" not in caplog.text and "passage" not in caplog.text
+        assert_not_logged(caplog.records, "tides", "passage")
 
 
 class TestStageTimings:
@@ -663,7 +744,7 @@ class TestStageTimings:
         fields = {name: getattr(line, name, None) for name in self.STAGES}
         assert fields["query_embed_ms"] == 11 and fields["first_stage_ms"] == 22 and fields["permission_check_ms"] == 33
         assert isinstance(fields["rerank_ms"], int) and isinstance(fields["cut_ms"], int)
-        assert "tides" not in caplog.text
+        assert_not_logged(caplog.records, "tides")
 
     @pytest.mark.asyncio
     async def test_the_search_records_its_stages_on_the_plan(self) -> None:

@@ -89,3 +89,9 @@ class TestDisabledInternalSearch:
 
         policy = _turn_policy(WEB_SEARCH_POLICY, {"internalSearch": False}, _private(mode))
         assert not policy.has_knowledge and not policy.prefetch_retrieval and not policy.include_web_search
+
+    def test_cloud_keeps_agent_capabilities_an_agent_mode_field(self) -> None:
+        from app.agents.chat_modes.policy import INTERNAL_SEARCH_POLICY
+        from app.api.routes.chatbot import _turn_policy
+
+        assert _turn_policy(INTERNAL_SEARCH_POLICY, {"internalSearch": False}, CLOUD_PROFILE) is INTERNAL_SEARCH_POLICY

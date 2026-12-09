@@ -266,16 +266,25 @@ SHOWING_NOTE_CHARS = len(_SHOWING_FORMAT.format(shown=99_999, total=99_999))
 def _private_selection(context: "AgentContext", record: dict[str, Any]) -> dict[str, Any]:
     """How a Private-mode fetch picks a record's parts: the blocks of it this turn already showed, then the query's
     hits, then their neighbours, then headings; no opening slice."""
+    from app.agents.agent_loop.private_turn import SHOWN_STATE_KEY
     from app.agents.chat_modes.evidence import block_index_of_url
 
     record_id = str(record.get("id") or "")
+    state = context.tool_state or {}
     shown = [
         index
-        for unit in (context.tool_state or {}).get("final_results") or ()
+        for unit in state.get("final_results") or ()
         if ((unit or {}).get("metadata") or {}).get("recordId") == record_id
         and (index := block_index_of_url(unit.get("block_web_url") or "", record_id)) is not None
     ]
-    return {"first": shown, "opening_share": 0.0, "headings_after_hits": True}
+    # A passage of several blocks was stored under its first block only; the others were shown too.
+    shown += [
+        index
+        for passage in state.get(SHOWN_STATE_KEY) or ()
+        for url, _ in getattr(passage, "blocks", ())
+        if (index := block_index_of_url(url, record_id)) is not None
+    ]
+    return {"first": list(dict.fromkeys(shown)), "opening_share": 0.0, "headings_after_hits": True}
 
 
 def _showing_note(record: dict[str, Any], outcome: Any) -> str:  # noqa: ANN401 - RecordRenderOutcome
@@ -483,6 +492,7 @@ async def _execute_fetch_record(
 
     if isinstance(result, dict) and result.get("ok") and result.get("records"):
         parts: list[str] = []
+        rendered_of: dict[str, str] = {}
         ref_mapper = citation_ref_mapper
         records = result["records"]
         # Without `is_multimodal_llm` a record that IS an image (an uploaded
@@ -633,14 +643,20 @@ async def _execute_fetch_record(
             if private_tokens is not None:
                 rendered += _showing_note(record, outcome)
             parts.append(rendered)
+            rendered_of[record_key] = rendered
 
         text = "\n".join(parts)
+        cut_short: set[str] = set()
         if private_tokens is not None:
             # The render is sized in characters from a sample of the records; the reserve is in tokens, so a read of
             # denser text (CJK after ASCII) is cut here to what is left once the notes below are counted.
-            text = fetch_text_within(
+            within = fetch_text_within(
                 text, private_tokens, (focus_note if focus and selected_now else "") + entity_note + CITE_BLOCK_REFS_HINT,
             )
+            if within != text:
+                # The cut keeps a prefix: a record whose render it does not hold whole was not read to its end.
+                cut_short = {key for key, rendered in rendered_of.items() if rendered not in within}
+            text = within
         if focus and selected_now:
             text += focus_note
         text += entity_note
@@ -682,7 +698,9 @@ async def _execute_fetch_record(
             )
             # A continuation that rendered nothing (an offset past the end)
             # read nothing, so it cannot finish a record.
-            complete = outcome.complete and (outcome.blocks_rendered > 0 or start_block == 0)
+            complete = (
+                outcome.complete and (outcome.blocks_rendered > 0 or start_block == 0) and record_key not in cut_short
+            )
             if complete:
                 context.full_records_fetched.add(rid)
                 context.tool_state.setdefault("full_records_fetched", set()).add(rid)
@@ -699,6 +717,7 @@ async def _execute_fetch_record(
                     "complete": complete,
                     "truncatedBy": (
                         None if complete
+                        else "reserve" if record_key in cut_short
                         else outcome.stop_reason or ("past_end" if outcome.complete else "chars")
                     ),
                     "requestedMaxBlocks": requested_max,

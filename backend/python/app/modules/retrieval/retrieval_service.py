@@ -948,18 +948,22 @@ class RetrievalService:
             self.logger.error(f"Error getting current embedding model name: {str(e)}")
             return fallback_embedding_model()
 
-    def _query_embedding_model(self) -> str | None:
-        """The model this search's query vectors come from: the instance built for it just before."""
-        dense = getattr(self, "_cached_dense_embeddings", None)
-        return self.get_embedding_model_name(dense) if dense is not None else None
+    def _query_embedding_model(self, dense: Embeddings | None = None) -> str | None:
+        """The model this search's query vectors come from: the given instance, else the one built just before."""
+        if dense is None:
+            dense = getattr(self, "_cached_dense_embeddings", None)
+        if dense is None:
+            return None
+        # Named as the write path names it: an embedder that names no model matches no collection of a known model.
+        return self.get_embedding_model_name(dense) or "unknown"
 
     def get_embedding_model_name(self, dense_embeddings: Embeddings) -> str | None:
-        if hasattr(dense_embeddings, "model_name"):
-            return dense_embeddings.model_name
-        elif hasattr(dense_embeddings, "model"):
-            return dense_embeddings.model
-        else:
-            return None
+        # Bedrock's embeddings name their model in ``model_id`` only.
+        return (
+            getattr(dense_embeddings, "model_name", None)
+            or getattr(dense_embeddings, "model", None)
+            or getattr(dense_embeddings, "model_id", None)
+        )
 
     @staticmethod
     def to_qdrant_sparse(sparse: Any) -> Any:
@@ -1077,6 +1081,10 @@ class RetrievalService:
             except asyncio.TimeoutError:
                 cut = True                              # one slow chunk is bounded by what is left of the deadline
                 break
+        # The first stage's depth, as each run widened its own limit to it: the reranker is to see every readable passage found.
+        evidence = next((a["evidencePlan"] for a in answers if a.get("evidencePlan") is not None), None)
+        if evidence is not None:
+            size = max(size, evidence.search_limit)
         merged = merge_chunk_responses(answers, size, incomplete=cut)
         candidates = candidate_virtual_ids(answers, _NARROWING_FUSE_CANDIDATES)
         # Only a record-level narrowing can be fused by the records the chunks found; any other key would lose its own condition. Alternatives are fused too:
@@ -3358,7 +3366,7 @@ class RetrievalService:
         dense_embeddings = await self.get_embedding_model_instance()
         if not dense_embeddings:
             raise ValueError("No dense embeddings found")
-        embedding_model = self.get_embedding_model_name(dense_embeddings)
+        embedding_model = self._query_embedding_model(dense_embeddings)
         # Read before the next await, while it still describes the instance just returned.
         attempt_timeout, deadline = self._query_embed_bounds()
         # Read with it: the config the vectors below come from, the key they are cached under.

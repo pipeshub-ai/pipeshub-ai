@@ -49,6 +49,7 @@ from app.services.parsing.wait_reason import note_parsing_capacity_wait
 from app.utils.converters.caption_map import apply_caption_map
 from app.utils.llm import LLMUnavailableError
 from app.utils.table_row_memory import encode_stored_tables, previous_row_texts
+from app.utils.user_errors import WAITING_FOR_PARSING_CAPACITY
 
 if TYPE_CHECKING:
     from app.modules.parsers.pdf.docling_processor import DoclingProcessor
@@ -87,11 +88,16 @@ class ParsingClientError(Exception):
         code: ParseErrorCode,
         message: str,
         details: dict[str, Any] | None = None,
+        *,
+        queued_reason: str | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.details: dict[str, Any] = details or {}
+        # What the record waits for once it is queued again (``user_errors.retry_reason`` reads it); None keeps the
+        # generic retry text.
+        self.queued_reason = queued_reason
 
 
 MAX_PARSE_READ_TIMEOUT_SECONDS = 2400.0  # Docling's own PDF budget
@@ -283,10 +289,12 @@ class ParsingClient(BaseServiceClient):
                 resend_when_marked=DRAIN_MARK_HEADER,
             )
         except ServiceBackpressureError as exc:
+            # The service stayed busy for longer than this call waits: the record is still waiting for a parsing slot.
             raise ParsingClientError(
                 code=ParseErrorCode.PARSE_BACKPRESSURE,
                 message=str(exc),
                 details={"retry_after": exc.retry_after},
+                queued_reason=WAITING_FOR_PARSING_CAPACITY,
             ) from exc
 
         body = response.json()

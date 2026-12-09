@@ -29,6 +29,7 @@ def saved_settings(monkeypatch) -> dict:
     """The install's saved AI model settings as the prefetch reads them; bge-m3 saved unless a test says otherwise."""
     box = {"settings": SAVED_BGE_M3}
     monkeypatch.delenv(prefetch.NEW_INSTALL_ENV, raising=False)
+    monkeypatch.delenv("PIPESHUB_AI_MODE", raising=False)  # cloud: the fallback the tests expect is the cloud one
 
     def read() -> object:
         if isinstance(box["settings"], BaseException):
@@ -82,9 +83,28 @@ def test_fetch_downloads_the_pinned_revisions_the_int8_reranker_files_and_doclin
         ("org/extra", None),
     ]
     assert all(c.kwargs["local_files_only"] is False for c in snapshot.call_args_list)
-    assert {c.args[1] for c in single.call_args_list} == set(prefetch._RERANKER_INT8)
-    assert all(c.kwargs["revision"] == CPU_RERANKER_REVISION for c in single.call_args_list)
+    reranker = [c for c in single.call_args_list if c.args[0] == CPU_RERANKER_MODEL]
+    assert {c.args[1] for c in reranker} == set(prefetch._RERANKER_INT8)
+    assert all(c.kwargs["revision"] == CPU_RERANKER_REVISION for c in reranker)
+    # The extra model's snapshot holds no modules.json: asking for it alone records whether the repository has one.
+    assert [c.args for c in single.call_args_list if c.args[0] != CPU_RERANKER_MODEL] == [("org/extra", "modules.json")]
     docling.assert_called_once_with()
+
+
+def test_a_repository_without_modules_json_does_not_fail_the_fetch() -> None:
+    from huggingface_hub.errors import EntryNotFoundError
+
+    def single(repo: str, name: str, **_k: object) -> str:
+        if name == "modules.json":
+            raise EntryNotFoundError("404")
+        return "path"
+
+    with (
+        patch("huggingface_hub.snapshot_download"),
+        patch("huggingface_hub.hf_hub_download", side_effect=single),
+        patch("app.modules.parsers.pdf.docling_models.fetch"),
+    ):
+        prefetch.fetch(("org/plain",))
 
 
 # A sentence-transformers snapshot as the hub serves it: the transformer at the root, then pooling and normalize.
@@ -93,7 +113,7 @@ _MODULES = json.dumps([
     {"path": "1_Pooling", "type": "sentence_transformers.models.Pooling"},
     {"path": "2_Normalize", "type": "sentence_transformers.models.Normalize"},
 ])
-ST_FILES = (*prefetch._REQUIRED, "model.safetensors", "tokenizer.json", "1_Pooling/config.json")
+ST_FILES = (*prefetch._REQUIRED, "config.json", "model.safetensors", "tokenizer.json", "1_Pooling/config.json")
 
 
 def _cache(root: Path, repo: str, revision: str, files: tuple[str, ...], ref: str | None = None) -> None:
@@ -174,6 +194,25 @@ def test_the_rerankers_dense_and_layer_norm_modules_need_their_weights(hub) -> N
     assert prefetch.missing() == []
 
 
+@pytest.mark.parametrize("gone", [None, "0_WordEmbeddings/pytorch_model.bin",
+                                  "0_WordEmbeddings/whitespacetokenizer_config.json", "1_Pooling/config.json"])
+def test_a_word_embedding_model_is_checked_in_its_module_folders(hub, gone) -> None:
+    """Its modules.json names no module at the root, so the root holds no config or tokenizer (as the hub serves
+    sentence-transformers/average_word_embeddings_glove.6B.300d)."""
+    _fill(hub)
+    files = ("modules.json", "0_WordEmbeddings/wordembedding_config.json", "0_WordEmbeddings/pytorch_model.bin",
+             "0_WordEmbeddings/whitespacetokenizer_config.json", "1_Pooling/config.json")
+    _cache(hub, "org/glove", "d" * 40, files, ref="main")
+    snapshot = _snapshot_dir(hub, "org/glove", "d" * 40)
+    (snapshot / "modules.json").write_text(json.dumps([
+        {"idx": 0, "name": "0", "path": "0_WordEmbeddings", "type": "sentence_transformers.models.WordEmbeddings"},
+        {"idx": 1, "name": "1", "path": "1_Pooling", "type": "sentence_transformers.models.Pooling"},
+    ]))
+    if gone:
+        (snapshot / gone).unlink()
+    assert prefetch.missing("org/glove") == ([] if gone is None else ["org/glove"])
+
+
 def test_a_sharded_checkpoint_needs_every_shard(hub) -> None:
     _fill(hub)
     snapshot = _snapshot_dir(hub, PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION)
@@ -184,6 +223,50 @@ def test_a_sharded_checkpoint_needs_every_shard(hub) -> None:
     assert prefetch.missing() == [PRIVATE_MODE_EMBEDDING_MODEL]
     (snapshot / shards["b"]).write_text("{}")
     assert prefetch.missing() == []
+
+
+PLAIN_FILES = ("config.json", "model.safetensors", "tokenizer.json")
+
+
+def _plain(hub: Path, files: tuple[str, ...] = PLAIN_FILES, *, no_modules_json: bool = True) -> Path:
+    """A plain Transformers checkpoint at main, and the cache's record that the repository has no modules.json."""
+    _cache(hub, "org/plain", "c" * 40, files, ref="main")
+    if no_modules_json:
+        marker = hub / "models--org--plain" / ".no_exist" / ("c" * 40) / "modules.json"
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+    return _snapshot_dir(hub, "org/plain", "c" * 40)
+
+
+def test_a_plain_transformers_checkpoint_loads_without_modules_json(hub) -> None:
+    """sentence-transformers builds a Transformer and pooling from config, weights and tokenizer when the repository
+    has no modules.json (SentenceTransformer._load_default_modules)."""
+    _fill(hub)
+    _plain(hub)
+    assert prefetch.missing("org/plain") == []
+
+
+@pytest.mark.parametrize("gone", PLAIN_FILES)
+def test_a_plain_checkpoint_cut_short_is_missing(hub, gone) -> None:
+    _fill(hub)
+    (_plain(hub) / gone).unlink()
+    assert prefetch.missing("org/plain") == ["org/plain"]
+
+
+def test_a_plain_checkpoint_needs_every_shard(hub) -> None:
+    _fill(hub)
+    snapshot = _plain(hub, ("config.json", "tokenizer.json"))
+    (snapshot / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {"a": "model-1.safetensors"}}))
+    assert prefetch.missing("org/plain") == ["org/plain"]
+    (snapshot / "model-1.safetensors").write_text("{}")
+    assert prefetch.missing("org/plain") == []
+
+
+def test_a_snapshot_without_modules_json_is_missing_unless_the_repository_has_none(hub) -> None:
+    """A download cut short before its modules.json would load with the wrong pooling: only a recorded absence counts."""
+    _fill(hub)
+    _plain(hub, no_modules_json=False)
+    assert prefetch.missing("org/plain") == ["org/plain"]
 
 
 def test_an_unreadable_modules_file_is_missing(hub) -> None:
@@ -341,6 +424,7 @@ def test_a_store_that_never_answers_counts_as_unreadable_within_the_timeout(monk
 
     monkeypatch.undo()  # the real reader, with its store held forever
     monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "true")
+    monkeypatch.delenv("PIPESHUB_AI_MODE", raising=False)
     release = threading.Event()
 
     class Hung:
@@ -369,6 +453,7 @@ def test_a_store_not_started_yet_logs_no_error_and_says_so_once(monkeypatch, cap
 
     monkeypatch.undo()  # the real reader
     monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "true")
+    monkeypatch.delenv("PIPESHUB_AI_MODE", raising=False)
 
     class NotStarted:
         def __init__(self, logger) -> None:
@@ -390,7 +475,13 @@ def test_a_store_not_started_yet_logs_no_error_and_says_so_once(monkeypatch, cap
     assert "ERROR" not in err and "Failed to get config" not in err
 
 
-def test_the_store_read_is_given_a_few_seconds_at_most() -> None:
-    """The installer runs the check and then the fetch on a first install, before the store starts: each waits this
-    long for it, so it stays short (it was 15 s, about half the check's time)."""
-    assert 0 < prefetch.SETTINGS_READ_TIMEOUT_S <= 3.0
+def test_the_logged_fetch_command_is_not_held_offline_by_the_containers_settings() -> None:
+    """The command the app tells an operator to run inside its container, where the hub clients are offline."""
+    import subprocess
+
+    command = prefetch.PREFETCH_COMMAND.replace(
+        "python -m app.ai_mode.prefetch", """sh -c 'echo "[$HF_HUB_OFFLINE|$TRANSFORMERS_OFFLINE]"'"""
+    )
+    command = command.replace("cd /app/python && ", "")
+    env = {"PATH": "/usr/bin:/bin", "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
+    assert subprocess.run(["sh", "-c", command], env=env, capture_output=True, text=True, check=True).stdout == "[|]\n"

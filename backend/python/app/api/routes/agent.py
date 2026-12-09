@@ -42,6 +42,7 @@ from app.agents.chat_modes.private_mode import (
     AGENTS_OFF_CODE,
     AGENTS_OFF_MESSAGE,
     ChatProfile,
+    budget_for_model,
     chat_profile,
 )
 from app.agents.engine_settings import (
@@ -3243,7 +3244,9 @@ def assistant_as_quick_search(
     from app.api.routes.chatbot import ChatQuery as AssistantQuery
     from app.api.routes.chatbot import _generate_chat_stream_via_agent_loop
 
-    query = get_chat_extension().chat_query_model(AssistantQuery)(**{**body, "chatMode": "internal_search"})
+    # An agent-mode turn: the chat route runs it as a quick search (`private_mode_policy`), keeping the caller's
+    # capabilities and the workspace's agent instructions.
+    query = get_chat_extension().chat_query_model(AssistantQuery)(**{**body, "chatMode": "agent"})
     stream = with_resolved_stages(resolved, _generate_chat_stream_via_agent_loop(
         request=request, query_info=query, retrieval_service=retrieval_service, graph_provider=graph_provider,
         config_service=config_service, cancellation_registry=cancellation_registry, resolved=resolved,
@@ -3317,6 +3320,8 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 status_code=409, detail=f"runId '{chat_query.runId}' is already active",
             )
         if agent_id == UNIVERSAL_AGENT_ID and mode_profile.agent_chat_as_quick:
+            # The quick turn skips the reads below, and with them this route's live-person check.
+            _require_live_person(await get_user_or_503(graph_provider, user_context["userId"]))
             return assistant_as_quick_search(
                 request, body, resolved, retrieval_service=retrieval_service, graph_provider=graph_provider,
                 config_service=config_service, cancellation_registry=cancellation_registry,
@@ -3523,6 +3528,11 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 llm = llm_result[0]
                 llm_config = llm_result[1]
                 is_multimodal_llm = llm_config.get("isMultimodal", False)
+                # The mode was budgeted for the requested model; the agent may run another (its own, or one named).
+                run_profile = mode_profile
+                run_model_key = llm_config.get("modelKey") or model_key
+                if run_model_key != chat_query.modelKey:
+                    run_profile = await budget_for_model(mode_profile, services["config_service"], run_model_key)
 
                 # Get and filter toolsets — gated on the `ENABLE_ACTIONS` platform flag:
                 # when disabled, this is forced empty so `PipesHubToolLoader` (which only
@@ -3940,7 +3950,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     stage_timer=timer,
                     cancellation_registry=cancellation_registry,
                     entity_vector_store=entity_vector_store,
-                    chat_profile=mode_profile,
+                    chat_profile=run_profile,
                 )
 
                 # Close the bridge with this generator so its producer task is

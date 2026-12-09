@@ -86,6 +86,16 @@ class TestTools:
         size = sum(estimate_tokens(json.dumps(s.model_dump())) for s in schemas)
         assert size <= 250, size
 
+    def test_a_continuation_written_as_text_fits_the_compact_fetch_schema(self) -> None:
+        # A cut read says to continue with record_ids and start_block; a small model may write that call as text.
+        from app.agents.agent_loop.text_tool_calls import admit
+
+        registry = _registry()
+        granted = grant_profile_tools(registry, PROFILE_TOOLS["compact"], compact_schemas=True)
+        text = '{"name": "%s", "arguments": {"record_ids": ["rec-1"], "start_block": 200}}' % FETCH_TOOL
+        call, refused = admit(text, registry.schemas(granted), [], lambda: frozenset({"rec-1"}))
+        assert refused is None and call is not None and call.arguments["start_block"] == 200
+
     async def test_the_tool_still_validates_and_runs_as_itself(self) -> None:
         registry = _registry()
         inner = registry.resolve_by_name(SEARCH_TOOL)

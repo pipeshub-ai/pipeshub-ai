@@ -117,10 +117,10 @@ def private_mode_policy(policy: ChatModePolicy, profile: ChatProfile) -> ChatMod
     if not profile.private:
         return policy
     if policy.name == "agent" and profile.agent_chat_as_quick:
-        # A caller that turned internal search off keeps it off: the quick turn then searches nothing.
-        if not policy.has_knowledge:
-            return replace(INTERNAL_SEARCH_POLICY, has_knowledge=False, prefetch_retrieval=False)
-        return INTERNAL_SEARCH_POLICY
+        # Runs as a quick search, under the workspace's agent instructions. A caller that turned internal search
+        # off keeps it off: the quick turn then searches nothing.
+        quick = replace(INTERNAL_SEARCH_POLICY, system_prompt_key=policy.system_prompt_key)
+        return quick if policy.has_knowledge else replace(quick, has_knowledge=False, prefetch_retrieval=False)
     if not profile.web_search:
         # Only the web search mode, which this mode cannot serve, falls back to searching the workspace.
         if policy.name == "web_search":
@@ -145,6 +145,17 @@ async def chat_profile(config_service: Any, org_id: str | None, model_key: str |
     from app.ai_mode.probe import CapsBudgetProbe
 
     return ChatProfile(resolved, await budget_for(resolved, model_key, CapsBudgetProbe(config_service)))
+
+
+async def budget_for_model(profile: ChatProfile, config_service: Any, model_key: str | None) -> ChatProfile:  # noqa: ANN401
+    """``profile`` budgeted for the model the turn runs on, once the route has chosen it (a saved agent's own model,
+    or one picked by name): the endpoint probed when the mode was resolved may be another model's. Cloud keeps
+    ``profile``."""
+    if not profile.private:
+        return profile
+    from app.ai_mode.probe import CapsBudgetProbe
+
+    return ChatProfile(profile.resolved, await budget_for(profile.resolved, model_key, CapsBudgetProbe(config_service)))
 
 
 _bound: contextvars.ContextVar[ChatProfile | None] = contextvars.ContextVar("chat_profile", default=None)
