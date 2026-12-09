@@ -1800,6 +1800,19 @@ describe('Connector Routes - handler coverage', () => {
         })
       }
 
+      it('continues the listing the /mcp call asked for: its page size and filters', async () => {
+        sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+          statusCode: 200,
+          data: { rows: [], text: 'Children 1-100 of 300:\nNext: navigate(node_id="r1", cursor="abc") for more' },
+        })
+
+        const { res } = await runChain('/navigate', { nodeId: 'r1', limit: '100', createdAfter: '2026-01-01' }, relayHeaders())
+
+        expect(answered(res).text).to.contain(
+          'pipeshub_get_record_content(mode="navigate", nodeId="r1", page=2, limit=100, createdAfter="2026-01-01") for more',
+        )
+      })
+
       it('passes an answer without text through for a call /mcp relays', async () => {
         sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({ statusCode: 200, data: { rows: [] } })
 

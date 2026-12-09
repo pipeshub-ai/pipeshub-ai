@@ -345,8 +345,30 @@ describe('MCP entity tools', () => {
         .to.equal('Children 1-50 of 120:\n- a\n\nNext: pipeshub_get_record_content(mode="navigate", nodeId="x", page=2) for more')
       expect(rewriteGuidance('Children 101-150 of 400:\n\nNext: navigate(node_id="x", cursor="abc") for more'))
         .to.contain('page=4')
-      expect(rewriteGuidance('Next: navigate(cursor="abc") for more'))
-        .to.equal('Next: pipeshub_get_record_content(mode="navigate", page=2) for more')
+      expect(rewriteGuidance('Children 1-50:\n\nNext: navigate(cursor="abc") for more'))
+        .to.equal('Children 1-50:\n\nNext: pipeshub_get_record_content(mode="navigate", page=2) for more')
+    })
+
+    it('repeats the page size and filters of the listing in a page hint, not in a child hint', () => {
+      const listing = { limit: '100', depth: '2', nodeTypes: ['record'], createdAfter: '2026-01-01' }
+      const text = 'Children 1-100 of 300:\n\nNext: navigate(node_id="c1") to open a child | navigate(node_id="x", cursor="abc") for more'
+      expect(rewriteGuidance(text, listing)).to.equal(
+        'Children 1-100 of 300:\n\nNext: pipeshub_get_record_content(mode="navigate", nodeId="c1") to open a child'
+        + ' | pipeshub_get_record_content(mode="navigate", nodeId="x", page=2, limit=100, depth=2, nodeTypes=["record"], createdAfter="2026-01-01") for more')
+      expect(rewriteGuidance('navigate(node_id="x", page=2) to go back', { modifiedBefore: '2026-02-01' }))
+        .to.equal('pipeshub_get_record_content(mode="navigate", nodeId="x", page=2, modifiedBefore="2026-02-01") to go back')
+    })
+
+    it('names no page when none continues the listing', () => {
+      for (const shown of [
+        'Children 51-80 of 200:', // short page: the scan stopped at its budget, only the cursor resumes at row 81
+        'Children 2451-2500 of 3000:', // page 51 is past the last page reached by number
+        'Children:', // no position to count from
+      ]) {
+        const out = rewriteGuidance(`${shown}\n\nNext: navigate(node_id="x", cursor="abc") for more`)
+        expect(out).to.not.match(/page=|cursor=/)
+        expect(out).to.contain('more children exist that no page number reaches')
+      }
     })
 
     it('does not rewrite what it already rewrote', () => {

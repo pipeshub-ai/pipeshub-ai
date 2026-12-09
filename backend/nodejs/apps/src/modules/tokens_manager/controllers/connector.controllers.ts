@@ -2004,7 +2004,7 @@ const mcpGuidance = (
     ? (data) => {
         const { text } = (data ?? {}) as { text?: unknown };
         return typeof text === 'string'
-          ? { ...(data as object), text: rewriteGuidance(text) }
+          ? { ...(data as object), text: rewriteGuidance(text, req.query) }
           : data;
       }
     : undefined;

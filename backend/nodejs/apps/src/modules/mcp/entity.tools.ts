@@ -197,15 +197,52 @@ const CALL_RENAMES: Array<[string, string]> = [
 
 const NAVIGATE_CALL = 'pipeshub_get_record_content(mode="navigate")';
 
-/** The page after the one a navigate answer shows: a cursor hint comes after a full page, "Children 51-100 of 120". */
-function nextPageOf(text: string): number {
-  const shown = /Children (\d+)-(\d+)/.exec(text);
-  if (!shown) return 2;
-  const [first, last] = [Number(shown[1]), Number(shown[2])];
-  return Math.ceil(last / (last - first + 1)) + 1;
+/** The highest page the service reaches by number (`MAX_PAGE_WALK`); past it only a cursor goes on. */
+const MAX_PAGE = 50;
+
+/**
+ * The page that continues a navigate answer, or undefined when no page number does. Page N skips
+ * (N-1) * limit rows, so the next page is a number only when the shown page ended on a multiple of
+ * the limit: a short page (the scan stopped at its budget) is continued by its cursor alone.
+ */
+function nextPageOf(text: string, limit: number): number | undefined {
+  const shown = /Children \d+-(\d+)/.exec(text);
+  const next = shown !== null ? Number(shown[1]) / limit + 1 : NaN;
+  return Number.isInteger(next) && next <= MAX_PAGE ? next : undefined;
 }
 
-export function rewriteGuidance(text: string): string {
+/** The arguments of the listing a navigate answer came from that a page of it must repeat, as the tool takes them. */
+function listingArgs(listing: Record<string, unknown>): string {
+  const args: string[] = [];
+  for (const key of ['limit', 'depth']) {
+    const value = listing[key];
+    if (typeof value === 'string' || typeof value === 'number')
+      args.push(`${key}=${String(value)}`);
+  }
+  if (Array.isArray(listing.nodeTypes))
+    args.push(`nodeTypes=${JSON.stringify(listing.nodeTypes.map(String))}`);
+  for (const key of [
+    'createdAfter',
+    'createdBefore',
+    'modifiedAfter',
+    'modifiedBefore',
+  ])
+    if (typeof listing[key] === 'string')
+      args.push(`${key}=${JSON.stringify(listing[key])}`);
+  return args.join(', ');
+}
+
+const NO_PAGE_HINT =
+  'more children exist that no page number reaches from here: pipeshub_get_record_content(mode="navigate") again with a larger limit (up to 200), nodeTypes, or a createdAfter/createdBefore/modifiedAfter/modifiedBefore range narrows the listing';
+
+/**
+ * `listing`: the query of the navigate call `text` answers (limit, depth, nodeTypes, date range),
+ * so a page hint continues that listing and not an unfiltered one.
+ */
+export function rewriteGuidance(
+  text: string,
+  listing: Record<string, unknown> = {},
+): string {
   let out = text
     // Read a record: the agent's fetch takes a list, the MCP read one id at a time.
     .replace(
@@ -229,13 +266,23 @@ export function rewriteGuidance(text: string): string {
       /\bknowledgegraph__navigate\b/g,
       'pipeshub_get_record_content(mode="navigate")',
     )
+    // The tool takes no cursor: a page number continues the listing where one does.
+    .replace(
+      /(?<![\w."])navigate\(([^)]*?),?\s*cursor="[^"]*"\)( for more)?/g,
+      (_m, args: string, more: string | undefined) => {
+        const limit = Number(listing.limit ?? 50);
+        const page = nextPageOf(text, limit > 0 ? limit : 50);
+        if (page === undefined) return NO_PAGE_HINT;
+        const at = args.trim() !== '' ? `${args}, ` : '';
+        return `navigate(${at}page=${String(page)})${more ?? ''}`;
+      },
+    )
     // The agent's bare navigate(...) hints, snake_case arguments included.
     .replace(/(?<![\w."])navigate\(([^)]*)\)/g, (_m, args: string) => {
-      const mapped = args
-        .replace(/\bnode_id=/g, 'nodeId=')
-        // The tool takes no cursor; a page number does the same job.
-        .replace(/\bcursor="[^"]*"/, `page=${String(nextPageOf(text))}`)
-        .trim();
+      const extra = /\bpage=/.test(args) ? listingArgs(listing) : '';
+      const mapped = [args.replace(/\bnode_id=/g, 'nodeId=').trim(), extra]
+        .filter(Boolean)
+        .join(', ');
       return `${NAVIGATE_CALL.slice(0, -1)}${mapped !== '' ? `, ${mapped}` : ''})`;
     })
     // pipeshub_search has no entity scope: what it can still do is search the words.
