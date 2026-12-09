@@ -600,6 +600,7 @@ class TestTheCountRuleOfEveryRevisionWriter:
             ("modules/indexing/page_limit.py", "apply_refuse"): (1, "a tombstone revision, written through the record handler's revision rule with the count cleared"),
             ("modules/indexing/pdf_page_limit_audit.py", "_note"): (1, "a match condition"),
             ("modules/indexing/parse_now_marker.py", "shape_status_write"): (1, "derives the marker from the fields"),
+            ("modules/ocr/viewing.py", "keep_layer"): (1, "a match condition of the viewing copy's fields"),
             ("modules/indexing/record_diagnostics.py", "<module>"): (1, "a field list"),
             ("modules/indexing/record_diagnostics.py", "write_with_revision_rule"): (2, "the rule itself"),
             ("modules/pipeline/parse_now.py", "parse_now_event"): (1, "an event payload"),
