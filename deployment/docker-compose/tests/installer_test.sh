@@ -3631,6 +3631,17 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   check_exact "cpu mode: the local model's own LOCAL_LLM_MEMORY_LIMIT is left out" "$out" "12288"
   out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; LOCAL_LLM_MEMORY_LIMIT=0; rec)"
   check_exact "cpu mode with no model limit still leaves out what the model holds" "$out" "22528"
+  # A saved .env is sourced over the shell's variables before launch: its model, limit and URL are the ones that run.
+  saved() { _saved_env_val() { case "$1" in LOCAL_LLM_MEMORY_LIMIT) echo "${S_LIMIT:-}" ;; LOCAL_LLM_MODEL_FILE) echo "${S_MODEL:-}" ;;
+    PIPESHUB_LOCAL_LLM_URL) echo "${S_URL:-}" ;; esac; }; }
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; LOCAL_LLM_MEMORY_LIMIT=8G; S_LIMIT=20G; saved; rec)"
+  check_exact "a saved LOCAL_LLM_MEMORY_LIMIT wins over an exported one" "$out" "8192"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; S_LIMIT=0; S_MODEL=gemma-4-26B_q4_0-it.gguf; saved; rec)"
+  check_exact "no model limit: the saved model's resident size is left out" "$out" "12288"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; S_URL=http://local-llm:8080/v1/; saved; rec)"
+  check_exact "a saved bundled URL with a trailing slash is the local model" "$out" "16384"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; CLI_MODEL_URL=http://local-llm:8080/v1/; rec)"
+  check_exact "an explicit --model-url is taken as given" "$out" "28672"
   out="$(FLOOR=cpu; TOTAL_RAM_MB=16384; recommended_app_memory_mb 2>&1 >/dev/null)"
   check "cpu mode on a small host says the limits add up to more than the machine has" "$out" \
     "This machine has 16384 MB of memory, less than the 22528 MB the app (at least 6144 MB), the local model (12288 MB, LOCAL_LLM_MEMORY_LIMIT)"

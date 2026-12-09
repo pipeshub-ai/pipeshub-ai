@@ -769,11 +769,14 @@ _APP_SWAP_HEADROOM_MB=6144
 # The bundled local model server's memory limit in MB when it runs on this host (profile local-ai, as opt_in_profiles
 # decides), else 0. It keeps its weights in memory with no swap, so none of it is the app's. A limit of 0 (none) still
 # holds the model's resident size; a size Compose cannot read counts as the default, which apply_ai_mode then refuses.
+# Called before .env is sourced over the shell's variables, so a saved value wins over an exported one, as at launch.
 local_llm_memory_mb() {
   if [[ "$(ai_mode_floor)" != cpu ]] || ! ai_mode_uses_bundled_server; then echo 0; return 0; fi
-  local limit="${LOCAL_LLM_MEMORY_LIMIT:-$(_unquote "$(_saved_env_val LOCAL_LLM_MEMORY_LIMIT)")}" mb
-  mb="$(_parse_mem_mb "${limit:-12G}")" || mb="$(_parse_mem_mb 12G)"
-  (( mb > 0 )) || mb="$(local_llm_resident_mb "${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}")"
+  local limit model mb
+  limit="$(_unquote "$(_saved_env_val LOCAL_LLM_MEMORY_LIMIT)")"; limit="${limit:-${LOCAL_LLM_MEMORY_LIMIT:-12G}}"
+  model="$(_unquote "$(_saved_env_val LOCAL_LLM_MODEL_FILE)")"; model="${model:-${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}}"
+  mb="$(_parse_mem_mb "$limit")" || mb="$(_parse_mem_mb 12G)"
+  (( mb > 0 )) || mb="$(local_llm_resident_mb "$model")"
   echo "$mb"
 }
 
@@ -963,7 +966,8 @@ LOCAL_LLM_KEY_STARTED="${SCRIPT_DIR}/local-ai/.key-started"
 # Whether this install runs its own model server (profile local-ai) rather than one on another machine.
 ai_mode_uses_bundled_server() {
   local url="$CLI_MODEL_URL"
-  [[ -z "$url" && -z "$CLI_AI_MODE" ]] && url="$(_unquote "$(_saved_env_val PIPESHUB_LOCAL_LLM_URL)")"
+  # The saved URL is compared as apply_ai_mode reads it (no trailing slash); an explicit --model-url is taken as given.
+  [[ -z "$url" && -z "$CLI_AI_MODE" ]] && url="$(_unquote "$(_saved_env_val PIPESHUB_LOCAL_LLM_URL)")" && url="${url%/}"
   [[ -z "$url" || "$url" == "http://local-llm:8080/v1" ]]
 }
 
