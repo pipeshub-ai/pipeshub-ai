@@ -591,7 +591,9 @@ class ResourceGovernor:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                from app.utils.error_class import log_failure  # imported here: the lane child processes import this module and must print nothing
+                from app.utils.error_class import (
+                    log_failure,  # imported here: the lane child processes import this module and must print nothing
+                )
 
                 log_failure(self._logger, "governor.record_tick_failed", exc, note="keeping previous limits")
                 if tick.tick_failed():
