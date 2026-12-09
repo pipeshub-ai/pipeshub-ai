@@ -3779,7 +3779,7 @@ class VectorStore(Transformer):
         try:
             # The model of this batch is compared with the collection's right before anything is written (its precision is checked
             # by the writer before each flush).
-            await self.collection_registry.check_writer_model(collection_name, batch_settings.model)
+            await self.collection_registry.check_writer_model(collection_name, batch_settings.model, fence)
             rows = _float32_rows(dense_embeddings) if len(dense_embeddings) == len(documents) else dense_embeddings
         except BaseException:
             if reservation is not None:

@@ -30,6 +30,7 @@ from dataclasses import dataclass, replace
 from app.core.org_context import for_org, spawn_detached, spawn_in_request
 from app.exceptions.indexing_exceptions import VectorStoreError
 from app.services.permissions.mode import scope_fields_enabled
+from app.services.vector_db.collection_epoch import Fence
 from app.services.vector_db.collection_manifest import (
     CollectionManifestStore,
     ManagedCollection,
@@ -608,31 +609,46 @@ class CollectionRegistry:
         stored = existing.embedding_model if existing else None
         if not same_embedder(stored, ctx.embedding_model) and await self._holds_points(name):
             raise EmbedderMismatchError(name)
-        # Relabelled while empty, so like a drop: a new epoch, moved before the new model is recorded. A batch accepted under
-        # the old epoch cannot confirm and is swept or embedded again; a batch of the new model passes its model check
-        # (check_writer_model) only after the record, so under the new epoch, which this does not retire. Moved after the
-        # record, a batch of the new model confirmed in between would be swept with the old epoch.
-        # shortcut: a batch of the old model that captures the new epoch, embeds and confirms all between this move and the
-        # record stays (a whole embedding inside two key-value writes), as does one of a provider that does not witness its
-        # weights (never confirmed after a write); bind the model to the epoch if either ever matters.
-        epochs = self._pins().epochs if stored and not same_embedder(stored, ctx.embedding_model) else None
-        ticket = await epochs.begin_reset(name) if epochs is not None else None
-        await self._manifest_store.record(
-            ManagedCollection(
-                name=name,
-                collection_type=ctx.collection_type.value,
-                embedding_dimension=embedding_size,
-                strategy_name=self.strategy_name,
-                embedding_model=ctx.embedding_model,
-            )
-        )
-        if epochs is not None and ticket is not None:
+        epochs = self._pins().epochs
+        relabel = bool(stored) and not same_embedder(stored, ctx.embedding_model)
+        # A token bound to another model with the manifest already naming this one: a relabel that moved the epoch and
+        # never recorded (it failed or lost to this one). Every batch is refused under it, so it is replaced; the
+        # tokens before it keep their points, which are of the recorded model, so nothing is retired.
+        bound = None if relabel else await epochs.bound_model(name)
+        rebind = bound is not None and not same_embedder(bound, ctx.embedding_model)
+        # Relabelled while empty, so like a drop: a new epoch, moved before the new model is recorded, and bound to that
+        # model in the same write. A batch accepted under the old epoch cannot confirm and is swept or embedded again. A
+        # batch that captures the new epoch learns its model with it and is refused before it writes when it is of
+        # another (check_writer_model); a token never changes its model, so a batch whose epoch is still current when
+        # it is confirmed was written for the model recorded here.
+        ticket = await epochs.begin_reset(name, ctx.embedding_model) if relabel or rebind else None
+        await self._manifest_store.record(self._manifest_entry(name, ctx, embedding_size, ctx.embedding_model))
+        if ticket is None:
+            return
+        if relabel:
             await epochs.confirm_reset(ticket)
+        token, model = await epochs.current_with_model(name)
+        if token != ticket.token and model is not None and not same_embedder(model, ctx.embedding_model):
+            # A relabel for another model moved the epoch after this one: whatever order the two records landed in,
+            # the label is the model of the current epoch, so it is written again and this writer is refused.
+            await self._manifest_store.record(self._manifest_entry(name, ctx, embedding_size, model))
+            raise EmbedderMismatchError(name)
 
-    async def check_writer_model(self, name: str, model: str | None) -> None:
-        """Raise ``EmbedderMismatchError`` when the manifest names another model for the collection. Read fresh right
-        before each batch is written: the check in ``ensure_collection`` is cached, and the collection may have been
-        relabelled for another model since."""
+    def _manifest_entry(self, name: str, ctx: RecordContext, embedding_size: int, model: str | None) -> ManagedCollection:
+        return ManagedCollection(
+            name=name,
+            collection_type=ctx.collection_type.value,
+            embedding_dimension=embedding_size,
+            strategy_name=self.strategy_name,
+            embedding_model=model,
+        )
+
+    async def check_writer_model(self, name: str, model: str | None, fence: Fence | None = None) -> None:
+        """Raise ``EmbedderMismatchError`` when the batch's epoch was bound to another model, or the manifest names
+        another model for the collection. Read fresh right before each batch is written: the check in
+        ``ensure_collection`` is cached, and the collection may have been relabelled for another model since."""
+        if fence is not None and fence.model is not None and not same_embedder(fence.model, model):
+            raise EmbedderMismatchError(name)
         existing = await self._manifest_store.get(name, fresh=True, raise_if_unreadable=True)
         if existing is not None and existing.embedding_model and not same_embedder(existing.embedding_model, model):
             raise EmbedderMismatchError(name)
