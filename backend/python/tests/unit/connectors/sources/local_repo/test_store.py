@@ -765,3 +765,65 @@ def test_a_repo_json_that_is_not_an_object_is_skipped_by_the_janitor_pass(tmp_pa
     sorted(repos, key=lambda r: str(r.dir))[0].dir.joinpath("repo.json").write_text("[]")
     totals = store.janitor_all(tmp_path)
     assert totals["repositories"] == 1
+
+
+def test_a_user_repository_whose_manifest_cannot_be_read_does_not_stop_pushes_to_the_others(tmp_path, monkeypatch):
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    good = store.Repo("org1", "user1", "repo-key-0001", base=tmp_path)
+    bad = store.Repo("org1", "user1", "repo-key-0002", base=tmp_path)
+    for r in (good, bad):
+        r.save_meta(name="x")
+        push(r, **{"a.py": "a = 1\n"})
+    (bad.dir / "manifest.db").write_bytes(b"this is not a database" * 500)
+    for suffix in ("-wal", "-shm"):
+        (bad.dir / f"manifest.db{suffix}").unlink(missing_ok=True)
+    assert push(good, **{"b.py": "b = 1\n"})[0] == ["b.py"]  # the damaged one is that repository's own problem
+    with pytest.raises(store.StoreError) as exc:
+        push(bad, **{"b.py": "b = 1\n"})
+    assert exc.value.reason == "state_unreadable"
+
+
+def test_removing_a_users_folder_takes_the_quota_lock_first(tmp_path, monkeypatch):
+    import fcntl
+
+    monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
+    monkeypatch.setattr(store, "LOCK_WAIT_SECONDS", 0.2)
+    repo = store.Repo("org1", "user1", "repo-key-0001", base=tmp_path)
+    repo.save_meta(name="x")
+    push(repo, **{"a.py": "a = 1\n"})
+    fd = os.open(repo.dir.parent / ".quota.lock", os.O_RDWR | os.O_CREAT, 0o600)  # a batch of another process is in the middle of a push
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(store.StoreError) as exc:
+            store.remove_user_dir("org1", "user1", base=tmp_path)
+        assert exc.value.reason == "repository_busy" and repo.dir.exists()  # the lock is not deleted from under its holder
+    finally:
+        os.close(fd)
+    assert store.remove_user_dir("org1", "user1", base=tmp_path) is True and not repo.dir.exists()
+
+
+def test_the_legacy_import_reads_a_committed_file_in_chunks_and_not_at_all_when_the_size_differs(tmp_path, monkeypatch):
+    """The import hashes the committed copies under the repository lock, once per repository: it streams, and a size that differs is decided from
+    the file's size alone."""
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"x" * (3 * 1024 * 1024))
+    reads: list[int] = []
+    real_open = type(big).open
+
+    def spying_open(self, *a, **k):
+        fh = real_open(self, *a, **k)
+        real_read = fh.read
+
+        def read(n=-1):
+            reads.append(n)
+            return real_read(n)
+
+        return type("Spy", (), {"read": staticmethod(read), "__enter__": lambda s_: s_, "__exit__": lambda s_, *x: fh.close()})()
+
+    monkeypatch.setattr(type(big), "open", spying_open)
+    digest = hashlib.sha256(big.read_bytes() if False else b"x" * (3 * 1024 * 1024)).hexdigest()
+    assert store.Repo._is_committed_copy(big, digest, big.stat().st_size) is True
+    assert reads and max(reads) <= 1 << 20  # never the whole file in memory
+    reads.clear()
+    assert store.Repo._is_committed_copy(big, digest, big.stat().st_size + 1) is False
+    assert reads == []  # a different size is not read

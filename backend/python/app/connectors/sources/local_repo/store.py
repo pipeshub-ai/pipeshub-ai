@@ -398,12 +398,40 @@ def repo_dir(org_id: str, user_id: str, repo_key: str, base: Path | None = None)
     return (base or store_base()) / _segment(org_id) / _segment(user_id) / hashlib.sha256(repo_key.encode()).hexdigest()[:32]
 
 
+@contextlib.contextmanager
+def _user_flock(user_dir: Path, *, create: bool = True) -> Iterator[None]:
+    """The user's quota lock: an ``flock`` on a file in the user's folder (see ``Repo._user_file_lock``)."""
+    if create:
+        user_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(user_dir / ".quota.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    deadline = _monotonic() + LOCK_WAIT_SECONDS
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if _monotonic() > deadline:
+                    raise StoreError("repository_busy") from None
+                time.sleep(0.02)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
 def remove_user_dir(org_id: str, user_id: str, base: Path | None = None) -> bool:
-    """Delete everything a user pushed in an org, once their connectors are deleted. True when something was there."""
+    """Delete everything a user pushed in an org, once their connectors are deleted. True when something was there.
+
+    The user's quota lock is held while the folder goes (the lock file is in it): a batch of another process that is in the middle of a push finishes
+    first, and one that waits for the lock finds the folder gone and is refused, instead of two processes holding a lock each."""
     user_dir = (base or store_base()) / _segment(org_id) / _segment(user_id)
     if not user_dir.is_dir():
         return False
-    shutil.rmtree(user_dir)
+    with _user_flock(user_dir, create=False):
+        shutil.rmtree(user_dir)
     return True
 
 
@@ -561,6 +589,9 @@ class _Build:
 
 _builds: dict[str, _Build] = {}
 _builds_guard = threading.Lock()
+# The calls of a commit whose build failed, per repository: the build that replaces it (the next commit, or a status read that restarts a queued one)
+# takes them over, so a push that is published late is still handed to the connector.
+_orphans: dict[str, list[tuple[int, Callable[[], None]]]] = {}
 
 
 def _now_ms() -> int:
@@ -955,6 +986,7 @@ class Repo:
                 return run
             run = _Build()
             _builds[str(self.dir)] = run
+            run.on_published = _orphans.pop(str(self.dir), [])
             run.thread = threading.Thread(target=self._run_builds, args=(run,), name=f"local-repo-commit-{self.key[:8]}", daemon=True)
             try:
                 run.thread.start()
@@ -1102,8 +1134,10 @@ class Repo:
                 with self._db().tx() as conn:
                     ManifestDB.set_meta(conn, "commit_state", "failed")
                     ManifestDB.set_meta(conn, "commit_reason", exc.reason if isinstance(exc, StoreError) else type(exc).__name__)
-            except BaseException:  # the failure cannot be written either (the disk is full): the epoch stays requested and unbuilt, so it is retried
+            except Exception:  # the failure cannot be written either (the disk is full): the epoch stays requested and unbuilt, so it is retried
                 logger.warning("local repo: the failure of a commit of %s could not be recorded; it is retried", self.key, exc_info=True)
+            if not isinstance(exc, Exception):
+                raise  # an interrupt or an exit of the process ends the thread; it is not swallowed here (the run is still ended below)
         finally:
             if lock_fd is not None:
                 os.close(lock_fd)
@@ -1129,17 +1163,25 @@ class Repo:
 
     def _settle(self, leftover: list[tuple[int, Callable[[], None]]], error: BaseException | None) -> None:
         """What a worker that is ending still owes: the calls of epochs already published, and the calls of an epoch queued while it was ending, which
-        go to a worker of their own. The calls of an epoch whose build failed are not made: the status says it failed and a commit repeats it."""
+        go to a worker of their own. The calls of an epoch whose build failed wait for the next build of the repository (a commit repeats it, or a status
+        read restarts a queued one) and are made when that one publishes."""
         if not leftover:
             return
         try:
             db = self._db()
             committed = self._epochs(db)[1] if db is not None else 0
-        except BaseException:  # the database cannot be read: the status poll starts the sync
+        except Exception:  # the database cannot be read: the calls wait for the next build of this repository
             logger.warning("local repo: the commit calls of %s could not be settled", self.key, exc_info=True)
+            with _builds_guard:
+                _orphans.setdefault(str(self.dir), []).extend(leftover)
             return
         self._call([cb for epoch, cb in leftover if epoch <= committed])
-        if error is None:
+        if error is not None:
+            waiting = [(epoch, cb) for epoch, cb in leftover if epoch > committed]
+            if waiting:
+                with _builds_guard:
+                    _orphans.setdefault(str(self.dir), []).extend(waiting)
+        else:
             for epoch, cb in leftover:
                 if epoch > committed:
                     try:
@@ -1447,7 +1489,10 @@ class Repo:
         return sum(1 for d in self._user_dir().glob("*/repo.json")) if self._user_dir().is_dir() else 0
 
     def user_bytes(self) -> int:
-        """What the user's repositories hold in all, this one included: one counter per repository (an older release's ``files.json`` is summed)."""
+        """What the user's repositories hold in all, this one included: one counter per repository (an older release's ``files.json`` is summed).
+
+        A repository of the user that cannot be read is left out of the sum (and logged): it is that repository's own problem, and it must not stop
+        the user's pushes to the others. This repository's own state is not skipped: it is read by the push itself, and refused there."""
         total = 0
         for d in self._user_dir().iterdir() if self._user_dir().is_dir() else ():
             legacy, dbfile = d / "files.json", d / "manifest.db"
@@ -1461,8 +1506,10 @@ class Repo:
                 elif dbfile.is_file():
                     with ManifestDB(dbfile).read() as conn:
                         total += ManifestDB.counters(conn)[1]
-            except (TypeError, ValueError, IndexError, OSError, sqlite3.Error) as exc:
-                raise StoreError("state_unreadable") from exc
+            except (TypeError, ValueError, IndexError, OSError, sqlite3.Error, StoreError) as exc:
+                if d == self.dir:
+                    raise StoreError("state_unreadable") from exc
+                logger.warning("local repo: %s cannot be read and is not counted in its user's quota", d, exc_info=True)
         return total
 
     # ------------------------------------------------------------ changes
@@ -1581,29 +1628,10 @@ class Repo:
                 if self._drop_row(conn, path, doomed):
                     out.deleted.append(path)
 
-    @contextlib.contextmanager
-    def _user_file_lock(self) -> Iterator[None]:
+    def _user_file_lock(self) -> contextlib.AbstractContextManager[None]:
         """An ``flock`` on the user's folder, held for a batch: two processes on the volume (a rolling restart) cannot each read the same quota and
         both spend it. Other users' batches do not wait for it. A wait that runs out is ``repository_busy``, like the repository lock's."""
-        user_dir = self._user_dir()
-        user_dir.mkdir(parents=True, exist_ok=True)
-        fd = os.open(user_dir / ".quota.lock", os.O_RDWR | os.O_CREAT, 0o600)
-        deadline = _monotonic() + LOCK_WAIT_SECONDS
-        try:
-            while True:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    if _monotonic() > deadline:
-                        raise StoreError("repository_busy") from None
-                    time.sleep(0.02)
-            try:
-                yield
-            finally:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-        finally:
-            os.close(fd)
+        return _user_flock(self._user_dir())
 
     def store(self, files: list[dict[str, Any]]) -> tuple[list[str], list[dict[str, str]]]:
         """Stage a batch: each file's bytes are written and synced under their sha, then one transaction records the rows and the counters."""
@@ -1809,6 +1837,8 @@ class Repo:
             if only_connector_id is not None and self.meta().get("connectorId") != only_connector_id:
                 logger.info("local repo: %s now belongs to another connector; its files are left", self.dir)
                 return False
+            with _builds_guard:
+                _orphans.pop(str(self.dir), None)  # a repository registered again under the key is not told about the one that was removed
             try:
                 shutil.rmtree(self.dir)
                 with contextlib.suppress(OSError, StoreError, sqlite3.Error), _store_lock(self.dir.parents[2]):

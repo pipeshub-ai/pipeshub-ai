@@ -263,3 +263,24 @@ def test_a_file_that_replaces_an_ancestor_file_does_not_hand_its_bytes_to_the_ba
     stored, rejected = put(repo, **{"a/b.py": "b = 1\n", "c.py": "c = 1\n"})
     # a/b.py takes the one block; the block of the file "a" is still on the disk, so it is not room for c.py
     assert stored == ["a/b.py"] and rejected == [{"path": "c.py", "reason": "insufficient_space"}]
+
+
+def test_the_same_bytes_again_for_a_committed_1_2_mb_file_are_refused_on_a_full_volume(repo, monkeypatch):
+    state = volume(monkeypatch, available=40 * GIB, used=10 * GIB)
+    big = "x = 1\n" * 200_000  # about 1.2 MB
+    put(repo, **{"a.py": big})
+    repo.commit()  # a committed row holds no object of its own
+    state["available"] = 1024
+    stored, rejected = put(repo, **{"a.py": big})
+    assert stored == [] and rejected == [{"path": "a.py", "reason": "insufficient_space"}]  # it would write the whole file again
+
+
+def test_a_missing_row_s_recovery_upload_is_not_admitted_free_on_a_full_volume(repo, monkeypatch):
+    state = volume(monkeypatch, available=40 * GIB, used=10 * GIB)
+    put(repo, **{"a.py": "a = 1\n", "b.py": "b = 1\n"})
+    repo.commit()
+    (repo.current_tree() / "a.py").unlink()
+    repo.commit()  # a.py has a committed row and no file: it becomes missing
+    state["available"] = 1024
+    stored, rejected = put(repo, **{"a.py": "a = 1\n"})
+    assert stored == [] and rejected == [{"path": "a.py", "reason": "insufficient_space"}]

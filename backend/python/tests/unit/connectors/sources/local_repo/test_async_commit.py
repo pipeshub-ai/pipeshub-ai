@@ -282,3 +282,42 @@ def test_a_build_of_a_repository_deleted_and_registered_again_does_not_publish_i
         repo.wait_commit(status["epoch"], 60)
     assert exc.value.reason == "repository_removed"
     assert again.current_tree() is None or again.current_tree().exists()  # never a pointer at the generation that went with the old folder
+
+
+def test_the_call_of_a_commit_whose_build_failed_is_made_when_the_build_that_replaces_it_publishes(repo, monkeypatch):
+    put(repo, **{"a.py": "a = 1\n"})
+    real = store.Repo._build_generation
+    monkeypatch.setattr(store.Repo, "_build_generation", lambda self, db, progress=None: (_ for _ in ()).throw(OSError("the disk went away")))
+    told: list[str] = []
+    status = repo.request_commit(lambda: told.append("first"))
+    with pytest.raises(OSError):
+        repo.wait_commit(status["epoch"], 60)
+    assert told == []
+    monkeypatch.setattr(store.Repo, "_build_generation", real)
+    again = repo.request_commit()  # a later commit, or a status read that restarts a queued build: no call of its own
+    assert repo.wait_commit(again["epoch"], 60)
+    for _ in range(100):
+        if told:
+            break
+        threading.Event().wait(0.1)
+    assert told == ["first"]  # the push that was published late is still handed to the connector
+
+
+def test_an_interrupt_in_the_build_thread_ends_the_run_and_is_not_swallowed(repo, monkeypatch):
+    put(repo, **{"a.py": "a = 1\n"})
+    repo.request_commit()
+    repo.wait_commit(1, 60)
+    put(repo, **{"b.py": "b = 1\n"})
+
+    def interrupted(self, db, epoch):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(store.Repo, "_build_epoch", interrupted)
+    with repo._lock:
+        db = repo._db(create=True)
+        with db.tx() as conn:
+            store.ManifestDB.set_meta(conn, "commit_epoch", 5)
+    run = store._Build()
+    with pytest.raises(KeyboardInterrupt):
+        repo._run_builds(run)
+    assert run.done.is_set() and run.finished  # the run is ended for whoever waits, and the interrupt still reaches the thread
