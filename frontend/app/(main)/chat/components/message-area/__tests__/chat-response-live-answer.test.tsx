@@ -33,11 +33,16 @@ import { createAGUIEventHandler } from '../../../agui-event-handler';
 const RUN = 'run-1';
 const frame = (type: string, fields: Record<string, unknown> = {}): SSEEvent => ({ event: type, data: { type, ...fields } });
 
-/** A model turn's text in pieces of 1-4 characters, as the server streams it. */
-function turn(messageId: string, text: string): SSEEvent[] {
+/**
+ * A model turn's text in pieces of 1-4 characters, as the server streams it. Every piece redraws the whole row, which is
+ * what costs the time (about 2 ms each here, several times that on a loaded runner), so a long text takes a `coarse`
+ * piece size (1-24 characters): it still crosses every threshold the tests look at, in a fifth of the redraws.
+ */
+function turn(messageId: string, text: string, coarse = false): SSEEvent[] {
   const out = [frame('TEXT_MESSAGE_START', { messageId, role: 'assistant', runId: RUN })];
+  const sizes = coarse ? 24 : 4;
   for (let at = 0, n = 0; at < text.length; n += 1) {
-    const next = Math.min(text.length, at + 1 + (n % 4));
+    const next = Math.min(text.length, at + 1 + (n % sizes));
     out.push(frame('TEXT_MESSAGE_CONTENT', { messageId, delta: text.slice(at, next), runId: RUN }));
     at = next;
   }
@@ -177,7 +182,7 @@ describe('the answer of a run with no step, while it streams', () => {
 
   it.each([['a heading', TITLED, 8], ['its length', LONG, 420]])('streams the answer word by word once %s tells it apart', (_why, answer, from) => {
     let streamedSteps = 0;
-    const { container, done } = replay([...start, ...turn('m1', answer)], ({ view, name, streamed }) => {
+    const { container, done } = replay([...start, ...turn('m1', answer, true)], ({ view, name, streamed }) => {
       if (!streamed || streamed.trim().length < from) return;
       streamedSteps += 1;
       expect(answerText(view)?.trimEnd(), name).toBe(streamed.trimEnd());
@@ -217,11 +222,11 @@ describe('a sentence said before a tool call', () => {
   it('searches, an update, then the answer: each step’s sentence ends in the box, the answer under it', () => {
     const events = [
       ...start,
-      ...turn('m1', SEARCH),
+      ...turn('m1', SEARCH, true),
       ...tool('call-1', 'knowledgegraph__search'),
-      ...turn('m2', UPDATE),
+      ...turn('m2', UPDATE, true),
       ...tool('call-2', 'knowledgegraph__fetch_record'),
-      ...turn('m3', ANSWER),
+      ...turn('m3', ANSWER, true),
     ];
     const { container, done } = replay(events, ({ view, name }) => {
       for (const sentence of [SEARCH, UPDATE, ANSWER]) expect(placesOf(view, sentence), name).not.toBe('box+outside');
@@ -259,7 +264,7 @@ describe('text written after the run’s first step', () => {
   it.each([['a heading', TITLED, 8], ['its length', LONG, 420]])('streams the answer under the box once %s tells it apart, never in it', (_why, answer, from) => {
     const seen = new Set<string>();
     let streamedSteps = 0;
-    const { container, done } = replay([...first, ...turn('m2', answer)], ({ view, name, streamed }) => {
+    const { container, done } = replay([...first, ...turn('m2', answer, true)], ({ view, name, streamed }) => {
       if (!answer.startsWith(streamed.slice(0, 8)) || !streamed) return;
       seen.add(placesOf(view, answer.replace(/^## /, '')));
       if (streamed.length < from) return;
