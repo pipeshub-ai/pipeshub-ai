@@ -832,7 +832,10 @@ class _Store:
     ) -> Any:  # noqa: ANN401
         return copy.deepcopy(self.values.get(key, default))
 
-    async def set_config(self, key: str, value: Any, *, ttl_seconds: int | None = None, keep_in_cache: bool = True) -> bool:  # noqa: ANN401
+    async def set_config(
+        self, key: str, value: Any, *, ttl_seconds: int | None = None, keep_in_cache: bool = True,  # noqa: ANN401
+        raise_on_error: bool = False,
+    ) -> bool:
         self.values[key] = copy.deepcopy(value)
         self.writes.append(key)
         return True

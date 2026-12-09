@@ -352,17 +352,15 @@ async def set_refused(
         await delete_config_or_raise(config_service, path)
         return True
     try:
-        if await config_service.set_config(path, {"refused": True}, keep_in_cache=False):
-            return True
-        error: Exception = RuntimeError("The store did not write the refused-credential mark")
+        # A store that answers False without raising is logged by set_config itself.
+        return await config_service.set_config(path, {"refused": True}, keep_in_cache=False, raise_on_error=True)
     except Exception as e:
-        error = e
-    # No error text: a store's can carry what it was writing.
-    log_failure(
-        logger, "mcp.refused_credential.write", error, level=logging.WARNING, include_error_text=False,
-        mcp_server_id=instance["_id"],
-    )
-    return False
+        # No error text: a store's can carry what it was writing.
+        log_failure(
+            logger, "mcp.refused_credential.write", e, level=logging.WARNING, include_error_text=False,
+            mcp_server_id=instance["_id"],
+        )
+        return False
 
 
 async def is_refused(

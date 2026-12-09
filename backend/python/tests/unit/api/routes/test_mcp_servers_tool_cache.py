@@ -150,6 +150,15 @@ class TestARefusedApiTokenIsNotListedAsConnected:
             await tool_cache.set_refused(store, instance=instance, owner_id="user-1", auth=record, refused=False)
         assert not await tool_cache.set_refused(store, instance=instance, owner_id="user-1", auth=record, refused=True)
 
+        class _DownStore(FakeConfigService):
+            async def set_config(self, key: str, value: Any, **kw: Any) -> bool:  # noqa: ANN401
+                assert kw.get("raise_on_error") is True
+                raise ConnectionError("store down")
+
+        assert not await tool_cache.set_refused(
+            _DownStore(dict(store.data)), instance=instance, owner_id="user-1", auth=record, refused=True,
+        )
+
 
 class TestTheListingsAnswerFromTheCache:
     async def test_a_live_listing_is_remembered_and_the_next_one_connects_to_nothing(self) -> None:
