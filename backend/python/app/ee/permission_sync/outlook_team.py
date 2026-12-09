@@ -113,7 +113,7 @@ class OutlookPermissionsMixin:
     async def _user_mailbox_grants(self, exchange: ExchangeAdminClient | None, user_id: str, email: str) -> tuple[list[Permission], set[str]]:
         """A user's mailbox audience: its owner, and the people with Full Access to it (less any Deny), with the
         denied ids. Without Exchange (or a licence) only the owner. A failed Exchange read raises."""
-        owner = [Permission(email=email, type=PermissionType.OWNER, entity_type=EntityType.USER)]
+        owner = [Permission(email=email, external_id=user_id, type=PermissionType.OWNER, entity_type=EntityType.USER)]
         if exchange is None or await self._copies_no_source_access():
             return owner, set()
         readers, denied = await self._mailbox_access(exchange, user_id)

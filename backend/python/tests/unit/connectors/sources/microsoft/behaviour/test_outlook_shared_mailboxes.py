@@ -753,7 +753,7 @@ class TestUserMailboxDelegation:
         await connector.run_sync()
 
         # Only its inherit edges go: written as a group, a full sync would count it as seen and keep it.
-        assert (old.id, "recordGroups", "inheritPermissions", "recordGroups") in db.deleted_edges
+        assert (old.id, "recordGroups", "inheritPermissions", "recordGroups", connector.connector_id) in db.deleted_edges
         assert not [g for g, _ in db.record_group_writes if g.external_group_id == "old-sub"]
 
     async def test_a_failed_full_access_read_keeps_the_stored_access_and_reads_no_folder(self, connector, api, db, exchange) -> None:  # noqa: F811

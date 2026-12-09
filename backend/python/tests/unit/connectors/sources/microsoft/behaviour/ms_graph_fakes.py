@@ -496,7 +496,7 @@ class FakeRecordsDb:
         self, from_id: str, from_collection: str, edge_collection: str, to_collection: str, connector_id: str | None = None,
     ) -> None:
         """Noted, not modelled: the fake keeps no edges."""
-        self.__dict__.setdefault("deleted_edges", []).append((from_id, from_collection, edge_collection, to_collection))
+        self.__dict__.setdefault("deleted_edges", []).append((from_id, from_collection, edge_collection, to_collection, connector_id))
 
     async def on_new_app_users(self, users: list[Any]) -> None:
         self.app_users.extend(users)
