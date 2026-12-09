@@ -11,6 +11,11 @@ vi.mock('@/lib/api', () => ({
   sharedGet: (url: string) => api.get(url).then(({ data }: { data: unknown }) => data),
   streamSSERequest: vi.fn(),
 }));
+// The Plan section shows once the plan is known; these tests follow its link from a Community install.
+vi.mock('@/app/(main)/workspace/license/use-current-plan', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/app/(main)/workspace/license/use-current-plan')>()),
+  useCurrentPlan: () => 'community',
+}));
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
   useRouter: () => router,
@@ -284,7 +289,7 @@ describe('General settings page', () => {
   });
 
   describe('the Edition link, with the form edited', () => {
-    const editionLink = () => screen.getByRole('link', { name: 'workspace.enterprise.seeWhatsInEnterprise' });
+    const editionLink = () => screen.getByRole('link', { name: 'workspace.enterprise.seePlans' });
 
     it('asks before leaving, and goes on to the Enterprise page once the edits are discarded', async () => {
       await renderPage();
