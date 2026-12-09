@@ -1,6 +1,6 @@
 """Manifest and diff logic of the server-side mirror of a pushed repository (no server, no database)."""
 
-# ruff: noqa: ANN201
+# ruff: noqa: ANN201, ANN202
 from __future__ import annotations
 
 import hashlib
