@@ -11,19 +11,25 @@ message shows the author's pattern untouched.
 
 What is not pydantic's reading, on purpose:
 
-* A pattern the Rust engine cannot compile (a lookaround, a backreference, ``\\Z``) is matched with Python's ``re``,
-  as this gateway did before, and logged with the tool's name. Python's ``$`` then still matches before a final
-  newline for that pattern, which zod refuses; no first-party schema uses such a pattern.
-* A pattern neither engine compiles is not enforced (logged); every other keyword still is.
+* A pattern the Rust engine cannot express (a lookaround, a backreference, ``\\Z``) is matched with Python's ``re``,
+  as this gateway did before, and logged once with the tool's name. Python's ``$`` then still matches before a
+  final newline for that pattern, which zod refuses; no first-party schema uses such a pattern.
+* A pattern the Rust engine refuses for size (a bound in the thousands on ``\\w``, ``.`` or ``\\p{L}`` compiles
+  past its 10 MiB limit), or one neither engine can compile, makes the tool's schema unreadable: ``matches`` raises
+  ``PatternUnreadable`` and ``arguments.ArgumentCheck`` refuses the tool. Python's ``re`` would accept a final
+  newline there, can backtrack without bound, and does not read ``\\p{L}`` at all.
 * A schema with a ``$ref`` that does not resolve (remote ones are never fetched) is refused for every call, decided once
   when it is compiled (``arguments.ArgumentCheck``): validation a call could switch off by reaching the broken
   branch would protect nothing. That check resolves every reference once, on the first call to the tool; a schema
   with thousands of anchors pays for it then (seconds), not on later calls.
-* Compiled Rust patterns can be large (``.{10485}`` is about 10 MiB; the engine refuses more than 10 MiB per pattern),
-  so they live in one process-wide LRU of ``_RUST_CACHE`` entries, about 0.7 GiB at worst. An evicted pattern costs
-  a recompile (CPU, not memory, and never a different verdict). Every pattern the Rust engine can compile is matched
-  by it, always: Python's ``re`` brings back ``$`` before a final newline and catastrophic backtracking
-  (``^(a+)+$``), so it is only the fallback for what Rust cannot compile at all.
+* Compiled Rust patterns are held for one check (so a pattern met in every item of an array compiles once) and in a
+  process-wide cache that is bounded by an estimate of their size, ``_CACHE_BUDGET_MIB``. The estimate charges each
+  program ``_MIB_PER_SECOND`` for the time its compile took (about 8 MiB for 24 ms; ASCII patterns compile in under a
+  millisecond and cost almost nothing), at most ``_MAX_ENTRY_MIB``, the engine's own per-pattern limit. A count bound
+  thrashed: one check that cycled through more patterns than the cap recompiled every one. Measured: 64 distinct
+  ``.{10485}`` patterns matched against long text held about 1.1 GiB of resident memory, because matching grows each
+  program's caches past its compile size, so the budget is an estimate and the resident figure is larger. An evicted
+  pattern costs a recompile, never a different verdict.
 * Draft 2019-09 has its own copy of jsonschema's ``unevaluatedProperties`` walk (it follows ``$recursiveRef``), with
   ``patternProperties`` keys matched by the same engine; draft-07 has no such keyword.
 """
@@ -32,10 +38,14 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
+import time
+from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
-from functools import cache, lru_cache
-from typing import TYPE_CHECKING, Any, cast
+from dataclasses import dataclass
+from functools import cache
+from typing import TYPE_CHECKING, Any, Final, cast
 
 import attrs
 from jsonschema import _keywords, _legacy_keywords
@@ -60,49 +70,194 @@ SCHEMA_NAME_MAPS = frozenset(
     {"properties", "$defs", "definitions", "dependentSchemas", "dependencies"}
 )
 
-_RUST_CACHE = 64
+_CACHE_BUDGET_MIB: Final = 512.0
+_MIB_PER_SECOND: Final = 330.0
+_MAX_ENTRY_MIB: Final = 12.0
+_MIN_ENTRY_MIB: Final = 0.01
+_MAX_LOGGED: Final = 4096
+
+# What the engine says when a pattern compiles to more than its size limit.
+_TOO_LARGE_TEXT: Final = "size limit"
+
+_clock: Callable[[], float] = (
+    time.perf_counter
+)  # replaced by tests, which cannot depend on how fast a host is
+
+
+class PatternUnreadable(Exception):
+    """A pattern no engine can read faithfully: the tool's schema cannot be checked."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True, slots=True)
+class _Unreadable:
+    reason: str
+
+
+Program = SchemaValidator | re.Pattern[str] | _Unreadable
 
 _tool: ContextVar[str] = ContextVar("rust_patterns_tool", default="")
+_memo: ContextVar[dict[str, Program] | None] = ContextVar(
+    "rust_patterns_memo", default=None
+)
+_logged: set[str] = set()
 
 
 @contextmanager
 def using(tool: str) -> Iterator[None]:
-    """Name the tool being checked, for the log lines of a pattern that has to be read by Python's ``re``."""
-    token = _tool.set(tool)
+    """One check of ``tool``'s arguments: a pattern is compiled at most once inside it, and its log lines name the
+    tool."""
+    names = _tool.set(tool)
+    memo = _memo.set({})
     try:
         yield
     finally:
-        _tool.reset(token)
+        _memo.reset(memo)
+        _tool.reset(names)
 
 
-@lru_cache(maxsize=_RUST_CACHE)
-def _rust(pattern: str) -> SchemaValidator | None:
+def _once(event: str, pattern: str) -> None:
+    key = f"{event}:{pattern}"
+    if key in _logged:
+        return
+    if len(_logged) >= _MAX_LOGGED:
+        _logged.clear()
+    _logged.add(key)
+    _log.warning(
+        event, extra={"tool_name": _tool.get(), "pattern_length": len(pattern)}
+    )
+
+
+def _compile(pattern: str) -> tuple[Program, float]:
+    """The program for ``pattern`` and the estimated MiB it holds."""
+    started = _clock()
     try:
-        return SchemaValidator(core_schema.str_schema(pattern=pattern))
-    except SchemaError:
-        return None
+        program: Program = SchemaValidator(core_schema.str_schema(pattern=pattern))
+    except SchemaError as error:
+        spent = _clock() - started
+        if _TOO_LARGE_TEXT in str(error):
+            return _Unreadable("pattern too large"), _MIN_ENTRY_MIB
+        try:
+            fallback = re.compile(pattern)
+        except (re.error, ValueError, OverflowError, RecursionError):
+            _once("gateway.pattern_uncompilable", pattern)
+            return _Unreadable(
+                "pattern is not a valid regular expression"
+            ), _MIN_ENTRY_MIB
+        _once("gateway.pattern_unsupported", pattern)
+        return fallback, max(
+            _MIN_ENTRY_MIB, min(spent * _MIB_PER_SECOND, _MAX_ENTRY_MIB)
+        )
+    spent = _clock() - started
+    return program, max(_MIN_ENTRY_MIB, min(spent * _MIB_PER_SECOND, _MAX_ENTRY_MIB))
 
 
-@lru_cache(maxsize=_RUST_CACHE)
-def _python(pattern: str) -> re.Pattern[str] | None:
-    """The pattern in Python's ``re``, for what the Rust engine cannot compile (a lookaround, a backreference, a
-    compiled size over its limit)."""
-    fields = {"tool_name": _tool.get(), "pattern_length": len(pattern)}
-    try:
-        program = re.compile(pattern)
-    except (re.error, ValueError, OverflowError, RecursionError):
-        _log.warning("gateway.pattern_uncompilable", extra=fields)
-        return None
-    _log.warning("gateway.pattern_unsupported", extra=fields)
+class _SizedCache:
+    """An LRU of compiled programs bounded by the estimated MiB they hold, not by how many there are."""
+
+    def __init__(self, budget_mib: float) -> None:
+        self._budget = budget_mib
+        self._entries: OrderedDict[str, tuple[Program, float]] = OrderedDict()
+        self._held = 0.0
+        self._lock = threading.Lock()
+        self.hits = 0
+        self.misses = 0
+
+    def get(self, pattern: str) -> Program:
+        with self._lock:
+            found = self._entries.get(pattern)
+            if found is not None:
+                self._entries.move_to_end(pattern)
+                self.hits += 1
+                return found[0]
+        program, weight = _compile(pattern)
+        with self._lock:
+            self.misses += 1
+            if pattern not in self._entries:
+                self._entries[pattern] = (program, weight)
+                self._held += weight
+                while self._held > self._budget and len(self._entries) > 1:
+                    _, (_, evicted) = self._entries.popitem(last=False)
+                    self._held -= evicted
+        return program
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+            self._held = 0.0
+            self.hits = self.misses = 0
+
+    @property
+    def held_mib(self) -> float:
+        return self._held
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+
+_cache = _SizedCache(_CACHE_BUDGET_MIB)
+
+
+def _program(pattern: str) -> Program:
+    memo = _memo.get()
+    if memo is not None and pattern in memo:
+        return memo[pattern]
+    program = _cache.get(pattern)
+    if memo is not None:
+        memo[pattern] = program
     return program
 
 
+def check_pattern(pattern: str) -> str | None:
+    """Why no engine can read ``pattern`` faithfully, or ``None``."""
+    program = _program(pattern)
+    return program.reason if isinstance(program, _Unreadable) else None
+
+
+def schema_patterns(node: object, *, names: bool = False) -> Iterator[str]:
+    """Every ``pattern`` and ``patternProperties`` key in a schema, leaving out values that are data, not schema."""
+    if isinstance(node, list):
+        for item in cast("list[object]", node):
+            yield from schema_patterns(item)
+    elif isinstance(node, dict):
+        for key, value in cast("dict[str, object]", node).items():
+            if names:
+                yield from schema_patterns(value)
+            elif key in SCHEMA_DATA_KEYWORDS:
+                continue
+            elif key == "pattern" and isinstance(value, str):
+                yield value
+            elif key == "patternProperties" and isinstance(value, dict):
+                for name, sub in cast("dict[str, object]", value).items():
+                    yield name
+                    yield from schema_patterns(sub)
+            else:
+                yield from schema_patterns(
+                    value, names=key in SCHEMA_NAME_MAPS and isinstance(value, dict)
+                )
+
+
+def unreadable_pattern(schema: object) -> str | None:
+    """The first reason a pattern in ``schema`` cannot be read faithfully, or ``None``."""
+    for pattern in dict.fromkeys(schema_patterns(schema)):
+        if (reason := check_pattern(pattern)) is not None:
+            return reason
+    return None
+
+
 def matches(pattern: str, text: str) -> bool:
-    """Whether ``pattern`` matches somewhere in ``text``, as pydantic's ``str_schema(pattern=...)`` reads it."""
-    program = _rust(pattern)
-    if program is None:
-        fallback = _python(pattern)
-        return True if fallback is None else fallback.search(text) is not None
+    """Whether ``pattern`` matches somewhere in ``text``, as pydantic's ``str_schema(pattern=...)`` reads it.
+
+    Raises ``PatternUnreadable`` for a pattern no engine can read faithfully (see the module docstring).
+    """
+    program = _program(pattern)
+    if isinstance(program, _Unreadable):
+        raise PatternUnreadable(program.reason)
+    if isinstance(program, re.Pattern):
+        return program.search(text) is not None
     try:
         program.validate_python(text)
     except _PydanticValidationError:

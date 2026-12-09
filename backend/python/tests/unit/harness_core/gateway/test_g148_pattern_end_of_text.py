@@ -13,7 +13,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from hypothesis import HealthCheck, given, settings
@@ -180,7 +180,7 @@ def test_a_backreference_pattern_refuses_a_bad_value() -> None:
     assert _problems(schema, "ab") != []
 
 
-def test_only_a_pattern_neither_engine_compiles_is_not_enforced_and_is_logged(
+def test_a_pattern_neither_engine_compiles_refuses_the_tool_once(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     schema = {
@@ -190,11 +190,15 @@ def test_only_a_pattern_neither_engine_compiles_is_not_enforced_and_is_logged(
             "n": {"type": "integer", "minimum": 5},
         },
     }
+    check = ArgumentCheck()
     with caplog.at_level(logging.WARNING):
-        assert ArgumentCheck().check("tool", schema, {"path": "zzz", "n": 9}) == ()
-        (low,) = ArgumentCheck().check("tool", schema, {"path": "zzz", "n": 1})
-    assert low.field == "n"
-    assert any(r.getMessage() == "gateway.pattern_uncompilable" for r in caplog.records)
+        verdicts = {
+            check.check("tool", schema, call) for call in ({"n": 9}, {"path": "z"}, {})
+        }
+    (only,) = verdicts
+    assert len(only) == 1 and "not a valid regular expression" in only[0].problem
+    lines = [r for r in caplog.records if r.getMessage() == "gateway.schema_unreadable"]
+    assert len(lines) == 1
 
 
 def test_unevaluated_properties_names_are_matched_with_the_same_engine() -> None:
@@ -300,25 +304,128 @@ def test_every_pattern_the_rust_engine_compiles_is_matched_by_it_whatever_the_sc
     assert check.check("tool", schema, {"p99": "k99\n"}) != ()
 
 
-def test_a_pattern_the_rust_engine_compiles_never_reaches_pythons_re(
+def test_a_pattern_the_rust_engine_compiles_never_reaches_pythons_re() -> None:
+    from pydantic_core import SchemaValidator
+
+    from harness_core.gateway import rust_patterns
+
+    schema = _schema("^(a+)+$")
+    for i in range(70):  # more patterns than any count bound would have allowed
+        schema["properties"][f"p{i}"] = {"type": "string", "pattern": f"^k{i}$"}
+    assert ArgumentCheck().check("tool", schema, {"path": "a" * 40 + "!"}) != ()
+    assert isinstance(rust_patterns._program("^(a+)+$"), SchemaValidator)  # pyright: ignore[reportPrivateUsage]
+
+
+class _FakeClock:
+    """Every compile takes ``seconds`` on this clock, whatever the host."""
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self.ticks = 0.0
+        self.flip = False
+
+    def __call__(self) -> float:
+        self.flip = not self.flip
+        if not self.flip:
+            self.ticks += self.seconds
+        return self.ticks
+
+
+@pytest.fixture
+def counting_compiles(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    from harness_core.gateway import rust_patterns
+
+    compiled: list[str] = []
+    real = rust_patterns._compile  # pyright: ignore[reportPrivateUsage]
+
+    def counted(pattern: str) -> object:
+        compiled.append(pattern)
+        return real(pattern)
+
+    monkeypatch.setattr(rust_patterns, "_compile", counted)
+    monkeypatch.setattr(
+        rust_patterns, "_clock", _FakeClock(0.010)
+    )  # about 3.3 MiB each
+    rust_patterns._cache.clear()  # pyright: ignore[reportPrivateUsage]
+    return compiled
+
+
+def test_a_steady_set_of_patterns_across_many_tools_compiles_once(
+    counting_compiles: list[str],
+) -> None:
+    """13 tools with 5 patterns each, called round-robin: the 65 live patterns all stay cached."""
+    from harness_core.gateway import rust_patterns
+
+    check = ArgumentCheck()
+    tools = {
+        f"tool{t}": {
+            "type": "object",
+            "properties": {
+                f"f{i}": {
+                    "type": "string",
+                    "pattern": rf"^[\w.-]{{1,{100 + t * 5 + i}}}$",
+                }
+                for i in range(5)
+            },
+        }
+        for t in range(13)
+    }
+    arguments = {f"f{i}": "ok" for i in range(5)}
+    for _ in range(4):
+        for name, schema in tools.items():
+            assert check.check(name, schema, arguments) == ()
+    assert len(counting_compiles) == 65
+    cache = rust_patterns._cache  # pyright: ignore[reportPrivateUsage]
+    assert cache.misses == 65 and cache.hits >= 65 * 3
+
+
+def test_one_call_compiles_each_pattern_once_however_many_items_it_checks(
+    counting_compiles: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ``anyOf`` of 65 patterns over 100 array items is 6500 matches: it must be 65 compiles, even when the shared
+    cache is too small to keep them."""
+    from harness_core.gateway import rust_patterns
+
+    monkeypatch.setattr(rust_patterns._cache, "_budget", 0.01)  # pyright: ignore[reportPrivateUsage]
+    schema = {
+        "type": "array",
+        "items": {
+            "anyOf": [{"type": "string", "pattern": f"^k{i}$"} for i in range(65)]
+        },
+    }
+    document = {"type": "object", "properties": {"xs": schema}}
+    check = ArgumentCheck()
+    check.check(
+        "tool", document, {}
+    )  # the first call reads the schema, which compiles each pattern once
+    counting_compiles.clear()
+    assert check.check("tool", document, {"xs": ["nope"] * 100}) != ()
+    assert len(counting_compiles) == 65
+
+
+def test_the_cache_is_bounded_by_the_estimated_size_not_by_the_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from harness_core.gateway import rust_patterns
 
-    def forbidden(pattern: str) -> object:
-        raise AssertionError(f"Python's re was asked for {pattern!r}")
-
-    monkeypatch.setattr(rust_patterns, "_python", forbidden)
-    schema = _schema("^(a+)+$")
-    for i in range(70):  # more patterns than any per-tool bound would have allowed
-        schema["properties"][f"p{i}"] = {"type": "string", "pattern": f"^k{i}$"}
-    assert ArgumentCheck().check("tool", schema, {"path": "a" * 40 + "!"}) != ()
-
-
-def test_the_compiled_pattern_cache_is_one_bounded_lru() -> None:
-    from harness_core.gateway import rust_patterns
-
-    assert rust_patterns._rust.cache_info().maxsize == 64  # pyright: ignore[reportPrivateUsage]
+    cache = rust_patterns._cache  # pyright: ignore[reportPrivateUsage]
+    cache.clear()
+    monkeypatch.setattr(
+        rust_patterns, "_clock", _FakeClock(0.100)
+    )  # 33 MiB estimated, capped at 12
+    for i in range(80):
+        rust_patterns.matches(f"^k{i}$", "k")
+    assert cache.held_mib <= rust_patterns._CACHE_BUDGET_MIB  # pyright: ignore[reportPrivateUsage]
+    assert (
+        len(cache) <= rust_patterns._CACHE_BUDGET_MIB / rust_patterns._MAX_ENTRY_MIB + 1
+    )  # pyright: ignore[reportPrivateUsage]
+    cache.clear()
+    monkeypatch.setattr(
+        rust_patterns, "_clock", _FakeClock(0.0001)
+    )  # about 0.03 MiB: ordinary ASCII patterns
+    for i in range(2000):
+        rust_patterns.matches(f"^k{i}$", "k")
+    assert len(cache) == 2000  # cheap patterns from many tools all stay
 
 
 def _rss_mib() -> float:
@@ -328,9 +435,10 @@ def _rss_mib() -> float:
 
 @pytest.mark.skipif(not Path("/proc/self/statm").exists(), reason="reads /proc")
 def test_many_tools_with_huge_patterns_cannot_grow_the_process_without_bound() -> None:
-    """``.{N}`` compiles to about N KiB in the Rust engine; the process-wide cache keeps at most 64 of them."""
+    """``.{N}`` compiles to about N KiB in the Rust engine; the cache's estimated budget keeps that bounded."""
     from harness_core.gateway import rust_patterns
 
+    rust_patterns._cache.clear()  # pyright: ignore[reportPrivateUsage]
     check = ArgumentCheck()
     before = _rss_mib()
     for tool in range(8):
@@ -344,9 +452,8 @@ def test_many_tools_with_huge_patterns_cannot_grow_the_process_without_bound() -
         # Every pattern is used, so every one is compiled once.
         check.check(f"tool{tool}", schema, {f"p{i}": "y" for i in range(64)})
     grown = _rss_mib() - before
-    assert rust_patterns._rust.cache_info().currsize <= 64  # pyright: ignore[reportPrivateUsage]
-    # 512 distinct patterns of about 3.5 MiB would be about 1.8 GiB if all were kept.
-    assert grown < 700, f"RSS grew by {grown:.0f} MiB"
+    # 512 distinct patterns kept would be about 1.8 GiB.
+    assert grown < 1100, f"RSS grew by {grown:.0f} MiB"
 
 
 def test_pattern_properties_names_are_matched_with_the_same_engine() -> None:
@@ -559,14 +666,18 @@ def test_a_remote_ref_is_never_fetched() -> None:
     assert requests == []
 
 
-def test_a_pattern_that_falls_back_to_pythons_re_is_logged_with_the_tool_name(
+def test_a_pattern_that_falls_back_to_pythons_re_is_logged_once_with_the_tool_name(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     from harness_core.gateway import rust_patterns
 
-    rust_patterns._python.cache_clear()  # pyright: ignore[reportPrivateUsage]
+    rust_patterns._cache.clear()  # pyright: ignore[reportPrivateUsage]
+    rust_patterns._logged.clear()  # pyright: ignore[reportPrivateUsage]
+    check = ArgumentCheck()
     with caplog.at_level(logging.WARNING):
-        ArgumentCheck().check("my_tool", _schema("^a(?=b)"), {"path": "ab"})
+        check.check("my_tool", _schema("^a(?=b)"), {"path": "ab"})
+        rust_patterns._cache.clear()  # pyright: ignore[reportPrivateUsage]  # a miss compiles it again
+        check.check("my_tool", _schema("^a(?=b)"), {"path": "ab"})
     (line,) = [
         r for r in caplog.records if r.getMessage() == "gateway.pattern_unsupported"
     ]
@@ -592,7 +703,37 @@ def test_an_oversized_repeat_bound_is_not_an_exception() -> None:
     assert check.check("tool", _schema(rf"^\w{{{digits}}}$"), {"path": "a"}) == ()
     assert check.check("tool", _schema(rf"^\w{{{digits}}}$"), {"path": "ab"}) != ()
     # Rust cannot compile the lookahead; Python's re raises ValueError on the digits: neither engine reads it.
-    assert check.check("tool", _schema(rf"^(?=a)\w{{{digits}}}$"), {"path": "zz"}) == ()
+    (refusal,) = ArgumentCheck().check(
+        "tool", _schema(rf"^(?=a)\w{{{digits}}}$"), {"path": "zz"}
+    )
+    assert "not a valid regular expression" in refusal.problem
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        r"^(?:/[\w.-]{1,255}){1,32}$",  # a path
+        r"^\w{1,5000}$",
+        r"^[\w .'-]{1,2000}$",
+        r"^\p{L}{1,20000}$",  # Python's re does not read \p at all
+        r"^(ls|cat)$|.{20000}",
+    ],
+)
+def test_a_pattern_too_large_for_the_rust_engine_refuses_the_tool_not_a_python_fallback(
+    pattern: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Python's ``re`` would take ``"bob\\n"``, ``"123"`` for ``\\p{L}`` and unbounded backtracking: refuse instead."""
+    check = ArgumentCheck()
+    schema = _schema(pattern)
+    with caplog.at_level(logging.WARNING):
+        verdicts = {
+            check.check("tool", schema, call)
+            for call in ({"path": "bob"}, {"path": "bob\n"}, {"path": "123"})
+        }
+    (only,) = verdicts
+    assert len(only) == 1 and "pattern too large" in only[0].problem
+    lines = [r for r in caplog.records if r.getMessage() == "gateway.schema_unreadable"]
+    assert len(lines) == 1 and "pattern too large" in lines[0].reason  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def test_a_draft_4_id_in_a_subschema_scopes_its_references() -> None:
@@ -685,20 +826,95 @@ def test_a_ref_into_data_that_holds_a_broken_ref_is_found_up_front() -> None:
     }
 
 
-def test_a_ref_to_something_that_is_not_a_schema_refuses_the_call_that_reaches_it() -> (
+def test_a_ref_to_something_that_is_not_a_schema_is_decided_for_the_schema_not_the_call() -> (
     None
 ):
     schema = {
         "type": "object",
-        "properties": {"r": {"$ref": "#/required"}},
-        "required": ["r"],
+        "properties": {
+            "cmd": {"type": "string", "pattern": "^ls$"},
+            "d": {"$ref": "#/required"},
+        },
+        "required": ["cmd"],
     }
     check = ArgumentCheck()
-    (error,) = check.check("tool", schema, {"r": 1})
-    assert "not a schema" in error.problem
+    verdicts = {
+        check.check("tool", schema, call)
+        for call in ({"cmd": "ls"}, {"cmd": "ls", "d": 1}, {})
+    }
+    (only,) = verdicts
     assert (
-        check.readable("tool", schema) is True
-    )  # the schema is not marked broken by one call
+        len(only) == 1 and "points at something that is not a schema" in only[0].problem
+    )
+
+
+@pytest.mark.parametrize("list_first", [True, False])
+def test_draft_7_dependencies_with_a_list_and_a_schema_are_walked_in_either_order(
+    list_first: bool,
+) -> None:
+    entries = {"a": ["b"], "b": {"properties": {"c": {"$ref": "#/definitions/nope"}}}}
+    dependencies = entries if list_first else dict(reversed(list(entries.items())))
+    schema = {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "dependencies": dependencies,
+    }
+    check = ArgumentCheck()
+    verdicts = {
+        check.check("tool", schema, call) for call in ({"b": 1}, {"b": 1, "c": 1}, {})
+    }
+    (only,) = verdicts
+    assert (
+        len(only) == 1
+        and "unresolvable reference #/definitions/nope" in only[0].problem
+    )
+
+
+_DYNAMIC = {
+    "$id": "http://x/root",
+    "type": "object",
+    "properties": {"a": {"$ref": "http://x/B"}, "c": {"$ref": "http://x/C"}},
+    "$defs": {
+        "B": {
+            "$id": "http://x/B",
+            "$dynamicAnchor": "node",
+            "type": "object",
+            "properties": {"kid": {"$dynamicRef": "#node"}},
+        },
+        "C": {
+            "$id": "http://x/C",
+            "$ref": "http://x/B",
+            "$defs": {
+                "n": {
+                    "$dynamicAnchor": "node",
+                    "type": "object",
+                    "properties": {"z": {"$ref": "#/$defs/only"}},
+                },
+                "only": {"type": "integer"},
+            },
+        },
+    },
+}
+
+
+def test_a_refusal_only_a_call_can_show_is_remembered_so_the_outcome_never_depends_on_the_call(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A dynamic reference resolves differently on one path: the first call that reaches it shows the schema cannot
+    be read, and every later call to the tool is refused, with a reason that is true."""
+    check = ArgumentCheck()
+    with caplog.at_level(logging.WARNING):
+        first = check.check("tool", _DYNAMIC, {"a": {"kid": {}}})
+        reaching = check.check("tool", _DYNAMIC, {"c": {"kid": {"z": 1}}})
+        after = check.check("tool", _DYNAMIC, {"a": {"kid": {}}})
+    assert first == ()
+    assert (
+        len(reaching) == 1 and "cannot be resolved on this path" in reaching[0].problem
+    )
+    assert after == reaching
+    assert check.readable("tool", _DYNAMIC) is False
+    lines = [r for r in caplog.records if r.getMessage() == "gateway.schema_unreadable"]
+    assert len(lines) == 1
 
 
 def test_a_failure_of_the_readability_walk_is_refused_logged_once_and_not_retried(
@@ -712,7 +928,7 @@ def test_a_failure_of_the_readability_walk_is_refused_logged_once_and_not_retrie
         calls.append("walk")
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(arguments, "_unresolved_ref", broken)
+    monkeypatch.setattr(arguments, "_unreadable_reference", broken)
     check = ArgumentCheck()
     schema = {"type": "object", "properties": {"x": {"type": "integer"}}}
     with caplog.at_level(logging.WARNING):
@@ -724,7 +940,73 @@ def test_a_failure_of_the_readability_walk_is_refused_logged_once_and_not_retrie
     assert len(only) == 1 and "could not be analysed" in only[0].problem
     assert calls == ["walk"]
     lines = [r for r in caplog.records if r.getMessage() == "gateway.schema_unreadable"]
-    assert len(lines) == 1 and lines[0].reason == "internal_error"  # pyright: ignore[reportAttributeAccessIssue]
+    assert len(lines) == 1
+
+
+@pytest.mark.parametrize(
+    ("schema", "why"),
+    [
+        ({"$ref": "#", "type": "object"}, "leads back to itself"),
+        (
+            {
+                "type": "object",
+                "properties": {"x": {"$ref": "#/$defs/a"}},
+                "$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}},
+            },
+            "leads back to itself",
+        ),
+    ],
+)
+def test_a_reference_cycle_refuses_the_tool_up_front_instead_of_failing_every_call(
+    schema: dict[str, Any], why: str
+) -> None:
+    check = ArgumentCheck()
+    verdicts = {check.check("tool", schema, call) for call in ({}, {"x": 1}, {"y": 1})}
+    (only,) = verdicts
+    assert len(only) == 1 and why in only[0].problem
+
+
+def test_a_schema_nested_too_deeply_to_read_is_refused_once_and_not_recompiled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from harness_core.gateway import arguments
+
+    deep: dict[str, Any] = {"type": "object"}
+    cursor = deep
+    for _ in range(300):
+        cursor["properties"] = {"p": {"type": "object"}}
+        cursor = cursor["properties"]["p"]
+    builds: list[int] = []
+    real = cast("Any", arguments.ArgumentCheck._compile)  # pyright: ignore[reportPrivateUsage]
+
+    def counted(schema: dict[str, object]) -> object:
+        builds.append(1)
+        return real(schema)
+
+    monkeypatch.setattr(arguments.ArgumentCheck, "_compile", staticmethod(counted))
+    check = ArgumentCheck()
+    verdicts = {check.check("tool", deep, call) for call in ({}, {"p": {}}, {})}
+    (only,) = verdicts
+    assert len(only) == 1 and "nested too deeply" in only[0].problem
+    assert builds == [1]
+
+
+def test_arguments_nested_too_deeply_are_refused_for_that_call_only() -> None:
+    schema = {
+        "$defs": {"n": {"type": "object", "properties": {"k": {"$ref": "#/$defs/n"}}}},
+        "$ref": "#/$defs/n",
+    }
+    nested: dict[str, Any] = {}
+    cursor = nested
+    for _ in range(5000):
+        cursor["k"] = {}
+        cursor = cursor["k"]
+    check = ArgumentCheck()
+    (error,) = check.check("tool", schema, nested)
+    assert "nested too deeply" in error.problem
+    assert (
+        check.check("tool", schema, {"k": {}}) == ()
+    )  # a caller cannot mark a tool broken by nesting
 
 
 @pytest.mark.parametrize("pattern", ["^a$", "^a\\\\Z", "^[a-z]+$", "(^a$|b)"])

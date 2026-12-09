@@ -202,3 +202,12 @@ async def test_g148_a_tool_whose_schema_is_broken_is_refused_as_not_retryable() 
         assert "unresolvable reference #/$defs/missing" in result.text
         assert "do not retry" in result.text and "Correct the arguments" not in result.text
     assert runs == [] and log.outcomes() == ()
+
+
+async def test_g148_a_broken_tool_is_logged_once_not_on_every_refused_call(caplog: pytest.LogCaptureFixture) -> None:
+    broken = {"type": "object", "properties": {"query": {"$ref": "#/$defs/missing"}}}
+    endpoint, _, _ = validating_endpoint(broken)
+    with caplog.at_level("INFO"):
+        for _ in range(4):
+            await endpoint.call_tool(claims_for(BINDING), "search", {"query": "q"})
+    assert sum("gateway.tool_schema_unreadable" in record.getMessage() for record in caplog.records) == 1

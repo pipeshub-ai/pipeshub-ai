@@ -21,6 +21,7 @@ from jsonschema import (
     _legacy_keywords,
     _utils,
 )
+from jsonschema.validators import validator_for
 
 from harness_core.gateway.arguments import ArgumentCheck
 from harness_core.gateway.rust_patterns import with_rust_patterns
@@ -62,6 +63,14 @@ _PINNED = {
     "_keywords.unevaluatedProperties": (
         _keywords.unevaluatedProperties,
         "a75c277fb1e10c7088853648beb252b5eae9260311ea503e0bbe8d20d11eeec3",
+    ),
+    "_legacy_keywords.unevaluatedProperties_draft2019": (
+        _legacy_keywords.unevaluatedProperties_draft2019,
+        "79d5b04a263eff91fbb25005990e3acdc310b765b6bd1896f99040ee027982b8",
+    ),
+    "Validator.evolve": (
+        Draft202012Validator.evolve,
+        "954b12e7220fd537c80e000204016ab29182e5a95f5227e69b45bad5154fc291",
     ),
 }
 
@@ -242,3 +251,45 @@ def test_draft_2019_09_matches_a_rust_only_pattern_property_without_raising() ->
     assert _verdict(document, {"a": "x"}) is True
     assert _verdict(document, {"1": "x"}) is False
     assert _verdict(document, {"a": 1}) is False
+
+
+_DRAFT_7 = "http://json-schema.org/draft-07/schema#"
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        # 2020-12 keywords below a draft-07 root are not keywords there.
+        {
+            "$schema": _DRAFT_7,
+            "type": "object",
+            "properties": {"x": {"$dynamicRef": "#nope", "type": "string"}},
+        },
+        # draft-07 ignores every sibling of a `$ref`.
+        {
+            "$schema": _DRAFT_7,
+            "definitions": {"s": {"type": "object"}},
+            "$ref": "#/definitions/s",
+            "properties": {"q": {"$ref": "#/nope"}},
+        },
+        # a 2020-12 root that embeds a draft-07 resource
+        {
+            "type": "object",
+            "properties": {"r": {"$ref": "http://example.test/d7"}},
+            "$defs": {
+                "d7": {
+                    "$id": "http://example.test/d7",
+                    "$schema": _DRAFT_7,
+                    "properties": {"x": {"$dynamicRef": "#nope", "type": "string"}},
+                }
+            },
+        },
+    ],
+)
+def test_keywords_are_read_by_the_draft_of_the_resource_they_sit_in(
+    document: dict[str, Any],
+) -> None:
+    for instance in ({}, {"x": "s"}, {"r": {"x": "s"}}):
+        stock = validator_for(document)(document).is_valid(instance)
+        ours = _verdict(document, instance)
+        assert stock is not True or ours is True, (document, instance)
