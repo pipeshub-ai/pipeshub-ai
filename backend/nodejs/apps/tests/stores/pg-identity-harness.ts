@@ -116,6 +116,7 @@ export const IDENTITY_SPEC: Spec = {
   oldestOrgId: { pre: true },
   orgCount: { pre: true },
   nextOrgId: { pre: true },
+  orgsForSessionEnds: { pre: true },
   recordPreOrgActivity: { pre: true },
   find: { org: 1, as: self },
   clearBlock: { org: 1, as: self },
@@ -140,7 +141,7 @@ export const USER_SPEC: Spec = {
     'listLiveByIds', 'listNamesByIds', 'listAllLive', 'listSummariesByIds', 'listWithGroups', 'listByEmails', 'listAdminIds', 'listServiceAccounts',
     'getServiceAccount', 'serviceAccountIdsAmong', 'countActiveAdmins', 'countLive', 'emailTakenByOther', 'hasRemovedAccount', 'create', 'createMany', 'updateProfile', 'markDeleted',
     'restoreByEmails', 'promoteToAdmin', 'setRole', 'lockOrgAdminChanges', 'withAdminLease', 'deleteRemoved', 'listRemovedIdsByEmail', 'setDisabledByEmailDomain',
-    'restoreServiceAccount', 'enableServiceAccount', 'updateServiceAccount',
+    'restoreServiceAccount', 'enableServiceAccount', 'updateServiceAccount', 'listRemovedSincePage',
   ]),
   listDirectory: { org: 0, as: 'anyone' },
   changeEmail: { as: self },
@@ -155,6 +156,7 @@ export const ACTIVITY_SPEC: Spec = {
   recordMany: { maybePre: true },
   latestSessionEnding: { org: 1 },
   latestPasswordChange: { org: 1 },
+  listSessionEndingPage: { org: 0 },
 };
 export const AUTH_CONFIG_SPEC: Spec = {
   ...first(['get', 'getLive', 'allowsPassword', 'removedSignInMethods', 'createDefault', 'replaceSteps']),

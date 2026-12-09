@@ -25,7 +25,7 @@ const renderRow = (props: Partial<React.ComponentProps<typeof ChatResponse>> = {
   renderInTheme(
     <ChatResponse
       question="What was Q3 revenue?"
-      answer="This answer used content you can no longer access."
+      answer="This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it."
       messageId="msg-1"
       isLastMessage
       {...props}
@@ -47,13 +47,23 @@ describe('ChatResponse hidden answer', () => {
     renderRow({ answerHidden: { redacted: true, reason: 'no_longer_accessible' } });
 
     expect(screen.getByText('What was Q3 revenue?')).toBeTruthy();
-    expect(screen.getByTestId('answer-hidden').textContent).toContain('This answer used content you can no longer access.');
+    expect(screen.getByTestId('answer-hidden').textContent).toContain('This answer is hidden because it used a source you no longer have access to');
+    expect(screen.getByTestId('answer-hidden').textContent).toContain('or ask again to get an answer from what you can open now.');
     expect(screen.queryByLabelText('Regenerate')).toBeNull();
+  });
+
+  it('someone the chat was shared with is told to ask their admin, and is not pointed at Ask again', () => {
+    useChatStore.setState({ activeSlotId: 'slot-1', slots: { 'slot-1': { isStreaming: false, isOwner: false, convId: 'conv-1' } } as never });
+    renderRow({ answerHidden: { redacted: true, reason: 'no_longer_accessible' } });
+    const notice = screen.getByTestId('answer-hidden').textContent ?? '';
+    expect(notice).toContain("This answer is hidden because it used a source you don't have access to");
+    expect(notice).toContain('Ask your admin if you need it.');
+    expect(notice).not.toContain('ask again');
   });
 
   it('says access could not be confirmed when the check was unavailable', () => {
     renderRow({ answerHidden: { redacted: true, reason: 'access_check_unavailable' } });
-    expect(screen.getByTestId('answer-hidden').textContent).toContain("We couldn't confirm your access. Try again.");
+    expect(screen.getByTestId('answer-hidden').textContent).toContain("We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.");
   });
 
   it('a check that could not run offers Try again, which reads the chat again, and never Ask again', () => {
@@ -185,14 +195,28 @@ describe('ChatResponse hidden answer', () => {
     useChatStore.setState({ activeSlotId: 'slot-1', slots: { 'slot-1': { isStreaming: false, isOwner: false } } as never });
     renderRow({ answerHidden: { redacted: true, reason: 'no_longer_accessible' } });
 
-    expect(screen.getByTestId('answer-hidden').textContent).toContain('no longer access');
+    expect(screen.getByTestId('answer-hidden').textContent).toContain("used a source you don't have access to");
     expect(screen.queryByRole('button', { name: 'Ask again' })).toBeNull();
   });
 
-  it('shows the notice without Ask again inside a Compare column', () => {
+  it('shows the notice without Ask again inside a Compare column, and does not tell its owner to ask again there', () => {
     renderRow({ answerHidden: { redacted: true, reason: 'no_longer_accessible' }, columnMode: true });
 
-    expect(screen.getByTestId('answer-hidden')).toBeTruthy();
+    const notice = screen.getByTestId('answer-hidden').textContent ?? '';
+    expect(notice).toContain('Ask your admin if you need it.');
+    expect(notice).not.toContain('ask again');
+    expect(screen.queryByRole('button', { name: 'Ask again' })).toBeNull();
+  });
+
+  it.each([
+    ['personal', 'it was made with the access of the person who asked'],
+    ['agent', 'it used an agent you can\'t use'],
+    ['deleted', 'a source it used was deleted'],
+    ['stopped', 'The person who asked stopped this answer.'],
+    ['no_access', "it used a source you don't have access to"],
+  ] as const)('someone else\'s answer hidden as %s says that cause, and offers no Ask again', (reason, words) => {
+    renderRow({ answerHidden: { redacted: true, reason } });
+    expect(screen.getByTestId('answer-hidden').textContent).toContain(words);
     expect(screen.queryByRole('button', { name: 'Ask again' })).toBeNull();
   });
 
