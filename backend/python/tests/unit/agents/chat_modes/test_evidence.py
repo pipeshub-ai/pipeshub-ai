@@ -47,6 +47,18 @@ class TestEvidenceBudget:
         assert sum(p.tokens for p in shown) <= 300
         assert [p.text for p in shown] == [u["content"].strip() for u in self._units(len(shown))]
 
+    def test_a_table_returned_as_its_summary_alone_is_a_passage(self) -> None:
+        table = {"block_web_url": _url("rec-t", 0), "virtual_record_id": "vr", "block_type": "table",
+                 "content": ("Tide table: berth, height (m), date. 40 rows.", [])}
+        [shown] = passages_from_units([table], {"vr": {"record_name": "Tides"}}, CitationRefMapper(), max_tokens=300)
+        assert shown.text == "Tide table: berth, height (m), date. 40 rows."
+
+    def test_a_table_with_text_rows_shows_its_rows(self) -> None:
+        table = {"block_web_url": _url("rec-t", 0), "virtual_record_id": "vr", "block_type": "table",
+                 "content": ("Tide table", [{"content": "Berth 7: 4.2 m", "block_index": 1}])}
+        [shown] = passages_from_units([table], {"vr": {}}, CitationRefMapper(), max_tokens=300)
+        assert shown.text == "Berth 7: 4.2 m"
+
     def test_only_passages_shown_get_an_id(self) -> None:
         mapper = CitationRefMapper()
         shown = passages_from_units(self._units(10), {}, mapper, max_tokens=300)

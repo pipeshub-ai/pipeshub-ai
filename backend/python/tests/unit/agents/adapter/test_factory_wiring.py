@@ -271,6 +271,28 @@ class TestCreate:
         await PipesHubAgentFactory().create(context, context.llm, "react", query="follow up")
         assert private_seeded.called is private_replay and standard_seeded.called is not private_replay
 
+    @pytest.mark.parametrize(("mode", "wrapped"), [("cpu", True), ("gpu_small", True), ("gpu_large", False)])
+    async def test_only_a_fixed_tool_profile_converts_calls_written_as_text(
+        self, monkeypatch: pytest.MonkeyPatch, mode: str, wrapped: bool,
+    ) -> None:
+        from app.agents.agent_loop import factory as factory_module
+        from app.agents.agent_loop.private_turn import PROFILE_STATE_KEY
+        from app.agents.chat_modes.private_mode import ChatProfile
+        from app.ai_mode.budget import STARTING_BUDGETS
+        from app.ai_mode.contract import load_contract
+        from app.ai_mode.resolver import ResolvedMode
+
+        contract = load_contract()
+        context = make_context(llm=FakeChatModel())
+        context.tool_state[PROFILE_STATE_KEY] = ChatProfile(
+            ResolvedMode(mode, contract.policy(mode), "stored", False, None, contract.version, {}), STARTING_BUDGETS[mode],
+        )
+        wraps: list[object] = []
+        real = factory_module.with_text_tool_calls
+        monkeypatch.setattr(factory_module, "with_text_tool_calls", lambda t, shown: wraps.append(t) or real(t, shown))
+        await PipesHubAgentFactory().create(context, context.llm, "react", query="hi")
+        assert bool(wraps) is wrapped
+
     async def test_no_history_seeding_without_previous_conversations(self) -> None:
         context = make_context(llm=FakeChatModel())
         factory = PipesHubAgentFactory()
