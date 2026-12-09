@@ -59,7 +59,10 @@ unset capacity_facts capacity_line capacity_value
 # A Private AI mode calls no public model hub: every Python process loads its models from HF_HOME (the image or
 # the model volume) and a missing one fails with the command that fetches it (app/ai_mode/prefetch.py).
 # Cloud mode keeps download on first use.
-ai_mode=$(printf '%s' "${PIPESHUB_AI_MODE:-}" | tr -d '[:space:]')
+# Only the ends are trimmed, as the app reads it: a value with a space inside names no mode and stays offline.
+ai_mode=${PIPESHUB_AI_MODE:-}
+ai_mode=${ai_mode#"${ai_mode%%[![:space:]]*}"}
+ai_mode=${ai_mode%"${ai_mode##*[![:space:]]}"}
 if [ -n "$ai_mode" ] && [ "$ai_mode" != cloud ]; then
     export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 OPENVINO_TELEMETRY_OPTOUT=1
 fi

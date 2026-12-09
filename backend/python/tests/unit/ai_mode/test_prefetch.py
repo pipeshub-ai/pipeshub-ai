@@ -29,6 +29,7 @@ def saved_settings(monkeypatch) -> dict:
     """The install's saved AI model settings as the prefetch reads them; bge-m3 saved unless a test says otherwise."""
     box = {"settings": SAVED_BGE_M3}
     monkeypatch.delenv(prefetch.NEW_INSTALL_ENV, raising=False)
+    monkeypatch.delenv("PIPESHUB_AI_MODE", raising=False)  # cloud: the fallback the tests expect is the cloud one
 
     def read() -> object:
         if isinstance(box["settings"], BaseException):
@@ -341,6 +342,7 @@ def test_a_store_that_never_answers_counts_as_unreadable_within_the_timeout(monk
 
     monkeypatch.undo()  # the real reader, with its store held forever
     monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "true")
+    monkeypatch.delenv("PIPESHUB_AI_MODE", raising=False)
     release = threading.Event()
 
     class Hung:
@@ -369,6 +371,7 @@ def test_a_store_not_started_yet_logs_no_error_and_says_so_once(monkeypatch, cap
 
     monkeypatch.undo()  # the real reader
     monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "true")
+    monkeypatch.delenv("PIPESHUB_AI_MODE", raising=False)
 
     class NotStarted:
         def __init__(self, logger) -> None:
