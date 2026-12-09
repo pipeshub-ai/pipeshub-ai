@@ -29,6 +29,8 @@ if TYPE_CHECKING:
 def principal(permission: Permission) -> str:
     if permission.entity_type == EntityType.USER:
         return str(permission.email)
+    if permission.entity_type == EntityType.ORG:
+        return "org"
     return f"group:{permission.external_id}"
 
 

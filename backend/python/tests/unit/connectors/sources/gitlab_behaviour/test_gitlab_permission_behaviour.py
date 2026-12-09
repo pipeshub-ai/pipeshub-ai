@@ -41,6 +41,30 @@ async def test_project_roles_decide_which_parts_of_a_project_each_person_sees(ha
     assert all("carol@example.com" not in part for part in web.values())
 
 
+async def test_internal_and_public_projects_are_open_to_the_whole_org_except_confidential_items(
+    harness, gitlab, db,
+) -> None:
+    build_acme(gitlab)
+    gitlab.projects[WEB].visibility = "internal"
+    gitlab.projects[API].visibility = "public"
+
+    await harness.sync()
+
+    for project_id in (WEB, API):
+        audiences = project_audiences(db, project_id)
+        for part in ("project", "-work-items", "-merge-requests", "-code-repository"):
+            assert "org" in audiences[part]
+        assert "org" not in audiences["-confidential-work-items"]
+
+
+async def test_a_private_project_is_not_open_to_the_org(harness, gitlab, db) -> None:
+    build_acme(gitlab)
+
+    await harness.sync()
+
+    assert all("org" not in part for part in project_audiences(db, WEB).values())
+
+
 async def test_code_files_inherit_their_project_audience(harness, gitlab, db) -> None:
     build_acme(gitlab)
 

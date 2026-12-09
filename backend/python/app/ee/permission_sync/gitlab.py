@@ -240,6 +240,14 @@ class GitLabProjectsPermissionsMixin:
                     "Member %s has unrecognized access level %s, skipping", member.id, level
                 )
 
+        if getattr(project, "visibility", None) in ("internal", "public"):
+            # Internal: every signed-in GitLab user reads the project; public: everyone. The connector's
+            # users are the app's members, so an org grant reaches exactly them. Confidential items stay with members.
+            everyone = Permission(entity_type=EntityType.ORG, type=PermissionType.READ)
+            for audience in (permission_project_level, permission_work_items_level,
+                             permission_merge_requests_level, permission_code_repo_level):
+                audience.append(everyone)
+
         (
             project_record_group,
             work_items_record_group,
