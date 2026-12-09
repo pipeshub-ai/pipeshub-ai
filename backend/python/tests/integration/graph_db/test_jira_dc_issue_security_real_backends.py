@@ -27,6 +27,7 @@ from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
+from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.ee.permission_sync.jira_issue_security import (
     IssueSecurityContext,
@@ -886,6 +887,106 @@ async def test_a_user_already_linked_elsewhere_that_takes_an_address_reads_its_i
     assert not await world["graph"].filter_accessible_record_ids([by_key["PROJ-21"]], dave, org_id)
     await _write(world, [task], again=True, users=listed)  # the reread of the unchanged issue naming carol's user
     assert by_key["PROJ-21"] in await world["graph"].filter_accessible_record_ids([by_key["PROJ-21"]], dave, org_id)
+
+
+def _listed_in_full(connector: JiraDataCenterConnector, listed: list[AppUser]) -> None:
+    """The state a complete read of the active-user list leaves."""
+    connector._user_read_unfinished = False
+    connector._seen_user_keys = connector._listed_user_keys = {u.source_user_id for u in listed}
+    connector._user_listing = SourceUserListing(includes_inactive=True)
+    for user in listed:
+        connector._user_listing.add_row(user.email, user.source_user_id)
+    connector._user_listing.finish()
+
+
+async def _add_person(world: dict[str, Any], name: str) -> str:
+    """A PipesHub user of the org, linked to no Jira user yet."""
+    graph, org_id, run = world["graph"], world["org_id"], world["run"]
+    now = get_epoch_timestamp_in_ms()
+    key = f"{run}-{name}"
+    world["user_keys"].append(key)
+    world["user_ids"][name] = f"user-{run}-{name}"
+    assert await graph.batch_upsert_nodes(
+        [{"id": key, "userId": world["user_ids"][name], "orgId": org_id, "email": _email(name, run), "fullName": name,
+          "isActive": True, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+        collection=CollectionNames.USERS.value)
+    assert await graph.batch_create_edges(
+        [{"from_id": key, "from_collection": CollectionNames.USERS.value, "to_id": org_id,
+          "to_collection": CollectionNames.ORGS.value, "entityType": "ORGANIZATION",
+          "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.BELONGS_TO.value)
+    return _email(name, run)
+
+
+async def test_an_account_whose_address_changed_leaves_nothing_at_the_old_address(world: dict[str, Any]) -> None:
+    """dave reads PROJ-21, PROJ-23 and PROJ-24 only as their reporter. An admin changes his Jira user's email to another
+    PipesHub user's address (the key stays): after a complete user read, the user at the old address reads none of them
+    and has no link; the user at the new address reads them once they are read again; two later passes remove
+    nothing, and everyone else keeps what they read."""
+    by_key = await _sync_browse_project(world, [{"type": "reporter"}])
+    processor, connector = world["processor"], world["connector"]
+    org_id, connector_id = world["org_id"], world["connector_id"]
+    new_address = await _add_person(world, "dave-new")
+    moved = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id=PEOPLE["dave"], org_id=org_id,
+                    email=new_address, full_name="dave", is_active=True)
+    listed = [*(u for u in _users(world) if u.source_user_id != PEOPLE["dave"]), moved]
+    ids = list(by_key.values())
+
+    async def reads() -> dict[str, set[str]]:
+        return {name: {k for k, v in by_key.items() if v in set(
+                    await world["graph"].filter_accessible_record_ids(ids, uid, org_id))}
+                for name, uid in world["user_ids"].items()}
+
+    before = await reads()
+    assert {"PROJ-21", "PROJ-23", "PROJ-24"} <= before["dave"], "dave's own issues are what the old address must lose"
+
+    _listed_in_full(connector, listed)
+    connector._stored_app_users = await processor.get_all_app_users(connector_id)
+    await connector._link_app_users(listed)  # what a sync and a link pass between syncs both do
+
+    after = await reads()
+    assert after["dave"] == set(), "the old address reads nothing the account was granted"
+    assert {name: after[name] for name in ("alice", "bob", "carol")} == {
+        name: before[name] for name in ("alice", "bob", "carol")}
+    links = {u.email: u.source_user_id for u in await processor.get_all_app_users(connector_id)}
+    assert _email("dave", world["run"]) not in links, "the old address has no link"
+    assert links[new_address] == PEOPLE["dave"]
+
+    await _write(world, [issue for issue, _ in BROWSE_ISSUES.values()], again=True, users=listed)  # the reread
+    expected = {**before, "dave": set(), "dave-new": before["dave"]}
+    assert await reads() == expected
+
+    connector._licensed_keys = {u.source_user_id for u in listed}
+    for _ in range(2):
+        connector._stored_app_users = await processor.get_all_app_users(connector_id)
+        await connector._withdraw_ineligible_app_users(listed)
+        await connector._link_app_users(listed)
+        assert await reads() == expected
+
+
+async def test_an_old_address_two_users_share_keeps_both_links(world: dict[str, Any]) -> None:
+    """dave's address is shared with a second PipesHub user linked to its own Jira user; dave's user moves to another
+    address. Two links at the old address are left as on main: both stay and nothing is withdrawn."""
+    by_key = await _sync_browse_project(world, [{"type": "reporter"}])
+    processor, connector = world["processor"], world["connector"]
+    org_id, connector_id = world["org_id"], world["connector_id"]
+    await _add_dave_twin(world)
+    new_address = await _add_person(world, "dave-new")
+    moved = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id=PEOPLE["dave"], org_id=org_id,
+                    email=new_address, full_name="dave", is_active=True)
+    listed = [*(u for u in _users(world) if u.source_user_id != PEOPLE["dave"]), moved]
+    withdrawn: list[str] = []
+    processor.withdraw_user_from_connector = AsyncMock(side_effect=lambda _c, node: withdrawn.append(node) or 0)
+
+    _listed_in_full(connector, listed)
+    connector._stored_app_users = await processor.get_all_app_users(connector_id)
+    await connector._link_app_users(listed)
+
+    assert withdrawn == []
+    old = _email("dave", world["run"])
+    at_old = {u.source_user_id for u in await processor.get_all_app_users(connector_id) if u.email.lower() == old}
+    assert at_old == {PEOPLE["dave"], "dave-twin-key"}
+    assert by_key["PROJ-21"] in await world["graph"].filter_accessible_record_ids(
+        [by_key["PROJ-21"]], world["user_ids"]["dave"], org_id)
 
 
 async def test_a_guest_whose_address_goes_to_a_new_account_loses_what_the_old_account_was_granted(
