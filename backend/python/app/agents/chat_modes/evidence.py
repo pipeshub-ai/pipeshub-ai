@@ -173,12 +173,26 @@ def passages_from_units(
             if cut is None:
                 break
             text = cut
-            blocks = tuple(block for block in blocks if block[1] in text)
+            blocks = _blocks_in_prefix(blocks, text)
             tokens = estimate_tokens(render_doc(mapper.peek_ref(url), title, text))
         spent += tokens
         seen.add(url)
         shown.append(ShownPassage(mapper.get_or_create_ref(url), title, text, tokens, blocks, trimmed=text != _unit_text(unit) or bool(unit.get(TEXT_CUT_KEY))))
     return shown
+
+
+def _blocks_in_prefix(blocks: tuple[tuple[str, str], ...], prefix: str) -> tuple[tuple[str, str], ...]:
+    """The blocks a cut passage still shows whole, found in order: a later row with the same text as an earlier one
+    is shown only where its own place is inside the cut."""
+    kept: list[tuple[str, str]] = []
+    position = 0
+    for url, block_text in blocks:
+        at = prefix.find(block_text, position)
+        if at < 0:
+            break
+        kept.append((url, block_text))
+        position = at + len(block_text)
+    return tuple(kept)
 
 
 def block_index_of_url(url: str, record_id: str) -> int | None:
