@@ -131,9 +131,9 @@ async def test_settle_through_cancellation_returns_the_result_and_raises_the_fai
         await asyncio.sleep(0)
         raise RuntimeError("the work failed")
 
-    assert await settle_through_cancellation(answer()) == 7
+    assert await settle_through_cancellation(asyncio.ensure_future(answer())) == 7
     with pytest.raises(RuntimeError, match="the work failed"):
-        await settle_through_cancellation(fails())
+        await settle_through_cancellation(asyncio.ensure_future(fails()))
 
 
 async def test_a_thread_failure_reaches_a_caller_that_was_not_cancelled(

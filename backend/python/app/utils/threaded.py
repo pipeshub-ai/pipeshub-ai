@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, ParamSpec, TypeVar
 from app.core.org_context import spawn_in_request
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Callable
     from concurrent.futures import Executor
 
 _T = TypeVar("_T")
@@ -28,14 +28,14 @@ async def to_thread_settled(fn: Callable[[], _T]) -> _T:
     return await settle_through_cancellation(spawn_in_request(_in_thread(fn), name="image_embedding_thread"))
 
 
-async def settle_through_cancellation(work: Awaitable[_T]) -> _T:
-    """Await ``work`` to its end even when the caller is cancelled, once or again while it waits; then raise that cancellation.
+async def settle_through_cancellation(future: asyncio.Future[_T]) -> _T:
+    """Await ``future`` (a task, an executor job, a gather) to its end even when the caller is cancelled, once or again while it
+    waits; then raise that cancellation.
 
     For work that cannot be stopped (a thread already running) or whose clean-up must finish first (giving back what it holds).
-    ``work`` is never cancelled from here. A second cancellation of the caller does not end the wait: a bare
+    ``future`` is never cancelled from here. A second cancellation of the caller does not end the wait: a bare
     ``except CancelledError: await ...`` would let it through while the work still runs.
     """
-    future = asyncio.ensure_future(work)
     # once the caller has gone on, nobody reads the outcome: a failure would log "never retrieved"
     future.add_done_callback(lambda f: f.cancelled() or f.exception())
     cancelled: asyncio.CancelledError | None = None
