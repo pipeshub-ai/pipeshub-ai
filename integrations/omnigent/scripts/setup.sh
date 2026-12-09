@@ -128,6 +128,13 @@ fi
 ACCESS_TOKEN=""
 REFRESH_TOKEN=""
 
+# The request files below hold a password or client secret: remove them however
+# setup ends, including Ctrl-C.
+AUTH_REQUEST=""
+TOKEN_REQUEST=""
+trap 'rm -f -- "$AUTH_REQUEST" "$TOKEN_REQUEST"' EXIT
+trap 'exit 130' INT TERM
+
 case "$AUTH_METHOD" in
   token)
     if [[ -n "${PIPESHUB_MCP_TOKEN:-}" ]]; then

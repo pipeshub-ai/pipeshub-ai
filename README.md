@@ -303,8 +303,8 @@ Two ways to connect:
    info panel → Manage MCP servers → add PipesHub's URL and an
    `Authorization: Bearer <token>` header → restart the session.
 2. **Use the connect kit** in [`integrations/omnigent/`](integrations/omnigent/)
-   (`setup.sh` / `run.sh`), which also covers CI, service accounts, and
-   password or OAuth client-credentials sign-in.
+   (`setup.sh` / `run.sh`), which also covers CI and service accounts through
+   OAuth client-credentials sign-in.
 
 A ready-made PipesHub agent for Omnigent's own examples is proposed in
 [omnigent-ai/omnigent#4402](https://github.com/omnigent-ai/omnigent/pull/4402).

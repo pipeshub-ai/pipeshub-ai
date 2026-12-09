@@ -70,8 +70,8 @@ PIPESHUB_CLIENT_ID='...' PIPESHUB_CLIENT_SECRET='...' \
 
 Notes:
 
-- Password login fails for SSO-only, OTP, CAPTCHA, or multi-step orgs. Use a
-  token or OAuth app instead.
+- Password login doesn't work with current PipesHub: `/mcp` refuses the sign-in
+  session token it produces. Use a personal access token or an OAuth app.
 - OAuth `client_credentials` results use the **OAuth app owner's** permissions,
   not each end user's identity.
 - A personal access token's default scopes cover every tool this agent uses
@@ -245,7 +245,7 @@ sample data, add the Demo connector; see
 | `--harness goose-native` rejects AGENT path | Global/default harness is a native TUI | Pass an SDK harness: `--harness antigravity` / `claude-sdk` / `codex` |
 | Antigravity protobuf gencode/runtime mismatch | Omnigent 0.8.1 pins `protobuf<7`, but Antigravity gencode needs `>=7.35` | After `uv tool install 'omnigent[antigravity]==0.8.1'`, run: `uv pip install --python ~/.local/share/uv/tools/omnigent/bin/python 'protobuf==7.35.1'` then re-run (fresh session) |
 | Banner shows wrong harness (e.g. Ollama) after passing `--harness` | Auto-resumed old conversation | `run.sh` passes `--no-session` by default; quit and re-run |
-| Password login rejected | SSO/OTP/multi-step org | Use token or OAuth |
+| MCP auth failed (HTTP 401) right after a password login | `/mcp` refuses sign-in session tokens | Use a personal access token, or an OAuth app |
 | GET `/mcp` returns 405 | Expected for stateless MCP | Use POST JSON-RPC (the scripts do) |
 
 ## Omnigent-side work

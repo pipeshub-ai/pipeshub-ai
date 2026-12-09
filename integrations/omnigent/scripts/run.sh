@@ -68,6 +68,17 @@ fi
 
 load_credentials
 
+# The refresh header file and the materialized agent hold a token: remove them
+# however this script ends, including Ctrl-C.
+REFRESH_HEADER=""
+TMP_AGENT=""
+cleanup() {
+  rm -f -- "${REFRESH_HEADER}"
+  if [[ -n "${TMP_AGENT}" ]]; then rm -rf -- "${TMP_AGENT}"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
 if jwt_is_expired "${PIPESHUB_MCP_TOKEN}"; then
   if [[ -n "${PIPESHUB_REFRESH_TOKEN:-}" ]]; then
     info "Access token expired; attempting refresh ..."
@@ -138,10 +149,6 @@ TMP_AGENT="$(
     --agent-dir "${AGENT_DIR}" \
     --mcp-url "${PIPESHUB_MCP_URL}"
 )"
-cleanup() {
-  rm -rf "${TMP_AGENT}"
-}
-trap cleanup EXIT
 
 # Quick preflight so a dead/unauthorized MCP fails before the chat UI.
 # shellcheck disable=SC2086
