@@ -124,6 +124,22 @@ class TestWithinTheTurnsBudget:
         assert _shown(text, "b")
 
 
+    async def test_a_read_the_token_cut_shortened_is_not_recorded_as_read_to_its_end(self) -> None:
+        from app.agents.agent_loop import private_turn
+
+        real = private_turn.fetch_text_within
+        context = _private_context()
+        await _fetch(context, [_text_record("s", 3, 40)])
+        assert "rec-s" in context.full_records_fetched, "read whole when nothing is cut"
+
+        # The render reached the record's end by characters; the token cut then takes its tail.
+        context = _private_context()
+        with patch.object(private_turn, "fetch_text_within", lambda text, tokens, tail="": real(text, 60, tail)):
+            text = await _fetch(context, [_text_record("s", 3, 40)])
+        assert "cut to fit" in text
+        assert "rec-s" not in context.full_records_fetched
+        assert "rec-s" not in context.tool_state.get("full_records_fetched", set())
+
 class TestWhatComesFirst:
     async def test_passages_shown_this_turn_and_query_hits_then_neighbours_then_headings(self) -> None:
         record = _with_headings(_text_record("b", 400, 60), 0, 200, 399)
@@ -138,6 +154,24 @@ class TestWhatComesFirst:
         assert {100, 350} <= shown and {99, 101, 349, 351} <= shown
         assert not shown & set(range(1, 60)), "no opening slice in place of what matched"
         assert "Section 200" in text or "Section 0" in text
+
+    async def test_every_block_of_a_shown_passage_comes_before_new_hits(self) -> None:
+        from app.agents.agent_loop.private_turn import SHOWN_STATE_KEY
+        from app.agents.chat_modes.evidence import ShownPassage
+
+        record = _text_record("b", 400, 60)
+        context = _private_context(retrieval_service=_hits("b", list(range(300, 400, 4))))
+        url = lambda i: build_block_web_url("https://app.test", "rec-b", i)  # noqa: E731
+        # The evidence showed one passage of three blocks, stored under its first block.
+        context.tool_state["final_results"] = [
+            {"virtual_record_id": "vr-b", "block_web_url": url(100), "metadata": {"recordId": "rec-b"}},
+        ]
+        context.tool_state[SHOWN_STATE_KEY] = [ShownPassage(
+            "ref1", "Doc b", "…", 30, blocks=((url(100), "a"), (url(150), "b"), (url(200), "c")),
+        )]
+        shown = _shown(await _fetch(context, [record]), "b")
+        assert {100, 150, 200} <= shown
+        assert not shown >= set(range(300, 400, 4)), "the hits fill what is left: the shown blocks took their place"
 
     async def test_the_cut_is_said_in_one_fixed_line(self) -> None:
         context = _private_context(retrieval_service=_hits("b", [350]))

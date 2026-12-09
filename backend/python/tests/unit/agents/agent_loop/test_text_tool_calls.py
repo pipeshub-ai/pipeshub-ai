@@ -136,6 +136,24 @@ class TestTransport:
         assert "".join(e.delta for e in events if isinstance(e, TextDeltaEvent)) == answer
         assert events[-1].response.message.text == answer
 
+    @pytest.mark.parametrize(("text", "released"), [
+        ("```\nsnapshot_interval = 14\n", True),  # an answer that opened with a code block
+        ('{"name": "knowledgegraph__search", "argu', False),  # a call cut off: never answer text
+    ])
+    async def test_held_text_on_a_failed_reply_is_released_only_when_it_is_no_call(
+        self, text: str, released: bool,
+    ) -> None:
+        class _TimesOut(_Scripted):
+            async def stream(self, messages: Any, tools: Any = None, *args: Any, **kwargs: Any):  # noqa: ANN202, ANN401
+                yield TextDeltaEvent(delta=self._text)
+                raise TimeoutError
+
+        events: list[Any] = []
+        with pytest.raises(TimeoutError):
+            async for event in TextToolCallTransport(_TimesOut(text), _shown).stream(QUESTION, TOOLS):
+                events.append(event)  # noqa: PERF401 - a comprehension would lose the events before the error
+        assert "".join(e.delta for e in events if isinstance(e, TextDeltaEvent)) == (text if released else "")
+
     async def test_an_answer_streams_as_it_was(self) -> None:
         answer = "Snapshots run every 14 days [source](ref1)."
         events = await _stream(answer)

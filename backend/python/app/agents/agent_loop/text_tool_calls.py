@@ -262,42 +262,50 @@ class TextToolCallTransport(LLMTransport):
         held: list[TextDeltaEvent] = []
         text = ""
         holding = True
-        async for event in self._inner.stream(
-            messages, tools, system, model, thinking_budget, effort, system_blocks,
-            **output_limit(max_output_tokens),
-            **({"tool_choice": tool_choice} if tool_choice else {}),
-        ):
-            if isinstance(event, TextDeltaEvent) and holding:
-                text += event.delta
-                held.append(event)
-                stripped = text.lstrip()
-                maybe_call = (
-                    any(stripped.startswith(s) or s.startswith(stripped) for s in _MAYBE_CALL_STARTS)
-                    or any(stripped.startswith(t.name) or t.name.startswith(stripped) for t in tools or ())
-                )
-                # Past the hold limit only a call that names an offered tool near its start is still held: an
-                # answer that opens with a code block is not held to its end.
-                still_possible = not stripped or maybe_call and (
-                    len(text) <= _HOLD_MAX_CHARS
-                    or any(t.name in stripped[:_NAMED_WITHIN_CHARS] for t in tools or ())
-                )
-                if not still_possible:
-                    holding = False
-                    for pending in held:
-                        yield pending
-                    held = []
-                continue
-            if isinstance(event, StreamCompleteEvent):
-                # Text already shown as the answer is never turned into a call afterwards.
-                converted = self._converted(event.response, tools, messages) if holding else event.response
-                if converted is event.response:
-                    for pending in held:
-                        yield pending
-                    yield event
-                else:
-                    yield StreamCompleteEvent(response=converted)
-                return
-            yield event
+        try:
+            async for event in self._inner.stream(
+                messages, tools, system, model, thinking_budget, effort, system_blocks,
+                **output_limit(max_output_tokens),
+                **({"tool_choice": tool_choice} if tool_choice else {}),
+            ):
+                if isinstance(event, TextDeltaEvent) and holding:
+                    text += event.delta
+                    held.append(event)
+                    stripped = text.lstrip()
+                    maybe_call = (
+                        any(stripped.startswith(s) or s.startswith(stripped) for s in _MAYBE_CALL_STARTS)
+                        or any(stripped.startswith(t.name) or t.name.startswith(stripped) for t in tools or ())
+                    )
+                    # Past the hold limit only a call that names an offered tool near its start is still held: an
+                    # answer that opens with a code block is not held to its end.
+                    still_possible = not stripped or maybe_call and (
+                        len(text) <= _HOLD_MAX_CHARS
+                        or any(t.name in stripped[:_NAMED_WITHIN_CHARS] for t in tools or ())
+                    )
+                    if not still_possible:
+                        holding = False
+                        for pending in held:
+                            yield pending
+                        held = []
+                    continue
+                if isinstance(event, StreamCompleteEvent):
+                    # Text already shown as the answer is never turned into a call afterwards.
+                    converted = self._converted(event.response, tools, messages) if holding else event.response
+                    if converted is event.response:
+                        for pending in held:
+                            yield pending
+                        yield event
+                    else:
+                        yield StreamCompleteEvent(response=converted)
+                    return
+                yield event
+        except Exception:
+            # A reply that failed mid-way (a timeout): held text that names no offered tool is the start of an
+            # answer, which the cut-off handling saves; a call's text never is. Cancellation is not caught here.
+            if held and not any(t.name in text.lstrip()[:_NAMED_WITHIN_CHARS] for t in tools or ()):
+                for pending in held:
+                    yield pending
+            raise
         for pending in held:
             yield pending
 

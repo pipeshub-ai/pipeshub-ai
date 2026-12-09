@@ -64,7 +64,11 @@ class TestCpu:
 
     def test_agent_chat_is_a_quick_search_and_web_search_is_off(self) -> None:
         cpu = _profile("cpu")
-        assert private_mode_policy(AGENT_POLICY, cpu) is INTERNAL_SEARCH_POLICY
+        import dataclasses
+
+        quick = private_mode_policy(AGENT_POLICY, cpu)
+        assert quick == dataclasses.replace(INTERNAL_SEARCH_POLICY, system_prompt_key="agent")
+        assert quick.system_prompt_key == "agent", "the workspace's agent instructions still apply"
         assert private_mode_policy(WEB_SEARCH_POLICY, cpu) is INTERNAL_SEARCH_POLICY
         assert private_mode_policy(INTERNAL_SEARCH_POLICY, cpu) is INTERNAL_SEARCH_POLICY
 
@@ -88,7 +92,7 @@ class TestCpu:
 class TestGpuSmall:
     def test_chats_as_cpu_does_a_quick_search_with_no_side_calls(self) -> None:
         small = _profile("gpu_small")
-        assert private_mode_policy(AGENT_POLICY, small) is INTERNAL_SEARCH_POLICY
+        assert private_mode_policy(AGENT_POLICY, small) == private_mode_policy(AGENT_POLICY, _profile("cpu"))
         assert private_mode_policy(WEB_SEARCH_POLICY, small) is INTERNAL_SEARCH_POLICY
         assert not small.side_call("intent") and not small.side_call("grep")
         assert small.compact and small.tools == _profile("cpu").tools and not small.built_agents

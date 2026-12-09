@@ -508,8 +508,10 @@ def _without_disabled_search(policy: ChatModePolicy, raw_caps: object) -> ChatMo
 
 def _turn_policy(policy: ChatModePolicy, raw_caps: object, profile: ChatProfile) -> ChatModePolicy:
     """The chat mode a turn runs as: the AI mode's adaptation first (it may turn a mode into a workspace search),
-    then the caller's disabled internal search, which nothing turns back on."""
-    return _without_disabled_search(private_mode_policy(policy, profile), raw_caps)
+    then, in a Private mode, the caller's disabled internal search, which that adaptation never turns back on. Cloud
+    keeps its contract: `agentCapabilities` is an agent-mode field (`resolve_agent_policy`)."""
+    adapted = private_mode_policy(policy, profile)
+    return _without_disabled_search(adapted, raw_caps) if profile.private else adapted
 
 
 def _shaping_window(profile: ChatProfile, configured: int | None, capped: int) -> int | None:

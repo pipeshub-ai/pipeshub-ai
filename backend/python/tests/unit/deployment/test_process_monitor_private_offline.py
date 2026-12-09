@@ -46,13 +46,13 @@ def _service_env(tmp_path: pathlib.Path, env: dict[str, str]) -> dict[str, str]:
     return dict(line.split("=", 1) for line in seen.read_text().splitlines() if "=" in line)
 
 
-@pytest.mark.parametrize("mode", ["cpu", "gpu_small", " gpu_large "])
+@pytest.mark.parametrize("mode", ["cpu", "gpu_small", " gpu_large ", "clo ud"])
 def test_a_private_mode_starts_every_service_offline(tmp_path: pathlib.Path, mode: str) -> None:
     env = _service_env(tmp_path, {"PIPESHUB_AI_MODE": mode})
     assert {k: env.get(k) for k in OFFLINE} == OFFLINE
 
 
-@pytest.mark.parametrize("mode", [None, "", "cloud"])
+@pytest.mark.parametrize("mode", [None, "", "cloud", " \tcloud\n"])
 def test_cloud_mode_leaves_the_hub_settings_as_they_were(tmp_path: pathlib.Path, mode: str | None) -> None:
     env = _service_env(tmp_path, {} if mode is None else {"PIPESHUB_AI_MODE": mode, "HF_HUB_OFFLINE": ""})
     assert all(env.get(k, "") == "" for k in OFFLINE)

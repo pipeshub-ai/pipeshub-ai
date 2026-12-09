@@ -27,6 +27,12 @@ vi.mock('@/lib/store/user-store', () => ({
 }));
 
 let flagsState: { flags: Record<string, boolean> | null } = { flags: {} };
+// The plans card waits for the license status; these tests read it as Community Edition.
+vi.mock('@/app/(main)/workspace/license/use-current-plan', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/app/(main)/workspace/license/use-current-plan')>()),
+  useCurrentPlan: () => 'community',
+}));
+
 vi.mock('@/lib/store/feature-flags-store', () => ({
   useFeatureFlagsStore: (selector: (s: typeof flagsState) => unknown) => selector(flagsState),
   selectFeatureFlagsLoaded: (s: typeof flagsState) => s.flags !== null,

@@ -62,10 +62,14 @@ _DESCRIPTIONS: Final[dict[str, tuple[str, dict[str, Any], list[str]]]] = {
     ),
     FETCH_TOOL: (
         "Read more of records a search result showed.",
-        {"record_ids": {
-            "type": "array", "items": {"type": "string"},
-            "description": "Record IDs exactly as a search result shows them.",
-        }},
+        {
+            "record_ids": {
+                "type": "array", "items": {"type": "string"},
+                "description": "Record IDs exactly as a search result shows them.",
+            },
+            # A cut read says to continue with record_ids and start_block; a call written as text needs it listed.
+            "start_block": {"type": "integer", "description": "The block to continue from, as a cut read says."},
+        },
         ["record_ids"],
     ),
 }

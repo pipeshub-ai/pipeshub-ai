@@ -294,6 +294,7 @@ if TYPE_CHECKING:
     from app.agent_loop_lib.transport.base import LLMTransport
     from app.agents.actions.internal_tools.intrim_tools import AskUserQuestionItemInput
     from app.agents.agent_loop.context import AgentContext
+    from app.agents.chat_modes.private_mode import ChatProfile
 
 logger = logging.getLogger(__name__)
 
@@ -523,6 +524,13 @@ def session_tool_grant(tool_names: list[str], context: "AgentContext", registry:
     return [*names, _FETCH_FULL_RECORD_TOOL_NAME]
 
 
+def _turn_window(profile: "ChatProfile", configured: int | None, model_window: int | None) -> int | None:
+    if not profile.private:
+        return configured
+    window = configured or model_window
+    return profile.window(window) if window else configured
+
+
 class PipesHubAgentFactory:
     """Creates an agent-loop `Agent` (+ its `AgentRuntime`) from PipesHub's
     per-request context. One instance is stateless and reusable across
@@ -579,11 +587,13 @@ class PipesHubAgentFactory:
         ).max_images_per_request
 
         output_cap = max_turn_output_chars()
-        configured_window = context.configured_context_window
         cache_settings = PromptCacheSettings.from_env()
         cache_scope = CacheScope(context.org_id, context.conversation_id)
 
         chat_profile = turn_profile(context)
+        # A Private turn is shaped for its profile's window whatever the caller passed (a saved agent passes the
+        # model's stored context length, uncapped).
+        configured_window = _turn_window(chat_profile, context.configured_context_window, context.context_length)
 
         def _private(transport: "LLMTransport") -> "LLMTransport":
             return with_text_tool_calls(transport, lambda: shown_record_ids(context)) if chat_profile.private else transport
@@ -1179,7 +1189,9 @@ class PipesHubAgentFactory:
             await _attach_current_files(goal, context, runtime, message_budget)
             _mark("f:current_attachments")
 
-        if context.previous_conversations and chat_profile.private:
+        # The fixed-tool profiles replay questions and answers only; gpu_large's standard profile keeps the replay of
+        # prior tool calls and results.
+        if context.previous_conversations and chat_profile.private and chat_profile.tools is not None:
             await seed_private_history(agent, context, chat_profile)
             _mark("f:seed_history")
             hold_history(context, agent)

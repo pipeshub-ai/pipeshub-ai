@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -245,6 +245,30 @@ class TestCreate:
         assert agent.context is not None
         messages = await agent.context.messages()
         assert len(messages) == 2
+
+    @pytest.mark.parametrize(("mode", "private_replay"), [("cpu", True), ("gpu_small", True), ("gpu_large", False)])
+    async def test_only_a_fixed_tool_profile_takes_the_private_history_replay(
+        self, monkeypatch: pytest.MonkeyPatch, mode: str, private_replay: bool,
+    ) -> None:
+        from app.agents.agent_loop import factory as factory_module
+        from app.agents.agent_loop.private_turn import PROFILE_STATE_KEY
+        from app.agents.chat_modes.private_mode import ChatProfile
+        from app.ai_mode.budget import STARTING_BUDGETS
+        from app.ai_mode.contract import load_contract
+        from app.ai_mode.resolver import ResolvedMode
+
+        contract = load_contract()
+        resolved = ResolvedMode(mode, contract.policy(mode), "stored", False, None, contract.version, {})
+        context = make_context(llm=FakeChatModel(), previous_conversations=[
+            {"role": "user_query", "content": "hi"}, {"role": "bot_response", "content": "hello there"},
+        ])
+        context.tool_state[PROFILE_STATE_KEY] = ChatProfile(resolved, STARTING_BUDGETS[mode])
+        private_seeded = AsyncMock()
+        standard_seeded = AsyncMock()
+        monkeypatch.setattr(factory_module, "seed_private_history", private_seeded)
+        monkeypatch.setattr(PipesHubAgentFactory, "_seed_conversation_history", standard_seeded)
+        await PipesHubAgentFactory().create(context, context.llm, "react", query="follow up")
+        assert private_seeded.called is private_replay and standard_seeded.called is not private_replay
 
     async def test_no_history_seeding_without_previous_conversations(self) -> None:
         context = make_context(llm=FakeChatModel())
@@ -652,3 +676,40 @@ class TestOneBuildLinePerTurn:
         assert [n for n in agent.spec.tool_names if n.endswith("_agent")] == ["coding_agent"]
         builds = [log_record_fields(r) for r in caplog.records if r.getMessage() == "agent.build.end"]
         assert [b["domain_agents"] for b in builds] == [1]
+
+
+class TestAPrivateTurnsWindow:
+    """Whatever window a caller passes (a saved agent passes the model's stored context length), a Private turn's
+    model is shaped for its profile's window; Cloud keeps the caller's."""
+
+    @staticmethod
+    def _profile(mode: str):  # noqa: ANN205
+        import dataclasses
+
+        from app.agents.chat_modes.private_mode import ChatProfile
+        from app.ai_mode.budget import STARTING_BUDGETS
+        from app.ai_mode.contract import load_contract
+        from app.ai_mode.resolver import ResolvedMode
+
+        contract = load_contract()
+        budget = STARTING_BUDGETS[mode]
+        if budget.max_prompt_tokens is None:  # gpu_large: the endpoint probe sets it (an 8K slot here)
+            budget = dataclasses.replace(budget, max_prompt_tokens=6_000, max_output_tokens=2_000)
+        return ChatProfile(
+            ResolvedMode(mode, contract.policy(mode), "stored", False, None, contract.version, {}), budget,
+        )
+
+    @pytest.mark.parametrize("mode", ["cpu", "gpu_small", "gpu_large"])
+    def test_a_stored_window_larger_than_the_budget_is_capped(self, mode: str) -> None:
+        from app.agents.agent_loop.factory import _turn_window
+
+        profile = self._profile(mode)
+        assert _turn_window(profile, 131_072, 131_072) == profile.window(131_072) < 131_072
+        assert _turn_window(profile, None, 131_072) == profile.window(131_072)
+
+    def test_cloud_keeps_the_callers_window(self) -> None:
+        from app.agents.agent_loop.factory import _turn_window
+        from app.agents.chat_modes.private_mode import CLOUD_PROFILE
+
+        assert _turn_window(CLOUD_PROFILE, 131_072, 64_000) == 131_072
+        assert _turn_window(CLOUD_PROFILE, None, 64_000) is None

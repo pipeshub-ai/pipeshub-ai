@@ -86,10 +86,11 @@ async def test_textless_pages_are_not_sent_to_a_cloud_multimodal_model(
     monkeypatch: pytest.MonkeyPatch, sent: list[httpx.Request]
 ) -> None:
     from app.modules.parsers.pdf import page_ocr
+    from app.modules.parsers.pdf.pdf_inspection import TextlessScan
     from app.modules.parsers.pdf.vlm_ocr_strategy import VLMOCRStrategy
 
     async def submit(fn: Any, *_: Any, label: str, **__: Any) -> Any:  # noqa: ANN401
-        return ([1], 1) if label == "page-ocr-detect" else b"%PDF-1.7 page 1"
+        return TextlessScan([1], [], []) if label == "page-ocr-detect" else b"%PDF-1.7 page 1"
 
     async def opened(self: Any, content: bytes) -> tuple[None, None, int]:  # noqa: ANN401
         return None, None, 1
@@ -110,9 +111,10 @@ async def test_textless_pages_are_not_sent_to_a_cloud_multimodal_model(
     page = SimpleNamespace(page_number=1, regions=[])
     config = _cpu(CLOUD_MM)
 
-    replaced = await page_ocr.ocr_textless_pages(b"%PDF-1.7", [page], config, logging.getLogger("test"))  # type: ignore[arg-type]
+    plan = await page_ocr.plan_page_ocr(b"%PDF-1.7", config, logging.getLogger("test"))  # type: ignore[arg-type]
+    parsed = await plan.apply(b"%PDF-1.7", [page])  # type: ignore[list-item]
 
-    assert replaced == []
+    assert parsed.ocr_pages == []
     assert refused, "the cloud multimodal model was never asked for, so the refusal was not exercised"
     assert sent == []
 
