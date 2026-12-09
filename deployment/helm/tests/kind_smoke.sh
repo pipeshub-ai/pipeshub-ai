@@ -420,9 +420,22 @@ parsing_liveness() {
   path="$(kubectl get deploy -n "$NAMESPACE" -l "$selector" \
     -o jsonpath='{.items[0].spec.template.spec.containers[0].livenessProbe.httpGet.path}')"
   [[ "$path" == "/health/live" ]] || die "the parsing liveness probe asks '${path}', expected /health/live"
-  # Three liveness periods (20 s each) plus the probe's own slack: a probe that fails restarts the pod within them.
-  sleep 70
   pod="$(kubectl get pods -n "$NAMESPACE" -l "$selector" -o jsonpath='{.items[0].metadata.name}')"
+  local port period threshold probe="{.items[0].spec.template.spec.containers[0].livenessProbe"
+  # The probe names its port ("parsing"); the number is the container port of that name.
+  port="$(kubectl get deploy -n "$NAMESPACE" -l "$selector" \
+    -o jsonpath='{.items[0].spec.template.spec.containers[0].ports[?(@.name=="parsing")].containerPort}')"
+  period="$(kubectl get deploy -n "$NAMESPACE" -l "$selector" -o jsonpath="${probe}.periodSeconds}")"
+  threshold="$(kubectl get deploy -n "$NAMESPACE" -l "$selector" -o jsonpath="${probe}.failureThreshold}")"
+  [[ "$port" =~ ^[0-9]+$ && "$period" =~ ^[0-9]+$ && "$threshold" =~ ^[0-9]+$ ]] \
+    || die "the parsing liveness probe has no readable port/period/threshold (${port:-?}/${period:-?}/${threshold:-?})"
+  # The route itself, asked from inside the pod: a 404 or a hang fails here, not only after the kubelet's failure window.
+  kubectl exec -n "$NAMESPACE" "$pod" -- python3 -c \
+    "import sys,urllib.request as u; r=u.urlopen('http://127.0.0.1:${port}/health/live', timeout=5); sys.exit(0 if r.status==200 else 1)" \
+    || die "GET /health/live on the parsing pod did not answer 200"
+  # Then what the kubelet saw: the probe has to have failed ${threshold} times in a row (one period apart) to restart the
+  # pod, so watch one period longer than that window.
+  sleep $(( (threshold + 1) * period ))
   ready="$(kubectl get pod -n "$NAMESPACE" "$pod" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')"
   restarts="$(kubectl get pod -n "$NAMESPACE" "$pod" -o jsonpath='{.status.containerStatuses[0].restartCount}')"
   [[ "$ready" == "True" ]] || die "the parsing pod is not Ready"

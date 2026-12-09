@@ -102,6 +102,7 @@ from app.services.resource_governor.probe import (
     effective_cpu_source,
 )
 from app.utils.env_utils import bind_host, bind_port, uvicorn_worker_healthcheck_timeout
+from app.utils.error_class import log_failure
 from app.utils.gc_startup import freeze_startup_heap
 from app.utils.llm import is_local_cpu_embedding_configured
 from app.utils.logger import install_log_redaction
@@ -531,7 +532,7 @@ async def health_check() -> JSONResponse:
     if ok:
         content["lanes"] = value
     else:
-        container.logger().warning("Lane plan failed: %s", value)
+        log_failure(container.logger(), "parsing.health.lanes_unavailable", value, level=logging.WARNING, include_error_text=False)
         content["lanes"] = {"error": "unavailable"}
     if governor is not None:
         ok, value = results["resource_governor"]
@@ -539,7 +540,7 @@ async def health_check() -> JSONResponse:
             content["resource_governor"] = value
         else:
             # Observability failure must not fail the liveness probe: the service itself is still healthy.
-            container.logger().warning("Resource governor stats failed: %s", value)
+            log_failure(container.logger(), "parsing.health.governor_stats_unavailable", value, level=logging.WARNING, include_error_text=False)
             content["resource_governor"] = {"error": "unavailable"}
     # Why the pools admit what they admit, and which requests were refused and why.
     parse_ok, parse_value = results["parse_admission"]
@@ -547,7 +548,10 @@ async def health_check() -> JSONResponse:
     if parse_ok and governor_ok:
         content["admission"] = {"governor": governor_value, "parse": parse_value}
     else:
-        container.logger().warning("Admission stats failed: %s", governor_value if not governor_ok else parse_value)
+        log_failure(
+            container.logger(), "parsing.health.admission_unavailable",
+            governor_value if not governor_ok else parse_value, level=logging.WARNING, include_error_text=False,
+        )
         content["admission"] = {"error": "unavailable"}
     # Table summaries, image descriptions and VLM OCR call models through this process's gateway.
     ok, value = results["gateway"]
@@ -555,7 +559,7 @@ async def health_check() -> JSONResponse:
         content.update(value)
     else:
         # Logged, not returned: exception text does not belong in /health.
-        container.logger().warning("LLM gateway stats failed: %s", value)
+        log_failure(container.logger(), "parsing.health.gateway_stats_unavailable", value, level=logging.WARNING, include_error_text=False)
         content["llm_gateway"] = {"error": "unavailable"}
     return JSONResponse(content=content)
 

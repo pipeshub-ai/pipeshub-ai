@@ -1,11 +1,16 @@
 """Unit tests for app.parsing_main — Parsing service FastAPI entrypoint."""
 
 import json
+import logging
+import threading
 from collections.abc import Iterator
 from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
+
+from tests.support.eventually import until
+from tests.support.log_capture import failure_line
 
 
 @pytest.fixture(autouse=True)
@@ -19,7 +24,7 @@ def _no_fleet_redis(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class TestHealthCheck:
-    async def test_governor_stats_failure_is_not_echoed(self) -> None:
+    async def test_governor_stats_failure_is_not_echoed(self, caplog: pytest.LogCaptureFixture) -> None:
         """Still healthy; the exception goes to the log and the payload says only that stats are unavailable."""
         from app.parsing_main import app as parsing_main_app
         from app.parsing_main import health_check
@@ -36,7 +41,9 @@ class TestHealthCheck:
             patch.object(parsing_main_app.state, "parser_registry", mock_registry, create=True),
             patch.object(parsing_main_app.state, "governor", mock_governor, create=True),
             patch("app.parsing_main.container") as mock_container,
+            caplog.at_level(logging.WARNING),
         ):
+            mock_container.logger.return_value = logging.getLogger("parsing_health_test")
             result = await health_check()
 
         assert result.status_code == 200
@@ -51,8 +58,9 @@ class TestHealthCheck:
             "status", "service", "formats", "resource_governor", "llm_gateway", "llm_wire_hooks", "cpu", "lanes", "admission", "load",
         }
         assert "SENTINEL" not in result.body.decode()
-        mock_container.logger.return_value.warning.assert_called_once_with(
-            "Resource governor stats failed: %s", error
+        failure_line(
+            caplog.records, "parsing.health.governor_stats_unavailable", "internal", logging.WARNING,
+            "SENTINEL", "/sys/fs/cgroup",
         )
 
     async def test_lane_stats_run_off_the_event_loop(self) -> None:
@@ -220,13 +228,15 @@ class TestLiveness:
         return registry
 
     @staticmethod
-    def _stuck_governor(lock, calls: list[str]) -> MagicMock:
+    def _stuck_governor(lock, calls: list[str], entered: "threading.Event | None" = None) -> MagicMock:
         """A governor whose admission read waits on ``lock`` (the real one takes its state lock there)."""
         governor = MagicMock()
         governor.fleet_ceilings.heavy = 6
 
         def admission_explain() -> dict:
             calls.append("admission_explain")
+            if entered is not None:
+                entered.set()  # the section is now running, about to wait on the lock
             if not lock.acquire(timeout=8):  # bounded, so a loop that waits here fails an assertion, not the suite
                 return {}
             lock.release()
@@ -262,7 +272,10 @@ class TestLiveness:
             ):
                 async with self._client() as client:
                     deep = asyncio.ensure_future(client.get("/health"))
-                    await asyncio.sleep(0.2)
+                    # Both health threads are taken, so no section can start: the deep call is in flight once its sections are queued.
+                    from app import parsing_main
+
+                    assert await until(lambda: "governor_admission" in parsing_main._PENDING_HEALTH_SECTIONS), "the deep call never queued its sections"
                     live = await asyncio.wait_for(client.get("/health/live"), 5)  # a hang guard, not a speed claim
                     assert live.status_code == 200
                     assert live.json() == {"status": "alive"}
@@ -292,7 +305,8 @@ class TestLiveness:
         state_lock = threading.Lock()
         state_lock.acquire()
         calls: list[str] = []
-        governor = self._stuck_governor(state_lock, calls)
+        entered = threading.Event()
+        governor = self._stuck_governor(state_lock, calls, entered)
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
@@ -326,13 +340,12 @@ class TestLiveness:
                 assert server.started, "the test server did not start"
                 for caller in callers:
                     caller.start()
-                time.sleep(0.1)
+                assert entered.wait(30), "no deep call reached the held section"
                 lives = []
                 for _ in range(5):
                     reply = httpx.get(f"{base}/health/live", timeout=60)
                     # How many deep calls had finished when this live answer arrived (none, while the lock holds them).
                     lives.append((len(deep), reply.status_code, reply.json()))
-                    time.sleep(0.2)
                 for caller in callers:
                     caller.join(30)
                 assert [(code, body) for _, code, body in lives] == [(200, {"status": "alive"})] * 5
@@ -383,20 +396,32 @@ class TestLiveness:
         state_lock = threading.Lock()
         state_lock.acquire()
         calls: list[str] = []
-        governor = self._stuck_governor(state_lock, calls)
+        entered = threading.Event()
+        governor = self._stuck_governor(state_lock, calls, entered)
+        waits: list[float | None] = []
+        real_wait = asyncio.wait
+
+        async def recording_wait(fs: object, **kwargs: object) -> object:
+            waits.append(kwargs.get("timeout"))  # type: ignore[arg-type]
+            return await real_wait(fs, **kwargs)  # type: ignore[arg-type]
+
         try:
             with (
                 patch.object(parsing_main_app.state, "parser_registry", self._registry(), create=True),
                 patch.object(parsing_main_app.state, "governor", governor, create=True),
                 patch("app.parsing_main.lanes_health", return_value={"mode": "off"}),
                 patch("app.parsing_main.container"),
+                patch("app.parsing_main.asyncio.wait", recording_wait),
             ):
                 async with self._client() as client:
                     first = asyncio.ensure_future(client.get("/health"))
-                    await asyncio.sleep(0.1)
+                    assert await until(entered.is_set), "the deep call never reached the held section"
                     live = await client.get("/health/live")
                     still_waiting = not first.done()  # live answered while the deep call was still in its section wait
                     response = await first  # answered with the lock still held: the call is bounded by its section deadline
+                    # The deadline is the code's own, not the host's: the one wait for the sections used the section deadline,
+                    # and that deadline is below the startup probe's 5 s timeout.
+                    assert waits == [parsing_main._health_deadline_seconds()] and waits[0] < 5.0, waits
                     assert state_lock.locked()
                     body = response.json()
                     assert response.status_code == 200
@@ -413,10 +438,7 @@ class TestLiveness:
                     assert calls == ["admission_explain"], "a pending section was submitted again"
 
                     state_lock.release()
-                    for _ in range(100):
-                        if not parsing_main._PENDING_HEALTH_SECTIONS:
-                            break
-                        await asyncio.sleep(0.05)
+                    assert await until(lambda: not parsing_main._PENDING_HEALTH_SECTIONS), "the held section never finished"
                     final = (await client.get("/health")).json()
                     assert final["admission"]["governor"] == {"pools": "explained"}
                     assert final["resource_governor"] == {"heavy": 6}

@@ -98,6 +98,18 @@ class KindSmokeProfileTest(unittest.TestCase):
         self.assertNotIn("image.pullPolicy=IfNotPresent", args)
 
 
+    def test_the_parsing_liveness_step_asks_the_route_and_waits_out_the_probe_window(self) -> None:
+        """A route that 404s keeps the old probe result until failureThreshold periods pass, so a fixed short wait can
+        report success on a broken route: the step asks the route itself and derives its wait from the probe."""
+        text = SCRIPT.read_text()
+        step = text[text.index("parsing_liveness() {"):text.index('if [[ "$VARIANT" == "neo4j-kafka" ]]; then parsing_liveness')]
+        self.assertIn("kubectl exec", step)
+        self.assertIn("/health/live", step.split("kubectl exec", 1)[1])
+        self.assertIn("failureThreshold", step)
+        self.assertIn("periodSeconds", step)
+        self.assertIn("(threshold + 1) * period", step)
+        self.assertNotRegex(step, r"sleep\s+\d+\b")
+
 
 if __name__ == "__main__":
     unittest.main()
