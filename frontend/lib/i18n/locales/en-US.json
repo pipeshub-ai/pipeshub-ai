@@ -2706,16 +2706,16 @@
       },
       "seeWhatsInEnterprise": "See what's in Enterprise",
       "sidebarCard": {
-        "title": "Pro and Enterprise",
+        "title": "Business and Enterprise",
         "body": "Permission sync, SAML sign-in, multi-tenancy, audit logs and more.",
         "action": "See plans",
         "dismiss": "Hide the plans card",
-        "bodyPro": "You're on Pro. Enterprise Edition adds multi-tenancy, SCIM provisioning, audit logs and more."
+        "bodyPro": "You're on Business. Enterprise Edition adds multi-tenancy, SCIM provisioning, audit logs and more."
       },
       "overview": {
         "currentEdition": "Your plan: {{plan}}",
         "title": "Plans",
-        "subtitle": "Community Edition is free. Pro adds permission sync and SAML sign-in, and you buy it online. Enterprise Edition adds the rest of this page, set up with our team.",
+        "subtitle": "Community Edition is free. Business adds permission sync and SAML sign-in, and you buy it online. Enterprise Edition adds the rest of this page, set up with our team.",
         "seePreview": "Preview",
         "seePreviewLabel": "Preview {{name}}",
         "plans": {
@@ -2733,17 +2733,17 @@
             "current": "Your current plan"
           },
           "pro": {
-            "name": "Pro",
+            "name": "Business",
             "summary": "For teams whose search must respect who can see what. Bought online, billed monthly or yearly.",
             "lead": "Everything in Community, plus:",
-            "buy": "Buy Pro",
+            "buy": "Buy Business",
             "manage": "Manage license",
             "current": "Your current plan"
           },
           "enterprise": {
             "name": "Enterprise Edition",
             "summary": "For larger organizations. Pricing on request.",
-            "lead": "Everything in Pro, plus:",
+            "lead": "Everything in Business, plus:",
             "seeAll": "See all features"
           }
         },
@@ -2751,7 +2751,7 @@
           "title": "Compare editions",
           "feature": "Feature",
           "community": "Community",
-          "pro": "Pro",
+          "pro": "Business",
           "enterprise": "Enterprise",
           "pricing": "Pricing on request",
           "proPricing": "Bought online",
@@ -2773,11 +2773,11 @@
             "answer": "Yes. It stays open source and free."
           },
           "proVsEnterprise": {
-            "question": "What's the difference between Pro and Enterprise Edition?",
-            "answer": "Pro is a license key you buy online for this installation. It turns on permission sync and SAML sign-in. Enterprise Edition is a separate build our team sets up with you: everything in Pro, plus the rest of this page."
+            "question": "What's the difference between Business and Enterprise Edition?",
+            "answer": "Business is a license key you buy online for this installation. It turns on permission sync and SAML sign-in. Enterprise Edition is a separate build our team sets up with you: everything in Business, plus the rest of this page."
           },
           "getPro": {
-            "question": "How do I get Pro?",
+            "question": "How do I get Business?",
             "answer": "On the {{license}} page: buy it by card, start a free 14-day trial, or get a free development key for testing."
           },
           "preview": {
@@ -4000,8 +4000,8 @@
       },
       "edition": {
         "title": "Plan",
-        "description": "Open source and self-hosted. Pro adds permission sync and SAML sign-in; Enterprise Edition adds multi-tenancy, SCIM provisioning, audit logs and more.",
-        "descriptionPro": "Pro includes permission sync and SAML sign-in; the {{license}} page shows what this installation's key covers. Enterprise Edition adds multi-tenancy, SCIM provisioning, audit logs and more."
+        "description": "Open source and self-hosted. Business adds permission sync and SAML sign-in; Enterprise Edition adds multi-tenancy, SCIM provisioning, audit logs and more.",
+        "descriptionPro": "Business includes permission sync and SAML sign-in; the {{license}} page shows what this installation's key covers. Enterprise Edition adds multi-tenancy, SCIM provisioning, audit logs and more."
       }
     },
     "mcpAccess": {
@@ -6815,7 +6815,7 @@
     },
     "license": {
       "title": "License",
-      "subtitle": "Install the Pro license key for this installation and see what it covers.",
+      "subtitle": "Install the Business license key for this installation and see what it covers.",
       "loadFailed": "Couldn't load the license status. Refresh the page to try again.",
       "upgradeGrace": "This installation copies access from its sources, which needs a license key. Permission sync stays on until {{date}}. To keep it on, install a key that includes permission sync and is still in force on that date.",
       "permissionSyncOff": "Permission sync is off. Company-wide connectors that copy access from their source are limited to the person who created them. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source.",
@@ -6829,9 +6829,9 @@
         "none": "No license key"
       },
       "type": {
-        "trial": "Pro trial",
-        "pro": "Pro",
-        "development": "Pro development key"
+        "trial": "Business trial",
+        "pro": "Business",
+        "development": "Business development key"
       },
       "notForProduction": "Not for production",
       "unlimitedSeats": "Unlimited",
@@ -6859,6 +6859,7 @@
       },
       "errors": {
         "badSignature": "This key's signature doesn't match. The file may have been changed after it was issued, or it wasn't issued by PipesHub. Paste the file exactly as you received it.",
+        "addressRequired": "This key doesn't name the web address it's for. Ask PipesHub for a key issued for the address your users open.",
         "wrongAddress": "This key is for a different web address. A key works only on the address your users open, set as FRONTEND_PUBLIC_URL. Ask for a key issued for this installation's address.",
         "wrongInstall": "This key was issued for a different installation. A key works only on the installation that got it.",
         "expired": "This key has already ended. Get a new key and install it.",
@@ -6870,8 +6871,8 @@
       "keyLacksPermissionSync": "This key does not include permission sync. Company-wide connectors that copy access from their source are limited to the person who created them. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source.",
       "needMoreTime": "Need more time? Email <mail>{{email}}</mail>.",
       "procurement": {
-        "trialTitle": "Free 14-day Pro trial",
-        "trialDescription": "Try Pro, including permission sync and SAML sign-in, for up to 100 users. No card needed. We email you a code to confirm your address.",
+        "trialTitle": "Free 14-day Business trial",
+        "trialDescription": "Try Business, including permission sync and SAML sign-in, for up to 100 users. No card needed. We email you a code to confirm your address.",
         "startTrial": "Start 14-day trial",
         "emailLabel": "Work email",
         "sendCode": "Send code",
@@ -6880,8 +6881,8 @@
         "verify": "Verify and install",
         "cancel": "Cancel",
         "trialInstalled": "Trial key installed",
-        "buyTitle": "Buy Pro",
-        "buyDescription": "Pro turns on permission sync and SAML sign-in. Billed monthly or yearly by card, through Stripe. We email you a code to confirm your address first. The key is installed here when you come back from paying, and renewed automatically while the subscription runs.",
+        "buyTitle": "Buy Business",
+        "buyDescription": "Business turns on permission sync and SAML sign-in. Billed monthly or yearly by card, through Stripe. We email you a code to confirm your address first. The key is installed here when you come back from paying, and renewed automatically while the subscription runs.",
         "buy": "Buy",
         "seatsLabel": "Number of users",
         "billingEmailLabel": "Email for the receipt and the key",
@@ -6895,7 +6896,7 @@
         "planAnnual": "Yearly",
         "planMonthly": "Monthly",
         "continue": "Continue",
-        "devTitle": "Free Pro development key",
+        "devTitle": "Free Business development key",
         "devDescription": "For development and testing: up to 10 users for a year, not for production use. We email you a code to confirm your address. Get it again from the same address to renew it for another year.",
         "getDevKey": "Get a free development key",
         "devInstalled": "Development key installed",
@@ -6914,7 +6915,7 @@
         "manageSubscription": "Manage subscription",
         "subscriptionLoadFailed": "Couldn't read the subscription. The key here keeps working; try again later.",
         "errors": {
-          "domain_used": "Your company has already had a trial. Buy Pro, or contact PipesHub if you need more time.",
+          "domain_used": "Your company has already had a trial. Buy Business, or contact PipesHub if you need more time.",
           "email_used": "This email address has already had a trial.",
           "install_used": "This installation has already had a trial.",
           "install_licensed": "This installation already has a license key, so it can't start a trial.",

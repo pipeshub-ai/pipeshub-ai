@@ -14,8 +14,8 @@ export interface EnterpriseOverviewItem {
    */
   inCommunity?: boolean;
   /**
-   * Pro has it too: a license key bought online turns it on in this build. Otherwise only the
-   * Enterprise Edition has it, and Pro has what Community has.
+   * Business has it too: a license key bought online turns it on in this build. Otherwise only the
+   * Enterprise Edition has it, and Business has what Community has.
    */
   inPro?: boolean;
 }
@@ -37,7 +37,7 @@ const fromFeature = (
   ...extra,
 });
 
-/** Everything in the Enterprise Edition, Pro's features among it, grouped by what an admin is trying to do. */
+/** Everything in the Enterprise Edition, Business's features among it, grouped by what an admin is trying to do. */
 export const ENTERPRISE_OVERVIEW_GROUPS: EnterpriseOverviewGroup[] = [
   {
     key: 'scale',
@@ -74,7 +74,7 @@ export const ENTERPRISE_OVERVIEW_GROUPS: EnterpriseOverviewGroup[] = [
 
 export const ENTERPRISE_OVERVIEW_ITEMS = ENTERPRISE_OVERVIEW_GROUPS.flatMap((group) => group.items);
 
-/** What Pro adds to Community, on its plan card. */
+/** What Business adds to Community, on its plan card. */
 export const PRO_PLAN_ITEMS = ENTERPRISE_OVERVIEW_ITEMS.filter((item) => item.inPro);
 
 /** What the Community Edition already has, on its plan card: `workspace.enterprise.overview.plans.community.items.<key>`. */
