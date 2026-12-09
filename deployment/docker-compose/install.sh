@@ -1086,6 +1086,8 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
     # The app sends this key to that URL alone; .env is 0600. Without --model-key-file the saved key stays.
     ai_mode_set_env PIPESHUB_LOCAL_LLM_URL "$url"
     [[ -n "$CLI_MODEL_KEY" ]] && ai_mode_set_env LOCAL_LLM_API_KEY "$CLI_MODEL_KEY"
+    # The embedder still runs here on the CPU; the model server is on another machine, so it takes no core of this one.
+    [[ "$mode" == cpu ]] && cpu_embedder_for_new_install "${1:-true}" "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)" 0
     local root="${url%/}"; root="${root%/v1}"
     if curl -fsS --max-time 5 "${root}/health" >/dev/null 2>&1; then
       success "The model server at ${url} answers its health check"

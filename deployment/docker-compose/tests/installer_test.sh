@@ -2949,6 +2949,24 @@ ROWS
   check_exact "a later run keeps the new install's embedder runtime" \
     "$(grep -c '^EMBEDDING_SERVER_RUNTIME=openvino$' "$work/.env")" "1"
 )
+# The same on a new install whose model server is on another machine (--model-url): the embedder still runs here, and
+# every core but the reranker's is its own.
+(
+  work="$TMP_ROOT/ai-mode-new-remote"; mkdir -p "$work/bin"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\nexit 7\n' >"$work/bin/curl"; chmod +x "$work/bin/curl"  # no request leaves the test
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$work/bin:$PATH"
+  printf 'remote-key\n' >"$work/model.key"
+  (cd "$work" && bash ./install.sh --ai-mode cpu --model-url http://10.1.2.3:18080/v1 --model-key-file model.key --yes \
+    --print-env-only >/dev/null 2>&1) && pass "--ai-mode cpu --model-url on a new install exits 0" || fail "--ai-mode cpu --model-url on a new install exits 0"
+  env_text="$(cat "$work/.env" 2>/dev/null)"
+  check "--ai-mode cpu --model-url on a new install runs the embedder on OpenVINO" "$env_text" "EMBEDDING_SERVER_RUNTIME=openvino"
+  check "--ai-mode cpu --model-url on a new install caps the embedder window at 384" "$env_text" "EMBEDDING_SERVER_MAX_SEQ_LENGTH=384"
+  cores="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)"
+  check_exact "--ai-mode cpu --model-url on a new install reserves no core for the remote model server" \
+    "$(grep '^EMBEDDING_SERVER_THREADS=' "$work/.env" | tail -1 | cut -d= -f2-)" "$(( cores - 4 > 2 ? cores - 4 : 2 ))"
+)
 # The embedder's threads leave the same-host model server's threads and the reranker's free, so a chat turn is not
 # slowed by indexing; never under 2 (the torch default); an explicit value is kept.
 (
@@ -3061,6 +3079,8 @@ for r in json.load(open(sys.argv[1], encoding="utf-8"))["cases"]: print(("1" if 
   env_text="$(cat "$work/.env")"
   check "--model-url points the app at the remote server" "$env_text" "PIPESHUB_LOCAL_LLM_URL=http://10.1.2.3:18080/v1"
   check "--model-key-file's key is what the app sends" "$env_text" "LOCAL_LLM_API_KEY=${secret}"
+  check_exact "an existing install's embedder runtime is left as it is with --model-url" \
+    "$(grep -c '^EMBEDDING_SERVER_RUNTIME=' "$work/.env")" "0"
   # The key validated is the key saved: the file is read once. A head that fails any second read of it stands in for a
   # file moved while the installer waits.
   real_head="$(command -v head)"; mkdir -p "$work/once"
