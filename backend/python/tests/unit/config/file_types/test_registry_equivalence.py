@@ -163,6 +163,8 @@ def test_the_node_table_is_main_s_without_the_upper_case_duplicates() -> None:
         "log": "text/x-log", "cfg": "text/x-cfg", "docm": "application/vnd.ms-word.document.macroEnabled.12",
         "dotx": _TEMPLATE_MIMES[0], "potx": _TEMPLATE_MIMES[1],
         "xlsm": "application/vnd.ms-excel.sheet.macroEnabled.12", "pptm": _PPTM_MIME, "markdown": "text/markdown",
+        # A coding engine's .patch/.diff output is stored as text: refused, the upload used to end the run.
+        "patch": "text/plain", "diff": "text/plain",
     }
     assert file_types.node_upload_table() == dict(sorted({**main, **added}.items()))
     dropped = {k for k in _MAIN["node_extension_to_mime"] if k != k.lower()}
