@@ -129,6 +129,7 @@ from app.modules.agents.capability_summary import (
 from app.modules.agents.knowledge_scope import (
     NO_KB_SELECTED_FILTER,
     admit_caller_project_collections,
+    hide_gone_nodes,
     hide_limited_names,
     hide_names_the_viewer_cannot_open,
     keep_hidden_titles,
@@ -1812,6 +1813,7 @@ async def get_agent(request: Request, agent_id: str) -> JSONResponse:
             services["graph_provider"], [agent.get("knowledge") or []], user_context["userId"], org_key,
             is_admin=is_request_admin(request),
         )
+        await hide_gone_nodes(services["graph_provider"], [agent.get("knowledge") or []], org_key, services["logger"])
         agent["skills"] = await _skills_as_the_caller_may_see_them(
             agent.get("skills") or [], user_doc["_key"], services["graph_provider"],
         )
@@ -2616,6 +2618,12 @@ async def get_agents(
             user_context["userId"],
             org_key,
             is_admin=is_request_admin(request),
+        )
+        await hide_gone_nodes(
+            services["graph_provider"],
+            [agent.get("knowledge") or [] for agent in agents if isinstance(agent, dict)],
+            org_key,
+            services["logger"],
         )
 
         creator_keys = {

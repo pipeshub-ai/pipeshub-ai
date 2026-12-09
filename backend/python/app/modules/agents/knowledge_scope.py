@@ -518,6 +518,69 @@ async def keep_hidden_titles(
         incoming[cid]["filters"] = {**filters, "nodes": nodes}
 
 
+async def hide_gone_nodes(
+    graph_provider: IGraphDBProvider, knowledge_lists: Iterable[list[object]], org_id: str, logger: Logger,
+) -> None:
+    """Leave out, in place, the folders and files a source is limited to that are in the trash or no longer exist, and the
+    record groups deleted at their source, with their saved titles. A source whose every node is gone is left out whole:
+    shown with an empty limit, it would read as the whole source. Only the answer changes, never the saved agent, so a node
+    restored from the trash comes back. When the nodes cannot be read, every source is shown as it is."""
+    lists = [ks for ks in knowledge_lists if ks]
+    limits = []
+    for ks in lists:
+        source_ids = {str(k.get("connectorId")).strip() for k in ks if isinstance(k, dict) and k.get("connectorId")}
+        limits += [(k, limit) for k in ks if isinstance(k, dict) and (limit := _narrowed_to(k, source_ids))]
+    record_ids = list(dict.fromkeys(i for _, limit in limits for i in limit["records"]))
+    group_ids = list(dict.fromkeys(i for _, limit in limits for i in limit["recordGroups"]))
+    if not record_ids and not group_ids:
+        return
+    try:
+        live = await graph_provider.get_records_by_record_ids(record_ids, org_id, raise_on_error=True) if record_ids else []
+        groups = await graph_provider.get_nodes_by_field_in(
+            CollectionNames.RECORD_GROUPS.value, "id", group_ids, raise_on_error=True,
+        ) if group_ids else []
+    except Exception as e:
+        error_class.log_failure(logger, "agent.route.failed", e, op="read_scope_nodes", include_error_text=False)
+        return
+    live_ids = {str(r.get("id") or r.get("_key")) for r in live or [] if isinstance(r, dict)}
+    # A record group that is not found is left in: older agents list their collection there.
+    gone = {i for i in record_ids if i not in live_ids} | {
+        str(g.get("id") or g.get("_key")) for g in groups or [] if isinstance(g, dict) and g.get("isDeletedAtSource") is True
+    }
+    if not gone:
+        return
+    changed = {id(k) for k, limit in limits if gone.intersection(limit["records"] + limit["recordGroups"])}
+    for ks in lists:
+        source_ids = {str(k.get("connectorId")).strip() for k in ks if isinstance(k, dict) and k.get("connectorId")}
+        kept: list[object] = []
+        for k in ks:
+            if isinstance(k, dict) and id(k) in changed:
+                for key in ("filters", "filtersParsed"):
+                    if key in k:
+                        k[key] = _without_ids(k[key], gone)
+                if _narrowed_to(k, source_ids) is None:
+                    continue
+            kept.append(k)
+        ks[:] = kept
+
+
+def _without_ids(filters: object, gone: set[str]) -> object:
+    """``filters`` without the ``gone`` ids in its limit and saved nodes, as a JSON string when it came as one."""
+    parsed = filters
+    if isinstance(filters, str):
+        try:
+            parsed = json.loads(filters)
+        except ValueError:
+            return filters
+    if not isinstance(parsed, dict):
+        return filters
+    out = dict(parsed)
+    for key in (*_NARROWING_KEYS, "nodes"):
+        if isinstance(out.get(key), list):
+            out[key] = [v for v in out[key] if (v.get("id") if isinstance(v, dict) else v) not in gone]
+    return json.dumps(out) if isinstance(filters, str) else out
+
+
 def _without_titles(filters: object) -> object:
     """``filters`` with the ``name`` of each saved node (``nodes[].name``) left out, as a JSON string when it came as one. A
     value that is not such an object is returned as it is: an unreadable limit must stay unreadable, never become no limit."""
@@ -541,6 +604,7 @@ __all__ = [
     "AgentScope",
     "UnreadableSourceLimitError",
     "admit_caller_project_collections",
+    "hide_gone_nodes",
     "hide_names_the_viewer_cannot_open",
     "keep_hidden_titles",
     "project_files_knowledge",

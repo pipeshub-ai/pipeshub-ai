@@ -2447,7 +2447,7 @@ class EventProcessor:
         current_collection: str | None,
     ) -> bool:
         return (
-            # A twin moved to the trash meanwhile is losing its vectors.
+            # A twin moved to the trash meanwhile is headed for the purge, which takes its vectors.
             is_live_record(twin)
             and twin.get("md5Checksum") == md5_checksum
             and (twin.get("orgId") or "") == (doc.get("orgId") or "")

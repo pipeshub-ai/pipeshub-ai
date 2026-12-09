@@ -29,6 +29,8 @@ from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.graph_db.taxonomy import TAXONOMY_EDGE_COLLECTIONS
 
+pytestmark = pytest.mark.usefixtures("hard_delete_by_default")  # these cover the hard delete
+
 ORG_A = "org-A"
 ORG_B = "org-B"
 RECORD_ID = "rec-1"

@@ -774,6 +774,9 @@ class EventReconciler:
             await c._fetch_and_sync_folders_for_owner(owner, [mark.id])
         else:
             await self._reread_known_folder(owner, entry, existing, ds, mark=mark)
+            if existing.is_deleted:
+                # Restored from the trash: its children were trashed with it and come back with a walk of it.
+                await c._fetch_and_sync_folders_for_owner(owner, [mark.id])
         if mark.shared_with:
             await self._link_shared_with(mark, entry)
 

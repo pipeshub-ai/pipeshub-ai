@@ -2044,7 +2044,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # Every record of the project is in a chunk; following PARENT_CHILD would also take
             # stories in other, still-synced projects stored under one of its epics.
             result = await self.data_entities_processor.on_records_deleted_cascade(
-                chunk, self.connector_id, cascade_children=False,
+                chunk, self.connector_id, cascade_children=False, include_trashed_roots=True,
             )
             if not isinstance(result, dict) or not result.get("success", True) or result.get("failed_count"):
                 self.logger.warning("Could not delete the records of project %s; retrying next sync: %s", project_key, result)
@@ -4687,7 +4687,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # PARENT_CHILD or ATTACHMENT edges, so only the files themselves are deleted.
             if delete_ids:
                 result = await self.data_entities_processor.on_records_deleted_cascade(
-                    delete_ids, self.connector_id, cascade_children=False,
+                    delete_ids, self.connector_id, cascade_children=False, include_trashed_roots=True,
                 )
                 if not isinstance(result, dict) or not result.get("success", True) or result.get("failed_count"):
                     # A stale restricted comment left behind would still be read by its old audience: this batch is not

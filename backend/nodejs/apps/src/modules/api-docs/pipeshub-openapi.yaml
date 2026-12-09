@@ -12041,13 +12041,6 @@ components:
           type: integer
           format: int64
           nullable: true
-        softDeleted:
-          type: boolean
-          description: True when the record went to the trash instead of being removed
-        batchId:
-          type: string
-          nullable: true
-          description: The delete batch; restoring any record in it restores all of it
         vectorCleanupPending:
           type: boolean
           description: The record is deleted, but removing its embeddings is still owed
@@ -23470,7 +23463,7 @@ components:
             - ENABLE_PROJECTS: Organize conversations, files and instructions into project workspaces (default: false)
             - ENABLE_CHAT_COMPARE: Let users send one question to two models and choose the better answer (default: false)
             - ENABLE_SKILLS: Allow users to create, import and manage Skills (SKILL.md packages) and let agents load them (default: true)
-            - ENABLE_SOFT_DELETE: Move deleted records to the trash instead of removing them at once (default: false)
+            - ENABLE_SOFT_DELETE: Move records a connector sync finds deleted at the source to the trash instead of removing them at once; deleting from a collection is always permanent (default: true)
             - ENABLE_USER_CONTEXT: Include the current user's name, email, and organization in default assistant / Universal Agent system prompts (default: true)
             - ENABLE_NAMED_ENTITY_EXTRACTION: Extract typed named entities while indexing (default: false; always on when the deployment sets HIGH_ACCURACY_MODE=true)
             - KNOWLEDGE_GRAPH_TOOLS (advanced): Agents get the knowledge-graph entity tools and the guidance for them (default: true)
@@ -51327,14 +51320,9 @@ paths:
         - Associated storage file
         - Indexed content and embeddings
 
-        **Trash:** With "Move Deleted Records to the Trash" on in Labs, the record
-        goes to the trash instead: it disappears from search, chat and lists at once,
-        its embeddings are removed, and the record and its file stay until the scheduled
-        purge. The response then carries `softDeleted: true` and the `batchId`, and the
-        record can be brought back with `POST /knowledgeBase/record/{recordId}/restore`.
-        With the setting off, the delete is immediate and cannot be undone.
-        A folder sent to the trash this way goes alone: the records inside it stay live and
-        readable. `DELETE /knowledgeBase/{kbId}/folder/{folderId}` trashes a folder with its
+        The delete is immediate and cannot be undone; a collection has no trash.
+        A folder deleted this way goes alone: the records inside it stay live and
+        readable. `DELETE /knowledgeBase/{kbId}/folder/{folderId}` deletes a folder with its
         contents.
       operationId: deleteRecord
       x-pipeshub-sdk: true
@@ -51415,11 +51403,8 @@ paths:
         - Knowledge Base
       summary: Restore a deleted record
       description: |
-        Bring a record back from the trash, together with everything deleted in the
-        same action: a folder comes back with its contents, a file with its
-        attachments, a multi-select delete with every item it removed.
-
-        Needs "Move Deleted Records to the Trash" on in Labs.
+        Deleting from a collection is permanent, so there is nothing to restore: this
+        always answers `403`. Kept so existing clients get a clear answer.
 
         **Required permission:** the role the delete needed. A single file needs
         OWNER, WRITER or FILEORGANIZER on its collection; a folder or several items
@@ -51473,11 +51458,10 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Not allowed. The message says why and what to do: restoring is turned off
-            in Labs (ask an admin to turn on "Move Deleted Records to the Trash"), the
-            caller lacks edit access to the collection (ask its owner), the record comes
-            from a connected app (restore it in that app; it returns at the next sync),
-            or the OAuth token is missing the kb:delete scope.
+            Always: deleting from a collection is permanent, so deleted items can't be
+            restored. A record from a connected app returns at the next sync once its
+            source has it again. Also answered when the OAuth token is missing the
+            kb:delete scope.
           content:
             application/json:
               schema:
@@ -51535,8 +51519,8 @@ paths:
         `POST /knowledgeBase/record/{recordId}/restore` restores it, with everything
         deleted along with it; ids from one delete are restored once. Every id gets its
         own outcome in `results`, so one refusal does not hold the others back, and the
-        answer is 200 whatever the outcomes: with the trash turned off in Labs every id is
-        refused with `code: 403` inside a 200. An id listed twice is answered once. Body
+        answer is 200 whatever the outcomes. Deleting from a collection is permanent, so
+        every id is refused with `code: 403` inside a 200. An id listed twice is answered once. Body
         fields other than `recordIds` are ignored.
       operationId: restoreRecords
       x-pipeshub-sdk: true
@@ -51625,7 +51609,8 @@ paths:
         goes to the trash alone (`itemCount` 1): the records inside it stay live.
         Restore an item with `POST /knowledgeBase/record/{recordId}/restore`, using its `id`.
 
-        Needs "Move Deleted Records to the Trash" on in Labs.
+        Deleting from a collection is permanent, so this always answers `403`. Kept so
+        existing clients get a clear answer.
 
         **Who sees what:** the list holds what the caller may restore. OWNER and
         WRITER see every item; FILEORGANIZER sees single files only; other roles are
@@ -51718,10 +51703,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Not allowed. The message says why and what to do: the trash is turned off
-            in Labs (ask an admin to turn on "Move Deleted Records to the Trash"), the
-            caller lacks edit access to the collection (ask its owner), or the OAuth
-            token is missing the kb:delete scope.
+            Always: deleting from a collection is permanent, so a collection has no
+            deleted items to list. Also answered when the OAuth token is missing the
+            kb:delete scope.
           content:
             application/json:
               schema:
@@ -52502,11 +52486,7 @@ paths:
 
         **Cascade delete:**
 
-        All subfolders and records within are deleted for good, unless "Move Deleted Records
-        to the Trash" (Labs flag `ENABLE_SOFT_DELETE`) is on: then they all go to the trash and
-        can be brought back with `POST /knowledgeBase/record/{folderId}/restore`. The response
-        is the same in both cases. Known gap: while in the trash, the folder is still listed
-        in `folders` by `GET /knowledgeBase/{kbId}`, although its records answer `404`.
+        All subfolders and records within are deleted for good; this cannot be undone.
 
         **Request:** `kbId` and `folderId` are only checked to be non-empty; any query string
         or body is ignored.
@@ -87462,7 +87442,7 @@ paths:
         - ENABLE_USER_CONTEXT: Include user name, email, and organization in default assistant / Universal Agent system prompts (default: true)
         - ENABLE_PROJECTS: Enable Projects — project workspaces for conversations, files and instructions (default: false)
         - ENABLE_CHAT_COMPARE: Compare models in chat — one question answered by two models side by side (default: false)
-        - ENABLE_SOFT_DELETE: Move deleted records to the trash instead of removing them at once (default: false)
+        - ENABLE_SOFT_DELETE: Move records a connector sync finds deleted at the source to the trash instead of removing them at once; deleting from a collection is always permanent (default: true)
         - ENABLE_AGENT_HARNESS: Use the durable agent harness for new chats (default: true since DUR3)
         - ENABLE_NAMED_ENTITY_EXTRACTION: Extract typed named entities while indexing (default: false; always on when the deployment sets HIGH_ACCURACY_MODE=true)
         - KNOWLEDGE_GRAPH_TOOLS: Agents get the knowledge-graph entity tools and the guidance for them (default: true)
