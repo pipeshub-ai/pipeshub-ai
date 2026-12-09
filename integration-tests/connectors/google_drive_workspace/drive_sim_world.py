@@ -373,8 +373,10 @@ class DriveWorld:
                 "MATCH (r:Record {connectorId: $c}) RETURN r.id AS id, r.externalRecordId AS externalRecordId, "
                 "r.recordName AS recordName, r.isDeleted AS isDeleted, r.indexingStatus AS indexingStatus, "
                 "r.mimeType AS mimeType, r.recordType AS recordType", params)
-        return [r for r in rows or [] if not r.get("isDeleted")
-                and not str(r.get("externalRecordId") or "").startswith(DRIVE_ROOT_PREFIX)]
+        rows = [r for r in rows or [] if not str(r.get("externalRecordId") or "").startswith(DRIVE_ROOT_PREFIX)]
+        # Kept for the comparison: a deleted record the hub still lists must read as STALE, not vanish.
+        self._ext_of_all = {r["id"]: r["externalRecordId"] for r in rows}
+        return [r for r in rows if not r.get("isDeleted")]
 
     def kh_listing(self, user: SecondUser) -> set[str]:
         """The record ids (records and folders) the knowledge hub lists for ``user`` in this connector."""
@@ -461,7 +463,7 @@ class DriveWorld:
         by_ext: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for r in records:
             by_ext[r["externalRecordId"]].append(r)
-        ext_of = {r["id"]: r["externalRecordId"] for r in records}
+        ext_of = self._ext_of_all
         problems = [Difference("DUPLICATE", "-", ext, {"records": len(rs)}) for ext, rs in by_ext.items() if len(rs) > 1]
         everything_must = set().union(*must.values()) if must else set()
         problems += [Difference("MISSING", "-", ext) for ext in sorted(everything_must - set(by_ext))]

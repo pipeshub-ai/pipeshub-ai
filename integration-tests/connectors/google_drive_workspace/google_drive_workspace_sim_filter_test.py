@@ -70,7 +70,10 @@ def _other_drive_shared_directly(w: DriveWorld, kept: str) -> Callable[[Differen
 
     def allow(p: Difference) -> bool:
         meta = w._meta.get(p.item, {})
-        return p.kind == "STALE" and bool(meta.get("driveId")) and meta.get("driveId") != kept
+        if p.kind != "STALE" or not meta.get("driveId") or meta.get("driveId") == kept:
+            return False
+        via = set(w.sim.explain(p.person, [p.item]).get(p.item, {}).get("via") or [])
+        return bool(via & {"user", "group", "nested-group"}) and "drive-member" not in via
 
     return allow
 
