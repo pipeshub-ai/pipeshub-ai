@@ -96,6 +96,7 @@ class Headroom:
     zero_wait_admissions: int
     window: int
     in_use: int
+    capped: bool = False  # the window is at the most slots the byte budget and the in-flight cap allow: the window itself holds the key down
 
     @property
     def wait_s(self) -> float:
@@ -256,6 +257,7 @@ class EmbedWindow:
                 bucket_wait_s=self._bucket_wait_s, bucket_waits=self._bucket_waits,
                 waiting_batches=self._waiting_batches, admissions=self._admissions_total,
                 zero_wait_admissions=self._zero_wait_total, window=self._w, in_use=self._in_use,
+                capped=self._w >= self._cap_locked(),
             )
 
     @contextlib.contextmanager
@@ -552,6 +554,32 @@ def window_for(key: object, limits: Callable[[], Any] | None = None) -> EmbedWin
 
             window = _WINDOWS[pk] = EmbedWindow(capacity=capacity, limits=limits)
         return window
+
+
+@dataclass(frozen=True)
+class KeyReading:
+    """One provider key of this process: its headroom and how many records are embedding against it now."""
+
+    key: str
+    headroom: Headroom
+    records: int
+    limited: bool
+
+
+@dataclass(frozen=True)
+class KeysReading:
+    keys: tuple[KeyReading, ...]
+
+
+class ProcessKeys:
+    """``SignalSource`` over every provider key this process has embedded with: ``limited`` says whether the key has a rate limit."""
+
+    def snapshot(self) -> KeysReading:
+        with _WINDOWS_LOCK:
+            windows = sorted(_WINDOWS.items())
+        return KeysReading(tuple(
+            KeyReading(pk, w.snapshot(), w.active_records(), w._limits is not None and w._limits() is not None) for pk, w in windows
+        ))
 
 
 def reset_windows_for_tests() -> None:

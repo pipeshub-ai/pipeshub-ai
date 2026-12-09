@@ -303,3 +303,37 @@ async def test_a_page_read_in_part_is_layered_and_makes_the_record_partial() -> 
     assert outcome.status == "partial"
     assert outcome.pages_read == (1, 2)
     assert outcome.skipped == {1: "unsupported_script"}
+
+
+async def test_a_cancelled_document_keeps_its_slot_until_its_layer_writer_stops() -> None:
+    """A lost record lease cancels the handler while OCRmyPDF writes: the slot is given back only once the writer
+    thread has stopped, so a replacement document never adds a writer past the limit."""
+    import asyncio
+    import threading
+
+    from app.modules.ocr.pipeline import _ocr_slot
+
+    writing, release = threading.Event(), threading.Event()
+
+    def slow_layer(pdf: bytes, result: OcrResult, passes: Sequence[LayerPass], limits: OcrLimits, deadline: float) -> bytes:
+        writing.set()
+        release.wait(30)
+        return pdf
+
+    with patch("app.modules.ocr.pipeline.write_text_layer", slow_layer):
+        first = asyncio.ensure_future(add_text_layer(scan_pdf(dpi=50), FakeProvider(), OcrLimits(max_concurrent=1), LOG))
+        await asyncio.to_thread(writing.wait, 30)
+        first.cancel()
+        await asyncio.sleep(0)  # the cancellation is delivered
+
+        async def second() -> None:
+            async with _ocr_slot(1):
+                pass
+
+        waiting = asyncio.ensure_future(second())
+        done, _ = await asyncio.wait([waiting], timeout=0.2)
+        assert not done  # the slot is still held by the writer of the cancelled document
+        release.set()
+        await asyncio.wait_for(waiting, timeout=30)
+        with pytest.raises(asyncio.CancelledError):
+            await first

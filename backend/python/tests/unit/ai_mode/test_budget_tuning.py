@@ -107,3 +107,27 @@ async def test_a_tuning_that_cannot_be_read_is_ignored_and_said_once(
         assert await budget_for(_Resolved("cpu", True)) == STARTING_BUDGETS["cpu"]
     assert [r.getMessage() for r in caplog.records].count("ai_mode.budget_tuning_ignored") >= 1
     assert_not_logged(caplog.records, raw)
+
+
+class TestTheWholeRecordFetchSize:
+    """`full_fetch_tokens`: how much one whole-record read may use; tuned like the rest, lowered by a probe, never
+    raised, and never below an ordinary fetch."""
+
+    def test_every_private_mode_reads_a_whole_record_at_least_as_far_as_an_ordinary_fetch(self) -> None:
+        for mode in ("cpu", "gpu_small"):
+            budget = STARTING_BUDGETS[mode]
+            assert (budget.full_fetch_tokens or budget.fetch_tokens) >= budget.fetch_tokens
+        assert STARTING_BUDGETS["gpu_small"].full_fetch_tokens >= STARTING_BUDGETS["gpu_small"].fetch_tokens
+
+    async def test_the_deployment_tunes_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(TUNING_ENV, json.dumps({"cpu": {"full_fetch_tokens": 2400}}))
+        assert (await budget_for(_Resolved("cpu", True))).full_fetch_tokens == 2400
+
+    async def test_a_probe_lowers_it_and_never_raises_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(TUNING_ENV, json.dumps({"cpu": {"full_fetch_tokens": 2400}}))
+        lowered = await budget_for(_Resolved("cpu", True), probe=_Probe(
+            EndpointBudget(None, None, None, None, None, full_fetch_tokens=1_500)))
+        by_evidence = await budget_for(_Resolved("cpu", True), probe=_Probe(EndpointBudget(3_000, 1_000, None, None, None)))
+        raised = await budget_for(_Resolved("cpu", True), probe=_Probe(
+            EndpointBudget(None, None, None, None, None, full_fetch_tokens=9_000)))
+        assert (lowered.full_fetch_tokens, by_evidence.full_fetch_tokens, raised.full_fetch_tokens) == (1_500, 1_000, 2_400)

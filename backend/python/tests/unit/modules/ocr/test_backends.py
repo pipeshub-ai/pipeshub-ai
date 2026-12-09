@@ -209,17 +209,19 @@ def test_tesseract_stops_starting_pages_at_the_document_deadline(monkeypatch: py
 
 
 def test_a_failed_render_leaves_no_queued_page_behind(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Writing a later page fails: the call raises, and the pages still queued are never started."""
-    import time
+    """Writing a later page fails: the call raises, and the pages still queued are never started. The first page is
+    held running (an event, no sleep) until the failure has been raised, so the queue is certainly not drained."""
+    import threading
 
     from app.modules.ocr import tesseract
     from tests.unit.modules.ocr.samples import scan_pdf
 
     started: list[int] = []
+    release = threading.Event()
 
-    def slow_read(png: str, page_number: int, size: tuple[int, int], limits: OcrLimits) -> object:
+    def held_read(png: str, page_number: int, size: tuple[int, int], limits: OcrLimits) -> object:
         started.append(page_number)
-        time.sleep(0.3)
+        release.wait(30)
         return parse_tsv(TSV, page_number, *size, "eng")
 
     saved: list[int] = []
@@ -228,15 +230,18 @@ def test_a_failed_render_leaves_no_queued_page_behind(monkeypatch: pytest.Monkey
     def failing_open(path: str, mode: str = "r", *args: object, **kwargs: object) -> object:
         saved.append(1)
         if len(saved) == 4:
+            release.set()  # the failure is being raised now; the running page may finish
             raise OSError("disk full")
         return real_open(path, mode, *args, **kwargs)
 
     monkeypatch.setattr(tesseract, "tesseract_version", lambda: "5.3.0")
-    monkeypatch.setattr(tesseract, "_read_page", slow_read)
+    monkeypatch.setattr(tesseract, "_read_page", held_read)
     monkeypatch.setattr(tesseract.io, "open", failing_open)
 
-    with pytest.raises(OSError, match="disk full"):
-        tesseract.tesseract_pages(scan_pdf([["a"]] * 6, dpi=50), list(range(1, 7)), OcrLimits(jobs=1), 60.0)
+    try:
+        with pytest.raises(OSError, match="disk full"):
+            tesseract.tesseract_pages(scan_pdf([["a"]] * 6, dpi=50), list(range(1, 7)), OcrLimits(jobs=1), 60.0)
+    finally:
+        release.set()
 
-    assert len(started) < 3  # the three queued before the failure are not all run
-
+    assert started == [1]  # pages 2 and 3 were queued behind it and cancelled

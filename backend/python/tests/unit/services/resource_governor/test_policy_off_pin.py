@@ -41,6 +41,9 @@ EDITED = {
         "_feedback_for", "assign:SERVICE_POOL",  # a Docling-only report brakes INDEX_HEAVY only; no memory gate reads feedback
         "_downstream_shrink_target",  # timeouts take at least one off (TestDownstreamBrake); no memory gate reads feedback
         "_scaled_shrink",  # new; the index shrink step the downstream and yield brakes share, yield's result unchanged
+        # Record concurrency: pure readers of the same figures (``memory_target``, ``growth_hold``); ``next_limits`` takes the pools another
+        # controller raises and answers throttles for (none by default).
+        "memory_target", "growth_hold", "assign:GROW_HOLD_RULES", "if:TYPE_CHECKING",
         "resolve_ceilings",  # two keyword arguments (cells, profile); profile="legacy" (the default) runs the old body, so the capacity-profile test pins the equality
     },
     "memory_budget.py": {
@@ -84,6 +87,7 @@ EDITED = {
         "class LocalPermits", "LocalPermits.__slots__", "LocalPermits.__init__", "LocalPermits:Expr",
         "assign:PHASE_GATE", "assign:PHASE_LEASE", "assign:PHASE_DOWNLOAD", "assign:PHASE_PARSE",
         "assign:_PHASES", "assign:_SLOT", "assign:_SUM",
+        "Admission.permit", "class HostLeaseWait", "HostLeaseWait.__init__", "HostLeaseWait.snapshot", "HostLeaseWait:Expr",  # read-only view of a host's lease meter
         "in_phase", "lease_meter_of", "_counted", "at_gate", "_read_paused_for_admission", "consumer_id", "_lease_pools", "_local_permits_name", "admission_explain",
         "GateWaiterToken.__slots__", "GateWaiterToken.__init__", "GateWaiterToken._backlog",
         "GateWaiterToken.enter_gate", "GateWaiterToken._leave_gate", "GateWaiterToken.admit",
@@ -126,6 +130,12 @@ EDITED = {
     },
     "controller.py": {
         "ResourceGovernor.__init__", "ResourceGovernor._sample_once", "ResourceGovernor.stats",
+        # Adaptive record concurrency: all of it is behind ``record_sources`` (None = static, today's limits; the golden test pins the
+        # limits), and ``stats`` gains one read-only section, ``records``.
+        "ResourceGovernor.run", "ResourceGovernor._run_record_ticks", "ResourceGovernor.record_tick", "ResourceGovernor.record_mode",
+        "ResourceGovernor.watch_lease_wait", "ResourceGovernor._apply_record_policy", "ResourceGovernor._publish_policy",
+        "ResourceGovernor._record_stats", "ResourceGovernor._warm_start", "ResourceGovernor.gate",
+        "ResourceGovernor._record_active",  # whether the record tick answers throttles; false without record_sources, so the shared ramp keeps them
         "ResourceGovernor.try_acquire_heavy_parse_slots", "ResourceGovernor.heavy_working_set",
         # PIPESHUB_CAPACITY_PROFILE=auto only: __init__ (inputs and the container link), _sample_once (one step on the shared limits), stats (one extra key). Flag off: the branches are not taken.
         "ResourceGovernor._policy_working_set", "ResourceGovernor._measured_base_applies",
@@ -238,7 +248,7 @@ def test_governor_limits_and_health_fields_are_unchanged(monkeypatch: pytest.Mon
     now = json.loads(json.dumps(trace.governor_trace(), default=str))
     for value in (*now.values(), *RECORDED["governor"].values()):
         value["lanes"] = {"mode": value["lanes"]["mode"]}  # the plan reads this host's CPU count
-        value["keys"] = [k for k in value["keys"] if k != "admission"]  # the read-only explain section
+        value["keys"] = [k for k in value["keys"] if k not in {"admission", "records"}]  # the read-only explain section
     assert now == RECORDED["governor"]
     for value in now.values():
         assert "heavy_working_set" not in value["keys"]
@@ -292,7 +302,7 @@ def test_governor_trace_ignores_downstream_feedback_left_by_other_tests(monkeypa
         set_default_downstream_feedback(None)
     for value in (*now.values(), *RECORDED["governor"].values()):
         value["lanes"] = {"mode": value["lanes"]["mode"]}
-        value["keys"] = [k for k in value["keys"] if k != "admission"]
+        value["keys"] = [k for k in value["keys"] if k not in {"admission", "records"}]
     assert now == RECORDED["governor"]
 
 

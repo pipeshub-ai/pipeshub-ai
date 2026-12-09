@@ -80,6 +80,11 @@ class TestParsingEdges:
 
 
 class TestAdmission:
+    def test_an_id_with_spaces_around_it_is_the_shown_one(self) -> None:
+        text = '{"name": "knowledgegraph__fetch_record", "arguments": {"record_ids": [" rec-1 "]}}'
+        call, refused = admit(text, TOOLS, QUESTION, _shown)
+        assert refused is None and call is not None
+
     def test_an_offered_valid_call_is_admitted(self) -> None:
         call, refused = admit('{"name": "knowledgegraph__search", "arguments": {"query": "snapshots"}}',
                               TOOLS, QUESTION, _shown)

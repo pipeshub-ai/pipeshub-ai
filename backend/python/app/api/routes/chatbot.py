@@ -187,6 +187,7 @@ from app.utils.llm import (
     LLM_MISSING_FOR_CHAT,
     LLMNotConfiguredError,
     LLMUnavailableError,
+    ModelNotAllowedError,
     build_chat_model,
 )
 from app.utils.streaming import create_sse_event
@@ -493,7 +494,8 @@ async def _selected_model_key(
     """The key of the model this turn runs, for its budget: the entry `get_llm_for_chat` builds, with the same
     selection and fallbacks (a key, else a name, else the default; an unmatched one falls back to the first entry).
     None reads as the default model: no selection, or none configured (which the build refuses)."""
-    if model_key is None and not model_name:
+    if model_key is None and model_name is None:
+        # `get_model_config`'s own test for no selection: an empty name is a name that matches nothing.
         return None
     selected, _ = await get_model_config(config_service, model_key, model_name)
     if isinstance(selected, list):
@@ -2769,9 +2771,13 @@ async def _stream_chat_via_agent_loop(
         if error_code == "unknown":
             user_message = CHAT_MODEL_START_FAILED
         if protocol == "agui":
-            evt = frame(AGUIEventType.RUN_ERROR, **with_unopened_provenance(
-                {"message": user_message, "code": "llm_initialization_failed"},
-            ))
+            # A Private AI mode's refusal of the model keeps its own code (`AI_MODE_PLACEMENT_REFUSED`), as the
+            # agent route's stream does: the same request gets the same refusal.
+            refusal = getattr(exc, "code", None) if isinstance(exc, ModelNotAllowedError) else None
+            evt = frame(AGUIEventType.RUN_ERROR, **with_unopened_provenance({
+                "message": user_message,
+                "code": refusal if isinstance(refusal, str) and refusal else "llm_initialization_failed",
+            }))
             yield f"event: {evt['event']}\ndata: {json.dumps(evt['data'])}\n\n"
         else:
             yield create_sse_event("error", with_unopened_provenance({"error": user_message}))
