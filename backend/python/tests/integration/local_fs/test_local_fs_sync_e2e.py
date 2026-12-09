@@ -125,7 +125,7 @@ OWNER = User(email="owner@example.com", id="owner-e2e-1", org_id=ORG_ID)
 PRIOR_SYNC_TIME_MS = 1_700_000_000_000
 RESUME_CURSOR = "cursor-from-the-previous-run"
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("hard_delete_by_default")]  # these cover the hard delete
 
 
 # ---------------------------------------------------------------------------

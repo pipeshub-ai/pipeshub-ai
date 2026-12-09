@@ -39,17 +39,6 @@ def _paid_cache_writes_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PAID_CACHE_WRITE", "true")
 
 
-@pytest.fixture
-def hard_delete_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The trash (``ENABLE_SOFT_DELETE``) is on by default; a module of hard-delete tests opts back into the old
-    default with ``pytestmark = pytest.mark.usefixtures("hard_delete_by_default")``. A test that turns the flag on
-    in its own settings still gets the trash."""
-    from app.services.featureflag.config.config import CONFIG
-    from app.services.featureflag.platform_settings import PLATFORM_FLAG_DEFAULTS
-
-    monkeypatch.setitem(PLATFORM_FLAG_DEFAULTS, CONFIG.ENABLE_SOFT_DELETE, False)
-
-
 @pytest.fixture(autouse=True)
 def _record_and_org_deletes_do_not_reach_storage(monkeypatch: pytest.MonkeyPatch) -> None:
     """The delete handlers purge a record's (or org's) stored model outputs through the storage service; a unit

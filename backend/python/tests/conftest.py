@@ -767,3 +767,12 @@ def mock_blob_store():
     return MagicMock()
 
 
+@pytest.fixture
+def hard_delete_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The trash (``ENABLE_SOFT_DELETE``) is on by default; a module of hard-delete tests opts back into the old
+    default with ``pytestmark = pytest.mark.usefixtures("hard_delete_by_default")``. A test that turns the flag on
+    in its own settings still gets the trash."""
+    from app.services.featureflag.config.config import CONFIG
+    from app.services.featureflag.platform_settings import PLATFORM_FLAG_DEFAULTS
+
+    monkeypatch.setitem(PLATFORM_FLAG_DEFAULTS, CONFIG.ENABLE_SOFT_DELETE, False)
