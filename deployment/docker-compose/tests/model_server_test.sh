@@ -71,7 +71,7 @@ PATH="$TMP_ROOT/own-group:$PATH"
   check "cpu serves Gemma 4 E4B Q4_0" "$env_text" "MODEL_FILE=gemma-4-E4B_q4_0-it.gguf"
   check "cpu has two slots" "$env_text" "SLOTS=2"
   check "cpu has 8K per slot" "$env_text" "CTX=16384"
-  check "cpu turns reasoning off" "$env_text" "REASONING=off"
+  refute "thinking is not a setting (the Compose file keeps it off)" "$env_text" "REASONING="
   check "the bind address is written" "$env_text" "BIND_ADDRESS=10.0.0.5"
   key="$(cat "$dir/secrets/api-key")"
   [[ ${#key} -ge 32 ]] && pass "a key is generated" || fail "a key is generated"
@@ -336,7 +336,8 @@ PATH="$TMP_ROOT/own-group:$PATH"
       svc="llama-$profile"
       cmd="$(printf '%s' "$json" | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"][sys.argv[1]]; print(" ".join(s.get("entrypoint") or []), " ".join(s["command"]))' "$svc")"
       for flag in "--no-kv-unified" "--cache-reuse 0" "--cache-ram 0" "--no-cache-idle-slots" "--no-slots" \
-                  "--api-key-file /run/secrets/api_key" "-lm none" "-np 2" "-c 16384" "--reasoning off"; do
+                  "--api-key-file /run/secrets/api_key" "-lm none" "-np 2" "-c 16384" "--reasoning off" \
+                  "--reasoning-format deepseek"; do
         check "$svc runs with $flag" "$cmd" "$flag"
       done
       for flag in "--slot-save-path" "--props" " -lv" "--swa-full" "--cache-type-k" "-ctk" "--mlock"; do

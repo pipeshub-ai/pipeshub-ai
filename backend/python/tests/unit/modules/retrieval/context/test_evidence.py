@@ -30,8 +30,9 @@ from app.modules.retrieval.context.evidence import (
     select_evidence,
 )
 from app.modules.retrieval.context.neighbours import expand_neighbours
-from app.modules.retrieval.context.ranking import rank_units
+from app.modules.retrieval.context.ranking import overlap_scores, rank_units
 from app.modules.retrieval.context.renderer import render_knowledge
+from app.modules.retrieval.context.units import unit_block_indices
 from app.utils.chat_helpers import CitationRefMapper
 from tests.support.log_capture import assert_not_logged, failure_line
 
@@ -299,6 +300,101 @@ class TestTokenBudget:
         assert evidence_tokens_of(chosen.units, records) <= 400
 
     @pytest.mark.asyncio
+    async def test_one_table_larger_than_the_budget_keeps_the_rows_that_best_match_the_question(self) -> None:
+        records = {"a": _record("a")}
+        rows = [
+            {"content": f"Sensor batch {i}: calibration drift {i}.0 mV, shipped week {i}", "block_type": "table_row",
+             "block_index": i, "virtual_record_id": "a"}
+            for i in range(300)
+        ]
+        rows[217]["content"] = "Kelpie K5 tide gauge moon cycle: drift 0.4 mV, shipped week 217"
+        table = {"virtual_record_id": "a", "block_index": 0, "block_type": "table", "metadata": {}, "score": 0.9,
+                 "content": ("Calibration log", rows)}
+        chosen = await select_evidence([table], readable={"a": {}}, records=records, plan=_plan(evidence_tokens=400))
+        [kept] = chosen.units
+        kept_rows = kept["content"][1]
+        assert 0 < len(kept_rows) < len(rows) and rows[217] in kept_rows
+        assert [r["block_index"] for r in kept_rows] == sorted(r["block_index"] for r in kept_rows)
+        assert evidence_tokens_of(chosen.units, records) <= 400
+
+    @pytest.mark.asyncio
+    async def test_a_cut_group_names_a_shown_block_as_its_own_and_its_hit(self) -> None:
+        # The search matched block 0, which the cut drops: the unit's link, hit and recorded blocks must not name it.
+        records = {"a": _record("a")}
+        rows = [{"content": f"Moon phase note {i} for the harbour log", "block_type": "text",
+                 "block_index": i, "virtual_record_id": "a", "metadata": {"blockNum": [i + 1]}} for i in range(200)]
+        rows[0]["content"] = "Harbour log, kept by the harbour master"
+        rows[150]["content"] = "Moon tides table: spring tide 4.2 m"
+        group = {"virtual_record_id": "a", "block_index": 0, "block_type": "text_section", "score": 0.9,
+                 "metadata": {"blockNum": [1]}, "hit_block_scores": {0: 0.9}, "content": ("", rows)}
+        chosen = await select_evidence([group], readable={"a": {}}, records=records, plan=_plan(evidence_tokens=120))
+        [kept] = chosen.units
+        shown = [r["block_index"] for r in kept["content"][1]]
+        assert 0 not in shown and kept["block_index"] == 150 and kept["metadata"] == {"blockNum": [151]}
+        assert set(kept["hit_block_scores"]) <= set(shown) and kept["hit_block_scores"]
+        assert set(unit_block_indices(kept)) == set(shown)
+
+    @pytest.mark.asyncio
+    async def test_a_group_whose_only_block_is_too_large_is_shortened_not_dropped(self) -> None:
+        # A blockquote of one long paragraph: no whole block fits, so the block is cut, keeping its identity.
+        records = {"a": _record("a")}
+        text = " ".join(f"Entry {i}: spring tide {i % 7}.{i % 10} m at berth {i * 13 % 97}." for i in range(400))
+        quote = {"content": text, "block_type": "text",
+                 "block_index": 7, "virtual_record_id": "a", "metadata": {"blockNum": [8]}}
+        group = {"virtual_record_id": "a", "block_index": 7, "block_type": "text_section", "score": 0.9,
+                 "metadata": {"blockNum": [8]}, "hit_block_scores": {7: 0.9}, "content": ("", [quote])}
+        chosen = await select_evidence([group], readable={"a": {}}, records=records, plan=_plan(evidence_tokens=300))
+        [kept] = chosen.units
+        [shown] = kept["content"][1]
+        assert shown["block_index"] == 7 and kept["block_index"] == 7 and kept["metadata"] == {"blockNum": [8]}
+        assert 0 < len(shown["content"]) < len(quote["content"]) and quote["content"].startswith(shown["content"])
+        assert kept["hit_block_scores"] == {7: 0.9}
+        assert evidence_tokens_of(chosen.units, records) <= 300
+
+    @pytest.mark.asyncio
+    async def test_a_tables_summary_too_large_for_the_room_is_shortened_beside_its_matched_row(self) -> None:
+        # A wide table's summary holds its full column list: alone it fills the room, so it gives way to the row.
+        records = {"a": _record("a")}
+        ddl = "CREATE TABLE tides (" + ", ".join(f"column_{i} VARCHAR(64)" for i in range(400)) + ")"
+        row = {"content": "Berth 7: spring tide 4.2 m on 12 March.", "block_type": "table_row", "block_index": 3,
+               "virtual_record_id": "a", "metadata": {"blockNum": [4]}}
+        table = {"virtual_record_id": "a", "block_index": 3, "block_type": GroupType.TABLE.value, "score": 0.9,
+                 "metadata": {"blockNum": [4]}, "hit_block_scores": {3: 0.9}, "content": (ddl, [row])}
+        chosen = await select_evidence([table], readable={"a": {}}, records=records, plan=_plan(evidence_tokens=300))
+        [kept] = chosen.units
+        summary, [shown] = kept["content"]
+        assert shown == row, "the matched row shows whole"
+        assert 0 < len(summary) < len(ddl) and ddl.startswith(summary)
+        assert evidence_tokens_of(chosen.units, records) <= 300
+
+    @pytest.mark.asyncio
+    async def test_a_long_summary_and_a_long_row_are_both_shortened_rather_than_dropped(self) -> None:
+        records = {"a": _record("a")}
+        ddl = "CREATE TABLE tides (" + ", ".join(f"column_{i} VARCHAR(64)" for i in range(400)) + ")"
+        long_row = " ".join(f"Berth {i}: spring tide {i % 9}.{i % 7} m." for i in range(400))
+        row = {"content": long_row, "block_type": "table_row", "block_index": 3, "virtual_record_id": "a",
+               "metadata": {"blockNum": [4]}}
+        table = {"virtual_record_id": "a", "block_index": 3, "block_type": GroupType.TABLE.value, "score": 0.9,
+                 "metadata": {"blockNum": [4]}, "hit_block_scores": {3: 0.9}, "content": (ddl, [row])}
+        chosen = await select_evidence([table], readable={"a": {}}, records=records, plan=_plan(evidence_tokens=300))
+        [kept] = chosen.units
+        summary, [shown] = kept["content"]
+        assert shown["block_index"] == 3 and kept["block_index"] == 3 and kept["metadata"] == {"blockNum": [4]}
+        assert 0 < len(shown["content"]) < len(long_row) and long_row.startswith(shown["content"])
+        assert len(summary) < len(ddl) and ddl.startswith(summary)
+        assert evidence_tokens_of(chosen.units, records) <= 300
+
+    @pytest.mark.asyncio
+    async def test_a_cut_prefers_a_search_hit_among_blocks_that_match_alike(self) -> None:
+        records = {"a": _record("a")}
+        rows = [{"content": f"Moon tides line {i}", "block_type": "text", "block_index": i, "virtual_record_id": "a"}
+                for i in range(200)]
+        group = {"virtual_record_id": "a", "block_index": 0, "block_type": "text_section", "score": 0.9,
+                 "metadata": {}, "hit_block_scores": {120: 0.9}, "content": ("", rows)}
+        chosen = await select_evidence([group], readable={"a": {}}, records=records, plan=_plan(evidence_tokens=120))
+        assert 120 in [r["block_index"] for r in chosen.units[0]["content"][1]]
+
+    @pytest.mark.asyncio
     async def test_one_table_larger_than_the_budget_keeps_its_shape_and_the_rows_that_fit(self) -> None:
         records = {"a": _record("a")}
         rows = [{**_unit("a", i, f"row {i} " + "tides " * 60, 0.9), "metadata": {"blockNum": [i]}} for i in range(40)]
@@ -310,7 +406,8 @@ class TestTokenBudget:
         assert summary == "Tide table"
         assert 0 < len(kept_rows) < len(rows)
         assert kept_rows == rows[: len(kept_rows)]
-        assert chosen.units[0]["metadata"] == table["metadata"]
+        # A cut table names a block it shows as its own (its link and citations): here the first row.
+        assert chosen.units[0]["metadata"] == rows[0]["metadata"]
         assert evidence_tokens_of(chosen.units, records) <= 600
 
     @pytest.mark.asyncio
@@ -765,3 +862,8 @@ class TestRerankTimeBudgetOnAFakeClock:
             units, readable=access, records=records, plan=_plan(reranker=spy, rerank_top_n=16, first_stage=size),
         )
         assert spy.seen == [ranking_text_of(u, records) for u in rank_units(units)][:MAX_RERANK_DOCUMENTS]
+
+
+def test_a_shared_word_with_a_digit_counts_twice_and_a_common_one_less() -> None:
+    # "wx-7" (a digit) in one text, "widget" in one text, "moon" in both.
+    assert overlap_scores("widget WX-7 moon", ["widget moon", "WX-7 moon", "nothing"]) == [1.5, 2.5, 0]

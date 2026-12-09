@@ -32,10 +32,9 @@ from typing import TYPE_CHECKING, Any, Final
 from app.ai_mode.tokens import estimate_tokens
 from app.modules.reranker.interface import RerankerLoading
 from app.modules.reranker.local_model import MAX_RERANK_DOCUMENTS
-from app.modules.retrieval.context.ranking import rank_units
+from app.modules.retrieval.context.ranking import overlap_scores, rank_units
 from app.modules.retrieval.context.renderer import render_knowledge
-from app.modules.retrieval.context.targeted import _child_order
-from app.modules.retrieval.context.units import unit_children
+from app.modules.retrieval.context.units import unit_children, unit_score
 from app.utils import error_class
 from app.utils.chat_helpers import CitationRefMapper, is_base64_image
 
@@ -106,6 +105,8 @@ class SelectedEvidence:
     # The rerank's outcome, counts only: documents sent, scored, unscored (kept in retrieval order), timeouts, errors,
     # and loading (the reranker was still loading its model, so nothing was scored).
     rerank: dict[str, int] = field(default_factory=dict)
+    # The token budget the units were cut to; None when no token cut was made.
+    evidence_tokens: int | None = None
 
 
 @cache
@@ -210,10 +211,11 @@ async def _rerank(
     return ranked, len(scores) == len(documents)
 
 
-def _within_budget(units: list[Unit], records: dict[str, Any], budget: int) -> list[Unit]:
+def _within_budget(units: list[Unit], records: dict[str, Any], budget: int, query: str) -> list[Unit]:
     """The units, best first, whose rendered evidence fits ``budget``. A unit that does not fit is skipped and the
     next one tried, so one large table does not push out every smaller passage after it. When not even one fits,
-    the best unit's text is shortened to fit, so readable evidence never becomes none because of its size."""
+    the best unit is cut to fit (its text, or its blocks that best match ``query``), so readable evidence never
+    becomes none because of its size."""
     room = max(budget - RENDER_SLACK_TOKENS, 0)
     kept: list[Unit] = []
     used = 0
@@ -225,67 +227,153 @@ def _within_budget(units: list[Unit], records: dict[str, Any], budget: int) -> l
             kept.append(unit)
             used = size
     if not kept and units:
-        trimmed = _trimmed_to(units[0], records, room)
+        trimmed = _trimmed_to(units[0], records, room, query)
         kept = [trimmed] if trimmed is not None else []
     return kept
 
 
-def _trimmed_to(unit: Unit, records: dict[str, Any], room: int) -> Unit | None:
+def _trimmed_to(unit: Unit, records: dict[str, Any], room: int, query: str) -> Unit | None:
     """``unit`` shortened to fit ``room``, its shape and citation metadata kept: a text's tail is cut; a table or
-    group keeps the rows that fit, the matched ones first, else its summary (or, with none, its best child's text)
-    is cut. None when nothing useful fits."""
-
-    def longest(size: int, make: Callable[[int], Unit]) -> int:
-        low, high = 0, size
-        while low < high:
-            middle = (low + high + 1) // 2
-            if evidence_tokens_of([make(middle)], records) <= room:
-                low = middle
-            else:
-                high = middle - 1
-        return low
-
+    group keeps the blocks that best match ``query`` (`_blocks_within`). None when nothing useful fits."""
     content = unit.get("content")
-    if isinstance(content, str):
-        length = longest(len(content), lambda n: {**unit, "content": content[:n]})
-        return {**unit, "content": content[:length]} if length else None
-    if not (isinstance(content, tuple) and len(content) == 2 and isinstance(content[0], str)):
+    if isinstance(content, tuple):
+        return _blocks_within(unit, records, room, query)
+    if not isinstance(content, str) or not content:
         return None
-    summary, children = content[0], [child for child in content[1] or () if isinstance(child, dict)]
-    # The items the search matched first, then the nearest to them; the ones kept are shown in document order.
-    order = _child_order(unit, children, lambda _index: False)
-
-    def rows_of(n: int) -> list[dict[str, Any]]:
-        return [children[i] for i in sorted(order[:n])]
-
-    rows = longest(len(children), lambda n: {**unit, "content": (summary, rows_of(n))})
-    if rows:
-        return {**unit, "content": (summary, rows_of(rows))}
-    if summary:
-        length = longest(len(summary), lambda n: {**unit, "content": (summary[:n], [])})
-        return {**unit, "content": (summary[:length], [])} if length else None
-    first = children[order[0]] if children else {}
-    text = first.get("content")
-    if not isinstance(text, str) or not text:
-        return None
-    length = longest(len(text), lambda n: {**unit, "content": ("", [{**first, "content": text[:n]}])})
-    return {**unit, "content": ("", [{**first, "content": text[:length]}])} if length else None
+    low, high = 0, len(content)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if evidence_tokens_of([{**unit, "content": content[:middle]}], records) <= room:
+            low = middle
+        else:
+            high = middle - 1
+    return {**unit, "content": content[:low]} if low else None
 
 
-def fit_to_budget(selection: SelectedEvidence, records: dict[str, Any], budget: int) -> list[Unit]:
+def fit_to_budget(selection: SelectedEvidence, records: dict[str, Any], budget: int, query: str = "") -> list[Unit]:
     """Cut ``selection``'s units again to ``budget``, after enrichment added related tables and record headers,
-    and keep its counts true to what is returned."""
-    units = _within_budget(selection.units, records, budget)
+    and keep its counts true to what is returned. ``query`` picks the blocks a cut table or group keeps."""
+    units = _within_budget(selection.units, records, budget, query)
     # The best passage was cut short or left out (a unit kept whole is the same object).
     cut = bool(selection.units) and (not units or units[0] is not selection.units[0])
     best = records.get(selection.units[0].get("virtual_record_id")) if cut else None
     if best and (best.get("node_relations") or best.get("address_links")):
         # The related records a header lists are optional, the passage is not: they go before it does.
         records[selection.units[0].get("virtual_record_id")] = {**best, "node_relations": [], "address_links": None}
-        units = _within_budget(selection.units, records, budget)
+        units = _within_budget(selection.units, records, budget, query)
     selection.units = units
     selection.counts["kept"] = len(selection.units)
     return selection.units
+
+
+def _blocks_within(unit: Unit, records: dict[str, Any], room: int, query: str) -> Unit | None:
+    """A group or table unit cut to its blocks that best match ``query`` (the overlap block citations are resolved
+    by; then the blocks the search matched; then the nearest to them), as many as fit ``room``, shown in reading
+    order."""
+    summary, children = unit["content"][0], unit_children(unit)
+    texts = [child["content"] if isinstance(child.get("content"), str) else "" for child in children]
+    scores = overlap_scores(query, texts)
+    matched = unit.get("hit_block_scores") or {}
+    hit_indices = [index for index in matched if isinstance(index, int)]
+
+    def distance(i: int) -> int:
+        index = children[i].get("block_index")
+        return min(abs(index - hit) for hit in hit_indices) if hit_indices and isinstance(index, int) else 0
+
+    best = sorted(
+        range(len(children)), key=lambda i: (-scores[i], children[i].get("block_index") not in matched, distance(i), i),
+    )
+
+    def first(count: int) -> Unit:
+        return {**unit, "content": (summary, [children[i] for i in sorted(best[:count])])}
+
+    # More blocks never render shorter, so the most that fit is found by halving.
+    low, high = 0, len(children)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if evidence_tokens_of([first(middle)], records) <= room:
+            low = middle
+        else:
+            high = middle - 1
+    if low:
+        trimmed = first(low)
+    else:
+        # No whole block fits (one long block, a blockquote of one paragraph): the best text block is shortened
+        # instead, keeping its identity, so the group's only passage is not lost.
+        texts_first = [i for i in best if texts[i]]
+        if not texts_first:
+            # Nothing but a caption to show (a table of picture rows): its caption is cut instead.
+            if not summary:
+                return None
+            low, high = 0, len(summary)
+            while low < high:
+                middle = (low + high + 1) // 2
+                if evidence_tokens_of([{**unit, "content": (summary[:middle], [])}], records) <= room:
+                    low = middle
+                else:
+                    high = middle - 1
+            return {**unit, "content": (summary[:low], [])} if low else None
+        best = [texts_first[0], *[i for i in best if i != texts_first[0]]]
+        lead_child, text = children[best[0]], texts[best[0]]
+
+        def shortened(chars: int) -> Unit:
+            return {**unit, "content": (summary, [{**lead_child, "content": text[:chars]}])}
+
+        short_low, short_high = 0, len(text)
+        while short_low < short_high:
+            middle = (short_low + short_high + 1) // 2
+            if evidence_tokens_of([shortened(middle)], records) <= room:
+                short_low = middle
+            else:
+                short_high = middle - 1
+        if short_low:
+            trimmed = shortened(short_low)
+        else:
+            # The summary alone fills the room (a wide table's full DDL): it is shortened, so the matched block shows
+            # whole beside it, rather than the group being dropped.
+            def with_summary(chars: int) -> Unit:
+                return {**unit, "content": (summary[:chars], [lead_child])}
+
+            sum_low, sum_high = 0, len(summary or "")
+            while sum_low < sum_high:
+                middle = (sum_low + sum_high + 1) // 2
+                if evidence_tokens_of([with_summary(middle)], records) <= room:
+                    sum_low = middle
+                else:
+                    sum_high = middle - 1
+            if sum_low or evidence_tokens_of([with_summary(0)], records) <= room:
+                trimmed = with_summary(sum_low)
+            else:
+                # Neither fits beside the other whole (a long summary and a long row): the summary keeps its start
+                # within a quarter of the room and the row, its identity kept, is shortened into the rest.
+                def both(summary_chars: int, row_chars: int) -> Unit:
+                    return {**unit, "content": (summary[:summary_chars], [{**lead_child, "content": text[:row_chars]}])}
+
+                def longest(size: int, fits: Callable[[int], bool]) -> int:
+                    low, high = 0, size
+                    while low < high:
+                        middle = (low + high + 1) // 2
+                        if fits(middle):
+                            low = middle
+                        else:
+                            high = middle - 1
+                    return low
+
+                head = longest(len(summary or ""), lambda n: evidence_tokens_of([both(n, 0)], records) <= room // 4)
+                row = longest(len(text), lambda n: evidence_tokens_of([both(head, n)], records) <= room)
+                if not row:
+                    return None
+                trimmed = both(head, row)
+    # The unit's own block (its link, its citation's fallback, the blocks recorded as shown) and its hit were the
+    # search's match, which the cut may have dropped: they become the best block shown.
+    lead = children[best[0]]
+    shown = {child.get("block_index") for child in trimmed["content"][1]}
+    hits = {index: score for index, score in matched.items() if index in shown}
+    if isinstance(lead.get("block_index"), int):
+        trimmed["block_index"] = lead["block_index"]
+        trimmed["hit_block_scores"] = hits or {lead["block_index"]: unit_score(unit) or 0.0}
+        trimmed["metadata"] = lead.get("metadata") or unit.get("metadata")
+    return trimmed
 
 
 async def select_evidence(
@@ -327,7 +415,8 @@ async def select_evidence(
         ranked = ranked[: plan.keep_max]
     result.counts["before_budget"] = len(ranked)
     if plan.evidence_tokens is not None:
-        ranked = _within_budget(ranked, records, plan.evidence_tokens)
+        ranked = _within_budget(ranked, records, plan.evidence_tokens, plan.query)
+        result.evidence_tokens = plan.evidence_tokens
     result.units = ranked
     result.counts["kept"] = len(ranked)
     logger.info(

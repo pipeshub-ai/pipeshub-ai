@@ -27441,7 +27441,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     _LINKED_ENTITY_TYPES = frozenset({
         KnowledgeGraphEntityType.PERSON.value, KnowledgeGraphEntityType.ORGANIZATION.value,
     })
-    _MEMBERSHIP_ENTITY_TYPES = TAXONOMY_ENTITY_TYPES | _LINKED_ENTITY_TYPES
+    _MEMBERSHIP_ENTITY_TYPES = TAXONOMY_ENTITY_TYPES | _LINKED_ENTITY_TYPES | {KnowledgeGraphEntityType.NAMED_ENTITY.value}
 
     async def _get_taxonomy_entities_for_record_via_edge(
         self,

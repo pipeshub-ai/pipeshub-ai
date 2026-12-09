@@ -145,7 +145,9 @@
       "imageUntrusted": "Das Sandbox-Image dieses Agenten ist nicht mit einem Schlüssel signiert, dem dieser Server vertraut, daher wurde nichts gestartet. Wenden Sie sich an Ihren Administrator.",
       "outOfMemory": "Dieser Auftrag hatte nicht genug Arbeitsspeicher und wurde beendet. Versuchen Sie einen kleineren Auftrag oder fragen Sie Ihren Administrator nach dem Speicher der Coding-Engine.",
       "outOfMemoryLimit": "Dieser Auftrag hatte nicht genug Arbeitsspeicher (Limit {{limit}}) und wurde beendet. Versuchen Sie einen kleineren Auftrag oder fragen Sie Ihren Administrator nach dem Speicher der Coding-Engine.",
-      "engineNotSetUp": "Coding-Engines sind noch nicht eingerichtet. Ihr Admin kann die Einrichtung in den KI-Einstellungen abschließen."
+      "engineNotSetUp": "Coding-Engines sind noch nicht eingerichtet. Ihr Admin kann die Einrichtung in den KI-Einstellungen abschließen.",
+      "aiModeAgentsOff": "Agenten sind im KI-Modus dieses Workspaces ausgeschaltet. Fragen Sie stattdessen im Assistenten oder bitten Sie einen Administrator, einen Modus zu wählen, der Agenten erlaubt.",
+      "aiModePlacementRefused": "Der private KI-Modus dieses Workspaces erlaubt das ausgewählte Modell nicht, daher wurde nichts an es gesendet. Wählen Sie ein Modell, das in diesem Netzwerk läuft, oder wenden Sie sich an einen Administrator."
     },
     "toolFailure": {
       "unavailable": "{{tool}} war nicht erreichbar.",
@@ -173,7 +175,14 @@
       "deadlineExceeded": "Dieser Lauf hat zu lange gedauert und wurde gestoppt. Senden Sie Ihre Nachricht erneut, um es noch einmal zu versuchen.",
       "budgetExhausted": "Diese Antwort wurde beendet, weil ihr Ausgabenlimit erreicht wurde. Bitten Sie Ihren Administrator, das Limit zu erhöhen, oder fragen Sie nach weniger auf einmal.",
       "budgetInsufficient": "Diese Antwort wurde beendet, weil ihr Ausgabenlimit für den nächsten Schritt nicht mehr ausreichte. Bitten Sie Ihren Administrator, das Limit zu erhöhen, oder fragen Sie nach weniger auf einmal.",
-      "approvalExpired": "Diese Aufgabe hat auf eine Freigabe gewartet, die niemand rechtzeitig erteilt hat, daher wurde die Aktion nicht ausgeführt. Senden Sie Ihre Nachricht erneut, um es noch einmal zu versuchen."
+      "approvalExpired": "Diese Aufgabe hat auf eine Freigabe gewartet, die niemand rechtzeitig erteilt hat, daher wurde die Aktion nicht ausgeführt. Senden Sie Ihre Nachricht erneut, um es noch einmal zu versuchen.",
+      "modelTimeout": "Das KI-Modell hat zu lange gebraucht, um mit der Antwort zu beginnen. Versuchen Sie es erneut oder stellen Sie eine kürzere Frage.",
+      "modelTimeoutCpu": "Das lokale KI-Modell hat zu lange gebraucht, um mit der Antwort zu beginnen. Versuchen Sie es erneut oder stellen Sie eine kürzere Frage. Wenn das weiterhin passiert, fragen Sie Ihren Administrator nach einer Bereitstellung mit GPU.",
+      "answerCutOff": "Das KI-Modell hat mitten in der Antwort aufgehört zu reagieren, daher ist diese Antwort unvollständig. Versuchen Sie es erneut oder stellen Sie eine kürzere Frage.",
+      "answerCutOffCpu": "Das lokale KI-Modell hat mitten in der Antwort aufgehört zu reagieren, daher ist diese Antwort unvollständig. Versuchen Sie es erneut oder stellen Sie eine kürzere Frage. Wenn das weiterhin passiert, fragen Sie Ihren Administrator nach einer Bereitstellung mit GPU.",
+      "modelBusy": "Das KI-Modell beantwortet gerade andere Fragen und konnte diese nicht rechtzeitig übernehmen. Versuchen Sie es in einer Minute erneut.",
+      "modelBusyCpu": "Das lokale KI-Modell beantwortet gerade andere Fragen und konnte diese nicht rechtzeitig übernehmen. Versuchen Sie es in einer Minute erneut. Wenn das häufig passiert, fragen Sie Ihren Administrator nach einer Bereitstellung mit GPU.",
+      "modelUnreachable": "PipesHub konnte keine Verbindung zum KI-Modell herstellen. Versuchen Sie es in einer Minute erneut; wenn das weiterhin passiert, bitten Sie Ihren Administrator zu prüfen, ob der Server des Modells läuft."
     },
     "providerWait": "Warten auf das KI-Modell (ausgelastet oder zu viele Anfragen), neuer Versuch in {{seconds}} s…",
     "providerWaitNow": "Warten auf das KI-Modell (ausgelastet oder zu viele Anfragen), neuer Versuch…",
@@ -370,7 +379,7 @@
     },
     "stepAiMode": {
       "title": "Wo sollen KI-Aufrufe laufen?",
-      "intro": "Cloud-Modelle bleiben in Gebrauch, sofern diese Bereitstellung keinen privaten Modus vorgibt und Sie nicht zu einem wechseln. Sie können das später unter Einstellungen → KI-Modelle ändern."
+      "intro": "Cloud-Modelle bleiben in Gebrauch, sofern diese Bereitstellung keinen privaten Modus vorgibt und Sie nicht zu einem wechseln. Der CPU-Modus dient der Evaluierung; verwenden Sie in der Produktion einen GPU-Modus. Sie können das später unter Einstellungen → KI-Modelle ändern."
     }
   },
   "nav": {
@@ -1711,6 +1720,8 @@
       "medium": "Mittel",
       "high": "Hoch",
       "max": "Maximal",
+      "off": "Aus",
+      "localHint": "Nachdenken macht Antworten bei einem selbst gehosteten Modell langsamer, vor allem auf der CPU.",
       "effortLabel": "Aufwand",
       "faster": "Schneller",
       "smarter": "Gründlicher",
@@ -3278,15 +3289,15 @@
           },
           "cpu": {
             "name": "Privat · CPU",
-            "description": "Für Server ohne GPU ausgelegt."
+            "description": "Für Evaluierung und Machbarkeitsnachweise auf Servern ohne GPU. Antworten kommen langsamer und weniger Personen können gleichzeitig fragen; verwenden Sie in der Produktion einen GPU-Modus."
           },
           "gpu_small": {
             "name": "Privat · kleine GPU",
-            "description": "Für eine kleine GPU ausgelegt."
+            "description": "Für eine kleine GPU ausgelegt. Für die Produktion empfohlen."
           },
           "gpu_large": {
             "name": "Privat · große GPU",
-            "description": "Für eine oder mehrere große GPUs ausgelegt."
+            "description": "Für eine oder mehrere große GPUs ausgelegt. Für die Produktion mit mehr Nutzern empfohlen."
           },
           "unrecognised": "Unbekannter Modus ({{mode}})"
         },

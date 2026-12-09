@@ -145,7 +145,9 @@
       "imageUntrusted": "This agent's sandbox image isn't signed by a key this server trusts, so nothing was started. Ask your admin.",
       "outOfMemory": "This task ran out of memory and was stopped. Send a smaller task, or ask your admin about the coding engine's memory.",
       "outOfMemoryLimit": "This task ran out of memory (limit {{limit}}) and was stopped. Send a smaller task, or ask your admin about the coding engine's memory.",
-      "engineNotSetUp": "Coding engines aren't set up yet. Your admin can finish setup in AI settings."
+      "engineNotSetUp": "Coding engines aren't set up yet. Your admin can finish setup in AI settings.",
+      "aiModeAgentsOff": "Agents are turned off in this workspace's AI mode. Ask in the assistant instead, or ask an admin to choose a mode that allows agents.",
+      "aiModePlacementRefused": "This workspace's private AI mode doesn't allow the selected model, so nothing was sent to it. Pick a model that runs on this network, or ask an admin."
     },
     "toolFailure": {
       "unavailable": "{{tool}} could not be reached.",
@@ -173,7 +175,14 @@
       "deadlineExceeded": "This run took too long and was stopped. Send your message again to try once more.",
       "budgetExhausted": "This reply stopped because it reached its spending limit. Ask your admin to raise the limit, or ask for less at a time.",
       "budgetInsufficient": "This reply stopped because its spending limit had too little left for the next step. Ask your admin to raise the limit, or ask for less at a time.",
-      "approvalExpired": "This task waited for an approval that nobody gave in time, so the action was not taken. Send your message again to try once more."
+      "approvalExpired": "This task waited for an approval that nobody gave in time, so the action was not taken. Send your message again to try once more.",
+      "modelTimeout": "The AI model took too long to start answering. Try again, or ask a shorter question.",
+      "modelTimeoutCpu": "The local AI model took too long to start answering. Try again or ask a shorter question. If this keeps happening, ask your admin about a GPU deployment.",
+      "answerCutOff": "The AI model stopped responding partway through, so this answer is cut off. Try again, or ask a shorter question.",
+      "answerCutOffCpu": "The local AI model stopped responding partway through, so this answer is cut off. Try again or ask a shorter question. If this keeps happening, ask your admin about a GPU deployment.",
+      "modelBusy": "The AI model is busy answering other questions and couldn't take this one in time. Try again in a minute.",
+      "modelBusyCpu": "The local AI model is busy answering other questions and couldn't take this one in time. Try again in a minute. If this happens often, ask your admin about a GPU deployment.",
+      "modelUnreachable": "PipesHub couldn't connect to the AI model. Try again in a minute; if it keeps happening, ask your admin to check that the model's server is running."
     },
     "providerWait": "Waiting for the AI model (busy or too many requests), retrying in {{seconds}} s…",
     "providerWaitNow": "Waiting for the AI model (busy or too many requests), retrying…",
@@ -370,7 +379,7 @@
     },
     "stepAiMode": {
       "title": "Where should AI calls run?",
-      "intro": "Cloud models stay in use unless this deployment sets a private mode or you switch to one. You can change this later in Settings → AI Models."
+      "intro": "Cloud models stay in use unless this deployment sets a private mode or you switch to one. The CPU mode is for evaluation; use a GPU mode in production. You can change this later in Settings → AI Models."
     }
   },
   "nav": {
@@ -1754,6 +1763,8 @@
       "medium": "Medium",
       "high": "High",
       "max": "Max",
+      "off": "Off",
+      "localHint": "Thinking makes answers slower on a self-hosted model, most of all on CPU.",
       "effortLabel": "Effort",
       "faster": "Faster",
       "smarter": "Smarter",
@@ -3278,15 +3289,15 @@
           },
           "cpu": {
             "name": "Private · CPU",
-            "description": "Sized for servers without a GPU."
+            "description": "For evaluation and proofs of concept on servers without a GPU. Answers are slower and fewer people can ask at once; use a GPU mode in production."
           },
           "gpu_small": {
             "name": "Private · small GPU",
-            "description": "Sized for one small GPU."
+            "description": "Sized for one small GPU. Recommended for production."
           },
           "gpu_large": {
             "name": "Private · large GPU",
-            "description": "Sized for one or more large GPUs."
+            "description": "Sized for one or more large GPUs. Recommended for production with more users."
           },
           "unrecognised": "Unrecognised mode ({{mode}})"
         },

@@ -462,11 +462,11 @@ async def refuse_unguarded(config_service: Any, model: Any, *, org_id: str | Non
     if not is_unguarded(model):
         return
     from app.ai_mode.errors import AiModeUnavailable, for_chat, for_indexing
-    from app.utils.llm import ModelNotAllowedError
+    from app.ai_mode.funnel import ModelNotLocalError
 
     try:
         resolved = await runtime.resolve_for_call(config_service, org_id)
     except AiModeUnavailable as exc:
         raise (for_chat(exc) if runtime.call_is_interactive() else for_indexing(exc)) from exc
     if resolved.private:
-        raise ModelNotAllowedError(NOT_LOCAL)
+        raise ModelNotLocalError(NOT_LOCAL)

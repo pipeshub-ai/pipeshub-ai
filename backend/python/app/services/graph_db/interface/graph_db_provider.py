@@ -10470,11 +10470,14 @@ class IGraphDBProvider(ABC):
         org_id: str,
         transaction: str | None = None,
     ) -> dict[tuple[str, str], dict[str, list[str]]]:
-        """Which connectors and record groups still reach each taxonomy entity
-        or person, from the graph: the distinct ``connectorId`` /
-        ``recordGroupId`` of non-deleted records in ``org_id`` with a
-        ``belongsTo*`` edge to it, or for a person an ``entityRelations`` edge
-        in either direction (a person of another org reaches nothing).
+        """Which connectors and record groups still reach each taxonomy entity,
+        person, organisation or named entity, from the graph: the distinct
+        ``connectorId`` / ``recordGroupId`` of non-deleted records in ``org_id``
+        with a ``belongsTo*`` edge to it, for a named entity a
+        ``mentionsEntity`` edge to it, for an organisation an
+        ``entityRelations`` edge from the record to it, or for a person an
+        ``entityRelations`` edge in either direction (a person or organisation
+        of another org reaches nothing).
 
         The entity vector store's stored membership is only a projection of
         this; connector cleanup uses it before deleting a point that looks
@@ -10482,8 +10485,9 @@ class IGraphDBProvider(ABC):
 
         Args:
             refs: ``{"id": str, "type": str}`` for ``department``, ``category``,
-                ``subcategory`` (levels 1-3), ``topic``, ``language`` or
-                ``person``; other types are ignored.
+                ``subcategory`` (levels 1-3), ``topic``, ``language``,
+                ``person``, ``organization`` or ``named_entity``; other types
+                are ignored.
             org_id: Organization scope. Empty returns ``{}`` without querying.
             transaction: Optional transaction id.
 

@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from app.core.org_context import spawn_detached
 from app.services.resource_governor import shape_scan
 from app.services.resource_governor.container_link import auto_inputs as _auto_inputs
 from app.services.resource_governor.download_ahead import (
@@ -79,6 +80,7 @@ from app.services.resource_governor.policy import (
     cgroup_heavy_parse_limit,
     floor_for,
     free_memory_share_bytes,
+    memory_target,
     next_limits,
     pressure_floor,
     resolve_ceilings,
@@ -93,6 +95,16 @@ from app.services.resource_governor.probe import (
     effective_cpu_count,
     memory_domain_id,
 )
+from app.services.resource_governor.record_concurrency import PoolConfig
+from app.services.resource_governor.record_memory import MemoryReader, MemorySample
+from app.services.resource_governor.record_wiring import (
+    RECORD_POOLS,
+    TICK_JITTER_SECONDS,
+    TICK_SECONDS,
+    PolicyRead,
+    RecordSources,
+    RecordTick,
+)
 from app.services.resource_governor.registry import LimitRegistry
 from app.services.resource_governor.shared_slots import (
     SharedSlots,
@@ -104,8 +116,10 @@ from app.services.resource_governor.yield_signal import YieldState
 if TYPE_CHECKING:
     import logging
     from collections.abc import Awaitable, Callable, Iterator
+    from collections.abc import Set as AbstractSet
     from pathlib import Path
 
+    from app.services.resource_governor.signals import LeaseWaitReading, SignalSource
     from app.services.resource_governor.yield_signal import YieldSignal
 
 
@@ -155,6 +169,8 @@ class ResourceGovernor:
         heavy_working_set_gb: float | None = None,
         yield_signal: YieldSignal | None = None,
         remote_parse_slots: int | None = None,
+        record_sources: RecordSources | None = None,
+        record_memory: MemoryReader | None = None,
     ) -> None:
         self._logger = logger
         # Code sandbox runs waiting for memory this container shares ask
@@ -242,6 +258,27 @@ class ResourceGovernor:
         self._container = (
             auto.link(container_fleet, self._ceilings, self._logger) if auto is not None and not remote_parse_slots else None
         )
+
+        # Adaptive record concurrency (``None`` sources: static limits, exactly what the policy alone sets). The tick raises the index
+        # pools it has signals for; the policy keeps every shrink and raises the rest.
+        self._record: RecordTick | None = None
+        self._shared_bound: dict[Pool, int] = {}  # per index pool: the limit the shared ramp last gave this process (auto profile only)
+        self._policy_read: PolicyRead | None = None
+        self._incident_pending = False
+        if record_sources is not None:
+            warm = warm_start_limits(self._ceilings)
+            self._record = RecordTick(record_sources, memory=record_memory, configs={
+                pool: PoolConfig(
+                    initial=warm.get(pool),
+                    floor=pressure_floor(pool, ceiling_for(pool, self._ceilings), self._worker_count),
+                    ceiling=ceiling_for(pool, self._ceilings),
+                )
+                for pool in RECORD_POOLS
+            })
+
+        if self._record is not None:
+            # The one ordering point for the idle reading: what the process uses before any gate exists, so before a consumer can admit.
+            self._record.observe_policy_sample(MemorySample(initial_snapshot, {}, self._worker_count))
 
         self._gates_lock = threading.Lock()
         self._gates: dict[Pool, AdmissionGate] = {}
@@ -389,9 +426,16 @@ class ResourceGovernor:
                 self._registry,
                 rate_limiter=self._rate_limiters.get(pool),
                 clock=self._clock,
+                warm_start=self._warm_start(pool),
             )
             self._gates[pool] = created
             return created
+
+    def _warm_start(self, pool: Pool) -> int:
+        """How many of an index pool's first permits are warm-start permits (the record controller waits for them to land); none for any other pool or without record control."""
+        if self._record is None or pool not in RECORD_POOLS:
+            return 0
+        return warm_start_limits(self._ceilings).get(pool)
 
     @property
     def ceilings(self) -> Ceilings:
@@ -515,6 +559,7 @@ class ResourceGovernor:
         """
         self._running = True
         shape_scan.governor_started()
+        ticks = spawn_detached(self._run_record_ticks(), name="record-ticks") if self._record is not None else None
         try:
             while self._running:
                 delay = self._sample_interval + self._rng() * self._jitter
@@ -529,7 +574,107 @@ class ResourceGovernor:
                     self._logger.exception("ResourceGovernor sample failed; keeping previous limits")
         finally:
             self._running = False
+            if ticks is not None:
+                ticks.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await ticks
             shape_scan.governor_stopped()
+
+    async def _run_record_ticks(self) -> None:
+        """Run ``record_tick`` every few seconds until cancelled; three failures in a row fall back to static limits for good."""
+        tick = self._record
+        assert tick is not None
+        while self._running and tick.active:
+            await self._sleep(TICK_SECONDS + self._rng() * TICK_JITTER_SECONDS)
+            try:
+                await self.record_tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                from app.utils.error_class import (
+                    log_failure,  # imported here: the lane child processes import this module and must print nothing
+                )
+
+                log_failure(self._logger, "governor.record_tick_failed", exc, note="keeping previous limits")
+                if tick.tick_failed():
+                    self._logger.warning(
+                        "ResourceGovernor: three record ticks failed in a row; record limits are static from here on"
+                    )
+            else:
+                tick.tick_succeeded()
+
+    def watch_lease_wait(self, source: SignalSource[LeaseWaitReading | None]) -> Callable[[], None]:
+        """Let the record tick see how long a consumer's records wait for the cluster lease; the result stops that. No-op in static mode."""
+        if self._record is None:
+            return lambda: None
+        return self._record.watch_lease_wait(source)
+
+    @property
+    def record_mode(self) -> str:
+        """``adaptive`` while the tick raises the index pools it can; ``static`` otherwise (never enabled, or fell back)."""
+        return "adaptive" if self._record is not None and self._record.active else "static"
+
+    async def record_tick(self) -> None:
+        """One record-concurrency tick: read the signals, and write the limits of the index pools the tick owns.
+
+        The only writer that raises an index pool it owns: ``min(controller limit, the policy's memory target)``, never during a
+        policy cooldown. It takes the same lock as ``_sample_once`` and ``report_memory_incident``, so the three never interleave.
+        """
+        tick = self._record
+        if tick is None or not tick.active:
+            return
+        now = self._clock()
+        with self._gates_lock:
+            loads = {pool: gate.snapshot() for pool, gate in self._gates.items() if pool in RECORD_POOLS}
+        with self._state_lock:
+            policy = self._policy_read
+            if policy is None or now - policy.at > self._sample_interval + self._jitter:
+                tick.defer_all()  # no fresh policy reading: the policy alone raises the pools until there is one
+                return
+            current = {pool: self._registry.get(pool) for pool in RECORD_POOLS}
+            incident = self._incident_pending
+            result = tick.step(now, policy, loads, current, memory_incident=incident)
+            if incident:
+                self._incident_pending = False  # only once the tick has used it: a tick that fails keeps it for the retry
+            changed: list[tuple[Pool, int, int]] = []
+            for pool, wanted in result.limits.items():  # each is within the ceiling: min with the policy's memory target, or a cut
+                value = wanted
+                if self._container is not None and wanted > current[pool]:
+                    # PIPESHUB_CAPACITY_PROFILE=auto: the registry's limit may not rise past what the shared ramp last allowed this process
+                    # (the gate admits against the registry, not the shared ledger); a cut is never held back.
+                    value = max(current[pool], min(wanted, self._shared_bound.get(pool, current[pool])))
+                if self._registry.set(pool, value):
+                    changed.append((pool, current[pool], value))
+                tick.applied(pool, self._registry.get(pool))
+        if changed:
+            self._logger.info(
+                "ResourceGovernor record limits changed: %s (%s)",
+                ", ".join(f"{pool.value}:{old}->{new}" for pool, old, new in changed),
+                ", ".join(f"{pool.value}={result.reasons[pool]}" for pool, _, _ in changed),
+            )
+
+    def _apply_record_policy(
+        self, current: Limits, proposed: Limits, feedback: FeedbackWindow, now: float, handled: AbstractSet[Pool],
+    ) -> Limits:
+        """Hand the policy's decision for the index pools to the record tick: cap a deferred pool's raise, and tell it of shrinks.
+
+        Called under ``_state_lock``. A pool the tick owns was not raised by the policy (``record_controlled``), so only a shrink
+        reaches the tick; a deferred pool's raise is the policy's own, one record at a time above a throttle threshold.
+        """
+        tick = self._record
+        assert tick is not None
+        values = dict(proposed.values)
+        tick.note_policy_answered(feedback, {pool for pool in RECORD_POOLS if pool not in handled})
+        for pool in RECORD_POOLS:
+            before, after = current.get(pool), values[pool]
+            if after > before:
+                after = values[pool] = tick.cap_policy_raise(pool, before, after)
+            tick.note_policy_sample(pool, before, after, now=now)
+        return Limits(values=values)
+
+    def _record_active(self) -> bool:
+        """Whether the record tick answers this process's throttles (it does not once it has fallen back to static limits)."""
+        return self._record is not None and self._record.active
 
     def stop(self) -> None:
         self._running = False
@@ -560,6 +705,19 @@ class ResourceGovernor:
         signal, self._yield = self._yield, None
         if signal is not None:
             signal.close()
+
+    def _publish_policy(self, snapshot: ResourceSnapshot, state: ControllerState) -> None:
+        """Keep what the policy just decided for the record tick, and show its memory reader the sample (under ``_state_lock``)."""
+        if self._record is None:
+            return
+        with self._gates_lock:
+            in_use = {pool: gate.in_use for pool, gate in self._gates.items()}
+        self._record.observe_policy_sample(MemorySample(snapshot, in_use, self._worker_count))
+        ws = self._policy_working_set()
+        self._policy_read = PolicyRead(
+            snapshot=snapshot, state=state, at=self._clock(),
+            memory_targets={pool: memory_target(pool, snapshot, self._ceilings, self._worker_count, ws) for pool in RECORD_POOLS},
+        )
 
     def _note_idle(self, snapshot: ResourceSnapshot) -> None:
         used = snapshot.mem_working_set_raw_bytes
@@ -603,6 +761,7 @@ class ResourceGovernor:
         with self._state_lock:
             state_at_start = self._state
             current = self._registry.snapshot()
+            handled = self._record.take_throttle_ownership() if self._record is not None else frozenset()
             new_limits, new_state = next_limits(
                 current=current,
                 snap=snapshot,
@@ -615,10 +774,15 @@ class ResourceGovernor:
                 worker_count=self._worker_count,
                 heavy_working_set_gb=self._policy_working_set(),
                 host_yield=yield_state.active,
+                record_controlled=self._record.owned if self._record is not None else frozenset(),
+                throttles_handled=handled,
             )
+            if self._record is not None:
+                new_limits = self._apply_record_policy(current, new_limits, feedback, now, handled)
             if self._container is None:
                 self._count_brake_entries(self._state, new_state, now)
                 self._state = new_state
+                self._publish_policy(snapshot, new_state)
 
                 for pool in Pool:
                     new_value = new_limits.get(pool)
@@ -629,13 +793,17 @@ class ResourceGovernor:
         if self._container is not None:
             # PIPESHUB_CAPACITY_PROFILE=auto only. The shared ledger is read and written under file locks: off the
             # event loop and outside the state lock, so a slow holder stalls neither the handlers nor an incident report.
+            # The shared ramp runs in one elected process with that process's feedback, and every follower applies its result: with
+            # record control on, throttles are answered per process (the tick, or this policy), never by the shared ramp.
             stepped = await asyncio.to_thread(
                 self._container.step,
                 own=(new_limits, new_state), snap=snapshot, ceilings=self._ceilings, demand=demand, now=now,
-                interval=self._sample_interval, feedback=feedback, heavy_working_set_gb=ws_gb,
+                interval=self._sample_interval, feedback=feedback if not self._record_active() else feedback.without_throttles(), heavy_working_set_gb=ws_gb,
             )
             with self._state_lock:
                 new_limits, new_state = stepped
+                raw = getattr(self._container, "shared_limits", None) or new_limits  # the shared ramp's own allowance, before this process holds a pool back
+                self._shared_bound = {pool: raw.get(pool) for pool in RECORD_POOLS}  # the tick's raises stay within it
                 current = self._registry.snapshot()
                 if self._state is not state_at_start:
                     # report_memory_incident() ran meanwhile: its state and its halved heavy limit stand.
@@ -644,8 +812,20 @@ class ResourceGovernor:
                         p: (min(new_limits.get(p), current.get(p)) if p is Pool.HEAVY_PARSE else new_limits.get(p))
                         for p in Pool
                     })
+                if self._record is not None:
+                    # The container's step may not raise a pool the record tick owns, and a pool the tick deferred recovers one record at a
+                    # time past a throttle, as the policy's own raise does.
+                    owned, tick = self._record.owned, self._record
+                    new_limits = Limits(values={
+                        p: (
+                            min(new_limits.get(p), current.get(p)) if p in owned
+                            else tick.cap_policy_raise(p, current.get(p), new_limits.get(p)) if p in RECORD_POOLS and new_limits.get(p) > current.get(p)
+                            else new_limits.get(p)
+                        ) for p in Pool
+                    })
                 self._count_brake_entries(self._state, new_state, now)
                 self._state = new_state
+                self._publish_policy(snapshot, new_state)
                 for pool in Pool:
                     new_value = new_limits.get(pool)
                     old_value = current.get(pool)
@@ -841,6 +1021,7 @@ class ResourceGovernor:
         """
         now = self._clock()
         with self._state_lock:
+            self._incident_pending = True  # the next record tick cuts the index pools it owns
             floor = floor_for(Pool.HEAVY_PARSE, self._ceilings.heavy)
             current = self._registry.get(Pool.HEAVY_PARSE)
             self._registry.set(Pool.HEAVY_PARSE, max(floor, current // 2))
@@ -1045,4 +1226,21 @@ class ResourceGovernor:
                 for pool in Pool
             },
             **({"capacity": self._container.stats()} if self._container is not None else {}),
+            "records": self._record_stats(),
+        }
+
+    def _record_stats(self) -> dict[str, Any]:
+        """Per index pool, the limit and the reason the record controller last gave (``today_law`` while the policy raises the pool)."""
+        tick = self._record
+        reasons = tick.reasons if tick is not None and tick.active else {}
+        return {
+            "mode": self.record_mode,
+            "leadSeconds": None if tick is None else round(tick.lead_seconds, 2),
+            "pools": {
+                pool.value: {
+                    "limit": self._registry.get(pool),
+                    "reason": reasons.get(pool, "static" if tick is None or not tick.active else "start"),
+                }
+                for pool in RECORD_POOLS
+            },
         }

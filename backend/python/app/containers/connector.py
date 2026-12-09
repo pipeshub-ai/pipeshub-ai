@@ -273,6 +273,32 @@ async def _kh_listing_background(
         await asyncio.sleep(KH_SCOPE_KEEPER_SECONDS)
 
 
+# The most a process waits for ``kh_warm_before_serving`` before it takes requests anyway.
+KH_WARM_BUDGET_SECONDS = 20.0
+
+
+async def kh_warm_before_serving(graph_provider: "IGraphDBProvider", logger: logging.Logger) -> None:
+    """Build each org's connector class indexes (``kh_warm_classes``) before this process takes requests. Each process keeps its
+    own, and the plan keeper builds them beside the first requests, so a fresh process's first listings and navigations each
+    built one on their own path (about 1 s for a 49,000-class connector, the event loop held while it parses). At most
+    KH_WARM_BUDGET_SECONDS; a warm-up that fails or runs out leaves the pages to build them, as before."""
+    if getattr(type(graph_provider), "kh_warm_classes", IGraphDBProvider.kh_warm_classes) is IGraphDBProvider.kh_warm_classes:
+        return
+
+    async def classes(_org_id: str) -> None:
+        # Logged here, not raised: for_each_org would answer the failure with a line of its own, and the next org still warms.
+        try:
+            await graph_provider.kh_warm_classes()
+        except Exception as e:
+            error_class.log_failure(logger, "graph.provider.step_failed", e, level=logging.WARNING, include_error_text=False,
+                                    op="kh_warm_before_serving", step="classes")
+    try:
+        await asyncio.wait_for(for_each_org(graph_provider, "kh_warm_before_serving", classes, logger, raise_on_error=True), KH_WARM_BUDGET_SECONDS)
+    except Exception as e:
+        error_class.log_failure(logger, "graph.provider.step_failed", e, level=logging.WARNING, include_error_text=False,
+                                op="kh_warm_before_serving", step="classes")
+
+
 async def _kh_plan_keeper(
     graph_provider: "IGraphDBProvider", config_service: ConfigurationService, logger: logging.Logger,
 ) -> None:
