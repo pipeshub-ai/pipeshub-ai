@@ -43,6 +43,7 @@ def graph() -> InMemoryGraph:
     g = InMemoryGraph()
     g.add_agent("private", "alice", description="alice only")
     g.add_agent("shared", "alice", share_with_org=True)
+    g.add_apps("c1", "conn-1", "conn-2", "conn-owner-only")
     return g
 
 

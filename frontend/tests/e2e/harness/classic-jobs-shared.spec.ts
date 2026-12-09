@@ -1,9 +1,8 @@
 /**
- * CJ-5, a shared chat's viewer, on the harness lane: the owner's
- * turn hands its work to a loop sub-agent; a second member of the org, with the chat shared read-only, sees the job
- * card's status and now line follow the job live (the job's stream allows the share audience), and is offered no
- * Stop and none of the owner-only tabs (Brief, Activity, Machine). No button leads to a refusal: the page asks for
- * nothing the server answers with 403 or 404.
+ * CJ-5, a shared chat's viewer, on the harness lane: the owner's turn hands its work to a loop sub-agent; a second member of
+ * the org, with the chat shared read-only, is told that work was delegated ("Delegated to 1 sub-agent") and is given none of
+ * the job: no card, status, Stop or Details (shared-chat privacy, O-121; it was a live card before). A link to the job's panel
+ * says whose details they are. No button leads to a refusal: the page asks for nothing the server answers with 403 or 404.
  *
  * The first test checks the viewer setup on today's chat (a member made by the admin, the share, the viewer's
  * sign-in and their read of the shared answer), so phase 1 proves it before the cards exist.
@@ -15,7 +14,6 @@ import { loopHeld, READ_TOOL, WRITE_TOOL } from '../fixtures/classic-jobs-scenar
 import { adminApi } from '../helpers/labs-flag.helper';
 import { lane, ScriptedModel, ScriptedSaas, type Lane } from './support/lane';
 import {
-  cardStatus,
   createViewer,
   DESKTOP,
   detailsButton,
@@ -84,6 +82,15 @@ function refusals(page: Page): string[] {
   return refused;
 }
 
+/** What a shared viewer must never be given of a job: its card, its status, Stop, Details (shared-chat privacy, O-121). */
+async function expectNoJobDetails(page: Page, jobRunId: string): Promise<void> {
+  const card = jobCard(page, jobRunId);
+  await expect(card).toHaveCount(0);
+  await expect(page.getByTestId('job-card')).toHaveCount(0);
+  await expect(stopButton(page.locator('body'))).toHaveCount(0);
+  await expect(detailsButton(page.locator('body'))).toHaveCount(0);
+}
+
 test('CJ-5 scenario (shared): a member the chat is shared with signs in and reads the finished answer', async ({ page, browser, apiContext }) => {
   const scenario = loopHeld(tag());
   const { agentKey, conversationId } = await sendJobTurn(page, l, scenario);
@@ -100,7 +107,7 @@ test('CJ-5 scenario (shared): a member the chat is shared with signs in and read
   }
 });
 
-test("CJ-5 shared viewer (D14), a finished job: the card's status, no Stop, no Details, the panel link says whose it is, no refused call", async ({ page, browser, apiContext }) => {
+test("CJ-5 shared viewer (O-121), a finished job: the viewer sees that work was delegated, never the job's card or details", async ({ page, browser, apiContext }) => {
   const scenario = loopHeld(tag());
   const { agentKey, conversationId } = await sendJobTurn(page, l, scenario);
   const { turnRunId, jobRunId } = await handedOffJob(apiContext, agentKey, conversationId);
@@ -113,12 +120,9 @@ test("CJ-5 shared viewer (D14), a finished job: the card's status, no Stop, no D
     const refused = refusals(theirs);
     await theirs.goto(`/chat/?agentId=${agentKey}&conversationId=${conversationId}`);
     await expect(theirs.getByText(scenario.answer, { exact: true }).first()).toBeVisible({ timeout: 60_000 });
-    const card = jobCard(theirs, jobRunId);
-    await expect(card).toHaveAttribute('data-status', 'done', { timeout: 60_000 });
-    await expect(cardStatus(card)).toHaveText('Done');
-    await expect(stopButton(card)).toHaveCount(0);
-    // Details opens owner-only routes, so a viewer is not offered it (CJ-2).
-    await expect(detailsButton(card)).toHaveCount(0);
+    // Shared-chat privacy: a viewer is told work was delegated (a count), and nothing of the job itself: no card, no status, no Stop, no Details.
+    await expect(theirs.getByRole('button', { name: 'Delegated to 1 sub-agent' })).toBeVisible({ timeout: 60_000 });
+    await expectNoJobDetails(theirs, jobRunId);
     await shoot(theirs, 'shared-viewer-done-desktop-light');
 
     // A link to the job's panel still opens, and says whose details they are instead of sections it cannot read.
@@ -138,10 +142,10 @@ test("CJ-5 shared viewer (D14), a finished job: the card's status, no Stop, no D
   }
 });
 
-test("CJ-5 shared viewer (D14), a live job: the viewer's card shows Working while the owner's job runs, then Done with no reload", async ({ page, browser, apiContext }) => {
+test("CJ-5 shared viewer (O-121), a live job: the viewer is offered no Stop or Details while the owner's job runs, and after it ends sees only that work was delegated", async ({ page, browser, apiContext }) => {
   const scenario = loopHeld(tag());
   const { agentKey, conversationId } = await sendJobTurn(page, l, scenario);
-  const { jobRunId } = await handedOffJob(apiContext, agentKey, conversationId);
+  const { turnRunId, jobRunId } = await handedOffJob(apiContext, agentKey, conversationId);
   await expect.poll(() => model.holding(), { message: 'the job is held working', timeout: 120_000 }).toBe(true);
   await shareWith(apiContext, agentKey, conversationId, viewer);
 
@@ -150,13 +154,16 @@ test("CJ-5 shared viewer (D14), a live job: the viewer's card shows Working whil
     await theirs.setViewportSize(DESKTOP);
     const refused = refusals(theirs);
     await theirs.goto(`/chat/?agentId=${agentKey}&conversationId=${conversationId}`);
-    const card = jobCard(theirs, jobRunId);
-    await expect(card).toHaveAttribute('data-status', 'working', { timeout: 60_000 });
-    await expect(cardStatus(card)).toHaveText('Working');
-    await expect(stopButton(card)).toHaveCount(0);
+    // While the run is live the viewer follows it: a card for the live job may be drawn (its status only). The owner-only controls are never offered.
+    await expect(stopButton(theirs.locator('body'))).toHaveCount(0);
+    await expect(detailsButton(theirs.locator('body'))).toHaveCount(0);
     await shoot(theirs, 'shared-viewer-working-desktop-light');
-    await releaseUntil(model, async () => (await card.getAttribute('data-status')) === 'done', "the viewer's card reads Done");
+    await releaseUntil(model, async () => (await jobTimeline(apiContext, agentKey, conversationId, turnRunId)).status === 'completed', 'the turn completes');
     await expect(theirs.getByText(scenario.answer, { exact: true }).first()).toBeVisible({ timeout: 60_000 });
+    // Once the run has ended and the page is read again, the viewer is told only that work was delegated: no card (shared-chat privacy).
+    await theirs.reload();
+    await expect(theirs.getByRole('button', { name: 'Delegated to 1 sub-agent' })).toBeVisible({ timeout: 60_000 });
+    await expectNoJobDetails(theirs, jobRunId);
     expect(refused.filter((r) => !agentProbe(agentKey)(r)), 'the viewer page was refused').toEqual([]);
   } finally {
     await theirs.context().close();

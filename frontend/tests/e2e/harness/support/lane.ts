@@ -123,7 +123,7 @@ export class ScriptedSaas {
   }
 }
 
-export const chatInput = (page: Page) => page.locator('textarea').last();
+export const chatInput = (page: Page) => page.getByTestId('chat-composer').last();
 
 /** Every chat turn of a page goes to the scripted model E2E_LLM_MODEL_KEY names: one implementation for the lane. */
 export { pinScriptedModel } from './scripted-model';

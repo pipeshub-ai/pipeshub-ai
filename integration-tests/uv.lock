@@ -51,7 +51,7 @@ dependencies = [
     { name = "azure-storage-blob" },
     { name = "azure-storage-file-share" },
     { name = "beautifulsoup4" },
-    { name = "box-sdk-gen" },
+    { name = "boxsdk" },
     { name = "brotli" },
     { name = "cachetools" },
     { name = "cairosvg" },
@@ -230,7 +230,7 @@ requires-dist = [
     { name = "azure-storage-blob", specifier = "==12.31.0" },
     { name = "azure-storage-file-share", specifier = "==12.19.0" },
     { name = "beautifulsoup4", specifier = "==4.15.0" },
-    { name = "box-sdk-gen", specifier = "==1.17.0" },
+    { name = "boxsdk", specifier = "==10.19.0" },
     { name = "brotli", specifier = "==1.2.1" },
     { name = "cachetools", specifier = "==7.2.4" },
     { name = "cairosvg", specifier = "==2.9.1" },
@@ -1238,16 +1238,16 @@ wheels = [
 ]
 
 [[package]]
-name = "box-sdk-gen"
-version = "1.17.0"
+name = "boxsdk"
+version = "10.19.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "requests" },
-    { name = "requests-toolbelt" },
+    { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/74/ab/e9bd6c2b418f6221a0be767eaaee36e071cfb5b299f2a0b8d639f98139a9/box_sdk_gen-1.17.0.tar.gz", hash = "sha256:5200ea45103f020d22473c5029ab102dacbb034c45ed79895a2e39b4c55f5e2e", size = 255248, upload-time = "2025-09-05T12:30:31.793Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7f/95/b93227424ba0f0c8b16de85418ded8510f43ac7f27f18fe4167fe2f908fb/boxsdk-10.19.0.tar.gz", hash = "sha256:3ebbbc69e72dcee82ee7610284f4a0d0b6f23badbabc4775c0f5ee55a69984f5", size = 335008, upload-time = "2026-11-10T15:57:25.318Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/95/21/f73ee26f252b36850eef8e18bbd6c9b547fa03107a7588d2e7b86550fdd1/box_sdk_gen-1.17.0-py3-none-any.whl", hash = "sha256:ff4136ad1dccc63d04a9ffd5914cef32dcc9f5a0563577c0e725d4a104535142", size = 533119, upload-time = "2025-09-05T12:30:30.411Z" },
+    { url = "https://files.pythonhosted.org/packages/2d/63/4c0573dea47181297996e563c575ee4bcce76fe84b473b3578f5dc01d3da/boxsdk-10.19.0-py3-none-any.whl", hash = "sha256:d73ab3429f6600392ad534d27ede86e119dbfb5422ec23f4e56e98c36599a003", size = 717130, upload-time = "2026-11-10T15:57:23.805Z" },
 ]
 
 [[package]]

@@ -49,6 +49,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_downloadable,
     to_stream_error,
@@ -613,6 +614,8 @@ class AzureFilesConnector(BaseConnector):
             )
         except Exception as e:
             self.logger.warning(f"Could not send the notification \"{title}\": {e}")
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A run that could not read a share, a folder or an item did not see all of the
@@ -1754,6 +1757,8 @@ class AzureFilesConnector(BaseConnector):
         try:
             problem = await self._access_problem()
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"Azure Files connection test failed: {e}", exc_info=True)
             return False
         if problem is None:
@@ -1969,59 +1974,41 @@ class AzureFilesConnector(BaseConnector):
         Share names are lowercase, and the service filters by prefix, so a search
         matches shares whose name starts with it.
         """
-        try:
-            if not self.data_source:
-                return FilterOptionsResponse(
-                    success=False,
-                    options=[],
-                    page=page,
-                    limit=limit,
-                    has_more=False,
-                    message="Azure Files connector is not initialized",
-                )
-
-            response = await self.data_source.list_shares_page(
-                results_per_page=limit,
-                continuation_token=cursor or None,
-                name_starts_with=search.strip().lower() if search and search.strip() else None,
-            )
-            if not response.success:
-                return FilterOptionsResponse(
-                    success=False,
-                    options=[],
-                    page=page,
-                    limit=limit,
-                    has_more=False,
-                    message=f"Failed to list shares: {response.error}",
-                )
-
-            data = response.data or {}
-            next_cursor = data.get("next")
-            options = [
-                FilterOption(id=share["name"], label=share["name"])
-                for share in data.get("shares") or []
-                if share.get("name")
-            ]
-
-            return FilterOptionsResponse(
-                success=True,
-                options=options,
-                page=page,
-                limit=limit,
-                has_more=bool(next_cursor),
-                cursor=next_cursor,
-            )
-
-        except Exception as e:
-            self.logger.error(f"Error getting share options: {e}", exc_info=True)
+        if not self.data_source:
             return FilterOptionsResponse(
                 success=False,
                 options=[],
                 page=page,
                 limit=limit,
                 has_more=False,
-                message=f"Error: {str(e)}",
+                message="Azure Files connector is not initialized",
             )
+
+        response = await self.data_source.list_shares_page(
+            results_per_page=limit,
+            continuation_token=cursor or None,
+            name_starts_with=search.strip().lower() if search and search.strip() else None,
+        )
+        if not response.success:
+            # The route answers it without the text, which is the SDK's error.
+            raise RuntimeError(f"Failed to list shares: {response.error}")
+
+        data = response.data or {}
+        next_cursor = data.get("next")
+        options = [
+            FilterOption(id=share["name"], label=share["name"])
+            for share in data.get("shares") or []
+            if share.get("name")
+        ]
+
+        return FilterOptionsResponse(
+            success=True,
+            options=options,
+            page=page,
+            limit=limit,
+            has_more=bool(next_cursor),
+            cursor=next_cursor,
+        )
 
     def handle_webhook_notification(self, notification: dict) -> None:
         """Handle webhook notifications from the source."""

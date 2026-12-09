@@ -412,12 +412,11 @@ class TestImageEmbeddingProbe:
     async def test_an_empty_image_embedding_keeps_the_provider_error_in_the_log(
         self, mock_request,
     ) -> None:
-        """Several providers put `str(e)` in the result's error field."""
+        """A provider's result carries `failure_reason(e)`: the log keeps it, the client gets a fixed message."""
+        reason = "auth_expired (HTTPStatusError, HTTP 401)"
         provider = MagicMock()
         provider.supports_multimodal.return_value = True
-        provider.embed_images = AsyncMock(return_value=[MagicMock(
-            embedding=None, error="401 Unauthorized: invalid api key sk-secret",
-        )])
+        provider.embed_images = AsyncMock(return_value=[MagicMock(embedding=None, error=reason)])
         logger = MagicMock()
 
         with self._patch_text_embedding(), \
@@ -436,9 +435,9 @@ class TestImageEmbeddingProbe:
         )
         # The error is a key/endpoint failure; unchecking Multimodal would not fix it.
         assert "hint" not in body["details"]
-        assert "sk-secret" not in resp.body.decode()
+        assert reason not in resp.body.decode()
         logged = " ".join(str(arg) for c in logger.warning.call_args_list for arg in c.args)
-        assert "sk-secret" in logged
+        assert reason in logged
 
     async def test_a_text_only_model_is_not_probed_for_images(self, mock_request) -> None:
         with self._patch_text_embedding(), \

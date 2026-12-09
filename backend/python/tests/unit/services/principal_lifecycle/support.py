@@ -1,0 +1,124 @@
+"""An in-memory graph with the interface calls the user lifecycle uses."""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+class FakeGraph:
+    def __init__(self) -> None:
+        self.docs: dict[str, dict[str, dict[str, Any]]] = {}
+        # (edge collection, from coll, from key, to coll, to key) -> properties
+        self.edges: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
+        self.calls: list[str] = []
+
+    def put(self, coll: str, key: str, **fields: Any) -> None:  # noqa: ANN401
+        self.docs.setdefault(coll, {})[key] = {"_key": key, **fields}
+
+    def link(self, coll: str, fc: str, fk: str, tc: str, tk: str, **props: Any) -> None:  # noqa: ANN401
+        self.edges[(coll, fc, fk, tc, tk)] = props
+
+    def edge(self, coll: str, fc: str, fk: str, tc: str, tk: str) -> dict[str, Any] | None:
+        return self.edges.get((coll, fc, fk, tc, tk))
+
+    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False, **_: Any) -> dict | None:  # noqa: ANN401
+        return next((dict(d) for d in self.docs.get("users", {}).values() if d.get("userId") == user_id), None)
+
+    async def get_document(self, key: str, coll: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
+        doc = self.docs.get(coll, {}).get(key)
+        return dict(doc) if doc else None
+
+    async def get_nodes_by_filters(self, collection: str, filters: dict, **_: Any) -> list[dict]:  # noqa: ANN401
+        return [dict(d) for d in self.docs.get(collection, {}).values() if all(d.get(k) == v for k, v in filters.items())]
+
+    async def update_nodes_fields_if_match(self, collection: str, rows: list, transaction: str | None = None) -> list[str]:
+        self.calls.append(f"update_nodes_fields_if_match:{collection}")
+        applied = []
+        for key, updates, expected in rows:
+            doc = self.docs.get(collection, {}).get(key)
+            if doc is not None and all(doc.get(k) == v for k, v in expected.items()):
+                for k, v in updates.items():
+                    if v is None:
+                        doc.pop(k, None)
+                    else:
+                        doc[k] = v
+                applied.append(key)
+        return applied
+
+    async def update_node(self, key: str, collection: str, updates: dict, transaction: str | None = None) -> bool:
+        self.calls.append(f"update_node:{collection}")
+        self.docs[collection][key].update(updates)
+        return True
+
+    async def update_nodes_if(self, collection: str, updates_by_key: dict, conditions: list) -> list[str]:
+        from app.services.graph_db.conditions import holds
+
+        self.calls.append(f"update_nodes_if:{collection}")
+        done = []
+        for key, updates in updates_by_key.items():
+            doc = self.docs[collection].get(key)
+            if doc is not None and all(holds(c, doc) for c in conditions):
+                doc.update(updates)
+                done.append(key)
+        return done
+
+    async def batch_create_edges(self, edges: list[dict], collection: str, transaction: str | None = None, **_: Any) -> bool:  # noqa: ANN401
+        for e in edges:
+            props = {k: v for k, v in e.items() if k not in ("from_id", "from_collection", "to_id", "to_collection")}
+            self.link(collection, e["from_collection"], e["from_id"], e["to_collection"], e["to_id"], **props)
+        return True
+
+    async def batch_delete_edges(self, edges: list[dict], collection: str, transaction: str | None = None) -> int:
+        gone = 0
+        for e in edges:
+            gone += self.edges.pop((collection, e["from_collection"], e["from_id"], e["to_collection"], e["to_id"]), None) is not None
+        return gone
+
+    async def ensure_app_membership(self, principal_id: str, principal_collection: str, connector_id: str, **_: Any) -> None:  # noqa: ANN401
+        self.link("userAppRelation", principal_collection, principal_id, "apps", connector_id)
+
+    async def get_edges_from_node(self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False) -> list[dict]:
+        fc, _, fk = node_id.partition("/")
+        return [
+            {**props, "_from": f"{k[1]}/{k[2]}", "_to": f"{k[3]}/{k[4]}"}
+            for k, props in self.edges.items() if k[0] == edge_collection and k[1] == fc and k[2] == fk
+        ]
+
+    async def edge_neighbors(self, collection: str, keys: list[str], *, match: Any, **_: Any) -> dict[str, list[str]]:  # noqa: ANN401
+        """Only ``EdgeSpec(edge collection, "in")``, the one the lifecycle asks for."""
+        assert match.direction == "in"
+        out: dict[str, list[str]] = {}
+        for (ec, fc, fk, tc, tk) in self.edges:
+            if ec == match.collection and tc == collection and tk in keys:
+                out.setdefault(tk, []).append(f"{fc}/{fk}")
+        return out
+
+    async def delete_nodes_and_edges(self, keys: list[str], collection: str, **_: Any) -> None:  # noqa: ANN401
+        self.calls.append(f"delete_nodes_and_edges:{collection}")
+        for key in keys:
+            self.docs.get(collection, {}).pop(key, None)
+            for k in [k for k in self.edges if (k[1], k[2]) == (collection, key) or (k[3], k[4]) == (collection, key)]:
+                del self.edges[k]
+
+    async def delete_nodes(self, keys: list[str], collection: str, transaction: str | None = None) -> bool:
+        for key in keys:
+            self.docs.get(collection, {}).pop(key, None)
+        return True
+
+
+class FakeKv:
+    def __init__(self, keys: dict[str, object]) -> None:
+        self.keys = dict(keys)
+
+    async def get_config(self, key: str, **_: object) -> object:
+        return self.keys.get(key)
+
+    async def set_config(self, key: str, value: object, **_: object) -> bool:
+        self.keys[key] = value
+        return True
+
+    async def list_keys_in_directory(self, prefix: str) -> list[str]:
+        return [k for k in self.keys if k.startswith(prefix)]
+
+    async def delete_config(self, key: str, **_: object) -> bool:
+        return self.keys.pop(key, None) is not None

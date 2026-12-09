@@ -101,6 +101,14 @@ WORLD_GROUPS: dict[str, tuple[str, ...]] = {
     "service_accounts": ("service_account", "service_account_email", "all_team"),
     # A team the creator made and owns; the other member has no role on it.
     "teams": ("creator_team",),
+    # A team connector of the admin's, limited to its creator (the admin) by the
+    # backend's own `set_access_limit`, since no route sets a limit; and an agent
+    # shared with the whole org that searches it.
+    "limited": ("limited_connector", "limited_connector_name", "limited_agent", "limited_agent_name"),
+    # Two team Web connectors of the admin's with sync switched on, crawling one
+    # page of the stack's web-fixtures site: one limited to its creator as in
+    # "limited", one not. Web is an open type, so a sync never sets or lifts the limit.
+    "active": ("active_limited", "active_team"),
     # /commands: the creator's own, and one the admin made and shared with the whole org.
     "commands": ("member_command", "org_command"),
     # The creator's knowledge base above, with knowledge publications switched on.
@@ -435,6 +443,17 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
             Case("fresh_personal", ADMIN, True, 202, _DELETING),
         ),
     ),
+    # Following a deletion has the delete's gate: the admin also on someone else's personal connector.
+    ConditionalRoute(
+        f"{_ROUTER}::get_connector_deletion_status", "GET", f"{_CONNECTORS}/{{target}}/deletion",
+        cases=(
+            Case("team", MEMBER, False, 404, NOT_YOURS),
+            Case("team", ADMIN, True, 200, "recordsLeft"),
+            Case("personal", CREATOR, True, 200, "recordsLeft"),
+            Case("personal", MEMBER, False, 404, NOT_YOURS),
+            Case("personal", ADMIN, True, 200, "recordsLeft"),
+        ),
+    ),
     _on_a_connector("get_connector_instance", "GET", "/{target}", 200),
     _on_a_connector("get_connector_instance_config", "GET", "/{target}/config", 200),
     # The plain connector has no saved settings, which this route lists filters from.
@@ -467,11 +486,11 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
                     body={"instanceName": "{unique_name}"}),
     _on_a_connector("get_oauth_authorization_url", "GET", "/{target}/oauth/authorize", 400,
                     "does not support OAuth"),
-    # The connector's id travels in ``state``. The handler answers 200 with an
-    # error name either way, so the name is what tells the two apart.
-    _on_a_connector("handle_oauth_callback", "GET", "/oauth/callback", 200, '"success":false',
+    # The connector's id travels in ``state``. A failed sign-in answers an error
+    # status with an error name, and the name is what tells the two apart.
+    _on_a_connector("handle_oauth_callback", "GET", "/oauth/callback", 400, '"success":false',
                     params={"code": "it-code", "state": "{target_state}"},
-                    refusal=(200, "instance_not_found")),
+                    refusal=(400, "instance_not_found")),
     _on_a_connector("reindex_connector", "POST", "/{target}/reindex", 409, "currently disabled",
                     body={}),
     _on_a_connector("stop_connector_sync", "POST", "/{target}/sync/stop", 200,
@@ -775,6 +794,60 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
             Case("admin_agent", ADMIN, True, 400, _NOT_A_SERVICE_AGENT, absent=(_NOT_YOURS_TO_BIND,)),
         ),
         body={"serviceAccountUserId": ABSENT_SERVICE_ACCOUNT},
+    ),
+    # A connector limited to its creator (accessLimit) is kept from a member the
+    # limit refuses: named by its id among an agent's sources, and left out of the
+    # connector list. The admin sees it either way. The agent is shared with the
+    # org, so the member is shown the agent and its source, only not the name.
+    ConditionalRoute(
+        "api/routes/agent.py::get_agent", "GET", f"{_AGENTS}/{{target}}",
+        cases=(
+            Case("limited_agent", MEMBER, False, 200, "{limited_connector}",
+                 absent=("{limited_connector_name}",)),
+            Case("limited_agent", ADMIN, True, 200, "{limited_connector_name}"),
+        ),
+    ),
+    # An export names each source by its connector: one the limit refuses the member is
+    # left out, as a source that is gone. The draft is exported, so no version is needed.
+    ConditionalRoute(
+        "api/routes/agent.py::export_agent", "GET", f"{_AGENTS}/{{target}}/export",
+        cases=(
+            Case("limited_agent", MEMBER, False, 200, "{limited_agent_name}",
+                 absent=("{limited_connector_name}",)),
+            Case("limited_agent", ADMIN, True, 200, "{limited_connector_name}"),
+        ),
+        params={"version": "draft"},
+        needs_harness=True,
+    ),
+    ConditionalRoute(
+        "api/routes/agent.py::get_agents", "GET", f"{_AGENTS}/",
+        cases=(
+            Case("limited_agent", MEMBER, False, 200, "{limited_connector}",
+                 absent=("{limited_connector_name}",)),
+            Case("limited_agent", ADMIN, True, 200, "{limited_connector_name}"),
+        ),
+        params={"search": "{limited_agent_name}", "limit": "50"},
+    ),
+    # Never synced, so both connectors are on the inactive list. The unlimited
+    # team connector is the control: a member is shown every team connector but
+    # the limited one.
+    ConditionalRoute(
+        f"{_ROUTER}::get_inactive_connector_instances", "GET", f"{_CONNECTORS}/inactive",
+        cases=(
+            Case("limited_connector", MEMBER, False, 200, '"connectors":', absent=("{target}",)),
+            Case("limited_connector", ADMIN, True, 200, "{target}"),
+            Case("team", MEMBER, True, 200, "{target}"),
+        ),
+    ),
+    # The same rule on the active list. The unlimited active team connector is
+    # the control.
+    ConditionalRoute(
+        f"{_ROUTER}::get_active_connector_instances", "GET", f"{_CONNECTORS}/active",
+        cases=(
+            Case("active_limited", MEMBER, False, 200, '"connectors":', absent=("{target}",)),
+            Case("active_limited", ADMIN, True, 200, "{target}"),
+            Case("active_team", MEMBER, True, 200, "{target}"),
+        ),
     ),
     # The directory behind the people screen. Every row carries the `userId`
     # that binds an agent to a service account, and the gateway attaches the

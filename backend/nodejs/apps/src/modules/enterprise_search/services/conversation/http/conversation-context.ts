@@ -1,11 +1,13 @@
-import { QueryFilter } from 'mongoose';
 import { InternalServerError } from '../../../../../libs/errors/http.errors';
 import { AuthenticatedUserRequest } from '../../../../../libs/middlewares/types';
 import { AccessPath } from '../../../../authz/domain/types';
-import type { IProjectDocument } from '../../../../projects/schema/project.schema';
 import type { ProjectDto } from '../../../../projects/types/project.interfaces';
 import { toPlain } from '../../../../../libs/repositories/plain';
-import { IChatSession } from '../../../types/conversation.interfaces';
+import type {
+  EditionSessionFilter,
+  ListAccess,
+  ListScope,
+} from '../../../../../libs/repositories/conversation';
 import { AccessView, Caller, GrantedRole } from '../domain/types';
 import { ScopedSession } from '../scoped-session';
 import { LeaseHandle, LeaseLostError } from '../turn/run-lease';
@@ -23,10 +25,17 @@ export interface ConversationRequestContext {
   /** Per-conversation routes. */
   readonly grant?: ConversationAccessGrant;
   readonly caller: Caller;
-  /** List routes: always `{ $and: [clause] }`; compose with `$and`, never a spread. */
-  readonly listFilter?: QueryFilter<IChatSession>;
-  /** List routes with `sharedWithMeList`: chats shared to the caller directly or through a team. */
-  readonly sharedListFilter?: QueryFilter<IChatSession>;
+  /** List routes under the default policy: who the list shows chats to. */
+  readonly listAccess?: ListAccess;
+  /** List routes with `sharedWithMeList`, under the default policy: the shared-with-me list's. */
+  readonly sharedListAccess?: ListAccess;
+  /**
+   * List routes under a policy of its own (an edition's): its condition in the document store's terms, always
+   * `{ $and: [clause] }`, applied in place of `listAccess`. MongoDB only.
+   */
+  readonly listFilter?: EditionSessionFilter;
+  /** As `listFilter`, for the shared-with-me list: chats shared to the caller directly or through a team. */
+  readonly sharedListFilter?: EditionSessionFilter;
   /** List routes: projects whose shared chats the caller can see. */
   readonly accessibleProjectIds?: readonly string[];
   /**
@@ -35,12 +44,12 @@ export interface ConversationRequestContext {
    */
   readonly extended?: boolean;
   /** The conversation's project, loaded by `runLease()` when the conversation has one. */
-  readonly project?: IProjectDocument;
+  readonly project?: ProjectDto;
   /**
    * Set by a guard that authorized a conversation of another kind than the route's own; the
    * handlers that read their conversation by kind then read that kind instead.
    */
-  readonly kindFilter?: QueryFilter<IChatSession>;
+  readonly kindFilter?: EditionSessionFilter;
   /**
    * Set by a guard whose conversation's rows are read as another chat than the grant's session says (a thread's, read
    * as a part of its room: the room's owner and people, under the thread's own id).
@@ -86,8 +95,8 @@ export function extendedTurnFor(req: object): boolean {
 /** The kind filter a handler reads its conversation with: the guard's when it set one, else the handler's own. */
 export function kindFilterOf(
   req: object,
-  own: QueryFilter<IChatSession>,
-): QueryFilter<IChatSession> {
+  own: EditionSessionFilter,
+): EditionSessionFilter {
   return contexts.get(req)?.kindFilter ?? own;
 }
 
@@ -98,14 +107,12 @@ export function setConversationContext(
   contexts.set(req, ctx);
 }
 
-export function listFilterOf(
-  req: AuthenticatedUserRequest,
-): QueryFilter<IChatSession> {
-  const { listFilter } = conversationContextOf(req);
-  if (!listFilter) {
-    throw new InternalServerError('list guard not mounted');
-  }
-  return listFilter;
+/** Who the guarded list shows chats to: the default policy's rule, or the policy's own condition. */
+export function listScopeOf(req: AuthenticatedUserRequest): ListScope {
+  const { listAccess, listFilter } = conversationContextOf(req);
+  if (listFilter) return { editionFilter: listFilter };
+  if (listAccess) return { access: listAccess };
+  throw new InternalServerError('list guard not mounted');
 }
 
 /** For per-conversation handlers; a list or `caller()` route has no grant and fails closed. */
@@ -119,14 +126,24 @@ export function conversationGrantOf(
   return grant;
 }
 
-export function sharedListFilterOf(
-  req: AuthenticatedUserRequest,
-): QueryFilter<IChatSession> {
-  const { sharedListFilter } = conversationContextOf(req);
-  if (!sharedListFilter) {
-    throw new InternalServerError('shared list guard not mounted');
-  }
-  return sharedListFilter;
+/** As `listScopeOf`, for the shared-with-me list. */
+export function sharedListScopeOf(req: AuthenticatedUserRequest): ListScope {
+  const { sharedListAccess, sharedListFilter } = conversationContextOf(req);
+  if (sharedListFilter) return { editionFilter: sharedListFilter };
+  if (sharedListAccess) return { access: sharedListAccess };
+  throw new InternalServerError('shared list guard not mounted');
+}
+
+/**
+ * The guard's own kind condition when it set one (`kindFilter`), merged over `extra`, for the store to apply in place of
+ * the route's kind; undefined under the default policy.
+ */
+export function editionKindOf(
+  req: object,
+  extra: EditionSessionFilter = {},
+): EditionSessionFilter | undefined {
+  const kind = contexts.get(req)?.kindFilter;
+  return kind ? { ...extra, ...kind } : undefined;
 }
 
 /** The chat a guarded request's rows are read as, for the reader check; undefined when no guard granted one. */

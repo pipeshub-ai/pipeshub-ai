@@ -1,5 +1,6 @@
-import mongoose from 'mongoose';
-import { Users, UserKind } from '../schema/users.schema';
+import type { UserKind } from '../schema/service-account.rules';
+import { getUserRepository } from '../../../libs/repositories/user';
+import { isValidId } from '../../../libs/repositories/ids';
 
 export interface DirectoryUser {
   userId: string;
@@ -63,9 +64,6 @@ export function searchTokens(q: string): string[] {
     .slice(0, USER_SEARCH_MAX_TOKENS)
     .map((t) => t.slice(0, USER_SEARCH_MAX_TOKEN_LENGTH));
 }
-
-const escapeRegex = (text: string): string =>
-  text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 interface NameFields {
   fullName?: string;
@@ -132,41 +130,6 @@ export function compareSearchHits(
     a.userId.localeCompare(b.userId);
 }
 
-/**
- * One filter per rank tier. The search fills `limit` tier by tier, so a weaker match that sorts first
- * alphabetically never takes the place of a stronger one.
- */
-function searchTiers(token: string): Record<string, unknown>[] {
-  const prefix = new RegExp(`^${escapeRegex(token)}`, 'i');
-  return [
-    { $or: [{ firstName: prefix }, { fullName: prefix }] },
-    {
-      $or: [
-        { middleName: prefix },
-        { lastName: prefix },
-        { fullName: new RegExp(`\\s${escapeRegex(token)}`, 'i') },
-      ],
-    },
-    {},
-  ];
-}
-
-/** Anchored, escaped regexes only: typed text is never a pattern. */
-function searchFilter(tokens: readonly string[]): Record<string, unknown>[] {
-  return tokens.map((t) => {
-    const word = new RegExp(`^${escapeRegex(t)}`, 'i');
-    return {
-      $or: [
-        { firstName: word },
-        { middleName: word },
-        { lastName: word },
-        { email: word },
-        { fullName: new RegExp(`(^|\\s)${escapeRegex(t)}`, 'i') },
-      ],
-    };
-  });
-}
-
 export function displayNameOf(
   user: {
     fullName?: string;
@@ -187,13 +150,8 @@ export function displayNameOf(
 }
 
 function validUniqueIds(userIds: readonly string[]): string[] {
-  return [...new Set(userIds)].filter((id) =>
-    mongoose.Types.ObjectId.isValid(id),
-  );
+  return [...new Set(userIds)].filter(isValidId);
 }
-
-const DIRECTORY_FIELDS =
-  'fullName firstName middleName lastName email kind isDisabled';
 
 const toDirectoryUser = (user: {
   _id: { toString(): string };
@@ -216,15 +174,7 @@ const toDirectoryUser = (user: {
   isDisabled: user.isDisabled === true,
 });
 
-/** The people the directory lists for an org: never another org's, disabled, deleted or service users. */
-const activeMembersOf = (orgId: string) =>
-  ({
-    orgId: new mongoose.Types.ObjectId(orgId),
-    isDeleted: false,
-    isDisabled: { $ne: true },
-    kind: { $in: ['human', null] },
-  }) as const;
-
+/** Reads through the user repository, so it serves either document store (the name predates that). */
 export class MongoUserDirectory implements IUserDirectory {
   async displayNames(
     orgId: string,
@@ -235,21 +185,9 @@ export class MongoUserDirectory implements IUserDirectory {
     const names = new Map<string, string>(ids.map((id) => [id, '']));
     if (ids.length === 0) return names;
 
-    const users = await Users.find({
-      orgId: new mongoose.Types.ObjectId(orgId),
-      isDeleted: false,
-      _id: { $in: ids.map((id) => new mongoose.Types.ObjectId(id)) },
-    })
-      .select(
-        options.emailFallback === false
-          ? 'fullName firstName lastName'
-          : 'fullName firstName lastName email',
-      )
-      .lean()
-      .exec();
-
+    const users = await getUserRepository().listNamesByIds(orgId, ids);
     for (const user of users) {
-      names.set(user._id.toString(), displayNameOf(user, options));
+      names.set(user._id, displayNameOf(user, options));
     }
     return names;
   }
@@ -260,17 +198,9 @@ export class MongoUserDirectory implements IUserDirectory {
   ): Promise<readonly DirectoryUser[]> {
     const ids = validUniqueIds(userIds);
     if (ids.length === 0) return [];
-
-    const users = await Users.find({
-      orgId: new mongoose.Types.ObjectId(orgId),
-      isDeleted: false,
-      _id: { $in: ids.map((id) => new mongoose.Types.ObjectId(id)) },
-    })
-      .select(DIRECTORY_FIELDS)
-      .lean()
-      .exec();
-
-    return users.map(toDirectoryUser);
+    return (await getUserRepository().listLiveByIds(orgId, ids)).map(
+      toDirectoryUser,
+    );
   }
 
   async searchOrgMembers(
@@ -279,27 +209,21 @@ export class MongoUserDirectory implements IUserDirectory {
     limit: number,
   ): Promise<readonly DirectoryUser[]> {
     const tokens = searchTokens(q);
-    if (
-      tokens.length === 0 ||
-      limit <= 0 ||
-      !mongoose.Types.ObjectId.isValid(orgId)
-    ) {
+    if (tokens.length === 0 || limit <= 0 || !isValidId(orgId)) {
       return [];
     }
+    // Fills `limit` tier by tier, so a weaker match that sorts first alphabetically never takes a stronger one's place.
     const found: DirectoryUser[] = [];
-    for (const tier of searchTiers(tokens[0] as string)) {
-      const seen = found.map((u) => new mongoose.Types.ObjectId(u.userId));
-      const users = await Users.find({
-        ...activeMembersOf(orgId),
-        $and: searchFilter(tokens),
-        ...tier,
-        ...(seen.length > 0 && { _id: { $nin: seen } }),
-      })
-        .select(DIRECTORY_FIELDS)
-        .sort({ fullName: 1, _id: 1 })
-        .limit(limit - found.length)
-        .lean()
-        .exec();
+    for (const tier of [0, 1, 2] as const) {
+      const users = await getUserRepository().searchActiveMembers(
+        orgId,
+        tokens,
+        {
+          tier,
+          excludeIds: found.map((u) => u.userId),
+          limit: limit - found.length,
+        },
+      );
       found.push(...users.map(toDirectoryUser));
       if (found.length >= limit) break;
     }
@@ -311,25 +235,15 @@ export class MongoUserDirectory implements IUserDirectory {
     limit: number,
     excludeUserIds: readonly string[] = [],
   ): Promise<readonly DirectoryUser[]> {
-    if (limit <= 0 || !mongoose.Types.ObjectId.isValid(orgId)) return [];
-    const excluded = validUniqueIds(excludeUserIds).map(
-      (id) => new mongoose.Types.ObjectId(id),
+    if (limit <= 0 || !isValidId(orgId)) return [];
+    // Only people the caller can recognise before typing: those who have joined and have a name. An invitee has not
+    // signed in yet and the bulk invite stores no name, so a few invites would take every slot. Anyone left out is
+    // still found by typing their name or email.
+    const users = await getUserRepository().listNamedActiveMembers(
+      orgId,
+      limit,
+      validUniqueIds(excludeUserIds),
     );
-    const users = await Users.find({
-      ...activeMembersOf(orgId),
-      // Only people the caller can recognise before typing: those who have joined and have a name. An invitee has
-      // not signed in yet (`hasLoggedIn: false`, and the bulk invite stores no name), and a missing `fullName` sorts
-      // before every name, so a few invites would take every slot. `$gt: ''` matches non-empty strings only, as a
-      // range on the org's name index. Anyone left out is still found by typing their name or email.
-      hasLoggedIn: { $ne: false },
-      fullName: { $gt: '' },
-      ...(excluded.length > 0 && { _id: { $nin: excluded } }),
-    })
-      .select(DIRECTORY_FIELDS)
-      .sort({ fullName: 1, _id: 1 })
-      .limit(limit)
-      .lean()
-      .exec();
     return users.map(toDirectoryUser);
   }
 }

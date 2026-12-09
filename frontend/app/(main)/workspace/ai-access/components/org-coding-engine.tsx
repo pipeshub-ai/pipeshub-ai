@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Box, Flex, Switch, Text } from '@radix-ui/themes';
 import { useToastStore } from '@/lib/store/toast-store';
 import { ModelAccountsApi, isAccountsError, toAccountsError } from '../../ai-accounts/api';
+import { failureText } from '../../ai-accounts/failure-text';
 import { CodingEngineSelect } from '../../ai-accounts/components/coding-engine-select';
 import { EngineIsolationNotice } from '../../ai-accounts/components/engine-isolation-notice';
 import { LoadState, type Load } from '../../ai-accounts/components/load-state';
@@ -95,11 +96,7 @@ export function OrgCodingEngine() {
       saved(await ModelAccountsApi.putOrgCodingEngine(value === NONE ? null : value));
       addToast({ variant: 'success', title: t(`${K}.orgSaved`) });
     } catch (caught) {
-      setError(
-        isAccountsError(caught) && caught.kind === 'invalid' && caught.message
-          ? caught.message
-          : t('aiAccounts.common.failed'),
-      );
+      setError(failureText(t, caught, t('aiAccounts.common.failed')));
     } finally {
       setSaving(false);
     }
@@ -111,8 +108,8 @@ export function OrgCodingEngine() {
     try {
       saved(await ModelAccountsApi.putOrgAutoRoute(on));
       addToast({ variant: 'success', title: t(`${K}.autoRoute.saved`) });
-    } catch {
-      setRouteError(t('aiAccounts.common.failed'));
+    } catch (caught) {
+      setRouteError(failureText(t, caught, t('aiAccounts.common.failed')));
     } finally {
       setSaving(false);
     }

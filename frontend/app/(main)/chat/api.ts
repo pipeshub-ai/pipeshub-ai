@@ -2,7 +2,7 @@ import { apiClient, sharedGet, streamSSERequest, type SSEEvent } from '@/lib/api
 import { onSessionEnd } from '@/lib/api/session-cache';
 import { OrgApi, type OrgResponse } from '@/app/(main)/workspace/general/api';
 import { blobToDataUrl } from '@/lib/utils/blob-to-data-url';
-import { CHAT_STREAM_ERROR_MESSAGES, StreamDroppedError, StreamError } from '@/lib/api/stream-errors';
+import { CHAT_STREAM_ERROR_MESSAGES, readableServerMessage, StreamDroppedError, StreamError } from '@/lib/api/stream-errors';
 import { detailToast } from '@/lib/api/api-error';
 import { CONVERSATION_MESSAGES_PAGE_SIZE } from './constants';
 import { PROJECT_ID_UNASSIGNED } from './project-types';
@@ -45,6 +45,7 @@ import { hasAnyFilter } from './utils/tree-selection';
 import { getClientTimezone, getClientCurrentTime } from './utils/client-time';
 import { createAGUIEventHandler, type AGUIEventHandler, type AGUIStreamTracking } from './agui-event-handler';
 import { chatExtension } from '@/config';
+import { requestExtrasOf } from './utils/request-extras-of';
 import { durableStreamLog, followDurableRun, isRootTerminalFrame } from './durable-run-stream';
 import { DurableAdmissionError } from './harness-errors';
 import { sendFailureOf, type SendFailure } from './card-send';
@@ -169,10 +170,13 @@ function denialReason(decision: string, reason: string | undefined): { reason?: 
   return decision === 'denied' && text ? { reason: text } : {};
 }
 
-/** A refusal of the turn, in the reader's language when the harness named it (UX3's texts). */
+/**
+ * A refusal of the turn, in the reader's language when the harness named it (UX3's texts); a harness code this build
+ * has no words for keeps the server's readable message.
+ */
 function turnError(error: Error): Error {
   return error instanceof StreamError && error.code?.startsWith('HTTP_AGENT_HARNESS_')
-    ? new DurableAdmissionError(error.code, error.reasonCode ?? null, error.status)
+    ? new DurableAdmissionError(error.code, error.reasonCode ?? null, error.status, error.serverText ? error.message : null)
     : error;
 }
 
@@ -276,6 +280,7 @@ function durableAdmissionInput(
     chatMode: request.agentId ? streamChatModeToAgentApiChatMode(request.chatMode) : request.chatMode,
     timezone: getClientTimezone(),
     currentTime: getClientCurrentTime(),
+    ...requestExtrasOf(),
   };
 }
 
@@ -289,6 +294,16 @@ function durableAdmissionUrl(agentId: string | undefined, conversationId: string
 }
 
 /** A durable session's routes: an agent's conversation or a built-in chat. */
+/** A text body parsed as JSON when it is JSON, else as it came. */
+function jsonOrText(body: unknown): unknown {
+  if (typeof body !== 'string') return body;
+  try {
+    return JSON.parse(body);
+  } catch {
+    return body;
+  }
+}
+
 export function durableSessionBase(agentId: string | undefined, sessionId: string): string {
   return agentId
     ? `/api/v1/agents/${encodeURIComponent(agentId)}/conversations/${encodeURIComponent(sessionId)}`
@@ -300,6 +315,12 @@ function errorCode(error: unknown): string | null {
   const original = (error as { originalError?: { response?: { data?: unknown } } } | null)?.originalError;
   const body = original?.response?.data as { error?: { code?: unknown } } | undefined;
   return typeof body?.error?.code === 'string' ? body.error.code : null;
+}
+
+/** The server's message of a refused request when it is written for a person (not technical text), else undefined. */
+function serverMessageOf(error: unknown): string | undefined {
+  const original = (error as { originalError?: { response?: { data?: unknown } } } | null)?.originalError;
+  return readableServerMessage(original?.response?.data) ?? undefined;
 }
 
 /** What became of a message sent to a running task (steering, P1b T2). */
@@ -329,6 +350,8 @@ interface DecisionResponse {
 export interface DecisionRefusal {
   refused: string;
   failure?: SendFailure;
+  /** The server's readable reason, said when the card has no words of its own for the code. */
+  message?: string;
 }
 
 /**
@@ -346,9 +369,10 @@ async function postDecision(
     return { data: data ?? {} };
   } catch (error) {
     const code = errorCode(error);
-    const failure = sendFailureOf(statusOf(error), code);
+    const message = serverMessageOf(error);
+    const failure = sendFailureOf(statusOf(error), code, message);
     durableStreamLog.warn('approval.refused', { ...log, code, status: statusOf(error) ?? null, retry: failure.retry });
-    return { refused: code ?? 'HTTP_AGENT_HARNESS_DECISION_FAILED', failure };
+    return { refused: code ?? 'HTTP_AGENT_HARNESS_DECISION_FAILED', failure, ...(message ? { message } : {}) };
   }
 }
 
@@ -701,7 +725,13 @@ export const ChatApi = {
   async getCommandLog(run: DurableAgentRunHandle, commandId: string): Promise<string> {
     const { data } = await apiClient.get<string>(
       `${durableSessionBase(run.agentId, run.sessionId)}/runs/${encodeURIComponent(run.runId)}/commands/${encodeURIComponent(commandId)}/log`,
-      { responseType: 'text', transformResponse: (body: unknown) => body, suppressErrorToast: true },
+      // A refusal's body is the server's JSON error even here: parse it so the row can say why.
+      {
+        responseType: 'text',
+        transformResponse: (body: unknown, _headers: unknown, status?: number) =>
+          status !== undefined && status >= 400 ? jsonOrText(body) : body,
+        suppressErrorToast: true,
+      },
     );
     return typeof data === 'string' ? data : '';
   },
@@ -1112,6 +1142,7 @@ export const ChatApi = {
         ...(request.gates ? { gates: request.gates } : {}),
         ...(request.toolApproval ? { toolApproval: request.toolApproval } : {}),
         ...chatExtension.agentStreamBodyFields(request),
+        ...requestExtrasOf(),
       };
     } else {
       endpoint = request.conversationId
@@ -1137,6 +1168,7 @@ export const ChatApi = {
         ...(agentStreamTools !== undefined ? { tools: agentStreamTools } : {}),
         ...buildFiltersPayload(reqFilters),
         ...(reqAttachments?.length ? { attachments: reqAttachments } : {}),
+        ...requestExtrasOf(),
       };
     }
 
@@ -1211,6 +1243,8 @@ export const ChatApi = {
     if (request.answers) {
       body.answers = request.answers;
     }
+    // Last, so a field a build adds is not replaced by an optional one above (as in `streamMessage`).
+    Object.assign(body, requestExtrasOf());
 
     await runTurnStream(endpoint, body, undefined, callbacks);
   },
@@ -1277,6 +1311,8 @@ export const ChatApi = {
     if (model.answers) {
       agentRegenBody.answers = model.answers;
     }
+    // Last, so a field a build adds is not replaced by an optional one above (as in `streamMessage`).
+    Object.assign(agentRegenBody, requestExtrasOf());
 
     await runTurnStream(endpoint, agentRegenBody, agentId, callbacks);
   },
@@ -1318,7 +1354,7 @@ export const ChatApi = {
   async search(request: SearchRequest, signal?: AbortSignal): Promise<SearchResponse> {
     const { data } = await apiClient.post<SearchResponse>(
       '/api/v1/search',
-      request,
+      { ...request, ...requestExtrasOf() },
       {
         signal,
         // Search errors are shown inline on the chat page; suppress avoids duplicate
@@ -1382,6 +1418,22 @@ export const ChatApi = {
   // Delete a conversation
   async deleteConversation(conversationId: string): Promise<void> {
     await apiClient.delete(`/api/v1/conversations/${conversationId}`);
+  },
+
+  async purgeTemporaryConversation(conversationId: string): Promise<void> {
+    await apiClient.delete(`/api/v1/conversations/${conversationId}/temporary`, {
+      suppressErrorToast: true,
+    });
+  },
+
+  /** Keepalive DELETE for a hard exit. Refresh no longer uses this. */
+  purgeTemporaryConversationOnExit(conversationId: string, accessToken: string | null): void {
+    if (!accessToken || typeof fetch !== 'function') return;
+    void fetch(`/api/v1/conversations/${conversationId}/temporary`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${accessToken}` },
+      keepalive: true,
+    }).catch(() => undefined);
   },
 
   // Archive a conversation

@@ -274,7 +274,7 @@ class SourceCatalog:
     # Renderer
     # ---------------------------------------------------------------------------
 
-    def render(self, tool_names: list[str] | None = None) -> str:
+    def render(self, tool_names: list[str] | None = None, *, people_and_companies: bool = False) -> str:
         """Return the canonical source-table text.
 
         This is the ONE place in the entire prompt where connector IDs appear.
@@ -286,6 +286,10 @@ class SourceCatalog:
         When ``tool_names`` is provided the header resolves tool references to
         their granted spellings (double-underscore form), so the printed names
         are callable.  Omitting it falls back to the dotted canonical forms.
+
+        ``people_and_companies``: the entity tools return colleagues and
+        companies (the request's knowledge-graph policy), so the Entities
+        paragraph names them.
         """
         if self.is_empty():
             return ""
@@ -327,6 +331,7 @@ class SourceCatalog:
         search_entities = granted("knowledgegraph.search_entities", _tool_names)
         search_by_entities = granted("knowledgegraph.search_by_entities", _tool_names)
         find_by_person = granted("knowledgegraph.find_records_by_person", _tool_names)
+        find_records = granted("knowledgegraph.find_records", _tool_names)
         content_search = (
             granted("knowledgegraph.search", _tool_names)
             or granted("retrieval.search_internal_knowledge", _tool_names)
@@ -373,15 +378,21 @@ class SourceCatalog:
             else:
                 entity_content_hint = ""
             lines.extend([
-                "**Entities.** Records are tagged with departments, categories, subcategories, "
-                "topics and languages; record groups (project, space, folder, channel), "
-                "colleagues, companies and record titles are indexed. "
+                ("**Entities.** Records are tagged with departments, categories, subcategories, "
+                "topics and languages; record groups (project, space, folder, channel)"
+                f"{', colleagues, companies' if people_and_companies else ''} and record titles are indexed. "
                 "When a question names one, call "
                 f"`{search_entities}(query=...)`: it returns the entity's type, the apps it "
                 "appears in, and a few openable records for the best matches. "
-                "`knowledgegraph__find_records_by_entity(entity_id=...)` (available after "
-                f"{search_entities}) lists the records connected to one entity, newest first, "
-                f"paging with `cursor` copied from its output. {entity_content_hint}".rstrip(),
+                + (
+                    f'`{find_records}(where=[{{"entity": {{"type": entityType, "id": entityId}}}}])` lists and '
+                    "counts the records connected to one entity. "
+                    if find_records else
+                    "`knowledgegraph__find_records_by_entity(entity_id=...)` (available after "
+                    f"{search_entities}) lists the records connected to one entity, newest first, "
+                    "paging with `cursor` copied from its output. "
+                )
+                + entity_content_hint).rstrip(),
                 *(
                     [
                         f"For named people, organizations, products or places, `{search_by_entities}"

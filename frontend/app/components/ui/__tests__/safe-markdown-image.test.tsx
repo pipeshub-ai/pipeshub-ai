@@ -7,6 +7,7 @@ import { classifyImageUrl, markdownUrlTransform, rehypeStripStyleUrls } from '@/
 import type { Element, Root } from 'hast';
 
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
     t: (key: string, opts?: Record<string, unknown>) =>
       ({

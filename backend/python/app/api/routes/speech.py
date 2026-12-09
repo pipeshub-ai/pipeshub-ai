@@ -19,13 +19,19 @@ from app.containers.query import QueryAppContainer
 from app.services.model_identity.boundary import principal_from_request_user
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
-from app.utils.aimodels import iter_model_names, tts_format_mime
+from app.utils.aimodels import (
+    SpeechToTextError,
+    iter_model_names,
+    stt_refusal_reason,
+    tts_format_mime,
+)
 from app.utils.llm import (
     get_stt_config,
     get_stt_model_instance,
     get_tts_config,
     get_tts_model_instance,
 )
+from app.utils.user_errors import provider_response_status
 from app.utils.user_messages import action_failed
 
 router = APIRouter()
@@ -39,6 +45,27 @@ def _speech_scope(request: Request | None, config_service: ConfigurationService)
         config_service=config_service,
         container=getattr(getattr(request, "app", None), "container", None),
     )
+
+# 424: the request was fine, the provider PipesHub depends on refused PipesHub's credentials.
+STT_KEY_REJECTED_MESSAGE = (
+    "The speech-to-text provider rejected its API key. Ask an admin to check it in Workspace > AI Models."
+)
+STT_AUDIO_UNREADABLE_MESSAGE = "The speech-to-text provider couldn't read this recording. Try recording again."
+_STT_REFUSALS = {
+    "key_rejected": (424, STT_KEY_REJECTED_MESSAGE),
+    "audio_unreadable": (422, STT_AUDIO_UNREADABLE_MESSAGE),
+}
+
+
+def _transcription_refusal(exc: BaseException) -> HTTPException | None:
+    """The 4xx for a transcription the provider refused because of its key or the recording, else ``None``."""
+    if isinstance(exc, SpeechToTextError):
+        reason = exc.reason
+    else:
+        reason = stt_refusal_reason(provider_response_status(exc))
+    refusal = _STT_REFUSALS.get(reason) if reason else None
+    return HTTPException(status_code=refusal[0], detail=refusal[1]) if refusal else None
+
 
 # Matches OpenAI's audio.transcriptions.create ceiling and keeps self-hosted
 # faster-whisper inside a sane single-request budget. Anything above this is
@@ -132,15 +159,26 @@ async def transcribe_audio(
                 filename=file.filename,
                 language=language,
             )
-    except RuntimeError as exc:
-        # Common operator misconfigurations:
-        #   - 'whisper': faster-whisper missing (broken env).
-        #   - 'wispr':   ffmpeg missing on the host, or transcode failure.
-        logger.error("STT transcribe runtime error: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=action_failed("transcribe this recording")) from exc
     except HTTPException:
         raise
     except Exception as exc:
+        refusal = _transcription_refusal(exc)
+        if refusal is not None:
+            # The provider's words stay out of the log line too: they can quote the key or the request.
+            logger.warning(
+                "STT transcribe refused: provider=%s model=%s status=%s answer=%s",
+                config.get("provider"),
+                adapter.model,
+                getattr(exc, "status_code", None) or provider_response_status(exc),
+                refusal.status_code,
+            )
+            raise refusal from exc
+        if isinstance(exc, RuntimeError) and not isinstance(exc, SpeechToTextError):
+            # Common operator misconfigurations:
+            #   - 'whisper': faster-whisper missing (broken env).
+            #   - 'wispr':   ffmpeg missing on the host.
+            logger.error("STT transcribe runtime error: %s", exc, exc_info=True)
+            raise HTTPException(status_code=500, detail=action_failed("transcribe this recording")) from exc
         # Don't echo SDK error messages to the client — they often contain
         # URLs, request-ids, or other internal context. Log the full
         # details server-side and return a generic upstream failure.

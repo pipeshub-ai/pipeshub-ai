@@ -17,6 +17,7 @@ import { ResponseTabs, responseTabIds } from './response-tabs';
 import { ConfidenceIndicator } from './confidence-indicator';
 import { SearchDegradedNote } from './search-degraded-note';
 import { AccessNotices, type AccessNotice } from '@/app/components/feedback/access-notice';
+import { LimitedSourcesNote } from '@/app/components/license-notices/limited-sources-note';
 import { AnswerContent } from './answer-content';
 import { QuoteSelectionLayer } from './quote-selection-toolbar';
 import { StatusMessageComponent } from './status-message';
@@ -94,7 +95,7 @@ import { TRAIL_FOLD_EVENT } from './keep-on-screen';
 import { ExpandableUserQuery } from './expandable-user-query';
 import { answerQuestionCard } from '../../question-answer';
 import { questionSendKey, useCardSend } from '../../card-send';
-import { admissionRefusalText } from '../../harness-errors';
+import { admissionRefusalText, oneClickStep } from '../../harness-errors';
 import { CardSendNotice } from './card-send-notice';
 import { SentPasteChip } from './sent-paste-chip';
 import { AnswerFailed } from './answer-failed';
@@ -161,7 +162,9 @@ import {
   resolvePreviewMimeAfterStream,
   streamRecordForPreview,
 } from '@/app/components/file-preview/utils';
-import { KnowledgeBaseApi } from '@/knowledge-base/api';
+import { KnowledgeBaseApi, KnowledgeHubApi } from '@/knowledge-base/api';
+import type { KnowledgeHubApiResponse, NodeType } from '@/knowledge-base/types';
+import { FolderDetailsSidebar } from '@/knowledge-base/components/dialogs/folder-details-sidebar';
 import { TextPreviewDialog } from '../text-preview-dialog';
 import { isPastedTextAttachment } from '../../utils/paste-attachment';
 import { useTranslation } from 'react-i18next';
@@ -169,6 +172,8 @@ import { CitationMessageRowKeyContext } from './response-tabs/citations/citation
 import { useInlineCitationPopoverStore } from './response-tabs/citations/citation-popover-store';
 import { useNarrationGlide } from './narration-glide';
 import { useMinutesLeft } from './use-minutes-left';
+import { useChatPageOptions } from '../../chat-page-options';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 
 /** The question's time: the clock today, the date and the clock before today. */
 function formatQuestionTime(isoString: string): string {
@@ -309,6 +314,28 @@ export interface ChatResponseProps {
   layout?: ChatResponseLayout;
 }
 
+/** The newest preview request across every reply row: the preview is one shared panel, so a request from another row is stale too. */
+let latestPreviewRequest = 0;
+
+type HiddenReason = NonNullable<ChatResponseProps['answerHidden']>['reason'];
+
+/** The hidden-answer notice for its reason: what hid it, and what the reader can do; "ask again" only beside the button. */
+function hiddenNoticeKey(reason: HiddenReason, offersAskAgain: boolean): string {
+  switch (reason) {
+    case 'access_check_unavailable':
+      return 'chat.answerHidden.unconfirmed';
+    case 'personal':
+    case 'agent':
+    case 'deleted':
+    case 'stopped':
+      return `chat.answerHidden.notTheirs.${reason}`;
+    case 'no_longer_accessible':
+      return offersAskAgain ? 'chat.answerHidden.lost' : 'chat.answerHidden.lostReader';
+    default:
+      return 'chat.answerHidden.lostReader';
+  }
+}
+
 export const ChatResponse = React.memo(function ChatResponse({
   question,
   answer,
@@ -363,10 +390,15 @@ export const ChatResponse = React.memo(function ChatResponse({
   // The reply failed (the provider was rate limiting, overloaded, ...): its text says why, shown as an error so it
   // doesn't read like an answer. A run stopped on tools it could not use shows their card instead.
   const answerFailed = !isStreaming && !blockedTools && (failed || !!streamError);
+  // A failed answer whose typed step is New chat or Reload (the conversation is gone, the page is out of date): sending the same turn again
+  // (Regenerate, Edit) would be refused again, so those actions are not offered, and the card's retry gives way to that step.
+  const failedStep = answerFailed && streamError?.source ? oneClickStep(streamError.source, streamError.code) : null;
+  const stepIsNotARetry = failedStep === 'new_conversation' || failedStep === 'reload';
   const isMobile = useIsMobile();
   const ext = chatSlots.useResponseExtension({ pair, layout, question, isStreaming, isLastMessage, unanswered });
   // From 1024px a chat's own list has the column beside it, which takes the answer's tabs whether it is open or shut.
   const panelScope = useContext(AnswerPanelScope);
+  const { embedded } = useChatPageOptions();
   const panelTakesTabs = panelScope?.column === true;
   // From 1024px the tabs are not drawn under the question (the right column, or a room's own panel, holds them), so the
   // answer starts 16px under the question, with no line between them. Below that the inline tabs follow the question.
@@ -467,54 +499,67 @@ export const ChatResponse = React.memo(function ChatResponse({
   /** Attachment currently shown in the lightweight text preview dialog (pasted-text attachments only). */
   const [textPreviewAttachment, setTextPreviewAttachment] = useState<AttachmentRef | null>(null);
 
+  /**
+   * Opens a file in the preview panel. Uploaded attachments show the preview only;
+   * collection and connector records (`withDetails`) also get the Details tab.
+   */
   const handleAttachmentPreview = useCallback(
-    async (att: AttachmentRef) => {
-      setPreviewFile({
-        id: att.recordId,
-        name: att.recordName,
-        url: '',
-        type: att.mimeType,
-        isLoading: true,
-        hideFileDetails: true,
-        showDownload: true,
-      });
-      setPreviewMode('sidebar');
+    async (att: AttachmentRef, options?: { withDetails?: boolean }) => {
+      const requestSeq = ++latestPreviewRequest;
+      // Stale when another file was opened since, or the preview was closed.
+      const isStale = () =>
+        requestSeq !== latestPreviewRequest || useChatStore.getState().previewFile?.id !== att.recordId;
+      const hideFileDetails = !options?.withDetails;
+      const base = { id: att.recordId, name: att.recordName, hideFileDetails, showDownload: true };
+      setPreviewFile({ ...base, url: '', type: att.mimeType, isLoading: true });
+      setPreviewMode('panel');
 
       try {
+        // Details first, as in All records, so a record that can't be previewed skips the stream.
+        const recordDetails = options?.withDetails
+          ? await KnowledgeBaseApi.getRecordDetails(att.recordId, { suppressErrorToast: true }).catch(() => undefined)
+          : undefined;
+        if (isStale()) return;
+        const record = recordDetails?.record;
+        const mimeType = record?.mimeType || att.mimeType;
+        const name = record?.recordName || att.recordName;
+        const details = {
+          recordDetails,
+          hideFileDetails: hideFileDetails || !recordDetails,
+          webUrl: record?.webUrl || undefined,
+          size: record?.sizeInBytes ?? record?.fileRecord?.sizeInBytes ?? undefined,
+        };
+        if (record?.previewRenderable === false) {
+          setPreviewFile({ ...base, ...details, url: '', type: mimeType, isLoading: false, previewRenderable: false });
+          return;
+        }
         const { blob, asPdf } = await streamRecordForPreview(
-          (options) => KnowledgeBaseApi.streamRecord(att.recordId, options),
-          att.mimeType,
-          att.recordName,
+          (streamOptions) => KnowledgeBaseApi.streamRecord(att.recordId, streamOptions),
+          mimeType,
+          name,
         );
-        const resolvedType = resolvePreviewMimeAfterStream(
-          att.mimeType,
-          att.recordName,
-          blob,
-          asPdf,
-        );
-        const isDocx = isDocxFile(att.mimeType, att.recordName, att.recordName, att.extension, att.extension);
+        if (isStale()) return;
+        const resolvedType = resolvePreviewMimeAfterStream(mimeType, name, blob, asPdf);
+        const extension = record?.fileRecord?.extension ?? att.extension;
+        const isDocx = isDocxFile(mimeType, att.recordName, name, att.extension, extension);
         const url = isDocx ? '' : URL.createObjectURL(blob);
         setPreviewFile({
-          id: att.recordId,
-          name: att.recordName,
+          ...base,
+          ...details,
           url,
           blob: isDocx ? blob : undefined,
           type: resolvedType,
           isLoading: false,
           previewRenderable: true,
-          hideFileDetails: true,
-          showDownload: true,
         });
       } catch (error) {
+        if (isStale()) return;
         setPreviewFile({
-          id: att.recordId,
-          name: att.recordName,
+          ...base,
           url: '',
           type: att.mimeType,
-          error: error instanceof Error ? error.message : 'Failed to load file',
+          error: getUserFacingErrorMessage(error, t('artifacts.previewFailed')),
           isLoading: false,
-          hideFileDetails: true,
-          showDownload: true,
         });
       }
     },
@@ -522,6 +567,43 @@ export const ChatResponse = React.memo(function ChatResponse({
   );
 
   const artifactActions = useArtifactActions(latestArtifactVersions);
+
+  /** Folder, collection or connector chip: its details panel (nothing to preview). */
+  const [containerDetails, setContainerDetails] = useState<KnowledgeHubApiResponse | null>(null);
+  // The container the user opened last: an earlier, slower response, or one after the sidebar closed, is dropped.
+  const containerRequestRef = useRef<string | null>(null);
+
+  /** A node mentioned in, or scoped to, the question: files preview with details, containers show details. */
+  const handleNodePreview = useCallback(
+    async (node: { id: string; name: string; nodeType?: string; mimeType?: string | null; extension?: string | null }) => {
+      if (!node.nodeType || node.nodeType === 'record') {
+        void handleAttachmentPreview(
+          {
+            recordId: node.id,
+            recordName: node.name,
+            mimeType: node.mimeType ?? '',
+            extension: node.extension ?? '',
+            virtualRecordId: '',
+          },
+          { withDetails: true },
+        );
+        return;
+      }
+      containerRequestRef.current = node.id;
+      try {
+        // Files count towards "Total items", as in the All records details panel.
+        const details = await KnowledgeHubApi.getNodeChildren(node.nodeType as NodeType, node.id, {
+          limit: 1,
+          onlyContainers: false,
+          include: 'counts,permissions,breadcrumbs',
+        });
+        if (containerRequestRef.current === node.id) setContainerDetails(details);
+      } catch {
+        // The API client already showed the error.
+      }
+    },
+    [handleAttachmentPreview],
+  );
 
   const pendingAskUserQuestion = useChatStore((s) =>
     answerSlotId ? s.slots[answerSlotId]?.pendingAskUserQuestion ?? null : null
@@ -561,6 +643,8 @@ export const ChatResponse = React.memo(function ChatResponse({
   const paused = isStreaming && interactionWaiting?.paused === true;
   const queuedSteers = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.queuedSteers : undefined));
   const isOwner = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.isOwner : undefined));
+  // Its run acts for whoever asked its question: they connect what it needs (the server lets nobody else).
+  const runIsViewers = ext.askedByViewer ?? isOwner !== false;
 
   // If another message was expanded (or expansion was cleared), reset to 'answer'.
   // We only react when our localTab is non-answer — avoids unnecessary effects.
@@ -687,7 +771,10 @@ export const ChatResponse = React.memo(function ChatResponse({
 
   // A run stopped on this row's question waits on the person, not the model: no status line says it is still at work.
   // The saved row has none either, so the card under the trail stays where it is when that row takes over.
-  const streamingStatusToShow = questionPending
+  // Nor, for anyone but its asker, a run that waits on its asker's card: they see only that it waits (UXINT-5), never
+  // that it is at work. That includes the chat's owner watching a run someone the chat is shared with asked.
+  const waitsOnOwner = isStreaming && !runIsViewers && (interactionWaiting?.count ?? 0) > 0;
+  const streamingStatusToShow = questionPending || waitsOnOwner
     ? null
     : currentStatusMessage ?? (isStreaming && (!displayContent || textHeld) ? streamingFallbackStatus : null);
 
@@ -889,7 +976,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   );
   const waitingLine =
     waitingCount === 1 && openConnects.length === 1 && openConnects[0].connect
-      ? connectWaitingLine(t, openConnects[0].connect, isOwner !== false)
+      ? connectWaitingLine(t, openConnects[0].connect, runIsViewers)
       : undefined;
   const waitingAnchors = useMemo(
     () => new Set(interactions.flatMap((item) => (item.open && item.anchor !== null ? [item.anchor] : []))),
@@ -1040,7 +1127,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           if (rowSlotId) void answerQuestionCard(rowSlotId, message, nextAnswers, ext.decorateResumeRequest);
         }}
       />
-      <CardSendNotice sendKey={questionSendKeyOfRow} refusalText={(code) => admissionRefusalText(code ?? 'FAILED')} />
+      <CardSendNotice sendKey={questionSendKeyOfRow} refusalText={(code, message) => admissionRefusalText(code ?? 'FAILED', null, message)} />
       </Flex>
     );
   };
@@ -1101,7 +1188,7 @@ export const ChatResponse = React.memo(function ChatResponse({
             conversationChoice
             subAgent={item.group.items[0].childRunId !== undefined}
             paused={paused}
-            isOwner={isOwner !== false}
+            isOwner={runIsViewers}
           />
         )}
       </Box>
@@ -1113,8 +1200,9 @@ export const ChatResponse = React.memo(function ChatResponse({
       leadingInteractions.push(node);
     } else looseInteractions.push(node);
   }
-  // UXINT-5: someone the conversation is shared with sees that the run waits on its owner, never what for.
-  if (isStreaming && isOwner === false && waitingCount === 0 && (interactionWaiting?.count ?? 0) > 0) {
+  // UXINT-5: someone the conversation is shared with sees that the run waits on its owner, never what for. Not the
+  // asker of the run: the cards it waits on are their own.
+  if (isStreaming && !runIsViewers && isOwner === false && waitingCount === 0 && (interactionWaiting?.count ?? 0) > 0) {
     looseInteractions.push(
       <Box key="waiting-owner" data-testid="interaction-waiting-owner">
         <InteractionReceipt tone="muted" status="waiting" text={t('interaction.waitingForOwner', { count: interactionWaiting?.count ?? 0 })} />
@@ -1190,13 +1278,16 @@ export const ChatResponse = React.memo(function ChatResponse({
     switch (activeTab) {
       case 'answer':
         if (answerFailed) {
+          // A typed error whose next step is not a retry (the conversation was deleted: New chat; reload) offers that step in
+          // the card's place: sending the same question again would be refused again. A retry is the card's own Try again.
           return (
             <Box style={spacing}>
               <AnswerFailed
                 message={answer}
-                onRetry={canRetry ? retry : canAskAgain ? askAgain : undefined}
-                askAgain={!canRetry && canAskAgain}
+                onRetry={stepIsNotARetry ? undefined : canRetry ? retry : canAskAgain ? askAgain : undefined}
+                askAgain={!stepIsNotARetry && !canRetry && canAskAgain}
               />
+              {stepIsNotARetry && isLastMessage && !blockedTools && <ErrorNextStep error={streamError} question={question} />}
             </Box>
           );
         }
@@ -1285,8 +1376,9 @@ export const ChatResponse = React.memo(function ChatResponse({
               />
             )}
 
-            {/* No timeline to anchor on (a message saved before parts were kept): the interactions in order. */}
-            {!showTimeline && interactions.length > 0 ? (
+            {/* No timeline to anchor on (a message saved before parts were kept, or a shared viewer's run, whose steps
+                are the asker's): the interactions in order, and the line that the run waits on its owner. */}
+            {!showTimeline && (interactions.length > 0 || waitsOnOwner) ? (
               <Box mb="3">
                 {[...anchoredInteractions.entries()].flatMap(([anchor, nodes]) => (jobAnchors.has(anchor) ? [] : nodes)).concat(looseInteractions)}
               </Box>
@@ -1362,6 +1454,7 @@ export const ChatResponse = React.memo(function ChatResponse({
             {!isStreaming && answerShown ? <VerificationPanel parts={effectiveParts} /> : null}
 
             {!isStreaming && searchDegraded && <SearchDegradedNote />}
+            {!isStreaming && <LimitedSourcesNote />}
             {!isStreaming && <AccessNotices notices={accessNotices} />}
 
             {/* UX-06: a typed error's one-click next step, under its words; only the newest reply offers it. */}
@@ -1513,12 +1606,16 @@ export const ChatResponse = React.memo(function ChatResponse({
   const isChatOwner = useChatStore((st) =>
     answerSlotId ? st.slots[answerSlotId]?.isOwner !== false : true,
   );
+  // Ask again re-asks the owner's own question with what they can open now: only where it can run, and only for
+  // an answer hidden from its asker; someone else's answer, or a check that could not run, has nothing to re-ask.
+  const offersAskAgain = isChatOwner && !columnMode && answerHidden?.reason === 'no_longer_accessible';
   const canEditQuestion =
     (ext.allowEditQuery ?? isChatOwner) &&
     isLastMessage &&
     !questionPending &&
     (!rowHasCard || cardAnswered) &&
     !ranApprovedCall &&
+    !stepIsNotARetry &&
     !question.trimStart().startsWith('Tool approval:');
 
   const handleEditQuery = useCallback(() => {
@@ -1550,7 +1647,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       {/* Applied filter chips — shown when connector/KB filters were scoped on this query */}
       {appliedFilters && ext.showAppliedFilters !== false && filterChips && (
         <Box style={{ marginBottom: 'var(--space-3)' }}>
-          <AppliedFilters appliedFilters={appliedFilters} />
+          <AppliedFilters appliedFilters={appliedFilters} onOpenNode={handleNodePreview} />
         </Box>
       )}
 
@@ -1668,7 +1765,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       isLastMessage={isLastMessage && !questionPending}
       appliedFilters={appliedFilters}
       feedbackInfo={feedbackInfo}
-      canRegenerate={!ranApprovedCall}
+      canRegenerate={!ranApprovedCall && !stepIsNotARetry}
       runLinked={runId !== undefined}
       parts={effectiveParts}
     />
@@ -1735,6 +1832,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           headline={ext.headline}
           mentions={appliedNodes}
           withheldSources={withheldSources}
+          onOpenNode={handleNodePreview}
         />
         {/* Under the question, when it was sent; an extension may draw its own line instead (a room's byline has it). */}
         {ext.questionMeta !== undefined ? (
@@ -1759,7 +1857,8 @@ export const ChatResponse = React.memo(function ChatResponse({
           chunks that are suppressed. */}
       {!unanswered && !answerHidden && !ext.hideTabs && !panelTakesTabs && (
         <ResponseTabs
-          spread={panelScope?.column === false}
+          // Embedded, the tabs hug their labels: spread across a frame they sit too far apart.
+          spread={panelScope?.column === false && !embedded}
           activeTab={activeTab}
           onTabChange={setActiveTab}
           idBase={tabIdBase}
@@ -1785,6 +1884,8 @@ export const ChatResponse = React.memo(function ChatResponse({
       {!unanswered && answerHidden && (
         <Flex
           data-testid="answer-hidden"
+          // No tabs sit above the notice, so it needs its own gap from the question and its time.
+          mt="3"
           align="center"
           justify="between"
           gap="3"
@@ -1797,9 +1898,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           }}
         >
           <Text size="2" color="gray">
-            {answerHidden.reason === 'access_check_unavailable'
-              ? t('chat.answerHidden.unconfirmed')
-              : t('chat.answerHidden.lost')}
+            {t(hiddenNoticeKey(answerHidden.reason, offersAskAgain))}
           </Text>
           {answerHidden.reason === 'access_check_unavailable'
             ? !columnMode && (
@@ -1807,8 +1906,7 @@ export const ChatResponse = React.memo(function ChatResponse({
                   {t('action.tryAgain')}
                 </Button>
               )
-            : isChatOwner &&
-              !columnMode && (
+            : offersAskAgain && (
                 <Button size="1" variant="soft" disabled={askAgainWaits} onClick={askAgain}>
                   {t('chat.answerHidden.askAgain')}
                 </Button>
@@ -1823,6 +1921,16 @@ export const ChatResponse = React.memo(function ChatResponse({
       {!unanswered && !answerHidden && !columnMode && !ext.approvalCardAnswered && !ext.hideActions && activeTab === 'answer' && !(status === 'stopped' && !isStreaming && !visibleAnswer.trim()) && renderActions()}
 
       {previewDialog}
+      <FolderDetailsSidebar
+        open={!!containerDetails}
+        onOpenChange={(open) => {
+          if (!open) {
+            containerRequestRef.current = null;
+            setContainerDetails(null);
+          }
+        }}
+        tableData={containerDetails}
+      />
     </Box>
   );
 

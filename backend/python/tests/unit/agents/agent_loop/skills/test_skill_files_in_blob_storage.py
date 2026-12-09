@@ -575,9 +575,7 @@ class TestMalformedDocuments:
         broken = graph._col(_SKILLS)["org-1_broken"]
         _make_legacy(broken, {})
         broken.update(columns)
-        graph.get_all_orgs = AsyncMock(  # type: ignore[attr-defined]
-            side_effect=lambda **kw: [] if kw.get("is_external") else [{"_key": "org-1"}],
-        )
+        graph.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1"}])  # type: ignore[attr-defined]
         config = MagicMock(get_config=AsyncMock(return_value=None), set_config=AsyncMock())
 
         result = await run_skill_resources_blob_migration(config, graph, MagicMock())

@@ -10,6 +10,7 @@ import { startUndo } from '../../builtin-actions';
 import { NEW_CHAT_KEY, useBuiltinResults } from '../../builtin-results';
 import { RUN_PREFIX, sentRunLine } from '../../sandbox-commands';
 import { useChatStore } from '../../store';
+import { failureReason, withReason } from '../../utils/failure-reason';
 import { useAnswerSlotId } from './answer-slot-scope';
 import { useActivityPanelStore } from '../activity-panel/activity-panel-store';
 import type { DurableAgentRunHandle } from '../../types';
@@ -78,7 +79,8 @@ function useRunChangedFiles(run: DurableAgentRunHandle, isRun: boolean): boolean
 export function RunCommandActions({ question, answer, run }: { question: string; answer: string; run: DurableAgentRunHandle }) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
-  const [failed, setFailed] = useState(false);
+  // Why "Ask about this" could not read the output: false until it fails, else the server's reason (if any).
+  const [failed, setFailed] = useState<false | { reason?: string }>(false);
   const line = sentRunLine(question);
   const slotId = useAnswerSlotId() ?? NEW_CHAT_KEY;
   const changed = useRunChangedFiles(run, line !== null);
@@ -89,8 +91,8 @@ export function RunCommandActions({ question, answer, run }: { question: string;
     try {
       const log = await ChatApi.getCommandLog(run, RUN_COMMAND_ID);
       useCommandStore.getState().dispatch(FILL_COMPOSER_COMMAND, { text: askBlock(line, answer, log) });
-    } catch {
-      setFailed(true);
+    } catch (error) {
+      setFailed({ reason: failureReason(error) });
     }
   };
   const undo = () =>
@@ -120,7 +122,7 @@ export function RunCommandActions({ question, answer, run }: { question: string;
         </Button>
       </Flex>
       <Text size="1" color="gray">{t('slashCommands.result.run.notSent')}</Text>
-      {failed ? <Text size="1" color="red" aria-live="polite">{t('slashCommands.result.failed')}</Text> : null}
+      {failed ? <Text size="1" color="red" aria-live="polite">{withReason(t('slashCommands.result.failed'), failed.reason)}</Text> : null}
     </Flex>
   );
 }

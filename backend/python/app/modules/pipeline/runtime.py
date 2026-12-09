@@ -87,6 +87,16 @@ def _use_extraction_service() -> bool:
     return os.environ.get("USE_PARSING_SERVICE", "false").lower() == "true"
 
 
+def build_stage_registry() -> StageRegistry:
+    """The stages the indexing service runs; their names are also listed in ``registry.STAGE_NAMES``."""
+    registry = StageRegistry()
+    registry.register_external(EMBED)
+    # Siblings: both run once the record is searchable, and classification never waits on entities.
+    registry.register(ClassifyStage())
+    registry.register(EntitiesStage())
+    return registry
+
+
 def build_pipeline_runtime(
     *,
     logger: logging.Logger,
@@ -118,11 +128,7 @@ def build_pipeline_runtime(
         )
 
     classify = classifier or default_classifier
-    registry = StageRegistry()
-    registry.register_external(EMBED)
-    # Siblings: both run once the record is searchable, and classification never waits on entities.
-    registry.register(ClassifyStage())
-    registry.register(EntitiesStage())
+    registry = build_stage_registry()
 
     states = GraphStageStateStore(graph)
     headlines = GraphHeadlineStatusWriter(graph)

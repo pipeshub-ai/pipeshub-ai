@@ -57,9 +57,14 @@ interface Setup {
 /** One agent chat and one plain chat, both owned by OWNER and not shared with anyone. */
 let hookOrgUsers: () => void = () => undefined
 
+/** The fake AI service of the current test, and the client streams the test opened against it. */
+let currentAi: FakeAIBackend | undefined
+const openedStreams: FakeSSEResponse[] = []
+
 function setup(): Setup {
   const store = new InMemoryChatStore()
   const ai = new FakeAIBackend()
+  currentAi = ai
   store.install()
   store.stubNotifications()
   ai.install()
@@ -175,6 +180,7 @@ const refusals = new WeakMap<FakeSSEResponse, Error & { statusCode?: number }>()
 
 async function callStream(handler: StreamHandler, req: never): Promise<FakeSSEResponse> {
   const res = new FakeSSEResponse()
+  openedStreams.push(res)
   const next = sinon.stub()
   await (handler as (...args: unknown[]) => Promise<void>)(req, res, next)
   await settle()
@@ -203,6 +209,16 @@ const sharedWithOf = (s: Setup): string[] =>
 const share = (userIds: unknown, accessLevel?: string) => ({ userIds, ...(accessLevel ? { accessLevel } : {}) })
 
 describe('es_controller agent-chat sharing: read-only for recipients, owner-only to change', () => {
+  // A turn whose AI stream is left open outlives its test. Under a run limit it ends later, in whatever test runs then and
+  // with the store stubs gone, and its chat_stream.end line lands in that test's log capture. Close it while it is ours.
+  afterEach(async () => {
+    const ai = currentAi
+    const streams = openedStreams.splice(0)
+    currentAi = undefined
+    if (!ai || ai.streamCalls.length === 0) return
+    ai.finish()
+    await Promise.race([Promise.all(streams.map((res) => res.ended)), settle(40)])
+  })
   beforeEach(() => registerAppUpstreams(appConfig))
   afterEach(() => registerUpstreams({}))
 

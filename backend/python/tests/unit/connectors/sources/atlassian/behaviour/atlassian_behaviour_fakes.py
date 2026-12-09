@@ -168,6 +168,9 @@ class FakeRecordsDb:
     the Atlassian connectors call are implemented; anything else raises.
     """
 
+    async def skips_permission_writes(self, connector_id: str | None) -> bool:
+        return False  # licensed: the licence gate has its own tests
+
     def __init__(self, org_id: str = "org-1", creator_email: Optional[str] = "owner@example.com") -> None:
         self.org_id = org_id
         self.creator_email = creator_email
@@ -185,6 +188,8 @@ class FakeRecordsDb:
         self.permission_updates: list[tuple[Any, list[Any]]] = []
         self.reindexed: list[Any] = []
         self.fail_lookup_for: set[str] = set()
+        # Stored records the typed read cannot build: Neo4j and ArangoDB answer None for them, even with raise_on_error.
+        self.typed_unbuildable: set[str] = set()
         # Records whose write the processor quarantined (schema refused): not stored, not raised, not seen.
         self.quarantined: set[str] = set()
         self.fail_delete_for: set[str] = set()
@@ -374,9 +379,13 @@ class FakeRecordsDb:
             record.to_kafka_record()
         self.reindexed.extend(records)
 
-    async def get_typed_record_by_external_id(self, connector_id: str, external_record_id: str) -> Optional[Record]:
+    async def get_typed_record_by_external_id(
+        self, connector_id: str, external_record_id: str, *, raise_on_error: bool = False,
+    ) -> Optional[Record]:
         if external_record_id in self.fail_lookup_for:
             raise RuntimeError(f"database unavailable for {external_record_id}")
+        if external_record_id in self.typed_unbuildable:
+            return None
         return self.records.get(external_record_id)
 
 
@@ -418,11 +427,27 @@ class FakeConfigService:
     def __init__(self, connector_id: str, config: dict[str, Any]) -> None:
         self.connector_id = connector_id
         self.config = config
+        self.saved: dict[str, object] = {}
 
     async def get_config(self, path: str, default: object = None, **_: object) -> object:
         if path == f"/services/connectors/{self.connector_id}/config":
             return self.config
-        return default
+        return self.saved.get(path, default)
+
+    async def set_config(self, path: str, value: object, **_: object) -> bool:
+        self.saved[path] = value
+        return True
+
+    async def compare_and_set_config(self, path: str, expected: object, new: object) -> bool:
+        if await self.get_config(path) != expected:
+            return False
+        return await self.set_config(path, new)
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        return [k for k in self.saved if k.startswith(directory)]
+
+    async def delete_config(self, path: str) -> bool:
+        return self.saved.pop(path, None) is not None
 
 
 async def run_full_sync(connector: Any, db: "FakeRecordsDb") -> AsyncMock:  # noqa: ANN401

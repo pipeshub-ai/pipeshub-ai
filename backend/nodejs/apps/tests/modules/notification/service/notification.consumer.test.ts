@@ -18,6 +18,8 @@ import {
   deliverToRecipients,
 } from '../../../../src/modules/notification/service/notification-delivery.port';
 import { OutboxEvent } from '../../../../src/libs/repositories/outbox/schema/outbox.schema';
+import { ConflictError } from '../../../../src/libs/repositories/errors';
+import { DeadlockDetected, SerializationFailure } from '../../../../src/libs/db/errors';
 
 describe('notification/service/notification.consumer', () => {
   let consumer: NotificationConsumer;
@@ -179,7 +181,7 @@ describe('notification/service/notification.consumer', () => {
       try {
         const user = new mongoose.Types.ObjectId().toString();
         const value = { orgId: new mongoose.Types.ObjectId().toString(), type: 'CONNECTOR_SYNC_ERROR', recipientUserIds: [user], eventId: 'evt-1' };
-        sinon.stub(RecipientResolver, 'resolveNotificationRecipientUserIds').resolves([new mongoose.Types.ObjectId(user)]);
+        sinon.stub(RecipientResolver, 'resolveNotificationRecipientUserIds').resolves([user]);
         const insertMany = sinon.stub().resolves([{ _id: 'n1', assignedTo: user }]);
         setNotificationRepository({ insertMany } as never);
         // the other delivery recorded the event after this one passed the inbox check
@@ -298,7 +300,7 @@ describe('notification/service/notification.consumer', () => {
       const event = { orgId, type: 'CONNECTOR_SYNC_ERROR', recipientUserIds: [user], recipientRoles: [] };
       const run = async (insertMany: sinon.SinonStub, value: unknown = event) => {
         mockConsumer.isConnected.returns(true);
-        sinon.stub(RecipientResolver, 'resolveNotificationRecipientUserIds').resolves([new mongoose.Types.ObjectId(user)]);
+        sinon.stub(RecipientResolver, 'resolveNotificationRecipientUserIds').resolves([user]);
         sinon.stub(NotificationSchema.Notifications, 'insertMany').callsFake(insertMany as never);
         const handler = sinon.stub().resolves();
         await consumer.consume(handler);
@@ -322,7 +324,7 @@ describe('notification/service/notification.consumer', () => {
         const other = new mongoose.Types.ObjectId().toString();
         it('refuses an event with an _id and several recipients: logged, counted, nothing written, marked handled', async () => {
           mockConsumer.isConnected.returns(true);
-          sinon.stub(RecipientResolver, 'resolveNotificationRecipientUserIds').resolves([new mongoose.Types.ObjectId(user), new mongoose.Types.ObjectId(other)]);
+          sinon.stub(RecipientResolver, 'resolveNotificationRecipientUserIds').resolves([user, other]);
           const insertMany = sinon.stub(NotificationSchema.Notifications, 'insertMany').resolves([]);
           const refused = sinon.spy(notificationEventRefused, 'inc');
           const handler = sinon.stub().resolves();
@@ -464,7 +466,7 @@ describe('notification/service/notification.consumer', () => {
       mockConsumer.isConnected.returns(true);
       sinon
         .stub(RecipientResolver, 'resolveNotificationRecipientUserIds')
-        .callsFake(async (_org, ids) => ((ids as string[] | undefined) ?? []).map((id) => new mongoose.Types.ObjectId(id)) as never);
+        .callsFake(async (_org, ids) => ((ids as string[] | undefined) ?? []).map(String));
       insertManyStub = sinon.stub(NotificationSchema.Notifications, 'insertMany');
       await consumer.consume(sinon.stub().resolves());
       const wrapped = mockConsumer.consume.firstCall.args[0];
@@ -614,7 +616,7 @@ describe('notification/service/notification.consumer', () => {
       mockConsumer.isConnected.returns(true);
       sinon
         .stub(RecipientResolver, 'resolveNotificationRecipientUserIds')
-        .callsFake(async (_org, ids) => ((ids as string[] | undefined) ?? []).map((id) => new mongoose.Types.ObjectId(id)) as never);
+        .callsFake(async (_org, ids) => ((ids as string[] | undefined) ?? []).map(String));
       insertManyStub = sinon
         .stub(NotificationSchema.Notifications, 'insertMany')
         .callsFake(async (docs: unknown) =>
@@ -770,5 +772,78 @@ describe('notification/service/notification.consumer', () => {
       expect(await settled).to.equal('outbox down');
       expect(handler.calledOnce).to.be.true;
     });
+  });
+
+  describe('on PostgreSQL (DOC_STORE=postgres)', () => {
+    const orgId = new mongoose.Types.ObjectId().toString();
+    const user = new mongoose.Types.ObjectId().toString();
+    const event = (extra: Record<string, unknown> = {}) => ({ orgId, type: 'chat.shared', recipientUserIds: [user], dedupeKey: 'k', ...extra });
+    let saved: Record<string, unknown>;
+    let repo: { invalidPaths: sinon.SinonStub; insertNew: sinon.SinonStub; deleteByIds: sinon.SinonStub };
+    let run: (value: unknown) => Promise<void>;
+    let mongooseTouched: sinon.SinonSpy[];
+    let clock: sinon.SinonFakeTimers | undefined;
+    const previousStore = process.env.DOC_STORE;
+
+    beforeEach(async () => {
+      process.env.DOC_STORE = 'postgres';
+      saved = { _id: new mongoose.Types.ObjectId().toString(), orgId, assignedTo: user, type: 'chat.shared', status: 'unread' };
+      repo = {
+        invalidPaths: sinon.stub().returns([]),
+        insertNew: sinon.stub().callsFake(async () => ({ inserted: [saved], duplicates: 0, refused: [] })),
+        deleteByIds: sinon.stub().resolves(0),
+      };
+      setNotificationRepository(repo as never);
+      mongooseTouched = [
+        sinon.spy(mongoose.Model.prototype, 'validateSync'),
+        sinon.spy(NotificationSchema.Notifications, 'insertMany'),
+      ];
+      sinon.stub(RecipientResolver, 'resolveNotificationRecipientUserIds').resolves([user]);
+      mockConsumer.isConnected.returns(true);
+      await consumer.consume(sinon.stub().resolves());
+      const wrapped = mockConsumer.consume.firstCall.args[0];
+      run = (value) => wrapped({ value });
+    });
+
+    afterEach(() => {
+      clock?.restore();
+      clock = undefined;
+      setNotificationRepository();
+      if (previousStore === undefined) delete process.env.DOC_STORE;
+      else process.env.DOC_STORE = previousStore;
+    });
+
+    it('checks each row with the repository, drops the ones it names, and never calls Mongoose', async () => {
+      repo.invalidPaths.returns(['severity']);
+      await run(event({ severity: 'catastrophic' }));
+      expect(repo.invalidPaths.calledOnce).to.be.true;
+      expect(repo.insertNew.called).to.be.false;
+      expect(mockLogger.warn.firstCall.args[1]).to.deep.equal({ type: 'chat.shared', dedupeKey: 'k', invalidPaths: ['severity'] });
+      expect(mongooseTouched.map((spy) => spy.called)).to.deep.equal([false, false]);
+    });
+
+    it('hands the policy and its recheck string ids', async () => {
+      const policy = { plan: sinon.stub().callsFake(async (_e, base) => ({ userIds: base, stillFor: async (ids: readonly string[]) => new Set(ids) })) };
+      consumer = new NotificationConsumer(mockConsumer, mockLogger, mockNotificationService as unknown as NotificationService, undefined, mockDispatcher, policy);
+      mockConsumer.consume.resetHistory();
+      await consumer.consume(sinon.stub().resolves());
+      await mockConsumer.consume.firstCall.args[0]({ value: event() });
+      expect(policy.plan.firstCall.args[1]).to.deep.equal([user]);
+      expect((mockNotificationService.sendToUser as sinon.SinonStub).calledOnce).to.be.true;
+      expect(mongooseTouched.map((spy) => spy.called)).to.deep.equal([false, false]);
+    });
+
+    for (const transient of [new SerializationFailure(), new DeadlockDetected(), new ConflictError('Another change holds this record; try again')]) {
+      it(`retries a ${transient.constructor.name} until the write lands`, async () => {
+        clock = sinon.useFakeTimers();
+        repo.insertNew.onFirstCall().rejects(transient);
+        const done = run(event());
+        await clock.tickAsync(1_000);
+        await done;
+        expect(repo.insertNew.callCount).to.equal(2);
+        expect((mockNotificationService.sendToUser as sinon.SinonStub).calledOnce).to.be.true;
+        expect(mockLogger.error.called).to.be.false;
+      });
+    }
   });
 });

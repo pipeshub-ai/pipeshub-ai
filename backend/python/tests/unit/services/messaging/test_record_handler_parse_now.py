@@ -192,6 +192,10 @@ class TestRechecksBeforeParsing:
     async def test_a_folder_is_dropped_not_marked_completed(self) -> None:
         await self._assert_dropped(Harness(_record(isFile=False)), marked=True)
 
+    @pytest.mark.parametrize("record_type", ["RELEASE", "ITERATION"])
+    async def test_a_release_or_iteration_is_never_parsed_on_demand(self, record_type: str) -> None:
+        await self._assert_dropped(Harness(_record(recordType=record_type)), marked=True)
+
     async def test_content_already_stored_at_its_revision_is_acknowledged(self) -> None:
         # P8, P9: a redelivery of a finished event, or a normal event that stored it first.
         await self._assert_dropped(Harness(_record(parseNowStatus="STORED", parseNowRev=REV)))

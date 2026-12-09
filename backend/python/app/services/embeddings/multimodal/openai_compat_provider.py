@@ -28,14 +28,12 @@ from typing import Any
 
 import httpx
 
-from app.services.embeddings.multimodal._response import (
-    describe_request_error,
-    map_embedding_response,
-)
+from app.services.embeddings.multimodal._response import map_embedding_response
 from app.services.embeddings.multimodal.interface import (
     ImageEmbeddingResult,
     IMultimodalEmbeddingProvider,
 )
+from app.utils.error_class import failure_reason
 from app.utils.model_egress import guarded_async_client
 
 _CONCURRENCY_LIMIT = 5
@@ -52,6 +50,7 @@ class OpenAICompatMultimodalProvider(IMultimodalEmbeddingProvider):
         provider_label: str = "openAICompatible",
         normalize_fn: Callable[[str], Any] | None = None,
         logger: logging.Logger | None = None,
+        locality: str | None = None,
     ) -> None:
         if not base_url:
             raise ValueError("base_url (endpoint) is required for OpenAI-compatible embeddings")
@@ -59,6 +58,7 @@ class OpenAICompatMultimodalProvider(IMultimodalEmbeddingProvider):
         self.api_key = api_key
         self.model_name = model_name
         self._provider_label = provider_label
+        self._locality = locality
         # Consumed by IMultimodalEmbeddingProvider.normalize().
         self._normalize_fn = normalize_fn
         self.logger = logger
@@ -111,12 +111,16 @@ class OpenAICompatMultimodalProvider(IMultimodalEmbeddingProvider):
                         self.logger.warning(
                             f"{self._provider_label} image embed batch {batch_start} failed "
                             f"(endpoint may not support multimodal embedding input): "
-                            f"input-format error={describe_request_error(standard_err)}"
+                            f"input-format error={failure_reason(standard_err)}"
                         )
                     return list(fallback) + invalid_results
                 return map_embedding_response(data, request_indices) + invalid_results
 
-        async with guarded_async_client(self.base_url, timeout=_REQUEST_TIMEOUT_SECONDS) as client:
+        from app.ai_mode.guard import install_ai_mode_guards
+
+        entry = {"locality": self._locality, "configuration": {"endpoint": self.base_url}}
+        client = guarded_async_client(self.base_url, timeout=_REQUEST_TIMEOUT_SECONDS)
+        async with install_ai_mode_guards(client, "embedding", self._provider_label, entry) as client:
             batches = [
                 (start, image_base64s[start:start + _BATCH_SIZE])
                 for start in range(0, len(image_base64s), _BATCH_SIZE)
@@ -176,7 +180,7 @@ class OpenAICompatMultimodalProvider(IMultimodalEmbeddingProvider):
             resp.raise_for_status()
             return map_embedding_response(resp.json().get("data", []), [index])[0]
         except Exception as vllm_err:
-            return ImageEmbeddingResult(index=index, error=describe_request_error(vllm_err))
+            return ImageEmbeddingResult(index=index, error=failure_reason(vllm_err))
 
 
 def _as_data_uri(original: str, normalized: str) -> str:

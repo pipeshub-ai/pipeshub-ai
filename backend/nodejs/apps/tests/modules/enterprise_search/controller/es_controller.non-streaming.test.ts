@@ -8,11 +8,14 @@ import * as controller from '../../../../src/modules/enterprise_search/controlle
 import { HttpError } from '../../../../src/libs/errors/http.errors'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { logLevelFor } from '../../../../src/libs/utils/error.middleware.utils'
+import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
 import { SERVICE_UNAVAILABLE_MESSAGE } from '../../../../src/libs/errors/backend-error'
 import { CHAT_ERROR_MESSAGES } from '../../../../src/modules/enterprise_search/utils/chat-error-messages'
 import { NOT_ALLOWED, NOT_ALLOWED_TEXT, notAllowed, withTestAdminRefusals } from '../helpers/admin-refusals'
-import { CONVERSATION_ID_HEADER } from '../../../../src/modules/enterprise_search/utils/non-streaming-chat'
+import { CONVERSATION_ID_HEADER, nonStreamingRunDeadlineMs } from '../../../../src/modules/enterprise_search/utils/non-streaming-chat'
 import { Org } from '../../../../src/modules/user_management/schema/org.schema'
+import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
+import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import { setUserRepository } from '../../../../src/libs/repositories/user'
 import { setSlackIdentityLinksForTests } from '../../../../src/modules/configuration_manager/slack-identity/slack-linked-account'
 import {
@@ -26,6 +29,7 @@ import { behindGuard, realGuards } from '../helpers/guarded-chat'
 import { AGENT_KEY, ORG, OWNER, appConfig, seedConversation } from './streaming-flows'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
+import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
 
 /**
  * The four non-streaming chat routes, run end to end against the in-memory
@@ -184,6 +188,15 @@ describe('es_controller non-streaming chat routes', () => {
         expect(r.res.headers[CONVERSATION_ID_HEADER.toLowerCase()]).to.equal(String(r.conversation()._id))
       })
 
+      it('keeps what the run read on the stored answer, never in the response', async () => {
+        const read = { recordIds: ['rec-read-only'], complete: true }
+        const r = await run(flow, (ai) => ai.reply(exactPath(flow.aiPath), 200, answer('Read but not cited.', { sourcesRead: read })))
+
+        expect(r.next.called, String(r.error()?.message)).to.be.false
+        expect(r.messages().at(-1)?.sourcesRead).to.deep.equal(read)
+        expect(JSON.stringify(r.res.jsonBody)).to.not.include('sourcesRead')
+      })
+
       it('calls the non-streaming AI route once, with the conversation and its history', async () => {
         const r = await run(flow, (ai) => ai.reply(exactPath(flow.aiPath), 200, answer('ok')))
 
@@ -195,7 +208,6 @@ describe('es_controller non-streaming chat routes', () => {
         expect(call.body.query).to.equal('What changed in the release?')
         if (flow.create) {
           expect(call.body.previousConversations).to.deep.equal([])
-          expect(call.body).to.have.property('recordIds')
         } else {
           // The earlier turn is history; the new question is only `query`.
           expect(unsealed(call.body.previousConversations)).to.deep.equal([
@@ -207,7 +219,6 @@ describe('es_controller non-streaming chat routes', () => {
             expect(row._ref).to.be.a('string').and.not.equal('')
             expect(row._ver).to.be.a('string').and.not.equal('')
           }
-          expect(call.body).not.to.have.property('recordIds')
         }
       })
 
@@ -337,14 +348,129 @@ describe('es_controller non-streaming chat routes', () => {
         expect(r.conversation().status).to.equal('Failed')
       })
 
-      it('never shows upstream text for a 5xx', async () => {
+      it('never shows upstream text for a 5xx, and answers it as the 502 of a failed service', async () => {
         const r = await run(flow, (ai) =>
           ai.reply(exactPath(flow.aiPath), 500, { message: 'Traceback: neo4j at 10.0.0.7 refused' }),
         )
 
-        expect(r.error()?.statusCode).to.equal(500)
+        expect(r.error()?.statusCode).to.equal(502)
         expect(r.error()?.message).to.equal(CHAT_ERROR_MESSAGES.failed)
         expect(r.conversation().failReason).to.equal(CHAT_ERROR_MESSAGES.failed)
+      })
+
+      it("keeps the AI backend's 501 as 501, as the shared relay handler does", async () => {
+        const r = await run(flow, (ai) =>
+          ai.reply(exactPath(flow.aiPath), 501, { message: 'Traceback: not wired' }),
+        )
+
+        expect(r.error()?.statusCode).to.equal(501)
+        expect(r.error()?.message).to.equal(CHAT_ERROR_MESSAGES.failed)
+        expect(r.conversation().status).to.equal('Failed')
+      })
+
+      for (const status of [503, 504]) {
+        it(`keeps the AI backend's transient ${status}`, async () => {
+          const r = await run(flow, (ai) => ai.reply(exactPath(flow.aiPath), status, { status: 'error', code: 'unknown', message: 'x' }))
+
+          expect(r.error()?.statusCode).to.equal(status)
+          expect(r.conversation().status).to.equal('Failed')
+        })
+      }
+
+      describe('a run that ended on an error answer (the model failed partway)', () => {
+        const WORDS = "The AI model's provider is limiting requests right now. Wait a minute, then try again."
+        // What the AI backend's non-streaming route answers: the whole error answer, with its status.
+        const errorAnswer = (errorCode: string, words: string = WORDS): Record<string, unknown> =>
+          answer(words, {
+            confidence: 'Low',
+            answerMatchType: 'Error',
+            errorCode,
+            parts: [{ type: 'text', text: words }],
+            toolNames: ['web_search'],
+            code: errorCode,
+            message: words,
+          })
+        // What the client receives: the turn's error through the production error middleware.
+        const sent = (error: Error): { status: number; body: { error: { message: string } } } => {
+          sinon.stub(Logger.prototype, 'error')
+          sinon.stub(Logger.prototype, 'warn')
+          const res = { status: sinon.stub(), json: sinon.stub(), setHeader: sinon.stub(), headersSent: false }
+          res.status.returns(res)
+          res.json.returns(res)
+          ErrorMiddleware.handleError()(error, { method: 'POST', params: {}, context: {} } as never, res as never, sinon.stub())
+          return { status: res.status.firstCall.args[0], body: res.json.firstCall.args[0] }
+        }
+        const lastRow = (r: Run): Record<string, unknown> => {
+          const row = { ...(unsealed([r.messages().at(-1)]) as Array<Record<string, unknown>>)[0] }
+          // Ids and times each run mints.
+          for (const key of ['_id', 'createdAt', 'updatedAt', 'inReplyTo', 'labelVer', 'sessionId']) delete row[key]
+          return row
+        }
+
+        it('is saved exactly as the same answer sent with a 200 is, then answered with its status and words', async () => {
+          const asError = await run(flow, (ai) => ai.reply(exactPath(flow.aiPath), 429, errorAnswer('rate_limit')))
+          sinon.restore()
+          const as200 = await run(flow, (ai) => ai.reply(exactPath(flow.aiPath), 200, errorAnswer('rate_limit')))
+
+          expect(asError.error()).to.include({ statusCode: 429, message: WORDS })
+          expect(as200.next.called).to.equal(false)
+          expect(lastRow(asError)).to.deep.equal(lastRow(as200))
+          expect(asError.messages().at(-1)).to.include({ messageType: 'error', content: WORDS, errorCode: 'rate_limit' })
+          expect(asError.conversation().status).to.equal('Failed')
+          expect(asError.conversation().failReason).to.equal(WORDS)
+          expect(asError.conversation().conversationErrors?.at(-1)?.errorType).to.equal('rate_limit')
+          expect(asError.res.headers[CONVERSATION_ID_HEADER.toLowerCase()]).to.equal(String(asError.conversation()._id))
+        })
+
+        for (const [code, status, answered, message] of [
+          ['timeout', 504, 504, CHAT_ERROR_MESSAGES.unavailable],
+          ['needs_reconciliation', 409, 409, WORDS],
+          ['unknown', 500, 502, CHAT_ERROR_MESSAGES.failed],
+        ] as const) {
+          it(`${code}: the AI backend's ${status} is answered ${answered}, with ${status < 500 ? "the answer's words" : 'a generic message'}`, async () => {
+            const r = await run(flow, (ai) => ai.reply(exactPath(flow.aiPath), status, errorAnswer(code)))
+
+            expect(r.error()).to.include({ statusCode: answered, message })
+            expect(r.messages().at(-1)).to.include({ messageType: 'error', errorCode: code, content: WORDS })
+          })
+        }
+
+        it("shows a 5xx answer's words to the client only as the generic message; a 4xx keeps them", async () => {
+          const UPSTREAM = 'Provider gateway 10.0.0.7 answered upstream_connect_error'
+          const r5xx = await run(flow, (ai) => ai.reply(exactPath(flow.aiPath), 502, errorAnswer('server_error', UPSTREAM)))
+          const body5xx = sent(r5xx.error()!)
+          sinon.restore()
+          const r4xx = await run(flow, (ai) => ai.reply(exactPath(flow.aiPath), 429, errorAnswer('rate_limit')))
+          const body4xx = sent(r4xx.error()!)
+
+          expect(body5xx.status).to.equal(502)
+          expect(body5xx.body.error.message).to.equal(CHAT_ERROR_MESSAGES.unavailable)
+          expect(JSON.stringify(body5xx.body)).to.not.include('10.0.0.7')
+          expect(r5xx.conversation().failReason, 'kept in the saved conversation').to.equal(UPSTREAM)
+          expect(body4xx).to.deep.include({ status: 429 })
+          expect(body4xx.body.error.message).to.equal(WORDS)
+        })
+
+        it('only an error answer is saved: another answer sent with an error status takes the failure path', async () => {
+          const r = await run(flow, (ai) => ai.reply(exactPath(flow.aiPath), 502, answer('A half-written answer.')))
+
+          expect(r.error()).to.include({ statusCode: 502, message: CHAT_ERROR_MESSAGES.unavailable })
+          expect(r.messages().at(-1)).to.include({ messageType: 'error', content: CHAT_ERROR_MESSAGES.unavailable })
+        })
+
+        it('whose save fails is the save-failed 500, not the model status', async () => {
+          const r = await run(flow, (ai) => {
+            ai.reply(exactPath(flow.aiPath), 429, errorAnswer('rate_limit'))
+            ai.onRequest = () => {
+              const down = new Error('connection to mongo-0.internal:27017 closed')
+              ;(ChatSessionMessage.insertMany as unknown as sinon.SinonStub).rejects(down)
+              ;(ChatSessionMessage.findOneAndReplace as unknown as sinon.SinonStub).rejects(down)
+              ;(ChatSession.prototype.save as unknown as sinon.SinonStub).rejects(down)
+            }
+          })
+
+          expect(r.error()).to.include({ statusCode: 500, message: CHAT_ERROR_MESSAGES.saveFailed })
+        })
       })
 
       it('does not retry an unreachable AI backend, and says the service is unavailable', async () => {
@@ -355,6 +481,27 @@ describe('es_controller non-streaming chat routes', () => {
         expect(r.error()?.message).to.equal(SERVICE_UNAVAILABLE_MESSAGE)
         expect(r.conversation().status).to.equal('Failed')
         expect(r.conversation().failReason).to.equal(CHAT_ERROR_MESSAGES.unavailable)
+      })
+
+      it('ends a run that outlasts its deadline with a JSON 504 and saves the turn as failed', async () => {
+        sinon.stub(process, 'env').value({ ...process.env, NON_STREAMING_RUN_DEADLINE_S: '0.05' })
+        sinon.stub(Logger.prototype, 'error')
+        const r = await run(flow, (ai) => ai.stall(exactPath(flow.aiPath)))
+
+        expect(r.error()).to.include({ statusCode: 504, code: 'HTTP_GATEWAY_TIMEOUT', message: CHAT_ERROR_MESSAGES.timedOut })
+        expect(r.conversation().status).to.equal('Failed')
+        expect(r.conversation().failReason).to.equal(CHAT_ERROR_MESSAGES.timedOut)
+        expect(r.conversation().conversationErrors?.at(-1)?.errorType).to.equal('timeout')
+        expect(r.messages().at(-1)).to.include({ messageType: 'error', content: CHAT_ERROR_MESSAGES.timedOut })
+        expect(r.res.headers[CONVERSATION_ID_HEADER.toLowerCase()]).to.equal(String(r.conversation()._id))
+
+        const res = { status: sinon.stub(), json: sinon.stub(), setHeader: sinon.stub(), headersSent: false }
+        res.status.returns(res)
+        res.json.returns(res)
+        const req = { headers: {}, body: {}, params: {}, query: {}, path: '/x', method: 'POST', ip: '::1', get: sinon.stub() }
+        ErrorMiddleware.handleError()(r.error() as never, req as never, res as never, sinon.stub() as never)
+        expect(res.status.firstCall.args[0]).to.equal(504)
+        expect(res.json.firstCall.args[0].error).to.include({ code: 'HTTP_GATEWAY_TIMEOUT', message: CHAT_ERROR_MESSAGES.timedOut })
       })
 
       it('treats a 200 without an answer as a failed turn', async () => {
@@ -401,7 +548,9 @@ describe('es_controller non-streaming chat routes', () => {
         const endSession = sinon.spy(session, 'endSession')
         try {
           const r = await run(flow, (ai) => {
-            sinon.stub(mongoose, 'startSession').resolves(session as never)
+            // The request's session, then a fresh one for each later unit (the answer's save), as the driver hands out.
+            const start = sinon.stub(mongoose, 'startSession').callsFake(() => Promise.resolve(fakeReplicaSetSession() as never))
+            start.onFirstCall().resolves(session as never)
             ai.reply(exactPath(flow.aiPath), 200, answer('Saved after commit.'))
           })
 
@@ -730,4 +879,32 @@ describe('es_controller non-streaming chat routes', () => {
       expect(r.store.writes).to.deep.equal([])
     })
   })
+})
+
+describe('nonStreamingRunDeadlineMs', () => {
+  afterEach(() => sinon.restore())
+
+  const withEnv = (value: string | undefined): number => {
+    const env = { ...process.env }
+    if (value === undefined) delete env.NON_STREAMING_RUN_DEADLINE_S
+    else env.NON_STREAMING_RUN_DEADLINE_S = value
+    sinon.stub(process, 'env').value(env)
+    return nonStreamingRunDeadlineMs()
+  }
+
+  it('defaults to 90 s, under the ~100 s a proxy in front of the API waits', () => {
+    expect(withEnv(undefined)).to.equal(90_000)
+  })
+
+  it('reads NON_STREAMING_RUN_DEADLINE_S in seconds', () => {
+    expect(withEnv('45')).to.equal(45_000)
+    expect(withEnv('2.5')).to.equal(2_500)
+    expect(withEnv('1.001')).to.equal(1_001)
+  })
+
+  for (const bad of ['', '0', '-5', 'abc', 'Infinity']) {
+    it(`falls back to the default for ${JSON.stringify(bad)}`, () => {
+      expect(withEnv(bad)).to.equal(90_000)
+    })
+  }
 })

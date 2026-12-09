@@ -22,6 +22,7 @@ EMBEDDING_PID=""
 DOCLING_PID=""
 INDEXING_PID=""
 CONNECTOR_PID=""
+KH_READ_PID=""
 QUERY_PID=""
 AGENT_HARNESS_WORKER_PID=""
 MODEL_GATEWAY_PID=""
@@ -54,6 +55,20 @@ while IFS= read -r capacity_line; do
     esac
 done <<< "$capacity_facts"
 unset capacity_facts capacity_line capacity_value
+
+# Knowledge Hub read workers (KH_READ_WORKERS, app/capacity/kh_read.py): blank picks by the container's size, 0 runs none.
+# Decided before Node starts, so Node is pointed at the read service only when there is one; until it answers, Node
+# reads from the connector service. Anything but a plain count runs none.
+KH_READ_PORT=8089
+KH_READ_COUNT=$(cd /app/python 2>/dev/null && timeout 30 python -m app.capacity kh-read-workers 2>/dev/null) || KH_READ_COUNT=0
+case $KH_READ_COUNT in
+    ''|*[!0-9]*) KH_READ_COUNT=0 ;;
+esac
+if [ "$KH_READ_COUNT" -gt 0 ]; then
+    export KH_READ_BACKEND="http://localhost:${KH_READ_PORT}"
+else
+    unset KH_READ_BACKEND
+fi
 
 # Startup limits. A service is waited on while it is alive and using CPU, because on a slow machine
 # importing the Python services takes minutes and a fixed window kills them half way through. It is
@@ -230,7 +245,7 @@ start_docling() {
 # The per-service logins stay in this shell but are not inherited: a child gets only its own, as PG_CORE_URL.
 # All processes here share one user, so this limits what a bug in one service can reach; isolating a compromised
 # process from another's login needs separate containers, where each one is given only its own URL.
-export -n PG_CORE_QUERY_URL PG_CORE_INDEXING_URL PG_CORE_CONNECTORS_URL PG_CORE_KV_URL
+export -n PG_CORE_QUERY_URL PG_CORE_INDEXING_URL PG_CORE_CONNECTORS_URL PG_CORE_KV_URL PG_CORE_KH_READ_URL
 # A process whose own login is set (PG_CORE_<SERVICE>_URL, e.g. PG_CORE_QUERY_URL) connects with it, as its own role,
 # with PG_<SERVICE>_POOL_MAX as its pool size when set. Chosen by the process, not the role: a process without its own
 # login keeps the shared PG_CORE_URL and role exactly as before. Call it in the subshell that execs the service.
@@ -267,6 +282,23 @@ spawn_connector() {
 start_connector() {
     spawn_connector
     wait_ready "Connector" "$CONNECTOR_PID" "http://localhost:8088/health"
+}
+
+# Started only once the connector is healthy, so it never races the connector's migrations, and never waited on:
+# Node reads from the connector service until it answers. Same login and role as the connector; PG_CORE_KH_READ_URL,
+# when set, is that login through a PgBouncer pool of its own (the pipeshub_kh alias), so syncs and reads cannot
+# starve each other.
+spawn_kh_read() {
+    log "Starting Knowledge Hub read service (${KH_READ_COUNT} workers, port ${KH_READ_PORT})..."
+    cd /app/python
+    (
+        use_own_pg_login connectors
+        if [ -n "${PG_CORE_KH_READ_URL:-}" ]; then export PG_CORE_URL="$PG_CORE_KH_READ_URL" PGVECTOR_DSN="$PG_CORE_KH_READ_URL"; fi
+        PIPESHUB_SERVICE=kh_read KH_READ_WORKERS=$KH_READ_COUNT PG_POOL_MAX=${PG_KH_READ_POOL_MAX:-6} \
+            exec python -m app.kh_read_main
+    ) &
+    KH_READ_PID=$!
+    log "Knowledge Hub read service started with PID: $KH_READ_PID"
 }
 
 start_query() {
@@ -359,16 +391,40 @@ check_process() {
 
 # Durable agent runs drain on SIGTERM (finish the boundary, commit, yield) and
 # commit through Node, so their processes stop first and Node after them. The
-# worker's drain is bounded at 30 s plus a release; the app's stop grace
-# (compose stop_grace_period, Helm terminationGracePeriodSeconds) covers this.
+# worker's drain is bounded at 30 s plus a release. Indexing drains its records
+# for SHUTDOWN_TASK_TIMEOUT and then releases the ones it cut short (up to 10 s),
+# so the wait follows that setting. The app's stop grace (compose
+# stop_grace_period, Helm terminationGracePeriodSeconds) covers the wait and Node's.
 DRAIN_WAIT_S=40
 
+# Reads SHUTDOWN_TASK_TIMEOUT as Python's env_seconds does (float(): sign, decimal point, exponent, "_" between
+# digits, surrounding blanks); unset, unreadable, negative or non-finite falls back to its 20 s default.
+drain_wait_s() {
+    awk -v floor="$DRAIN_WAIT_S" 'BEGIN {
+        t = ENVIRON["SHUTDOWN_TASK_TIMEOUT"]
+        gsub(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/, "", t)
+        d = "[0-9](_?[0-9])*"
+        s = 20
+        if (t ~ ("^[+-]?(" d "([.](" d ")?)?|[.]" d ")([eE][+-]?" d ")?$")) {
+            gsub(/_/, "", t)
+            s = t + 0
+            if (s < 0 || (s != 0 && s == s * 2)) s = 20  # s == 2s: an exponent too large is inf
+        }
+        if (s > 1e9) s = 1e9  # keeps the deadline inside shell arithmetic
+        w = int(s) + 20
+        printf "%d\n", (w > floor ? w : floor)
+    }'
+}
+
+# Waits until DRAIN_DEADLINE, which cleanup sets once for every group it drains.
 stop_and_wait() {
-    local pid live i
+    local pid live
     for pid in "$@"; do
         [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
     done
-    for ((i = 0; i < DRAIN_WAIT_S * 2; i++)); do
+    # An earlier group used the wait up, and said so.
+    [ "$SECONDS" -lt "$DRAIN_DEADLINE" ] || return 0
+    while [ "$SECONDS" -lt "$DRAIN_DEADLINE" ]; do
         live=0
         for pid in "$@"; do
             if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then live=1; fi
@@ -376,20 +432,22 @@ stop_and_wait() {
         [ "$live" -eq 0 ] && return 0
         sleep 0.5
     done
-    log "Drain wait of ${DRAIN_WAIT_S}s over; stopping the other services"
+    log "Drain wait over; stopping the other services"
 }
 
 cleanup() {
     log "Shutting down all services..."
     [ -n "$IDLE_PID" ] && kill "$IDLE_PID" 2>/dev/null || true
-    stop_and_wait "$AGENT_HARNESS_WORKER_PID" "$QUERY_PID"
+    DRAIN_DEADLINE=$((SECONDS + $(drain_wait_s)))
+    # Indexing writes through Node and reads record content from the connector
+    # while it drains, so it stops before both.
+    stop_and_wait "$AGENT_HARNESS_WORKER_PID" "$QUERY_PID" "$INDEXING_PID" "$KH_READ_PID"
+    stop_and_wait "$CONNECTOR_PID"
 
     [ -n "$NODEJS_PID" ] && kill "$NODEJS_PID" 2>/dev/null || true
     [ -n "$SLACKBOT_PID" ] && kill "$SLACKBOT_PID" 2>/dev/null || true
     [ -n "$EMBEDDING_PID" ] && kill "$EMBEDDING_PID" 2>/dev/null || true
     [ -n "$DOCLING_PID" ] && kill "$DOCLING_PID" 2>/dev/null || true
-    [ -n "$INDEXING_PID" ] && kill "$INDEXING_PID" 2>/dev/null || true
-    [ -n "$CONNECTOR_PID" ] && kill "$CONNECTOR_PID" 2>/dev/null || true
     [ -n "$PARSING_PID" ] && kill "$PARSING_PID" 2>/dev/null || true
     [ -n "$EXTRACTION_PID" ] && kill "$EXTRACTION_PID" 2>/dev/null || true
     [ -n "$MODEL_GATEWAY_PID" ] && kill "$MODEL_GATEWAY_PID" 2>/dev/null || true
@@ -545,6 +603,9 @@ if [ "${USE_PARSING_SERVICE:-false}" = "true" ] && [ "$RUN_LOCAL_PARSING" != "tr
 fi
 
 start_indexing
+if [ "$KH_READ_COUNT" -gt 0 ]; then
+    spawn_kh_read
+fi
 
 
 log "All services started. Beginning monitoring cycle (checking every ${CHECK_INTERVAL}s)..."
@@ -583,6 +644,10 @@ while true; do
     
     if ! check_process "$QUERY_PID" "Query"; then
         start_query
+    fi
+
+    if [ "$KH_READ_COUNT" -gt 0 ] && ! check_process "$KH_READ_PID" "Knowledge Hub read service"; then
+        spawn_kh_read
     fi
 
     if harness_worker_enabled && ! check_process "$AGENT_HARNESS_WORKER_PID" "Agent harness worker"; then

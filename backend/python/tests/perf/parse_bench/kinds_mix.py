@@ -85,7 +85,8 @@ def job_charge(entry_kind: str, size: int) -> int:
     )
 
     kind = kind_of(entry_kind)
-    lane = 0 if kind is ParseKind.DOCLING_DOCX else lane_charge_bytes(kind, size)
+    # Indexing converts a .docx in the parent under its heavy permit, so its lane share is the covered one.
+    lane = lane_charge_bytes(kind, size, permit_covered=kind is ParseKind.DOCLING_DOCX)
     return lane + int(parent_working_set_gb(kind) * GIB)
 
 

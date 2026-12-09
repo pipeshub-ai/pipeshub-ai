@@ -14,7 +14,7 @@ scoping is bound at construction (same pattern as every other PipesHub
 adapter), so none of the `SkillStore`/`SkillHistoryReader`/
 `SkillCandidateStore` methods take an org/user parameter themselves. Every
 read applies a hard `orgId` equality filter (the tenant boundary); every
-write stamps `orgId`/`createdBy` and creates an OWNER `permission` edge
+write stamps `orgId`/`createdBy` and (but for a seeded builtin) creates an OWNER `permission` edge
 from the acting user to the skill, so fine-grained user/team visibility
 can be layered on later (the edges already exist) without a migration.
 
@@ -115,7 +115,7 @@ from app.modules.agents.privacy.ledger import SkillOrigin
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Mapping
+    from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 
     from app.agents.agent_loop.skills.ledger_manager import SkillOrigins
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -374,7 +374,7 @@ def _inline_resources(doc: Mapping[str, Any]) -> dict[str, str]:
     content that is not text raise `SkillResourcesUnavailable`: pairing them up would put one file's content under
     another's path."""
     paths = doc.get("resourcePaths")
-    if paths:
+    if paths is not None:
         contents = doc.get("resourceContents") or []
         if len(contents) != len(paths):
             raise _unreadable(doc, "inline file arrays of different lengths")
@@ -567,7 +567,8 @@ async def collect_referential_usage(
         if not agent_id:
             continue
         agent_doc = await graph.get_document(agent_id, _AGENT_INSTANCES)
-        if agent_doc:
+        # A deleted agent's assignment goes when the agent is purged; it doesn't hold the skill.
+        if agent_doc and not agent_doc.get("isDeleted"):
             used_by_agents.append({"id": agent_id, "name": agent_doc.get("name", agent_id)})
 
     relation_edges = await graph.get_edges_to_node(skill_full_id, _RELATION)
@@ -1476,7 +1477,8 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             await self._discard_unsaved_files(name, refs)
             raise SkillAlreadyExistsError(name)
         try:
-            await self._create_owner_permission_edge(name, now)
+            if skill.metadata.source != SkillSource.BUILTIN:  # a seeded copy is owned by no user
+                await self._create_owner_permission_edge(name, now)
             await self._sync_relation_edges(name, skill.metadata, now)
         except Exception:
             # A skill without its edges would hold the name with nothing to finish it: undo this creation (and any
@@ -1652,13 +1654,9 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         if not self._sees(doc):
             return False
         self._check_writable(name, doc, moderation=True)
-        # Revision history in `agentSkillVersions` is intentionally left in
-        # place after a hard-delete — it references this skill by
-        # `skillKey`/`name`, not a live graph edge, and audit/compliance
-        # value outlives the skill itself (same reasoning as an org's
-        # audit log surviving deletion of the thing it describes). The last
-        # content joins it, so runs pinned to it still resolve (P7.1). Its files stay in blob storage for the same
-        # reason; they go when the version log is erased. A document from before blob storage is kept as it is.
+        # Revision history in `agentSkillVersions` stays after a hard-delete, so runs pinned to its last content
+        # still resolve (P7.1); the skill-orphans janitor task removes it once it is older than its window. Its files
+        # stay in blob storage with it. A document from before blob storage is kept as it is.
         await self._snapshot_revision(doc, get_epoch_timestamp_in_ms())  # before the delete, as in `update_skill`
         # The node goes with every edge touching it, agent assignments included.
         if not await self._graph.delete_node_if_match(self._key(name), _SKILLS, self._bound_to(doc)):
@@ -2477,3 +2475,49 @@ async def erase_skill_author(
         if cleared:
             await graph.update_node(key, _VERSIONS, cleared)
     return erased, reassigned
+
+
+async def transfer_skill_author(
+    graph: IGraphDBProvider, org_id: str, author_ids: Iterable[str | None], heir_key: str,
+    record: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None,
+) -> tuple[int, int]:
+    """A deleted user's skills when their work passes to an heir: personal ones move to the heir with their OWNER
+    edge; team and org ones pass to the org as ``erase_skill_author`` does. Idempotent. Returns ``(moved, reassigned)``.
+    ``record`` gets the personal ones before any moves, as ``transfer_user_ownership``'s does."""
+    ids = {i for i in author_ids if i}
+    if not ids:
+        return 0, 0
+    moved = 0
+    personal = [
+        (key, doc) for doc in await graph.get_nodes_by_filters(_SKILLS, {"orgId": org_id})
+        if (key := _doc_id(doc)) is not None
+        and doc.get("source") != SkillSource.BUILTIN.value
+        and doc.get("createdBy") in ids
+        and SkillSharing.of(doc).scope == SkillScope.PERSONAL
+    ]
+    if record is not None and personal:
+        # The skill's own version is left as it is, so it is what a restore compares.
+        await record([
+            {"c": _SKILLS, "id": key, "at": doc.get("updatedAtTimestamp"),
+             "set": {"createdBy": doc.get("createdBy"),
+                     **({"updatedBy": doc.get("updatedBy")} if doc.get("updatedBy") in ids else {})}}
+            for key, doc in personal
+        ])
+    for key, doc in personal:
+        now = get_epoch_timestamp_in_ms()
+        await graph.batch_create_edges([{
+            "from_id": heir_key, "from_collection": _USERS, "to_id": key, "to_collection": _SKILLS,
+            "type": "USER", "role": "OWNER", "createdAtTimestamp": now, "updatedAtTimestamp": now,
+        }], _PERMISSION)
+        await graph.batch_delete_edges(
+            [{"from_id": a, "from_collection": _USERS, "to_id": key, "to_collection": _SKILLS} for a in ids if a != heir_key],
+            _PERMISSION,
+        )
+        # The author last: it is what a retry selects on.
+        await graph.update_node(key, _SKILLS, {
+            "createdBy": heir_key,
+            **({"updatedBy": heir_key} if doc.get("updatedBy") in ids else {}),
+        })
+        moved += 1
+    _, reassigned = await erase_skill_author(graph, org_id, ids)
+    return moved, reassigned

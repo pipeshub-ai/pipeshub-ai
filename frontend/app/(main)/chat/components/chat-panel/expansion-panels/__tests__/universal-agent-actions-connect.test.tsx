@@ -182,6 +182,20 @@ describe('the chat’s Actions tab', () => {
     expect(await screen.findByText('Jira Cloud')).toBeTruthy();
   });
 
+  it('shows the loading skeleton on a visit while nothing is connected yet', async () => {
+    backend.pages = [[]];
+    await openActionsTab();
+    let release!: () => void;
+    api.getMyToolsets.mockImplementationOnce(
+      () => new Promise((resolve) => (release = () => resolve({ toolsets: [slack], hasNext: false })))
+    );
+    fireEvent.click(screen.getByRole('radio', { name: 'Connectors' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Actions' }));
+    expect(document.querySelector('[role="status"][aria-busy="true"]')).toBeTruthy();
+    release();
+    expect(await screen.findByText('Slack')).toBeTruthy();
+  });
+
   it('keeps every tool on when an action is connected while nothing is ticked', async () => {
     expect(useChatStore.getState().universalAgentStreamTools).toBeNull();
     const row = await openActionsTab();
@@ -224,7 +238,7 @@ describe('the chat’s Actions tab', () => {
 
     connectJira(row);
 
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Failed to load available actions.'));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Failed to load available actions.', expect.anything()));
     expect(screen.getByText('Slack')).toBeTruthy();
     expect(screen.queryByText('Failed to load available actions.')).toBeNull();
   });

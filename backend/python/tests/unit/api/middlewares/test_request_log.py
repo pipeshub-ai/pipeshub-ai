@@ -37,6 +37,7 @@ from app.telemetry.middleware import MetricsMiddleware
 from app.utils import error_class
 from app.utils.logger import RedactingFormatter, log_record_fields
 from app.utils.request_context import get_context, set_context_org
+from app.utils.user_messages import SOMETHING_WENT_WRONG
 from tests.support.graph_read_errors import DRIVER_TEXT, marked_internal
 from tests.support.settle import settle
 from tests.unit.api.test_framework_behaviour import (  # noqa: F401 - autouse fixture
@@ -124,6 +125,16 @@ OUTAGE_500S: dict[str, Callable[[], None]] = {
     "other-route-header": lambda: _500_from(ConnectionError("graph down"), **{"X-Probe": "1"})(),
     "swallowed-503": _swallowed_503,
 }
+READS = ("GET", "HEAD", "OPTIONS")
+WRITES = ("POST", "PUT", "PATCH", "DELETE")
+# Exceptions a route let out, by the path segment that raises them.
+LEAKS: dict[str, Callable[[], BaseException]] = {
+    "connection": lambda: ConnectionError(f"driver said {ECHOED}"),
+    "timeout": lambda: TimeoutError("upstream slow"),
+    "bug": lambda: KeyError("orgId"),
+    "commit-outcome-unknown": lambda: CommitOutcomeUnknown("connection lost after COMMIT was sent"),
+}
+
 # Ours, or not known to be safe to resend: the catch-all's 500 stays.
 OUR_500S: dict[str, Callable[[], None]] = {
     "bug": lambda: _500_from(KeyError("orgId"))(),
@@ -225,6 +236,10 @@ def _build_app(clock: _Clock, *, before_install: Callable[[FastAPI], None] | Non
     @app.get("/api/v1/leak/timeout")
     async def leak_timeout() -> None:
         await raise_(TimeoutError("upstream slow"))
+
+    @app.api_route("/api/v1/leak-by/{kind}", methods=[*READS, *WRITES])
+    async def leak_by(kind: str) -> None:
+        await raise_(LEAKS[kind]())
 
     @app.get("/api/v1/leak/httpx404")
     async def leak_httpx404() -> None:
@@ -422,12 +437,12 @@ def _build_app(clock: _Clock, *, before_install: Callable[[FastAPI], None] | Non
     return app
 
 
-async def _get(app: FastAPI, path: str, **kwargs: object) -> httpx.Response:
+async def _get(app: FastAPI, path: str, *, method: str = "GET", **kwargs: object) -> httpx.Response:
     """One request in its own task, as uvicorn runs each: the OrgContext auth binds does not leak to the next."""
     async def call() -> httpx.Response:
         transport = httpx.ASGITransport(app=app, raise_app_exceptions=False, client=("10.1.2.3", 51000))
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-            return await client.get(path, **kwargs)
+            return await client.request(method, path, **kwargs)
 
     return await asyncio.create_task(call())
 
@@ -685,25 +700,69 @@ async def test_a_crash_logs_nothing_else_at_warning_or_above(clock: _Clock, capt
 
 
 @pytest.mark.parametrize(
-    ("path", "error_type"),
+    ("path", "error_type", "status"),
     [
-        ("/api/v1/leak/connection", "ConnectionError"),
-        ("/api/v1/leak/timeout", "TimeoutError"),
-        ("/api/v1/leak/httpx404", "HTTPStatusError"),
+        ("/api/v1/leak/connection", "ConnectionError", 503),
+        ("/api/v1/leak/timeout", "TimeoutError", 503),
+        ("/api/v1/leak/httpx404", "HTTPStatusError", 500),
     ],
 )
-async def test_an_unhandled_exception_is_internal_with_its_stack_whatever_its_class(clock: _Clock, capture, path, error_type) -> None:
-    """Nobody handled it and the client got a 500: our fault (Node's classifyRequestError, review finding 2)."""
+async def test_an_unhandled_exception_is_internal_with_its_stack_whatever_its_class(
+        clock: _Clock, capture, path, error_type, status) -> None:
+    """Nobody handled it: our fault (Node's classifyRequestError, review finding 2), even when a read that met an
+    outage is answered 503."""
     app = _build_app(clock)
 
     response = await _get(app, path)
 
-    assert response.status_code == 500
+    assert response.status_code == status
     record, fields = _one_end(capture)
     assert record.levelno == logging.ERROR
-    assert (fields["error_class"], fields["error_type"]) == ("internal", error_type)
+    assert (fields["error_class"], fields["error_type"], fields["status"]) == ("internal", error_type, status)
     assert record.exc_text
     assert not _uvicorn_keeps(record.exc_info[1])
+
+
+@pytest.mark.parametrize("method", READS)
+@pytest.mark.parametrize("kind", ["connection", "timeout"])
+async def test_a_read_that_let_an_outage_out_is_answered_503_and_still_logged_as_our_bug(
+        clock: _Clock, capture, method: str, kind: str) -> None:
+    """A read is safe to send again: the client is told to retry. Nobody handled the outage, so the line stays ours."""
+    app = _build_app(clock)
+
+    response = await _get(app, f"/api/v1/leak-by/{kind}", method=method)
+
+    assert (response.status_code, response.headers.get("retry-after")) == (503, "5")
+    if method != "HEAD":
+        assert response.json() == {"detail": SOMETHING_WENT_WRONG}
+        assert ECHOED not in response.text
+    record, fields = _one_end(capture)
+    assert record.levelno == logging.ERROR and record.exc_text
+    assert (fields["error_class"], fields["status"]) == ("internal", 503)
+
+
+@pytest.mark.parametrize("method", WRITES)
+async def test_a_write_that_let_an_outage_out_keeps_the_crash_500(clock: _Clock, capture, method: str) -> None:
+    """A write may have partly landed before the outage: "try again" could repeat it."""
+    app = _build_app(clock)
+
+    response = await _get(app, "/api/v1/leak-by/connection", method=method)
+
+    assert (response.status_code, response.json()) == (500, {"detail": "Internal server error"})
+    assert "retry-after" not in response.headers
+    record, fields = _one_end(capture)
+    assert record.levelno == logging.ERROR
+    assert (fields["error_class"], fields["status"]) == ("internal", 500)
+
+
+@pytest.mark.parametrize("kind", ["bug", "commit-outcome-unknown"])
+async def test_a_read_that_let_a_bug_or_an_unknown_commit_out_keeps_the_crash_500(clock: _Clock, capture, kind: str) -> None:
+    app = _build_app(clock)
+
+    response = await _get(app, f"/api/v1/leak-by/{kind}")
+
+    assert (response.status_code, response.json()) == (500, {"detail": "Internal server error"})
+    assert "retry-after" not in response.headers
 
 
 async def test_control_an_http_503_raised_from_a_connection_error_keeps_its_class(clock: _Clock, capture) -> None:

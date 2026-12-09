@@ -19,6 +19,13 @@ if TYPE_CHECKING:
 
 # Node's limit on one content object (``CONTENT_MAX_BYTES`` in run-content.ts); C-5 does not generate it.
 CONTENT_MAX_BYTES: Final = 8 * 1024 * 1024
+# The body Node's commit route parses (``INTERNAL_JSON_LIMITS['attempt-token']`` in internal-auth.ts, express's
+# '10mb'); C-5 does not generate it. A larger commit is refused 413 before Node reads it, and the run fails: four
+# parallel searches, each with a 4 MiB citation delta, made one 12 MB ``reads`` commit that way.
+COMMIT_MAX_BYTES: Final = 10 * 1024 * 1024
+# What one commit's events may take on the wire (``commit_parts.pack`` cuts by it): the rest of the body is its
+# envelope and, on the last part, its transition, which holds a child result's reference, never the result.
+COMMIT_EVENTS_MAX_BYTES: Final = COMMIT_MAX_BYTES - 256 * 1024
 # One tool result as the journal keeps it. The model never reads more than a slice of it (the context compiler caps
 # results far lower); an engine reads the full result from the gateway's answer or its shelf file.
 TOOL_RESULT_MAX_BYTES: Final = 2 * 1024 * 1024
@@ -81,6 +88,8 @@ def bounded_child_document(
 __all__ = [
     "ANSWER_MAX_BYTES",
     "CHILD_RESULT_MAX_BYTES",
+    "COMMIT_EVENTS_MAX_BYTES",
+    "COMMIT_MAX_BYTES",
     "CONTENT_MAX_BYTES",
     "TOOL_RESULT_MAX_BYTES",
     "bounded_child_document",

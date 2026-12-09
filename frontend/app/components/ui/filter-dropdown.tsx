@@ -649,8 +649,16 @@ export function FilterDropdown({
           )}
           {filteredOptions.length === 0 && !isLoadingMore && !isLoadingOptions && (
             <Text size="2" style={{ color: 'var(--slate-11)', padding: '8px' }}>
-              {emptyMessage || t('message.noResults')}
+              {hasMore && onLoadMore ? t('filterDropdown.nothingYet') : emptyMessage || t('message.noResults')}
             </Text>
+          )}
+          {/* Always offered while more remain: a list that does not scroll (empty or short) never fires the scroll handler. */}
+          {hasMore && onLoadMore && !isLoadingMore && !isLoadingOptions && (
+            <Flex justify="center" style={{ padding: '0 8px 8px' }}>
+              <Button size="1" variant="soft" className="touch-hit" onClick={onLoadMore}>
+                {t('filterDropdown.loadMore')}
+              </Button>
+            </Flex>
           )}
         </Flex>
       </Popover.Content>

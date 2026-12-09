@@ -210,7 +210,8 @@ class LookupsMixin(PgBase):
 
     async def get_record_by_conversation_index(self, connector_id: str, conversation_index: str, thread_id: str, org_id: str, user_id: str,
                                                transaction: str | None = None) -> Record | None:
-        """A mail record of this thread the user owns (a permission edge of role OWNER on it or on an ancestor it inherits from, up to 8 hops)."""
+        """A mail record of this thread the user owns (a permission edge of role OWNER on it or on an ancestor it inherits from, up to 8 hops), from the user
+        or from a source account the user is linked to in this connector."""
         org = current_org_id()
         try:
             d = await self._one("""/* pipeshub:graph.get_record_by_conversation_index */ WITH RECURSIVE m AS (
@@ -222,10 +223,15 @@ class LookupsMixin(PgBase):
                   SELECT m.id, 'records'::text, m.id, 0 FROM m
                   UNION
                   SELECT up.rid, i.to_coll, i.to_id, up.d + 1 FROM up JOIN graph.edges i ON i.org_id = $1 AND i.coll = 'inheritPermissions'
-                    AND i.from_coll = up.cur_coll AND i.from_id = up.cur WHERE up.d < 8)
+                    AND i.from_coll = up.cur_coll AND i.from_id = up.cur WHERE up.d < 8),
+                me AS (SELECT u.id FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = 'users' AND u.doc->>'userId' = $6),
+                holders(coll, id) AS (SELECT 'users'::text, me.id FROM me
+                  UNION SELECT l.to_coll, l.to_id FROM me JOIN graph.edges l ON l.org_id = $1 AND l.coll = 'authenticatedAs' AND l.from_coll = 'users' AND l.from_id = me.id
+                    AND l.to_coll = 'sourceAccounts' AND l.doc->>'connectorId' = $2
+                    JOIN graph.nodes s ON s.org_id = l.org_id AND s.coll = l.to_coll AND s.id = l.to_id AND coalesce(s.doc->>'state', '') <> 'withdrawn')
                 SELECT m.doc FROM m WHERE EXISTS (SELECT 1 FROM up JOIN graph.edges p ON p.org_id = $1 AND p.coll = 'permission' AND p.to_coll = up.cur_coll AND p.to_id = up.cur
-                    AND p.from_coll = 'users' AND p.doc->>'role' = 'OWNER' AND p.doc->>'type' = 'USER'
-                  JOIN graph.nodes u ON u.org_id = $1 AND u.coll = 'users' AND u.id = p.from_id AND u.doc->>'userId' = $6 WHERE up.rid = m.id) LIMIT 1""",
+                    AND p.doc->>'role' = 'OWNER' AND p.doc->>'type' = 'USER'
+                  JOIN holders h ON h.coll = p.from_coll AND h.id = p.from_id WHERE up.rid = m.id) LIMIT 1""",
                                 org, connector_id, org_id, conversation_index, thread_id, user_id, transaction=transaction)
             return Record.from_arango_base_record(_arango(d, "records")) if d else None
         except Exception as e:
@@ -258,7 +264,7 @@ class LookupsMixin(PgBase):
                                 org, connector_id, external_record_group_id, list(path), transaction=transaction)
             return _arango(d, "records") if d else None
         except Exception as e:
-            raise GraphQueryError(f"Could not look up the record at path {path}: {e}") from e
+            raise GraphQueryError(f"Could not look up the record at path {path}") from e
 
     async def get_records_by_file_path(self, connector_id: str, path: str, transaction: str | None = None) -> list[Record]:
         org = current_org_id()
@@ -268,7 +274,7 @@ class LookupsMixin(PgBase):
                                     org, path, connector_id, transaction=transaction)
             return [Record.from_arango_base_record(_rec(r["doc"])) for r in rows]
         except Exception as e:
-            raise GraphQueryError(f"Could not look up records at path {path}: {e}") from e
+            raise GraphQueryError(f"Could not look up records at path {path}") from e
 
     async def get_records_by_record_type(self, connector_id: str, record_type: str, transaction: str | None = None) -> list[Record]:
         rows = await self._lrows("""/* pipeshub:graph.get_records_by_record_type */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'records'
@@ -294,7 +300,7 @@ class LookupsMixin(PgBase):
                 ORDER BY r.id OFFSET $9 LIMIT $10""", org, org_id, connector_id, status_filters, record_group_id, is_placeholder,
                                     exclude_statuses, after_key, offset if limit is not None else 0, limit, attr, _vis_code(visibility), transaction=transaction)
         except Exception as e:
-            raise GraphQueryError(f"Could not list records for connector {connector_id}: {e}") from e
+            raise GraphQueryError(f"Could not list records for connector {connector_id}") from e
         return [_typed(r["rec"], r["typ"]) for r in rows]
 
     async def get_records_by_weburls(self, weburls: list[str], org_id: str, per_address: int = 2, transaction: str | None = None, *, include_deleted: bool = False) -> list[dict[str, Any]]:
@@ -726,6 +732,20 @@ class LookupsMixin(PgBase):
                                     op="get_records_by_record_group")
             return []
 
+    async def sample_record_ids_in_group(self, record_group_id: str, connector_id: str, org_id: str, record_type: str, limit: int) -> list[str]:
+        """Seeks the group's belongsTo edges and stops at ``limit``, where ``get_records_by_record_group`` builds the whole group first. Raises
+        on a failed read."""
+        # The edges drive (the lateral's OFFSET 0 keeps it a per-edge lookup): read from the org's records instead, the plan walks every record of
+        # the org until five of them happen to be in this group.
+        sql = """/* pipeshub:graph.sample_record_ids_in_group */ SELECT b.from_id AS id FROM graph.edges b
+            CROSS JOIN LATERAL (SELECT 1 FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = b.from_id
+              AND r.doc->>'connectorId' = $3 AND (r.doc->>'orgId' = $4 OR r.doc->>'orgId' IS NULL) AND coalesce((r.doc->>'isDeleted')::boolean, false) = false
+              AND r.doc->>'recordType' = $5 OFFSET 0) r
+            WHERE b.org_id = $1 AND b.coll = 'belongsTo' AND b.to_id = $2 AND b.to_coll = 'recordGroups' AND b.from_coll = 'records'
+            LIMIT $6"""
+        rows = await self._lrows(sql, current_org_id(), record_group_id, connector_id, org_id, record_type, limit)
+        return [r["id"] for r in rows]
+
     async def link_record_to_group(self, record_id: str, record_group_id: str | None, *, inherit: bool | None, leaving_group_id: str | None = None,
                                    browse_root: bool | None = None, transaction: str | None = None) -> int:
         """Take a record out of ``leaving_group_id``, then put it in ``record_group_id``, in one transaction (a record that left its group never
@@ -851,10 +871,10 @@ class LookupsMixin(PgBase):
             return FileRecord.from_arango_record(file, record)
 
         except Exception as e:
-            raise GraphQueryError(f"Could not read file record {record_id}: {e}") from e
+            raise GraphQueryError(f"Could not read file record {record_id}") from e
 
     async def get_record_owner_source_user_email(self, record_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> str | None:
-        """The email of a user holding an OWNER grant of type USER on the record or on what it inherits permissions from (8 hops), the nearest first."""
+        """The email of a user or source account holding an OWNER grant of type USER on the record or on what it inherits permissions from (8 hops), the nearest first."""
         org = current_org_id()
         try:
             rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_record_owner_source_user_email */ WITH RECURSIVE anc(coll, id, depth) AS (
@@ -862,9 +882,9 @@ class LookupsMixin(PgBase):
                   UNION
                   SELECT i.to_coll, i.to_id, a.depth + 1 FROM anc a JOIN graph.edges i ON i.org_id = $1 AND i.coll = 'inheritPermissions'
                     AND i.from_coll = a.coll AND i.from_id = a.id WHERE a.depth < 8)
-                SELECT u.doc->>'email' AS email FROM anc JOIN graph.edges p ON p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'users' AND p.to_coll = anc.coll
+                SELECT u.doc->>'email' AS email FROM anc JOIN graph.edges p ON p.org_id = $1 AND p.coll = 'permission' AND p.from_coll IN ('users', 'sourceAccounts') AND p.to_coll = anc.coll
                   AND p.to_id = anc.id AND p.doc->>'role' = 'OWNER' AND p.doc->>'type' = 'USER'
-                  JOIN graph.nodes u ON u.org_id = $1 AND u.coll = 'users' AND u.id = p.from_id AND u.doc->>'email' IS NOT NULL ORDER BY anc.depth, u.id LIMIT 1""", org, record_id), transaction)
+                  JOIN graph.nodes u ON u.org_id = $1 AND u.coll = p.from_coll AND u.id = p.from_id AND u.doc->>'email' IS NOT NULL ORDER BY anc.depth, u.id LIMIT 1""", org, record_id), transaction)
             return rows[0]["email"] if rows else None
         except Exception as e:
             if raise_on_error:
@@ -908,7 +928,7 @@ class LookupsMixin(PgBase):
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="_key_by_external")
             return None
 
-    async def _ref_link_rows(self, doc_ids: list[str]) -> list[dict[str, Any]]:
+    async def _ref_link_rows(self, doc_ids: list[str], org_id: str | None = None) -> list[dict[str, Any]]:
         # The org's links only: a storage document belongs to one org (the storage service reads it by org and id, and the push asks it in the
         # caller's org first), and a record of another org naming its id is not a link the platform wrote to it.
         current_org_id()      # no org or a system context is an error, not the jobs role's refusal
@@ -960,10 +980,20 @@ class LookupsMixin(PgBase):
             return []
 
     async def delete_sync_points_by_connector_id(self, connector_id: str, transaction: str | None = None) -> tuple[int, bool]:
-        """Deletes the connector's sync points: (how many, whether all went)."""
-        current_org_id()
+        """Deletes the connector's sync points, except those stored with ``keepOnFullSync: true`` (see the interface):
+        (how many, whether all went)."""
+        org = current_org_id()
+
+        async def go(tx: Tx) -> int:
+            ids = [r["id"] for r in await tx.fetch("""/* pipeshub:graph.delete_sync_points_by_connector_id */ SELECT id FROM graph.nodes
+                WHERE org_id = $1 AND coll = 'syncPoints' AND doc->>'connectorId' = $2
+                AND NOT (doc @> '{"keepOnFullSync": true}')""", org, connector_id)]
+            if ids:
+                await _sweep_edges(tx, org, _EDGE_COLLS, [f"syncPoints/{i}" for i in ids])
+                await tx.execute("/* pipeshub:graph.delete_sync_points_by_connector_id_delete */ DELETE FROM graph.nodes WHERE org_id = $1 AND coll = 'syncPoints' AND id = ANY($2::text[])", org, ids)
+            return len(ids)
         try:
-            return (await self.remove_nodes_by_field("syncPoints", "connectorId", field_value=connector_id, transaction=transaction), True)
+            return (await self._q(go, transaction, write=True), True)
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="delete_sync_points_by_connector_id", connector_id=connector_id)
@@ -973,7 +1003,7 @@ class LookupsMixin(PgBase):
         """Deletes the edges a sync made around the connector's records, groups, roles and groups of users and its app, all or none; the nodes and type links stay."""
         current_org_id()
         try:
-            node_ids = (await self._collect_connector_entities(connector_id, transaction)).get("all_node_ids") or []
+            node_ids = (await self.collect_connector_entities(connector_id, transaction)).get("all_node_ids") or []
             if not node_ids:
                 return (0, True)
             n, failed = await self._delete_all_edges_for_nodes(transaction or "", node_ids, [

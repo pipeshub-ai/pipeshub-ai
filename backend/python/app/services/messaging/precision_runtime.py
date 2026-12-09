@@ -62,7 +62,8 @@ def build_precision_verdict(config_service, collection_registry, vector_db_servi
                 orgs = await graph_provider.get_all_orgs(active=True, raise_on_error=True) or []
             org_ids = [str(o.get("_key") or o.get("id")) for o in orgs if o.get("_key") or o.get("id")]
         found: list[IndexState] = []
-        for entry in await collection_registry.list_managed_collections():
+        # Fresh: an erase drops a collection and forgets it here, and reading a dropped one would recreate its epoch.
+        for entry in await collection_registry.list_managed_collections(fresh=True):
             for org in org_ids:
                 standing = await guard.standing_for_read(entry.name, org)
                 found.append(IndexState(entry.name, entry.embedding_model or DEFAULT_EMBEDDING_MODEL, standing.precision))

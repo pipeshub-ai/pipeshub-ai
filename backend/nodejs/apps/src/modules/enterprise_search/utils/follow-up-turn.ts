@@ -1,6 +1,5 @@
 import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
-import mongoose, { Types } from 'mongoose';
 import {
   AuthenticatedServiceRequest,
   AuthenticatedUserRequest,
@@ -9,22 +8,21 @@ import {
   BadRequestError,
   NotFoundError,
 } from '../../../libs/errors/http.errors';
-import {
-  CONVERSATION_STATUS,
-  EXCLUDE_AGENT,
-  ONLY_AGENT,
-} from '../constants/constants';
-import { ChatSession } from '../schema/chat.session.schema';
+import { CONVERSATION_STATUS } from '../constants/constants';
+import { getConversationRepository } from '../../../libs/repositories/conversation';
+import type { MessageDto } from '../../../libs/repositories/conversation';
+import { isValidId } from '../../../libs/repositories/ids';
 import {
   IAIModel,
   IChatAttachmentRef,
-  IChatSessionMessageDocument,
   IMessage,
+  StoredId,
 } from '../types/conversation.interfaces';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { conversationGrantOf } from '../services/conversation/http/conversation-context';
 import {
   inShortTransaction,
+  sentRunId,
   TurnRun,
 } from '../services/conversation/turn/turn-run';
 import { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
@@ -41,6 +39,7 @@ import {
 } from './project-context';
 import {
   appendMessages,
+  asTurnSession,
   buildUserQueryMessage,
   formatPreviousConversations,
   mirrorModelInfo,
@@ -71,13 +70,13 @@ export interface FollowUpBody extends Partial<IAIModel>, TurnBody {
 /** The user and org a turn runs as: the session user, or the scoped token's subject on an internal route. */
 export function turnCallerOf(
   req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
-): { userId: Types.ObjectId; orgId: Types.ObjectId } {
+): { userId: StoredId; orgId: StoredId } {
   const caller = (
     'user' in req
       ? // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion -- tsc needs it: with Express's own `user` type, `in` does not narrow req
         (req as AuthenticatedUserRequest).user
       : (req as AuthenticatedServiceRequest).tokenPayload
-  ) as { userId?: Types.ObjectId; orgId?: Types.ObjectId } | undefined;
+  ) as { userId?: StoredId; orgId?: StoredId } | undefined;
   if (!caller?.userId) {
     throw new BadRequestError('User ID is required');
   }
@@ -87,12 +86,8 @@ export function turnCallerOf(
   return { userId: caller.userId, orgId: caller.orgId };
 }
 
-const objectIdOf = (
-  value: Types.ObjectId | string,
-): Types.ObjectId | undefined =>
-  Types.ObjectId.isValid(String(value))
-    ? new Types.ObjectId(String(value))
-    : undefined;
+const idOf = (value: StoredId): string | undefined =>
+  isValidId(String(value)) ? String(value) : undefined;
 
 /** Appends the caller's `user_query` to an existing conversation and moves the session to `Inprogress`, as one write. */
 export async function appendPlainFollowUp(
@@ -101,18 +96,17 @@ export async function appendPlainFollowUp(
   const { req, target } = input;
   const body = input.body as FollowUpBody;
   const grant = conversationGrantOf(req);
-  const orgId = new mongoose.Types.ObjectId(String(input.orgId));
-  const conversation = await ChatSession.findOne({
-    _id: grant.session._id,
-    orgId,
-    isDeleted: false,
-    ...(target.kind === 'agent'
-      ? { agentKey: target.agentKey, ...ONLY_AGENT }
-      : EXCLUDE_AGENT),
-  });
-  if (!conversation) {
+  const row = await getConversationRepository().findLive(
+    target.kind === 'agent'
+      ? { kind: 'agent', agentKey: target.agentKey }
+      : { kind: 'chat' },
+    String(grant.session._id),
+    String(input.orgId),
+  );
+  if (!row) {
     throw new NotFoundError('Conversation not found');
   }
+  const conversation = asTurnSession(row);
 
   conversation.status = CONVERSATION_STATUS.INPROGRESS;
   conversation.failReason = undefined;
@@ -120,7 +114,7 @@ export async function appendPlainFollowUp(
   const now = Date.now();
   conversation.lastActivityAt = now;
 
-  const authorUserId = objectIdOf(input.userId);
+  const authorUserId = idOf(input.userId);
   const userMessage = buildUserQueryMessage(
     body.query,
     body.appliedFilters,
@@ -135,26 +129,29 @@ export async function appendPlainFollowUp(
     lastActivityAt: now,
     modelInfo: body as IAIModel,
   };
-  const userRow = await inShortTransaction(
-    async (dbSession): Promise<IChatSessionMessageDocument> => {
-      const [row] = await appendMessages(
-        conversation._id,
-        conversation.orgId,
-        [userMessage],
-        dbSession,
-      );
-      if (
-        !(await patchTurnSession(conversation, sessionPatch, {}, dbSession))
-      ) {
-        throw new NotFoundError('Conversation not found');
-      }
-      return row as IChatSessionMessageDocument;
-    },
-  );
+  const userRow = await inShortTransaction(async (tx): Promise<MessageDto> => {
+    const [stored] = await appendMessages(
+      conversation._id,
+      conversation.orgId,
+      [userMessage],
+      tx,
+    );
+    if (
+      !stored ||
+      !(await patchTurnSession(conversation, sessionPatch, {}, tx))
+    ) {
+      throw new NotFoundError('Conversation not found');
+    }
+    return stored;
+  });
   return {
     conversation,
     userRow,
-    run: { requestedBy: authorUserId, inReplyTo: userRow._id },
+    run: {
+      requestedBy: authorUserId,
+      inReplyTo: userRow._id,
+      ...sentRunId(body),
+    },
   };
 }
 
@@ -166,7 +163,7 @@ export async function appendPlainFollowUp(
 export const ownerProjectOptions = (
   req: AuthenticatedUserRequest | undefined,
   deps: ConversationTurnDeps,
-  conversationId: mongoose.Types.ObjectId,
+  conversationId: StoredId,
 ): Parameters<typeof loadProjectForSession>[3] =>
   req && deps.appConfig
     ? { caller: projectCallerFromRequest(req, deps.appConfig), conversationId }
@@ -183,7 +180,10 @@ export async function plainFollowUpContext(
   let label: TurnLabel | undefined;
   const [history, project] = await Promise.all([
     deps.feed
-      .historyBefore(conversation._id, userRow.seq, { withLabels: true })
+      .historyBefore(conversation._id, userRow.seq, {
+        orgId: String(conversation.orgId),
+        withLabels: true,
+      })
       .then((rows) => {
         // What the stored history read (FG2): every row before the question, as regenerate reads it.
         label = historyLabel(rows);
@@ -246,6 +246,8 @@ export const historyForSender = async <M extends IMessage>(
     filtered,
     {
       known,
+      // A service agent's answer the filter emptied for the agent's own sources goes by its label (`unfiltered`).
+      unfiltered: rows,
       timeoutMs: SENDER_CHECK_TIMEOUT_MS,
       ...(deps.appConfig !== undefined && {
         appConfig: deps.appConfig,

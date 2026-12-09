@@ -8,6 +8,8 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { FormField, FormFieldTextField } from '../../../components';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { useSkillsStore } from '../store';
 import { SkillsApi, skillRequestFailure } from '../api';
 import { MAX_SKILL_NAME_LENGTH, SKILL_NAME_RE, type ImportPreview, type ImportSourceTab } from '../types';
@@ -71,8 +73,9 @@ export function SkillImportDialog() {
       }
       setPreview(result);
       setImportName(result.name);
-    } catch (e: unknown) {
-      setError(skillRequestFailure(e).detail || t('workspace.skills.import.previewError'));
+    } catch (error) {
+      // The dialog says why it was refused (an unsupported archive, a blocked package), not only that it was.
+      setError(getUserFacingErrorMessage(error, t('workspace.skills.import.previewError')));
       setPreview(null);
       setImportName('');
     } finally {
@@ -96,7 +99,7 @@ export function SkillImportDialog() {
       handleClose();
     } catch (e: unknown) {
       const failure = skillRequestFailure(e);
-      const message = failure.detail || t('workspace.skills.toasts.importError');
+      const message = getUserFacingErrorMessage(e, t('workspace.skills.toasts.importError'));
       if (failure.status === 409 && /changed since/i.test(failure.detail ?? '')) {
         // The source changed since the preview: preview it again before saving.
         clearPreview();
@@ -105,7 +108,7 @@ export function SkillImportDialog() {
         // The name is taken or reserved: the preview stays, so the name can be changed and saved again.
         setError(message);
       } else {
-        toast.error(message);
+        toastApiFailure(e, t('workspace.skills.toasts.importError'));
       }
     } finally {
       setFinalizing(false);

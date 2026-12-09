@@ -16,6 +16,7 @@ import {
   resolveEngineProfile,
 } from '../../domain/engine-profiles';
 import {
+  AgentNotVisibleError,
   HarnessConflictError,
   HarnessForbiddenError,
   HarnessGroupAccessRefusedError,
@@ -368,7 +369,7 @@ export class AgentAuthorizer implements PolicyStep {
     } catch {
       throw new HarnessUnavailableError('Agent access could not be verified');
     }
-    if (definition === null) throw new HarnessForbiddenError();
+    if (definition === null) throw new AgentNotVisibleError();
     return definition;
   }
 }

@@ -97,7 +97,12 @@ describe('SkillImportDialog', () => {
     mocks.api.saveNpmImport.mockRejectedValue(apiFailure(status, { detail }));
     fireEvent.click(await previewed());
 
-    await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith(detail));
+    await waitFor(() =>
+      expect(mocks.toast.error).toHaveBeenCalledWith(
+        'Failed to import skill',
+        expect.objectContaining({ description: expect.stringContaining(detail) }),
+      ),
+    );
     const again = screen.getByRole('button', { name: 'Import skill' });
     expect((again as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(again);
@@ -109,7 +114,7 @@ describe('SkillImportDialog', () => {
   it('a save that fails with no detail (a timeout, the network) says the import failed', async () => {
     mocks.api.saveNpmImport.mockRejectedValue(new Error('timeout of 180000ms exceeded'));
     fireEvent.click(await previewed());
-    await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith('Failed to import skill'));
+    await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith('Failed to import skill', expect.anything()));
   });
 
   it('switching to another source drops the preview', async () => {

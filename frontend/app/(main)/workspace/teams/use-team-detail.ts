@@ -26,7 +26,7 @@ export interface TeamDetailNotices {
   saved: (name: string) => void;
   saveFailed: (error: unknown) => void;
   deleted: (name: string) => void;
-  deleteFailed: () => void;
+  deleteFailed: (error: unknown) => void;
 }
 
 export function useTeamDetail({ onUpdateSuccess, notices }: { onUpdateSuccess?: () => void; notices: TeamDetailNotices }) {
@@ -369,8 +369,8 @@ export function useTeamDetail({ onUpdateSuccess, notices }: { onUpdateSuccess?: 
       setIsDeleteConfirmOpen(false);
       closeDetailPanel();
       onUpdateSuccess?.();
-    } catch {
-      notices.deleteFailed();
+    } catch (error) {
+      notices.deleteFailed(error);
     } finally {
       setIsDeleting(false);
     }

@@ -444,6 +444,18 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
         )
         await self._publish("c", org_id, connector_id)
 
+    async def forget_connector(self, org_id: str, connector_id: str) -> None:
+        """A deleted connector: drop its entries, then let its epoch expire instead of staying forever. The bump in
+        ``invalidate_connector`` has already rejected every fill in flight, and an epoch read after it expired is reseeded
+        above every value it had, so a later fill is rejected too."""
+        await self.invalidate_connector(org_id, connector_id)
+        if not self._enabled:
+            return
+        try:
+            await self._epoch_client().expire(self._connector_epoch_key(org_id, connector_id), self._ttl)
+        except Exception as e:
+            self.logger.warning("Could not set an expiry on the epoch of deleted connector %s: %s", connector_id, str(e))
+
     async def mark_connector_changed(self, org_id: str, connector_id: str) -> None:
         """Reject every fill of this connector already in flight, without deleting
         what is cached. The caller owes a delete after it."""
@@ -806,6 +818,15 @@ class AccessibleRecordsInvalidator:
             self.logger.warning(
                 "Could not invalidate accessible-records cache for connector %s: %s",
                 connector_id, str(e),
+            )
+
+    async def on_connector_deleted(self, connector_id: str, org_id: str) -> None:
+        try:
+            if connector_id and org_id:
+                await self.cache.forget_connector(org_id, connector_id)
+        except Exception as e:
+            self.logger.warning(
+                "Could not drop accessible-records cache for deleted connector %s: %s", connector_id, str(e)
             )
 
     async def on_kb_records_changed(self, kb_id: str, org_id: str | None = None) -> None:

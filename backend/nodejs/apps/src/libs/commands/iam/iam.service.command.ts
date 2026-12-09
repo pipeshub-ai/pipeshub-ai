@@ -19,7 +19,7 @@ export interface IAMResponse {
 }
 
 export class IAMServiceCommand extends BaseCommand<IAMResponse> {
-  private method: HttpMethod;
+  protected readonly method: HttpMethod;
   private body?: any;
 
   constructor(options: IAMCommandOptions) {

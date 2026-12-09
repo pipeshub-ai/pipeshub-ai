@@ -14,7 +14,7 @@ import {
   savePartialConversation,
   setMessageFields,
 } from '../../../../src/modules/enterprise_search/utils/utils'
-import { MongoConversationHistory } from '../../../../src/modules/enterprise_search/services/conversation/persistence/message-history'
+import { RepositoryConversationHistory } from '../../../../src/modules/enterprise_search/services/conversation/persistence/message-history'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import type { IAIResponse, IChatSessionDocument, IMessage } from '../../../../src/modules/enterprise_search/types/conversation.interfaces'
@@ -87,8 +87,8 @@ describe('row writer: change stamps', () => {
     })
 
     const rows = store.messagesOf(session._id)
-    const answerRow = rows.find((m) => String(m._id) === String(bot!._id))!
-    const cardRow = rows.find((m) => String(m._id) === String(card!._id))!
+    const answerRow = rows.find((m) => String(m._id) === bot!._id)!
+    const cardRow = rows.find((m) => String(m._id) === card!._id)!
     expect(answerRow.content).to.equal('new answer')
     expect(answerRow.changeRev).to.be.greaterThan(before)
     expect(cardRow.changeRev).to.be.greaterThan(answerRow.changeRev as number)
@@ -181,7 +181,7 @@ describe('row writer: removed rows are hidden on every read', () => {
 
   it('the history a turn is answered from', async () => {
     const { session } = seeded()
-    const history = await new MongoConversationHistory().historyBefore(session._id, 99)
+    const history = await new RepositoryConversationHistory().historyBefore(session._id, 99)
     expect(contents(history)).to.deep.equal(['What changed?', 'An answer.'])
   })
 
@@ -194,8 +194,10 @@ describe('row writer: removed rows are hidden on every read', () => {
           .map((m) => ({ _id: m.sessionId })),
       )) as never)
 
-    expect(await findSessionIdsMatchingContent(String(ORG), 'needle', { ownerId: String(OWNER) })).to.deep.equal([])
-    expect(await findSessionIdsMatchingContent(String(ORG), 'answer', { ownerId: String(OWNER) })).to.have.length(1)
+    // The caller's own chats, under the default list rule.
+    const parts = [{ scope: { access: { kind: 'any' as const, owned: true, shareRows: false, projectIds: [] } }, archived: 'any' as const }]
+    expect(await findSessionIdsMatchingContent(String(ORG), 'needle', { ownerId: String(OWNER), parts })).to.deep.equal([])
+    expect(await findSessionIdsMatchingContent(String(ORG), 'answer', { ownerId: String(OWNER), parts })).to.have.length(1)
   })
 
   it('the conversation detail: its rows and its count', async () => {

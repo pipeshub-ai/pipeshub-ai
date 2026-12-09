@@ -677,6 +677,7 @@ commits its intent first, as before. Legacy is unchanged (it ignores effects).
 | `/tools/storage_pattern_match/find_records` | read | main (merged in PR1): the same validated command, then graph reads of the matched records' metadata |
 | `/tools/knowledgegraph/find_co_mentioned_entities` | read | main KG-13: permission-checked graph query for the entities mentioned with one entity |
 | `/tools/knowledgegraph/find_records_by_person` | read | main KG-13: permission-checked graph query for the records a person is linked to (assigned, reported, authored) |
+| `/tools/knowledgegraph/find_records` | read | execute_find_records: the record query (filter, count, total, group) over the records the user may open, through the graph provider's record query reads; offered only with KNOWLEDGE_GRAPH_RECORD_QUERY on a store that serves it |
 
 ## `knowledge_hub/knowledge_hub.py`
 

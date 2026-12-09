@@ -144,6 +144,20 @@ def remember_entities(state: dict[str, Any], entities: list[dict[str, Any]]) -> 
     state[ENTITY_INDEX_CACHE_KEY] = index
 
 
+def remember_record_groups(state: dict[str, Any], group_ids: Sequence[str]) -> None:
+    """Record groups the model was shown outside ``search_entities`` (by
+    ``navigate``), so ``search(entity_ids)`` can scope to them.
+
+    Only the record-scoped cache: the resolver still checks every record, and
+    the entity index stays what ``search_entities`` found. A type an entity
+    search already set is kept."""
+    record_scoped: dict[str, str] = state.get(RECORD_SCOPED_ENTITY_CACHE_KEY) or {}
+    for group_id in group_ids:
+        if group_id:
+            record_scoped.setdefault(group_id, RECORD_GROUP_ENTITY_TYPE)
+    state[RECORD_SCOPED_ENTITY_CACHE_KEY] = record_scoped
+
+
 def merge_filter_groups(
     base: dict[str, list[str]],
     extra: dict[str, list[str]] | None,
@@ -176,4 +190,5 @@ __all__ = [
     "load_entity_access_context",
     "merge_filter_groups",
     "remember_entities",
+    "remember_record_groups",
 ]

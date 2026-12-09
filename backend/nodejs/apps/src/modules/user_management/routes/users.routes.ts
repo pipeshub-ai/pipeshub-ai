@@ -63,6 +63,10 @@ const UserIdValidationSchema = z.object({
   params: UserIdUrlParams,
   headers: z.object({}),
 });
+// `deleteData=true`: what only the person could reach is deleted at the purge instead of handed to an admin.
+const DeleteUserValidationSchema = UserIdValidationSchema.extend({
+  query: z.object({ deleteData: z.enum(['true', 'false']).optional() }),
+});
 const MultipleUserBody = z.object({
   userIds: z
     .array(
@@ -235,7 +239,7 @@ const getAllUsersQueryParams = z.object({
   page: z
     .string()
     .optional()
-    .refine((val) => val === undefined || /^\d+$/.test(val), {
+    .refine((val) => val === undefined || /^[1-9]\d*$/.test(val), {
       message: 'page must be a positive integer',
     }),
   limit: z
@@ -243,7 +247,8 @@ const getAllUsersQueryParams = z.object({
     .optional()
     .refine(
       (val) =>
-        val === undefined || (/^\d+$/.test(val) && parseInt(val, 10) <= 100),
+        val === undefined ||
+        (/^[1-9]\d*$/.test(val) && parseInt(val, 10) <= 100),
       {
         message: 'limit must be a positive integer no greater than 100',
       },
@@ -288,7 +293,7 @@ const listUsersGraphQueryParams = z.object({
   page: z
     .string()
     .optional()
-    .refine((val) => val === undefined || /^\d+$/.test(val), {
+    .refine((val) => val === undefined || /^[1-9]\d*$/.test(val), {
       message: 'page must be a positive integer',
     }),
   limit: z
@@ -296,7 +301,8 @@ const listUsersGraphQueryParams = z.object({
     .optional()
     .refine(
       (val) =>
-        val === undefined || (/^\d+$/.test(val) && parseInt(val, 10) <= 100),
+        val === undefined ||
+        (/^[1-9]\d*$/.test(val) && parseInt(val, 10) <= 100),
       {
         message: 'limit must be a positive integer no greater than 100',
       },
@@ -864,7 +870,7 @@ export function createUserRouter(container: Container) {
     '/:id',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.USER_DELETE),
-    ValidationMiddleware.validate(UserIdValidationSchema),
+    ValidationMiddleware.validate(DeleteUserValidationSchema),
     userAdminCheck,
     userExists,
     async (

@@ -311,7 +311,12 @@ describe('the New skill form', () => {
     openCreate();
     addText('notes.md', 'notes');
     fireEvent.click(createButton());
-    await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith('Failed to create skill', { description: said }));
+    await waitFor(() =>
+      expect(mocks.toast.error).toHaveBeenCalledWith(
+        'Failed to create skill',
+        expect.objectContaining({ description: expect.stringContaining(said) }),
+      ),
+    );
     expect(within(screen.getByRole('list')).queryByRole('alert')).toBeNull();
     expect(useSkillsStore.getState().editingSkillName).toBeNull();
   });

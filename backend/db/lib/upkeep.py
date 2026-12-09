@@ -4,13 +4,16 @@ kill loses at most that batch), and safe to run twice at once (one advisory lock
 Jobs role (``jobs``: a psycopg connection; the tables are org data behind row-level security and its policies see every org):
 * :func:`group_gc`: membership rows of groups that no point refers to any more.
 * :func:`purge_tombstones` / :func:`drop_tombstones`: the physical delete behind HNSW safe mode (pgvector before 0.8.4).
+* :func:`collection_purge`: the rows of collections marked deleting (a rebuild, a dropped strategy), then their catalog rows.
 Owner credential (``owner``: a SQLAlchemy connection outside a transaction, as in ``lib.ddl``):
 * :func:`reindex_leaf`: rebuild the vector indexes of a leaf and vacuum it once (safe mode's nightly step).
 
 Safe-mode nightly, in this order so that a kill at any point is repaired by the next run: purge the points of tombstoned rows (the
 tombstones stay), rebuild the vector index of every leaf that still has tombstones, then drop the tombstones that no point has.
 """
+import os
 from collections.abc import Callable
+from datetime import datetime
 
 import psycopg
 from sqlalchemy import Connection
@@ -18,8 +21,10 @@ from sqlalchemy import Connection
 from db.lib import fold, placement
 
 BATCH = 5000
-GC_LOCK, PURGE_LOCK, NIGHTLY_LOCK = 7362, 7363, 7365
+GC_LOCK, PURGE_LOCK, NIGHTLY_LOCK, COLLECTION_LOCK = 7362, 7363, 7365, 7367
 GROUP_GRACE = "1 hour"          # a group row younger than this is never collected: its writer may not have committed its points yet
+COLLECTION_GRACE_S = 3600       # a collection marked deleting keeps its rows this long: a writer that resolved it before the mark may still commit
+COLLECTION_GRACE_MIN_S = 600
 
 
 GC = """
@@ -164,3 +169,146 @@ def reindex_leaf(owner: Connection, leaf: str, report: Callable[[str], None] | N
             owner.exec_driver_sql("RESET max_parallel_maintenance_workers")
     owner.exec_driver_sql(f"VACUUM (INDEX_CLEANUP ON) {leaf}")
     return names
+
+
+# ---- collections marked deleting ---------------------------------------------------------------------------------------------------
+# A collection marked deleting is unreachable by every reader, and its name can be created again under a new id, so every row that
+# still carries the old id is dead. Per org, in this order: the postings, the points (with their text and tombstones), then once no
+# point is left the groups and memberships, then under the fold's own lock the counters and term frequencies (a fold running at the
+# same time would write them back). The catalog row goes only when no point, group or posting of the id is left in any org.
+
+COLLECTION_GRACE_MAX_S = 31_536_000
+
+# In HNSW safe mode a point is not deleted but tombstoned, as a safe-mode record delete does: the nightly deletes it after its leaf's
+# index is rebuilt, and the catalog row waits for that.
+COLL_POINTS = """
+WITH victims AS (
+  SELECT p.point_sk FROM retrieval.points p WHERE p.org_id = %(org)s AND p.collection_id = %(cid)s
+   ORDER BY p.group_key LIMIT %(batch)s FOR UPDATE OF p SKIP LOCKED),
+txt AS (DELETE FROM retrieval.point_text x USING victims v WHERE x.org_id = %(org)s AND x.point_sk = v.point_sk RETURNING 1),
+tmb AS (DELETE FROM retrieval.point_tombstones t USING victims v WHERE t.org_id = %(org)s AND t.point_sk = v.point_sk RETURNING 1),
+pts AS (DELETE FROM retrieval.points d USING victims v WHERE d.org_id = %(org)s AND d.point_sk = v.point_sk RETURNING 1)
+SELECT (SELECT count(*) FROM pts)"""
+
+COLL_TOMBSTONE = """
+WITH victims AS (
+  SELECT p.point_sk FROM retrieval.points p WHERE p.org_id = %(org)s AND p.collection_id = %(cid)s
+     AND NOT EXISTS (SELECT 1 FROM retrieval.point_tombstones t WHERE t.org_id = %(org)s AND t.point_sk = p.point_sk)
+   ORDER BY p.group_key LIMIT %(batch)s FOR UPDATE OF p SKIP LOCKED),
+ins AS (INSERT INTO retrieval.point_tombstones (org_id, point_sk) SELECT %(org)s, v.point_sk FROM victims v ON CONFLICT DO NOTHING RETURNING 1)
+SELECT (SELECT count(*) FROM ins)"""
+
+COLL_HAS_POINTS = "SELECT EXISTS (SELECT 1 FROM retrieval.points p WHERE p.org_id = %(org)s AND p.collection_id = %(cid)s)"
+
+# (table, primary key): every key leads with org_id; those that go on with collection_id are read in key order
+COLL_POSTINGS = ("postings", "org_id, collection_id, space_id, term, point_sk")
+COLL_GROUPS = (("group_members", "org_id, collection_id, group_key, kind, member_id"), ("point_groups", "org_id, collection_id, group_key"))
+COLL_COUNTS = (("lexical_term_delta", "org_id, seq"), ("lexical_df", "org_id, collection_id, space_id, term"), ("lexical_df_delta", "org_id, seq"),
+               ("collection_stats", "org_id, collection_id, space_id"), ("member_stats", "org_id, collection_id, space_id, kind, member_id"),
+               ("lexical_df_pending", "org_id, collection_id, space_id"), ("lexical_bound_pending", "org_id, collection_id, space_id"))
+
+
+def _prefix_delete(table: str, key: str) -> str:
+    return (f"DELETE FROM retrieval.{table} WHERE org_id = %(org)s AND ({key}) IN ("
+            f"SELECT {key} FROM retrieval.{table} WHERE org_id = %(org)s AND collection_id = %(cid)s LIMIT %(batch)s)")
+
+
+def collection_grace_s() -> int:
+    """PG_COLLECTION_PURGE_GRACE_S (whole seconds, 600 to a year; default one hour). ValueError names a bad value."""
+    raw = os.environ.get("PG_COLLECTION_PURGE_GRACE_S", "").strip()
+    if not raw:
+        return COLLECTION_GRACE_S
+    if not raw.isdigit() or not COLLECTION_GRACE_MIN_S <= int(raw) <= COLLECTION_GRACE_MAX_S:
+        raise ValueError(f"PG_COLLECTION_PURGE_GRACE_S must be whole seconds from {COLLECTION_GRACE_MIN_S} to {COLLECTION_GRACE_MAX_S}, got {raw!r}")
+    return int(raw)
+
+
+def deleting_collections(jobs: psycopg.Connection, grace_s: int) -> list[tuple[int, datetime]]:
+    """The collections marked deleting longer than ``grace_s`` ago whose catalog row is still there: (collection_id, deleting_since)."""
+    return [(r[0], r[1]) for r in jobs.execute("SELECT collection_id, deleting_since FROM retrieval.collection_purge_due(%s)", (grace_s,))]
+
+
+def collection_orgs(jobs: psycopg.Connection) -> list[str]:
+    """Every org that can hold vector rows (each one that ever wrote a point has a space)."""
+    return [r[0] for r in jobs.execute("SELECT DISTINCT org_id FROM retrieval.org_spaces ORDER BY 1")]
+
+
+WAITING = -2        # what an org's step returns when only tombstoned points are left: the nightly deletes them, the next pass the rest
+
+
+def collection_purge_org(jobs: psycopg.Connection, org: str, cid: int, *, safe_mode: bool) -> int:
+    """One batch of the collection's rows in ``org``, one transaction: postings first, then points; once no point is left, the groups,
+    then the counters. Returns the rows done: 0 when nothing is left in this org, :data:`fold.BUSY` when another purge (or the fold,
+    for the counters) holds the org, :data:`WAITING` when only points the nightly has still to delete are left (safe mode)."""
+    p = {"org": org, "cid": cid, "batch": BATCH}
+    with jobs.transaction():
+        if not fold.org_lock(jobs, org, COLLECTION_LOCK):
+            return fold.BUSY
+        if n := jobs.execute(_prefix_delete(*COLL_POSTINGS), p).rowcount:
+            return n
+        if n := jobs.execute(COLL_TOMBSTONE if safe_mode else COLL_POINTS, p).fetchone()[0]:
+            return n
+        if jobs.execute(COLL_HAS_POINTS, p).fetchone()[0]:
+            return WAITING
+        for table, key in COLL_GROUPS:
+            if n := jobs.execute(_prefix_delete(table, key), p).rowcount:
+                return n
+        if not fold.org_lock(jobs, org):
+            return fold.BUSY
+        fold.keeps_bounds(jobs)
+        return sum(jobs.execute(_prefix_delete(table, key), p).rowcount for table, key in COLL_COUNTS)
+
+
+def _purge_orgs(jobs: psycopg.Connection, orgs: list[str], cid: int, safe_mode: bool) -> tuple[dict[str, int], dict[str, str], bool]:
+    """Each org until it is clean or has had :data:`fold.MAX_BATCHES` transactions: (org -> rows done, org -> error or busy, every org
+    clean). An org that fails is left for the next pass and does not hold up the others."""
+    done: dict[str, int] = {}
+    failed: dict[str, str] = {}
+    clean = True
+    for org in orgs:
+        n = 1
+        try:
+            for _ in range(fold.MAX_BATCHES):
+                if (n := collection_purge_org(jobs, org, cid, safe_mode=safe_mode)) <= 0:
+                    break
+                done[org] = done.get(org, 0) + n
+        except psycopg.Error as exc:
+            failed[org] = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
+            clean = False
+            continue
+        if n == fold.BUSY:
+            failed[org] = "busy (another run of the job holds it)"
+        clean = clean and n == 0
+    return done, failed, clean
+
+
+def collection_count(jobs: psycopg.Connection, org: str, cid: int) -> int:
+    """The points of the collection in ``org`` (for a dry run; counted up to a million and one)."""
+    return jobs.execute("SELECT count(*) FROM (SELECT 1 FROM retrieval.points WHERE org_id = %s AND collection_id = %s LIMIT 1000001) x",
+                        (org, cid)).fetchone()[0]
+
+
+CollectionResult = tuple[dict[int, dict[str, int]], dict[str, str], list[int]]   # (cid -> org -> rows done or counted, org -> error, cids removed)
+
+
+def collection_purge(jobs: psycopg.Connection, *, safe_mode: bool, grace_s: int | None = None, dry_run: bool = False) -> CollectionResult:
+    """Delete the rows of every collection marked deleting longer than the grace ago, org by org (each org bounded per pass, as the
+    other jobs), then the catalog row of each collection no org holds a row of any more (it is how the next pass finds what is left).
+    ``dry_run`` counts the points per org and writes nothing."""
+    grace = collection_grace_s() if grace_s is None else grace_s
+    done: dict[int, dict[str, int]] = {}
+    failed: dict[str, str] = {}
+    removed: list[int] = []
+    due = deleting_collections(jobs, grace)
+    orgs = collection_orgs(jobs) if due else []
+    for cid, _ in due:
+        if dry_run:
+            done[cid] = {org: n for org in orgs if (n := collection_count(jobs, org, cid))}
+            continue
+        done[cid], bad, clean = _purge_orgs(jobs, orgs, cid, safe_mode)
+        failed.update({f"{org} (collection {cid})": msg for org, msg in bad.items()})
+        if clean and jobs.execute("SELECT purged_id FROM retrieval.collection_purge_mark(%s::smallint, %s)", (cid, grace)).fetchone():
+            removed.append(cid)
+    if not dry_run:
+        jobs.execute("SELECT retrieval.sweep_purged_collections()")
+    return done, failed, removed

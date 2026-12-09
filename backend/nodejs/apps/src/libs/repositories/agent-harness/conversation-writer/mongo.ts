@@ -1,5 +1,6 @@
 import { asMongoSession } from '../durable-transaction/mongo';
 import type { Tx } from '../../uow';
+import { MAX_CONVERSATION_ERRORS } from '../../conversation/types';
 import { ClientSession, QueryFilter, Types } from 'mongoose';
 import { ChatSession } from '../../../../modules/enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../../../modules/enterprise_search/schema/chat.session.message.schema';
@@ -18,7 +19,6 @@ import {
   buildUserQueryMessage,
   classifiedFailureChange,
   getMessages,
-  MAX_CONVERSATION_ERRORS,
   REGENERATE_TAIL_MESSAGES,
   RunFailureFields,
 } from '../../../../modules/enterprise_search/utils/utils';

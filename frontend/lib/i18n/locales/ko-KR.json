@@ -239,6 +239,7 @@
       "auth": "{{tool}}이(가) 연결의 자격 증명을 거부했습니다. 관리자에게 연결을 확인해 달라고 요청하세요.",
       "notFound": "{{tool}}에서 에이전트가 요청한 항목을 찾지 못했습니다.",
       "invalidCall": "에이전트가 {{tool}}을(를) 잘못 호출했습니다. 다시 시도할 수 있습니다.",
+      "recovered": "에이전트가 {{tool}}을(를) 잘못 호출한 뒤 다시 호출해 성공했습니다.",
       "failed": "{{tool}}이(가) 실패했습니다.",
       "nothingSent": "아무것도 전송되지 않았습니다."
     },
@@ -368,6 +369,10 @@
       "smtp": {
         "title": "SMTP",
         "description": "초대 및 비밀번호 재설정을 위한 이메일을 설정하세요"
+      },
+      "aiMode": {
+        "title": "AI 모드",
+        "description": "AI 호출이 실행될 위치 선택"
       }
     },
     "systemConfig": "시스템 구성",
@@ -431,6 +436,7 @@
       "enterPipeshub": "Pipeshub 시작하기",
       "finishing": "완료 중…",
       "finishFailed": "설정을 완료하지 못했습니다. 연결을 확인하고 다시 시도하세요.",
+      "finishFailedTitle": "설정을 완료하지 못했습니다",
       "saveLlmFirst": "계속하려면 먼저 AI 모델 단계를 저장하세요"
     },
     "save": "저장",
@@ -446,6 +452,10 @@
     "tour": {
       "dismiss": "둘러보기 닫기",
       "completedDescription": "이제 모두 준비되었습니다. 더 알아보려면 <docs>문서</docs>를 확인하세요."
+    },
+    "stepAiMode": {
+      "title": "AI 호출을 어디에서 실행할까요?",
+      "intro": "이 배포에서 비공개 모드를 지정하지 않고 비공개 모드로 전환하지도 않으면 클라우드 모델이 계속 사용됩니다. 나중에 설정 → AI 모델에서 변경할 수 있습니다."
     }
   },
   "nav": {
@@ -516,6 +526,7 @@
     "emptyShared": "아직 공유받은 항목이 없습니다",
     "emptySharedHint": "팀원이 공유한 아티팩트가 여기에 표시됩니다.",
     "notAvailable": "이 아티팩트는 더 이상 사용할 수 없습니다",
+    "openFailed": "이 아티팩트를 열지 못했습니다",
     "deleteTitle": "아티팩트를 삭제할까요?",
     "deleteConfirmMessage": "\"{{name}}\" 및 모든 버전이 영구적으로 삭제됩니다. 이를 표시하는 채팅에서는 더 이상 사용할 수 없음으로 표시됩니다.",
     "deleteSuccess": "\"{{name}}\" 삭제됨",
@@ -787,6 +798,7 @@
       "body": "페이지의 이 부분을 표시할 수 없습니다. 다시 시도하거나 채팅으로 돌아가세요.",
       "retry": "다시 시도",
       "goToChat": "채팅으로 이동",
+      "reference": "참조: {{digest}}",
       "notFoundTitle": "페이지를 찾을 수 없습니다",
       "notFoundBody": "이 페이지는 존재하지 않거나 이동되었습니다."
     },
@@ -931,6 +943,7 @@
       "fileTypeNotSupported": "지원되지 않는 파일 형식",
       "notStarted": "시작 전",
       "queued": "대기열에 있음",
+      "waitingForParsingCapacity": "파싱 용량을 기다리는 중입니다. 인덱싱은 자동으로 계속됩니다.",
       "manualIndexing": "수동 인덱싱",
       "empty": "비어 있음",
       "paused": "일시 중지됨",
@@ -947,6 +960,7 @@
     "clearSearch": "검색 지우기",
     "rowActions": {
       "open": "열기",
+      "details": "Details",
       "preview": "미리 보기",
       "goToParent": "상위 폴더로 이동",
       "goToNamed": "{{name}}(으)로 이동",
@@ -988,7 +1002,8 @@
     "selectionActionsNotice": "먼저 인덱싱",
     "selectionActionsNoticeEnterprise": "선택한 항목 중 먼저 인덱싱할 항목을 고르는 기능은 Enterprise Edition에 포함됩니다.",
     "uploadExtrasNotice": "이 파일을 먼저 인덱싱",
-    "uploadExtrasNoticeEnterprise": "업로드 중 먼저 인덱싱할 항목을 고르는 기능은 Enterprise Edition에 포함됩니다."
+    "uploadExtrasNoticeEnterprise": "업로드 중 먼저 인덱싱할 항목을 고르는 기능은 Enterprise Edition에 포함됩니다.",
+    "replaceFileWrongType": "이 파일을 교체하려면 .{{extension}} 파일을 선택하세요."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -1010,6 +1025,37 @@
     "record": "레코드"
   },
   "chat": {
+    "promptLibrary": {
+      "title": "프롬프트 라이브러리",
+      "newTitle": "새 프롬프트",
+      "editTitle": "프롬프트 편집",
+      "mine": "내 프롬프트",
+      "org": "조직 프롬프트",
+      "new": "새 프롬프트",
+      "saveDraft": "현재 텍스트 저장",
+      "search": "프롬프트 검색",
+      "nameLabel": "제목",
+      "textLabel": "프롬프트",
+      "save": "저장",
+      "cancel": "취소",
+      "close": "닫기",
+      "edit": "편집",
+      "delete": "삭제",
+      "publish": "게시",
+      "unpublish": "게시 취소",
+      "published": "게시됨",
+      "insert": "프롬프트 사용: {{title}}",
+      "confirmDelete": "이 프롬프트를 영구적으로 삭제할까요?",
+      "confirmPublish": "조직의 모든 구성원이 이 텍스트를 보게 됩니다. 비밀 정보가 없는지 확인하세요.",
+      "confirmUnpublish": "이 프롬프트를 다시 비공개로 전환할까요?",
+      "confirmUnpublishOthers": "이 프롬프트는 작성자에게 돌아가며 더 이상 보이지 않습니다.",
+      "emptyMine": "아직 저장한 프롬프트가 없습니다.",
+      "emptyOrg": "아직 게시된 프롬프트가 없습니다.",
+      "noMatches": "일치하는 프롬프트가 없습니다.",
+      "loadFailed": "프롬프트를 불러오지 못했습니다.",
+      "retry": "다시 시도",
+      "loadMore": "더 보기"
+    },
     "answerReady": {
       "title": "답변이 준비되었습니다",
       "open": "채팅 열기",
@@ -1032,11 +1078,18 @@
     "askAnything": "무엇이든 물어보세요...",
     "askOrSearchWorkspace": "{{workspace}}에서 무엇이든 묻거나 검색하세요...",
     "askAboutPaste": "붙여넣은 내용에 대해 물어보세요...",
+    "hints": {
+      "sources": "@를 입력해 컬렉션이나 앱을 검색하세요",
+      "commands": "/를 입력해 명령을 확인하세요"
+    },
     "sendMessage": "메시지 보내기",
     "quick": "빠른 모드",
     "listening": "듣는 중...",
     "voiceInputNotSupported": "이 브라우저에서는 음성 입력이 지원되지 않습니다",
     "voiceError": "마이크에 접근할 수 없습니다",
+    "voiceTranscriptionFailed": "음성을 텍스트로 변환하지 못했습니다. 다시 시도하세요.",
+    "voiceTooLong": "녹음이 너무 길어 텍스트로 변환할 수 없습니다. 더 짧게 녹음하세요.",
+    "voiceFailed": "오류로 인해 음성 입력이 중지되었습니다. 다시 시도하세요.",
     "noModelsAvailable": "아직 구성된 AI 모델이 없습니다",
     "modelUnavailableGroup": "사용 불가: 조직에서 일부 그룹만 이 모델을 사용할 수 있도록 허용함",
     "failedToLoadModels": "AI 모델을 불러오지 못했습니다",
@@ -1150,8 +1203,15 @@
     "forkOriginUnavailable": "원본 채팅을 더 이상 사용할 수 없습니다",
     "regenerate": "다시 생성",
     "answerHidden": {
-      "lost": "이 답변은 더 이상 접근할 수 없는 콘텐츠를 사용했습니다.",
-      "unconfirmed": "접근 권한을 확인하지 못했습니다. 다시 시도하세요.",
+      "lost": "이 답변은 더 이상 접근할 수 없는 소스(예: 공유 설정이 바뀐 커넥터나 파일)를 사용해서 숨겨졌습니다. 필요하면 관리자에게 요청하거나, 지금 열 수 있는 내용으로 답변을 받으려면 다시 질문하세요.",
+      "lostReader": "이 답변은 접근 권한이 없는 소스(예: 공유 설정이 바뀐 커넥터나 파일)를 사용해서 숨겨졌습니다. 필요하면 관리자에게 요청하세요.",
+      "notTheirs": {
+        "personal": "이 답변은 질문한 사람의 접근 권한으로 만들어져 숨겨졌습니다. 회원님에게는 그 권한이 없습니다.",
+        "agent": "이 답변은 사용할 수 없는 에이전트를 사용해서 숨겨졌습니다.",
+        "deleted": "이 답변은 사용한 소스가 삭제되어 숨겨졌습니다.",
+        "stopped": "질문한 사람이 이 답변을 중지했습니다."
+      },
+      "unconfirmed": "이 답변이 사용한 소스에 대한 접근 권한을 확인하지 못해 지금은 숨겨져 있습니다. 잠시 후 다시 시도하세요.",
       "askAgain": "다시 질문하기"
     },
     "readAloud": "소리 내어 읽기",
@@ -1173,6 +1233,14 @@
     "failedToLoad": "불러오기 실패",
     "generatingTitle": "채팅 생성 중…",
     "newChat": "새 채팅",
+    "temporaryChat": "임시 채팅",
+    "temporaryChatToggleAria": "임시 또는 시크릿 채팅 시작",
+    "temporaryChatTooltip": "임시 채팅을 시작합니다. 기록이나 검색에 저장되지 않습니다.",
+    "temporaryChatClose": "임시 채팅 닫기",
+    "temporaryChatDeleted": "임시 채팅이 삭제되었습니다",
+    "temporaryChatNoticeSaved": "채팅 기록이나 검색에 나타나지 않으며, 공유·고정·포크할 수 없습니다.",
+    "temporaryChatNoticeDeleted": "닫으면 삭제되며, 늦어도 24시간 후에는 삭제됩니다. 새로고침해도 유지됩니다.",
+    "temporaryChatPlaceholder": "무엇이든 물어보세요. 이 채팅은 저장되지 않습니다",
     "startChat": "채팅 시작",
     "backToAgents": "모든 에이전트",
     "agentSidebarLabel": "에이전트",
@@ -1202,6 +1270,7 @@
     "sidebarRunning": "백그라운드에서 처리 중",
     "sidebarRunningOpen": "처리 중",
     "pinFailed": "채팅을 고정하지 못했습니다",
+    "answerInProgressSidebar": "답변이 끝날 때까지 기다리거나 먼저 중지를 누르세요.",
     "unpinFailed": "채팅 고정을 해제하지 못했습니다",
     "export": {
       "menuItem": "내보내기",
@@ -1467,7 +1536,8 @@
         "instructionsPlaceholder": "이 프로젝트에서 어시스턴트가 항상 따라야 할 지침 (선택 사항)",
         "create": "프로젝트 만들기",
         "creating": "만드는 중…",
-        "nameRequired": "이름은 필수입니다"
+        "nameRequired": "이름은 필수입니다",
+        "createFailed": "프로젝트를 만들 수 없습니다. 다시 시도하세요."
       },
       "workspace": {
         "failedToLoad": "이 프로젝트를 불러오지 못했습니다",
@@ -1485,6 +1555,7 @@
         "uploading": "업로드 중…",
         "noFiles": "아직 파일이 없습니다",
         "removeFile": "파일 제거",
+        "removeFileFailed": "파일을 제거하지 못했습니다",
         "connectorsTitle": "커넥터",
         "connectorsSubtitle": "이 프로젝트의 채팅은 선택한 커넥터만 검색합니다.",
         "noConnectorsAvailable": "추가할 커넥터가 아직 없습니다.",
@@ -1578,7 +1649,7 @@
         "failed": "프로젝트를 삭제하지 못했습니다",
         "filesDeleted": "프로젝트에 업로드한 파일이 영구적으로 삭제됩니다.",
         "membersLoseAccess": "공유된 모든 사람이 액세스 권한을 잃습니다.",
-        "chatsKept": "채팅은 유지되지만 더 이상 프로젝트에 속하지 않습니다."
+        "chatsDeleted": "프로젝트에 있는 모든 사용자의 채팅도 삭제됩니다."
       },
       "roles": {
         "owner": "소유자",
@@ -1691,6 +1762,9 @@
       "uploadFailedNamedRetry": "{{name}}을(를) 첨부하지 못했습니다. 다시 시도해 주세요.",
       "unsupportedType": "지원하지 않는 파일 형식: {{names}}. 지원 형식: {{types}}.",
       "fileTooLarge": "파일이 너무 큽니다: {{names}}. 파일당 최대 크기는 {{maxMb}} MB입니다.",
+      "filesTooLarge": "파일이 너무 큽니다: {{groups}}.",
+      "filesTooLargeGroup": "{{names}} (최대 {{maxMb}} MB)",
+      "filesTooLargeSeparator": "; ",
       "tooManyFiles": "메시지당 첨부 파일은 최대 {{max}}개입니다.",
       "pasteTruncated": "\n\n[내용이 잘렸습니다: 붙여넣은 텍스트가 최대 첨부 크기를 초과했습니다.]",
       "uploading": "업로드 중…",
@@ -1708,7 +1782,8 @@
       "closePreview": "닫기",
       "loadingPreview": "불러오는 중…",
       "pasteMeta_other": "{{count}}줄 · {{chars}}자",
-      "pasteChipLabel": "{{label}}, {{meta}}. 열어서 읽기."
+      "pasteChipLabel": "{{label}}, {{meta}}. 열어서 읽기.",
+      "notUsedInSearch": "검색은 첨부 파일을 사용하지 않으므로 파일이 포함되지 않았습니다."
     },
     "voiceSttNotConfigured": "음성 입력을 사용하려면 AI 모델 설정에서 음성 인식(STT) 모델을 구성하세요.",
     "voiceSttLoading": "음성 기능을 확인하는 중…",
@@ -1973,6 +2048,8 @@
       "kindAction": "액션",
       "showMore": "{{count}}개 더 보기",
       "askAdmin": "관리자에게 연결을 요청하세요",
+      "askOwner": "개인 액션입니다. 에이전트 소유자에게 전환을 요청하세요.",
+      "ownerUnchecked": "누가 연결할 수 있는지 확인하지 못했습니다. 잠시 후 다시 시도하세요.",
       "serviceAccount": "이 에이전트는 자체 연결을 사용합니다. 관리자에게 Agent Builder에서 {{tools}}을(를) 연결해 달라고 요청하세요.",
       "toolsetUnavailable": "여기서 로그인을 시작할 수 없습니다. Workspace → 작업에서 연결하세요.",
       "connectedAskAgain": "연결되었습니다. 사용하려면 다시 질문하세요.",
@@ -2120,6 +2197,12 @@
         "error": "실패"
       }
     },
+    "webSearchOff": {
+      "title": "웹 검색이 꺼져 있습니다",
+      "adminBody": "관리자가 조직의 웹 검색을 껐습니다. 다시 사용하려면 Workspace → 웹 검색에서 켜세요.",
+      "memberBody": "조직의 웹 검색이 꺼져 있어 답변에서 웹을 사용할 수 없습니다.",
+      "openSettings": "웹 검색 설정 열기"
+    },
     "webSearchSetup": {
       "title": "웹 검색이 아직 설정되지 않았습니다",
       "adminBody": "조직에 구성된 검색 공급자가 없습니다. Workspace → 웹 검색에서 하나를 선택하면 모두가 웹 검색을 사용할 수 있습니다.",
@@ -2242,7 +2325,8 @@
       "show": "{{name}}에서 선택한 도구 보기",
       "remove": "{{name}}에서 선택한 도구 제거",
       "unknown": "도구"
-    }
+    },
+    "copyFailed": "복사하지 못했습니다. 텍스트를 선택해 직접 복사하세요."
   },
   "workspaceMenu": {
     "appearance": "화면 모드",
@@ -2297,6 +2381,8 @@
         "removeUserThisOrg": "이 조직",
         "removeUserErases": "이 사용자의 비공개 채팅, 업로드한 파일, 워크스페이스, 코드 샌드박스, 엔진 로그인이 삭제됩니다. 되돌릴 수 없습니다.",
         "removeUserSharedChats": "다른 사람과 공유한 채팅은 삭제되지 않습니다. 관리자에게 넘어가므로 공유받은 사람은 계속 볼 수 있습니다.",
+        "removeUserDeleteData": "데이터도 함께 삭제",
+        "removeUserDeleteDataHint": "해당 사용자만 접근할 수 있던 지식 베이스, 에이전트, 템플릿, 스킬, 프로젝트는 계정이 영구 삭제될 때 관리자에게 넘어가지 않고 삭제됩니다. 다른 사람과 공유한 항목은 계속 관리자에게 넘어갑니다.",
         "removeButton": "제거",
         "cancelButton": "취소",
         "removeSuccess": "사용자가 성공적으로 제거되었습니다",
@@ -2436,7 +2522,8 @@
         "resendSuccess_other": "사용자 {{count}}명에게 초대를 다시 보냈습니다",
         "resendPartialError_other": "사용자 {{count}}명에게 초대를 다시 보내지 못했습니다",
         "cancelSuccess_other": "초대 {{count}}건을 취소했습니다",
-        "cancelPartialError_other": "초대 {{count}}건을 취소하지 못했습니다"
+        "cancelPartialError_other": "초대 {{count}}건을 취소하지 못했습니다",
+        "andMore_other": "외 {{count}}명"
       },
       "inviteDisabledSmtp": "SMTP가 구성되지 않았습니다. 사용자를 초대하기 전에 이메일 설정을 완료하세요.",
       "bulkLabel": "사용자"
@@ -2465,7 +2552,11 @@
         "deleteSuccess": "그룹이 삭제되었습니다",
         "deleteError": "그룹 삭제에 실패했습니다",
         "managePermissions": "권한 관리",
-        "deleteSystemTooltip": "사용자 지정 그룹만 삭제할 수 있습니다"
+        "deleteSystemTooltip": "사용자 지정 그룹만 삭제할 수 있습니다",
+        "deleteConfirmTitle": "그룹을 삭제할까요?",
+        "deleteConfirmMessage": "\"{{name}}\" 그룹이 삭제되고 멤버는 이 그룹으로 받은 권한을 잃습니다. 되돌릴 수 없습니다.",
+        "deleteConfirmButton": "그룹 삭제",
+        "deleting": "삭제 중…"
       },
       "create": {
         "title": "그룹 생성",
@@ -2546,6 +2637,15 @@
           "everyEvent": "모든 작업의 행위자, 시간, IP 주소, 대상, 결과",
           "filters": "사용자, 작업, 결과별로 필터링",
           "alerts": "알림을 설정하고 규정 준수 검토용으로 로그 내보내기"
+        }
+      },
+      "agentActivity": {
+        "heading": "에이전트 활동은 Enterprise Edition에서 사용할 수 있습니다",
+        "message": "에이전트와 통합이 워크스페이스의 액세스 토큰으로 수행하는 모든 호출을 확인하세요.",
+        "benefits": {
+          "everyCall": "각 호출의 사용자, 토큰, 경로 또는 MCP 도구, 상태, 소요 시간",
+          "filters": "토큰 유형과 상태별로 필터링하고, 범위가 없어 거부된 호출 찾기",
+          "retention": "성공한 읽기는 분 단위로 묶고, 항목은 30일 동안 보관"
         }
       },
       "usage": {
@@ -2682,6 +2782,10 @@
             "name": "감사 로그",
             "description": "모든 작업을 행위자, 시간, IP 주소, 결과별로 추적합니다. 필터, 알림, 내보내기."
           },
+          "agentActivity": {
+            "name": "에이전트 활동",
+            "description": "에이전트가 개인 액세스 토큰, OAuth 앱 토큰, 서비스 토큰으로 수행하는 호출을 확인합니다."
+          },
           "usage": {
             "name": "사용량 및 결제",
             "description": "AI 지출의 가시성과 제어: 사용자, 에이전트, 커넥터, 모델별로 추적하고 사용자마다 쓸 수 있는 금액을 정합니다."
@@ -2758,6 +2862,8 @@
         "addUsersLabel": "멤버 추가",
         "addUsersPlaceholder": "이 팀에 추가할 사용자를 검색하거나 선택하세요",
         "remove": "제거",
+        "removeAria": "{{name}} 제거",
+        "undoRemoveAria": "{{name}} 제거 취소",
         "undo": "실행 취소",
         "saveSuccess": "팀이 업데이트되었습니다!",
         "saveSuccessDescription": "'{{name}}'의 변경 사항이 성공적으로 저장되었습니다",
@@ -2920,7 +3026,9 @@
         "errorCreateTitle": "애플리케이션을 생성하지 못했습니다",
         "errorNameRequired": "앱 이름은 필수입니다.",
         "errorRedirectRequired": "하나 이상의 리디렉션 URI가 필요합니다.",
-        "errorRedirectInvalid": "각 리디렉션 URI는 유효한 http(s) URL이어야 합니다.",
+        "errorRedirectInvalid": "각 리디렉션 URI는 유효한 URL이어야 합니다.",
+        "errorRedirectInsecure": "리디렉션 URI는 localhost 또는 127.0.0.1을 제외하고 https를 사용해야 합니다.",
+        "errorRedirectFragment": "리디렉션 URI에는 프래그먼트(#)를 포함할 수 없습니다.",
         "errorGrantRequired": "하나 이상의 권한 부여 유형을 선택하세요.",
         "errorScopeRequired": "하나 이상의 권한 범위를 선택하세요.",
         "errorOptionalUrlInvalid": "선택 URL을 입력하는 경우 유효한 http(s) 주소여야 합니다.",
@@ -2933,6 +3041,7 @@
         "serviceAccountLoading": "서비스 계정을 불러오는 중…",
         "serviceAccountNone": "아직 서비스 계정이 없습니다. 워크스페이스 → 서비스 계정에서 만든 다음 다시 돌아오세요.",
         "serviceAccountLoadError": "서비스 계정을 불러오지 못했습니다. 잠시 후 다시 시도하세요.",
+        "clientCredentialsAdminOnly": "클라이언트 자격 증명을 사용하는 애플리케이션은 관리자만 만들 수 있습니다.",
         "serviceAccountRetry": "다시 시도",
         "errorServiceAccountRequired": "이 애플리케이션이 대신 작업할 서비스 계정을 선택하세요."
       }
@@ -3162,6 +3271,14 @@
       },
       "fetchingModels": "모델을 불러오는 중…",
       "savedLeaveBlank": "저장됨 — 비워 두면 기존 값을 유지합니다",
+      "rateLimitTitle": "제공업체 속도 제한",
+      "rateLimitHelp": "제공업체가 이 키에 대해 표시하는 제한을 입력하세요. PipesHub는 그 아래에 머물도록 인덱싱 속도를 조절하고 검색을 제한에 포함해 계산하지만 검색을 지연시키지는 않습니다. 제한이 없으면 두 칸을 모두 비워 두세요.",
+      "rateLimitRpmLabel": "분당 요청 수(RPM)",
+      "rateLimitTpmLabel": "분당 토큰 수(TPM)",
+      "rateLimitPlaceholder": "제한 없음",
+      "rateLimitInvalid": "1에서 {{max}} 사이의 정수를 입력하거나, 제한이 없으면 비워 두세요.",
+      "rateLimitLowRpm": "분당 요청 수가 {{floor}} 미만이면 색인이 매우 느려집니다.",
+      "rateLimitLowTpm": "분당 토큰 수가 {{floor}} 미만이면 큰 청크가 느려지고, 이 속도로 60초가 넘게 걸리는 텍스트는 거부됩니다. 이 제한에서 제한 안에 들어가는 가장 큰 청크는 약 {{chunk}} 토큰입니다. 그래도 저장할 수 있습니다.",
       "modelPickerEmpty": "검색과 일치하는 모델이 없습니다.",
       "modelPickerDefault": "기본값",
       "modelPickerFriendlyName": "{{model}}의 표시 이름",
@@ -3259,7 +3376,206 @@
       "checkingHint": "각 모델에 짧은 테스트 호출을 보냅니다. 보통 1분 이내에 끝납니다.",
       "checkFailedOne": "{{model}}이(가) 확인을 통과하지 못했습니다",
       "checkFailedMany": "모델 {{total}}개 중 {{failed}}개가 확인을 통과하지 못했습니다",
-      "checkFailedHint": "패널을 열어 원인을 확인하고 다시 시도하세요."
+      "checkFailedHint": "패널을 열어 원인을 확인하고 다시 시도하세요.",
+      "aiMode": {
+        "title": "AI 모드",
+        "loading": "AI 모드를 불러오는 중…",
+        "loadFailed": "AI 모드를 불러오지 못했습니다.",
+        "retry": "다시 시도",
+        "effective": "현재 모드: {{mode}}",
+        "degraded": "저장된 AI 모드를 이 버전에서 읽을 수 없습니다. 모드를 선택해 바꾸세요.",
+        "degradedBadge": "제한됨",
+        "clampedFrom": "{{mode}}(으)로 저장되었지만 배포 설정이 대신 적용됩니다.",
+        "floor": "이 배포에는 최소 {{mode}}이(가) 필요합니다.",
+        "custom": "사용자 지정",
+        "advanced": "고급",
+        "use": "이 모드 사용",
+        "propagation": "30초 이내에 새 요청에 적용됩니다.",
+        "privateGuarantee": "모든 AI 호출은 로컬로 표시한 모델에서만 처리됩니다.",
+        "modes": {
+          "cloud": {
+            "name": "클라우드 모델",
+            "description": "호스팅 또는 로컬 등 구성한 모든 모델을 사용합니다."
+          },
+          "cpu": {
+            "name": "비공개 · CPU",
+            "description": "GPU가 없는 서버에 맞춰져 있습니다."
+          },
+          "gpu_small": {
+            "name": "비공개 · 소형 GPU",
+            "description": "소형 GPU 한 개에 맞춰져 있습니다."
+          },
+          "gpu_large": {
+            "name": "비공개 · 대형 GPU",
+            "description": "대형 GPU 한 개 이상에 맞춰져 있습니다."
+          },
+          "unrecognised": "알 수 없는 모드({{mode}})"
+        },
+        "states": {
+          "hidden": "숨김",
+          "unknown": "아직 확인 안 됨",
+          "locked": "읽기 전용",
+          "blocked": "차단됨",
+          "available": "사용 가능",
+          "current": "현재"
+        },
+        "sources": {
+          "stored": "관리자가 선택",
+          "env": "배포에서 설정",
+          "default": "기본값",
+          "lkg": "마지막으로 확인된 설정"
+        },
+        "reasons": {
+          "NO_LOCAL_LLM": "이 네트워크에서 실행되는 것으로 표시된 LLM을 추가하세요.",
+          "LLM_HEALTH_UNKNOWN": "이 모드를 적용할 때 로컬 LLM의 상태를 확인합니다.",
+          "EMBEDDING_NOT_LOCAL": "먼저 임베딩 설정에서 임베딩 모델을 변경하세요. 이 작업은 다시 색인합니다.",
+          "CAPS_TOO_LOW": "로컬 모델 서버가 이 모드에 비해 너무 작습니다.",
+          "SETTINGS_LOCKED": "이 워크스페이스의 AI 모델 설정은 다른 곳에서 관리되며 여기서는 읽기 전용입니다.",
+          "PRIVATE_ENDPOINTS_BLOCKED": "모델 엔드포인트 정책이 사설 네트워크 주소를 차단합니다.",
+          "BELOW_DEPLOYMENT_FLOOR": "이 배포는 비공개 모드로 설정되어 있어 이 모드를 선택할 수 없습니다."
+        },
+        "liveness": {
+          "live": "즉시",
+          "live_per_record": "새 레코드마다",
+          "restart": "재시작",
+          "reindex": "다시 색인"
+        },
+        "steps": {
+          "validating": "요청 확인 중…",
+          "health_check": "로컬 모델 확인 중…",
+          "saving": "저장 중…",
+          "publishing": "서비스에 변경 사항 알리는 중…"
+        },
+        "errors": {
+          "AI_MODE_NOT_AVAILABLE": "이 배포에서는 비공개 모드가 켜져 있지 않습니다.",
+          "AI_MODE_CONTRACT_MISMATCH": "서버의 모드 설정이 변경되었습니다. 페이지를 새로 고친 후 다시 시도하세요.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "이 배포에서는 해당 모드를 허용하지 않습니다.",
+          "AI_MODE_CARD_BLOCKED": "이 모드는 아직 선택할 수 없습니다.",
+          "AI_MODE_SETTINGS_LOCKED": "이 워크스페이스의 AI 모델 설정은 다른 곳에서 관리되며 여기서는 읽기 전용입니다.",
+          "AI_MODE_DIFF_CHANGED": "이 미리보기 이후 AI 모델 설정이 변경되었습니다. 업데이트된 변경 사항을 검토하고 다시 확인하세요.",
+          "HEALTH_CHECK_FAILED": "로컬 모델이 상태 확인을 통과하지 못했습니다. 아무것도 변경되지 않았습니다.",
+          "HEALTH_CHECK_FAILED_model": "{{model}}이(가) 상태 확인을 통과하지 못했습니다. 아무것도 변경되지 않았습니다.",
+          "LOCALITY_NOT_PRIVATE": "로컬로 표시된 모델이 공개 주소를 사용합니다.",
+          "unavailable": "AI 모드를 변경하지 못했습니다. 다시 시도하세요.",
+          "AI_MODE_SAVE_FAILED": "AI 모드가 저장되었는지 알 수 없습니다. 저장되었을 수도 있습니다. 다시 시도하기 전에 현재 모드를 확인하세요.",
+          "AI_MODE_PUBLISH_FAILED": "AI 모드는 저장되었지만 아직 서비스에 알리지 못했습니다. 마무리하려면 같은 모드를 다시 적용하세요."
+        },
+        "values": {
+          "on": "켜짐",
+          "off": "꺼짐",
+          "none": "없음",
+          "default": "기본값",
+          "locality": {
+            "any": "모든 모델",
+            "local_only": "로컬 모델만"
+          },
+          "agentChatMode": {
+            "agent": "에이전트",
+            "quick": "빠른 답변"
+          },
+          "sideCalls": {
+            "compaction": "압축",
+            "concept": "개념",
+            "critics": "검토",
+            "expansion": "쿼리 확장",
+            "grep": "텍스트 검색",
+            "intent": "의도",
+            "planner": "플래너",
+            "rewrite": "쿼리 재작성",
+            "verifier": "검증"
+          },
+          "promptProfile": {
+            "standard": "표준",
+            "compact_plus": "컴팩트 플러스",
+            "compact": "컴팩트"
+          },
+          "rerankerClass": {
+            "admin": "관리자 선택",
+            "none": "없음",
+            "cpu_small": "소형(CPU)",
+            "gpu_base": "기본(GPU)",
+            "gpu_large": "대형(GPU)"
+          },
+          "ocrClass": {
+            "admin": "관리자 선택",
+            "cpu": "CPU",
+            "gpu_local": "로컬 GPU"
+          },
+          "reasoning": {
+            "admin": "관리자 선택",
+            "off": "끔",
+            "low": "낮음",
+            "on": "켬"
+          }
+        },
+        "dialog": {
+          "title": "{{mode}}(으)로 전환",
+          "loading": "변경 사항을 계산하는 중…",
+          "roles": "로컬 모델로 옮겨진 역할",
+          "defaults": "로컬 모델로 옮겨진 기본값",
+          "blocked": "이 모드에서 사용되지 않는 모델",
+          "policy": "모드에 따라 바뀌는 설정",
+          "unresolved": "로컬 모델이 없는 역할(대신 기본 모델 사용)",
+          "unresolvedDefaults": "로컬 대체 모델이 없는 모델(이 모드에서는 해당 모델이 필요한 호출이 거부됨)",
+          "noChanges": "그 밖에는 바뀌는 것이 없습니다.",
+          "change": "{{name}}: {{from}} → {{to}}",
+          "confirm": "적용",
+          "cancel": "취소",
+          "close": "닫기",
+          "applying": "적용 중…",
+          "done": "이제 {{mode}}이(가) AI 모드입니다.",
+          "doneUnchanged": "이미 이 모드입니다. 변경된 것이 없습니다.",
+          "interrupted": "아직 결과를 알 수 없습니다. 변경이 서버에서 아직 완료될 수 있습니다. 잠시 후 다시 확인하세요.",
+          "checking": "연결이 끊겼습니다. 아직 결과를 알 수 없어 변경 사항이 저장되었는지 확인하는 중…",
+          "checkAgain": "다시 확인",
+          "notSaved": "변경 사항이 적용되지 않았습니다. 다른 저장이 먼저 AI 모델 설정을 바꿨습니다. 현재 모드는 {{mode}}입니다. 확인한 뒤 다시 시도하세요.",
+          "unresolvedRow": "{{name}}: {{model}}"
+        },
+        "drawer": {
+          "title": "고급 모드 설정",
+          "intro": "{{mode}} 위에 적용됩니다. 하나라도 변경하면 모드가 사용자 지정이 됩니다.",
+          "review": "변경 사항 검토",
+          "reset": "기본값 사용",
+          "default": "기본값",
+          "empty": "이 모드에서는 변경할 수 있는 설정이 없습니다.",
+          "range": "{{min}}부터 {{max}}까지"
+        },
+        "unavailable": "사용할 수 없음",
+        "settings": {
+          "webSearch": "웹 검색",
+          "webSearchDefault": "기본 웹 검색",
+          "agentChatMode": "에이전트 채팅",
+          "rerankTopN": "재순위할 결과 수",
+          "keepMax": "유지할 결과 수",
+          "promptProfile": "프롬프트 크기",
+          "reasoning": "추론",
+          "locality": "허용 모델",
+          "builtAgents": "만든 에이전트",
+          "sideCalls": "보조 모델 호출",
+          "rerankerClass": "재순위 모델",
+          "ocrClass": "텍스트 인식(OCR)",
+          "indexing": {
+            "classify": "인덱싱 중 레코드 분류",
+            "imageDescription": "인덱싱 중 이미지 설명",
+            "knowledge": "인덱싱 중 지식 추출",
+            "ner": "인덱싱 중 이름과 개체 찾기",
+            "relations": "인덱싱 중 관계 찾기",
+            "tableLlm": "인덱싱 중 모델로 표 읽기"
+          },
+          "retrieval": {
+            "rerankTopN": "재순위할 결과 수",
+            "keepMax": "유지할 결과 수",
+            "sparseList": "키워드 검색 목록"
+          }
+        }
+      },
+      "locality": {
+        "label": "이 네트워크에서 실행(로컬)",
+        "hint": "비공개 AI 모드는 로컬로 표시된 모델만 사용합니다. 엔드포인트는 루프백, 사설 또는 내부 주소여야 합니다.",
+        "notPrivate": "이 엔드포인트는 공개 주소라서 모델을 로컬로 표시할 수 없습니다. 루프백, 사설 또는 내부 호스트 이름을 사용하세요.",
+        "chip": "로컬",
+        "removed": "이 모델의 엔드포인트가 로컬 주소가 아니므로 더 이상 로컬로 표시되지 않습니다."
+      }
     },
     "common": {
       "loadingUsers": "사용자 로드 중...",
@@ -3346,7 +3662,8 @@
         "schedules": "스케줄",
         "memories": "메모리",
         "aiSettings": "AI 설정",
-        "agentActivity": "에이전트 활동"
+        "agentActivity": "에이전트 활동",
+        "license": "라이선스"
       }
     },
     "actions": {
@@ -3484,7 +3801,9 @@
         "openPersonalActionsCta": "내 작업 열기"
       },
       "errors": {
-        "instanceNameRequired": "인스턴스 이름을 입력하세요."
+        "instanceNameRequired": "인스턴스 이름을 입력하세요.",
+        "schemaLoadFailed": "{{name}}의 설정 필드를 불러올 수 없습니다. 닫은 후 다시 시도하세요.",
+        "savedSettingsLoadFailed": "이 작업의 저장된 설정을 불러올 수 없습니다. 닫은 후 다시 시도하세요."
       },
       "validation": {
         "fieldRequired": "{{field}}은(는) 필수입니다",
@@ -3545,7 +3864,10 @@
       "assistantChat": "어시스턴트 채팅",
       "agents": "에이전트",
       "showMore": "더 보기",
-      "moreAgents": "더 많은 에이전트"
+      "moreAgents": "더 많은 에이전트",
+      "loadListError": "보관된 채팅을 불러오지 못했습니다.",
+      "loadConversationError": "이 채팅을 불러오지 못했습니다.",
+      "searchError": "보관된 채팅을 검색하지 못했습니다."
     },
     "general": {
       "subtitle": "회사의 일반 정보",
@@ -3756,8 +4078,7 @@
       "loadError": "MCP 액세스 설정을 불러오지 못했습니다. 페이지를 새로 고쳐 다시 시도하세요.",
       "toasts": {
         "saveSuccess": "MCP 액세스 설정을 저장했습니다",
-        "saveError": "MCP 액세스 설정을 저장하지 못했습니다",
-        "saveErrorDescription": "연결을 확인한 후 다시 시도하세요."
+        "saveError": "MCP 액세스 설정을 저장하지 못했습니다"
       },
       "status": {
         "on": "켜짐 · 도구 {{total}}개 중 {{offered}}개 제공",
@@ -3810,13 +4131,19 @@
       "fileUploadLimit": "파일 업로드 제한",
       "fileUploadLimitLabel": "파일 업로드 제한",
       "fileUploadLimitDescription": "업로드 가능한 최대 파일 크기",
+      "responseLanguage": {
+        "title": "응답 언어",
+        "description": "채팅과 글로벌 에이전트가 이 언어로 답변합니다. Agent Builder에서 만든 에이전트는 자체 지침을 그대로 따릅니다.",
+        "default": "질문 언어에 맞춤(기본값)"
+      },
       "fileUploadLimitPlaceholder": "최대 1000",
       "callout": "변경 사항은 Knowledge Hub 및 기타 백엔드에서 적용되는 업로드를 포함한 모든 파일 업로드에 즉시 적용됩니다",
       "toasts": {
         "saveSuccess": "파일 업로드 제한이 저장되었습니다",
         "saveSuccessDescription": "나중에 제한을 변경할 수 있습니다",
+        "languageSaveSuccess": "응답 언어가 저장되었습니다",
+        "languageSaveSuccessDescription": "다음 메시지부터 새 답변에 적용됩니다",
         "saveError": "Labs 설정 업데이트에 실패했습니다",
-        "saveErrorDescription": "문제가 발생했습니다",
         "discardSuccess": "편집 내용을 취소했습니다",
         "discardSuccessDescription": "변경 사항이 되돌려졌습니다"
       },
@@ -3864,7 +4191,8 @@
       "conflict": {
         "message": "편집하는 동안 다른 사람이 Labs를 변경했습니다. 이제 페이지에 저장된 내용이 표시되며, 저장하지 않은 변경 사항은 그대로 유지됩니다. 검토한 후 다시 저장하세요.",
         "badge": "다른 사람이 변경함"
-      }
+      },
+      "loadError": "Labs 설정을 불러올 수 없습니다. 다시 시도하세요."
     },
     "authentication": {
       "loading": "인증 설정을 불러오는 중…",
@@ -3895,11 +4223,16 @@
       "panels": {
         "google": "Google 인증 구성",
         "microsoft": "Microsoft 인증 구성",
+        "samlSso": "SAML SSO 구성",
         "github": "GitHub 인증 구성"
       },
       "jit": {
         "title": "JIT(Just-In-Time) 프로비저닝 활성화",
         "description": "사용자가 {{providerName}}(으)로 처음 로그인할 때 사용자 계정을 자동으로 생성합니다"
+      },
+      "xmlUpload": {
+        "parseError": "이 파일에서 SAML 메타데이터를 파싱할 수 없습니다. 유효한 IdP 메타데이터 XML인지 확인하세요.",
+        "readError": "파일 읽기에 실패했습니다."
       },
       "riskDialog": {
         "title": "인증 변경 확인",
@@ -3945,8 +4278,11 @@
       "refreshAllInstances": "모두 새로 고침",
       "refreshInstance": "인스턴스 정보 새로 고침",
       "saveConfig": "설정 저장",
-      "continueToConfiguration": "설정으로 계속 →",
+      "continueToConfiguration": "설정으로 계속",
+      "createConnector": "Create connector",
       "oauthSigningIn": "공급자를 통한 로그인을 완료해 주세요…",
+      "oauthNotConfirmed": "로그인을 확인할 수 없습니다. 창을 닫았다면 로그인을 선택하여 다시 시도하세요. 로그인을 완료했다면 이 패널을 닫았다가 다시 열어 연결됨으로 표시되는지 확인하세요.",
+      "oauthTimedOut": "로그인이 5분 후 시간 초과되었습니다. 로그인을 선택하여 다시 시도하세요.",
       "authRequiredBeforeConfig": "동기화 및 필터를 구성하기 전에 OAuth 인증을 완료하세요",
       "backToCredentials": "자격 증명으로 돌아가기",
       "backFromConfigure": "뒤로",
@@ -3961,6 +4297,7 @@
         "syncStartedLongDescription": "몇 분 정도 걸릴 수 있습니다. 완료되면 알려드립니다.",
         "syncError": "동기화를 시작하지 못했습니다",
         "refreshInstancesError": "커넥터 인스턴스를 새로 고치지 못했습니다",
+        "connectorListsName": "커넥터 목록",
         "configLoadError": "커넥터 설정을 불러오지 못했습니다",
         "createError": "커넥터를 생성하지 못했습니다",
         "createSuccess": "커넥터 인스턴스 '{{name}}'이(가) 생성되었습니다",
@@ -3972,7 +4309,11 @@
         "syncTurnedOn": "{{name}}의 동기화가 켜졌습니다",
         "syncTurnedOff": "{{name}}의 동기화가 꺼졌습니다",
         "syncToggleFailed": "{{name}}의 동기화를 변경할 수 없습니다",
-        "syncToggleFailedDescription": "다시 시도하세요. 계속 실패하면 커넥터 설정을 확인하세요."
+        "syncToggleFailedDescription": "다시 시도하세요. 계속 실패하면 커넥터 설정을 확인하세요.",
+        "fullSyncError": "전체 동기화를 시작하지 못했습니다",
+        "stopSyncError": "동기화를 중지하지 못했습니다",
+        "reindexFailedError": "실패한 레코드의 다시 인덱싱에 실패했습니다",
+        "manualIndexError": "수동 인덱싱 시작에 실패했습니다"
       },
       "tabs": {
         "authenticate": "인스턴스 인증",
@@ -4064,7 +4405,11 @@
         "confirm": "커넥터 제거",
         "alreadyRemovingTitle": "이미 제거 진행 중",
         "alreadyRemovingDescription": "이 커넥터는 이미 제거되는 중입니다.",
-        "successTitle": "커넥터가 제거되었습니다",
+        "startedTitle": "{{name}} 제거 중",
+        "startedDescription": "레코드를 삭제하는 중입니다. 큰 커넥터는 몇 분 걸릴 수 있습니다.",
+        "removedTitle": "{{name}}이(가) 제거되었습니다",
+        "revertedTitle": "{{name}}을(를) 제거하지 못했습니다",
+        "revertedDescription": "원래 상태로 복원되었습니다. 다시 제거해 보세요.",
         "errorTitle": "커넥터를 제거하지 못했습니다",
         "errorDescription": "다시 시도해 주세요. 계속 발생하면 워크스페이스 관리자에게 문의하세요."
       },
@@ -4111,7 +4456,8 @@
         "oauthAppNameHelperPersonal": "이 OAuth 앱은 나만 보고 사용할 수 있습니다. 같은 유형의 다른 커넥터에서도 다시 선택할 수 있습니다.",
         "oauthAppYours": "{{name}} · 내 앱",
         "oauthAppNameRequired": "새 OAuth 앱의 이름을 입력하세요.",
-        "oauthAppChangeReauthWarning": "OAuth 앱 또는 자격 증명을 변경하면 커넥터를 다시 인증해야 합니다."
+        "oauthAppChangeReauthWarning": "OAuth 앱 또는 자격 증명을 변경하면 커넥터를 다시 인증해야 합니다.",
+        "oauthAppsLoadError": "이 커넥터의 OAuth 앱을 불러오지 못했습니다."
       },
       "docSection": {
         "title": "설정 문서",
@@ -4271,6 +4617,10 @@
         "lastSynced": "마지막 동기화",
         "syncEnabled": "동기화 사용",
         "removing": "이 커넥터를 제거하는 중입니다.",
+        "removalStarted": "{{time}} 시작",
+        "removalProgress": "남은 레코드: {{records}} · {{time}} 시작",
+        "removalRetrying": "평소보다 오래 걸리고 있습니다. {{time}}에 자동으로 다시 시도합니다.",
+        "removalRetryingSoon": "평소보다 오래 걸리고 있습니다. 자동으로 다시 시도합니다.",
         "configureFirst": "동기화를 사용하려면 먼저 구성을 완료하세요.",
         "authenticateFirst": "동기화를 사용하려면 먼저 이 커넥터를 인증하세요.",
         "selected": "{{field}} 선택됨",
@@ -4302,7 +4652,9 @@
           "queuedTooltip": "빈 동기화 슬롯을 기다리는 중입니다. 슬롯이 비면 자동으로 시작됩니다.",
           "removing": "제거 중",
           "removingTooltip": "이 인스턴스는 삭제되는 중입니다."
-        }
+        },
+        "limited": "제한됨",
+        "limitedTooltip": "이 커넥터에 대한 액세스가 제한되어 있습니다. 제한이 허용하는 사람만 이 커넥터를 보거나 콘텐츠를 열 수 있습니다. 관리자는 관리할 수 있도록 여기에서 볼 수 있습니다."
       },
       "localFsDesktop": {
         "offlineToast": "동기화하려면 이 폴더를 관리하는 컴퓨터에서 PipesHub 데스크톱 앱을 여세요.",
@@ -4358,7 +4710,9 @@
         "title": "인덱싱 및 동기화 필터",
         "description": "인덱싱 필터는 항상 적용됩니다. 필요에 따라 불리언을 전환하거나 값을 조정하세요. 동기화 필터는 필요한 것만 추가하세요. 목록 및 날짜 필터는 연산자와 값을 사용하며, 해당 제약이 필요 없으면 동기화 필터를 지울 수 있습니다.",
         "syncTitle": "동기화 필터",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "인덱싱 필터",
+        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "필터 추가",
         "incomplete": "여기에 요약을 보려면 아래 각 필터의 연산자와 값을 완성하세요.",
         "empty": "아직 필터가 없습니다. \"필터 추가\"를 사용해 지원되는 필터 중 하나를 선택하세요.",
@@ -4396,6 +4750,7 @@
         "loadingOptions": "옵션을 불러오는 중…",
         "noResults": "결과를 찾을 수 없습니다",
         "optionsLoadFailed": "이 필터의 옵션을 불러오지 못했습니다. 목록을 닫았다가 다시 열어 재시도하세요.",
+        "savedValueNotFound": "{{value}} (찾을 수 없음)",
         "loadingMore": "더 불러오는 중…",
         "folderPaths": {
           "help": "경로는 최상위 수준에서 시작합니다. *는 폴더 이름 하나 안의 모든 문자, **는 임의 개수의 폴더, ?는 문자 하나와 일치합니다. 일치하는 폴더 안의 모든 항목이 포함됩니다. 아무것도 일치하지 않는 패턴은 커넥터 카드에 표시됩니다.",
@@ -4458,6 +4813,12 @@
         "typePrompt": "확인하려면 {{token}}을(를) 입력하세요."
       },
       "fields": {
+        "demo": {
+          "fullTestCompany": {
+            "label": "전체 테스트 회사",
+            "help": "지식 그래프를 대량 데이터로 테스트할 수 있도록 레코드 수백 개(엔지니어링, 영업, 지원, 회사 전반의 업무와 더 많은 사람)를 추가합니다. 동기화와 인덱싱에 몇 배 더 오래 걸립니다."
+          }
+        },
         "web": {
           "url": {
             "label": "시작 URL",
@@ -4584,7 +4945,7 @@
       },
       "teamVisibilityDialog": {
         "title": "조직의 모든 사람이 이 데이터를 보게 됩니다",
-        "noPermissions": "Community Edition에서는 {{name}} 커넥터가 권한을 적용하지 않습니다. 팀 커넥터가 동기화하는 모든 항목은 조직의 모든 사람이 검색할 수 있습니다.",
+        "noPermissions": "{{name}} 커넥터는 권한을 적용하지 않습니다. 팀 커넥터가 동기화하는 모든 항목은 조직의 모든 사람이 검색할 수 있습니다.",
         "usePersonal": "이 데이터가 본인에게만 필요하다면 개인 커넥터로 설정하세요. 팀 커넥터는 조직 전체가 읽어도 되는 데이터에만 사용하세요.",
         "teamOnly": "{{name}}은(는) 팀 커넥터로만 사용할 수 있습니다. 조직 전체가 읽어도 되는 데이터에만 연결하고, 다른 것은 읽을 수 없는 자격 증명을 사용하세요.",
         "cancel": "취소",
@@ -4594,17 +4955,20 @@
       "accessCheck": {
         "open": "사용자의 접근 권한 확인",
         "title": "사용자의 접근 권한 확인",
-        "description": "이 커넥터의 레코드를 특정 사용자가 읽을 수 있는지, 읽을 수 없다면 이유가 무엇인지 확인합니다.",
+        "description": "이 커넥터의 항목을 특정 사용자가 읽을 수 있는지, 읽을 수 없다면 이유가 무엇인지 확인합니다.",
         "personLabel": "사용자",
-        "personPlaceholder": "사용자 선택",
+        "personPlaceholder": "이름 또는 이메일로 검색",
         "peopleLoading": "사용자를 불러오는 중...",
+        "peopleNoMatches": "이 이름이나 이메일과 일치하는 사용자가 없습니다.",
+        "peopleMore": "{{total}}명 중 {{shown}}명을 표시합니다. 이름이나 이메일을 계속 입력해 목록을 좁히세요.",
+        "peopleMatches": "일치하는 사용자",
         "peopleFailed": "사용자 목록을 불러오지 못했습니다.",
-        "recordLabel": "레코드",
-        "recordHint": "이름으로 검색하거나 레코드 ID를 붙여 넣으세요. 검색에는 열 수 있는 레코드만 표시됩니다.",
+        "recordLabel": "항목",
+        "recordHint": "이름으로 검색하거나 항목 ID를 붙여 넣으세요. 검색에는 열 수 있는 항목만 표시됩니다.",
         "recordSearching": "검색 중...",
-        "recordSearchFailed": "검색에 실패했습니다. 레코드 ID를 붙여 넣을 수는 있습니다.",
-        "recordNoMatches": "열 수 있는 레코드 중 일치하는 항목이 없습니다. 레코드 ID를 붙여 넣을 수는 있습니다.",
-        "recordMatches": "일치하는 레코드",
+        "recordSearchFailed": "검색에 실패했습니다. 항목 ID를 붙여 넣을 수는 있습니다.",
+        "recordNoMatches": "열 수 있는 항목 중 일치하는 것이 없습니다. 항목 ID는 붙여 넣을 수 있습니다.",
+        "recordMatches": "일치하는 항목",
         "check": "확인",
         "checking": "확인하는 중...",
         "close": "닫기",
@@ -4614,20 +4978,20 @@
         "pathLabel": "위치: {{path}}",
         "reference": "참조: {{ref}} (이유가 잘못된 것 같으면 지원팀에 전달하세요)",
         "verdict": {
-          "granted": "{{name}}님은 이 레코드를 볼 수 있습니다.",
-          "denied": "{{name}}님은 이 레코드를 볼 수 없습니다."
+          "granted": "{{name}}님은 이 항목을 볼 수 있습니다.",
+          "denied": "{{name}}님은 이 항목을 볼 수 없습니다."
         },
         "reason": {
           "granted": "검색에 나타나지 않는다면 아직 색인되지 않았거나 커넥터가 아직 동기화 중일 수 있습니다.",
           "not_linked": "{{name}}님의 계정이 이 커넥터에 연결되어 있지 않습니다.",
           "no_grant": "{{container}}의 어떤 항목도 {{name}}님에게 접근 권한을 주지 않습니다.",
           "restricted_container": "{{container}}은(는) 다른 사용자로 제한되어 있습니다.",
-          "item_restricted": "이 레코드에는 자체 제한이 있으며 {{name}}님은 포함되어 있지 않습니다.",
-          "parent_not_readable": "{{name}}님은 이 레코드에 필요한 상위 항목을 열 수 없습니다.",
-          "pending_rewrite": "이 레코드가 있는 폴더를 업데이트하는 중입니다.",
+          "item_restricted": "이 항목에는 자체 제한이 있으며 {{name}}님은 포함되어 있지 않습니다.",
+          "parent_not_readable": "{{name}}님은 이 항목에 필요한 상위 항목을 열 수 없습니다.",
+          "pending_rewrite": "이 항목이 있는 폴더를 업데이트하는 중입니다.",
           "syncing": "커넥터가 이 부분의 동기화를 아직 끝내지 않았습니다.",
           "scheme_unreadable": "커넥터가 이 영역의 접근 규칙을 읽을 수 없어 모든 사용자에게 숨겨져 있습니다.",
-          "deleted_at_source": "이 레코드는 원본에서 삭제되었습니다.",
+          "deleted_at_source": "이 항목은 원본에서 삭제되었습니다.",
           "unexplained": "이유를 표시할 수 없습니다."
         },
         "next": {
@@ -4644,11 +5008,11 @@
         },
         "errors": {
           "failed": "확인하지 못했습니다. 다시 시도하세요.",
-          "notFound": "이 커넥터에서 해당 사용자 또는 레코드를 찾을 수 없습니다.",
+          "notFound": "이 커넥터에서 해당 사용자 또는 항목을 찾을 수 없습니다.",
           "rateLimited": "확인 요청이 너무 많습니다. 1분 후에 다시 시도하세요."
         },
         "peopleRetry": "다시 시도",
-        "askedAbout": "레코드 {{record}} 관련"
+        "askedAbout": "{{record}} 관련"
       },
       "access": {
         "title": "접근",
@@ -5206,8 +5570,7 @@
         "deletedDescription": "{{name}}이(가) 제거되었습니다.",
         "deleteError": "봇을 삭제하지 못했습니다",
         "updateError": "봇을 업데이트하지 못했습니다",
-        "createError": "봇을 생성하지 못했습니다",
-        "credentialsError": "자격 증명을 확인하고 다시 시도해 주세요."
+        "createError": "봇을 생성하지 못했습니다"
       },
       "configPanel": {
         "title": "봇 구성",
@@ -5310,6 +5673,7 @@
         "toggleError": "스킬 사용 가능 여부를 업데이트하지 못했습니다",
         "deleted": "스킬 \"{{name}}\"이(가) 삭제되었습니다",
         "deleteError": "스킬을 삭제하지 못했습니다",
+        "deleteInUse": "다음에 할당되어 있습니다: {{names}}. 다시 삭제하면 할당이 해제되며, 대신 사용 중단할 수도 있습니다.",
         "imported": "스킬 \"{{name}}\"이(가) 가져와졌습니다",
         "importError": "스킬을 가져오지 못했습니다",
         "resourceAdded": "리소스가 추가되었습니다",
@@ -5601,6 +5965,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "저장된 프롬프트를 불러올 수 없습니다"
+      },
       "label": "시스템 프롬프트",
       "labelDescription": "AI 어시스턴트의 동작과 성격을 정의합니다",
       "title": "사용자 지정 시스템 프롬프트",
@@ -5620,8 +5987,7 @@
         "saved": "프롬프트가 저장되었습니다",
         "savedDescription": "시스템 프롬프트가 업데이트되었습니다",
         "discarded": "변경 사항이 취소되었습니다",
-        "discardedDescription": "편집 내용이 되돌려졌습니다",
-        "saveErrorDescription": "프롬프트 저장에 실패했습니다"
+        "discardedDescription": "편집 내용이 되돌려졌습니다"
       },
       "heading": "사용자 지정 시스템 프롬프트",
       "systemPrompt": "시스템 프롬프트",
@@ -5648,6 +6014,8 @@
       "verifyingConnection": "연결을 확인하는 중...",
       "sendImages": "LLM에 이미지 전송",
       "sendImagesDescription": "웹 검색 중 이미지를 LLM에 전송할지 여부를 제어합니다",
+      "enabledTitle": "웹 검색 사용",
+      "enabledDescription": "구성된 공급자를 삭제하지 않고 웹 검색을 끕니다. 다시 켜면 공급자를 사용할 수 있습니다.",
       "imageSettingsTitle": "이미지",
       "imageSettingsDescription": "어시스턴트가 읽는 웹 페이지의 이미지 중 무엇을 볼지",
       "maxImages": "페이지당 최대 이미지 수",
@@ -5663,13 +6031,19 @@
         "saveSuccessDescription": "변경 사항이 성공적으로 적용되었습니다.",
         "saveError": "웹 검색 설정 저장에 실패했습니다",
         "imagesEnabled": "이미지가 LLM에 전송됩니다",
+        "enabled": "웹 검색이 사용 설정되었습니다",
+        "disabled": "웹 검색이 사용 중지되었습니다",
         "imagesDisabled": "이미지가 LLM에 전송되지 않습니다",
         "maxImagesUpdated": "페이지당 최대 {{count}}개의 이미지가 전송됩니다",
         "updateError": "설정 업데이트에 실패했습니다",
         "saved": "웹 검색 설정이 저장되었습니다",
         "savedDescription": "변경 사항이 성공적으로 적용되었습니다.",
         "oneProviderOnly": "한 번에 하나의 웹 검색 공급자만 활성화할 수 있습니다",
-        "settingError": "설정 업데이트에 실패했습니다"
+        "settingError": "설정 업데이트에 실패했습니다",
+        "setDefaultError": "기본 제공자를 설정하지 못했습니다",
+        "deleteError": "제공자를 삭제하지 못했습니다",
+        "saveProviderError": "제공자를 저장하지 못했습니다.",
+        "configureFirst": "먼저 {{provider}}을(를) 구성하세요"
       },
       "disabledReasons": {
         "notConfigured": "활성화하기 전에 먼저 이 공급자를 구성하세요.",
@@ -5697,10 +6071,15 @@
         "deleteConfiguration": "구성 삭제"
       },
       "duckduckgoWarning": "공유 서버에서는 차단되거나 속도가 제한될 수 있어 팀에는 권장하지 않습니다.",
+      "disabledNotice": {
+        "title": "웹 검색이 꺼져 있습니다.",
+        "description": "공급자는 저장되어 있지만 사용되지 않습니다. 다시 사용하려면 웹 검색 사용을 켜세요."
+      },
       "notSetUp": {
         "title": "웹 검색이 아직 설정되지 않았습니다.",
         "description": "아래에서 제공업체를 선택해 켜세요. 그때까지는 조직의 누구도 채팅에서 웹을 검색할 수 없습니다."
-      }
+      },
+      "loadError": "웹 검색 설정을 불러오지 못했습니다."
     },
     "profile": {
       "subtitle": "개인 프로필 정보를 여기에서 관리합니다",
@@ -5753,7 +6132,9 @@
         "validate": "확인",
         "validSuccess": "{{email}}은(는) 유효합니다. 계속 진행하여 확인 링크를 받으세요.",
         "sending": "전송 중…",
-        "sendVerification": "확인 링크 보내기"
+        "sendVerification": "확인 링크 보내기",
+        "mailFailed": "{{email}}(으)로 인증 링크를 보내지 못했습니다. 몇 분 후에 다시 시도하세요.",
+        "sendError": "인증 링크를 보내지 못했습니다. 다시 시도하세요."
       },
       "changePassword": {
         "title": "비밀번호 변경",
@@ -6397,28 +6778,133 @@
         "destructive": "에이전트의 액션 규칙에서 허용하지 않으면 차단"
       }
     },
-    "agentActivity": {
-      "title": "에이전트 활동",
-      "subtitle": "이 워크스페이스에서 개인 액세스 토큰, OAuth 앱 토큰, 서비스 토큰으로 수행된 호출이며 최신 순으로 표시됩니다. 성공한 읽기 호출은 분 단위로 묶입니다. 로그인한 대시보드에서 수행된 호출은 기록되지 않으며, 항목은 30일 동안 보관됩니다.",
-      "filterKind": "토큰 유형",
-      "filterStatus": "상태",
-      "allKinds": "모든 토큰 유형",
-      "allStatuses": "모든 상태",
-      "kindPat": "개인 액세스 토큰",
-      "kindOauth": "OAuth 앱",
-      "kindDelegated": "서비스 토큰",
-      "columnUser": "사용자",
-      "columnToken": "토큰",
-      "columnRequest": "요청",
-      "columnStatus": "상태",
-      "columnTime": "시간",
-      "scopeDenied": "범위 없음",
-      "rolledUp": "호출 {{calls}}회",
-      "loadMore": "더 불러오기",
-      "retry": "다시 시도",
-      "loadError": "에이전트 활동을 불러올 수 없습니다.",
-      "emptyTitle": "아직 호출이 없습니다",
-      "emptyDescription": "액세스 토큰으로 수행된 호출이 여기에 표시됩니다."
+    "license": {
+      "title": "라이선스",
+      "subtitle": "이 설치의 라이선스 키를 설치하고 적용 범위를 확인하세요.",
+      "loadFailed": "라이선스 상태를 불러오지 못했습니다. 페이지를 새로고침해 다시 시도하세요.",
+      "upgradeGrace": "이 설치는 소스의 접근 권한을 복사하며, 여기에는 라이선스 키가 필요합니다. 권한 동기화는 {{date}}까지 계속 켜져 있습니다. 계속 사용하려면 권한 동기화가 포함되고 그 날짜에도 유효한 키를 설치하세요.",
+      "permissionSyncOff": "권한 동기화가 꺼져 있습니다. 소스의 접근 권한을 복사하는 회사 전체 커넥터는 만든 사람만 사용할 수 있도록 제한됩니다. 삭제된 것은 없습니다. 권한 동기화가 포함된 키를 설치하면, 전체 동기화가 각 커넥터의 소스 전체를 읽은 뒤 접근 권한이 돌아옵니다.",
+      "statusTitle": "상태",
+      "status": {
+        "active": "활성",
+        "expiring": "곧 종료",
+        "grace": "유예 기간",
+        "expired": "만료됨",
+        "pending": "나중에 시작",
+        "none": "라이선스 키 없음"
+      },
+      "type": {
+        "trial": "체험판",
+        "pro": "Pro",
+        "development": "개발용"
+      },
+      "notForProduction": "프로덕션용 아님",
+      "unlimitedSeats": "무제한",
+      "fields": {
+        "type": "유형",
+        "licensee": "라이선스 대상",
+        "seats": "사용자",
+        "endDate": "종료일",
+        "graceEndsAt": "유예 기간 종료",
+        "upcoming": "다음 키 시작",
+        "permissionSync": "권한 동기화"
+      },
+      "on": "켜짐",
+      "off": "꺼짐",
+      "notEnforced": "이 버전은 아직 라이선스 키가 필요하지 않으므로 모든 기능이 계속 켜져 있습니다.",
+      "installTitle": "라이선스 키 설치",
+      "installDescription": "라이선스 키 파일의 내용을 붙여넣거나 파일을 업로드하세요. 현재 사용 중인 키는 이 페이지의 상태에 표시됩니다.",
+      "keyLabel": "라이선스 키",
+      "keyPlaceholder": "여기에 라이선스 키 파일을 붙여넣으세요",
+      "upload": "파일 업로드",
+      "install": "키 설치",
+      "toasts": {
+        "installed": "라이선스 키를 설치했습니다",
+        "alreadyInstalled": "이 라이선스 키는 이미 설치되어 있습니다"
+      },
+      "errors": {
+        "badSignature": "이 키의 서명이 일치하지 않습니다. 발급 후 파일이 변경되었거나 PipesHub에서 발급한 키가 아닐 수 있습니다. 받은 그대로 파일을 붙여넣으세요.",
+        "wrongAddress": "이 키는 다른 웹 주소용입니다. 키는 사용자가 여는 주소(FRONTEND_PUBLIC_URL로 설정)에서만 작동합니다. 이 설치의 주소로 발급된 키를 요청하세요.",
+        "wrongInstall": "이 키는 다른 설치용으로 발급되었습니다. 키는 그것을 받은 설치에서만 작동합니다.",
+        "expired": "이 키는 이미 종료되었습니다. 새 키를 받아 설치하세요.",
+        "malformed": "라이선스 키 파일이 아닙니다. 여는 중괄호와 닫는 중괄호를 포함해 파일 전체를 붙여넣으세요.",
+        "generic": "라이선스 키를 설치하지 못했습니다. 다시 시도하세요.",
+        "fileRead": "파일을 읽을 수 없습니다. 다시 시도하거나 키를 붙여넣으세요."
+      },
+      "startsOn": "이 키는 {{date}}에 시작됩니다.",
+      "keyLacksPermissionSync": "이 키에는 권한 동기화가 포함되어 있지 않습니다. 소스의 접근 권한을 복사하는 회사 전체 커넥터는 만든 사람만 사용할 수 있도록 제한됩니다. 삭제된 것은 없습니다. 권한 동기화가 포함된 키를 설치하면, 전체 동기화가 각 커넥터의 소스 전체를 읽은 뒤 접근 권한이 돌아옵니다.",
+      "needMoreTime": "시간이 더 필요하신가요? <mail>{{email}}</mail>(으)로 이메일을 보내 주세요.",
+      "procurement": {
+        "trialTitle": "14일 무료 체험",
+        "trialDescription": "권한 동기화를 포함한 모든 기능을 최대 100명의 사용자로 사용해 보세요. 카드가 필요 없습니다. 주소 확인을 위해 이메일로 코드를 보내 드립니다.",
+        "startTrial": "14일 체험 시작",
+        "emailLabel": "업무용 이메일",
+        "sendCode": "코드 보내기",
+        "codeSent": "{{email}}(으)로 6자리 코드를 보냈습니다. 10분 동안 유효합니다.",
+        "codeLabel": "6자리 코드",
+        "verify": "확인 후 설치",
+        "cancel": "취소",
+        "trialInstalled": "체험 키가 설치되었습니다",
+        "buyTitle": "라이선스 구매",
+        "buyDescription": "Stripe를 통해 카드로 월간 또는 연간 결제합니다. 먼저 주소를 확인하기 위해 코드를 이메일로 보내 드립니다. 결제 후 돌아오면 키가 여기에 설치되고, 구독이 유지되는 동안 자동으로 갱신됩니다.",
+        "buy": "구매",
+        "seatsLabel": "사용자 수",
+        "billingEmailLabel": "영수증과 키를 받을 이메일",
+        "continueToPayment": "결제 계속하기",
+        "claiming": "구매한 키를 설치하는 중…",
+        "pending": "결제를 기다리는 중입니다. 키는 이메일로도 전송되며, 도착하면 아래에 붙여 넣을 수 있습니다.",
+        "checkAgain": "다시 확인",
+        "purchaseInstalled": "라이선스 키가 설치되었습니다. 구매해 주셔서 감사합니다.",
+        "cancelled": "결제가 취소되었습니다. 요금이 청구되지 않았습니다.",
+        "planLabel": "결제 주기",
+        "planAnnual": "연간",
+        "planMonthly": "월간",
+        "continue": "계속",
+        "devTitle": "무료 개발 키",
+        "devDescription": "개발 및 테스트용: 1년 동안 최대 10명, 운영 환경에서는 사용할 수 없습니다. 주소를 확인하기 위해 코드를 이메일로 보내 드립니다. 같은 주소로 다시 받으면 1년 더 갱신됩니다.",
+        "getDevKey": "무료 개발 키 받기",
+        "devInstalled": "개발 키가 설치되었습니다",
+        "processing": "은행 결제를 처리하고 있습니다. 결제가 완료되면 키를 이메일로 보내 드립니다. 그때 다시 확인을 선택하세요.",
+        "checkoutClosed": "이 결제가 완료되지 않았거나 링크가 만료되었습니다. 요금은 청구되지 않았습니다. 구매를 다시 시작하세요.",
+        "refunded": "이 구매는 환불되어 키가 없습니다.",
+        "subscriptionTitle": "구독",
+        "subscriptionDescription": "구독이 유지되는 동안 이 설치는 매일 새 키를 받아옵니다.",
+        "subscriptionSeats": "사용자 {{seats}}명, {{plan}} 결제",
+        "renewsOn": "{{date}}에 갱신",
+        "cancelledEndsOn": "취소됨, {{date}}에 종료",
+        "pastDue": "마지막 결제가 실패했습니다. 라이선스를 유지하려면 구독 관리에서 카드를 업데이트하세요.",
+        "revoked": "이 구독은 취소되었습니다. 여기 있는 키는 종료일까지, 그 후 14일의 유예 기간 동안 작동합니다.",
+        "changeSeats": "좌석 변경",
+        "seatsChanged": "좌석이 변경되었습니다. 새 키가 설치되었습니다.",
+        "manageSubscription": "구독 관리",
+        "subscriptionLoadFailed": "구독 정보를 읽을 수 없습니다. 여기 있는 키는 계속 작동합니다. 나중에 다시 시도하세요.",
+        "errors": {
+          "domain_used": "회사에서 이미 체험을 사용했습니다. 라이선스를 구매하거나, 시간이 더 필요하면 PipesHub에 문의하세요.",
+          "email_used": "이 이메일 주소로 이미 체험을 사용했습니다.",
+          "install_used": "이 설치는 이미 체험을 사용했습니다.",
+          "install_licensed": "이 설치에는 이미 라이선스 키가 있어 체험을 시작할 수 없습니다.",
+          "wrong_code": "코드가 올바르지 않습니다. 이메일을 확인하고 다시 시도하세요.",
+          "too_many_tries": "잘못된 코드를 너무 많이 입력했습니다. 새 코드를 보내세요.",
+          "unreachable": "이 서버에서 PipesHub 결제 서비스에 연결할 수 없습니다. 대신 PipesHub에서 키를 받아 아래에 붙여 넣으세요.",
+          "no_address": "구매하기 전에 FRONTEND_PUBLIC_URL을 사용자가 여는 웹 주소로 설정하고 다시 시작하세요.",
+          "no_checkout": "이 설치에서 시작된 구매가 없습니다. 결제했다면 키가 이메일로 전송되니 아래에 붙여 넣으세요.",
+          "disposable_email": "일회용 이메일 주소로는 키를 보내지 않습니다. 업무용 이메일을 사용하세요.",
+          "code_expired": "이 코드는 만료되었습니다. 새 코드를 보내세요.",
+          "not_found": "해당 코드 요청을 찾을 수 없습니다. 새 코드를 보내세요.",
+          "already_licensed": "이 설치 또는 이메일에는 이미 유료 라이선스가 있습니다.",
+          "development_used": "개발 키가 이미 다른 설치에서 이 이메일에, 또는 이 설치에서 다른 이메일에 발급되어 있습니다.",
+          "email_not_verified": "이메일을 다시 확인하세요. 확인은 1시간 동안 유효합니다.",
+          "seats_in_use": "이미 그보다 많은 사람이 좌석을 사용 중입니다. 더 큰 수를 선택하거나 먼저 사람을 제거하세요.",
+          "payment_failed": "카드가 거절되어 아무것도 변경되지 않았습니다. 구독 관리에서 카드를 업데이트하세요.",
+          "subscription_not_active": "구독이 활성 상태가 아닙니다. 먼저 구독 관리에서 해결하세요.",
+          "license_expired": "여기 있는 키가 만료되었습니다. 다음 일일 갱신 때 교체되며, 구독 관리를 열 수도 있습니다.",
+          "license_revoked": "이 구독은 취소되었습니다.",
+          "rate_limited": "요청이 너무 많습니다. 1분 후에 다시 시도하세요.",
+          "too_many_checkouts": "이 설치에서 너무 많은 구매가 시작되었습니다. 1시간 후에 다시 시도하세요.",
+          "no_subscription": "여기에 구매한 키가 설치되어 있지 않습니다.",
+          "generic": "문제가 발생했습니다. 다시 시도하세요."
+        }
+      }
     }
   },
   "filePreview": {
@@ -6442,6 +6928,7 @@
     "viewCitations": "인용 보기",
     "preview": "미리보기",
     "fileDetails": "파일 세부 정보",
+    "recordDetails": "레코드 세부 정보",
     "openNamedInSource": "{{name}}을(를) 원본에서 열기"
   },
   "agentBuilder": {
@@ -6482,6 +6969,7 @@
     "identityLoadError": "서비스 계정을 불러오지 못했습니다.",
     "identityRetry": "다시 시도",
     "identityNone": "아직 서비스 계정이 없습니다. 워크스페이스 → 서비스 계정에서 만드세요.",
+    "identityAdminOnly": "이 에이전트가 검색에 사용하는 ID는 관리자만 변경할 수 있습니다. 관리자에게 변경을 요청하세요.",
     "nameRequired": "계속하려면 이름을 입력하세요.",
     "saveAsServiceAgentFirst": "먼저 에이전트를 서비스 에이전트로 저장한 후 툴셋 자격 증명을 구성하세요.",
     "hidePalette": "팔레트 숨기기",
@@ -6527,6 +7015,7 @@
     "agentCreated": "에이전트가 생성되었습니다",
     "dismiss": "닫기",
     "saveFailed": "저장 실패",
+    "resourcesLoadFailed": "빌더의 모델, 스킬, 도구를 불러오지 못했습니다.",
     "deleteAgentFailed": "에이전트 삭제에 실패했습니다",
     "svcAcctEnableFailed": "서비스 에이전트 모드 활성화에 실패했습니다.",
     "svcAcctNameRequired": "서비스 에이전트 모드를 활성화하기 전에 에이전트 이름을 입력하세요.",
@@ -6985,6 +7474,7 @@
     "chatLabelNoName": "에이전트 버전 {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "브라우저에서 전체 화면을 허용하지 않았습니다.",
     "sections": {
       "documentSummary": "요약",
       "documentFields": "문서",
@@ -7088,6 +7578,8 @@
         "SHAREPOINT_DOCUMENT_LIBRARY": "SharePoint 문서 라이브러리",
         "LINK": "링크",
         "PROJECT": "프로젝트",
+        "RELEASE": "릴리스",
+        "ITERATION": "이터레이션",
         "PULL_REQUEST": "풀 리퀘스트",
         "MEETING": "회의",
         "PRODUCT": "제품",
@@ -7175,6 +7667,9 @@
       "confirmPasswordPlaceholder": "비밀번호를 다시 입력하세요",
       "passwordHint": "8자 이상: 소문자, 대문자, 숫자, 기호를 포함해야 합니다.",
       "continueButton": "계속",
+      "telemetryNotice": "PipesHub Community Edition은 무료입니다. 그 대신 이 워크스페이스를 만들 때 이름과 이메일, 사용 데이터를 받으며, 저희 팀이 PipesHub에 관한 이메일을 보낼 수 있습니다. 언제든지 무료로 이 이메일 수신을 거부할 수 있습니다.",
+      "telemetryOptOut": "이메일 받지 않기",
+      "telemetryLearnMore": "자세히 알아보기",
       "savingToast": "정보를 저장하는 중...",
       "savingToastDescription": "몇 초 정도 걸립니다",
       "successToast": "계정이 성공적으로 생성되었습니다!",
@@ -7217,6 +7712,10 @@
       "emailVerifiedDescription": "이메일 주소가 업데이트되었습니다. 새 이메일로 로그인하세요.",
       "emailVerifyFailedTitle": "이메일 인증 실패",
       "emailVerifyFailedDescription": "링크가 유효하지 않거나 만료되었을 수 있습니다.",
+      "samlErrorTitle": "SAML 로그인 중 오류가 발생했습니다",
+      "samlSignInFailedTitle": "로그인 실패",
+      "samlSignInFailedDescription": "SAML SSO를 완료할 수 없습니다. 다시 시도해 주세요.",
+      "samlAccountChangedDescription": "입력한 이메일과 다른 계정으로 로그인했습니다. 일치하는 계정으로 로그인하거나, 돌아가서 해당 계정의 이메일을 입력하세요.",
       "orgEmailVerifiedTitle": "조직이 인증되었습니다",
       "orgEmailVerifiedDescription": "조직이 이제 활성화되었습니다. 계속하려면 로그인하세요.",
       "orgEmailVerifyFailedTitle": "인증 실패",
@@ -7255,7 +7754,9 @@
       "showPassword": "비밀번호 표시",
       "hidePassword": "비밀번호 숨기기",
       "accountDisabled": "계정이 비활성화되었습니다.",
-      "tooManyIncorrectCredentials": "잘못된 자격 증명을 너무 여러 번 입력했습니다"
+      "tooManyIncorrectCredentials": "잘못된 자격 증명을 너무 여러 번 입력했습니다",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "로그인이 PipesHub로 전송되었습니다",
@@ -7603,7 +8104,8 @@
     "serverErrorDescription": "서버에서 이 작업을 완료하지 못했습니다. 잠시 후 다시 시도하세요. 계속 발생하면 워크스페이스 관리자에게 문의하세요.",
     "timedOutDescription": "서버 응답 시간이 너무 오래 걸렸습니다. 다시 시도하세요.",
     "somethingWentWrongDescription": "작업이 완료되지 않았습니다. 다시 시도하세요. 계속 발생하면 워크스페이스 관리자에게 문의하세요.",
-    "serverBusyDescription": "잠시 기다린 후 다시 시도하세요."
+    "serverBusyDescription": "잠시 기다린 후 다시 시도하세요.",
+    "withReference": "{{message}} 참조: {{requestId}}"
   },
   "loading": {
     "default": "불러오는 중…",
@@ -7627,6 +8129,8 @@
     "loadingOptions": "옵션을 불러오는 중…",
     "refreshingOptions": "옵션을 새로 고치는 중…",
     "loadingMore": "더 불러오는 중…",
+    "loadMore": "더 불러오기",
+    "nothingYet": "아직 일치하는 항목이 없습니다. 더 살펴볼 항목이 있습니다.",
     "clear": "{{label}} 필터 지우기"
   },
   "moveFolder": {
@@ -7698,7 +8202,9 @@
     "removeSelection": "{{name}} 제거",
     "roleOf": "{{role}}, {{name}}",
     "peopleCanSee_other": "{{count}}명이 이 채팅을 볼 수 있음",
-    "loadingPeople": "사람을 불러오는 중…"
+    "loadingPeople": "사람을 불러오는 중…",
+    "membersLoadFailed": "액세스 권한이 있는 사용자를 불러오지 못했습니다.",
+    "membersRetry": "다시 시도"
   },
   "demoData": {
     "badge": {
@@ -7759,12 +8265,12 @@
       },
       "people": {
         "title": "사람",
-        "description": "샘플 직원입니다. 레코드 작성자로 이름이 표시되며, 이 중 두 명만 로그인할 수 있습니다.",
+        "description": "샘플 직원입니다. 레코드 작성자로 이름이 표시되며, 이 중 일부만 로그인할 수 있습니다.",
         "canSignIn": "로그인 가능"
       },
       "restricted": {
         "title": "누가 무엇을 볼 수 있나요",
-        "description": "Demo 커넥터를 추가한 사람은 대부분을 읽을 수 있고, Alice와 Bob은 각자의 팀이 볼 수 있는 내용을 읽을 수 있습니다. 조직의 다른 사람은 아무것도 읽을 수 없으며, 데모를 내 답변에 표시해도 접근 권한이 생기지 않습니다. 아래 각 레코드는 해당 그룹의 구성원만 읽을 수 있으므로, 같은 질문이라도 묻는 사람에 따라 답이 달라집니다.",
+        "description": "Demo 커넥터를 추가한 사람은 대부분을 읽을 수 있고, 각 샘플 계정은 해당 팀이 볼 수 있는 내용을 읽을 수 있습니다. 조직의 다른 사람은 아무것도 읽을 수 없으며, 데모를 내 답변에 표시해도 접근 권한이 생기지 않습니다. 아래 각 레코드는 해당 그룹의 구성원만 읽을 수 있으므로, 같은 질문이라도 묻는 사람에 따라 답이 달라집니다.",
         "readers": "열람 가능: {{names}}",
         "noReaders": "어느 샘플 계정도 열 수 없습니다."
       },
@@ -7773,7 +8279,7 @@
       },
       "accounts": {
         "title": "로그인용 샘플 계정",
-        "description": "다른 브라우저에서 Alice나 Bob으로 로그인하면 같은 질문이 다른 권한으로 어떻게 답변되는지 볼 수 있습니다.",
+        "description": "다른 브라우저에서 이 샘플 계정 중 하나로 로그인하면 같은 질문이 다른 권한으로 어떻게 답변되는지 볼 수 있습니다.",
         "state": {
           "checking": "확인 중…",
           "active": "로그인 가능",
@@ -7783,7 +8289,7 @@
         },
         "password": "PipesHub 설치 시 정한 초기 비밀번호(PIPESHUB_DEMO_PASSWORD)를 사용합니다. PipesHub는 암호화된 형태로만 보관하므로 여기에 표시할 수 없습니다.",
         "lostPassword": "아무도 모른다면 비밀번호 찾기는 도움이 되지 않습니다. .example 주소는 이메일을 받을 수 없기 때문입니다. 서버 운영자가 PipesHub 컨테이너에서 다음 명령을 실행하면 새 비밀번호를 정하는 링크를 받을 수 있습니다:",
-        "missing": "샘플 계정은 설치 시 PIPESHUB_DEMO_PERSONAS=1이 설정된 경우에만 생성됩니다. 계정이 없어도 데모는 작동하지만, Alice나 Bob으로 로그인할 수는 없습니다.",
+        "missing": "샘플 계정은 설치 시 PIPESHUB_DEMO_PERSONAS=1이 설정된 경우에만 생성됩니다. 계정이 없어도 데모는 작동하지만, 샘플 계정으로 로그인할 수는 없습니다.",
         "retry": "다시 시도"
       },
       "close": "닫기"
@@ -7813,27 +8319,26 @@
       "unexpected": "문제가 발생했습니다.",
       "ambiguous": "이름이 같은 저장소가 여러 개입니다. 검색 상자에서 저장소를 선택하세요.",
       "full": "이 보기가 가득 찼습니다. 노드를 열어 새 보기를 시작하세요.",
-      "revoked": "보고 있던 항목을 더 이상 사용할 수 없습니다."
+      "revoked": "보고 있던 항목을 더 이상 사용할 수 없습니다.",
+      "partial": "일부 연결 그룹을 불러오지 못했습니다. 다시 시도하세요."
     },
     "title": "코드 그래프",
     "ui": {
       "back": "뒤로",
       "forward": "앞으로",
       "fit": "화면에 맞추기",
-      "showTable": "표로 보기",
+      "showTable": "목록으로 보기",
       "showGraph": "그래프로 보기",
       "direction": {
-        "any": "둘 다",
-        "inbound": "호출자",
-        "outbound": "피호출자"
+        "any": "모두",
+        "inbound": "사용하는 곳",
+        "outbound": "사용하는 대상"
       },
       "includeTests": "테스트 포함",
-      "showMore": "더 보기",
-      "expand": "확장",
-      "open": "열기",
+      "expand": "연결 보기",
+      "open": "여기를 중심으로",
       "nothingSelected": "세부 정보를 보려면 노드를 선택하세요.",
       "details": "세부 정보",
-      "links": "링크: {{n}}",
       "table": {
         "caption": "이 보기의 노드",
         "name": "이름",
@@ -7841,13 +8346,12 @@
         "file": "파일",
         "actions": "작업",
         "moreRows": "행 더 보기",
-        "callersShown": "표시된 호출자",
-        "calleesShown": "표시된 피호출자",
-        "focus": "중심"
+        "focus": "중심",
+        "relationship": "관계"
       },
       "emptyPrompt": "위에서 함수, 메서드 또는 클래스를 검색하여 무엇이 호출하고 무엇을 호출하는지 확인하세요.",
       "disclosure": "접근할 수 있는 항목만 표시합니다.",
-      "legendInferred": "점선은 이름으로 추정한 링크입니다.",
+      "legendInferred": "점선: 추론된 연결",
       "disabled": "코드 그래프가 사용 설정되어 있지 않습니다.",
       "search": {
         "repo": "저장소",
@@ -7857,6 +8361,7 @@
         "results": "검색 결과",
         "noRepos": "읽을 수 있는 코드 저장소가 없습니다.",
         "noMatches": "일치하는 항목이 없습니다.",
+        "noneShown": "처음 검색한 결과 중 열 수 있는 항목이 없습니다. 이름을 더 입력해 검색을 좁히세요.",
         "chooseFirst": "먼저 저장소를 선택하세요",
         "minChars": "2자 이상 입력하세요.",
         "more": "처음 일치 항목만 표시합니다. 검색을 좁히려면 더 입력하세요."
@@ -7868,20 +8373,27 @@
       "loading": "불러오는 중…",
       "legend": {
         "functions": "함수와 메서드",
-        "classes": "클래스와 인터페이스",
-        "focus": "이 보기의 중심"
+        "classes": "클래스와 인터페이스"
       },
-      "openHint": "열기: 이것을 새 보기의 중심으로 만듭니다.",
-      "expandHint": "확장: 화면의 내용을 유지한 채 이웃을 여기에 표시합니다.",
+      "openHint": "여기를 중심으로: 이 항목을 새 보기의 중심으로 만듭니다.",
+      "expandHint": "화면에 있는 내용은 그대로 두고 이 항목의 연결을 여기에 표시합니다.",
       "announce": {
         "opened": "항목 {{n}}개를 표시하는 중입니다.",
         "added": "항목 {{n}}개를 추가했습니다."
       },
-      "canvasHint": "그래프 그림은 화면 낭독기에서 사용할 수 없습니다. 모든 노드를 읽고 사용하려면 ‘표로 보기’ 버튼을 사용하세요.",
+      "canvasHint": "그래프 그림은 화면 낭독기에서 사용할 수 없습니다. 모든 노드를 읽고 사용하려면 ‘목록으로 보기’ 버튼을 사용하세요.",
       "selectionGone": "선택한 항목을 더 이상 사용할 수 없습니다.",
       "viewGraph": "그래프 보기",
       "viewGraphOf": "{{repo}} 그래프 보기",
-      "fillerNode": "{{file}}의 {{kind}}"
+      "fillerNode": "{{file}}의 {{kind}}",
+      "topLevelNode": "{{file}} · 최상위",
+      "line": "{{n}}행",
+      "relationships": "관계",
+      "relationshipsHint": "하나를 클릭하면 해당 연결만 표시합니다.",
+      "familiesLabel": "표시된 연결",
+      "moreRow": "더 보기",
+      "countAtLeast": "{{n}}+",
+      "groupHead": "{{title}} · {{count}}"
     },
     "capped": "그림에는 이 보기의 일부만 표시됩니다. 표에는 모두 나열됩니다.",
     "crowded": "이 보기가 복잡해지고 있습니다. 필터로 좁히세요.",
@@ -7889,7 +8401,107 @@
       "testsOff": "테스트 파일은 숨겨져 있습니다. 항목이 테스트 코드에 있으면 “테스트 포함”을 켜세요."
     },
     "nothingNew": "이 노드에 더 표시할 항목이 없습니다.",
-    "tableOnly": "원활한 동작을 위해 표만 표시합니다."
+    "tableOnly": "원활한 동작을 위해 표만 표시합니다.",
+    "edge": {
+      "title": "연결",
+      "found": "찾은 방법",
+      "where": "위치",
+      "inferredNote": "추론된 연결은 확인된 참조가 아니라 타입이나 이름으로 연결됩니다. 대개 정확하지만 확실히 하려면 코드를 확인하세요."
+    },
+    "confidence": {
+      "EXTRACTED": "코드에서 읽음",
+      "INFERRED": "타입이나 이름으로 추론",
+      "none": "파일 구조에서"
+    },
+    "family": {
+      "calls": "호출",
+      "types": "상속",
+      "imports": "가져오기",
+      "members": "멤버"
+    },
+    "group": {
+      "in": {
+        "calls": "호출하는 곳",
+        "types": "하위 타입 및 재정의",
+        "imports": "가져오는 곳",
+        "members": "소속"
+      },
+      "out": {
+        "calls": "호출 대상",
+        "types": "확장, 구현, 재정의",
+        "imports": "가져오는 대상",
+        "members": "멤버"
+      }
+    },
+    "link": {
+      "CALLS": {
+        "out": "호출",
+        "in": "호출됨"
+      },
+      "INDIRECT_CALL": {
+        "out": "간접 호출",
+        "in": "간접 호출됨"
+      },
+      "INHERITS": {
+        "out": "확장",
+        "in": "확장됨"
+      },
+      "IMPLEMENTS": {
+        "out": "구현",
+        "in": "구현됨"
+      },
+      "OVERRIDES": {
+        "out": "재정의",
+        "in": "재정의됨"
+      },
+      "IMPORTS": {
+        "out": "가져옴",
+        "in": "가져와짐"
+      },
+      "IMPORTS_FROM": {
+        "out": "다음에서 가져옴",
+        "in": "가져와짐"
+      },
+      "EXPORTS": {
+        "out": "내보냄",
+        "in": "내보내짐"
+      },
+      "RE_EXPORTS": {
+        "out": "다시 내보냄",
+        "in": "다시 내보내짐"
+      },
+      "METHOD": {
+        "out": "메서드 보유",
+        "in": "메서드 소속"
+      },
+      "DEFINES": {
+        "out": "정의",
+        "in": "정의된 위치"
+      },
+      "CONTAINS": {
+        "out": "포함",
+        "in": "포함됨"
+      }
+    },
+    "code": {
+      "title": "코드",
+      "loading": "코드를 불러오는 중…",
+      "failed": "코드를 불러오지 못했습니다.",
+      "open": "저장소에서 열기",
+      "atLine": "{{n}}행의 코드"
+    },
+    "path": {
+      "start": "연결 방식 찾기",
+      "startHint": "이 심볼이 다른 심볼에 어떻게 닿는지 찾습니다.",
+      "picking": "{{name}}의 연결을 찾는 중입니다. 위에서 다른 심볼을 검색하거나 그래프에서 선택하세요.",
+      "cancel": "취소",
+      "toHere": "여기까지 경로 찾기",
+      "title": "{{from}}에서 {{to}}까지",
+      "reversed": "{{to}}은(는) {{from}}에 닿지 않아 이 경로는 반대 방향입니다.",
+      "none": "볼 수 있는 코드에서 최대 6단계 안에 두 심볼을 잇는 경로가 없습니다.",
+      "limited": "모든 연결을 확인하기 전에 검색이 멈췄고, 확인한 범위에서는 경로를 찾지 못했습니다. 더 먼 곳에서 두 심볼이 이어져 있을 수 있습니다.",
+      "back": "그래프로 돌아가기"
+    }
   },
   "accessNotice": {
     "permissions_updating": "일부 소스가 권한을 업데이트하고 있어 몇 분 동안 일부 결과가 보이지 않을 수 있습니다.",
@@ -8063,6 +8675,7 @@
       "tryAgain": "다시 시도",
       "offering": "설치 유형: {{offering}}",
       "rulesVersion": "규칙 {{version}}",
+      "reference": "참조 번호: {{id}}",
       "conflict": "연 뒤에 다른 사람이 저장했습니다. 변경 내용을 보려면 새로고침하세요."
     },
     "my": {
@@ -8206,7 +8819,14 @@
           "models": "조직의 어떤 AI 모델도 다음에서 사용할 수 없습니다: {{engines}}.",
           "labs": "Labs에서 Agent harness가 꺼져 있습니다."
         },
-        "unknown": "지금은 확인할 수 없습니다. 실패가 아니며, 다시 확인을 눌러 재시도하세요.",
+        "unknown": "지금은 확인할 수 없습니다. 다시 확인을 눌러 재시도하세요.",
+        "reason": {
+          "code_execution_off": "이 서버에서 코드 실행이 꺼져 있어 코딩 엔진에 샌드박스가 없습니다. 아래 해결 방법에 따라 켜거나 서버 운영자에게 요청하세요.",
+          "no_sandbox_broker": "이 서버는 샌드박스 브로커 없이 코드를 실행하며, 코딩 엔진에는 브로커가 필요합니다.",
+          "needs_engine_sandbox": "먼저 엔진 샌드박스가 필요합니다.",
+          "broker_unreachable": "샌드박스 브로커에 연결할 수 없습니다. 다시 확인을 눌러 재시도하세요. 이 서버에 코딩 엔진을 설정한 적이 없다면 서버 운영자가 ./install.sh --enable-engines로 켭니다.",
+          "broker_unreachable_short": "샌드박스 브로커에 연결할 수 없습니다. 다시 확인을 눌러 재시도하세요."
+        },
         "copyCommand": "명령 복사",
         "copied": "명령을 복사했습니다",
         "copyFailed": "명령을 복사할 수 없습니다. 직접 선택해 복사하세요.",
@@ -8724,6 +9344,7 @@
       "running": "실행 중",
       "completed": "완료",
       "failed": "실패",
+      "retried": "다시 시도함",
       "awaiting": "승인 대기 중",
       "denied": "거부됨",
       "blocked": "차단됨",
@@ -10584,5 +11205,232 @@
     "deniedTitle": "연결되지 않았습니다",
     "deniedLine": "링크가 취소되었습니다. 이 페이지를 닫아도 됩니다.",
     "otherOrg": "이 링크는 다른 조직용입니다. 링크를 보낸 Slack 봇이 속한 조직의 PipesHub 계정으로 로그인하세요."
+  },
+  "licenseNotices": {
+    "dismiss": "닫기",
+    "developmentKey": "이 설치는 개발용 라이선스 키로 실행 중입니다. 프로덕션용이 아닙니다.",
+    "grace_other": "소스의 접근 권한을 복사하는 회사 전체 커넥터에는 라이선스 키가 필요합니다. 키가 없으면 {{count}}일 후인 {{date}}에 만든 사람만 사용할 수 있도록 제한됩니다. 삭제되는 것은 없습니다.",
+    "installKey": "라이선스 키 설치",
+    "limited_other": "라이선스 키가 권한 동기화를 허용하지 않아 회사 전체 커넥터 {{count}}개가 만든 사람만 사용할 수 있도록 제한되어 있습니다. 삭제된 것은 없습니다.",
+    "restoring": {
+      "admin_other": "접근 권한 복원 중: 커넥터 {{count}}개가 접근 권한을 되돌리는 전체 동기화를 실행하고 있습니다.",
+      "member": "일부 회사 소스에 대한 접근 권한을 복원하고 있습니다. 완료될 때까지 결과가 불완전할 수 있습니다.",
+      "queued": "동기화 대기 중",
+      "syncing": "동기화 중",
+      "waiting": "대기 중"
+    },
+    "memberLimited": "일부 회사 소스가 현재 결과에 포함되지 않습니다. 필요하면 관리자에게 문의하세요.",
+    "memberRestoring": "일부 회사 소스에 대한 접근 권한을 복원하고 있어 당분간 결과가 불완전할 수 있습니다.",
+    "connector": {
+      "affected": "제한 예정",
+      "affectedTooltip": "이 커넥터는 소스의 접근 권한을 복사하며, 여기에는 라이선스 키가 필요합니다. 키가 없으면 {{date}}부터 만든 사람만 콘텐츠를 볼 수 있습니다. 삭제되는 것은 없습니다.",
+      "affectedTooltipKeyLater": "라이선스 키는 업그레이드 유예 기간이 {{date}}에 끝난 뒤인 {{start}}에 시작됩니다. 그 사이에는 이 커넥터를 만든 사람만 콘텐츠를 볼 수 있습니다. 삭제되는 것은 없습니다.",
+      "affectedTooltipKeyWithoutSync": "라이선스 키는 {{start}}에 시작되지만 소스의 접근 권한 복사는 포함하지 않습니다. 업그레이드 유예 기간이 끝나는 {{date}}부터는 이 커넥터를 만든 사람만 콘텐츠를 볼 수 있습니다. 삭제되는 것은 없습니다.",
+      "limited": "제한됨",
+      "limitedTooltip": "라이선스 키가 권한 동기화를 허용하지 않아 이 커넥터를 만든 사람만 콘텐츠를 볼 수 있습니다. 접근 권한을 복원하려면 키를 설치하세요. 삭제된 것은 없습니다.",
+      "restoring": "접근 권한 복원 중",
+      "restoringTooltip": "라이선스 키가 설치되어 있습니다. 이 커넥터의 전체 동기화가 끝나면 접근 권한이 돌아옵니다."
+    },
+    "graceKeyStartsLater": "라이선스 키는 {{start}}에 시작됩니다. 업그레이드 유예 기간 덕분에 회사 전체 커넥터가 {{date}}까지 소스의 접근 권한을 계속 복사합니다. 유예 기간이 먼저 끝나면 키가 시작될 때까지 만든 사람만 콘텐츠를 볼 수 있습니다.",
+    "graceKeyWithoutSync": "라이선스 키는 {{start}}에 시작되지만 소스의 접근 권한 복사는 포함하지 않습니다. 업그레이드 유예 기간 덕분에 회사 전체 커넥터가 {{date}}까지 소스의 접근 권한을 계속 복사합니다. 그 후에는 키가 시작된 뒤에도 만든 사람만 사용할 수 있도록 제한됩니다. 삭제되는 것은 없습니다.",
+    "graceKeyEnded": "라이선스 키가 {{ended}}에 종료되었습니다. 업그레이드 유예 기간 덕분에 회사 전체 커넥터는 {{date}}까지 소스의 접근 권한을 계속 복사합니다. 그 후 새 키가 없으면 만든 사람만 사용할 수 있도록 제한됩니다. 삭제되는 것은 없습니다.",
+    "openLicensePage": "라이선스 설정 열기",
+    "seatsOver": "설치에 활성 사용자가 {{used}}명 있으며, 라이선스는 {{seats}}명까지 허용합니다. 새 사용자는 {{date}}까지 추가할 수 있습니다.",
+    "seatsRefusing": "설치의 사용자 수가 라이선스 한도를 초과했습니다. 사용자를 제거하거나 더 많은 사용자를 허용하는 키를 설치할 때까지 새 사용자를 추가할 수 없습니다."
+  },
+  "apiError": {
+    "cancelled": "요청이 취소되었습니다.",
+    "timedOut": "요청 시간이 초과되었습니다. 다시 시도해 주세요.",
+    "network": "네트워크 오류입니다. 연결을 확인해 주세요.",
+    "sessionExpired": "세션이 만료되었습니다. 다시 로그인해 주세요.",
+    "forbidden": "이 작업을 수행할 권한이 없습니다.",
+    "notFound": "요청한 리소스를 찾을 수 없습니다.",
+    "invalidRequest": "잘못된 요청입니다. 입력 내용을 확인해 주세요.",
+    "uploadTooLarge": "업로드가 너무 큽니다. 더 작은 파일이나 더 적은 수의 파일로 시도해 주세요.",
+    "conflict": "충돌이 발생했습니다. 다시 시도해 주세요.",
+    "busy": "PipesHub가 지금 사용량이 많습니다. 몇 초 후에 다시 시도해 주세요.",
+    "busyIn_other": "PipesHub가 지금 사용량이 많습니다. {{count}}초 후에 다시 시도해 주세요.",
+    "serverError": "서버 오류입니다. 나중에 다시 시도해 주세요.",
+    "unexpected": "예기치 않은 오류가 발생했습니다.",
+    "paymentRequired": "요금제나 결제 설정을 변경해야 합니다. 워크스페이스 관리자에게 문의하세요.",
+    "gone": "더 이상 사용할 수 없습니다.",
+    "preconditionFailed": "연 이후에 변경되었습니다. 새로고침한 후 다시 시도하세요.",
+    "unsupportedMediaType": "지원되지 않는 파일 또는 콘텐츠 형식입니다.",
+    "notImplemented": "서버에서 아직 지원하지 않습니다.",
+    "uploadFailed": "업로드가 완료되지 않았습니다. 다시 시도하고, 계속 실패하면 관리자에게 문의하세요.",
+    "stream": {
+      "sessionExpired": "세션이 만료되었습니다. 계속하려면 다시 로그인하세요.",
+      "forbidden": "이 항목에 대한 액세스 권한이 없습니다. 필요하면 워크스페이스 관리자에게 요청하세요.",
+      "offline": "PipesHub에 연결할 수 없습니다. 인터넷 연결을 확인한 후 다시 시도하세요.",
+      "interrupted": "작업이 끝나기 전에 PipesHub와의 연결이 끊어졌습니다. 다시 시도해 주세요.",
+      "unavailable": "PipesHub에 지금 문제가 있습니다. 1분 후에 다시 시도해 주세요.",
+      "chatInterrupted": "답변이 끝나기 전에 중단되었습니다. 다시 생성을 클릭하거나 메시지를 다시 보내세요.",
+      "chatUnavailable": "PipesHub가 지금 답변할 수 없습니다. 1분 후에 다시 시도해 주세요.",
+      "uploadStalled": "이 업로드가 끝나기 전에 PipesHub가 응답을 멈췄습니다. 이 파일들을 다시 업로드해 주세요."
+    }
+  },
+  "dataExplorer": {
+    "title": "데이터 탐색기",
+    "readOnly": "읽기 전용",
+    "clear": "보기 비우기",
+    "dismiss": "닫기",
+    "gate": {
+      "offTitle": "데이터 탐색기가 꺼져 있습니다",
+      "offBody": "서버 운영자가 DATA_EXPLORER_ENABLED로 켤 수 있습니다. 조직 관리자가 자기 조직에 저장된 데이터를 살펴볼 수 있습니다.",
+      "adminTitle": "관리자 전용",
+      "adminBody": "데이터 탐색기는 조직에 저장된 모든 레코드를 보여 주므로 조직 관리자만 열 수 있습니다."
+    },
+    "session": {
+      "subtitle": "조직에 저장된 그래프를 살펴봅니다: 컬렉션, 노드, 그리고 그 사이의 엣지.",
+      "expired": "탐색기 세션이 끝났습니다. 계속하려면 새 세션을 시작하세요.",
+      "refused": "서버가 탐색기 세션을 받아들이지 않았습니다. 새 세션을 시작하세요.",
+      "ended": "탐색기 세션을 끝냈습니다.",
+      "reasonLabel": "왜 살펴보나요?",
+      "lengthLabel": "세션 길이",
+      "minutes": "{{n}}분",
+      "start": "세션 시작",
+      "startFailed": "세션을 시작하지 못했습니다. 다시 시도하세요.",
+      "notice": "모든 세션과 모든 읽기는 이름과 선택한 이유와 함께 감사 로그에 기록됩니다. 비밀 값은 가려지며 여기서는 어떤 데이터도 바꿀 수 없습니다.",
+      "timerHint": "이 탐색기 세션의 남은 시간",
+      "end": "세션 끝내기"
+    },
+    "reasons": {
+      "debugging": "디버깅",
+      "debuggingHint": "제품에서 뭔가 이상해 보임",
+      "incident": "장애",
+      "incidentHint": "지금 처리 중인 장애나 데이터 문제",
+      "support": "지원",
+      "supportHint": "조직 구성원의 질문에 답하기",
+      "development": "개발",
+      "developmentHint": "기능을 만들거나 테스트하기"
+    },
+    "sidebar": {
+      "title": "컬렉션",
+      "refresh": "개수 새로 고침",
+      "filter": "컬렉션 필터",
+      "nodes": "노드 컬렉션",
+      "edges": "엣지 컬렉션",
+      "none": "없음",
+      "openHint": "{{name}} 샘플 불러오기"
+    },
+    "query": {
+      "collection": "컬렉션",
+      "field": "필드",
+      "op": "비교",
+      "ops": {
+        "eq": "같음",
+        "prefix": "로 시작",
+        "contains": "포함"
+      },
+      "value": "값 (비우면 샘플을 불러옵니다)",
+      "search": "검색",
+      "sample": "샘플 불러오기",
+      "history": "최근 검색",
+      "loadMore": "더 불러오기",
+      "filterToggle": "필드 필터",
+      "fieldsDeclared": "필드",
+      "fieldsSeen": "불러온 노드에서 본 필드",
+      "fieldOther": "다른 필드…",
+      "pickField": "목록에서 선택"
+    },
+    "views": {
+      "graph": "그래프",
+      "table": "표",
+      "raw": "원본"
+    },
+    "errors": {
+      "session": "탐색기 세션이 끝났습니다.",
+      "refused": "더 이상 데이터 탐색기에 접근할 수 없습니다.",
+      "off": "이 서버에서 데이터 탐색기가 꺼졌습니다.",
+      "notFound": "이 컬렉션에 해당 id의 노드가 없습니다.",
+      "tooSlow": "읽기가 너무 오래 걸렸습니다. 필터로 범위를 좁히세요.",
+      "rateLimited": "1분 동안 읽기가 너무 많습니다. 잠시 후 다시 시도하세요.",
+      "unavailable": "저장소가 응답하지 않았습니다. 바뀐 것은 없습니다. 다시 시도하세요.",
+      "invalid": "요청이 올바르지 않습니다. 보기를 비우고 다시 검색하세요.",
+      "full": "보기가 그릴 수 있는 최대 노드 수(50,000)에 도달했습니다. 노드를 숨기거나 보기를 비운 뒤 더 불러오세요."
+    },
+    "inspector": {
+      "empty": "노드를 클릭하면 속성이 보입니다. 두 번 클릭하면 이웃 노드를 불러옵니다.",
+      "group": "그룹",
+      "missing": "없음",
+      "close": "닫기",
+      "groupBody": "{{edge}} 이웃 {{total}}개 중 {{loaded}}개가 그려졌습니다. 한 페이지씩 불러오세요.",
+      "loadMore": "다음 페이지 불러오기",
+      "expandAll": "모두 펼치기",
+      "focus": "초점 맞추기",
+      "hide": "숨기기",
+      "edges": "엣지",
+      "noEdges": "이 노드에는 엣지가 없습니다.",
+      "out": "나가는",
+      "in": "들어오는",
+      "expand": "펼치기",
+      "properties": "속성",
+      "noProps": "저장된 속성이 없습니다.",
+      "copied": "복사됨",
+      "copyId": "id 복사",
+      "redacted": "숨김",
+      "pending": "아직 그리지 않음",
+      "pendingCount": "{{total}}개 중 {{loaded}}개 불러옴",
+      "edgeBadge": "관계",
+      "from": "시작",
+      "to": "끝"
+    },
+    "table": {
+      "collection": "컬렉션",
+      "label": "레이블",
+      "key": "키",
+      "edge": "엣지",
+      "from": "시작",
+      "to": "끝",
+      "nodes": "노드",
+      "edges": "엣지",
+      "rows": "{{n}}행",
+      "empty": "아직 보기에 아무것도 없습니다."
+    },
+    "raw": {
+      "empty": "아직 응답이 없습니다.",
+      "cut": "{{n}}자가 더 있으나 표시하지 않음",
+      "copy": "JSON 복사"
+    },
+    "canvas": {
+      "label": "노드 {{nodes}}개와 엣지 {{edges}}개의 그래프",
+      "emptyTitle": "컬렉션에서 시작하세요",
+      "emptyBody": "왼쪽에서 컬렉션을 고르거나 필드로 노드를 검색하세요. 노드를 두 번 클릭하면 펼쳐집니다.",
+      "zoomIn": "확대",
+      "zoomOut": "축소",
+      "fit": "화면에 맞추기",
+      "relayout": "다시 배치",
+      "counts": "노드 {{nodes}} · 엣지 {{edges}}",
+      "large": "큰 보기",
+      "largeHint": "큰 그래프를 움직이는 동안에는 부드럽게 보이도록 엣지와 레이블을 숨깁니다.",
+      "keys": {
+        "title": "단축키",
+        "expand": "펼치기",
+        "toggle": "펼치기 또는 접기",
+        "hide": "숨기기",
+        "fit": "화면에 맞추기",
+        "clear": "선택 해제",
+        "find": "보기에서 찾기",
+        "panels": "사이드 패널 숨기기/표시"
+      },
+      "noWebglTitle": "이 브라우저는 그래프를 그릴 수 없습니다",
+      "noWebglBody": "큰 그래프를 부드럽게 그리려면 WebGL 2가 필요한데, 이 브라우저나 기기는 지원하지 않습니다(그래픽 가속 없음). 나머지는 모두 작동합니다. 표에서 같은 노드와 엣지를 볼 수 있습니다.",
+      "openTable": "표 열기",
+      "inView": "보기의 엣지: {{n}}"
+    },
+    "find": {
+      "placeholder": "보기에서 찾기",
+      "count": "{{total}}개 중 {{at}}",
+      "none": "일치 항목 없음",
+      "previous": "이전 항목",
+      "next": "다음 항목",
+      "clear": "지우기"
+    },
+    "panels": {
+      "hideCollections": "컬렉션 숨기기",
+      "showCollections": "컬렉션 표시",
+      "hideDetails": "세부 정보 숨기기",
+      "showDetails": "세부 정보 표시"
+    }
   }
 }

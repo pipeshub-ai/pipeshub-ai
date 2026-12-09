@@ -6,6 +6,7 @@
  */
 import { create } from 'zustand';
 import { ChatApi } from './api';
+import { failureReason } from './utils/failure-reason';
 import type { DurableAgentRunHandle, RunBudgetView, SessionSandboxView, WorkspaceDiff, WorkspaceFileList, WorkspaceFileRead } from './types';
 
 export interface StatusView {
@@ -43,7 +44,8 @@ export interface PermissionsView {
 
 export type BuiltinResult =
   | { kind: 'loading' }
-  | { kind: 'failed' }
+  /** `reason`: the server's words for why, when it gave readable ones (`failureReason`). */
+  | { kind: 'failed'; reason?: string }
   | { kind: 'note'; text: string }
   | { kind: 'help' }
   | { kind: 'model'; model: string; was: string | null; running: boolean }
@@ -77,7 +79,7 @@ export type BuiltinResult =
     }
   /** `/upload` done: rebuilt from the workspace's `upload` revision on reload (O6), with its paths, and with Undo while it is the head. */
   | { kind: 'uploaded'; revision: number; paths?: string[]; session?: WorkspaceSession }
-  | { kind: 'uploadRefused'; key: string }
+  | { kind: 'uploadRefused'; key: string; reason?: string }
   /** The engine a new chat's first message asked for did not hold (CMDUI2): that message ran on the default. */
   | { kind: 'engineNotSaved'; engine: string }
   /**
@@ -101,6 +103,10 @@ export type BuiltinResult =
       refused?: string;
       unknown?: string;
       makeDefault?: 'busy' | 'saved' | 'failed';
+      /** Why the last pick failed, when the server said (`failureReason`). */
+      refusedReason?: string;
+      /** Why "Make this my default" failed, when the server said (`failureReason`). */
+      defaultReason?: string;
       /** ENGINE-SETUP: the server says engines are not set up yet; the picker says who finishes it. */
       setupPending?: boolean;
     }
@@ -114,7 +120,15 @@ export type BuiltinResult =
       executor: string | null;
       session: WorkspaceSession;
       kept?: 'confirm' | 'busy' | 'ended' | 'failed';
+      /** Why "End now" failed, when the server said (`failureReason`). */
+      keptReason?: string;
     };
+
+/** A row for a command that failed: what failed, and why when the server said in words a reader can use. */
+export function failedResult(error: unknown): BuiltinResult {
+  const reason = failureReason(error);
+  return reason ? { kind: 'failed', reason } : { kind: 'failed' };
+}
 
 /** The chat whose workspace a `/diff` or `/undo` row acts on. */
 export interface WorkspaceSession {

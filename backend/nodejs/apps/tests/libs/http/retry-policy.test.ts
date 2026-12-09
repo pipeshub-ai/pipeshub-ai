@@ -5,7 +5,8 @@ import http from 'node:http'
 import { AddressInfo } from 'node:net'
 import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'axios'
 import axiosRetry from 'axios-retry'
-import { RETRY_POLICY } from '../../../src/libs/http/retry-policy'
+import { isSafeMethod, RETRY_POLICY } from '../../../src/libs/http/retry-policy'
+import { HttpMethod } from '../../../src/libs/enums/http-methods.enum'
 
 type Answer = number | 'reset' | ((req: http.IncomingMessage) => void)
 
@@ -157,5 +158,22 @@ describe('RETRY_POLICY (the default axios instance retries)', () => {
     expect(importers.sort()).to.deep.equal(['index.ts', 'libs/http/retry-policy.ts'])
     expect(read('index.ts')).to.match(/^axiosRetry\(axios, RETRY_POLICY\);$/m)
     expect(read('libs/http/retry-policy.ts')).to.not.match(/^(?!\s*(?:\/\/|\*)).*\baxiosRetry\(/m)
+  })
+})
+
+describe('isSafeMethod (the methods a service command resends)', () => {
+  it('is true for GET, HEAD and OPTIONS only, in any case', () => {
+    const safe = Object.values(HttpMethod).filter((m) => isSafeMethod(m) && isSafeMethod(m.toLowerCase()))
+    expect(safe).to.deep.equal([HttpMethod.GET, HttpMethod.HEAD, HttpMethod.OPTIONS])
+    expect(isSafeMethod('get')).to.equal(true)
+    expect(isSafeMethod('')).to.equal(false)
+  })
+
+  // An axios-retry upgrade that changes its list fails here, so the two policies cannot drift.
+  it("matches axios-retry's isSafeRequestError, which RETRY_POLICY uses, for every method", () => {
+    for (const method of Object.values(HttpMethod)) {
+      const error = { config: { method: method.toLowerCase() } } as AxiosError
+      expect(isSafeMethod(method), method).to.equal(axiosRetry.isSafeRequestError(error))
+    }
   })
 })

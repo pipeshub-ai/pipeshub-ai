@@ -1044,6 +1044,8 @@ class TestUpdateRecord:
         client = TestClient(app)
         resp = client.put("/api/v1/kb/record/r1", json={"updates": {"name": "new"}})
         assert resp.status_code == 200
+        # The person is reloaded in the request's org (a person in two orgs has a record in each).
+        assert gp.get_user_by_user_id.await_args.kwargs.get("org_id") == "org1"
 
     def test_invalid_body(self):
         app, kb_svc, _ = _make_app()

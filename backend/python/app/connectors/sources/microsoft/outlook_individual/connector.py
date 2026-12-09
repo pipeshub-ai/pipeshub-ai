@@ -36,6 +36,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     not_found_at_source,
 )
 from app.connectors.core.base.source_metadata import apply_source_metadata, held_metadata, source_metadata
@@ -412,6 +413,8 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         except ConnectorInitError:
             raise
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"Connection test failed: {e}")
             return False
 
@@ -603,6 +606,8 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             self.logger.error(f"Error during Outlook Personal sync: {e}")
             await notify_sync_outcome(self, e, self._skipped)
             raise
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that skipped a folder or mail after an error did not see what it
@@ -2191,99 +2196,87 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         Page 1: calls API with top=limit
         Page 2+: uses cursor from previous response's @odata.nextLink
         """
-        try:
-            if not self.external_outlook_client:
-                return FilterOptionsResponse(
-                    success=False,
-                    options=[],
-                    page=page,
-                    limit=limit,
-                    has_more=False,
-                    message="Outlook connector is not initialized"
-                )
-
-            if not self.creator_email:
-                return FilterOptionsResponse(
-                    success=False,
-                    options=[],
-                    page=page,
-                    limit=limit,
-                    has_more=False,
-                    message="Creator email not available"
-                )
-
-            # Cap limit to max 100
-            cap = max(1, min(limit, OutlookSyncConfig.MAX_FOLDER_PAGE_SIZE))
-
-            # Ensure we have fresh token before folder options operations
-            await self._get_fresh_graph_client()
-
-            # Build OData filter for server-side search if provided
-            odata_filter = None
-            if search:
-                search_term = search.strip()
-                # Use startsWith for server-side filtering (contains is not supported on mailFolders)
-                safe_search_term = escape_odata_string(search_term)
-                odata_filter = f"startsWith({OutlookODataFields.DISPLAY_NAME}, '{safe_search_term}')"
-
-            # Fetch single page using API-level pagination
-            if cursor:
-                # Use cursor for page 2+
-                response: OutlookMailFoldersResponse = await self.external_outlook_client.me_list_mail_folders(
-                    next_url=cursor
-                )
-            else:
-                # Page 1: use top parameter
-                response: OutlookMailFoldersResponse = await self.external_outlook_client.me_list_mail_folders(
-                    includeHiddenFolders=None,
-                    filter=odata_filter,
-                    top=cap
-                )
-
-            if not response.success:
-                return FilterOptionsResponse(
-                    success=False,
-                    options=[],
-                    page=page,
-                    limit=cap,
-                    has_more=False,
-                    message=response.error or "Failed to fetch folders"
-                )
-
-            # response.data is MailFolderCollectionResponse with .value containing list[MailFolder]
-            raw_folders = response.data.value if response.data.value else []
-
-            # Build folder options from this page only
-            folder_options = []
-            for folder in raw_folders:
-                folder_id = folder.id
-                folder_name = folder.display_name or OutlookDefaults.UNKNOWN_FOLDER_OPTION
-                if folder_id:
-                    folder_options.append(FilterOption(id=folder_id, label=folder_name))
-
-            # Extract next cursor from @odata.nextLink
-            next_cursor = response.data.odata_next_link if response.data.odata_next_link else None
-            has_more = next_cursor is not None
-
-            return FilterOptionsResponse(
-                success=True,
-                options=folder_options,
-                page=page,
-                limit=cap,
-                has_more=has_more,
-                cursor=next_cursor
-            )
-
-        except Exception as e:
-            self.logger.error(f"Failed to get folder options: {e}")
+        if not self.external_outlook_client:
             return FilterOptionsResponse(
                 success=False,
                 options=[],
                 page=page,
                 limit=limit,
                 has_more=False,
-                message=f"Error fetching folders: {str(e)}"
+                message="Outlook connector is not initialized"
             )
+
+        if not self.creator_email:
+            return FilterOptionsResponse(
+                success=False,
+                options=[],
+                page=page,
+                limit=limit,
+                has_more=False,
+                message="Creator email not available"
+            )
+
+        # Cap limit to max 100
+        cap = max(1, min(limit, OutlookSyncConfig.MAX_FOLDER_PAGE_SIZE))
+
+        # Ensure we have fresh token before folder options operations
+        await self._get_fresh_graph_client()
+
+        # Build OData filter for server-side search if provided
+        odata_filter = None
+        if search:
+            search_term = search.strip()
+            # Use startsWith for server-side filtering (contains is not supported on mailFolders)
+            safe_search_term = escape_odata_string(search_term)
+            odata_filter = f"startsWith({OutlookODataFields.DISPLAY_NAME}, '{safe_search_term}')"
+
+        # Fetch single page using API-level pagination
+        if cursor:
+            # Use cursor for page 2+
+            response: OutlookMailFoldersResponse = await self.external_outlook_client.me_list_mail_folders(
+                next_url=cursor
+            )
+        else:
+            # Page 1: use top parameter
+            response: OutlookMailFoldersResponse = await self.external_outlook_client.me_list_mail_folders(
+                includeHiddenFolders=None,
+                filter=odata_filter,
+                top=cap
+            )
+
+        if not response.success:
+            return FilterOptionsResponse(
+                success=False,
+                options=[],
+                page=page,
+                limit=cap,
+                has_more=False,
+                message=response.error or "Failed to fetch folders"
+            )
+
+        # response.data is MailFolderCollectionResponse with .value containing list[MailFolder]
+        raw_folders = response.data.value if response.data.value else []
+
+        # Build folder options from this page only
+        folder_options = []
+        for folder in raw_folders:
+            folder_id = folder.id
+            folder_name = folder.display_name or OutlookDefaults.UNKNOWN_FOLDER_OPTION
+            if folder_id:
+                folder_options.append(FilterOption(id=folder_id, label=folder_name))
+
+        # Extract next cursor from @odata.nextLink
+        next_cursor = response.data.odata_next_link if response.data.odata_next_link else None
+        has_more = next_cursor is not None
+
+        return FilterOptionsResponse(
+            success=True,
+            options=folder_options,
+            page=page,
+            limit=cap,
+            has_more=has_more,
+            cursor=next_cursor
+        )
 
     def _extract_email_from_recipient(self, recipient: Recipient | None) -> str:
         """Extract email address from a Recipient Pydantic object."""

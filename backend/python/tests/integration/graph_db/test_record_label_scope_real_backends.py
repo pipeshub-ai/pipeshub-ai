@@ -40,6 +40,11 @@ from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     execute_search_entities,
 )
 from app.agents.actions.knowledge_graph.ops.search import resolve_entity_filter_groups
+from app.agents.agent_loop.knowledge_graph_policy import (
+    KNOWLEDGE_GRAPH_POLICY_STATE_KEY,
+    KnowledgeGraphMode,
+    KnowledgeGraphPolicy,
+)
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.models.blocks import SemanticMetadata
 from app.modules.entity_resolution.keys import taxonomy_node_key
@@ -460,6 +465,7 @@ class TestLabelsShownToAUserComeOnlyFromRecordsTheyCanOpen:
         state = {
             "org_id": env.org_id, "user_id": env.user_id, "graph_provider": env.graph,
             "entity_vector_store": store, "apps": [env.connector_id],
+            KNOWLEDGE_GRAPH_POLICY_STATE_KEY: KnowledgeGraphPolicy(mode=KnowledgeGraphMode.TAXONOMY),
         }
         ok, text = await execute_search_entities(state, "launch programme")
         assert ok, text

@@ -140,6 +140,16 @@ export class InMemoryConversations
             orgId,
             listed,
             this.markRemovedElsewhere(orgId, sessionId),
+            async (recordIds) =>
+              recordIds.filter((recordId) =>
+                [...this.sessions.values()].some(
+                  (other) =>
+                    other.orgId === orgId &&
+                    other.sessionId !== sessionId &&
+                    !other.deleted &&
+                    other.attachments?.some((a) => a.recordId === recordId),
+                ),
+              ),
           );
     this.sessions.delete(sessionId);
     const counts = this.counts(conversation);

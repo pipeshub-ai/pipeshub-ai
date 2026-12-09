@@ -80,6 +80,15 @@ class OAuthScopeConfig:
         )
 
 
+# Vendors with an RFC 7009 revocation endpoint, by token URL. Microsoft, Atlassian, Notion and GitHub have none;
+# Dropbox and Slack revoke with the token as a bearer, not by this form.
+KNOWN_REVOCATION_URLS: dict[str, str] = {
+    "https://oauth2.googleapis.com/token": "https://oauth2.googleapis.com/revoke",
+    "https://zoom.us/oauth/token": "https://zoom.us/oauth/revoke",
+    "https://login.salesforce.com/services/oauth2/token": "/services/oauth2/revoke",
+}
+
+
 @dataclass
 class OAuthConfig:
     """
@@ -112,6 +121,8 @@ class OAuthConfig:
     app_description: str = ""
     app_categories: list[str] = field(default_factory=list)
     documentation_links: list[DocumentationLink] = field(default_factory=list)
+    # RFC 7009 revocation endpoint; a path starting with "/" is on the token URL's host (a Salesforce login host).
+    revocation_url: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary"""
@@ -141,6 +152,7 @@ class OAuthConfig:
             "additional_params": self.additional_params,
             "scope_parameter_name": self.scope_parameter_name,
             "token_response_path": self.token_response_path,
+            "revocation_url": self.revocation_url,
             "icon_path": self.icon_path,
             "app_group": self.app_group,
             "app_description": self.app_description,
@@ -193,6 +205,7 @@ class OAuthConfig:
             additional_params=data.get("additional_params", {}),
             scope_parameter_name=data.get("scope_parameter_name", "scope"),
             token_response_path=data.get("token_response_path") or data.get("tokenResponsePath"),
+            revocation_url=data.get("revocation_url"),
             icon_path=data.get("icon_path", "/icons/connectors/default.svg"),
             app_group=data.get("app_group", ""),
             app_description=data.get("app_description", ""),
@@ -279,7 +292,8 @@ class AuthBuilder:
         app_group: Optional[str] = None,
         app_description: Optional[str] = None,
         app_categories: Optional[list[str]] = None,
-        documentation_links: Optional[list[DocumentationLink]] = None
+        documentation_links: Optional[list[DocumentationLink]] = None,
+        revocation_url: Optional[str] = None,
     ) -> 'AuthBuilder':
         """
         Configure OAuth authentication - creates and registers OAuth config internally.
@@ -305,6 +319,7 @@ class AuthBuilder:
             app_description: Optional app description
             app_categories: Optional list of app categories
             documentation_links: Optional list of documentation links for OAuth setup
+            revocation_url: Optional RFC 7009 revocation endpoint; by default the known one for ``token_url``
         """
         # Create OAuth config within builder
         # Note: Registration will happen in build_decorator() with final connector name
@@ -323,7 +338,8 @@ class AuthBuilder:
             app_group=app_group or "",
             app_description=app_description or "",
             app_categories=app_categories or [],
-            documentation_links=documentation_links or []
+            documentation_links=documentation_links or [],
+            revocation_url=revocation_url or KNOWN_REVOCATION_URLS.get(token_url),
         )
         return self
 

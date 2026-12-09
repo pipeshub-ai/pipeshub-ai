@@ -6,9 +6,10 @@ these tests provide additional coverage for edge cases and boundary conditions.
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import AbstractContextManager
 from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
 
@@ -59,7 +60,30 @@ def _make_event_processor():
     config_service = MagicMock()
 
     ep = EventProcessor(logger, processor, graph_provider, config_service)
+    _twin_reads_as_selected(ep)
     return ep, logger, processor, graph_provider
+
+
+def _twin_reads_as_selected(ep) -> None:
+    """The twin re-read under the guard sees it as selected, with its points in place (both are covered by test_dedup_guard)."""
+
+    async def as_selected(match, _doc) -> dict:
+        return dict(match.record)
+
+    ep._reread_twin = as_selected
+    ep._vrid_has_points_in = AsyncMock(return_value=True)
+
+
+@pytest.fixture(autouse=True)
+def _unguarded_dedup() -> Iterator[None]:
+    """Most records here name no org, which the guard needs; the guard itself is covered by test_dedup_guard."""
+
+    @contextlib.asynccontextmanager
+    async def no_guard(*_args: object, **_kwargs: object) -> AsyncIterator[None]:
+        yield None
+
+    with patch("app.events.events.guard_virtual_record", no_guard):
+        yield
 
 
 def _make_event_payload(
@@ -558,6 +582,7 @@ def _make_multi_collection_event_processor():
         config_service,
         collection_strategy=_PerConnectorNameStrategy(),
     )
+    _twin_reads_as_selected(ep)
     return ep, graph_provider
 
 
@@ -694,6 +719,43 @@ class TestCheckDuplicateMd5CrossCollectionMatrix:
         assert result.skip_indexing is True
         assert result.virtual_record_id is None
         assert doc["indexingStatus"] == ProgressStatus.QUEUED.value
+
+    @pytest.mark.asyncio
+    async def test_a_parked_upload_counts_an_attempt_so_the_stranded_sweep_can_release_it(self) -> None:
+        """A twin trashed or deleted before it completes never promotes its copies; the stranded sweep is then the only
+        release, and it re-sends an upload only once an attempt of it began."""
+        from app.modules.indexing.record_republish import republish_eligible
+
+        ep, gp = _make_multi_collection_event_processor()
+        in_progress = {
+            "_key": "dup-ip",
+            "connectorName": "GOOGLE_DRIVE",
+            "indexingStatus": ProgressStatus.IN_PROGRESS.value,
+        }
+        gp.find_duplicate_records.return_value = [in_progress]
+        doc = {
+            "_key": "r1",
+            "connectorName": "GOOGLE_DRIVE",
+            "origin": "UPLOAD",
+            "isDeleted": False,
+            "indexingStatus": ProgressStatus.NOT_STARTED.value,
+            "md5Checksum": "abc",
+            "recordType": "FILE",
+            "sizeInBytes": 10,
+        }
+        twin_read = _rereads_as_still_in_flight(in_progress, doc)
+
+        async def reads(key: str, *args: object, **kwargs: object) -> object:
+            return dict(doc) if key == "r1" else await twin_read(key, *args, **kwargs)
+
+        gp.get_document = AsyncMock(side_effect=reads)
+
+        result = await ep._check_duplicate_by_md5(b"x", doc)
+
+        assert result.skip_indexing is True
+        assert doc["indexingStatus"] == ProgressStatus.QUEUED.value
+        assert doc["indexingAttempts"] == 1
+        assert republish_eligible(doc, ProgressStatus.QUEUED.value) == (True, False)
 
     @pytest.mark.asyncio
     async def test_different_collection_in_progress_duplicate_proceeds(self):

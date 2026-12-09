@@ -13,7 +13,12 @@ vi.mock('../owned-pdf-loader', () => ({
 }));
 
 vi.mock('react-pdf-highlighter', () => ({
-  PdfHighlighter: () => null,
+  // A class: the renderer extends it.
+  PdfHighlighter: class PdfHighlighter extends React.Component {
+    render() {
+      return null;
+    }
+  },
   Highlight: () => null,
   AreaHighlight: () => null,
   Popup: () => null,

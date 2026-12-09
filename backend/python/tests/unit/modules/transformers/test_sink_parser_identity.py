@@ -32,7 +32,7 @@ def _identity_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _orchestrator() -> SinkOrchestrator:
     graph = AsyncMock()
-    graph.batch_update_nodes = AsyncMock(return_value=True)
+    graph.update_node_fields_if = AsyncMock(return_value=True)
     orch = SinkOrchestrator(
         graphdb=AsyncMock(), blob_storage=AsyncMock(), vector_store=AsyncMock(), graph_provider=graph,
         logger=logging.getLogger("test-sink"), config_service=MagicMock(),
@@ -55,7 +55,7 @@ async def test_the_indexed_write_carries_the_identity_with_its_own_timestamp_and
 
     await orch._update_indexing_status(ctx)
 
-    (row,) = orch.graph_provider.batch_update_nodes.await_args.args[0]
+    row = orch.graph_provider.update_node_fields_if.await_args.args[2]
     assert row[pi.IDENTITY_FIELD] == "inproc:txt@1"
     assert row[pi.IDENTITY_AT_FIELD] == row["lastIndexTimestamp"] == ctx.indexed_at_ms
     assert row[pi.IDENTITY_VRID_FIELD] == "vr-9" == row["virtualRecordId"]
@@ -69,7 +69,7 @@ async def test_a_run_whose_parser_is_not_tracked_writes_no_identity() -> None:
 
     await orch._update_indexing_status(_ctx())
 
-    (row,) = orch.graph_provider.batch_update_nodes.await_args.args[0]
+    row = orch.graph_provider.update_node_fields_if.await_args.args[2]
     assert not set(pi.IDENTITY_FIELDS) & row.keys()
 
 
@@ -89,7 +89,7 @@ async def test_a_replacement_copy_commit_receives_the_identity_in_its_fields() -
     assert fields[pi.IDENTITY_FIELD] == "svc:md@1"
     assert fields[pi.IDENTITY_SOURCE_FIELD] == pi.SOURCE_TWIN
     assert fields[pi.IDENTITY_VRID_FIELD] == fields["virtualRecordId"] == "vr-9"
-    orch.graph_provider.batch_update_nodes.assert_not_awaited()
+    orch.graph_provider.update_node_fields_if.assert_not_awaited()
 
 
 def test_the_context_takes_the_identity_the_run_began_with() -> None:

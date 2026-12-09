@@ -135,7 +135,7 @@ class TestUploadGuards:
             ok = await upload_resource(asha, "triage", path="notes.md", file=_file(b"runbook notes"))
         assert ok.status_code == 200
 
-    async def test_an_org_command_takes_an_org_admin_and_a_failed_role_lookup_is_refused(
+    async def test_an_org_command_takes_an_org_admin_and_a_failed_role_lookup_is_503(
         self, graph: _LifecycleGraphProvider, skill_blobs: InMemorySkillResourceBlobs,
     ) -> None:
         asha = _req(graph, "asha")
@@ -148,7 +148,7 @@ class TestUploadGuards:
         unknown = AsyncMock(return_value=CallerRole(CallerRoleStatus.UNKNOWN))
         with patch("app.api.routes.skills.fetch_caller_role", new=unknown), pytest.raises(HTTPException) as no_answer:
             await upload_resource(cy, "triage", path="notes.md", file=_unread_file())
-        assert (member.value.status_code, no_answer.value.status_code) == (403, 403)
+        assert (member.value.status_code, no_answer.value.status_code) == (403, 503)  # unknown role: confirmed_role
         with _as_role("admin"):
             assert (await upload_resource(cy, "triage", path="notes.md", file=_file(b"x"))).status_code == 200
 

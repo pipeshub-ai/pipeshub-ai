@@ -91,12 +91,6 @@ from app.agents.agent_loop.domain_agents import (
     plan_domain_agents,
     register_domain_agents,
 )
-from app.agents.agent_loop.entity_search_tool import (
-    ENTITY_SEARCH_OFFERED_STATE_KEY,
-    NAMED_ENTITIES_ENABLED_STATE_KEY,
-    SEARCH_BY_ENTITIES_TOOL_NAME,
-    entity_search_tool_offered,
-)
 from app.agents.agent_loop.history_window import (
     HISTORY_SHARE,
     attachment_stub,
@@ -140,9 +134,18 @@ from app.agents.agent_loop.hooks.context_reduction import report_context_reducti
 from app.agents.agent_loop.hooks.flow_guard import build_legacy_flow_guard
 from app.agents.agent_loop.hooks.progressive_tools import (
     ENTITY_TOOL_NAMES,
+    PROGRESSIVE_TOOL_NAMES,
+    RECORD_QUERY_TOOL_NAME,
+    progressive_tool_name,
 )
 from app.agents.agent_loop.hooks.unnamed_sources import keep_unnamed_sources_out
 from app.agents.agent_loop.image_guard import with_image_cap
+from app.agents.agent_loop.knowledge_graph_policy import (
+    SEARCH_BY_ENTITIES_TOOL_NAME,
+    decide_knowledge_graph_policy,
+    entity_tools_granted,
+    knowledge_graph_policy_in,
+)
 from app.agents.agent_loop.langchain_transport import LangChainTransport
 from app.agents.agent_loop.lazy_tools_wiring import (
     CONNECTORS_PARENT,
@@ -157,6 +160,7 @@ from app.agents.agent_loop.lazy_tools_wiring import (
 )
 from app.agents.agent_loop.loops.orchestrator import (
     COORDINATION_TOOL_NAMES,
+    COORDINATOR_MEMORY_TOOLS,
     COORDINATOR_QUESTION_TOOLS,
     domain_spec_factory,
     install_phase_gate,
@@ -242,10 +246,10 @@ from app.modules.agents.privacy.ledger import (
 from app.modules.agents.privacy.transport import with_ledger
 from app.services.featureflag.platform_settings import (
     is_agent_harness_on,
-    is_named_entity_extraction_enabled,
     is_skills_enabled,
 )
 from app.utils.citations import rewrite_request_refs
+from app.utils.env_utils import env_positive_int
 from app.utils.image_policy import resolve_image_policy
 from app.utils.logging_fields import log_event, log_once
 from app.utils.render_budget import fetch_result_cap
@@ -334,6 +338,20 @@ _SWITCHED_TOOL_NAMES: frozenset[str] = frozenset({SEARCH_BY_ENTITIES_TOOL_NAME, 
 _MAX_TURNS = 15
 # Deep research searches, reads and cross-checks before answering; its web budget bounds the cost.
 _DEEP_RESEARCH_MAX_TURNS = 30
+MAX_TURNS_ENV_VAR = "PIPESHUB_AGENT_MAX_TURNS"
+DEEP_RESEARCH_MAX_TURNS_ENV_VAR = "PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH"
+# Long tasks (a coding benchmark, a large migration) need more turns than a chat; the ceiling keeps a stray extra
+# digit from letting one request run, and bill, for thousands of model calls.
+_MAX_TURNS_CEILING = 200
+
+
+def _max_turns(deep_research: bool) -> int:  # noqa: FBT001
+    """The root agent's turn cap, read per request so an operator's change applies without a restart.
+    A value below 1 or not a number falls back to the default (logged once per process); one above the ceiling
+    is clamped. Classic chat only: a harness run keeps its policy's `budgets.maxTurns`."""
+    if deep_research:
+        return min(env_positive_int(DEEP_RESEARCH_MAX_TURNS_ENV_VAR, _DEEP_RESEARCH_MAX_TURNS, once=True), _MAX_TURNS_CEILING)
+    return min(env_positive_int(MAX_TURNS_ENV_VAR, _MAX_TURNS, once=True), _MAX_TURNS_CEILING)
 
 #: Traversal results L3 keeps past its turn window. A walk spans more turns
 #: than the window holds, and each hop is the address the next one needs —
@@ -369,7 +387,7 @@ def _transport_provider() -> str:
     "azure_direct" is accepted as a deprecated alias so existing deployments,
     compose files and load-test scripts keep working across the rename.
 
-    Read per call rather than cached so an arm can be switched by restarting the
+    Read per call rather than cached so a mode can be switched by restarting the
     service, without a rebuild.
     """
     raw = os.getenv("PIPESHUB_AGENT_TRANSPORT", LANGCHAIN_TRANSPORT).strip().lower()
@@ -459,12 +477,17 @@ UNCLEARED_RESULT_TOOLS = frozenset({
 
 def _initial_entity_tool_grant(tool_names: list[str], context: "AgentContext") -> list[str]:
     """Entity tools are hidden when no entity store is wired (they could only
-    fail). With one, both are granted from the start: a chat's tool list is fixed
-    at its first request (R4), and ``find_records_by_entity``'s own description
-    says it takes an entityId from ``search_entities``."""
-    if not context.tool_state.get("entity_vector_store"):
-        return [n for n in tool_names if n not in ENTITY_TOOL_NAMES]
-    return tool_names
+    fail) or the request's knowledge-graph mode has none. Otherwise they are
+    granted from the start: a chat's tool list is fixed at its first request
+    (R4), and ``find_records_by_entity``'s own description says it takes an
+    entityId from ``search_entities``. Only this request's listing tool is
+    granted: ``find_records`` and ``find_records_by_entity`` overlap."""
+    if not entity_tools_granted(context.tool_state):
+        # find_records reads the graph alone, and in record-query mode it is the only listing tool left.
+        kept = {RECORD_QUERY_TOOL_NAME} if knowledge_graph_policy_in(context.tool_state).record_query else set()
+        return [n for n in tool_names if n not in ENTITY_TOOL_NAMES - kept]
+    listing = progressive_tool_name(context.tool_state)
+    return [n for n in tool_names if n not in PROGRESSIVE_TOOL_NAMES - {listing}]
 
 
 def session_tool_grant(tool_names: list[str], context: "AgentContext", registry: "ToolRegistry") -> list[str]:
@@ -483,7 +506,7 @@ def session_tool_grant(tool_names: list[str], context: "AgentContext", registry:
     if not names:
         return names
     register_fetch_full_record(context, registry)
-    if set(names) <= {*COORDINATION_TOOL_NAMES, *COORDINATOR_QUESTION_TOOLS} or _FETCH_FULL_RECORD_TOOL_NAME in names:
+    if set(names) <= {*COORDINATION_TOOL_NAMES, *COORDINATOR_QUESTION_TOOLS, *COORDINATOR_MEMORY_TOOLS} or _FETCH_FULL_RECORD_TOOL_NAME in names:
         return names
     return [*names, _FETCH_FULL_RECORD_TOOL_NAME]
 
@@ -605,7 +628,7 @@ class PipesHubAgentFactory:
                 # `CancellationToken` wiring of their own -- they live in
                 # `agent_loop_lib` and know nothing about PipesHub's
                 # per-provider image policy or Stop Generation -- so both
-                # nets the LangChain arm applies inline (`max_images_per_
+                # nets the LangChain mode applies inline (`max_images_per_
                 # request`, `cancellation_token=` above) are wrapped around
                 # them here instead. `with_cancellation` is a no-op when
                 # `context.cancellation_token` is `None` (no `runId`
@@ -655,10 +678,7 @@ class PipesHubAgentFactory:
             skip_apps |= {"retrieval", "knowledgehub"}
         skip_apps |= await get_chat_extension().skip_apps(context)
         _mark("f:transports")
-        context.tool_state[NAMED_ENTITIES_ENABLED_STATE_KEY] = await is_named_entity_extraction_enabled(
-            context.tool_state.get("config_service"),
-        )
-        context.tool_state[ENTITY_SEARCH_OFFERED_STATE_KEY] = entity_search_tool_offered(context.tool_state)
+        await decide_knowledge_graph_policy(context.tool_state)
         tool_registry = await PipesHubToolLoader().load(
             context, skip_apps=skip_apps,
         )
@@ -1096,7 +1116,7 @@ class PipesHubAgentFactory:
             pinned_toolsets=pinned_toolsets,
             model=ModelSpec(provider=_transport_provider(), model=model_name, context_window=configured_window),
             loop=loop,
-            max_turns=_DEEP_RESEARCH_MAX_TURNS if context.deep_research else _MAX_TURNS,
+            max_turns=_max_turns(context.deep_research),
         )
         # Let `hooks/citations.py` grant `dynamic_fetch_full_record` to this
         # spec too once any nested search populates it — see

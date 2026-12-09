@@ -20,10 +20,11 @@ import {
 import type { TagItem } from '../../../components';
 import { useWorkspaceDrawerNestedModalHost } from '../../../components/workspace-right-panel';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { SkillFileUpload } from '@/config';
 import { useSkillsStore } from '../store';
-import { SkillsApi, isSkillConflictError, skillRequestFailure, stagedFileRefusal, type StagedSkillFile } from '../api';
+import { SkillsApi, isSkillConflictError, skillInUseOf, stagedFileRefusal, type StagedSkillFile } from '../api';
 import { MAX_SKILL_NAME_LENGTH, SKILL_NAME_RE } from '../types';
 import type {
   CommandShare,
@@ -204,6 +205,28 @@ export function SkillEditorPanel() {
     setRenderedSession(editorSession.current);
   }, [editorOpen, editingSkillName, editorPrefill]);
 
+  // The skill the editor shows now. A "changed elsewhere" toast stays up until clicked, so its Reload
+  // must not load one skill into an editor since closed or opened on another.
+  const shownSkillRef = useRef<string | null>(null);
+  const editorSessionRef = useRef(0);
+  useEffect(() => {
+    shownSkillRef.current = editorOpen && isEditMode ? editingSkillName : null;
+    // A new editing session (closed, reopened, another skill): a Reload started
+    // in the old one must not overwrite what is typed in this one.
+    editorSessionRef.current += 1;
+  }, [editorOpen, isEditMode, editingSkillName]);
+
+  const applyLoaded = useCallback((data: Skill) => {
+    const loaded = { ...EMPTY_SKILL, ...data };
+    setSkill(loaded);
+    setName(data.name);
+    setSavedCommand(commandSnapshot(loaded));
+    const loadedShare = shareOf(loaded);
+    setShare(loadedShare);
+    setSavedShare(loadedShare);
+    setBaseline(formSnapshot(loaded, data.name, loadedShare));
+  }, []);
+
   const refreshCatalog = useCallback(async () => {
     try {
       const list = await SkillsApi.listSkills();
@@ -253,19 +276,10 @@ export function SkillEditorPanel() {
     }
     setLoading(true);
     SkillsApi.getSkill(editingSkillName!)
-      .then((data) => {
-        const loaded = { ...EMPTY_SKILL, ...data };
-        setSkill(loaded);
-        setName(data.name);
-        setSavedCommand(commandSnapshot(loaded));
-        const loadedShare = shareOf(loaded);
-        setShare(loadedShare);
-        setSavedShare(loadedShare);
-        setBaseline(formSnapshot(loaded, data.name, loadedShare));
-      })
-      .catch(() => toast.error(t('workspace.skills.toasts.loadError')))
+      .then(applyLoaded)
+      .catch((error) => toastApiFailure(error, t('workspace.skills.toasts.loadError')))
       .finally(() => setLoading(false));
-  }, [editorOpen, isEditMode, editingSkillName, editorPrefill, t]);
+  }, [editorOpen, isEditMode, editingSkillName, editorPrefill, applyLoaded, t]);
 
   const isReadOnly = skill.source === 'builtin';
   const isAdmin = useUserStore(selectIsAdmin) === true;
@@ -320,8 +334,6 @@ export function SkillEditorPanel() {
     setSaving(true);
     const session = editorSession.current;
     const stillHere = () => editorSession.current === session && useSkillsStore.getState().editorOpen;
-    // Only a create with files: the client shows no error of its own for it.
-    let withFiles = false;
     try {
       const payload: SkillWritePayload = {
         name: isEditMode ? undefined : name.trim(),
@@ -344,7 +356,6 @@ export function SkillEditorPanel() {
         toast.success(t('workspace.skills.toasts.updated', { name }));
       } else {
         if (staged.length > 0) {
-          withFiles = true;
           setStaged((files) => files.map((f) => (f.error ? { ...f, error: undefined } : f)));
           setUploadProgress(0);
           await SkillsApi.createSkillWithFiles(
@@ -361,8 +372,8 @@ export function SkillEditorPanel() {
         }
       }
       if (skill.invocation.user && shareValueKey(share) !== shareValueKey(savedShare)) {
-        await SkillsApi.publishCommand(name.trim(), share).catch(() => {
-          toast.warning(t('workspace.skills.command.shareError'));
+        await SkillsApi.publishCommand(name.trim(), share).catch((error) => {
+          toastApiFailure(error, t('workspace.skills.command.shareError'));
         });
       }
       await refreshCatalog();
@@ -370,10 +381,9 @@ export function SkillEditorPanel() {
       if (stillHere()) closeEditor();
     } catch (error) {
       const failed = isEditMode ? t('workspace.skills.toasts.updateError') : t('workspace.skills.toasts.createError');
-      const said = withFiles ? skillRequestFailure(error).detail : undefined;
       if (!stillHere()) {
         // The form shows something else now: only say that this save failed.
-        toast.error(failed, { description: said });
+        toastApiFailure(error, failed);
         return;
       }
       if (isEditMode && isSkillConflictError(error)) {
@@ -383,15 +393,14 @@ export function SkillEditorPanel() {
           action: {
             label: t('workspace.skills.toasts.conflictReload'),
             onClick: () => {
-              if (!editingSkillName) return;
-              void SkillsApi.getSkill(editingSkillName)
+              const target = editingSkillName;
+              const session = editorSessionRef.current;
+              if (!target || shownSkillRef.current !== target) return;
+              void SkillsApi.getSkill(target)
                 .then((data) => {
-                  const loaded = { ...EMPTY_SKILL, ...data };
-                  setSkill(loaded);
-                  setName(data.name);
-                  setBaseline(formSnapshot(loaded, data.name, share));
+                  if (editorSessionRef.current === session && shownSkillRef.current === target) applyLoaded(data);
                 })
-                .catch(() => toast.error(t('workspace.skills.toasts.loadError')));
+                .catch((reloadError) => toastApiFailure(reloadError, t('workspace.skills.toasts.loadError')));
             },
           },
         });
@@ -412,13 +421,13 @@ export function SkillEditorPanel() {
         return;
       }
       // A refusal that names no file (a taken name, a request over the cap, too many requests, the server's checks
-      // of all the files together): the client showed nothing, so the server's words are said here.
-      toast.error(failed, { description: said });
+      // of all the files together): the server's words are said here.
+      toastApiFailure(error, failed);
     } finally {
       setSaving(false);
       setUploadProgress(null);
     }
-  }, [isValid, saving, isReadOnly, isEditMode, name, skill, staged, editingSkillName, editorPrefill, share, savedShare, refreshCatalog, closeEditor, setEditorTab, t]);
+  }, [isValid, saving, isReadOnly, isEditMode, name, skill, staged, editingSkillName, editorPrefill, share, savedShare, refreshCatalog, closeEditor, setEditorTab, applyLoaded, t]);
 
   const headerIcon = <MaterialIcon name="psychology" size={20} color="var(--slate-12)" />;
 
@@ -805,10 +814,10 @@ function AvailabilityRow({
             ? t('workspace.skills.toasts.enabled', { name: skillName })
             : t('workspace.skills.toasts.disabled', { name: skillName })
         );
-      } catch {
+      } catch (error) {
         onStatusChange(previousStatus);
         updateSkillMetadata(skillName, { status: previousStatus });
-        toast.error(t('workspace.skills.toasts.toggleError'));
+        toastApiFailure(error, t('workspace.skills.toasts.toggleError'));
       } finally {
         setBusy(false);
       }
@@ -852,9 +861,16 @@ export function DangerZone({
   const [reason, setReason] = useState('');
   const [replacedBy, setReplacedBy] = useState('');
   const [usage, setUsage] = useState<SkillUsage | null>(null);
+  // Bumped when a delete is refused as in use: the typed name is cleared, so the confirm that unassigns
+  // the agents is a fresh one made after the dialog names them, never a second click on the first.
+  const [confirmRound, setConfirmRound] = useState(0);
   const [busy, setBusy] = useState(false);
 
   const otherSkills = skills.filter((s) => s.name !== skillName);
+  const hiddenLabel = useCallback(
+    (count: number) => t('workspace.skills.dangerZone.notVisibleCount', { count }),
+    [t],
+  );
 
   const handleDeprecate = useCallback(async () => {
     if (!reason.trim() || busy) return;
@@ -864,20 +880,27 @@ export function DangerZone({
       toast.success(t('workspace.skills.toasts.deprecated', { name: skillName }));
       setShowDeprecate(false);
       onDone();
-    } catch {
-      toast.error(t('workspace.skills.toasts.deprecateError'));
+    } catch (error) {
+      toastApiFailure(error, t('workspace.skills.toasts.deprecateError'));
     } finally {
       setBusy(false);
     }
   }, [reason, replacedBy, busy, skillName, onDone, t]);
 
+  // Bumped when the dialog opens and when a refusal supplies the usage: a usage read that settles
+  // after either is stale and must not replace (or erase) what the refusal said.
+  const usageGenerationRef = useRef(0);
+
   const openDelete = useCallback(async () => {
     setShowDelete(true);
+    const generation = ++usageGenerationRef.current;
+    let read: SkillUsage | null;
     try {
-      setUsage(await SkillsApi.getUsage(skillName));
+      read = await SkillsApi.getUsage(skillName);
     } catch {
-      setUsage(null);
+      read = null;
     }
+    if (usageGenerationRef.current === generation) setUsage(read);
   }, [skillName]);
 
   const handleDelete = useCallback(async () => {
@@ -889,17 +912,33 @@ export function DangerZone({
       toast.success(t('workspace.skills.toasts.deleted', { name: skillName }));
       setShowDelete(false);
       onDone();
-    } catch (e: unknown) {
-      const detail = (e as { response?: { data?: { detail?: { message?: string } | string } } })?.response?.data?.detail;
-      const message = typeof detail === 'string' ? detail : detail?.message;
-      toast.error(message || t('workspace.skills.toasts.deleteError'));
+    } catch (error) {
+      const inUse = skillInUseOf(error);
+      if (!inUse) {
+        toastApiFailure(error, t('workspace.skills.toasts.deleteError'));
+        return;
+      }
+      // Someone assigned or required it since the dialog opened: the dialog now shows who, and a
+      // second confirm unassigns it from those agents (a skill another skill requires stays refused).
+      usageGenerationRef.current += 1;
+      setUsage(inUse);
+      setConfirmRound((round) => round + 1);
+      toast.error(t('workspace.skills.toasts.deleteError'), {
+        description: isRequiredByOtherSkills(inUse)
+          ? t('workspace.skills.dangerZone.requiredBy', {
+              names: namesWithHidden(inUse.requiredBySkills, inUse.otherSkillCount, hiddenLabel),
+            })
+          : t('workspace.skills.toasts.deleteInUse', {
+              names: namesWithHidden(inUse.usedByAgents.map((a) => a.name), inUse.otherAgentCount, hiddenLabel),
+            }),
+        showCloseButton: true,
+      });
     } finally {
       setBusy(false);
     }
-  }, [busy, usage, skillName, onDone, t]);
+  }, [busy, usage, skillName, onDone, hiddenLabel, t]);
 
   const requiredByOthers = isRequiredByOtherSkills(usage);
-  const hiddenLabel = (count: number) => t('workspace.skills.dangerZone.notVisibleCount', { count });
 
   return (
     <Flex direction="column" gap="2" style={{ marginTop: 24, paddingTop: 16, borderTop: '1px solid var(--olive-3)' }}>
@@ -963,6 +1002,7 @@ export function DangerZone({
         />
       ) : (
         <DestructiveTypedConfirmationDialog
+          key={confirmRound}
           open={showDelete}
           onOpenChange={setShowDelete}
           heading={t('workspace.skills.dangerZone.deleteTitle', { name: skillName })}
@@ -1115,8 +1155,8 @@ export function ResourcesTab({
           ? t('workspace.skills.toasts.resourceReplaced', { path })
           : t('workspace.skills.toasts.resourceAdded'),
       );
-    } catch {
-      toast.error(t('workspace.skills.toasts.resourceError'));
+    } catch (error) {
+      toastApiFailure(error, t('workspace.skills.toasts.resourceError'));
     } finally {
       setBusy(false);
     }
@@ -1139,8 +1179,8 @@ export function ResourcesTab({
       setRemoving(null);
       toast.success(t('workspace.skills.toasts.resourceRemoved', { path }));
       await onRefresh();
-    } catch {
-      toast.error(t('workspace.skills.toasts.resourceError'));
+    } catch (error) {
+      toastApiFailure(error, t('workspace.skills.toasts.resourceError'));
     } finally {
       setBusy(false);
     }
@@ -1472,8 +1512,8 @@ function VersionsTab({
       setRollbackTarget(null);
       await onRolledBack();
       setVersions(await SkillsApi.listVersions(skillName));
-    } catch {
-      toast.error(t('workspace.skills.toasts.rollbackError'));
+    } catch (error) {
+      toastApiFailure(error, t('workspace.skills.toasts.rollbackError'));
     } finally {
       setBusy(false);
     }

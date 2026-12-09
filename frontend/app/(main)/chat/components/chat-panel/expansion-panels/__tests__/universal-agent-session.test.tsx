@@ -71,10 +71,14 @@ function mcpServer(name: string): McpMyServerEntry {
   } as unknown as McpMyServerEntry;
 }
 
-/** apiClient requests answered by the test, so the session can end before the answer. */
+/** The request a test sends through the real apiClient (`viaApiClient`). */
+const TEST_URL = '/api/v1/test';
+/** The test's own apiClient requests, answered by the test, so the session can end before the answer. */
 const pending: Array<{ answer: (status: number, data?: unknown) => void }> = [];
 function deferredAdapter(config: InternalAxiosRequestConfig) {
   return new Promise<AxiosResponse>((resolve, reject) => {
+    // Any other request the panel makes is left unanswered: the tests neither count nor answer it.
+    if (config.url !== TEST_URL) return;
     pending.push({
       answer: (status, data = {}) => {
         const response = { data, status, statusText: '', headers: new AxiosHeaders(), config };
@@ -84,7 +88,7 @@ function deferredAdapter(config: InternalAxiosRequestConfig) {
     });
   });
 }
-const viaApiClient = <T,>() => apiClient.get<T>('/api/v1/test').then((r) => r.data);
+const viaApiClient = <T,>() => apiClient.get<T>(TEST_URL).then((r) => r.data);
 
 const toolLabels = () => useChatStore.getState().universalAgentToolGroups.map((g) => g.label);
 const mcpLabels = () => useChatStore.getState().universalAgentMcpGroups.map((g) => g.label);

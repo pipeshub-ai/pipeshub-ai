@@ -3,7 +3,7 @@ import { NextFunction, Request, RequestHandler, Response } from 'express'
 import { DefaultConversationGuards } from '../../../../src/modules/enterprise_search/services/conversation/http/default-conversation-guards'
 import { GUARD_MARK, GuardMarkValue, IConversationGuards } from '../../../../src/modules/enterprise_search/services/conversation/http/conversation-guards'
 import { ConversationOperation } from '../../../../src/modules/enterprise_search/services/conversation/domain/types'
-import { Project } from '../../../../src/modules/projects/schema/project.schema'
+import { getProjectRepository } from '../../../../src/libs/repositories/project'
 
 /** The real default guards; only the project port is stubbed. */
 export function realGuards(): DefaultConversationGuards {
@@ -31,7 +31,14 @@ export function guardedProject(project: { _id: unknown; orgId: unknown; userId: 
     projectChatAccess: 'editor',
     members: readers.map((principalId) => ({ principalType: 'user', principalId, role: 'viewer' })),
   }
-  sinon.stub(Project, 'findOne').callsFake((() => Object.assign(Promise.resolve(stored), { lean: () => Promise.resolve(stored) })) as never)
+  // The guard reads the project through the project repository, which returns ids as strings.
+  sinon.stub(getProjectRepository(), 'getLive').resolves({
+    ...stored,
+    _id: String(project._id),
+    orgId: String(project.orgId),
+    userId: String(project.userId),
+    members: stored.members.map((m) => ({ ...m, principalId: String(m.principalId) })),
+  } as never)
 }
 
 /** Runs the route's guard, then the handler; a denial goes to `next(err)` and the handler never runs, as in the router. */

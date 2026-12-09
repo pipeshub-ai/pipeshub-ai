@@ -16,7 +16,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
   }),
 }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
-vi.mock('@/app/components/ui/user-avatar', () => ({ UserAvatar: () => null }));
+vi.mock('@/app/components/ui/user-avatar', async (importOriginal) => ({ ...(await importOriginal<object>()), UserAvatar: () => null }));
 vi.mock('@/config', () => ({ WorkspaceMenu: ({ trigger }: { trigger: React.ReactNode }) => <>{trigger}</> }));
 vi.mock('@/app/(main)/workspace/general/api', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -31,7 +31,7 @@ const renderFooter = () =>
       <ChatSidebarFooter />
     </Theme>,
   );
-const label = () => screen.getByRole('button').getAttribute('aria-label');
+const label = () => screen.getByRole('button').textContent;
 
 afterEach(() => cleanup());
 
@@ -43,13 +43,13 @@ describe('the rail footer keeps the org', () => {
       Promise.resolve({ _id: 'o1', registeredName: 'Acme Inc', shortName: 'Acme', domain: 'x', accountType: 'business' }),
     );
     const first = renderFooter();
-    await waitFor(() => expect(label()).toBe('workspaceMenu.triggerLabel:Acme'));
+    await waitFor(() => expect(label()).toBe('Acme workspaceMenu.triggerLabelNoName'));
     first.unmount();
     h.getOrg.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
 
     renderFooter();
 
-    expect(label()).toBe('workspaceMenu.triggerLabel:Acme');
+    expect(label()).toBe('Acme workspaceMenu.triggerLabelNoName');
     answer(null);
   });
 });

@@ -34,6 +34,9 @@ from app.config.constants.arangodb import CollectionNames
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import OAuthScopes
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from app.connectors.core.base.token_service.oauth_revoke import (
+    revoke_user_connection_grant,
+)
 from app.connectors.core.base.token_service.oauth_service import OAuthProvider
 from app.connectors.core.base.user_access import (
     METHOD_OAUTH,
@@ -64,6 +67,10 @@ from app.connectors.core.base.user_access_invites import (
 )
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.connectors.core.sync.sync_dispatcher import SyncSpec, get_dispatcher
+from app.connectors.services.ungranted_records import (
+    build_processor,
+    delete_ungranted_records,
+)
 from app.connectors.sources.notion.per_user import (
     CONNECTOR_TYPE as NOTION_CONNECTOR_TYPE,
 )
@@ -77,6 +84,8 @@ from app.connectors.sources.notion.per_user import (
 from app.core.org_context import OrgContext, bind, current_org_id, spawn_detached
 from app.services.cache.invalidation_hooks import notify_connector_permissions_changed
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider  # noqa: TC001 - FastAPI reads the annotation at runtime
+from app.services.janitor.switches import PER_USER_DISCONNECT_DELETE, load_switches
+from app.telemetry.modules.sync_cleanup_metrics import record_per_user_disconnect_delete
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import (
     await_or_503,
@@ -84,6 +93,7 @@ from app.utils.user_lookup import (
     get_org_or_503,
     get_user_or_503,
 )
+from app.utils.user_messages import action_failed
 
 if TYPE_CHECKING:
     import asyncio
@@ -105,6 +115,7 @@ _MAX_LINK_TOKEN_LENGTH = 300
 _MAX_INVITES = 500
 _ROSTER_PAGE_MAX = 100
 _LINK_GONE = "This link has expired or was already used."
+_NO_EMAIL = "Your account has no email address, and per-user connectors need one. Ask your admin to add it."
 _SOURCE_NAMES = {NOTION_CONNECTOR_TYPE: "Notion"}
 # Roster order: who needs attention first.
 _STATUS_ORDER = ("needs_reconnect", "not_invited", "invited", "opted_out", "connected", "no_account")
@@ -144,9 +155,19 @@ async def _per_user_connector(request: Request, connector_id: str, graph_provide
 
 
 async def _caller(request: Request, graph_provider: IGraphDBProvider) -> dict[str, Any]:
-    user = await get_user_or_503(graph_provider, request.state.user.get("userId"))
-    if not user or not (user.get("id") or user.get("_key")) or not user.get("email"):
-        raise HTTPException(status_code=HttpStatusCode.UNAUTHORIZED.value, detail="Unknown user")
+    """The signed-in caller's graph user. Only a request with no user is a 401: the bearer is already verified."""
+    user_id = request.state.user.get("userId")
+    if not user_id:
+        raise HTTPException(status_code=HttpStatusCode.UNAUTHORIZED.value, detail="Authentication required")
+    user = await get_user_or_503(graph_provider, user_id)
+    if not user:
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="User not found.")
+    if not (user.get("id") or user.get("_key")):
+        logger.error("user_access.caller_malformed user_id=%s", user_id)
+        raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=action_failed("check your access"))
+    if not user.get("email"):
+        # Grants a per-user sync writes go to the user's email.
+        raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail=_NO_EMAIL)
     return user
 
 
@@ -199,10 +220,12 @@ async def list_my_per_user_connectors(
     request: Request, graph_provider: IGraphDBProvider = Depends(get_graph_provider)
 ) -> dict[str, Any]:
     """The organisation's per-user connectors, each with whether the caller has connected. Only names and ids:
-    any member may see that the connector exists, since connecting to it is how they get its content."""
+    any member may see that the connector exists, since connecting to it is how they get its content, unless its
+    access limit keeps them out of it. An admin sees every one, with its ``accessLimit``."""
     org_id = current_org_id()
     user = await _caller(request, graph_provider)
     user_id = str(user.get("userId"))
+    is_admin = is_request_admin(request)
     if not org_id:
         return {"connectors": []}
     config_service = _config_service(request)
@@ -212,6 +235,8 @@ async def list_my_per_user_connectors(
             collection=CollectionNames.APPS.value, edge_collection=CollectionNames.ORG_APP_RELATION.value,
             org_id=org_id, user_id=user_id, scope=ConnectorScope.TEAM.value, limit=200,
             is_admin=True, is_active=True, connector_type_filter=connector_type, raise_on_error=True,
+            # every per-user connector, linked or not; a limited one only to whom its limit admits, all of them to an admin
+            apply_access_limit=not is_admin,
         ))
         for app in documents:
             connector_id = str(app.get("_key") or app.get("id") or "")
@@ -223,7 +248,7 @@ async def list_my_per_user_connectors(
             status = _status(await get_connection(config_service, connector_id, user_id), config)
             invite = await get_invite(config_service, connector_id, user_id)
             out.append({
-                "connectorId": connector_id, "name": app.get("name"), "type": connector_type, **status,
+                "connectorId": connector_id, "name": app.get("name"), "type": connector_type, "accessLimit": app.get("accessLimit"), **status,
                 "invited": invite is not None and invite.send_count > 0,
                 "optedOut": invite is not None and invite.opted_out,
             })
@@ -557,9 +582,15 @@ async def _remove(
     """Credential first: once it is gone no sync can grant the user anything again. A sign-in
     still waiting for its callback goes too, so it cannot connect the user after they left."""
     config_service = _config_service(request)
+    # Read before the grants go: afterwards nothing says which records were this user's.
+    held = await _held_records(graph_provider, connector_id, user_key) if user_key else []
     async with refresh_lock(connector_id, user_id):
         # Marked first: a connection another process writes after this undoes itself (save_connection).
         await mark_removed(config_service, connector_id, user_id, get_epoch_timestamp_in_ms())
+        # Best effort, while the token is still stored; never blocks the disconnect.
+        await revoke_user_connection_grant(
+            config_service, connector_id, await _connection_or_none(config_service, connector_id, user_id), logger,
+        )
         removed = await delete_connection(config_service, connector_id, user_id)
         # Under the lock too: a sign-in waiting for it must find its session gone, not start an exchange.
         removed = removed and await delete_config_confirmed(config_service, sign_in_path(connector_id, user_id))
@@ -570,6 +601,55 @@ async def _remove(
     await _drop_links(config_service, connector_id, user_id)
     if user_key:
         await _withdraw(graph_provider, connector_id, user_key)
+    if held:
+        org_id = str(current_org_id())
+        task = spawn_detached(
+            _delete_records_only_they_held(request.app.container, graph_provider, connector_id, held, org_id),
+            name=f"per-user-disconnect-delete-{connector_id}",
+        )
+        _BACKGROUND.add(task)
+        task.add_done_callback(_BACKGROUND.discard)
+
+
+async def _connection_or_none(config_service: Any, connector_id: str, user_id: str) -> UserConnection | None:  # noqa: ANN401
+    try:
+        return await get_connection(config_service, connector_id, user_id)
+    except Exception:
+        return None
+
+
+async def _held_records(graph_provider: IGraphDBProvider, connector_id: str, user_key: str) -> list[str]:
+    """The records the user holds a direct grant on; none when that cannot be read (the janitor task catches them)."""
+    try:
+        return [str(r["id"]) for r in await graph_provider.get_user_granted_records(connector_id, user_key) if r.get("id")]
+    except Exception:
+        logger.warning("per_user_disconnect_delete connector=%s outcome=read_failed", connector_id, exc_info=True)
+        record_per_user_disconnect_delete(NOTION_CONNECTOR_TYPE, "read_failed", 0)
+        return []
+
+
+async def _delete_records_only_they_held(
+    container: Any, graph_provider: IGraphDBProvider, connector_id: str, held: list[str], org_id: str,  # noqa: ANN401
+) -> None:
+    """Delete the records the leaving user held that nobody else can read now."""
+    with bind(OrgContext(org_id, None, "service", "per_user_disconnect", "-")):
+        try:
+            config_service = container.config_service()
+            switches = await load_switches(config_service, PER_USER_DISCONNECT_DELETE, logger)
+            if not switches["enabled"]:
+                return
+            processor = None
+            if not switches["dryRun"]:
+                processor = await build_processor(logger, await container.data_store(), config_service, org_id)
+            gone = await delete_ungranted_records(
+                graph_provider, processor, connector_id, held, dry_run=switches["dryRun"],
+            )
+            outcome = "dry_run" if switches["dryRun"] else "deleted"
+            logger.info("per_user_disconnect_delete connector=%s records=%d outcome=%s", connector_id, len(gone), outcome)
+            record_per_user_disconnect_delete(NOTION_CONNECTOR_TYPE, outcome, len(gone))
+        except Exception:
+            logger.warning("per_user_disconnect_delete connector=%s outcome=failed", connector_id, exc_info=True)
+            record_per_user_disconnect_delete(NOTION_CONNECTOR_TYPE, "failed", 0)
 
 
 # ==================== Roster and invites (admin) ====================

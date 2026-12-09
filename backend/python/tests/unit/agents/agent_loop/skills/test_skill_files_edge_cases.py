@@ -85,9 +85,7 @@ def _make_legacy(doc: dict[str, Any], files: dict[str, str]) -> None:
 
 
 def _one_org(graph: FakeGraphProvider) -> None:
-    graph.get_all_orgs = AsyncMock(  # type: ignore[attr-defined]
-        side_effect=lambda **kw: [] if kw.get("is_external") else [{"_key": "org-1"}],
-    )
+    graph.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1"}])  # type: ignore[attr-defined]
 
 
 def _named(graph: FakeGraphProvider) -> set[str]:
@@ -723,16 +721,14 @@ class TestMigrationRaces:
         counts = await migrate_all_orgs(graph, MagicMock())
         assert (counts["moved"], counts["failed_org_ids"]) == (2, [])
 
-    async def test_internal_and_external_orgs_are_both_moved_and_one_listed_twice_is_harmless(
+    async def test_every_listed_org_is_moved(  # external organizations own no data, so for_each_org never lists them
         self, skill_blobs: InMemorySkillResourceBlobs,
     ) -> None:
         graph = FakeGraphProvider()
         for org in ("org-1", "org-2"):
             await GraphSkillStore(graph, org, "user-1").create_skill(_NAME, _SKILL_MD)
             _make_legacy(graph._col(_SKILLS)[f"{org}_{_NAME}"], {"run.py": org})
-        graph.get_all_orgs = AsyncMock(  # type: ignore[attr-defined]
-            side_effect=lambda **kw: [{"_key": "org-1"}, {"_key": "org-2"}] if kw.get("is_external") else [{"_key": "org-1"}],
-        )
+        graph.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1"}, {"_key": "org-2"}])  # type: ignore[attr-defined]
 
         counts = await migrate_all_orgs(graph, MagicMock())
         assert (counts["moved"], counts["failed_org_ids"]) == (2, [])

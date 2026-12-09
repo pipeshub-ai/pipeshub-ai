@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger } from '@/app/componen
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
 import { ConnectorsApi } from '../../api';
 import type { ProcessedError } from '@/lib/api/api-error';
+import { serverReason } from '../../utils/failure-messages';
 import type { ConnectorInstance, PermissionFilter, PermissionFilterMode, PermissionStatus } from '../../types';
 
 const MAX_WARNINGS = 5;
@@ -78,6 +79,8 @@ export function PermissionFreshness({
   const [showAll, setShowAll] = useState(false);
   const [savingMode, setSavingMode] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
+  /** The server's reason and reference for a failed change; the call is quiet, so it is read only here. */
+  const [saveDetail, setSaveDetail] = useState('');
   /** The blockers of a refused change (409), worded instead of the generic failure. */
   const [refused, setRefused] = useState<PermissionFilter['blockers'] | null>(null);
   const [saved, setSaved] = useState(false);
@@ -93,6 +96,7 @@ export function PermissionFreshness({
   const chooseMode = async (mode: PermissionFilterMode) => {
     setSavingMode(true);
     setSaveFailed(false);
+    setSaveDetail('');
     setRefused(null);
     setSaved(false);
     try {
@@ -103,6 +107,7 @@ export function PermissionFreshness({
       const body = ((e as ProcessedError)?.originalError as { response?: { data?: { blockers?: unknown } } } | undefined)?.response?.data;
       const blockers = (e as ProcessedError)?.statusCode === 409 && Array.isArray(body?.blockers) ? (body.blockers as PermissionFilter['blockers']) : null;
       setRefused(blockers && blockers.length ? blockers : null);
+      setSaveDetail(blockers && blockers.length ? '' : serverReason(e));
       setSaveFailed(true);
       void mutate();      // the stored mode may differ from what the card showed
     } finally {
@@ -115,9 +120,14 @@ export function PermissionFreshness({
       return <Text size="2" role="status" style={{ color: 'var(--gray-11)' }}>{k('loading')}</Text>;
     }
     if (error || !data) {
+      // The read is quiet, so the reason the server gave is shown with the card's own sentence.
+      const detail = error ? serverReason(error) : '';
       return (
         <Flex align="center" gap="3" wrap="wrap" role="alert">
-          <Text size="2" color="red">{k('loadError')}</Text>
+          <Flex direction="column" gap="1">
+            <Text size="2" color="red">{k('loadError')}</Text>
+            {detail && <Text size="2" color="red">{detail}</Text>}
+          </Flex>
           <Button size="2" variant="soft" style={{ minHeight: 44 }} onClick={() => void mutate()}>
             {k('retry')}
           </Button>
@@ -145,7 +155,7 @@ export function PermissionFreshness({
               : k('reachUnknown', { connector: instance.name })}
           </Text>
           {onSyncNow && (
-            <Button size="2" variant="soft" style={{ minHeight: 44 }} onClick={onSyncNow} disabled={syncBusy} aria-busy={syncBusy}>
+            <Button size="1" variant="soft" className="touch-hit" style={{ cursor: syncBusy ? 'default' : 'pointer' }} onClick={onSyncNow} disabled={syncBusy} aria-busy={syncBusy}>
               {k('syncNow')}
             </Button>
           )}
@@ -198,7 +208,12 @@ export function PermissionFreshness({
                 <Flex direction="column" gap="1" role="alert">
                   {refused
                     ? refused.map((code) => <Text size="2" color="red" key={code}>{k(`filter.blocker.${code}`)}</Text>)
-                    : <Text size="2" color="red">{k('filter.saveError')}</Text>}
+                    : (
+                      <>
+                        <Text size="2" color="red">{k('filter.saveError')}</Text>
+                        {saveDetail && <Text size="2" color="red">{saveDetail}</Text>}
+                      </>
+                    )}
                 </Flex>
               )}
             </Flex>

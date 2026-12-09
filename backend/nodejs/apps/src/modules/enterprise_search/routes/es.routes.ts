@@ -55,6 +55,7 @@ import {
   archiveConversation,
   archiveSearch,
   deleteConversationByIdWith,
+  purgeTemporaryConversation,
   deleteSearchById,
   deleteSearchHistory,
   getAllConversations,
@@ -76,6 +77,9 @@ import {
   updateFeedbackWith,
   updateTitle,
   streamChat,
+  CHAT_ATTACHMENT_FIELDS_BYTES,
+  CHAT_ATTACHMENT_MAX_REQUEST_BYTES,
+  CHAT_ATTACHMENT_UPLOAD_MAX_BYTES,
   uploadChatAttachments,
   uploadChatAttachmentsInternal,
   deleteChatAttachment,
@@ -90,6 +94,8 @@ import {
   createAgent,
   getAgent,
   deleteAgent,
+  deleteAgentChatsInternal,
+  conversationsExistInternal,
   updateAgent,
   agentVersions,
   listAgents,
@@ -116,6 +122,7 @@ import {
   forkArtifactCopier,
   unshareAgentConversation,
 } from '../controller/es_controller';
+import { isTemporaryConversation } from '../utils/temporary-chat';
 import {
   deleteArtifactById,
   deleteConversationArtifacts,
@@ -134,6 +141,8 @@ import {
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
 import {
   conversationIdParamsSchema,
+  conversationsExistSchema,
+  agentChatsSoftDeleteSchema,
   enterpriseSearchCreateSchema,
   slackStreamCreateSchema,
   slackAddMessageStreamSchema,
@@ -207,9 +216,11 @@ import {
   forkAgentConversationParamsSchema,
   agentConversationShareParamsSchema,
   agentConversationUnshareParamsSchema,
+  carriedAttachmentsSchema,
 } from '../validators/es_validators';
 import { AppConfig, loadAppConfig } from '../../tokens_manager/config/config';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
+import { carriedAttachments } from '../lifecycle/carried-attachments';
 import {
   AuthenticatedServiceRequest,
   AuthenticatedUserRequest,
@@ -250,9 +261,6 @@ import { pipeshubPromptCommands } from '../../agent-harness/application/pipeshub
 import type { SessionWorkspaceService } from '../../agent-harness/application/session-workspace-service';
 import { AGENT_HARNESS_SESSION_WORKSPACES } from '../../agent-harness/binders/tokens';
 import { rejectClientConversationHistory } from '../utils/client-history-guard';
-
-/** Max bytes per file for chat attachment uploads (PDF/JPEG/PNG). Aligned with frontend, Slack, and Python. */
-const CHAT_ATTACHMENT_UPLOAD_MAX_BYTES = 5 * 1024 * 1024;
 
 /** `/review` and `/init`, PipesHub's own prompt commands (SLASH2), expanded before SLASH1's user commands. */
 const pipeshubCommandsOf = (
@@ -300,11 +308,17 @@ export function createConversationalRouter(container: Container): Router {
   const chatPdfUpload = createMulter({
     storage: multer.memoryStorage(),
     limits: { fileSize: CHAT_ATTACHMENT_UPLOAD_MAX_BYTES, files: 10 },
+    // A file may be a 25 MiB deck, but one upload carries what the query service takes in all.
+    maxRequestBytes:
+      CHAT_ATTACHMENT_MAX_REQUEST_BYTES + CHAT_ATTACHMENT_FIELDS_BYTES,
   });
 
   const internalAttachmentUpload = createMulter({
     storage: multer.memoryStorage(),
     limits: { fileSize: CHAT_ATTACHMENT_UPLOAD_MAX_BYTES, files: 10 },
+    // A file may be a 25 MiB deck, but one upload carries what the query service takes in all.
+    maxRequestBytes:
+      CHAT_ATTACHMENT_MAX_REQUEST_BYTES + CHAT_ATTACHMENT_FIELDS_BYTES,
   });
   const turnRoleGuard = refuseNonOwnerTurns(createSessionRoles());
   // R38AUTHZ-FU-2: a collaborator the org lets send turns reaches the harness, which admits their turn as them; one
@@ -333,6 +347,7 @@ export function createConversationalRouter(container: Container): Router {
   const chatTurn = createChatTurnMiddleware(container, {
     kind: 'chat',
     surface: webSurface,
+    legacyOnly: isTemporaryConversation,
   });
   // A /command becomes the turn's text before validation and routing (SLASH1).
   const chatCommand = expandChatCommand(
@@ -342,6 +357,7 @@ export function createConversationalRouter(container: Container): Router {
   const chatRegenerate = createChatTurnMiddleware(container, {
     kind: 'chat',
     surface: webSurface,
+    legacyOnly: isTemporaryConversation,
     turn: 'regenerate',
   });
   // A run id naming a running durable turn stops it; any other is today's cancel (LAT2).
@@ -424,11 +440,28 @@ export function createConversationalRouter(container: Container): Router {
   );
 
   router.post(
+    '/internal/exists',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
+    ValidationMiddleware.validate(conversationsExistSchema),
+    conversationsExistInternal,
+  );
+
+  router.post(
     '/internal/attachments/upload',
     authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_CREATE),
     internalAttachmentUpload.array('files'),
     ValidationMiddleware.validate(attachmentUploadSchema),
     uploadChatAttachmentsInternal(appConfig),
+  );
+
+  // The connectors service's abandoned-upload sweep: which of the org's chat uploads a message carries.
+  router.post(
+    '/internal/attachments/carried',
+    authMiddleware.scopedTokenValidator(
+      TokenScopes.CONVERSATION_ATTACHMENT_REFS,
+    ),
+    ValidationMiddleware.validate(carriedAttachmentsSchema),
+    carriedAttachments,
   );
 
   /**
@@ -645,6 +678,21 @@ export function createConversationalRouter(container: Container): Router {
         sessionRunStopper(container),
       ),
     ),
+  );
+
+  /**
+   * @route DELETE /api/v1/conversations/:conversationId/temporary
+   * @desc Hard-delete a temporary chat, its messages, citations, artifacts and chat attachments
+   */
+  router.delete(
+    '/:conversationId/temporary',
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- used as a method reference by every route in this file
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.CONVERSATION_WRITE),
+    ValidationMiddleware.validate(conversationIdParamsSchema),
+    // Reading is enough to reach the chat; the handler removes only the caller's own temporary chat.
+    guards.authorize('read', 'chat'),
+    purgeTemporaryConversation(appConfig),
   );
 
   /**
@@ -1181,6 +1229,9 @@ export function createAgentConversationalRouter(container: Container): Router {
   const agentAttachmentUpload = createMulter({
     storage: multer.memoryStorage(),
     limits: { fileSize: CHAT_ATTACHMENT_UPLOAD_MAX_BYTES, files: 10 },
+    // A file may be a 25 MiB deck, but one upload carries what the query service takes in all.
+    maxRequestBytes:
+      CHAT_ATTACHMENT_MAX_REQUEST_BYTES + CHAT_ATTACHMENT_FIELDS_BYTES,
   });
   const turnRoleGuard = refuseNonOwnerTurns(createSessionRoles());
   const legacyAgentTurn = legacyTurnMetrics('agent', prometheusChatPathMetrics);
@@ -1345,6 +1396,13 @@ export function createAgentConversationalRouter(container: Container): Router {
     agentAttachmentUpload.array('files'),
     ValidationMiddleware.validate(agentAttachmentUploadSchema),
     uploadChatAttachmentsInternal(appConfig, keyValueStoreService),
+  );
+
+  router.post(
+    '/:agentKey/conversations/internal/soft-delete',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
+    ValidationMiddleware.validate(agentChatsSoftDeleteSchema),
+    deleteAgentChatsInternal(keyValueStoreService),
   );
 
   router.post(

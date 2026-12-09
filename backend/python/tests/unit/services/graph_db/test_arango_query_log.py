@@ -11,7 +11,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.connectors.sources.localKB.push.retry import is_attempt_lost
-from app.exceptions.graph_db_exceptions import GraphQueryError
+from app.exceptions.graph_db_exceptions import GraphQueryError, GraphUnavailableError
+from app.exceptions.indexing_exceptions import DocumentProcessingError
 from app.services.graph_db.arango import arango_http_client as ahc
 from app.services.graph_db.arango.arango_http_client import (
     ArangoHTTPClient,
@@ -21,6 +22,7 @@ from app.services.graph_db.arango.arango_http_client import (
 from app.utils import db_query_log as dql
 from app.utils import error_class as EC
 from app.utils.logger import log_record_fields
+from tests.support.raised import raised_from
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -272,6 +274,25 @@ class TestGetDocument:
         EC.log_failure(logging.getLogger("test.arango_query_log"), "sync_run.end", raised.value)
         (line,) = records
         assert line.levelno == logging.WARNING and "ArangoDB answered 503" in line.error_message
+
+    @pytest.mark.parametrize(("status", "retried"), [(502, True), (503, True), (504, True), (500, False), (505, False), (507, False), (401, False), (404, False)])
+    async def test_only_a_server_that_cannot_serve_now_is_an_outage(self, capture, status: int, retried: bool) -> None:
+        """The record read of every indexing run: a 502/503/504 is retried when the processor wraps it; any other answer
+        is our query or our deployment and stays a plain GraphQueryError, which the wrapper keeps terminal."""
+        from app.services.messaging.error_classifier import (
+            MessageErrorClassifier,
+            MessageErrorType,
+        )
+
+        client = _client(capture[0])
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=_session(get=Resp(status, "x"))):
+            with pytest.raises(GraphQueryError, match=f"ArangoDB answered {status}") as raised:
+                await client.get_document("records", "k", raise_on_error=True)
+        assert isinstance(raised.value, GraphUnavailableError) is retried
+        assert raised.value.__cause__ is None  # still not chained: the push retry walks causes
+        wrapped = raised_from(DocumentProcessingError("Failed to process document"), raised.value)
+        expected = MessageErrorType.TRANSIENT if retried else MessageErrorType.TERMINAL
+        assert MessageErrorClassifier.classify_by_exception(wrapped) == expected
 
     async def test_missing_collection_is_recorded_but_still_none(self, capture) -> None:
         logger, records = capture

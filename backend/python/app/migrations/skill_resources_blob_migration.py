@@ -84,7 +84,7 @@ async def migrate_all_orgs(
         for key, value in counts.items():
             totals[key] += value
 
-    failed = await for_each_org(graph, MIGRATION_JOB, work, logger, raise_on_error=True, external=True)
+    failed = await for_each_org(graph, MIGRATION_JOB, work, logger, raise_on_error=True)
     totals["failed_org_ids"] = failed
     return totals
 

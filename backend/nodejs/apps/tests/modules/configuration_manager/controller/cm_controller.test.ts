@@ -11,6 +11,7 @@ import type { AIModelConfiguration } from '../../../../src/modules/configuration
 import type { AppConfig } from '../../../../src/modules/tokens_manager/config/config'
 import * as generateAuthTokenModule from '../../../../src/modules/auth/utils/generateAuthToken'
 import * as s3HealthCheckModule from '../../../../src/modules/storage/utils/s3-health-check.util'
+import * as accessLogModule from '../../../../src/libs/middlewares/access-log.middleware'
 import {
   createStorageConfig,
   getStorageConfig,
@@ -84,6 +85,7 @@ import {
   deleteGoogleWorkspaceCredentials,
   getModelRoles,
   updateModelRoles,
+  getAIModelProviderSchema,
 } from '../../../../src/modules/configuration_manager/controller/cm_controller'
 import { AGENT_HARNESS_LABS_FLAGS } from '../../../../src/modules/configuration_manager/constants/constants'
 import { Org } from '../../../../src/modules/user_management/schema/org.schema'
@@ -439,7 +441,7 @@ describe('ConfigurationManager Controller', () => {
       expect(next.firstCall.args[0].message).to.include('must be provided together')
     })
 
-    it('should reject S3 config when health check fails', async () => {
+    it('should answer the 400 itself when the S3 health check fails (the error middleware would log the vendor text)', async () => {
       validateS3Stub.resolves({
         success: false,
         checks: [
@@ -447,6 +449,7 @@ describe('ConfigurationManager Controller', () => {
           { capability: 'upload', passed: false, error: 'AccessDenied' },
         ],
       })
+      const markSpy = sinon.spy(accessLogModule, 'markRequestError')
 
       const kvs = createMockKeyValueStore()
       const handler = createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)
@@ -458,6 +461,7 @@ describe('ConfigurationManager Controller', () => {
           s3Region: 'us-east-1',
           s3BucketName: 'my-bucket',
         },
+        context: { requestId: 'req-am24' },
       })
       const res = createMockResponse()
       const next = createMockNext()
@@ -465,8 +469,15 @@ describe('ConfigurationManager Controller', () => {
       await handler(req, res, next)
 
       expect(kvs.set.called).to.be.false
-      expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args[0].message).to.include('S3 health check failed')
+      expect(next.called).to.be.false
+      expect(markSpy.calledOnceWithExactly(res, 'bad_request')).to.be.true
+      expect(res.status.calledOnceWithExactly(400)).to.be.true
+      const body = res.json.firstCall.args[0]
+      expect(body.error.code).to.equal('HTTP_BAD_REQUEST')
+      expect(body.error.requestId).to.equal('req-am24')
+      expect(body.error.message).to.include('S3 health check failed')
+      expect(body.error.message).to.include('upload: AccessDenied')
+      expect(body.error).to.not.have.property('metadata')
     })
 
     it('should call next with BadRequestError for unsupported storage type', async () => {
@@ -1058,6 +1069,26 @@ describe('ConfigurationManager Controller', () => {
       expect(body.agentHarness).to.deep.equal(ORG_OFF)
     })
 
+    it('reports dataExplorer from the server switch alone, with the harness on or off', async () => {
+      const rollout = { decide: sinon.stub(), decideForOrg: sinon.stub().resolves(null) }
+      for (const [harness, explorer, expected] of [
+        [HARNESS_OFF, 'true', true],
+        [HARNESS_OFF, '', false],
+        [{}, 'on', true],
+        [{}, 'false', false],
+      ] as const) {
+        const handler = getEffectivePlatformFeatureFlags(
+          createMockKeyValueStore(),
+          rollout as never,
+          { ...harness, DATA_EXPLORER_ENABLED: explorer },
+          async () => false,
+        )
+        const res = createMockResponse()
+        await handler(createMockRequest(), res, createMockNext())
+        expect(res.json.firstCall.args[0].dataExplorer, `${JSON.stringify(harness)} ${explorer}`).to.equal(expected)
+      }
+    })
+
     // R50-OFF (ADR-OPS-06): with the harness switched off the browser is told nothing of it.
     it('with the harness switched off (the opt-out) answers no harness flag, rollout or surface', async () => {
       const decideForOrg = sinon.stub().resolves({ useHarness: true, reason: 'enabled', resumeInFlightRuns: true })
@@ -1218,6 +1249,26 @@ describe('ConfigurationManager Controller', () => {
       expect(scopeFlag.hidden).to.not.equal(true)
     })
 
+    it('should list the knowledge graph flags in Labs: tools and people and companies on', async () => {
+      const handler = getAvailablePlatformFeatureFlags()
+      const req = createMockRequest()
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await handler(req, res, next)
+
+      const flags = res.json.firstCall.args[0].flags
+      const tools = flags.find((f: any) => f.key === 'KNOWLEDGE_GRAPH_TOOLS')
+      const people = flags.find((f: any) => f.key === 'KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES')
+      const query = flags.find((f: any) => f.key === 'KNOWLEDGE_GRAPH_RECORD_QUERY')
+      expect(tools?.defaultEnabled).to.equal(true)
+      expect(people?.defaultEnabled).to.equal(true)
+      expect(query?.defaultEnabled).to.equal(false)
+      expect(tools?.advanced).to.equal(true)
+      expect(people?.advanced).to.equal(true)
+      expect(query?.advanced).to.equal(true)
+    })
+
     it('should not include hidden flags (e.g. ENABLE_BETA_CONNECTORS)', async () => {
       const handler = getAvailablePlatformFeatureFlags()
       const req = createMockRequest()
@@ -1300,6 +1351,21 @@ describe('ConfigurationManager Controller', () => {
 
       expect(res.status.calledWith(200)).to.be.true
       expect(res.json.firstCall.args[0].featureFlags.ENABLE_USER_CONTEXT).to.equal(true)
+    })
+
+    it('should return the knowledge graph flags at their defaults when the store has no entry', async () => {
+      const kvs = createMockKeyValueStore()
+      const handler = getEffectivePlatformFeatureFlags(kvs)
+      const req = createMockRequest()
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await handler(req, res, next)
+
+      const flags = res.json.firstCall.args[0].featureFlags
+      expect(flags.KNOWLEDGE_GRAPH_TOOLS).to.equal(true)
+      expect(flags.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES).to.equal(true)
+      expect(flags.KNOWLEDGE_GRAPH_RECORD_QUERY).to.equal(false)
     })
 
     it('should default ENABLE_KH_SCOPE_LISTING to false when the store has no entry', async () => {
@@ -5664,6 +5730,7 @@ describe('ConfigurationManager Controller', () => {
       )
       expect(next.calledOnce).to.be.true
       expect(next.firstCall.args[0].message).to.match(/already connected/)
+      expect(next.firstCall.args[0].statusCode).to.equal(409)
       expect(kvs.compareAndSet.called).to.be.false
     })
 
@@ -5676,6 +5743,7 @@ describe('ConfigurationManager Controller', () => {
         next,
       )
       expect(next.firstCall.args[0].message).to.match(/already connected/)
+      expect(next.firstCall.args[0].statusCode).to.equal(409)
     })
 
     it('rejects updating a bot to another bot\'s credentials', async () => {
@@ -5690,6 +5758,7 @@ describe('ConfigurationManager Controller', () => {
         next,
       )
       expect(next.firstCall.args[0].message).to.match(/already connected/)
+      expect(next.firstCall.args[0].statusCode).to.equal(409)
     })
 
     it('allows updating a bot with its own unchanged credentials', async () => {
@@ -8232,6 +8301,92 @@ describe('ConfigurationManager Controller', () => {
       })
     }
 
+    for (const [modelType, route] of [['llm', 'llm-health-check'], ['embedding', 'embedding-health-check']] as const) {
+      // The statuses the AI service really answers a model check with (health.py): 400 for a refusal, 502 for a provider
+      // fault, 504 for a timeout; llm adds 422 and 503 from the service's own validation and breaker.
+      const statuses = modelType === 'llm' ? [[400, 400], [422, 400], [502, 502], [503, 503], [504, 504]] : [[400, 400], [502, 502], [504, 504]]
+      for (const [pythonStatus, expected] of statuses as [number, number][]) {
+        it(`passes the AI service's ${pythonStatus} reason through for ${modelType} as a ${expected}`, async () => {
+          const reason = 'The gateway refused the test call because its usage limit has been reached. Gateway said: "budget exceeded: 100.0048 >= 100.0000 dollars"'
+          stubAiService((uri) =>
+            uri.endsWith(`/${route}`)
+              ? { statusCode: pythonStatus, data: { status: 'error', message: reason, details: { reason: 'budget exceeded' } } }
+              : { statusCode: 200, data: { status: 'healthy' } },
+          )
+          const handler = createAIModelsConfig(createMockKeyValueStore(), createMockEventService(), appConfig)
+          const next = createMockNext()
+          const config = { provider: 'openAICompatible', configuration: { model: 'm', apiKey: 'k' } }
+
+          await handler(createMockRequest({ body: { [modelType]: [config] } }), createMockResponse(), next)
+
+          const error = next.firstCall.args[0]
+          expect(error.statusCode).to.equal(expected)
+          expect(error.message).to.equal(reason)
+        })
+      }
+    }
+
+    for (const [modelType, route] of [['llm', 'llm-health-check'], ['embedding', 'embedding-health-check']] as const) {
+      // The AI service's own authentication failing is a fault of ours: a 401 or 403 must reach the browser as neither
+      // (it would read as the admin's session ending) and must not show the service's text as the admin's problem.
+      for (const authStatus of [401, 403] as const) {
+        it(`never passes the AI service's own ${authStatus} to the browser as an auth error (${modelType})`, async () => {
+          stubAiService((uri) =>
+            uri.endsWith(`/${route}`)
+              ? { statusCode: authStatus, data: { detail: 'Not authenticated' } }
+              : { statusCode: 200, data: { status: 'healthy' } },
+          )
+          const handler = createAIModelsConfig(createMockKeyValueStore(), createMockEventService(), appConfig)
+          const next = createMockNext()
+          const config = { provider: 'openai', configuration: { model: 'm', apiKey: 'k' } }
+
+          await handler(createMockRequest({ body: { [modelType]: [config] } }), createMockResponse(), next)
+
+          const error = next.firstCall.args[0]
+          expect(error.statusCode).to.equal(500)
+          expect(error.message).to.not.include('Not authenticated')
+        })
+      }
+
+      for (const proxyStatus of [502, 503, 504] as const) {
+        it(`does not show a proxy's ${proxyStatus} page as the reason (${modelType})`, async () => {
+          stubAiService((uri) =>
+            uri.endsWith(`/${route}`)
+              ? { statusCode: proxyStatus, data: 'upstream connect error or disconnect/reset before headers' }
+              : { statusCode: 200, data: { status: 'healthy' } },
+          )
+          const handler = createAIModelsConfig(createMockKeyValueStore(), createMockEventService(), appConfig)
+          const next = createMockNext()
+          const config = { provider: 'openai', configuration: { model: 'm', apiKey: 'k' } }
+
+          await handler(createMockRequest({ body: { [modelType]: [config] } }), createMockResponse(), next)
+
+          const error = next.firstCall.args[0]
+          expect(error.statusCode).to.equal(500)
+          expect(error.message).to.not.include('upstream connect error')
+        })
+      }
+
+      it(`relays the model check's own error code beside the reason (${modelType})`, async () => {
+        const reason = 'The gateway refused the test call because its usage limit has been reached.'
+        stubAiService((uri) =>
+          uri.endsWith(`/${route}`)
+            ? { statusCode: 400, data: { status: 'error', message: reason, details: { error_code: 'budget_exceeded', reason: 'budget exceeded' } } }
+            : { statusCode: 200, data: { status: 'healthy' } },
+        )
+        const handler = createAIModelsConfig(createMockKeyValueStore(), createMockEventService(), appConfig)
+        const next = createMockNext()
+        const config = { provider: 'openAICompatible', configuration: { model: 'm', apiKey: 'k' } }
+
+        await handler(createMockRequest({ body: { [modelType]: [config] } }), createMockResponse(), next)
+
+        const error = next.firstCall.args[0]
+        expect(error.message).to.equal(reason)
+        expect(error.metadata?.reasonCode).to.equal('budget_exceeded')
+        expect(error.metadata?.reason).to.equal('budget exceeded')
+      })
+    }
+
     it('does not call the endpoint check when only llm and embedding are saved', async () => {
       stubAiService(() => ({ statusCode: 200, data: { status: 'healthy' } }))
       const handler = createAIModelsConfig(createMockKeyValueStore(), createMockEventService(), appConfig)
@@ -8680,7 +8835,7 @@ describe('ConfigurationManager Controller', () => {
       expect(res.status.calledWith(202)).to.be.true
     })
 
-    it('should relay the embedding server error response when the request fails', async () => {
+    it('should answer the embedding server refusal in the error envelope, keeping its status and words', async () => {
       nock('http://localhost:8002')
         .post('/prepare-model')
         .reply(403, { status: 'error', message: 'Model not allowed' })
@@ -8692,9 +8847,24 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(res.status.calledWith(403)).to.be.true
-      expect(res.json.calledWith(sinon.match({ message: 'Model not allowed' }))).to.be.true
-      expect(next.called).to.be.false
+      expect(res.json.called).to.be.false
+      const error = next.firstCall.args[0]
+      expect(error.statusCode).to.equal(403)
+      expect(error.message).to.equal('Model not allowed')
+    })
+
+    it('should name the fields of a 422 from the embedding server', async () => {
+      nock('http://localhost:8002')
+        .post('/prepare-model')
+        .reply(422, { detail: [{ type: 'missing', loc: ['body', 'model'], msg: 'Field required' }] })
+
+      const next = createMockNext()
+      await prepareEmbeddingModel()(createMockRequest({ body: { model: 'BAAI/bge-m3' } }), createMockResponse(), next)
+
+      const error = next.firstCall.args[0]
+      expect(error.statusCode).to.equal(422)
+      expect(error.message).to.equal('Model: Field required')
+      expect(error.metadata.fieldErrors).to.deep.equal([{ field: 'model', message: 'Field required' }])
     })
 
     it('should call next(error) when the embedding server is unreachable', async () => {
@@ -8711,6 +8881,35 @@ describe('ConfigurationManager Controller', () => {
 
       expect(next.called).to.be.true
       expect(res.status.called).to.be.false
+    })
+  })
+
+  // -----------------------------------------------------------------------
+  // AI model registry proxy: a refusal answers the error envelope
+  // -----------------------------------------------------------------------
+  describe('AI model registry proxy refusals', () => {
+    afterEach(() => {
+      nock.cleanAll()
+    })
+
+    it('answers a 404 from the registry in the error envelope, not the raw body', async () => {
+      nock('http://ai:8000')
+        .get('/api/v1/ai-models/registry/nope/schema')
+        .reply(404, { detail: { message: 'Provider not found.', providerId: 'nope' } })
+
+      const res = createMockResponse()
+      const next = createMockNext()
+      await getAIModelProviderSchema({ aiBackend: 'http://ai:8000' } as any)(
+        createMockRequest({ params: { providerId: 'nope' }, query: {} }),
+        res,
+        next,
+      )
+
+      expect(res.json.called).to.be.false
+      const error = next.firstCall.args[0]
+      expect(error.statusCode).to.equal(404)
+      expect(error.message).to.equal('Provider not found.')
+      expect(error.metadata.relayedDetails).to.deep.equal({ providerId: 'nope' })
     })
   })
 

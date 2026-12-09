@@ -108,6 +108,37 @@ class TestRemoveOrgMcpData:
         assert "/services/mcp/user-instances/org-2/u-zed/zed-own" in store.data
 
 
+class TestUserToolRules:
+    def _with_rules(self) -> FakeConfigService:
+        store = _store()
+        store.data.update({
+            "/services/mcp/user-tool-rules/u-alice/gh": {"rules": {}},
+            "/services/mcp/user-tool-rules/u-alice/other": {"rules": {}},
+            "/services/mcp/user-tool-rules/u-bob/gh": {"rules": {}},
+            "/services/mcp/user-tool-rules/u-bob/bob-own": {"rules": {}},
+        })
+        return store
+
+    async def test_server_delete_removes_every_users_rules_for_it(self, refresh_service: MagicMock) -> None:
+        store = self._with_rules()
+
+        removed = await lifecycle.delete_instance_data(store, _instance("gh"))
+
+        assert "/services/mcp/user-tool-rules/u-alice/gh" in removed
+        assert "/services/mcp/user-tool-rules/u-bob/gh" in removed
+        assert "/services/mcp/user-tool-rules/u-alice/other" in store.data
+        assert "/services/mcp/user-tool-rules/u-bob/bob-own" in store.data
+
+    async def test_user_delete_removes_the_users_rules_only(self, refresh_service: MagicMock) -> None:
+        store = self._with_rules()
+
+        await lifecycle.remove_user_mcp_data(store, "org-1", "u-alice")
+
+        assert not [k for k in store.data if k.startswith("/services/mcp/user-tool-rules/u-alice/")]
+        assert "/services/mcp/user-tool-rules/u-bob/gh" in store.data
+        assert "/services/mcp/user-tool-rules/u-bob/bob-own" in store.data
+
+
 class TestBestEffort:
     async def test_one_failing_delete_does_not_stop_the_rest(self, refresh_service: MagicMock) -> None:
         store = _store()
@@ -162,9 +193,13 @@ class TestDeletionEventsCleanUp:
         graph.get_nodes_by_filters = AsyncMock(return_value=[])
         container = MagicMock()
         container.config_service.return_value = store
+        # The org-deleted handler also disables the org's connectors; none here.
+        graph.get_org_apps = AsyncMock(return_value=[])
         # The org-deleted handler publishes a delayed purge: a real producer's send_event is a coroutine.
         container.messaging_producer = AsyncMock()
-        return EntityEventService(MagicMock(), graph, container)
+        service = EntityEventService(MagicMock(), graph, container)
+        service._unlink_source_accounts = AsyncMock()      # the graph's own step, not what these tests check
+        return service
 
     async def test_user_deleted_removes_their_mcp_data(self, refresh_service: MagicMock) -> None:
         store = _store()

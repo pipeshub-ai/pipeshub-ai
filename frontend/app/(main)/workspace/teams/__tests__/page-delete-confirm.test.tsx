@@ -40,7 +40,9 @@ vi.mock('@/lib/store/user-store', () => ({
   selectIsProfileInitialized: (s: { isProfileInitialized: boolean }) => s.isProfileInitialized,
 }));
 
-vi.mock('@/lib/store/toast-store', () => ({
+// The page's own toasts go to `addToast`; `toastApiFailure` writes to the real store.
+vi.mock('@/lib/store/toast-store', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/store/toast-store')>()),
   useToastStore: (selector: (s: { addToast: typeof addToast }) => unknown) => selector({ addToast }),
 }));
 
@@ -80,6 +82,8 @@ vi.mock('../../components', async (importOriginal) => {
   };
 });
 
+import { AxiosError, AxiosHeaders } from 'axios';
+import { processError } from '@/lib/api/api-error';
 import TeamsPage from '../page';
 
 function renderPage() {
@@ -127,5 +131,32 @@ describe('Teams page — deleting a team from the row menu', () => {
     await waitFor(() =>
       expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ variant: 'success', title: 'Team deleted' })),
     );
+  });
+
+  it("says why the server refused the delete, and keeps the confirmation open", async () => {
+    const { useToastStore } = await vi.importActual<typeof import('@/lib/store/toast-store')>(
+      '@/lib/store/toast-store'
+    );
+    useToastStore.getState().clearAll();
+    const error = new AxiosError('Request failed with status code 403');
+    error.response = {
+      status: 403,
+      statusText: '',
+      data: { error: { code: 'HTTP_FORBIDDEN', message: 'Only a team owner can delete this team', requestId: 'req-7' } },
+      headers: new AxiosHeaders(),
+      config: { headers: new AxiosHeaders() },
+    } as never;
+    deleteTeam.mockRejectedValue(processError(error as AxiosError<never>));
+
+    renderPage();
+    fireEvent.click(await screen.findByText('row:Delete'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete team' }));
+
+    await waitFor(() =>
+      expect(useToastStore.getState().toasts.map((t) => [t.variant, t.title, t.description])).toEqual([
+        ['error', 'Failed to delete team', 'Only a team owner can delete this team. Reference: req-7'],
+      ]),
+    );
+    expect(screen.getByText('Delete team?')).toBeTruthy();
   });
 });

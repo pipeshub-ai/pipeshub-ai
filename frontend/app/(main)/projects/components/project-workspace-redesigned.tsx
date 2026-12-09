@@ -27,6 +27,7 @@ import { useProjectScopeHydration } from '@/chat/hooks/use-project-scope-hydrati
 import { useNewChatComposerScope } from '@/chat/hooks/use-new-chat-composer-scope';
 import { usePendingChatStore } from '@/lib/store/pending-chat-store';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { DeleteProjectDialog, EditProjectDialog, LeaveProjectDialog } from '@/chat/sidebar/dialogs';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { useCanHover } from '@/lib/hooks/use-can-hover';
@@ -227,8 +228,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
       applyServerProject(updated);
       setInstructionsDraft(updated.instructions ?? '');
       setIsEditingInstructions(false);
-    } catch {
-      toast.error(t('chat.projects.workspace.saveInstructionsFailed'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.projects.workspace.saveInstructionsFailed'));
     } finally {
       setIsSavingInstructions(false);
     }
@@ -266,7 +267,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
               : prev,
           );
         },
-        onError: (_error, value) => {
+        onError: (error, value) => {
           const fallback = confirmedScopeRef.current;
           scopeRef.current = fallback;
           setProject((prev) =>
@@ -281,7 +282,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
           const hadConnectorChange =
             JSON.stringify(value.knowledgeScope.apps) !==
             JSON.stringify(fallback?.knowledgeScope.apps);
-          toast.error(
+          toastApiFailure(
+            error,
             hadConnectorChange
               ? t('chat.projects.workspace.updateConnectorsFailed')
               : t('chat.projects.workspace.updateCollectionsFailed', {
@@ -326,10 +328,10 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
           toolsRef.current = updated.tools ?? [];
           applyServerProject(updated);
         },
-        onError: () => {
+        onError: (error) => {
           toolsRef.current = confirmedToolsRef.current;
           setProject((prev) => (prev ? { ...prev, tools: confirmedToolsRef.current } : prev));
-          toast.error(t('chat.projects.workspace.updateToolsFailed'));
+          toastApiFailure(error, t('chat.projects.workspace.updateToolsFailed'));
         },
       }),
     [projectId, setProject, applyServerProject, t],
@@ -354,8 +356,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
         : await ProjectApi.pin(projectId);
       applyServerProject(updated);
       upsertProjectInList({ ...updated, conversationCount: conversationTotal });
-    } catch {
-      toast.error(t('chat.projects.workspace.updatePinFailed'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.projects.workspace.updatePinFailed'));
     } finally {
       setIsMutating(false);
     }
@@ -372,8 +374,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
       applyServerProject(updated);
       bumpProjectsVersion();
       toast.success(wasArchived ? t('chat.projects.restoreSuccess') : t('chat.projects.archiveSuccess'));
-    } catch {
-      toast.error(t('chat.projects.workspace.updateArchiveFailed'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.projects.workspace.updateArchiveFailed'));
     } finally {
       setIsMutating(false);
     }
@@ -397,8 +399,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
       setLeaveOpen(false);
       toast.success(t('chat.projects.leaveDialog.left'));
       router.push('/projects/');
-    } catch {
-      toast.error(t('chat.projects.leaveDialog.failed'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.projects.leaveDialog.failed'));
     } finally {
       setIsLeaving(false);
     }
@@ -419,8 +421,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
       removeProjectFromList(projectId);
       setDeleteDialogOpen(false);
       router.push('/projects/');
-    } catch {
-      toast.error(t('chat.projects.deleteDialog.failed'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.projects.deleteDialog.failed'));
     } finally {
       setIsDeleting(false);
     }
@@ -430,8 +432,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
     try {
       const refreshed = await ProjectApi.get(projectId);
       applyServerProject(refreshed);
-    } catch {
-      toast.error(t('chat.projects.workspace.shareRefreshFailed'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.projects.workspace.shareRefreshFailed'));
     }
   }, [projectId, applyServerProject, t]);
 

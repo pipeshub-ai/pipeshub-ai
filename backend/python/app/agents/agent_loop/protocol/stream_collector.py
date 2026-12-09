@@ -49,6 +49,11 @@ _ERROR_CODE_STATUS: dict[str, int] = {
     "rate_limit": 429,
     "quota_exceeded": 429,
     "budget_exceeded": 429,
+    # The run's own spending limit stopped it (P6.5): like `budget_exceeded`, the caller's limit, not a fault.
+    "budget_exhausted": 429,
+    "budget_insufficient": 429,
+    # A tool action must be reconciled by an admin before the run can go on: retrying cannot help.
+    "needs_reconciliation": 409,
     "model_access_denied": 403,
     "server_error": 502,
     "timeout": 504,
@@ -113,9 +118,16 @@ class StreamOutcome:
 
     def to_response(self) -> JSONResponse:
         if self.completion is not None:
-            if self.events:
-                return JSONResponse(content={**self.completion, "events": list(self.events)})
-            return JSONResponse(content=self.completion)
+            content = {**self.completion, "events": list(self.events)} if self.events else self.completion
+            code = self.completion.get("errorCode")
+            if self.completion.get("answerMatchType") == "Error" and isinstance(code, str):
+                # The run ended on an error answer: its status says so, and the whole answer goes back so Node saves
+                # it as the stream path does (parts, tool names, provenance). `code`/`message` as `_error_response`.
+                return JSONResponse(
+                    status_code=_status_for_error({}, code),
+                    content={**content, "code": code, "message": self.completion.get("answer")},
+                )
+            return JSONResponse(content=content)
         if self.error is not None:
             return _error_response(self.error)
         return _error_response({"message": NO_RESPONSE_MESSAGE, "code": "no_response"})
@@ -144,6 +156,11 @@ def _status_for_error(error: dict[str, Any], code: str | None) -> int:
     explicit = error.get("status_code")
     if isinstance(explicit, int) and 400 <= explicit <= 599:
         return explicit
+    return error_status(code)
+
+
+def error_status(code: str | None) -> int:
+    """The HTTP status for a chat error code: the reader's to fix below 500, else ours (500 for a code not listed)."""
     return _ERROR_CODE_STATUS.get(code or "", _DEFAULT_ERROR_STATUS)
 
 

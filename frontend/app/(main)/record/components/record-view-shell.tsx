@@ -20,6 +20,7 @@ import { resolveWebUrl } from '@/app/components/file-preview/resolve-web-url';
 import { withCurrentOrgId } from '@/lib/navigation';
 import type { PaginationControls } from '@/app/components/file-preview/types';
 import { KnowledgeBaseApi } from '@/app/(main)/knowledge-base/api';
+import { refusalMessage } from '@/lib/api/api-error';
 import { selectRecordPreviewCacheEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { openRecordRange, shouldOpenByRange, type RecordRangeTransport } from '@/lib/record-content/pdf-range-transport';
 import { openRecordContent, PartyLeftError, SessionEndedError, type Pending, type RecordLease, type Variant, type Grant } from '@/lib/record-content';
@@ -30,6 +31,8 @@ import {
   requiresForceReindexConfirmation,
 } from '@/app/(main)/knowledge-base/utils/reindex-label';
 import { toast } from '@/lib/store/toast-store';
+import { isProcessedError } from '@/lib/api/api-error';
+import { asSentence, describeFailure } from '@/lib/api/error-description';
 import { NoAccessPage } from '@/app/components/feedback';
 import type { RecordDetailsResponse } from '@/app/(main)/knowledge-base/types';
 import { DeleteConfirmationDialog } from '@/app/(main)/knowledge-base/components/dialogs/delete-confirmation-dialog';
@@ -53,13 +56,13 @@ function isStreamableRecordType(recordType: string): boolean {
   return recordType === 'FILE' || recordType === 'ARTIFACT';
 }
 
+/**
+ * What failed, then why in the server's words (with its reference) when it wrote them for a reader.
+ * Our own code's error text ("Cannot read properties of undefined", "Session ended") is never shown.
+ */
 function getErrorMessage(e: unknown, fallback: string): string {
-  if (e instanceof Error && e.message.trim()) return e.message.trim();
-  if (e && typeof e === 'object' && 'message' in e) {
-    const msg = (e as { message?: unknown }).message;
-    if (typeof msg === 'string' && msg.trim()) return msg.trim();
-  }
-  return fallback;
+  const reason = isProcessedError(e) ? describeFailure(e) : '';
+  return reason ? `${asSentence(fallback)} ${reason}` : fallback;
 }
 
 /** Returns a Material icon name matching the record type. */
@@ -374,7 +377,8 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
         await el.requestFullscreen();
       }
     } catch {
-      /* ignore */
+      // eslint-disable-next-line api-errors/no-toast-without-error -- the browser refused fullscreen, not an API call
+      toast.error(t('recordView.fullscreenBlocked'));
     }
   };
 
@@ -440,7 +444,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
       await toast.promise(force ? KnowledgeBaseApi.reindexItem(recordId, 0, undefined, true) : KnowledgeBaseApi.reindexItem(recordId), {
         loading: t('recordView.reindexLoading'),
         success: t('recordView.reindexSuccess'),
-        error: t('recordView.reindexError'),
+        error: (err) => refusalMessage(err) ?? t('recordView.reindexError'),
       });
       const updated = await KnowledgeBaseApi.getRecordDetails(recordId);
       setRecordDetails(updated);

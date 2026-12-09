@@ -544,6 +544,17 @@ class TestEnrichedLookupOutput:
         assert "Web URL" in text
         assert "* Status" in text
 
+    def test_a_hidden_link_is_not_carried_on_the_match(self) -> None:
+        from app.agents.actions.knowledge_graph.resolver import _record_to_match
+
+        rec = _mock_record("r1", "PA-1787 issue")
+        rec.hide_weburl = True
+
+        match = _record_to_match(rec, "PA-1787")
+
+        assert match is not None and match.web_url is None
+        assert "example.com/items/r1" not in match.context_block
+
     @pytest.mark.asyncio
     async def test_next_hint_present_after_match(self):
         """Same self-teaching `Next:` pattern navigate() already uses."""

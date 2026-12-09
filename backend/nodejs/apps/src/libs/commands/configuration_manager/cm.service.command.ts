@@ -19,7 +19,7 @@ export interface ConfigurationManagerResponse {
 }
 
 export class ConfigurationManagerServiceCommand extends BaseCommand<ConfigurationManagerResponse> {
-  private method: HttpMethod;
+  protected readonly method: HttpMethod;
   private body?: any;
 
   constructor(options: ConfigurationManagerCommandOptions) {

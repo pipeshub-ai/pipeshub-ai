@@ -1242,10 +1242,12 @@ class TestKnowledgeSearchRoutes:
     async def test_the_entity_routes_bind_the_limit_into_the_state_they_search_with(self, limit: dict | None) -> None:
         from app.api.routes import knowledge_search as ks
         from app.core.org_context import OrgContext, bind
+        from app.services.featureflag.platform_settings import KnowledgeGraphFlags
 
+        off = KnowledgeGraphFlags(tools=False, people_and_companies=False, named_entities=False)
         with bind(OrgContext("org-1", "user-1", "user", "jwt", "req-1")), \
              patch("app.api.routes.chatbot.load_entity_vector_store", AsyncMock(return_value=MagicMock())), \
-             patch.object(ks, "is_named_entity_extraction_enabled", AsyncMock(return_value=False)):
+             patch("app.agents.agent_loop.knowledge_graph_policy.knowledge_graph_flags", AsyncMock(return_value=off)):
             state = await ks._entity_state(_request(limit), _graph())
         filters = state["filters"]
         if limit is None:

@@ -32,14 +32,21 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 )
 from app.connectors.sources.localKB.handlers.kb_service import (
     FOLDER_DEPTH_LIMIT_REASON,
+    FOLDER_NAME_DOT_REASON,
+    UPLOAD_PATH_SEGMENT_REASON,
     KnowledgeBaseService,
     folder_levels_in_path,
+    is_dot_folder_name,
+    upload_path_has_invalid_segment,
 )
 from app.exceptions.graph_db_exceptions import GraphQueryError
 from app.models.entities import FileRecord, SourcePerson
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.utils import KB_MAX_FOLDER_DEPTH
-from app.services.graph_db.interface.graph_db_provider import MoveDestinationMissing
+from app.services.graph_db.interface.graph_db_provider import (
+    IGraphDBProvider,
+    MoveDestinationMissing,
+)
 from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
 
 
@@ -1031,7 +1038,7 @@ class TestDeleteKBStorageCleanup:
     @pytest.mark.asyncio
     async def test_a_completed_release_clears_its_intent(self, service, mock_config_service):
         helper = self._helper()
-        mock_config_service.list_keys_in_directory = AsyncMock(side_effect=lambda prefix: [f"{prefix}r"])
+        mock_config_service.list_keys_in_directory = AsyncMock(side_effect=lambda prefix: [f"{prefix}r"] if "/pending/" in prefix else [])
         mock_config_service.get_config = AsyncMock(side_effect=lambda key, *_a, **_k: {"orgId": "org1", "connectorId": "kb1", "requestedAt": 1} if "/pending/org1/" in key else None)
 
         await self._cleanup(service, helper)
@@ -1489,7 +1496,7 @@ class TestRecordEditContext:
         _, refusal = await service._record_edit_context("user1", "rec1")
 
         assert (refusal or {}).get("code") == code
-        service.graph_provider.get_user_kb_permission.assert_awaited_once_with("kb1", "uk1")
+        service.graph_provider.get_user_kb_permission.assert_awaited_once_with("kb1", "uk1", org_id="org1")
 
     @pytest.mark.asyncio
     async def test_a_record_outside_any_collection_is_not_found(self, service):
@@ -2005,7 +2012,7 @@ class TestCreateKbPermissions:
 
         assert result == failure
         assert service.graph_provider.create_kb_permissions.await_args.kwargs["user_ids"] == ["gk_u2"]
-        notified.assert_awaited_once_with("kb1", scope_org=None)  # no org bound in this test: the global bump
+        notified.assert_awaited_once_with("kb1", scope_org="org1")  # the org the package fixture binds, as a request does
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("role", ["ORGANIZER", "COMMENTER", "FILEORGANIZER"])
@@ -3768,6 +3775,149 @@ class TestFolderDepthLimit:
 
         assert result["code"] == 400
         assert result["reason"] == FOLDER_DEPTH_LIMIT_REASON
+
+
+# ===========================================================================
+# Upload path segments ('.'/'..' are not folder names)
+# ===========================================================================
+
+
+class TestUploadPathSegments:
+    @pytest.mark.parametrize("path", [
+        "../../t.txt", "../t.txt", "a/../b.txt", "./t.txt", "a/./b.txt",
+        "a//b.txt", ".", "..", "/leading.txt", "a/", "a/b/",
+        # The gateway trims folder names, so a padded "." or ".." is the same folder.
+        " .. /t.txt", "a/ . /b.txt", "\t..\t/t.txt",
+        # A blank folder is refused by the gateway for create/rename too.
+        " /t.txt", "a/   /b.txt",
+    ])
+    def test_invalid_segment_detected(self, path: str) -> None:
+        assert upload_path_has_invalid_segment(path) is True
+
+    @pytest.mark.parametrize("path", [
+        "", "report.pdf", "docs/report.pdf", "a/b/c.txt",
+        "..txt", ".env", "a/..keep/b.txt", "v1.2/data.csv", ".../x.txt", "..x/.env",
+        "a.b/c.d/e.f", "...", "docs/...",
+        # Encoded or backslashed dots are literal names: nothing decodes or splits them.
+        "%2e%2e/x.txt", "%2E/x.txt", "a\\..\\b.txt",
+    ])
+    def test_legitimate_path_allowed(self, path: str) -> None:
+        assert upload_path_has_invalid_segment(path) is False
+
+    @pytest.mark.parametrize(("name", "is_dot"), [
+        (".", True), ("..", True), (" . ", True), ("\t..\n", True),
+        ("...", False), (".env", False), ("..keep", False), ("a.b", False), ("", False),
+    ])
+    def test_is_dot_folder_name(self, name: str, is_dot: bool) -> None:
+        assert is_dot_folder_name(name) is is_dot
+
+    @staticmethod
+    def _upload(path: str, key: str = "k1") -> dict:
+        return {
+            "filePath": path,
+            "record": _minimal_upload_record_dict(_key=key, id=key, recordName=path.rsplit("/", 1)[-1] or "a.pdf"),
+            "fileRecord": {"name": path.rsplit("/", 1)[-1] or "a.pdf", "mimeType": "application/pdf", "isFile": True},
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["../../t.txt", "docs/../t.txt", " .. /t.txt", "docs//t.txt"])
+    async def test_upload_with_a_bad_segment_creates_nothing(self, service, path: str) -> None:
+        service.graph_provider._validate_upload_context = AsyncMock(return_value={"valid": True})
+
+        result = await service._upload_records(
+            "kb1", "user1", "org1", [self._upload(path)], parent_folder_id=None, granted_documents=_ANY_GRANT
+        )
+
+        assert result == {"success": False, "code": 400, "reason": UPLOAD_PATH_SEGMENT_REASON}
+        service.processor_for_kb.return_value.on_new_records.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_upload_rejected_if_any_file_has_a_bad_segment(self, service) -> None:
+        service.graph_provider._validate_upload_context = AsyncMock(return_value={"valid": True})
+
+        result = await service._upload_records(
+            "kb1", "user1", "org1",
+            [self._upload("docs/ok.txt", "k1"), self._upload("docs/../evil.txt", "k2")],
+            parent_folder_id=None, granted_documents=_ANY_GRANT,
+        )
+
+        assert result["code"] == 400
+        assert result["reason"] == UPLOAD_PATH_SEGMENT_REASON
+        service.processor_for_kb.return_value.on_new_records.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_upload_with_dotted_folder_names_still_creates_them(self, service, mock_config_service) -> None:
+        """Real names with dots ("...", "a.b", "..keep") are folders like any other."""
+        mock_config_service.get_config = AsyncMock(return_value={"storage": {"endpoint": "http://storage:3001"}})
+        gp = service.graph_provider
+        gp._validate_upload_context = AsyncMock(return_value={"valid": True, "upload_target": "kb_root"})
+        gp._analyze_upload_structure = lambda files, validation: IGraphDBProvider._analyze_upload_structure(
+            gp, files, validation
+        )
+        gp._populate_file_destinations = lambda analysis, folder_map: IGraphDBProvider._populate_file_destinations(
+            gp, analysis, folder_map
+        )
+        gp.find_folder_by_name_in_parent = AsyncMock(return_value=None)
+        gp._fetch_existing_file_names_in_parent = AsyncMock(return_value=set())
+        gp._normalize_name = lambda n: n or ""
+        gp._normalized_name_variants_lower = lambda n: [n.lower()] if n else []
+        gp._generate_upload_message = MagicMock(return_value="uploaded")
+
+        result = await service._upload_records(
+            "kb1", "user1", "org1", [self._upload(".../a.b/..keep/.env")],
+            parent_folder_id=None, granted_documents=_ANY_GRANT,
+        )
+
+        assert result["success"] is True
+        assert result["foldersCreated"] == 3
+        entities = service.processor_for_kb.return_value.on_new_records.await_args[0][0]
+        assert [e.record_name for e, _ in entities] == ["...", "a.b", "..keep", ".env"]
+
+
+class TestFolderNameDotGuard:
+    """The connector refuses "." and ".." folder names itself, as the gateway does."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", [".", "..", " .. "])
+    async def test_create_in_root_refuses_a_dot_name(self, service, name: str) -> None:
+        service.graph_provider._validate_folder_creation = AsyncMock(return_value={"valid": True})
+
+        result = await service.create_folder_in_kb("kb1", name, "user1", "org1")
+
+        assert result == {"success": False, "code": 400, "reason": FOLDER_NAME_DOT_REASON}
+        service.processor_for_kb.return_value.on_new_records.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", [".", "..", " . "])
+    async def test_create_nested_refuses_a_dot_name(self, service, name: str) -> None:
+        service.graph_provider._validate_folder_creation = AsyncMock(return_value={"valid": True})
+
+        result = await service.create_nested_folder("kb1", "parent1", name, "user1", "org1")
+
+        assert result == {"success": False, "code": 400, "reason": FOLDER_NAME_DOT_REASON}
+        service.processor_for_kb.return_value.on_new_records.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", [".", ".."])
+    async def test_rename_refuses_a_dot_name(self, service, name: str) -> None:
+        service._resolve_user_and_kb_access = AsyncMock(return_value=("uk1", "OWNER", None))
+        service.graph_provider.validate_folder_in_kb = AsyncMock(return_value=True)
+
+        result = await service.updateFolder("folder1", "kb1", "user1", name)
+
+        assert result == {"success": False, "code": 400, "reason": FOLDER_NAME_DOT_REASON}
+        service.graph_provider.validate_folder_in_kb.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["...", ".env", "..keep"])
+    async def test_create_accepts_real_dotted_names(self, service, name: str) -> None:
+        service.graph_provider._validate_folder_creation = AsyncMock(return_value={"valid": True})
+        service.graph_provider.find_folder_by_name_in_parent = AsyncMock(return_value=None)
+
+        result = await service.create_folder_in_kb("kb1", name, "user1", "org1")
+
+        assert result["success"] is True
+        assert result["name"] == name
 
 
 # ===========================================================================

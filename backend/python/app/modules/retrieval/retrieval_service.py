@@ -1,5 +1,6 @@
 import asyncio
 import contextvars
+import dataclasses
 import logging
 import math
 import os
@@ -34,6 +35,8 @@ from app.config.constants.arangodb import (
     RecordTypes,
 )
 from app.config.constants.service import config_node_constants
+from app.core.org_context import spawn_in_request
+from app.edition import EXTRA_REQUEST_FILTER_KEYS
 from app.exceptions.fastapi_responses import Status
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.knowledge.service import KnowledgePublications, PublishedMap
@@ -47,10 +50,20 @@ from app.modules.retrieval.entity_filters import (
     EntityFilterResolver,
     EntityFilterUnavailableError,
 )
+from app.modules.retrieval.exact_match import pin_exact_matches
 from app.modules.retrieval.lexical_search import (
     LexicalHit,
     LexicalSearchResult,
     LexicalSearchUnavailableError,
+)
+from app.modules.retrieval.narrowing_chunks import (
+    candidate_virtual_ids,
+    join_flags,
+    merge_chunk_responses,
+)
+from app.modules.retrieval.query_embed_rate import (
+    apply_query_limits,
+    reporting_throttles,
 )
 from app.modules.retrieval.query_embedding_cache import QueryEmbeddingCache
 from app.modules.retrieval.record_cut import (
@@ -74,6 +87,7 @@ from app.modules.retrieval.selection_scope import (
     SelectionNotReadyError,
     SelectionScope,
     SelectionTooLargeError,
+    VectorNarrowing,
     connection_bound_scope,
     connection_sources_of,
     require_membership_ready,
@@ -97,11 +111,13 @@ from app.services.graph_db.interface.graph_db_provider import (
     requested_scope_ids,
 )
 from app.services.llm_gateway.embedding_gateway import EmbeddingGateway
+from app.services.llm_gateway.fleet_breaker import install_secret_bound
 from app.services.model_identity.call_context import narrow_workload
 from app.services.model_identity.workload import Workload
 from app.services.permissions import access_status
 from app.services.permissions.metrics import SERVING_DEGRADED
 from app.services.spend_guard.retry_policy import RetryKind
+from app.services.vector_db.code_scope import summary_only_for_code
 from app.services.vector_db.collection_registry import CollectionRegistry
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
@@ -122,8 +138,9 @@ from app.services.vector_db.sparse_embeddings import SparseEmbedder
 from app.services.vector_db.strategy import ContextAxis, QueryContext
 from app.sources.client.http.exception.exception import VectorDBEmptyError
 from app.utils.aimodels import (
-    embedding_config_hash,
+    embedding_client_key,
     is_local_cpu_embedding_provider,
+    rate_limit_of,
 )
 from app.utils.chat_helpers import (
     GRAPH_BATCH_CHUNK_SIZE,
@@ -155,7 +172,7 @@ from harness_core.knowledge.publications import (
 )
 
 # OPTIMIZATION: User data cache with TTL
-_user_cache: dict[str, tuple] = {}  # {user_id: (user_data, timestamp)}
+_user_cache: dict[tuple[str, str], tuple] = {}  # {(user_id, org_id): (user_data, timestamp)}
 USER_CACHE_TTL = 300  # 5 minutes
 MAX_USER_CACHE_SIZE = 1000  # Max number of users to keep in cache
 
@@ -172,6 +189,25 @@ class _PublicationScope:
 # Applied when a caller passes no limit at all. Matches `search_with_filters`'s
 # own default so the None path and the omitted path retrieve the same amount.
 DEFAULT_SEARCH_LIMIT = 20
+#: Seconds one search may spend running chunked narrowing (the chunks after the first are skipped past it, and the answer says it may be incomplete).
+_NARROWING_REQUEST_SECONDS = 30.0
+
+
+class _ChunkSink(dict):
+    """Receives the edition's chunked narrowing from the first run (``sink["narrowing"] = plan``) and says so, so the caller can put that run under the deadline."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.chunked = asyncio.Event()
+
+    def __setitem__(self, key: Any, value: Any) -> None:  # noqa: ANN401
+        super().__setitem__(key, value)
+        if key == "narrowing" and value is not None:
+            self.chunked.set()
+
+
+#: Most records the one search that fuses the chunks' answers may name (the best of what the chunks found; a chunk's own list is as long).
+_NARROWING_FUSE_CANDIDATES = 5_000
 
 _RETRIEVAL_EMBED_MAX_RETRIES = 3
 # All a hit is read for (`_point_to_result`, `point_record_id`); the membership
@@ -348,6 +384,8 @@ class _QueryPlan:
     # Every connector the viewer is gated into is served and exact (``ServingPlanner.plan_exact``): the filter decides every point, so the first fetch is
     # exactly the limit asked. Meaningless without ``scope_filter``.
     served_exact: bool = False
+    #: An edition's narrowing of the vector filter could not be built in full, so the search ran without it (the access check still decided every hit).
+    narrowing_incomplete: bool = False
 
     def incomplete_notice(self) -> str | None:
         if self.failed_collections:
@@ -533,6 +571,29 @@ def _graph_filters(filter_groups: dict[str, Any] | None) -> dict[str, Any]:
     return filters
 
 
+_ORG_KEYS = frozenset({"orgId", "metadata.orgId"})
+
+
+def _with_narrowing(must: dict[str, Any], narrowing: VectorNarrowing | None) -> dict[str, Any] | None:
+    """``must`` with an edition's narrowing ANDed in as one more condition, so it can only narrow; ``must`` as it is when there is
+    none (or an incomplete one that names no condition). ``incomplete`` only flags the answer: a coarser condition still applies.
+    None when the narrowing leaves nothing to match: no values, a key that could name the org, or a field ``must`` already
+    bounds whose ids it shares none of."""
+    if narrowing is None or (narrowing.incomplete and not (narrowing.key and narrowing.values)):
+        return must
+    if not narrowing.key or narrowing.key in _ORG_KEYS or not narrowing.values:
+        return None
+    ids = list(dict.fromkeys(narrowing.values))
+    if narrowing.key in must:
+        current = must[narrowing.key]
+        current = current if isinstance(current, (list, tuple)) else [current]
+        wanted = set(ids)
+        ids = [i for i in current if i in wanted]
+        if not ids:
+            return None
+    return {**must, narrowing.key: ids}
+
+
 def _narrow_virtual_ids(current: list[str] | None, allowed: list[str]) -> list[str]:
     if not current:
         return allowed
@@ -543,7 +604,7 @@ def _narrow_virtual_ids(current: list[str] | None, allowed: list[str]) -> list[s
 # Filter keys that carry a selection below app level or an allow-list. They
 # keep their case and never reach the permission queries as metadata filters.
 _SELECTION_REQUEST_KEYS = frozenset(
-    (*SELECTION_FILTER_KEYS, *ALLOWED_FILTER_KEYS, SELECTION_APPS_FILTER_KEY)
+    (*SELECTION_FILTER_KEYS, *ALLOWED_FILTER_KEYS, SELECTION_APPS_FILTER_KEY, *EXTRA_REQUEST_FILTER_KEYS)
 )
 
 class QueryEmbeddingRateLimitedError(Exception):
@@ -568,6 +629,9 @@ class RetrievalService:
     # Local models may load or download on first use, so their queries get no deadline.
     # A class default, so an instance built without __init__ (as some tests do) has it too.
     _cached_embedding_is_local = True
+    # What the cached client was built under: whether its config carried a limit, and whether the install secret was bound.
+    _cached_embedding_limited = False
+    _cached_rate_secret_bound = False
     _shadow = None
     _planner = None
 
@@ -733,16 +797,27 @@ class RetrievalService:
                 config_node_constants.AI_MODELS.value, use_cache=use_cache
             )
             embedding_configs = (ai_models or {}).get("embedding")
-            config_hash = embedding_config_hash(embedding_configs)
+            config_hash = embedding_client_key(embedding_configs)
 
             selected_config = (
                 next((c for c in embedding_configs if c.get("isDefault", False)), embedding_configs[0])
                 if embedding_configs
                 else None
             )
+            # Limits are applied in place and never rebuild a client. A failed read (None) leaves the registry alone: only a
+            # successful read without a limit clears one.
+            limited = (
+                apply_query_limits(self.config_service, selected_config)
+                if ai_models is not None and selected_config is not None
+                else False
+            )
             if (
                 self._cached_dense_embeddings is not None
                 and self._cached_embedding_config_hash == config_hash
+                # Rebuilt only when a limit flips the local classification, or when the install secret was bound after
+                # the client was built (its bucket key was made without it).
+                and self._cached_embedding_limited == limited
+                and self._cached_rate_secret_bound == install_secret_bound()
             ):
                 # A pin saved after the client was built binds it from the next query on (MG-15).
                 await require_embeddings_placement(self.config_service, selected_config)
@@ -752,8 +827,11 @@ class RetrievalService:
                 if (
                     self._cached_dense_embeddings is not None
                     and self._cached_embedding_config_hash == config_hash
+                    and self._cached_embedding_limited == limited
+                    and self._cached_rate_secret_bound == install_secret_bound()
                 ):
                     return self._cached_dense_embeddings
+                secret_bound = install_secret_bound()
 
                 if selected_config is None:
                     self.logger.info("No embedding config found; using default embedding model")
@@ -762,14 +840,27 @@ class RetrievalService:
                 else:
                     provider = selected_config["provider"]
                     self.logger.info(f"Using embedding provider: {provider}")
-                    dense_embeddings = await build_embeddings(self.config_service, selected_config)
-                    is_local = is_local_cpu_embedding_provider(
-                        provider, (selected_config.get("configuration") or {}).get("endpoint")
+                    # A client with a limit does not repeat a throttled request inside its SDK: the retry loop
+                    # that resends it reports each 429, so the pause reaches indexing.
+                    dense_embeddings = await build_embeddings(
+                        self.config_service, selected_config, sdk_retries=0 if limited else None
                     )
+                    is_local = is_local_cpu_embedding_provider(
+                        provider,
+                        (selected_config.get("configuration") or {}).get("endpoint"),
+                        rate_limit=rate_limit_of(selected_config.get("configuration")),
+                    )
+
+                if selected_config is not None and install_secret_bound() != secret_bound:
+                    # The secret was bound while the client was being built: the limits above were registered under the key
+                    # made without it, and this query would go out uncounted. Register them under the key it resolves now.
+                    apply_query_limits(self.config_service, selected_config)
 
                 self._cached_dense_embeddings = dense_embeddings
                 self._cached_embedding_config_hash = config_hash
                 self._cached_embedding_is_local = is_local
+                self._cached_embedding_limited = limited
+                self._cached_rate_secret_bound = secret_bound
                 return dense_embeddings
         except (ModelNotAllowedError, LLMUnavailableError):
             # Says why nothing was embedded; folded into ``None`` it would read as "no embedding model".
@@ -863,12 +954,104 @@ class RetrievalService:
         knowledge_search: bool = False,
         time_range: dict[str, int] | None = None,
         caller_user_id: str | None = None,
+        code_vector_scope: str | None = None,
     ) -> dict[str, Any]:
         """Perform semantic search on records the given user may access (graph permission checks).
 
         ``caller_user_id``: whom the search answers when ``user_id`` is not them (a service-account agent
         retrieving as its creator). With knowledge publications on it bounds the creator's scope (D21).
-        """
+
+        ``code_vector_scope``: ``"summary"`` leaves a code file's unit, class and residue points out of this
+        search, so only its record-summary point can match (every other record is searched as before).
+        ``"units"`` or None changes nothing. It only narrows: access is decided as it always was.
+
+        An edition's narrowing whose ids do not fit one query (``VectorNarrowing.chunks``) makes this run the search once per chunk, inside one deadline
+        (``NARROWING_REQUEST_SECONDS``), and merge the answers; each chunk is a full search under the same permission filter."""
+        started = time.monotonic()
+        sink = _ChunkSink()
+        args = (queries, user_id, org_id, filter_groups, limit, virtual_record_ids_from_tool)
+        opts = {"knowledge_search": knowledge_search, "time_range": time_range, "caller_user_id": caller_user_id,
+                "code_vector_scope": code_vector_scope}
+        deadline = started + _NARROWING_REQUEST_SECONDS
+        # The first chunk runs inside the same deadline as the others, but only once the narrowing is known to be chunked (the sink says so):
+        # a search without chunks keeps its own timing.
+        first_run = spawn_in_request(self._search_with_filters_once(*args, **opts, _chunk_sink=sink), name="narrowing-first-chunk")
+        chunked = spawn_in_request(sink.chunked.wait(), name="narrowing-chunked")
+        try:
+            await asyncio.wait({first_run, chunked}, return_when=asyncio.FIRST_COMPLETED)
+            if not first_run.done():
+                await asyncio.wait({first_run}, timeout=max(deadline - time.monotonic(), 0.0))
+        finally:
+            chunked.cancel()
+            if not first_run.done():
+                first_run.cancel()
+                await asyncio.gather(first_run, return_exceptions=True)
+        if first_run.cancelled():
+            # The first chunk did not finish inside the deadline: the search was cut, not empty, and the answer says so.
+            return {**self._create_empty_response(
+                "The search did not finish in time. Please try again.", Status.EMPTY_RESPONSE,
+            ), "narrowingIncomplete": True}
+        first = first_run.result()
+        plan = sink.get("narrowing")
+        if plan is None:
+            return first
+        size = DEFAULT_SEARCH_LIMIT if limit is None else limit
+        answers = [first]
+        cut = False
+        rest = plan.alternatives[1:] if plan.alternatives else [dataclasses.replace(plan, values=chunk, chunks=[]) for chunk in plan.chunks[1:]]
+        for narrowing in rest:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                cut = True
+                break
+            try:
+                answers.append(await asyncio.wait_for(
+                    self._search_with_filters_once(*args, **opts, _narrowing=narrowing), timeout=remaining,
+                ))
+            except asyncio.TimeoutError:
+                cut = True                              # one slow chunk is bounded by what is left of the deadline
+                break
+        merged = merge_chunk_responses(answers, size, incomplete=cut)
+        candidates = candidate_virtual_ids(answers, _NARROWING_FUSE_CANDIDATES)
+        # Only a record-level narrowing can be fused by the records the chunks found; any other key would lose its own condition. Alternatives are fused too:
+        # each of their keys is a field every point of a virtual record carries alike (see VectorNarrowing.alternatives), so the points of the records they
+        # found all meet the alternative that found them.
+        if candidates is None or (plan.key != "virtualRecordId" and not plan.alternatives) or merged.get("status") != Status.SUCCESS.value:
+            return merged
+        # The chunks' scores do not compare when the fusion is rank based: the records they found are searched ONCE together, so the dense and the sparse ranks are
+        # fused over all of them in one query (the one-query answer).
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {**merged, "narrowingIncomplete": True}
+        try:
+            final = await asyncio.wait_for(
+                self._search_with_filters_once(
+                    *args, **opts, _narrowing=dataclasses.replace(plan, key="virtualRecordId", values=candidates, chunks=[], alternatives=[]),
+                ), timeout=remaining,
+            )
+        except asyncio.TimeoutError:
+            return {**merged, "narrowingIncomplete": True}
+        if final.get("status") != Status.SUCCESS.value:
+            return join_flags(merged, final) if final.get("status") in (Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value) else final
+        return join_flags(final, merged)
+
+    async def _search_with_filters_once(
+        self,
+        queries: list[str],
+        user_id: str,
+        org_id: str,
+        filter_groups: dict[str, list[str]] | None = None,
+        limit: int | None = 20,
+        virtual_record_ids_from_tool: list[str] | None = None,
+        *,
+        knowledge_search: bool = False,
+        time_range: dict[str, int] | None = None,
+        caller_user_id: str | None = None,
+        code_vector_scope: str | None = None,
+        _narrowing: VectorNarrowing | None = None,
+        _chunk_sink: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """One search; ``_narrowing`` stands in for the edition's, and ``_chunk_sink`` receives a chunked narrowing (this run takes its first chunk)."""
 
         try:
             # Get accessible records
@@ -1030,6 +1213,8 @@ class RetrievalService:
                     response["searchIncomplete"] = incomplete
                 if plan.degraded:
                     response["searchDegraded"] = True
+                if plan.narrowing_incomplete:
+                    response["narrowingIncomplete"] = True
                 # Nothing found: a syncing connector is now worth saying, whatever its history.
                 notices = access_status.notices(plan.access_apps, empty=True)
                 if notices:
@@ -1048,8 +1233,32 @@ class RetrievalService:
                     PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE
                 )
 
+            narrowing: VectorNarrowing | None = None
+            whole_incomplete = False
+            if scope_request:
+                from app import edition_services
+
+                if _narrowing is not None:
+                    narrowing = _narrowing
+                else:
+                    narrowing = await edition_services.extra_vector_narrowing(self.graph_provider, org_id, user_key, scope_request)
+                    if narrowing is not None and (narrowing.chunks or narrowing.alternatives):
+                        if _chunk_sink is not None:
+                            _chunk_sink["narrowing"] = narrowing
+                        # The whole narrowing's flag marks the first answer (every answer's flag reaches the merged one); it is not folded into the first
+                        # alternative, whose own condition must stay as it is: an incomplete condition that names nothing is not applied at all.
+                        whole_incomplete = narrowing.incomplete
+                        narrowing = narrowing.alternatives[0] if narrowing.alternatives else dataclasses.replace(narrowing, values=narrowing.chunks[0], chunks=[])
+                plan.narrowing_incomplete = bool(narrowing is not None and (narrowing.incomplete or whole_incomplete))
+                if narrowing is not None and not narrowing.incomplete and not narrowing.values:
+                    # What the edition narrows to names nothing: no vector query, and the answer of a search that matched nothing.
+                    return empty(
+                        "No relevant documents found for your search query. Try using different keywords or broader search terms.",
+                        Status.EMPTY_RESPONSE,
+                    )
             permission_filter = await self._permission_filter(
-                org_id, containers, accessible_virtual_id_to_record_id, virtual_record_ids_from_tool, selection,
+                org_id, containers, accessible_virtual_id_to_record_id, virtual_record_ids_from_tool, selection, narrowing,
+                code_vector_scope=code_vector_scope,
             )
             if permission_filter is None:
                 return empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
@@ -1110,7 +1319,7 @@ class RetrievalService:
                     try:
                         replacement = await self._search_by_record_ids(
                             queries, limit, org_id, user_id, user_key, filters, time_range,
-                            virtual_record_ids_from_tool, selection, scopes, plan,
+                            virtual_record_ids_from_tool, selection, scopes, plan, code_vector_scope,
                         )
                     except Exception as exc:
                         if not search_results:
@@ -1220,7 +1429,7 @@ class RetrievalService:
                 async def read_by_record_ids(depth: int, candidate_plan: _QueryPlan) -> "_RecordIdSearch":
                     return await self._search_by_record_ids(
                         queries, depth, org_id, user_id, user_key, filters, time_range,
-                        virtual_record_ids_from_tool, selection, scopes, candidate_plan,
+                        virtual_record_ids_from_tool, selection, scopes, candidate_plan, code_vector_scope,
                     )
 
                 candidates, candidate_map = await self._diversity_candidates(
@@ -1700,6 +1909,8 @@ class RetrievalService:
                     response_data["searchIncomplete"] = incomplete
                 if plan.degraded:
                     response_data["searchDegraded"] = True
+                if plan.narrowing_incomplete:
+                    response_data["narrowingIncomplete"] = True
                 if plan.access_notices:
                     response_data["accessNotices"] = plan.access_notices
 
@@ -1796,7 +2007,7 @@ class RetrievalService:
                 user_id, org_id, filters, self.graph_provider, time_range=time_range,
                 exclude_app_ids=excluded,
             ),
-            self._get_user_cached(user_id),
+            self._get_user_cached(user_id, org_id),
         )
         admitted = effective_scope(
             ScopeInputs(principal_own=own, published=scope.published, caller_own=scope.caller_own)
@@ -1940,7 +2151,7 @@ class RetrievalService:
         record must lie in (the selection, and an agent's or project's
         allow-list), or the response to return when there is nothing to search.
         """
-        user = await self._get_user_cached(user_id)
+        user = await self._get_user_cached(user_id, org_id)
         user_key = (user.get("_key") or user.get("id")) if user else None
         if not user_key:
             return self._create_empty_response(
@@ -1997,7 +2208,7 @@ class RetrievalService:
 
         # Before the access reads, not beside them: for a brand-new caller this lookup is what writes their graph
         # user, and a read that ran first would answer for a user who is not there yet.
-        user = await self._get_user_cached(user_id)
+        user = await self._get_user_cached(user_id, org_id)
 
         # A container scope cannot leave one app out, so an exclusion keeps the
         # record-id path. So does a scope the container filter recently could
@@ -2057,13 +2268,34 @@ class RetrievalService:
         accessible_virtual_id_to_record_id: dict[str, str],
         virtual_record_ids: list[str] | None,
         selection: SelectionScope | None = None,
+        narrowing: VectorNarrowing | None = None,
+        *,
+        code_vector_scope: str | None = None,
     ) -> tuple[Any, list[str] | None] | None:
         """The vector filter confining a search to what this user may reach, and
         the virtual record ids it is confined to (None when the containers decide
         and any number of records may match). None when nothing is reachable.
+        ``code_vector_scope`` may narrow it further (``summary_only_for_code``), never widen it.
         """
+        reach = await self._reachable_filter(
+            org_id, containers, accessible_virtual_id_to_record_id, virtual_record_ids, selection, narrowing
+        )
+        if reach is None:
+            return None
+        vector_filter, scope_ids = reach
+        return summary_only_for_code(vector_filter, code_vector_scope), scope_ids
+
+    async def _reachable_filter(
+        self,
+        org_id: str,
+        containers: "AccessibleContainers | None",
+        accessible_virtual_id_to_record_id: dict[str, str],
+        virtual_record_ids: list[str] | None,
+        selection: SelectionScope | None,
+        narrowing: VectorNarrowing | None = None,
+    ) -> tuple[Any, list[str] | None] | None:
         if containers is not None:
-            clauses = self._build_container_clauses(org_id, containers, virtual_record_ids, selection)
+            clauses = self._build_container_clauses(org_id, containers, virtual_record_ids, selection, narrowing)
             if clauses is None:
                 return None
             must, should = clauses
@@ -2079,14 +2311,20 @@ class RetrievalService:
             ]
             if not scoped_virtual_ids:
                 return None
+            must = _with_narrowing({"orgId": org_id, "virtualRecordId": scoped_virtual_ids}, narrowing)
+            if must is None:
+                return None
             vector_filter = await self.vector_db_service.filter_collection(
-                must={"orgId": org_id, "virtualRecordId": scoped_virtual_ids},
+                must=must,
                 **({"should": selection.should_clauses()} if selection else {}),
             )
             return vector_filter, scoped_virtual_ids
         scope_virtual_ids = list(accessible_virtual_id_to_record_id.keys())
+        must = _with_narrowing({"orgId": org_id, "virtualRecordId": scope_virtual_ids}, narrowing)
+        if must is None:
+            return None
         vector_filter = await self.vector_db_service.filter_collection(
-            must={"orgId": org_id, "virtualRecordId": scope_virtual_ids},
+            must=must,
             **({"should": selection.should_clauses()} if selection else {}),
         )
         return vector_filter, scope_virtual_ids
@@ -2097,6 +2335,7 @@ class RetrievalService:
         containers: "AccessibleContainers",
         virtual_record_ids_from_tool: list[str] | None,
         selection: SelectionScope | None = None,
+        narrowing: VectorNarrowing | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]] | None:
         """``(must, should)`` for a container-scoped filter, or None if nothing is reachable.
 
@@ -2141,6 +2380,11 @@ class RetrievalService:
             # Narrowing, not authorising — the containers in `should` still
             # decide what this user may see.
             must["virtualRecordId"] = list(virtual_record_ids_from_tool)
+        # An edition's narrowing is one more condition beside the org: ANDed, so each hit is still decided by the containers above
+        # and by the access check.
+        must = _with_narrowing(must, narrowing)
+        if must is None:
+            return None
         return must, should
 
     @staticmethod
@@ -2234,6 +2478,7 @@ class RetrievalService:
         selection: "SelectionScope | None",
         scopes: Sequence[SelectionScope],
         plan: "_QueryPlan",
+        code_vector_scope: str | None = None,
     ) -> "_RecordIdSearch":
         """The record-id path for a search the container filter could not serve.
 
@@ -2248,7 +2493,7 @@ class RetrievalService:
         if not enumerated:
             return _RecordIdSearch(empty_scope=True)
         permission_filter = await self._permission_filter(
-            org_id, None, enumerated, virtual_record_ids_from_tool, selection,
+            org_id, None, enumerated, virtual_record_ids_from_tool, selection, code_vector_scope=code_vector_scope,
         )
         if permission_filter is None:
             return _RecordIdSearch(empty_scope=True)
@@ -2810,7 +3055,7 @@ class RetrievalService:
             return permitted
         caller = (
             await search_trace.watch_check(
-                self._get_user_cached(caller_user_id), permitted, via="caller", form="node", nodes=permitted.values(),
+                self._get_user_cached(caller_user_id, org_id), permitted, via="caller", form="node", nodes=permitted.values(),
                 issued=False,
             )
             if caller_user_id else None
@@ -2906,27 +3151,28 @@ class RetrievalService:
             log_failure(self.logger, "search.demo_setting_failed", exc, include_error_text=False)
             return frozenset()
 
-    async def _get_user_cached(self, user_id: str) -> dict[str, Any] | None:
+    async def _get_user_cached(self, user_id: str, org_id: str) -> dict[str, Any] | None:
         """
         OPTIMIZATION: Get user data with caching to avoid repeated DB calls.
         Cache expires after USER_CACHE_TTL seconds (default 5 minutes).
+        The user node of ``org_id``: a person in two orgs has one node in each, so the cache is keyed by both.
         """
         global _user_cache
 
-        # Check cache
-        if user_id in _user_cache:
-            user_data, timestamp = _user_cache[user_id]
+        cache_key = (user_id, org_id)
+        if cache_key in _user_cache:
+            user_data, timestamp = _user_cache[cache_key]
             if time.time() - timestamp < USER_CACHE_TTL:
                 self.logger.debug(f"User cache hit for user_id: {user_id}")
                 return user_data
             else:
                 # Cache expired, remove it
-                del _user_cache[user_id]
+                del _user_cache[cache_key]
 
         # Cache miss - fetch from database
         self.logger.debug(f"User cache miss for user_id: {user_id}")
         try:
-            user_data = await get_caller_user(self.graph_provider, user_id, raise_on_error=True)
+            user_data = await get_caller_user(self.graph_provider, user_id, raise_on_error=True, org_id=org_id)
         except Exception as exc:
             raise PermissionVerificationUnavailableError() from exc
         if user_data is None:
@@ -2934,7 +3180,7 @@ class RetrievalService:
             return None
 
         # Store in cache
-        _user_cache[user_id] = (user_data, time.time())
+        _user_cache[cache_key] = (user_data, time.time())
 
         # Simple cache size management - keep only last MAX_USER_CACHE_SIZE users
         if len(_user_cache) > MAX_USER_CACHE_SIZE:
@@ -3041,7 +3287,10 @@ class RetrievalService:
             if cache is not None and (cached := cache.get(org_id, config_hash, text)) is not None:
                 return cached
             vector = await asyncio.wait_for(await_with_retry(
-                lambda: asyncio.wait_for(dense_embeddings.aembed_query(text), timeout=attempt_timeout),
+                # A provider 429 pauses the key for the fleet; this search still retries and answers as before.
+                lambda: reporting_throttles(
+                    dense_embeddings, asyncio.wait_for(dense_embeddings.aembed_query(text), timeout=attempt_timeout)
+                ),
                 max_retries=_RETRIEVAL_EMBED_MAX_RETRIES,
                 operation="aembed_query",
                 service_name="retrieval",
@@ -3140,6 +3389,8 @@ class RetrievalService:
             plan.degraded = True
             plan.degraded_reasons.update(degraded)
             SERVING_DEGRADED.inc("scopes" if requests and requests[0].scope_filter is not None and _SHADOW_SCOPE_FILTER.get() is None else "legacy")
+        # Before the record cut, so the cut keeps the pinned hit.
+        search_results = pin_exact_matches(queries, search_results)
         if record_cut is not None:
             search_results = self._cut_batches(record_cut, search_results, limit)
         # Measured after the cut, so "exhausted" still means a query came back

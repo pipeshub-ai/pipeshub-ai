@@ -82,14 +82,14 @@ export async function askCitedQuestion(page: Page, cites: Cite[]): Promise<Locat
   await page.route('**/api/v1/configurationManager/ai-models/available/llm', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'success', message: 'Success', models: [{ modelType: 'chat', provider: 'openAI', modelName: 'GPT-4o mini', modelKey: 'gpt-4o-mini', isMultimodal: false, isReasoning: false, isDefault: true, modelFriendlyName: 'GPT-4o mini' }] }) }),
   );
-  await page.route('**/api/v1/conversations/stream', (route) =>
+  await page.route('**/api/v1/conversations/stream**', (route) =>
     route.request().method() === 'POST'
       ? route.fulfill({ status: 200, headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' }, body })
       : route.continue(),
   );
 
   await page.goto('/chat/');
-  const input = page.locator('textarea').last();
+  const input = page.getByTestId('chat-composer').last();
   await input.fill('Where is this written?');
   await input.press('Enter');
   const first = cites[0].claim;
@@ -99,7 +99,8 @@ export async function askCitedQuestion(page: Page, cites: Cite[]): Promise<Locat
 
 /** The numbered chip of citation `n` (1-based) in the answer. */
 export function chip(page: Page, n: number): Locator {
-  return page.getByRole('button', { name: String(n), exact: true }).first();
+  // Named by the citation's number and its record (`Citation 1: name`).
+  return page.getByRole('button', { name: new RegExp(`^Citation ${n}:`) }).first();
 }
 
 /**

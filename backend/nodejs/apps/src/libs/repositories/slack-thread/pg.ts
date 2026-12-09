@@ -36,13 +36,30 @@ export class PgSlackThreadRepository
     );
     const org = await orgForKey(installOrg);
     if (!org) return null;
+    // The link's lifetime counts from its last use, not from its creation.
     return asOrg(org, () =>
-      inUnit(undefined, { write: false }, async (k) => {
+      inUnit(undefined, { write: true }, async (k) => {
         const { rows } = await k.query<{ conversation_id: string }>(
-          '/* pipeshub:integrations.slack_thread_get */ SELECT conversation_id FROM integrations.slack_threads WHERE org_id = $1 AND thread_id = $2 AND bot_id = $3 AND email = $4',
-          [k.orgId, thread, bot, mail],
+          '/* pipeshub:integrations.slack_thread_get */ UPDATE integrations.slack_threads SET updated_at = $5 WHERE org_id = $1 AND thread_id = $2 AND bot_id = $3 AND email = $4 RETURNING conversation_id',
+          [k.orgId, thread, bot, mail, new Date()],
         );
         return rows[0]?.conversation_id ?? null;
+      }),
+    );
+  }
+
+  async deleteByConversationIds(
+    orgId: string,
+    conversationIds: readonly string[],
+  ): Promise<number> {
+    if (conversationIds.length === 0) return 0;
+    return asOrg(orgId, () =>
+      inUnit(undefined, { write: true }, async (k) => {
+        const r = await k.query(
+          '/* pipeshub:integrations.slack_thread_delete_by_conversation */ DELETE FROM integrations.slack_threads WHERE org_id = $1 AND conversation_id = ANY($2::text[])',
+          [k.orgId, [...conversationIds]],
+        );
+        return r.rowCount ?? 0;
       }),
     );
   }

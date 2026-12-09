@@ -28,7 +28,7 @@ export type McpConnectionState =
 
 type StateEntry = Pick<
   McpMyServerEntry,
-  'authMode' | 'useAdminAuth' | 'isAuthenticated' | 'toolsError' | 'toolsErrorCode' | 'toolsTimedOut' | 'scope'
+  'authMode' | 'useAdminAuth' | 'isAuthenticated' | 'deauthReason' | 'toolsError' | 'toolsErrorCode' | 'toolsTimedOut' | 'scope'
 >;
 
 /** Mirrors the backend's `uses_shared_credential`: OAuth is always per person, even when marked shared. */
@@ -40,6 +40,8 @@ export function mcpConnectionState(entry: StateEntry, { isAdmin = false }: { isA
   const shared = usesSharedCredential(entry);
   if (entry.authMode !== 'none' && !entry.isAuthenticated) {
     if (shared) return isAdmin ? 'shared_credential_missing' : 'waiting_for_admin';
+    // Signed out by its provider, not never connected.
+    if (entry.deauthReason) return 'needs_reconnect';
     return 'needs_connect';
   }
   switch (entry.toolsErrorCode) {

@@ -135,8 +135,9 @@ sequenceDiagram
 4. **PKCE with S256** on every sign-in. A provider that lists its PKCE methods without S256 is refused.
 5. **`resource`** (RFC 8707) is sent only when the server publishes RFC 9728 metadata, because some identity providers reject a `resource` they don't know.
 6. **Token endpoint authentication** is `client_secret_post`, unless the provider lists its methods without it; then `client_secret_basic`, or `none` for a provider with only public clients (`dcr.preferred_token_auth_method`). `oauth_client.py` reads JSON and form-encoded token responses, and errors sent with HTTP 200 (GitHub does this).
-7. **Refresh.** Tokens keep the token URL and the client that issued them, so a refresh doesn't depend on the template. `mcp_token_refresh_service.py` refreshes shortly before expiry, and `agent_loop/mcp_session.py` refreshes once when a call gets a 401.
-8. **Provider quirks belong in the template.** `authorization_params` adds query parameters to the authorize URL: Google needs `access_type=offline` and `prompt=consent` to return a refresh token. `client_secret_prefix` names a fixed prefix the provider's secrets start with (Google's `GOCSPX-`), so the form can warn about a secret pasted without it.
+7. **A sign-in is for the settings it started with.** The sign-in state records the server's connection settings (`_connection_target`). The callback compares them with the server before and after the code exchange, using the PUT's own `_connection_target_changed`, and saves nothing (`server_changed`) when they changed or the server is gone: a change of connection settings has already removed every sign-in for the old ones. The check is not atomic: the config store has no compare-and-set, so a change saved at the same moment as the sign-in can still slip through, and a state from an older server (no `target`) is compared with the server as the callback first read it.
+8. **Refresh.** Tokens keep the token URL and the client that issued them, so a refresh doesn't depend on the template. `mcp_token_refresh_service.py` refreshes shortly before expiry, and `agent_loop/mcp_session.py` refreshes once when a call gets a 401.
+9. **Provider quirks belong in the template.** `authorization_params` adds query parameters to the authorize URL: Google needs `access_type=offline` and `prompt=consent` to return a refresh token. `client_secret_prefix` names a fixed prefix the provider's secrets start with (Google's `GOCSPX-`), so the form can warn about a secret pasted without it.
 
 ## Adding a server to the catalog
 
@@ -267,7 +268,7 @@ Each query should list your `type_id` with the capability it matched. If a job s
 | `type_id` | The entry's id, stored on every instance made from it, and the prefix of its tool names. |
 | `display_name` | The name on the catalog card. |
 | `description` | One line on the card. Catalog search matches it. |
-| `icon` | Path of the logo the catalog pages show, `/icons/connectors/<file>.svg`. See step 3. |
+| `icon` | Path of the logo the catalog pages show, under `/icons/connectors/`. See step 3 for supported formats. |
 | `transport` | `STREAMABLE_HTTP`, `SSE` or `STDIO`. Instances can't change it. |
 | `default_auth_mode`, `supported_auth_modes` | The modes the person adding the server may pick, and the one selected first. |
 | `command`, `args` | STDIO only: the exact command to run. |
@@ -305,7 +306,7 @@ Each query should list your `type_id` with the capability it matched. If a job s
 
 The UI finds logos in two ways, so there are two places to update:
 
-1. **The catalog pages** show the template's `icon` as an image. Put the SVG in `frontend/public/icons/connectors/<name>.svg` (many vendors' logos are already there) and set `icon="/icons/connectors/<name>.svg"`.
+1. **The catalog pages** show the template's `icon` as an image. Prefer an SVG. An official high-resolution PNG is allowed when the vendor provides no SVG for the mark. Put the file in `frontend/public/icons/connectors/` and set `icon` to its `/icons/connectors/` path.
 2. **The agent builder, chat and tool cards** find a server's logo from its `type_id`, through `resolveConnectorType` in `frontend/app/components/ui/ConnectorIcon.tsx` (used by `McpServerIcon`). Without an entry there they show the generic MCP icon. Add the key to `ConnectorType` and `CONNECTOR_ICONS`, with `needDarkModeInvert: true` for a dark logo. When the `type_id` with `_` turned into `-` isn't that key, add a `FUZZY_MATCH_RULES` pattern too, before any broader pattern it contains (`dropbox` comes before `box`).
 
 ### 4. Test it

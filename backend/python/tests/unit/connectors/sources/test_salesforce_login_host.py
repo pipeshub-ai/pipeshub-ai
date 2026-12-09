@@ -35,8 +35,11 @@ from app.connectors.sources.salesforce.common.auth_fields import (
 )
 from app.connectors.sources.salesforce.connector import SalesforceConnector
 from app.utils.oauth_config import (
+    SALESFORCE_INSTANCE_URL_ERROR,
     SALESFORCE_LOGIN_URL_ERROR,
+    check_salesforce_login_url_setting,
     get_oauth_config,
+    normalize_salesforce_instance_url,
     normalize_salesforce_login_url,
 )
 
@@ -67,6 +70,18 @@ REFUSED_LOGIN_URLS = [
     "https://localhost",
     "javascript:alert(1)",
 ]
+
+
+@pytest.fixture(autouse=True)
+def _refresh_lock_stays_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The config mocks here keep no lock key, so the shared refresh lock would read as lost before every save. The lock
+    itself is tested in tests/unit/utils/test_cluster_refresh_lock.py and test_refresh_persist_guards.py."""
+    from app.utils.cluster_refresh_lock import HeldLock
+
+    async def held(_self: HeldLock) -> bool:
+        return True
+
+    monkeypatch.setattr(HeldLock, "held", held)
 
 
 def _flow(login_url: object = None, *, with_key: bool = True) -> dict[str, Any]:
@@ -198,6 +213,8 @@ class TestSignInRoute:
 class TestRefreshGoesToTheHostThatIssuedTheToken:
     async def _refresh_token_url(self, auth: dict[str, Any], shared: dict[str, Any] | None) -> str:
         config_service = MagicMock()
+        config_service.create_config_if_absent = AsyncMock(return_value=True)  # the shared refresh lock, free
+        config_service.delete_config = AsyncMock(return_value=True)
         config_service.get_config = AsyncMock(
             return_value={"auth": auth, "credentials": {"refresh_token": "rt"}}
         )
@@ -445,4 +462,54 @@ class TestAgentToolset:
                 base_url="https://pipeshub.example",
             )
         assert refused.value.status_code == HttpStatusCode.BAD_REQUEST.value
+        config_service.set_config.assert_not_called()
+
+
+class TestInstanceUrlMustBeASalesforceHost:
+    """The Instance URL follows the same validation as the Login URL: https, a Salesforce
+    host, nothing after the host."""
+
+    @pytest.mark.parametrize(
+        "instance_url",
+        [
+            "https://other-host.example",
+            "http://10.0.0.5",
+            "https://10.0.0.5",
+            "http://yourcompany.my.salesforce.com",
+            "https://salesforce.com.other-host.example",
+            "https://yourcompany.my.salesforce.com/path",
+            "https://user@yourcompany.my.salesforce.com",
+            "https://yourcompany.my.salesforce.com:8443",
+        ],
+    )
+    def test_a_non_salesforce_instance_url_is_refused_on_save(self, instance_url: str) -> None:
+        with pytest.raises(ValueError, match="Instance URL"):
+            check_salesforce_login_url_setting("Salesforce", {"instance_url": instance_url})
+
+    @pytest.mark.parametrize(
+        "instance_url",
+        [
+            MY_DOMAIN,
+            "https://yourcompany--dev.sandbox.my.salesforce.com",
+            "https://yourcompany.lightning.force.com/",
+            "https://yourcompany.my.salesforce.mil",
+        ],
+    )
+    def test_salesforce_hosts_are_accepted(self, instance_url: str) -> None:
+        check_salesforce_login_url_setting("Salesforce", {"instance_url": instance_url})
+        assert normalize_salesforce_instance_url(instance_url).startswith("https://")
+
+    async def test_creating_an_oauth_app_with_a_non_salesforce_instance_url_is_refused(self) -> None:
+        config_service = AsyncMock()
+        body = {
+            "oauthInstanceName": "Other host app",
+            "connectorScope": "team",
+            "config": {"clientId": "c", "clientSecret": "s", "instance_url": "https://other-host.example"},
+        }
+        with patch(f"{_ROUTER}._get_user_context", return_value=_ADMIN), \
+             patch(f"{_ROUTER}._validate_admin_only"):
+            with pytest.raises(HTTPException) as refused:
+                await create_oauth_config("Salesforce", _admin_request(body), config_service=config_service)
+        assert refused.value.status_code == HttpStatusCode.BAD_REQUEST.value
+        assert refused.value.detail == SALESFORCE_INSTANCE_URL_ERROR
         config_service.set_config.assert_not_called()

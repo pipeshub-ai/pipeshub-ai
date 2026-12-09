@@ -25,6 +25,7 @@ from app.api.routes.code_graph import (
 )
 from app.modules.graph_view.models import (  # noqa: TC001 -- FastAPI reads the annotations at runtime
     ExpandRequest,
+    PathRequest,
     ResolveRequest,
     RevalidateRequest,
 )
@@ -67,7 +68,7 @@ router = APIRouter(prefix="/graph", route_class=_NoStoreRoute, dependencies=[Dep
 
 
 async def _run(
-    request: Request, operation: str, body: ExpandRequest | ResolveRequest | RevalidateRequest,
+    request: Request, operation: str, body: ExpandRequest | PathRequest | ResolveRequest | RevalidateRequest,
     call: Callable[[GraphViewService, RecordAccess, VisibilityPolicy], Awaitable[dict[str, Any]]],
 ) -> JSONResponse:
     started, outcome, items = time.perf_counter(), "ok", {}
@@ -107,6 +108,16 @@ async def expand(request: Request, body: ExpandRequest) -> JSONResponse:
     return await _run(request, "expand", body, lambda s, access, policy: s.expand(body, access=access, policy=policy))
 
 
+def _matching_repos(body: bytes) -> str:
+    """A 409's words for the person at the graph view: which repositories share the name.
+
+    The agent tool's message ends "Call again with `repo` set to one of them", which a person
+    cannot act on; the view's own notice already says to choose one in the search box.
+    """
+    names = [str(n) for n in json.loads(body).get("repos") or []]
+    return f"Matching repositories: {', '.join(names)}." if names else "More than one repository has that name."
+
+
 @router.post("/resolve")
 async def resolve(request: Request, body: ResolveRequest) -> JSONResponse:
     async def call(service: GraphViewService, access: RecordAccess, policy: VisibilityPolicy) -> dict[str, Any]:
@@ -116,11 +127,16 @@ async def resolve(request: Request, body: ResolveRequest) -> JSONResponse:
         if isinstance(repo, JSONResponse):
             # An ambiguous repo names only repos the caller can read; every other refusal is one answer.
             if repo.status_code == 409:
-                raise GraphViewError(409, json.loads(repo.body)["error"])
+                raise GraphViewError(409, _matching_repos(repo.body))
             raise GraphViewError(404, NOT_FOUND)
         return await service.resolve(body, repo.connector_id, repo.group_id, access=access, policy=policy)
 
     return await _run(request, "resolve", body, call)
+
+
+@router.post("/path")
+async def path(request: Request, body: PathRequest) -> JSONResponse:
+    return await _run(request, "path", body, lambda s, access, policy: s.path(body, access=access, policy=policy))
 
 
 @router.post("/revalidate")

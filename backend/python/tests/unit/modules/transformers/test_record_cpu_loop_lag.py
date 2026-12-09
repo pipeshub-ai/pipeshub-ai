@@ -1,0 +1,201 @@
+"""Chunking large records must not starve the event loop the records share.
+
+Sentence-splitting a record is pure-Python CPU work run in a thread, and a thread holds the GIL while
+it runs. A burst of large text records (a repository's locale files, ~10k sentences each) chunked in
+the loop's default executor ran in up to 32 threads at once, and the loop waited seconds for the GIL
+between two of its own steps. Chunking now runs on two threads; the GIL runs one at a time anyway.
+"""
+import asyncio
+import concurrent.futures
+import threading
+import time
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+import app.modules.transformers.vectorstore as vectorstore
+from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat
+from tests.unit.modules.transformers.test_vectorstore_deep import _make_vectorstore
+
+# 8 records of 8 blocks of _TEXT chunked at once kept the loop waiting 0.22-0.34 s on a thread each, 0.01-0.04 s on two.
+_RECORDS = 8
+_BLOCKS = 8
+# Short sentences, like a locale file's values: many points per block, and the most splitting work.
+_TEXT = " ".join(f"Bitte bitten Sie Ihren Administrator um eine neue Einladung {i}." for i in range(60))
+
+
+def _container(blocks: int) -> BlocksContainer:
+    return BlocksContainer(blocks=[
+        Block(index=i, type=BlockType.TEXT, format=DataFormat.TXT, data=_TEXT) for i in range(blocks)
+    ], block_groups=[])
+
+
+def _record(n: int, container: BlocksContainer) -> MagicMock:
+    return MagicMock(id=f"rec-{n}", virtual_record_id=f"vr-{n}", org_id="org-1", semantic_metadata=None,
+                     record_name="de-DE.json", external_record_id="locales/de-DE.json", block_containers=container)
+
+
+def _store() -> MagicMock:
+    vs = _make_vectorstore()
+    vs.get_embedding_model_instance = AsyncMock(return_value=False)
+    vs._process_document_chunks = AsyncMock()
+    vs.delete_blocks_by_ids = AsyncMock()
+    return vs
+
+
+async def _index_burst(vs: MagicMock, records: int = _RECORDS, blocks: int = _BLOCKS) -> float:
+    """Index ``records`` large text records at once; returns the loop's worst lateness meanwhile."""
+    worst = 0.0
+    done = asyncio.Event()
+
+    async def probe() -> None:
+        nonlocal worst
+        while not done.is_set():
+            t = time.perf_counter()
+            await asyncio.sleep(0.01)
+            worst = max(worst, time.perf_counter() - t - 0.01)
+
+    watcher = asyncio.create_task(probe())
+    containers = [_container(blocks) for _ in range(records)]
+    await asyncio.gather(*[
+        vs.index_documents(c, "org-1", f"rec-{n}", f"vr-{n}", record=_record(n, c)) for n, c in enumerate(containers)
+    ])
+    done.set()
+    await watcher
+    return worst
+
+
+@pytest.mark.asyncio
+async def test_a_burst_of_large_records_is_chunked_two_at_a_time_off_the_loop(monkeypatch) -> None:
+    active, most, threads = 0, 0, set()
+    guard = threading.Lock()
+    split = vectorstore._process_text_blocks
+
+    def counted(*args: object, **kwargs: object) -> list:
+        nonlocal active, most
+        with guard:
+            active += 1
+            most = max(most, active)
+            threads.add(threading.current_thread().name)
+        try:
+            return split(*args, **kwargs)
+        finally:
+            with guard:
+                active -= 1
+
+    monkeypatch.setattr(vectorstore, "_process_text_blocks", counted)
+    vs = _store()
+    await _index_burst(vs, records=8, blocks=4)
+
+    assert vs._process_document_chunks.await_count == 8
+    assert most <= 2
+    assert threads and all(name.startswith("record-cpu") for name in threads)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("frozen_heap")
+async def test_the_loop_waits_less_than_with_a_thread_per_record(monkeypatch) -> None:
+    # The suite's heap is frozen as the service freezes its start-up heap: a gen-2 walk of it is not chunking.
+    two_threads = vectorstore._RECORD_CPU
+    two, spread = [], []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=_RECORDS) as per_record:
+        # Alternated, and the best of each kept: one pause of a shared runner decides neither side.
+        for _ in range(2):
+            monkeypatch.setattr(vectorstore, "_RECORD_CPU", two_threads)
+            two.append(await _index_burst(_store()))
+            # The control: the same burst with a thread per record, as the loop's default executor ran it.
+            monkeypatch.setattr(vectorstore, "_RECORD_CPU", per_record)
+            spread.append(await _index_burst(_store()))
+    assert min(two) < min(spread), f"the loop stalled {two}s, {spread}s with a thread per record"
+
+
+# BM25 sparse vectors are pure-Python work too, one call per embedding batch: a burst of batches ran in up to 32
+# default-executor threads, all holding the GIL against the loop. They now run on two threads of their own, beside
+# chunking's two rather than behind them.
+
+
+class _CountingBm25:
+    """A fastembed BM25 stand-in that records the threads and concurrency of ``embed`` and holds each call until
+    ``release`` is set."""
+
+    def __init__(self) -> None:
+        self.guard = threading.Lock()
+        self.release = threading.Event()
+        self.active = self.most = self.entered = 0
+        self.threads: set[str] = set()
+
+    def embed(self, texts: list[str]) -> list[MagicMock]:
+        with self.guard:
+            self.active += 1
+            self.entered += 1
+            self.most = max(self.most, self.active)
+            self.threads.add(threading.current_thread().name)
+        try:
+            assert self.release.wait(10), "never released"
+            return [MagicMock(indices=[len(t)], values=[1.0]) for t in texts]
+        finally:
+            with self.guard:
+                self.active -= 1
+
+
+def _sparse_store(model: _CountingBm25) -> MagicMock:
+    from app.services.vector_db.sparse_embeddings import SparseEmbedder
+
+    vs = _make_vectorstore(supports_sparse=True)
+    embedder = SparseEmbedder()
+    embedder._model = model
+    vs._sparse_embedder = embedder
+    return vs
+
+
+@pytest.mark.asyncio
+async def test_sparse_batches_run_on_their_own_two_threads() -> None:
+    model = _CountingBm25()
+    model.release.set()
+    vs = _sparse_store(model)
+
+    results = await asyncio.gather(*[vs._compute_sparse_embeddings(["ab", "abc"]) for _ in range(4)])
+
+    assert [[v.indices for v in r] for r in results] == [[[2], [3]]] * 4
+    assert model.threads and all(name.startswith("sparse-cpu") for name in model.threads), model.threads
+
+
+@pytest.mark.asyncio
+async def test_a_burst_of_sparse_batches_runs_at_most_two_at_a_time() -> None:
+    from tests.support.eventually import until
+
+    model = _CountingBm25()
+    vs = _sparse_store(model)
+    burst = asyncio.gather(*[vs._compute_sparse_embeddings([f"text {n}"]) for n in range(8)])
+    # Every batch is either in embed (held) or queued on the sparse executor: then nothing more can start. (Before it
+    # existed, every batch went to the loop's default executor, so all eight entered.)
+    pool = getattr(vectorstore, "_SPARSE_CPU", None)
+    queued = pool._work_queue.qsize if pool is not None else lambda: 0
+    try:
+        assert await until(lambda: model.entered == 8 or (model.entered == 2 and queued() == 6))
+    finally:
+        model.release.set()
+    results = await burst
+
+    assert len(results) == 8 and model.entered == 8
+    assert model.most <= 2, f"{model.most} sparse batches held the GIL at once"
+
+
+@pytest.mark.asyncio
+async def test_sparse_batches_do_not_wait_behind_chunking() -> None:
+    """Guard: with both record threads busy chunking, a batch of a record already embedding still gets its vectors."""
+    from tests.support.eventually import until
+
+    model = _CountingBm25()
+    model.release.set()
+    vs = _sparse_store(model)
+    chunking = threading.Event()
+    loop = asyncio.get_running_loop()
+    held = [loop.run_in_executor(vectorstore._RECORD_CPU, chunking.wait, 20) for _ in range(2)]  # past until()'s 10 s
+    try:
+        sparse = asyncio.ensure_future(vs._compute_sparse_embeddings(["text"]))
+        assert await until(sparse.done), "the sparse batch queued behind chunking"
+        assert [v.indices for v in sparse.result()] == [[4]]
+    finally:
+        chunking.set()
+        await asyncio.gather(*held)

@@ -81,16 +81,16 @@ class TestSharedAdminCredential:
     async def test_a_second_admin_saves_the_shared_credential_where_users_read_it(self) -> None:
         store = FakeConfigService({INSTANCE_PATH: _instance()})
 
-        await authenticate_instance(route_request(store, user_id="admin-b"), "inst-1", AuthenticateRequest(apiToken="t"))
+        await authenticate_instance(route_request(store, user_id="admin-b"), "inst-1", AuthenticateRequest(apiToken="tok-1"))
 
         assert "/services/mcp/credentials/inst-1/admin-b" not in store.data
         assert CREATOR_PATH not in store.data
         saved = store.data[SHARED_PATH]
-        assert saved["credentials"] == {"apiToken": "t"}
+        assert saved["credentials"] == {"apiToken": "tok-1"}
         assert saved["userId"] == "_shared"
         # ...and an ordinary user's read resolves to it.
         seen = await mcp_service.resolve_effective_user_auth(_instance(), "user-1", store)
-        assert seen["credentials"] == {"apiToken": "t"}
+        assert seen["credentials"] == {"apiToken": "tok-1"}
 
     async def test_a_non_admin_cannot_reauthenticate_a_shared_credential(self, admin: AsyncMock) -> None:
         admin.return_value = False
