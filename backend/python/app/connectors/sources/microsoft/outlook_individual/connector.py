@@ -961,7 +961,10 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                         raise_on_error=True,
                     )
                 except Exception as lookup_error:
-                    self.logger.warning(f"Could not look up the stored subfolders of '{parent_folder_name}': {lookup_error}")
+                    # The error class only: a store error's text can carry content.
+                    self.logger.warning(
+                        f"Could not look up the stored subfolders of '{parent_folder_name}' ({type(lookup_error).__name__})"
+                    )
                     self._folder_listing_complete = False
                     return []
                 self._folders_maybe_present.update(c["externalGroupId"] for c in children if c.get("externalGroupId"))
