@@ -265,9 +265,30 @@ def _blocks_within(unit: Unit, records: dict[str, Any], room: int, query: str) -
             low = middle
         else:
             high = middle - 1
-    if not low:
-        return None
-    trimmed = first(low)
+    if low:
+        trimmed = first(low)
+    else:
+        # No whole block fits (one long block, a blockquote of one paragraph): the best text block is shortened
+        # instead, keeping its identity, so the group's only passage is not lost.
+        texts_first = [i for i in best if texts[i]]
+        if not texts_first:
+            return None
+        best = [texts_first[0], *[i for i in best if i != texts_first[0]]]
+        lead_child, text = children[best[0]], texts[best[0]]
+
+        def shortened(chars: int) -> Unit:
+            return {**unit, "content": (summary, [{**lead_child, "content": text[:chars]}])}
+
+        short_low, short_high = 0, len(text)
+        while short_low < short_high:
+            middle = (short_low + short_high + 1) // 2
+            if evidence_tokens_of([shortened(middle)], records) <= room:
+                short_low = middle
+            else:
+                short_high = middle - 1
+        if not short_low:
+            return None
+        trimmed = shortened(short_low)
     # The unit's own block (its link, its citation's fallback, the blocks recorded as shown) and its hit were the
     # search's match, which the cut may have dropped: they become the best block shown.
     lead = children[best[0]]

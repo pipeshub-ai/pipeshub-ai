@@ -328,6 +328,23 @@ class TestTokenBudget:
         assert set(unit_block_indices(kept)) == set(shown)
 
     @pytest.mark.asyncio
+    async def test_a_group_whose_only_block_is_too_large_is_shortened_not_dropped(self) -> None:
+        # A blockquote of one long paragraph: no whole block fits, so the block is cut, keeping its identity.
+        records = {"a": _record("a")}
+        text = " ".join(f"Entry {i}: spring tide {i % 7}.{i % 10} m at berth {i * 13 % 97}." for i in range(400))
+        quote = {"content": text, "block_type": "text",
+                 "block_index": 7, "virtual_record_id": "a", "metadata": {"blockNum": [8]}}
+        group = {"virtual_record_id": "a", "block_index": 7, "block_type": "text_section", "score": 0.9,
+                 "metadata": {"blockNum": [8]}, "hit_block_scores": {7: 0.9}, "content": ("", [quote])}
+        chosen = await select_evidence([group], readable={"a": {}}, records=records, plan=_plan(evidence_tokens=300))
+        [kept] = chosen.units
+        [shown] = kept["content"][1]
+        assert shown["block_index"] == 7 and kept["block_index"] == 7 and kept["metadata"] == {"blockNum": [8]}
+        assert 0 < len(shown["content"]) < len(quote["content"]) and quote["content"].startswith(shown["content"])
+        assert kept["hit_block_scores"] == {7: 0.9}
+        assert evidence_tokens_of(chosen.units, records) <= 300
+
+    @pytest.mark.asyncio
     async def test_a_cut_prefers_a_search_hit_among_blocks_that_match_alike(self) -> None:
         records = {"a": _record("a")}
         rows = [{"content": f"Moon tides line {i}", "block_type": "text", "block_index": i, "virtual_record_id": "a"}
