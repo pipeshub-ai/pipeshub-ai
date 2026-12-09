@@ -47,6 +47,17 @@ async def test_a_probe_lowers_a_fetch_and_never_sets_the_first_stage() -> None:
     assert probed.first_stage_k == STARTING_BUDGETS["cpu"].first_stage_k
 
 
+
+async def test_a_probe_lowers_the_first_stage_and_never_raises_it() -> None:
+    start = STARTING_BUDGETS["cpu"].first_stage_k
+    lowered = await budget_for(
+        _Resolved("cpu", True), probe=_Probe(EndpointBudget(None, None, None, None, None, first_stage_k=start - 20)),
+    )
+    raised = await budget_for(
+        _Resolved("cpu", True), probe=_Probe(EndpointBudget(None, None, None, None, None, first_stage_k=start + 20)),
+    )
+    assert (lowered.first_stage_k, raised.first_stage_k) == (start - 20, start)
+
 async def test_the_deployment_tunes_a_mode_and_a_probe_still_bounds_it(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(TUNING_ENV, json.dumps({"cpu": {"evidence_tokens": 1600, "first_stage_k": 100, "fetch_tokens": 1200}}))
     tuned = await budget_for(_Resolved("cpu", True))
