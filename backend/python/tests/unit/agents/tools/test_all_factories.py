@@ -219,6 +219,29 @@ class TestJiraSiteUrlCheck:
         assert client.get_client().get_base_url() == "https://acme.atlassian.net"
 
     @pytest.mark.asyncio
+    async def test_a_token_without_an_email_also_goes_to_the_https_site_root(self) -> None:
+        from app.agents.tools.factories.jira import JiraClientFactory
+        from app.sources.client.jira.jira import JiraClient, JiraRESTClientViaToken
+        client = JiraClient(JiraRESTClientViaToken("http://acme.atlassian.net/jira", "token", "Bearer"))
+        with patch("app.agents.tools.factories.jira.JiraClient.build_from_toolset", AsyncMock(return_value=client)):
+            await JiraClientFactory().create_client(
+                config_service=MagicMock(), logger=MagicMock(), toolset_config={"authType": "API_TOKEN"}, state=None,
+            )
+        assert client.get_client().get_base_url() == "https://acme.atlassian.net"
+
+    @pytest.mark.asyncio
+    async def test_an_oauth_client_keeps_the_gateway_url_it_was_given(self) -> None:
+        from app.agents.tools.factories.jira import JiraClientFactory
+        from app.sources.client.jira.jira import JiraClient, JiraRESTClientViaToken
+        gateway = "https://api.atlassian.com/ex/jira/cloud-id"
+        client = JiraClient(JiraRESTClientViaToken(gateway, "token"))
+        with patch("app.agents.tools.factories.jira.JiraClient.build_from_toolset", AsyncMock(return_value=client)):
+            await JiraClientFactory().create_client(
+                config_service=MagicMock(), logger=MagicMock(), toolset_config={"authType": "OAUTH"}, state=None,
+            )
+        assert client.get_client().get_base_url() == gateway
+
+    @pytest.mark.asyncio
     async def test_the_data_center_toolset_keeps_its_private_address(self) -> None:
         from app.agents.tools.factories.jira import JiraDataCenterClientFactory
         client = self._client("http://jira.corp.internal:8080")

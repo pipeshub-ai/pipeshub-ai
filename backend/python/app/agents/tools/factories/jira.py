@@ -10,7 +10,11 @@ from app.agents.tools.factories.base import (
     ToolsetMisconfiguredError,
 )
 from app.modules.agents.qna.chat_state import ChatState
-from app.sources.client.jira.jira import JiraClient, JiraRESTClientViaApiKey
+from app.sources.client.jira.jira import (
+    JiraClient,
+    JiraRESTClientViaApiKey,
+    JiraRESTClientViaToken,
+)
 from app.sources.external.common.atlassian import (
     AtlassianMultiSiteError,
     atlassian_cloud_site_root,
@@ -30,7 +34,8 @@ class JiraClientFactory(ClientFactory):
 
     # Notification heading for setup failures (the OAuth callback passes it through).
     _AUTH_ERROR_TITLE = "Jira action: Resource-restricted OAuth required"
-    # An email + API token is sent to the configured URL, which must then be an Atlassian site.
+    # An API token (Basic with an email, Bearer without) is sent to the configured URL, which must
+    # then be an Atlassian site.
     _CLOUD_SITE_ONLY = True
 
     async def create_client(
@@ -58,8 +63,12 @@ class JiraClientFactory(ClientFactory):
                 logger=logger,
                 config_service=config_service,
             )
-            if self._CLOUD_SITE_ONLY and isinstance(client.get_client(), JiraRESTClientViaApiKey):
-                rest_client = client.get_client()
+            rest_client = client.get_client()
+            if (
+                self._CLOUD_SITE_ONLY
+                and (toolset_config.get("authType") or "").strip().upper() == "API_TOKEN"
+                and isinstance(rest_client, (JiraRESTClientViaApiKey, JiraRESTClientViaToken))
+            ):
                 rest_client.base_url = self._cloud_site_root(rest_client.get_base_url())
                 client.site_url = rest_client.base_url
             return client

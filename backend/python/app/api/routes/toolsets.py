@@ -604,7 +604,7 @@ def _refuse_unusable_settings(toolset_type: str, auth_type: str, settings: objec
     try:
         factory.check_settings(auth_type or "", settings)
     except ToolsetMisconfiguredError as e:
-        raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=str(e)) from e  # factory-written message
+        raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=str(e)) from e  # user-written message, by the factory
 
 
 def _refuse_undeclared_auth_fields(request: Request, instance: dict[str, Any], auth: object) -> None:
