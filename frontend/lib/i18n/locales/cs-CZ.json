@@ -5130,17 +5130,20 @@
       "accessCheck": {
         "open": "Zkontrolovat přístup osoby",
         "title": "Zkontrolovat přístup osoby",
-        "description": "Zjistěte, zda osoba může číst záznam z tohoto konektoru, a proč ne.",
+        "description": "Zjistěte, zda osoba může číst položku z tohoto konektoru, a proč ne.",
         "personLabel": "Osoba",
-        "personPlaceholder": "Vyberte osobu",
+        "personPlaceholder": "Hledejte podle jména nebo e-mailu",
         "peopleLoading": "Načítání osob...",
+        "peopleNoMatches": "Tomuto jménu ani e-mailu nikdo neodpovídá.",
+        "peopleMore": "Zobrazeno {{shown}} z {{total}}. Pište dál jméno nebo e-mail a seznam se zúží.",
+        "peopleMatches": "Odpovídající osoby",
         "peopleFailed": "Seznam osob se nepodařilo načíst.",
-        "recordLabel": "Záznam",
-        "recordHint": "Vyhledejte podle názvu, nebo vložte ID záznamu. Hledání ukazuje jen záznamy, které můžete otevřít.",
+        "recordLabel": "Položka",
+        "recordHint": "Hledejte podle názvu, nebo vložte ID položky. Hledání ukazuje jen položky, které můžete otevřít.",
         "recordSearching": "Hledání...",
-        "recordSearchFailed": "Hledání se nezdařilo. ID záznamu můžete i tak vložit.",
-        "recordNoMatches": "Žádný záznam, který můžete otevřít, neodpovídá. ID záznamu můžete i tak vložit.",
-        "recordMatches": "Nalezené záznamy",
+        "recordSearchFailed": "Hledání se nezdařilo. ID položky můžete i tak vložit.",
+        "recordNoMatches": "Neodpovídá nic, co můžete otevřít. ID položky můžete přesto vložit.",
+        "recordMatches": "Nalezené položky",
         "check": "Zkontrolovat",
         "checking": "Kontroluje se...",
         "close": "Zavřít",
@@ -5150,20 +5153,20 @@
         "pathLabel": "Umístění: {{path}}",
         "reference": "Reference: {{ref}} (předejte ji podpoře, pokud se důvod zdá chybný)",
         "verdict": {
-          "granted": "{{name}} tento záznam vidí.",
-          "denied": "{{name}} tento záznam nevidí."
+          "granted": "{{name}} tuto položku vidí.",
+          "denied": "{{name}} tuto položku nevidí."
         },
         "reason": {
           "granted": "Pokud ve vyhledávání chybí, možná ještě není indexován nebo konektor stále synchronizuje.",
           "not_linked": "{{name}} nemá k tomuto konektoru propojený účet.",
           "no_grant": "Nic v {{container}} nedává osobě {{name}} přístup.",
           "restricted_container": "{{container}} je omezeno na jiné osoby.",
-          "item_restricted": "Tento záznam má vlastní omezení a {{name}} v něm není.",
-          "parent_not_readable": "{{name}} nemůže otevřít nadřazenou položku, kterou tento záznam potřebuje.",
-          "pending_rewrite": "Složka tohoto záznamu se právě aktualizuje.",
+          "item_restricted": "Tato položka má vlastní omezení a {{name}} v něm není.",
+          "parent_not_readable": "{{name}} nemůže otevřít nadřazenou položku, kterou tato položka vyžaduje.",
+          "pending_rewrite": "Složka této položky se právě aktualizuje.",
           "syncing": "Konektor ještě nedokončil synchronizaci této části.",
           "scheme_unreadable": "Konektor nemůže přečíst pravidla přístupu pro tuto oblast, proto je skrytá pro všechny.",
-          "deleted_at_source": "Tento záznam byl smazán ve zdroji.",
+          "deleted_at_source": "Tato položka byla smazána ve zdroji.",
           "unexplained": "Důvod nelze zobrazit."
         },
         "next": {
@@ -5180,11 +5183,11 @@
         },
         "errors": {
           "failed": "Kontrolu se nepodařilo provést. Zkuste to znovu.",
-          "notFound": "Tato osoba nebo záznam v tomto konektoru nebyl nalezen.",
+          "notFound": "Tato osoba nebo položka nebyla v tomto konektoru nalezena.",
           "rateLimited": "Příliš mnoho kontrol. Zkuste to znovu za minutu."
         },
         "peopleRetry": "Zkusit znovu",
-        "askedAbout": "K záznamu {{record}}"
+        "askedAbout": "Položka: {{record}}"
       },
       "access": {
         "title": "Přístup",
@@ -11860,6 +11863,7 @@
       "keys": {
         "title": "Klávesové zkratky",
         "expand": "rozbalit",
+        "toggle": "rozbalit nebo sbalit",
         "hide": "skrýt",
         "fit": "přizpůsobit obrazovce",
         "clear": "zrušit výběr",

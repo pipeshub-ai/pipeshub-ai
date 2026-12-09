@@ -28,7 +28,6 @@ import { behindGuard, realGuards } from '../helpers/guarded-chat'
 import { AGENT_KEY, ORG, OWNER, appConfig, seedConversation } from './streaming-flows'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
-import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
 
 /**
  * The four non-streaming chat routes, run end to end against the in-memory
