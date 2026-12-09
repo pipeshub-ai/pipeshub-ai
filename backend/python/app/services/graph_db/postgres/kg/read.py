@@ -228,12 +228,12 @@ class Decision:
 
 
 async def class_verdicts(tx: Tx, org: str, classes: dict[int, list[list[Any]]], granted: set[Any], *, by_sk: bool = False,
-                         sorts_off_held: bool = False) -> dict[int, tuple[bool, bool] | None]:
+                         sorts_off_held: bool = False, see: Iterable[str] = ()) -> dict[int, tuple[bool, bool] | None]:
     """Per class, ``(plain, own)`` for a viewer whose grants are ``granted`` (node ids): ``plain`` when some clause with no ``@self`` has every literal granted, ``own`` when a clause with
     ``@self`` has every other literal granted (the row is then readable if its own id is granted too). ``None`` when a literal of the class is a node kg cannot vouch for: not held, not
     stamped (``leaf`` NULL), flagged a leaf, a record without a child, or one whose id another collection holds too (:data:`LITERALS`). A consistent projection has no such literal, so it is a stale or half-written one: the walk decides.
     ``by_sk``: ``granted`` holds kg keys (grants read from kg's members, which keep the grants of a deleted node): a deleted literal is then met by no grant, as the read by id
-    leaves deleted nodes out."""
+    leaves deleted nodes out. ``see``: more node ids whose grants ``granted`` (a :class:`access.Grants`) reads in the same statements as the literals'."""
     lits = sorted({x for cl in classes.values() for clause in cl for x in clause if x != SELF})
     # @self counts as seen and met, so a clause is one set test: a connector has tens of thousands of clauses, and this runs on the event loop.
     live: set[Any] = {SELF}
@@ -241,7 +241,7 @@ async def class_verdicts(tx: Tx, org: str, classes: dict[int, list[list[Any]]], 
     was = await tx.fetchval(SORTS_OFF) if lits and not sorts_off_held else None      # ``sorts_off_held``: the caller's unit already reads with sorts off
     answers = {sk: a for sk, a in (await literals(tx, org, lits)).items() if a is not None} if lits else {}
     if isinstance(granted, access_sql.Grants):
-        ids = [a[0] for a in answers.values()]
+        ids = [*(a[0] for a in answers.values()), *see]
         for k in range(0, len(ids), CHUNK):
             await granted.see(tx, org, ids[k:k + CHUNK])
     seen.update(answers)
@@ -586,8 +586,8 @@ async def decide(tx: Tx, org: str, ids: list[str], access: dict[str, Any]) -> De
             need[i] = r["class_id"]
     if need:
         classes = {c["id"]: (json.loads(c["clauses"]) if isinstance(c["clauses"], str) else list(c["clauses"])) for c in await tx.fetch(CLASSES, org, sorted(set(need.values())))}
-        by_class = await class_verdicts(tx, org, classes, granted)
-        await granted.see(tx, org, list(need))
+        # under PROFILE (``accessible_rows``' unit), whose sorts are off already; the rows' own grants are read with the literals'
+        by_class = await class_verdicts(tx, org, classes, granted, sorts_off_held=True, see=need)
         for i, c in need.items():
             if by_class.get(c) is None:                                # no class row, or a literal kg cannot vouch for: never decide from it
                 to_walk(i, "legacy" if c not in classes else "stale_literal")
