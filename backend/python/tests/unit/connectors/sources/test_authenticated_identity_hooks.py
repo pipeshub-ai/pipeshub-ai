@@ -1937,6 +1937,7 @@ class TestConfluenceDataCenterUserListing:
         conn._get_fresh_datasource = AsyncMock(return_value=datasource)
         conn.data_entities_processor = MagicMock(
             on_new_app_users=AsyncMock(), migrate_group_to_user_by_external_id=AsyncMock(),
+            get_app_user_links=AsyncMock(return_value=[]),
         )
         conn._transform_to_app_user = lambda data: SimpleNamespace(
             source_user_id=data["userKey"], email=data["email"],

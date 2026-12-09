@@ -200,7 +200,7 @@ Everything lives in one config document, read with `await self.config_service.ge
 | Method | Use |
 | --- | --- |
 | `on_new_app_users(users)` | Source users. |
-| `remove_user_node_access_to_connector(connector_id, user_node_id)` | Removes one user's own grants on the connector's records, record groups, groups and roles, by the user's graph node (`get_all_app_users` ids). The user's link to the connector stays. For an address given to a new source account, where the email alone does not say which user's grants go (Jira Cloud `_link_app_users`). `remove_user_access_to_connector(connector_id, email)` does the same by email. |
+| `remove_user_node_access_to_connector(connector_id, user_node_id)` | Removes one user's own grants on the connector's records, record groups, groups and roles, by the user's graph node (`get_all_app_users` ids). The user's link to the connector stays. For an address given to a new source account, where the email alone does not say which user's grants go (Jira Cloud `_link_app_users`, Confluence Data Center `_sync_users`). `remove_user_access_to_connector(connector_id, email)` does the same by email. |
 | `on_new_user_groups([(group, members)])`, `on_user_group_member_added/_removed`, `on_user_group_deleted` | Source groups and membership. |
 | `on_new_app_roles(...)` | Source roles, for connectors with role-based access. |
 | `on_new_record_groups([(group, permissions or None)])` | Containers. `None` keeps the stored grants (you could not read them); `[]` clears them. |
