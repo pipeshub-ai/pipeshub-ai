@@ -11,6 +11,11 @@ vi.mock('@/lib/api', () => ({
   sharedGet: (url: string) => api.get(url).then(({ data }: { data: unknown }) => data),
   streamSSERequest: vi.fn(),
 }));
+// The Plan section shows once the plan is known; these tests follow its link from a Community install.
+vi.mock('@/app/(main)/workspace/license/use-current-plan', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/app/(main)/workspace/license/use-current-plan')>()),
+  useCurrentPlan: () => 'community',
+}));
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
   useRouter: () => router,

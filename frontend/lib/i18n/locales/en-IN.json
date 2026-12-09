@@ -2668,7 +2668,7 @@
           "included": "Included",
           "notIncluded": "Not included",
           "communityHas": {
-            "permissionSync": "Company-wide connectors that copy access are limited to their creator",
+            "permissionSync": "Limited to each connector's creator once license keys are required",
             "samlSso": "Password, email one-time code, Google and Microsoft",
             "scim": "Manual user management",
             "collaborativeChat": "Share a chat to read",
@@ -3805,7 +3805,7 @@
       "edition": {
         "title": "Plan",
         "description": "Open source and self-hosted. Pro adds permission sync and SAML sign-in; Enterprise Edition adds multi-tenancy, SCIM provisioning, audit logs and more.",
-        "descriptionPro": "Permission sync and SAML sign-in are on, with this installation's license key. Enterprise Edition adds multi-tenancy, SCIM provisioning, audit logs and more."
+        "descriptionPro": "Pro includes permission sync and SAML sign-in; the {{license}} page shows what this installation's key covers. Enterprise Edition adds multi-tenancy, SCIM provisioning, audit logs and more."
       }
     },
     "mcpAccess": {

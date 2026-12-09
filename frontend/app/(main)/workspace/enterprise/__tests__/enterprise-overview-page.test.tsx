@@ -222,7 +222,9 @@ describe('EnterpriseOverviewPage', () => {
       // Pro has what Community has, plus its own features.
       const pro = within(row).getByTestId('enterprise-compare-pro').textContent;
       expect(pro, item.key).toBe(item.inPro ? `check_circle${OVERVIEW.compare.included}` : communityHas);
-      expect(row.textContent).toContain(OVERVIEW.compare.included);
+      // Cells after the row header: Community, Pro, Enterprise. Enterprise includes every feature.
+      const enterprise = within(row).getAllByRole('cell')[2];
+      expect(enterprise.textContent, item.key).toBe(`check_circle${OVERVIEW.compare.included}`);
     });
   });
 

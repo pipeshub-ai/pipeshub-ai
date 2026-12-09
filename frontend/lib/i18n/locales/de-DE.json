@@ -2668,7 +2668,7 @@
           "included": "Enthalten",
           "notIncluded": "Nicht enthalten",
           "communityHas": {
-            "permissionSync": "Unternehmensweite Connectors, die Zugriffe übernehmen, sind auf ihren Ersteller beschränkt",
+            "permissionSync": "Auf den Ersteller des Connectors beschränkt, sobald Lizenzschlüssel erforderlich sind",
             "samlSso": "Passwort, Einmalcode per E-Mail, Google und Microsoft",
             "scim": "Manuelle Benutzerverwaltung",
             "collaborativeChat": "Einen Chat zum Lesen teilen",
@@ -3819,7 +3819,7 @@
       "edition": {
         "title": "Plan",
         "description": "Open Source und selbst gehostet. Pro bietet zusätzlich Berechtigungssynchronisierung und SAML-Anmeldung; die Enterprise Edition bietet Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr.",
-        "descriptionPro": "Berechtigungssynchronisierung und SAML-Anmeldung sind mit dem Lizenzschlüssel dieser Installation aktiv. Die Enterprise Edition bietet zusätzlich Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr."
+        "descriptionPro": "Pro umfasst Berechtigungssynchronisierung und SAML-Anmeldung; die Seite „{{license}}“ zeigt, was der Schlüssel dieser Installation abdeckt. Die Enterprise Edition bietet zusätzlich Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr."
       }
     },
     "mcpAccess": {

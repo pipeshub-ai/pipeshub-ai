@@ -2729,7 +2729,7 @@
           "included": "包含",
           "notIncluded": "不包含",
           "communityHas": {
-            "permissionSync": "复制访问权限的全公司连接器仅限其创建者使用",
+            "permissionSync": "需要许可证密钥后，仅限各连接器的创建者使用",
             "samlSso": "密码、邮件一次性验证码、Google 和 Microsoft",
             "scim": "手动管理用户",
             "collaborativeChat": "共享聊天供阅读",
@@ -3969,7 +3969,7 @@
       "edition": {
         "title": "方案",
         "description": "开源，自行托管。Pro 增加权限同步和 SAML 登录；企业版增加多租户、SCIM 预配、审计日志等。",
-        "descriptionPro": "此安装的许可证密钥已开启权限同步和 SAML 登录。企业版还提供多租户、SCIM 预配、审计日志等。"
+        "descriptionPro": "Pro 包含权限同步和 SAML 登录；“{{license}}”页面会显示此安装的密钥涵盖哪些内容。企业版还提供多租户、SCIM 预配、审计日志等。"
       }
     },
     "mcpAccess": {

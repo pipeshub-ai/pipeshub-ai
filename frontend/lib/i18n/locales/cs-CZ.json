@@ -2888,7 +2888,7 @@
           "included": "Součástí",
           "notIncluded": "Není součástí",
           "communityHas": {
-            "permissionSync": "Firemní konektory, které přebírají oprávnění, jsou omezené na svého autora",
+            "permissionSync": "Omezeno na autora konektoru, jakmile budou licenční klíče vyžadovány",
             "samlSso": "Heslo, jednorázový kód e-mailem, Google a Microsoft",
             "scim": "Ruční správa uživatelů",
             "collaborativeChat": "Sdílení chatu ke čtení",
@@ -4139,7 +4139,7 @@
       "edition": {
         "title": "Plán",
         "description": "Open source a vlastní hosting. Pro přidává synchronizaci oprávnění a přihlášení přes SAML; edice Enterprise přidává multitenanci, zřizování přes SCIM, auditní protokoly a další.",
-        "descriptionPro": "Synchronizace oprávnění a přihlášení přes SAML jsou zapnuté díky licenčnímu klíči této instalace. Edice Enterprise přidává multitenanci, zřizování přes SCIM, auditní protokoly a další."
+        "descriptionPro": "Pro zahrnuje synchronizaci oprávnění a přihlášení přes SAML; stránka {{license}} ukazuje, co klíč této instalace pokrývá. Edice Enterprise přidává multitenanci, zřizování přes SCIM, auditní protokoly a další."
       }
     },
     "mcpAccess": {

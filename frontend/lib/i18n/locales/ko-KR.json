@@ -2729,7 +2729,7 @@
           "included": "포함",
           "notIncluded": "포함되지 않음",
           "communityHas": {
-            "permissionSync": "접근 권한을 복사하는 회사 전체 커넥터는 만든 사람만 사용할 수 있습니다",
+            "permissionSync": "라이선스 키가 필요해지면 각 커넥터를 만든 사람으로 제한",
             "samlSso": "비밀번호, 이메일 일회용 코드, Google, Microsoft",
             "scim": "수동 사용자 관리",
             "collaborativeChat": "읽기용 채팅 공유",
@@ -3969,7 +3969,7 @@
       "edition": {
         "title": "플랜",
         "description": "오픈 소스이며 직접 호스팅합니다. Pro는 권한 동기화와 SAML 로그인을 추가하고, Enterprise Edition은 멀티 테넌시, SCIM 프로비저닝, 감사 로그 등을 추가합니다.",
-        "descriptionPro": "이 설치의 라이선스 키로 권한 동기화와 SAML 로그인이 켜져 있습니다. Enterprise Edition은 멀티 테넌시, SCIM 프로비저닝, 감사 로그 등을 추가합니다."
+        "descriptionPro": "Pro에는 권한 동기화와 SAML 로그인이 포함됩니다. 이 설치의 키에 포함된 내용은 {{license}} 페이지에서 확인할 수 있습니다. Enterprise Edition은 멀티 테넌시, SCIM 프로비저닝, 감사 로그 등을 추가합니다."
       }
     },
     "mcpAccess": {

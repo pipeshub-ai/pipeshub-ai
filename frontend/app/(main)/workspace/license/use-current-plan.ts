@@ -31,13 +31,17 @@ const LICENSE_STATUS_KEY = [SWR_NS.licenseStatus] as const;
 
 const fetchPlan = async (): Promise<CurrentPlan> => planOf(await LicenseApi.getStatus({ quiet: true }));
 
+// Read again every 5 minutes, as often as the server checks the license: a key ends or starts on its own
+// dates, and a failed read is tried again.
+const PLAN_POLICY = { ...SWR_POLICY.list5m, refreshInterval: 300_000 };
+
 /**
- * For admins (the license status is theirs only): undefined until known, and when it can't be read, so
- * nothing claims a plan it hasn't checked. An install on the license page refreshes it.
+ * For admins (the license status is theirs only): undefined until known, and while it can't be read, so
+ * nothing claims a plan it hasn't checked. A key installed or renewed on the License page refreshes it.
  */
 export function useCurrentPlan(): CurrentPlan | undefined {
   const isAdmin = useEnterprisePrompt();
-  const { data } = useSWR(isAdmin ? LICENSE_STATUS_KEY : null, fetchPlan, SWR_POLICY.list5m);
+  const { data } = useSWR(isAdmin ? LICENSE_STATUS_KEY : null, fetchPlan, PLAN_POLICY);
   return data;
 }
 

@@ -2722,7 +2722,7 @@
           "included": "Incluido",
           "notIncluded": "No incluido",
           "communityHas": {
-            "permissionSync": "Los conectores de toda la empresa que copian accesos quedan limitados a quien los creó",
+            "permissionSync": "Limitado a quien creó cada conector cuando las claves de licencia sean obligatorias",
             "samlSso": "Contraseña, código de un solo uso por correo, Google y Microsoft",
             "scim": "Gestión manual de usuarios",
             "collaborativeChat": "Compartir un chat para leer",
@@ -3865,7 +3865,7 @@
       "edition": {
         "title": "Plan",
         "description": "Código abierto y autoalojado. Pro añade la sincronización de permisos y el inicio de sesión SAML; Enterprise Edition añade multiinquilino, aprovisionamiento SCIM, registros de auditoría y más.",
-        "descriptionPro": "La sincronización de permisos y el inicio de sesión SAML están activos con la clave de licencia de esta instalación. Enterprise Edition añade multiinquilino, aprovisionamiento SCIM, registros de auditoría y más."
+        "descriptionPro": "Pro incluye la sincronización de permisos y el inicio de sesión SAML; la página {{license}} muestra qué cubre la clave de esta instalación. Enterprise Edition añade multiinquilino, aprovisionamiento SCIM, registros de auditoría y más."
       }
     },
     "mcpAccess": {

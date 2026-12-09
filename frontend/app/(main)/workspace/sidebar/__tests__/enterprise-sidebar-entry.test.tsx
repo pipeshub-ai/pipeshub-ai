@@ -75,6 +75,15 @@ describe('EnterpriseSidebarEntry', () => {
     },
   );
 
+  it('shows no card until the license status says which plan this is', () => {
+    plan = undefined;
+    renderEntry();
+
+    expect(screen.queryByTestId('enterprise-sidebar-card')).toBeNull();
+    expect(screen.queryByText(CARD.body)).toBeNull();
+    expect(screen.queryByText(CARD.bodyPro)).toBeNull();
+  });
+
   it('turns into a one-line link once closed, and stays closed', () => {
     renderEntry();
 

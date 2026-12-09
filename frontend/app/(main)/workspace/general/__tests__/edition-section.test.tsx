@@ -46,18 +46,21 @@ function renderSection() {
 }
 
 describe('WorkspaceEditionSection', () => {
-  it.each([['community'], [undefined]] as const)(
-    'tells an admin this is the Community Edition (plan %s) and links to the plans',
-    (current) => {
-      plan = current;
-      renderSection();
+  it('tells an admin this is the Community Edition and links to the plans', () => {
+    renderSection();
 
-      expect(screen.getByText(en.workspace.general.edition.title)).toBeTruthy();
-      expect(screen.getByText(en.workspace.enterprise.overview.plans.community.name)).toBeTruthy();
-      expect(screen.getByText(en.workspace.general.edition.description)).toBeTruthy();
-      expect(screen.getByRole('link', { name: en.workspace.enterprise.seePlans })).toBeTruthy();
-    },
-  );
+    expect(screen.getByText(en.workspace.general.edition.title)).toBeTruthy();
+    expect(screen.getByText(en.workspace.enterprise.overview.plans.community.name)).toBeTruthy();
+    expect(screen.getByText(en.workspace.general.edition.description)).toBeTruthy();
+    expect(screen.getByRole('link', { name: en.workspace.enterprise.seePlans })).toBeTruthy();
+  });
+
+  it('names no plan, Community included, until the license status is read', () => {
+    plan = undefined;
+    const { container } = renderSection();
+
+    expect(container.textContent).toBe('');
+  });
 
   it.each([
     ['pro', en.workspace.license.type.pro],

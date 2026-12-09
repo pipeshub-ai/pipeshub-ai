@@ -2729,7 +2729,7 @@
           "included": "包含",
           "notIncluded": "不包含",
           "communityHas": {
-            "permissionSync": "複製存取權限的全公司連接器僅限其建立者使用",
+            "permissionSync": "需要授權金鑰後，僅限各連接器的建立者使用",
             "samlSso": "密碼、電子郵件一次性驗證碼、Google 和 Microsoft",
             "scim": "手動管理使用者",
             "collaborativeChat": "共用聊天供閱讀",
@@ -3969,7 +3969,7 @@
       "edition": {
         "title": "方案",
         "description": "開放原始碼，自行託管。Pro 新增權限同步和 SAML 登入；企業版新增多租戶、SCIM 佈建、稽核記錄等。",
-        "descriptionPro": "此安裝的授權金鑰已開啟權限同步和 SAML 登入。企業版另外提供多租戶、SCIM 佈建、稽核記錄等。"
+        "descriptionPro": "Pro 包含權限同步和 SAML 登入；「{{license}}」頁面會顯示此安裝的金鑰涵蓋哪些內容。企業版另外提供多租戶、SCIM 佈建、稽核記錄等。"
       }
     },
     "mcpAccess": {

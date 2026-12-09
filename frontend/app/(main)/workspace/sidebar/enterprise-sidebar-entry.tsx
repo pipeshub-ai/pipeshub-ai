@@ -40,6 +40,9 @@ export function EnterpriseSidebarEntry({ isActive }: EnterpriseSidebarEntryProps
     );
   }
 
+  // The card says what the next plan adds, so it waits until the license status says which plan this is.
+  if (!plan) return null;
+
   return (
     <Box style={{ padding: 'var(--space-2)' }}>
       <Flex

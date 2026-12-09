@@ -12,16 +12,20 @@ import { isPro, planLabelKey, useCurrentPlan } from '@/app/(main)/workspace/lice
 export function WorkspaceEditionSection() {
   const { t } = useTranslation();
   const show = useEnterprisePrompt();
-  // Community until the license status says otherwise: this build without a key is Community.
-  const plan = useCurrentPlan() ?? 'community';
-  if (!show) return null;
+  // Nothing until the license status is read: the section names a plan only once it is known.
+  const plan = useCurrentPlan();
+  if (!show || !plan) return null;
 
   return (
     <Box style={{ marginBottom: 'var(--space-5)' }}>
       <SettingsSection title={t('workspace.general.edition.title')}>
         <SettingsRow
           label={t(planLabelKey(plan))}
-          description={t(isPro(plan) ? 'workspace.general.edition.descriptionPro' : 'workspace.general.edition.description')}
+          description={
+            isPro(plan)
+              ? t('workspace.general.edition.descriptionPro', { license: t('workspace.license.title') })
+              : t('workspace.general.edition.description')
+          }
         >
           <Button asChild size="2" variant="soft" className="touch-hit">
             <Link href={`${ENTERPRISE_OVERVIEW_ROUTE}/`}>{t('workspace.enterprise.seePlans')}</Link>
