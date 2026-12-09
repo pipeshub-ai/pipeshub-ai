@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import asyncio
+from typing import TYPE_CHECKING
 
 import pytest
 
 from app.services.llm_gateway.embed_window import ZERO_WAIT_S, EmbedWindow
 from app.services.llm_gateway.rate_bucket import Cost, RateLimits
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 class Clock:
@@ -79,7 +83,7 @@ async def test_slot_wait_and_bucket_wait_are_reported_separately_and_byte_wait_i
         async with w.slot(gate) as first:
             first.admitted()
             second_started = asyncio.ensure_future(_take(w, gate, clock))
-            await asyncio.sleep(0.01)
+            await _queued(lambda: gate.sem.waiting + w._sem.waiting == 1)
             clock.now += 3.0  # the second batch has been waiting for a slot for three seconds
         await second_started
     with w.bucket_wait():
@@ -90,6 +94,15 @@ async def test_slot_wait_and_bucket_wait_are_reported_separately_and_byte_wait_i
     assert h.bucket_wait_s == pytest.approx(2.0) and h.bucket_waits == 1
     assert h.byte_wait_s == pytest.approx(0.5)
     assert h.wait_s == pytest.approx(5.5)
+
+
+async def _queued(condition: Callable[[], bool]) -> None:
+    """Yield to the loop until ``condition`` holds: the other task has reached its wait, whatever the machine's speed."""
+    for _ in range(1000):
+        if condition():
+            return
+        await asyncio.sleep(0)
+    raise AssertionError("the batch never queued")
 
 
 async def _take(w: EmbedWindow, gate: object, clock: Clock) -> None:

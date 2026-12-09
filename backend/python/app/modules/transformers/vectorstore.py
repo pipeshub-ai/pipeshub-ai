@@ -3233,6 +3233,7 @@ class VectorStore(Transformer):
         if limiter is not None:
             results = await embed_admission.embed_images_admitted(limiter, provider, image_base64s)
         else:
+            note_embed_started()
             results = await provider.embed_images(image_base64s)
         return self._build_image_points(image_chunks, results)
 
@@ -3367,6 +3368,8 @@ class VectorStore(Transformer):
                 if gate is not None
                 else contextlib.nullcontext()
             ):
+                # Admitted and through the gate: the record's lead time ends at its first request, not at a wait before it.
+                note_embed_started()
                 # Gated: the client must not sleep through its own backoff while holding the permit;
                 # the caller retries, and sleeps with the permit released.
                 if isinstance(embedder, EmbeddingServerEmbeddings):
@@ -3512,7 +3515,6 @@ class VectorStore(Transformer):
         embedder, attempt_timeout, service_name, gateway = (
             batch.embedder, batch.attempt_timeout, batch.service_name, batch.gateway,
         )
-        note_embed_started()
         gate = batch.gate
         total_chars = sum(len(text) for text in texts)
         last_error: BaseException | None = None

@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any
 from app.services.llm_gateway.limiter import CrossLoopSemaphore
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Awaitable, Callable, Iterator
 
 #: The most batches one process keeps in flight per key, whatever the rate and memory allow. A provider that answers in 4 s and
 #: is sent ~700-token batches needs about 75 of them in flight to use 1M tokens a minute.
@@ -100,6 +100,33 @@ class Headroom:
     @property
     def wait_s(self) -> float:
         return self.slot_wait_s + self.byte_wait_s + self.bucket_wait_s
+
+
+class BucketWait:
+    """One batch's stay in the key's queue (``EmbedWindow.bucket_wait``). ``seconds``, set when it leaves, is the time spent at the
+    bucket, without the time spent waiting for bytes again."""
+
+    def __init__(self, window: EmbedWindow) -> None:
+        self._window = window
+        self.away_s = 0.0
+        self.seconds = 0.0
+
+    async def bytes_again(self, take: Callable[[], Awaitable[None]]) -> None:
+        """Run ``take``, the batch's byte reservation made again after a pause released it, as a byte wait: the batch is not at the
+        bucket meanwhile."""
+        window = self._window
+        started = window.clock()
+        with window._lock:
+            window._waiting_batches -= 1
+        try:
+            await take()
+        finally:
+            waited = max(0.0, window.clock() - started)
+            self.away_s += waited
+            with window._lock:
+                window._waiting_batches += 1
+                window._byte_wait_s += waited
+                window._byte_waits += 1
 
 
 class RecordGate:
@@ -231,17 +258,20 @@ class EmbedWindow:
             )
 
     @contextlib.contextmanager
-    def bucket_wait(self) -> Iterator[None]:
-        """Around a batch's wait in the key's queue: it counts as waiting there, and the time it spent there is added up when it leaves."""
+    def bucket_wait(self) -> Iterator[BucketWait]:
+        """Around a batch's wait in the key's queue: it counts as waiting there, and the time it spent there is added up when it leaves.
+        Time the batch spends taking its bytes back during a provider's pause (``BucketWait.bytes_again``) is a byte wait, not a bucket one."""
+        waiting = BucketWait(self)
         started = self.clock()
         with self._lock:
             self._waiting_batches += 1
         try:
-            yield
+            yield waiting
         finally:
+            waiting.seconds = max(0.0, self.clock() - started - waiting.away_s)
             with self._lock:
                 self._waiting_batches -= 1
-                self._bucket_wait_s += max(0.0, self.clock() - started)
+                self._bucket_wait_s += waiting.seconds
                 self._bucket_waits += 1
 
     def note_byte_wait(self, seconds: float) -> None:
