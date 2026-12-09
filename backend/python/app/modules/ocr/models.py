@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import logging
 import os
 import shutil
 import sys
@@ -110,11 +111,17 @@ def engine_problems(directory: Path) -> list[str]:
     every engine can run."""
     problems = [] if shutil.which("tesseract") else ["tesseract is not on PATH"]
     imported = {}
-    for name in ENGINE_MODULES:
-        try:
-            imported[name] = importlib.import_module(name)
-        except Exception:  # a broken native library fails the import with its own error, not only ImportError
-            problems.append(f"{name} cannot be imported")
+    # OCRmyPDF's import installs a log record factory for the whole process (every record gains ``pageno``); the
+    # check only asks whether the modules import, so it leaves the process's logging as it found it.
+    record_factory = logging.getLogRecordFactory()
+    try:
+        for name in ENGINE_MODULES:
+            try:
+                imported[name] = importlib.import_module(name)
+            except Exception:  # a broken native library fails the import with its own error, not only ImportError
+                problems.append(f"{name} cannot be imported")
+    finally:
+        logging.setLogRecordFactory(record_factory)
     for model in SHIPPED:
         try:
             checked_path(model, directory)

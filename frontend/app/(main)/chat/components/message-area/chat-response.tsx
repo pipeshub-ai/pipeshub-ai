@@ -226,6 +226,8 @@ export interface ChatResponseProps {
   /** Collections attached to this message (e.g. KB filters the user selected) */
   collections?: Array<{ id: string; name: string }>;
   appliedFilters?: AppliedFiltersData;
+  /** More of what the question was scoped to, drawn with the applied-filter chips (`chatExtension.pairs.filterExtras`). */
+  filterExtras?: React.ReactNode;
   /** Where in the question the server wrote the word for a source the reader can't open. */
   withheldSources?: readonly number[];
   /** Backend _id of the bot_response message (used for regenerate) */
@@ -317,6 +319,25 @@ export interface ChatResponseProps {
 /** The newest preview request across every reply row: the preview is one shared panel, so a request from another row is stale too. */
 let latestPreviewRequest = 0;
 
+type HiddenReason = NonNullable<ChatResponseProps['answerHidden']>['reason'];
+
+/** The hidden-answer notice for its reason: what hid it, and what the reader can do; "ask again" only beside the button. */
+function hiddenNoticeKey(reason: HiddenReason, offersAskAgain: boolean): string {
+  switch (reason) {
+    case 'access_check_unavailable':
+      return 'chat.answerHidden.unconfirmed';
+    case 'personal':
+    case 'agent':
+    case 'deleted':
+    case 'stopped':
+      return `chat.answerHidden.notTheirs.${reason}`;
+    case 'no_longer_accessible':
+      return offersAskAgain ? 'chat.answerHidden.lost' : 'chat.answerHidden.lostReader';
+    default:
+      return 'chat.answerHidden.lostReader';
+  }
+}
+
 export const ChatResponse = React.memo(function ChatResponse({
   question,
   answer,
@@ -329,6 +350,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   modelInfo,
   collections,
   appliedFilters,
+  filterExtras,
   withheldSources,
   attachments,
   command,
@@ -1590,6 +1612,9 @@ export const ChatResponse = React.memo(function ChatResponse({
   const isChatOwner = useChatStore((st) =>
     answerSlotId ? st.slots[answerSlotId]?.isOwner !== false : true,
   );
+  // Ask again re-asks the owner's own question with what they can open now: only where it can run, and only for
+  // an answer hidden from its asker; someone else's answer, or a check that could not run, has nothing to re-ask.
+  const offersAskAgain = isChatOwner && !columnMode && answerHidden?.reason === 'no_longer_accessible';
   const canEditQuestion =
     (ext.allowEditQuery ?? isChatOwner) &&
     isLastMessage &&
@@ -1619,17 +1644,26 @@ export const ChatResponse = React.memo(function ChatResponse({
   const appliedNodes = mentionedNodes(appliedFilters);
 
   // With the right column beside the chat, its Context tab lists the question's sources, so none sit under it.
-  const filterChips = !panelTakesTabs && hasAnyFilter(appliedFilters);
-  const chipsUnderQuestion = Boolean(appliedFilters && ext.showAppliedFilters !== false && filterChips) || Boolean(attachments?.length);
+  const filterChips = !panelTakesTabs && (hasAnyFilter(appliedFilters) || Boolean(filterExtras));
+  const showFilterChips = ext.showAppliedFilters !== false && filterChips;
+  const chipsUnderQuestion = showFilterChips || Boolean(attachments?.length);
   // A room row's note drawn between its question and its answer: a shared answer's line about its steps and sources.
   const noteUnderQuestion = Boolean(ext.headline && ext.beforeTabs && !unanswered);
   const filtersAndAttachments = (
     <>
       {/* Applied filter chips — shown when connector/KB filters were scoped on this query */}
-      {appliedFilters && ext.showAppliedFilters !== false && filterChips && (
+      {showFilterChips && !filterExtras && appliedFilters && (
         <Box style={{ marginBottom: 'var(--space-3)' }}>
           <AppliedFilters appliedFilters={appliedFilters} onOpenNode={handleNodePreview} />
         </Box>
+      )}
+      {showFilterChips && filterExtras && (
+        <Flex direction="column" gap="2" style={{ marginBottom: 'var(--space-3)' }}>
+          {appliedFilters && hasAnyFilter(appliedFilters) && (
+            <AppliedFilters appliedFilters={appliedFilters} onOpenNode={handleNodePreview} />
+          )}
+          <Flex align="center" gap="2" wrap="wrap">{filterExtras}</Flex>
+        </Flex>
       )}
 
       {/* Attachment chips — uploaded files sent with this message */}
@@ -1865,6 +1899,8 @@ export const ChatResponse = React.memo(function ChatResponse({
       {!unanswered && answerHidden && (
         <Flex
           data-testid="answer-hidden"
+          // No tabs sit above the notice, so it needs its own gap from the question and its time.
+          mt="3"
           align="center"
           justify="between"
           gap="3"
@@ -1877,9 +1913,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           }}
         >
           <Text size="2" color="gray">
-            {answerHidden.reason === 'access_check_unavailable'
-              ? t('chat.answerHidden.unconfirmed')
-              : t('chat.answerHidden.lost')}
+            {t(hiddenNoticeKey(answerHidden.reason, offersAskAgain))}
           </Text>
           {answerHidden.reason === 'access_check_unavailable'
             ? !columnMode && (
@@ -1887,8 +1921,7 @@ export const ChatResponse = React.memo(function ChatResponse({
                   {t('action.tryAgain')}
                 </Button>
               )
-            : isChatOwner &&
-              !columnMode && (
+            : offersAskAgain && (
                 <Button size="1" variant="soft" disabled={askAgainWaits} onClick={askAgain}>
                   {t('chat.answerHidden.askAgain')}
                 </Button>

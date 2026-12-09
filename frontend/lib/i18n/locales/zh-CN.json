@@ -1212,8 +1212,15 @@
     "forkOriginUnavailable": "原始对话已不可用",
     "regenerate": "重新生成",
     "answerHidden": {
-      "lost": "此回答使用了您已无权访问的内容。",
-      "unconfirmed": "无法确认您的访问权限，请重试。",
+      "lost": "此回答已隐藏，因为它使用了您已无法访问的来源，例如共享设置已更改的连接器或文件。如有需要，请联系管理员，或重新提问，根据您现在可以打开的内容获取回答。",
+      "lostReader": "此回答已隐藏，因为它使用了您无权访问的来源，例如共享设置已更改的连接器或文件。如有需要，请联系管理员。",
+      "notTheirs": {
+        "personal": "此回答已隐藏，因为它是使用提问者的访问权限生成的，而您没有这些权限。",
+        "agent": "此回答已隐藏，因为它使用了您无法使用的智能体。",
+        "deleted": "此回答已隐藏，因为它使用的某个来源已被删除。",
+        "stopped": "提问者停止了此回答。"
+      },
+      "unconfirmed": "我们无法检查您对此回答所用来源的访问权限，因此暂时隐藏。请稍后重试。",
       "askAgain": "重新提问"
     },
     "readAloud": "朗读",
@@ -3045,6 +3052,7 @@
         "serviceAccountLoading": "正在加载服务账户…",
         "serviceAccountNone": "目前还没有服务账户。请在“工作区 → 服务账户”中创建一个，然后返回此处。",
         "serviceAccountLoadError": "无法加载服务账户。请稍后重试。",
+        "clientCredentialsAdminOnly": "只有管理员可以创建使用客户端凭据的应用。",
         "serviceAccountRetry": "重试",
         "errorServiceAccountRequired": "请选择此应用程序代表其行事的服务账户。"
       }
@@ -4958,17 +4966,20 @@
       "accessCheck": {
         "open": "检查某人的访问权限",
         "title": "检查某人的访问权限",
-        "description": "查看某人能否读取此连接器中的记录，以及无法读取的原因。",
+        "description": "查看某人能否读取此连接器中的项目，以及无法读取的原因。",
         "personLabel": "人员",
-        "personPlaceholder": "选择人员",
+        "personPlaceholder": "按姓名或邮箱搜索",
         "peopleLoading": "正在加载人员...",
+        "peopleNoMatches": "没有与该姓名或邮箱匹配的人员。",
+        "peopleMore": "显示 {{total}} 人中的 {{shown}} 人。继续输入姓名或邮箱以缩小列表。",
+        "peopleMatches": "匹配的人员",
         "peopleFailed": "无法加载人员列表。",
-        "recordLabel": "记录",
-        "recordHint": "按名称搜索，或粘贴记录 ID。搜索只显示您可以打开的记录。",
+        "recordLabel": "项目",
+        "recordHint": "按名称搜索，或粘贴项目 ID。搜索只显示您能打开的项目。",
         "recordSearching": "正在搜索...",
-        "recordSearchFailed": "搜索失败。您仍可以粘贴记录 ID。",
-        "recordNoMatches": "没有您可以打开的匹配记录。您仍可以粘贴记录 ID。",
-        "recordMatches": "匹配的记录",
+        "recordSearchFailed": "搜索失败。您仍可以粘贴项目 ID。",
+        "recordNoMatches": "没有您能打开的项目匹配。您仍可以粘贴项目 ID。",
+        "recordMatches": "匹配的项目",
         "check": "检查",
         "checking": "正在检查...",
         "close": "关闭",
@@ -4978,20 +4989,20 @@
         "pathLabel": "位置：{{path}}",
         "reference": "参考编号：{{ref}}（如果原因看起来不对，请提供给支持人员）",
         "verdict": {
-          "granted": "{{name}} 可以查看此记录。",
-          "denied": "{{name}} 无法查看此记录。"
+          "granted": "{{name}} 可以查看此项目。",
+          "denied": "{{name}} 无法查看此项目。"
         },
         "reason": {
           "granted": "如果它在搜索中缺失，可能是尚未建立索引，或连接器仍在同步。",
           "not_linked": "{{name}} 没有关联到此连接器的账户。",
           "no_grant": "{{container}} 中没有任何内容授予 {{name}} 访问权限。",
           "restricted_container": "{{container}} 仅限其他人访问。",
-          "item_restricted": "此记录有自己的限制，{{name}} 不在其中。",
-          "parent_not_readable": "{{name}} 无法打开此记录所需的上级项目。",
-          "pending_rewrite": "此记录所在的文件夹正在更新。",
+          "item_restricted": "此项目有自己的限制，{{name}} 不在其中。",
+          "parent_not_readable": "{{name}} 无法打开此项目所需的上级项目。",
+          "pending_rewrite": "此项目所在的文件夹正在更新。",
           "syncing": "连接器尚未完成此部分的同步。",
           "scheme_unreadable": "连接器无法读取此区域的访问规则，因此对所有人隐藏。",
-          "deleted_at_source": "此记录已在源端删除。",
+          "deleted_at_source": "此项目已在源端删除。",
           "unexplained": "我们无法显示原因。"
         },
         "next": {
@@ -5008,11 +5019,11 @@
         },
         "errors": {
           "failed": "无法完成检查。请重试。",
-          "notFound": "在此连接器中找不到该人员或记录。",
+          "notFound": "在此连接器中找不到该人员或项目。",
           "rateLimited": "检查次数过多。请一分钟后重试。"
         },
         "peopleRetry": "重试",
-        "askedAbout": "关于记录 {{record}}"
+        "askedAbout": "关于 {{record}}"
       },
       "access": {
         "title": "访问",
@@ -11364,6 +11375,7 @@
       "keys": {
         "title": "快捷键",
         "expand": "展开",
+        "toggle": "展开或收起",
         "hide": "隐藏",
         "fit": "适应屏幕",
         "clear": "取消选择",

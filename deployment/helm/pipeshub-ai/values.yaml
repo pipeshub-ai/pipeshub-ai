@@ -524,6 +524,11 @@ config:
   # arguments together) before it is stopped as a runaway. "" keeps the
   # built-in 1000000; 0 removes the limit.
   agentMaxTurnOutputChars: ""
+  # Model turns one agent chat may take before it answers (deep research has its
+  # own cap). "" keeps the built-in 15 and 30; at most 200. Classic chat only:
+  # a run on the agent harness keeps its policy's budgets.maxTurns.
+  agentMaxTurns: ""
+  agentMaxTurnsDeepResearch: ""
   # true: features that trade some compute or tokens per question for better
   # answers (keyword hits merged by rank fusion, search results with the
   # most relevant record first, search hits fused deeper and cut by record,
@@ -1571,6 +1576,20 @@ parsing:
       memory: 8Gi
   # A parse in flight when a pod is stopped gets this long to finish.
   terminationGracePeriodSeconds: 120
+  # How a pod hands off at shutdown, in this order. The Service keeps routing to a pod for a few seconds after it is told to
+  # stop, so: (1) /health/ready answers 503 and the pod serves as usual for delaySeconds; (2) then it stops accepting and
+  # the requests in flight get up to inflightSeconds, within which (3) a parse still running after answerSeconds is
+  # answered "stopping, send it again" (the caller sends it to another pod); (4) the join of cut parses (20 s) and
+  # Docling's stop (10 s) follow. Whole seconds. Empty inflightSeconds = terminationGracePeriodSeconds - delaySeconds - 30;
+  # empty answerSeconds = inflightSeconds - 10. The chart refuses a grace period that cannot hold the sequence; an
+  # extraEnv entry with one of the PARSING_DRAIN_* names replaces the value and is the one checked. delaySeconds: 0
+  # stops at once, with no in-flight bound and the answer window the grace period less 20 s, as before.
+  # An empty delaySeconds is "not set": 10, or less (down to 0) when the grace period is too short to hold the sequence, so a
+  # release that does not set it always renders (NOTES says when it was shortened). Values you set are refused when they do not fit.
+  drain:
+    delaySeconds: ""
+    inflightSeconds: ""
+    answerSeconds: ""
   # Dedicated node pool: select and tolerate its taint here.
   nodeSelector: {}
   tolerations: []

@@ -24,12 +24,14 @@ from app.utils.aimodels import is_multimodal_llm
 
 if TYPE_CHECKING:
     import logging
+    from collections.abc import Sequence
 
     from app.ai_mode.resolver import AiModeResolver
     from app.config.configuration_service import ConfigurationService
     from app.modules.ocr.limits import OcrLimits
+    from app.modules.ocr.result import OcrIdentity, OcrResult
 
-RouteKind = Literal["legacy", "cpu_local", "gpu_local", "api"]
+RouteKind = Literal["legacy", "cpu_local", "gpu_local", "api", "refused"]
 VLM_MODEL_TYPE = "llm"
 # The provider table has no OCR builder yet, so no OCR entry is local until one is added with its target field.
 OCR_MODEL_TYPE = "ocr"
@@ -37,6 +39,7 @@ OCR_MODEL_TYPE = "ocr"
 
 @dataclass(frozen=True)
 class OcrRoute:
+    # ``refused``: a Private org whose only vision model is not local; refused once a page needs OCR.
     kind: RouteKind
     # Why this route, as a short code (logged).
     reason: str
@@ -92,6 +95,8 @@ def build_provider(
     route: OcrRoute, *, limits: OcrLimits, config: ConfigurationService, logger: logging.Logger
 ) -> OcrProvider:
     """The provider for a generic route."""
+    if route.kind == "refused":
+        return RefusedOcrProvider()
     if route.kind == "cpu_local":
         from app.modules.ocr.ocria import OcriaProvider, ocria_dir, ocria_status
 
@@ -117,6 +122,20 @@ def build_provider(
     raise ValueError(f"no OCR provider for route {route.kind}")
 
 
+class RefusedOcrProvider:
+    """The route of a Private org whose only vision model sends requests off this network: the record is refused
+    with ``OcrModelNotLocalError`` once a page needs OCR, and nothing is sent anywhere."""
+
+    @property
+    def identity(self) -> OcrIdentity:
+        raise OcrModelNotLocalError()
+
+    async def recognize(
+        self, pdf: bytes, page_numbers: Sequence[int], *, timeout_s: float, script: str | None = None
+    ) -> OcrResult:
+        raise OcrModelNotLocalError()
+
+
 async def route_for_org(
     resolver: AiModeResolver, config: ConfigurationService, org_id: str, *, needs_ocr: bool, logger: logging.Logger
 ) -> OcrRoute | None:
@@ -135,7 +154,11 @@ async def route_for_org(
         return None
     if not resolved.private:
         return None
-    route = select_route(resolved.policy.ocr_class, private=True, ai_models=await _read_ai_models(config))
+    try:
+        route = select_route(resolved.policy.ocr_class, private=True, ai_models=await _read_ai_models(config))
+    except OcrModelNotLocalError:
+        # Refused only when a page needs OCR (``RefusedOcrProvider``): a PDF whose pages all have text still reads.
+        route = OcrRoute("refused", "vision_model_not_local")
     logger.debug("ocr.route", extra={"org_id": org_id, "ocr_route": route.kind, "ocr_route_reason": route.reason})
     return route
 

@@ -59,6 +59,33 @@ def test_the_engine_modules_are_the_ones_the_chain_and_the_layer_writer_import()
     assert set(models.ENGINE_MODULES) >= {"onnxtr", "onnxruntime", "rapidocr", "ocrmypdf", "pypdfium2"}
 
 
+def test_the_check_leaves_the_process_s_log_records_as_they_were(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """OCRmyPDF's import sets a log record factory for the whole process, which adds ``pageno`` to every record the
+    service logs afterwards. The check imports the modules only to see that they import."""
+    import logging
+
+    onnxtr = _world(tmp_path, monkeypatch)
+    source = tmp_path / "importable"
+    source.mkdir()
+    (source / "ocrmypdf.py").write_text(
+        "import logging\n"
+        "_old = logging.getLogRecordFactory()\n"
+        "def _factory(*a, **k):\n"
+        "    record = _old(*a, **k)\n"
+        "    record.pageno = None\n"
+        "    return record\n"
+        "logging.setLogRecordFactory(_factory)\n"
+    )
+    monkeypatch.syspath_prepend(str(source))
+    monkeypatch.delitem(sys.modules, "ocrmypdf")
+    before = logging.getLogRecordFactory()
+    monkeypatch.setattr(logging, "_logRecordFactory", before)  # put back even if the check leaks it
+
+    assert "ocrmypdf cannot be imported" not in models.engine_problems(onnxtr)
+    assert logging.getLogRecordFactory() is before
+    assert not hasattr(logging.getLogger("t").makeRecord("t", logging.INFO, "f", 1, "m", (), None), "pageno")
+
+
 @pytest.mark.parametrize("module", ["onnxtr", "onnxruntime", "ocrmypdf", "pypdfium2", "rapidocr"])
 def test_an_engine_module_that_cannot_be_imported_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, module: str) -> None:
     onnxtr = _world(tmp_path, monkeypatch)

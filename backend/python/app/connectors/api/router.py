@@ -1246,7 +1246,10 @@ def _published_record_details(record_id: str, doc: dict | None) -> dict:
     record = {key: value for key, value in api_record(doc).items() if key not in ("_key", "_id", "_rev")}
     record["id"] = doc.get("_key") or doc.get("id") or record_id
     return {
-        "record": {**record, "fileRecord": None, "mailRecord": None, "ticketRecord": None},
+        "record": {
+            **dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **record,
+            "fileRecord": None, "mailRecord": None, "ticketRecord": None,
+        },
         "knowledgeBase": None,
         "folder": None,
         "metadata": None,
@@ -2509,6 +2512,13 @@ async def _refuse_connector_state_for_open(graph_provider: IGraphDBProvider, doc
     refuse_connector_state(connector_instance)
 
 
+# Required and nullable in GetRecordByIdResponseSchema. Neo4j stores no null property, so a
+# record without a value (a ticket's size) comes back without the key and the SDKs reject the 200.
+RECORD_FIELDS_ANSWERED_AS_NULL = (
+    "isVLMOcrProcessed", "mimeType", "sizeInBytes", "webUrl", "fileRecord", "mailRecord", "ticketRecord",
+)
+
+
 # Node's record update (kb:write) reads the record here first.
 @router.get("/api/v1/records/{record_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ, OAuthScopes.KB_WRITE))])
 @inject
@@ -2556,7 +2566,7 @@ async def get_record_by_id(
         if isinstance(record, dict):
             if isinstance(served, int):
                 record = await _record_as_of(graph_provider, record, served)
-            has_access["record"] = api_record(record)
+            has_access["record"] = {**dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **api_record(record)}
         has_access["stageStates"] = await _stage_states_of(graph_provider, record)
         return has_access
     except HTTPException:
@@ -3385,6 +3395,23 @@ def _parse_stages(request_body: dict[str, Any] | None) -> list[str] | None:
     return list(dict.fromkeys(names))
 
 
+async def _refuse_reindex_of_chat_content(
+    graph_provider: IGraphDBProvider, record_id: str, user_id: str, org_id: str, result: dict,
+) -> None:
+    """A chat attachment or agent artifact is in no knowledge base, so the provider answers 404 for it;
+    a reader is told why instead. Asked only of a reader, so no one else learns the record exists."""
+    if str(result.get("code")) != str(HttpStatusCode.NOT_FOUND.value):
+        return
+    doc = await get_document_or_503(graph_provider, record_id, CollectionNames.RECORDS.value)
+    if doc and is_chat_content(doc) and await read_or_503(
+        can_read_record(graph_provider, user_id=user_id, org_id=org_id, record=doc)
+    ):
+        raise HTTPException(
+            status_code=HttpStatusCode.BAD_REQUEST.value,
+            detail="This file was attached or made in a chat and is read from there. It is not indexed, so it cannot be reindexed.",
+        )
+
+
 @router.post(
     "/api/v1/records/{record_id}/reindex",
     dependencies=[
@@ -3491,6 +3518,7 @@ async def reindex_single_record(
             }
         else:
             logger.error("❌ Failed to reindex record %s: %s", record_id, result.get("reason"))
+            await _refuse_reindex_of_chat_content(graph_provider, record_id, user_id, org_id, result)
             status_code, detail = provider_failure(result, "reindex this file")
             raise HTTPException(status_code=status_code, detail=detail)
 

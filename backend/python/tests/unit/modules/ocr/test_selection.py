@@ -153,8 +153,35 @@ class TestRouteForOrg:
     async def test_a_gpu_org_reads_its_models_and_refuses_a_cloud_vision_model(self) -> None:
         config = FakeConfig(models("gpu_small", llm=[cloud_vision()]))
 
+        route = await route_for_org(resolver(config), config, "org-1", needs_ocr=True, logger=LOG)
+        provider = build_provider(route, limits=OcrLimits(), config=config, logger=LOG)  # type: ignore[arg-type]
+
+        assert route is not None and route.kind == "refused"
         with pytest.raises(OcrModelNotLocalError):
-            await route_for_org(resolver(config), config, "org-1", needs_ocr=True, logger=LOG)
+            await provider.recognize(b"%PDF", [1], timeout_s=60)
+
+    @pytest.mark.parametrize(("kinds", "refused"), [(["text", "text"], False), (["text", "no_text"], True)])
+    async def test_a_cloud_vision_model_refuses_only_a_pdf_with_a_page_to_read(
+        self, kinds: list[str], refused: bool,
+    ) -> None:
+        """A gpu_small org with only a cloud vision model saved: a PDF whose pages all have text goes on to the text
+        parser; one with a page that needs OCR is refused, and nothing is sent."""
+        from app.modules.ocr.detector import PageVerdict
+        from app.modules.ocr.pipeline import add_text_layer
+        from tests.unit.modules.ocr.samples import scan_pdf
+
+        pdf = scan_pdf([["a"], ["b"]], dpi=50)
+        config = FakeConfig(models("gpu_small", llm=[cloud_vision()]))
+        route = await route_for_org(resolver(config), config, "org-1", needs_ocr=False, logger=LOG)
+        provider = build_provider(route, limits=OcrLimits(), config=config, logger=LOG)  # type: ignore[arg-type]
+        verdicts = [PageVerdict(n, kind, "test") for n, kind in enumerate(kinds, 1)]  # type: ignore[arg-type]
+
+        if refused:
+            with pytest.raises(OcrModelNotLocalError):
+                await add_text_layer(pdf, provider, OcrLimits(), LOG, verdicts=verdicts)
+        else:
+            outcome = await add_text_layer(pdf, provider, OcrLimits(), LOG, verdicts=verdicts)
+            assert outcome.status == "not_needed"
 
     async def test_an_undecidable_mode_fails_a_scan_and_leaves_a_text_pdf_on_todays_route(self) -> None:
         down = FakeConfig(None, fail=ConnectionError("store down"))

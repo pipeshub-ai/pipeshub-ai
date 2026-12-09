@@ -73,9 +73,11 @@ from app.services.llm_gateway.gateway import get_llm_gateway
 from app.services.llm_gateway.wire import hook_status as wire_hook_status
 from app.services.messaging.config import messaging_env
 from app.services.parsing.drain import (
+    CANCEL_CLEANUP_WAIT_S,
     UNWIND_JOIN_SECONDS,
-    install_drain_notice,
+    drain_answer_seconds,
     join_unwinding_parses,
+    set_drain_notice,
 )
 from app.services.parsing.interface import ParserProvider
 from app.services.parsing.load import parse_load, render_metrics
@@ -85,6 +87,11 @@ from app.services.parsing.providers.ocr_parser import OCRParser
 from app.services.parsing.providers.pdfplumber_parser import PdfPlumberParser
 from app.services.parsing.providers.smart_pdf_parser import SmartPDFParser
 from app.services.parsing.registry import ParserRegistry
+from app.services.parsing.shutdown_gate import (
+    get_shutdown_gate,
+    inflight_drain_seconds,
+    install_shutdown_gate,
+)
 from app.services.resource_governor import ResourceGovernor
 from app.services.resource_governor.controller import run_for_health
 from app.services.resource_governor.lanes import lanes_health
@@ -109,9 +116,10 @@ PARSE_THREAD_POOL_HEADROOM = 4
 
 # No SIGTERM/SIGINT handler is installed at import. uvicorn installs its own while it serves and drains
 # in-flight requests before it exits; this module is imported again behind uvicorn's import string
-# (``app.parsing_main:app``), so a handler set at import would be a second owner of those signals. The
-# lifespan startup (which runs once uvicorn has installed its handlers) only wraps them, so that a stop is also
-# recorded for the parse route (``app.services.parsing.drain``); uvicorn stays the owner of the shutdown.
+# (``app.parsing_main:app``), so a handler set at import would be a second owner of those signals. The lifespan startup
+# (which runs once uvicorn has installed its handlers) only wraps them, so that a stop runs in one order: not ready
+# first, serving for ``PARSING_DRAIN_DELAY_SECONDS``, then the stop notice for the parse route (``app.services.parsing.drain``)
+# and uvicorn's own shutdown (``app.services.parsing.shutdown_gate``). uvicorn stays the owner of the shutdown.
 
 # Stop at load on a store setting this edition does not run.
 check_runtime_settings()
@@ -301,7 +309,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # What the imports built lives as long as the process: frozen out of the cyclic collector, so no generation-2 collection
     # walks it again (up to 700 ms each on the imported app). Frozen before anything starts, so no work in flight is kept for good.
     _ = freeze_startup_heap(HarnessLog(logging.getLogger(__name__)))
-    install_drain_notice()
+    install_shutdown_gate(on_stop=set_drain_notice)
     app_container = await _get_initialized_container()
     app.container = app_container  # type: ignore[attr-defined]
 
@@ -489,9 +497,13 @@ async def readiness() -> JSONResponse:
     """Ready to take parses: this process is up and the Docling service it calls on localhost answers.
 
     ``/health`` stays the liveness signal and does not look at Docling, so a busy Docling cannot get a
-    pod restarted; this one is for readiness probes, which only take the pod out of rotation.
+    pod restarted; this one is for readiness probes, which only take the pod out of rotation. Once the process has been
+    told to stop it answers 503 at once, so the router stops sending work while the service still serves what arrives.
     """
     import httpx
+
+    if get_shutdown_gate().draining:
+        return JSONResponse(status_code=503, content={"status": "draining"})
 
     url = os.getenv("DOCLING_SERVICE_URL", "http://localhost:8081").rstrip("/") + "/health"
     try:
@@ -500,10 +512,39 @@ async def readiness() -> JSONResponse:
         ready = response.status_code == 200
     except httpx.HTTPError:
         ready = False
+    # A stop signal can land while Docling is being asked; the probe must not report ready after it.
+    if get_shutdown_gate().draining:
+        return JSONResponse(status_code=503, content={"status": "draining"})
     return JSONResponse(
         status_code=200 if ready else 503,
         content={"status": "ready" if ready else "unavailable", "docling": "ok" if ready else "unavailable"},
     )
+
+
+# Room kept inside the in-flight bound beyond the answer window and the wait for a cancelled parse to unwind: uvicorn
+# starts its bound a moment after the stop begins, and the event loop can lag at the answer deadline.
+DRAIN_BOUND_MARGIN_SECONDS = 5.0
+
+
+def _graceful_shutdown_seconds() -> int | None:
+    """The in-flight bound given to uvicorn, in whole seconds; None (unset) waits without a bound.
+
+    uvicorn cancels what is still running when the bound ends, and a parse can only be answered with the marked 503
+    (``until_drain_deadline``) if the answer window, the wait for the cancelled parse to unwind and a safety margin end first. A bound
+    that leaves no room for that is refused at start, so the cut is never silent."""
+    seconds = inflight_drain_seconds()
+    if seconds is None:
+        return None
+    bound = max(1, int(seconds))
+    needed = drain_answer_seconds() + CANCEL_CLEANUP_WAIT_S + DRAIN_BOUND_MARGIN_SECONDS
+    if needed > bound:
+        raise ValueError(
+            f"PARSING_DRAIN_INFLIGHT_SECONDS={bound} is shorter than PARSING_DRAIN_ANSWER_SECONDS plus "
+            f"{CANCEL_CLEANUP_WAIT_S:g} s plus a {DRAIN_BOUND_MARGIN_SECONDS:g} s margin ({needed:g} s): a parse still running "
+            "could be cut before it could be answered. "
+            "Raise the bound or lower the answer window."
+        )
+    return bound
 
 
 def run(host: str | None = None, port: int | None = None, workers: int | None = None, *, reload: bool = False) -> None:
@@ -539,6 +580,8 @@ def run(host: str | None = None, port: int | None = None, workers: int | None = 
         reload=reload,
         workers=workers,
         timeout_worker_healthcheck=uvicorn_worker_healthcheck_timeout(),
+        # None (the default) waits for in-flight requests without a bound.
+        timeout_graceful_shutdown=_graceful_shutdown_seconds(),
     )
 
 

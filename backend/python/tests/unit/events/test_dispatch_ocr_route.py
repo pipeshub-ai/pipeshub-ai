@@ -9,7 +9,7 @@ import pytest
 
 from app.events.events import EventProcessor
 from app.modules.ocr.pipeline import OcrOutcome
-from app.modules.ocr.provider import OcrModelNotLocalError
+from app.modules.ocr.provider import OcrModelNotLocalError, OcrProvider
 from app.modules.ocr.result import OcrIdentity
 from tests.support.pdf_samples import blank_pdf, text_pdf
 from tests.unit.modules.ocr.fakes import (
@@ -127,13 +127,18 @@ async def test_a_private_text_pdf_still_goes_through_the_page_check() -> None:
 
 
 async def test_a_gpu_mode_with_only_a_cloud_vision_model_sends_nothing_and_names_the_record() -> None:
+    """Refused when the scanned page comes to be read (the provider is the refusal), so nothing is sent."""
     ep, processor = _event_processor(models("gpu_small", llm=[cloud_vision()]))
-    with patch("app.events.events.ocr_pipeline.add_text_layer", new_callable=AsyncMock) as layer:
+
+    async def read_the_scan(pdf: bytes, provider: OcrProvider, *args: object, **kwargs: object) -> object:
+        return await provider.recognize(pdf, [1], timeout_s=60)
+
+    with patch("app.events.events.ocr_pipeline.add_text_layer", side_effect=read_the_scan) as layer:
         with pytest.raises(OcrModelNotLocalError) as caught:
             await _dispatch(ep, blank_pdf(pages=1))
 
     assert caught.value.doc_id == "rec-1"
-    layer.assert_not_called()
+    layer.assert_called_once()
     assert _calls(processor) == (0, 0, 0)
 
 
