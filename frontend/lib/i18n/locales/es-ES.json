@@ -1134,8 +1134,15 @@
     "forkOriginUnavailable": "el chat original ya no está disponible",
     "regenerate": "Regenerar",
     "answerHidden": {
-      "lost": "Esta respuesta usó contenido al que ya no tienes acceso.",
-      "unconfirmed": "No pudimos confirmar tu acceso. Inténtalo de nuevo.",
+      "lost": "Esta respuesta está oculta porque usó una fuente a la que ya no tienes acceso, por ejemplo un conector o un archivo cuyo uso compartido cambió. Pide acceso a tu administrador si lo necesitas, o vuelve a preguntar para obtener una respuesta con lo que puedes abrir ahora.",
+      "lostReader": "Esta respuesta está oculta porque usó una fuente a la que no tienes acceso, por ejemplo un conector o un archivo cuyo uso compartido cambió. Pide acceso a tu administrador si lo necesitas.",
+      "notTheirs": {
+        "personal": "Esta respuesta está oculta porque se creó con el acceso de la persona que preguntó, y tú no lo tienes.",
+        "agent": "Esta respuesta está oculta porque usó un agente que no puedes usar.",
+        "deleted": "Esta respuesta está oculta porque se eliminó una fuente que usó.",
+        "stopped": "La persona que preguntó detuvo esta respuesta."
+      },
+      "unconfirmed": "No pudimos comprobar tu acceso a las fuentes que usó esta respuesta, así que está oculta por ahora. Inténtalo de nuevo en un momento.",
       "askAgain": "Preguntar de nuevo"
     },
     "readAloud": "Leer en voz alta",

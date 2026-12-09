@@ -1116,8 +1116,15 @@
     "forkOriginUnavailable": "der ursprüngliche Chat ist nicht mehr verfügbar",
     "regenerate": "Neu generieren",
     "answerHidden": {
-      "lost": "Diese Antwort verwendete Inhalte, auf die Sie nicht mehr zugreifen können.",
-      "unconfirmed": "Wir konnten Ihren Zugriff nicht bestätigen. Versuchen Sie es erneut.",
+      "lost": "Diese Antwort ist ausgeblendet, weil sie eine Quelle verwendet hat, auf die Sie keinen Zugriff mehr haben, zum Beispiel einen Konnektor oder eine Datei, deren Freigabe geändert wurde. Bitten Sie Ihren Administrator darum, wenn Sie sie brauchen, oder fragen Sie erneut, um eine Antwort aus dem zu erhalten, was Sie jetzt öffnen können.",
+      "lostReader": "Diese Antwort ist ausgeblendet, weil sie eine Quelle verwendet hat, auf die Sie keinen Zugriff haben, zum Beispiel einen Konnektor oder eine Datei, deren Freigabe geändert wurde. Bitten Sie Ihren Administrator darum, wenn Sie sie brauchen.",
+      "notTheirs": {
+        "personal": "Diese Antwort ist ausgeblendet, weil sie mit dem Zugriff der fragenden Person erstellt wurde, den Sie nicht haben.",
+        "agent": "Diese Antwort ist ausgeblendet, weil sie einen Agenten verwendet hat, den Sie nicht nutzen können.",
+        "deleted": "Diese Antwort ist ausgeblendet, weil eine von ihr verwendete Quelle gelöscht wurde.",
+        "stopped": "Die fragende Person hat diese Antwort angehalten."
+      },
+      "unconfirmed": "Wir konnten Ihren Zugriff auf die Quellen dieser Antwort nicht prüfen, daher ist sie vorerst ausgeblendet. Versuchen Sie es gleich noch einmal.",
       "askAgain": "Erneut fragen"
     },
     "readAloud": "Vorlesen",

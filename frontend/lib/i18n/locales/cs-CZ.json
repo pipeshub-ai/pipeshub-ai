@@ -1262,8 +1262,15 @@
     "forkOriginUnavailable": "původní chat již není dostupný",
     "regenerate": "Vygenerovat znovu",
     "answerHidden": {
-      "lost": "Tato odpověď použila obsah, ke kterému již nemáte přístup.",
-      "unconfirmed": "Nepodařilo se ověřit váš přístup. Zkuste to znovu.",
+      "lost": "Tato odpověď je skrytá, protože použila zdroj, ke kterému už nemáte přístup, například konektor nebo soubor, jehož sdílení se změnilo. Pokud ho potřebujete, požádejte správce, nebo se zeptejte znovu a dostanete odpověď z toho, co můžete otevřít teď.",
+      "lostReader": "Tato odpověď je skrytá, protože použila zdroj, ke kterému nemáte přístup, například konektor nebo soubor, jehož sdílení se změnilo. Pokud ho potřebujete, požádejte správce.",
+      "notTheirs": {
+        "personal": "Tato odpověď je skrytá, protože vznikla s přístupem osoby, která se ptala, a ten vy nemáte.",
+        "agent": "Tato odpověď je skrytá, protože použila agenta, kterého nemůžete používat.",
+        "deleted": "Tato odpověď je skrytá, protože zdroj, který použila, byl smazán.",
+        "stopped": "Osoba, která se ptala, tuto odpověď zastavila."
+      },
+      "unconfirmed": "Nepodařilo se ověřit váš přístup ke zdrojům, které tato odpověď použila, proto je zatím skrytá. Zkuste to za chvíli znovu.",
       "askAgain": "Zeptat se znovu"
     },
     "readAloud": "Přečíst nahlas",
