@@ -397,6 +397,9 @@ class PointWriter:
                     outcome = "skipped"  # an earlier flush failed: nothing more is written for this record
                     return
                 async with self._wire.take(flush.take):
+                    if self._failure is not None:
+                        outcome = "skipped"  # a sibling failed while this flush waited for its wire bytes: nothing more is written
+                        return
                     started = time.monotonic()
                     if flush.key.precision and self._verify is not None:
                         await self._verify(flush.key)
