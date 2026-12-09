@@ -761,24 +761,35 @@ def _apply_private_prefetch(
     passages: list[ShownPassage] = []
     if prefetch_result is not None and not prefetch_result.is_empty:
         mapper = context.tool_state.get("citation_ref_mapper") or prefetch_result.citation_ref_mapper
+        units = prefetch_result.ranked_results or prefetch_result.final_results
         passages = passages_from_units(
-            prefetch_result.ranked_results or prefetch_result.final_results,
-            prefetch_result.virtual_record_id_to_result, mapper,
+            units, prefetch_result.virtual_record_id_to_result, mapper,
             max_tokens=evidence_share(context, goal.request_text()),
         )
+        # Only what the model was shown counts as read: the answer's readers are judged on these records, so a
+        # passage the evidence share left out must not hide the answer from someone who cannot open it.
+        shown_refs = {passage.ref for passage in passages}
+        shown_urls = {
+            url for unit in units
+            if (url := unit.get("block_web_url")) and mapper.peek_ref(url) in shown_refs
+        }
+        shown_units = [unit for unit in units if unit.get("block_web_url") in shown_urls]
+        shown_vrids = {unit.get("virtual_record_id") for unit in shown_units}
+        records = {
+            vrid: record for vrid, record in prefetch_result.virtual_record_id_to_result.items() if vrid in shown_vrids
+        }
         context.tool_state["final_results"] = [
-            *context.tool_state.get("final_results", []), *prefetch_result.final_results,
+            *context.tool_state.get("final_results", []),
+            *(result for result in prefetch_result.final_results if result.get("block_web_url") in shown_urls),
         ]
         context.tool_state["virtual_record_id_to_result"] = {
-            **context.tool_state.get("virtual_record_id_to_result", {}),
-            **prefetch_result.virtual_record_id_to_result,
+            **context.tool_state.get("virtual_record_id_to_result", {}), **records,
         }
         context.tool_state["tool_records"] = [
-            *context.tool_state.get("tool_records", []), *prefetch_result.tool_records,
+            *context.tool_state.get("tool_records", []),
+            *(record for record in prefetch_result.tool_records if record.get("virtual_record_id") in shown_vrids),
         ]
-        remember_shown_results(
-            context.tool_state, prefetch_result.ranked_results, prefetch_result.virtual_record_id_to_result,
-        )
+        remember_shown_results(context.tool_state, shown_units, records)
     context.tool_state[SHOWN_STATE_KEY] = passages
     shown = "\n\n".join(part for part in ("\n".join(n.strip() for n in notes), evidence_text(passages)) if part)
     if shown:
