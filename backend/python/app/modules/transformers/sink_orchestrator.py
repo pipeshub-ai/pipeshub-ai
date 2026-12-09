@@ -1251,8 +1251,10 @@ class SinkOrchestrator(Transformer):
                 status[EXTRACTION_DEFERRED_FIELD] = True
             else:
                 status["extractionStatus"] = ProgressStatus.QUEUED.value
-        if getattr(record, "is_vlm_ocr_processed", False) is True:
-            status["isVLMOcrProcessed"] = True
+        flag = getattr(record, "is_vlm_ocr_processed", None)
+        if isinstance(flag, bool):
+            # The parse being indexed says how it was read; an old True never outlives a re-index that read it otherwise.
+            status["isVLMOcrProcessed"] = flag
         # Update, never upsert: a record deleted mid-indexing would come back as
         # a bare node that keeps its vectors from the orphan sweep.
         swap = keep_old_copy.current_swap(record.id, record.virtual_record_id)

@@ -8,7 +8,11 @@ gets, so a cloud org's calls are unchanged.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+import json
+import logging
+import math
+import os
+from dataclasses import dataclass, fields, replace
 from typing import TYPE_CHECKING, Final, Protocol
 
 if TYPE_CHECKING:
@@ -30,6 +34,12 @@ class EndpointBudget:
     call_timeout_s: float | None
     # When history passes history_tokens, drop oldest turns down to this, so the prompt prefix breaks rarely.
     history_low_tokens: int | None = None
+    # Readable passages retrieval keeps before rerank and the cut: more candidates, never a bigger prompt.
+    first_stage_k: int | None = None
+    # One fetch_record result, in tokens, within what the turn's evidence has left.
+    fetch_tokens: int | None = None
+    # The most seconds a rerank may add before the first word; the passages not scored by then keep retrieval order.
+    rerank_timeout_s: float | None = None
 
     def lowered_to(self, other: EndpointBudget) -> EndpointBudget:
         """The stricter of the two for every field; a probe can lower a budget, never raise it."""
@@ -41,17 +51,17 @@ class EndpointBudget:
             max_output_tokens=_min(self.max_output_tokens, other.max_output_tokens),
             call_timeout_s=_min(self.call_timeout_s, other.call_timeout_s),
             history_low_tokens=_min(self.history_low_tokens, other.history_low_tokens),
+            first_stage_k=_min(self.first_stage_k, other.first_stage_k),
+            fetch_tokens=_min(self.fetch_tokens, other.fetch_tokens, other.evidence_tokens),
+            rerank_timeout_s=_min(self.rerank_timeout_s, other.rerank_timeout_s),
         )
         # Lowering the cap alone would leave the low mark above it, and compaction would then fire on every turn.
         return replace(merged, history_low_tokens=_min(merged.history_low_tokens, merged.history_tokens))
 
 
-def _min(a: float | None, b: float | None) -> float | None:  # type: ignore[misc]
-    if a is None:
-        return b
-    if b is None:
-        return a
-    return min(a, b)
+def _min(*values: float | None) -> float | None:  # type: ignore[misc]
+    known = [v for v in values if v is not None]
+    return min(known) if known else None
 
 
 UNCHANGED: Final = EndpointBudget(None, None, None, None, None)
@@ -62,17 +72,48 @@ STARTING_BUDGETS: Final[dict[str, EndpointBudget]] = {
     "cloud": UNCHANGED,
     "cpu": EndpointBudget(
         max_prompt_tokens=4_000, evidence_tokens=1_200, history_tokens=1_200, max_output_tokens=500,
-        call_timeout_s=90.0, history_low_tokens=400,
+        call_timeout_s=90.0, history_low_tokens=400, first_stage_k=50, fetch_tokens=600,
+        # The model's first word takes about 7.8 s p95 on a dedicated box at one request and the search's other stages
+        # under 0.5 s; the rerank gets at most 2.5 s, so a busy host keeps its reranked order at the cost of the 10 s.
+        rerank_timeout_s=2.5,
     ),
     "gpu_small": EndpointBudget(
         max_prompt_tokens=16_000, evidence_tokens=6_000, history_tokens=4_000, max_output_tokens=1_000,
-        call_timeout_s=120.0, history_low_tokens=1_500,
+        call_timeout_s=120.0, history_low_tokens=1_500, first_stage_k=50, fetch_tokens=3_000,
     ),
     "gpu_large": EndpointBudget(
         max_prompt_tokens=None, evidence_tokens=None, history_tokens=None, max_output_tokens=2_000,
-        call_timeout_s=None,
+        call_timeout_s=None, first_stage_k=100,
     ),
 }
+
+
+logger = logging.getLogger(__name__)
+
+# The deployment's tuning of a Private mode's starting budget, e.g. for an evaluation sweep (restart to apply):
+# {"cpu": {"evidence_tokens": 1600, "first_stage_k": 100, "fetch_tokens": 1200}}. A probe still lowers the result.
+TUNING_ENV: Final = "PIPESHUB_PRIVATE_AI_BUDGET"
+_TUNABLE: Final = frozenset(f.name for f in fields(EndpointBudget))
+
+
+def _tuned(mode: str, start: EndpointBudget) -> EndpointBudget:
+    raw = os.environ.get(TUNING_ENV, "").strip()
+    if not raw:
+        return start
+    try:
+        tuning = json.loads(raw)
+        values = tuning.get(mode, {}) if isinstance(tuning, dict) else None
+        if not isinstance(values, dict) or any(
+            key not in _TUNABLE or isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or value <= 0
+            for key, value in values.items()
+        ):
+            raise ValueError("unreadable tuning")
+    except ValueError:
+        # Field counts only: the value is configuration, and a typo in it is not worth echoing to the log.
+        logger.warning("ai_mode.budget_tuning_ignored", extra={"mode": mode, "env_chars": len(raw)})
+        return start
+    return replace(start, **values) if values else start
 
 
 class BudgetProbe(Protocol):
@@ -97,5 +138,6 @@ async def budget_for(
     if start is None:
         # A mode this build does not know: the strictest Private budget, never an unbounded one.
         start = STARTING_BUDGETS["cpu"]
+    start = _tuned(resolved.mode, start)
     probed = await (probe or NoProbe()).probed(resolved.mode, model_key)
     return start if probed is None else start.lowered_to(probed)

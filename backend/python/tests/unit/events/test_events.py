@@ -3444,6 +3444,8 @@ class TestProcessedTwinAttachOrdering:
             "classifyOwed": True,
             "classifyOwedDueAt": 100 + DUPLICATE_RECONCILE_GRACE_MS,
             "owedSince": 100,
+            # The copy was read the way its twin was (the twin here carries no flag).
+            "isVLMOcrProcessed": False,
         }
 
     @pytest.mark.asyncio
