@@ -1,11 +1,14 @@
 """The statements one Knowledge Hub page sends: what a page reads once instead of once per window, and that it still lists exactly the same rows."""
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from app.agents.actions.knowledge_graph.navigator import GraphNavigator
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres import kh_listing
+from tests.support.log_capture import failure_line
 
 from .pg_support import new_org, round_trips, statements, window_classes
 from .test_kg_depth import _recompute, _world
@@ -210,3 +213,70 @@ async def test_a_listing_decided_window_by_window_reads_its_windows_ahead_and_li
         pages[rows] = ([r["id"] for r in page["rows"]], page.get("resume"), page["hasMore"], sum(reads))
     assert pages[200][:3] == pages[50][:3] and pages[50][1], pages      # the scan budget hands back the same position
     assert pages[200][3] <= 120, pages                                  # read ahead, never past the scan budget
+
+
+async def test_a_failed_read_ahead_of_classes_is_logged_once_and_each_window_reads_its_own(pg_db, monkeypatch, caplog) -> None:
+    """The classes of rows read ahead of their windows fail to read: the page logs one text-free ``graph.provider.step_failed`` line for it, each window then reads
+    its own classes as before, and the page lists what it lists when the read succeeds."""
+    p, org = prov(pg_db), new_org()
+    granted = await _spread(p, pg_db, org, 1200, 97)
+    monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    monkeypatch.setattr(kh_listing, "WINDOW_MAX", 50)
+    monkeypatch.setattr(kh_listing, "BUDGET_S", float("inf"))
+    expected, _, _ = await walk(p, org, 2, granted_ids=granted, sort_dir="DESC")
+    real = kh_listing.WindowClasses._classes
+    calls: list[str] = []
+
+    async def first_fails(self, new, why) -> object:
+        calls.append("prime" if not why and not calls else "read")
+        if len(calls) == 1:
+            raise RuntimeError("secret-class-read-text")
+        return await real(self, new, why)
+    monkeypatch.setattr(kh_listing.WindowClasses, "_classes", first_fails)
+    caplog.set_level(logging.WARNING)
+    with ctx(org):
+        page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=granted), limit=2, sort_dir="DESC")
+    assert [r["id"] for r in page["rows"]] == expected[:2]
+    assert calls[0] == "prime" and len(calls) > 1, calls
+    fields = failure_line(caplog.records, "graph.provider.step_failed", "internal", logging.WARNING, "secret-class-read-text")
+    assert (fields.get("op"), fields.get("step")) == ("admit", "window_classes_ahead"), fields
+
+
+async def test_a_refusal_rewind_reads_no_row_again_and_stays_within_the_scan_budget(pg_db, monkeypatch) -> None:
+    """Windows of 4 and a scan budget of 8: the first read takes 8 rows ahead, the page fills from the first window, and a refused row rewinds the page to it. The
+    rewound windows come from the rows already read, so the page reads no more than its budget of 8 rows (it read 12), and lists the same rows and position as a
+    statement per window does."""
+    p, org = prov(pg_db), new_org()
+    granted = await _spread(p, pg_db, org, 40, 1)
+    monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    monkeypatch.setattr(kh_listing, "WINDOW_MAX", 4)
+    monkeypatch.setattr(kh_listing, "MAX_SCANNED", 8)
+    monkeypatch.setattr(kh_listing, "BUDGET_S", float("inf"))
+    reads: list[int] = []
+    real_fetch, real_refuse = kh_listing.HeldProfile.fetch, kh_listing.WindowClasses.refuse
+
+    async def fetch(self, sql, values) -> list:
+        got = await real_fetch(self, sql, values)
+        if "kg.listing_page " in sql[:40]:
+            reads.append(len(got))
+        return got
+    refused: list[str] = []
+
+    async def refuse(self, rows) -> set:
+        drop = await real_refuse(self, rows)
+        if not refused and rows:
+            refused.append(rows[-1]["id"])      # the page's last row: its document is refused once, so the page rewinds to it
+            drop |= {rows[-1]["id"]}
+        return drop
+    monkeypatch.setattr(kh_listing.HeldProfile, "fetch", fetch)
+    monkeypatch.setattr(kh_listing.WindowClasses, "refuse", refuse)
+    pages = {}
+    for rows in (4, 8_000):
+        monkeypatch.setattr(kh_listing, "WINDOW_AHEAD", rows)
+        reads.clear()
+        refused.clear()
+        with ctx(org):
+            page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=granted), limit=2, sort_dir="DESC")
+        pages[rows] = ([r["id"] for r in page["rows"]], page.get("resume"), page["hasMore"], list(reads))
+    assert refused and pages[8_000][:3] == pages[4][:3], pages
+    assert max(sum(pages[4][3]), sum(pages[8_000][3])) <= 8, pages      # the rows read, never past the scan budget

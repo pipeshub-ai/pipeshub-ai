@@ -390,10 +390,14 @@ class WindowClasses:
         new = self._new(rows)
         if not new or len(new) > CLASS_WINDOW_MAX or self._off or distrusted(self._org, self._app_id, self._gset):
             return
-        with contextlib.suppress(Exception):
+        try:
             got = await self._classes(new, [])
-            if got is not None:
-                self._keep(new, got)
+        except Exception as e:      # each window's admit reads its own classes again, as before
+            error_class.log_failure(self._owner.logger, "graph.provider.step_failed", e, include_error_text=False, level=logging.WARNING,
+                                    op="admit", step="window_classes_ahead")
+            return
+        if got is not None:
+            self._keep(new, got)
 
     def _new(self, rows: list[Any]) -> list[int]:
         return sorted({r["class_id"] for r in rows if r["class_id"] is not None} - self._asked)
@@ -628,9 +632,11 @@ class KhListingMixin(PgBase):
             return {"nullRank": 1 if r[order_col] is None else 0, "sortKey": r[value_col], "id": r["id"]}      # rank by the column the statement orders by: a NULL there sorts last, by id
         refused: set[str] = set()      # rows the classes admitted whose documents the page refused (``WindowClasses.refuse``): never admitted again on a re-read
         counted: dict[str, Any] = {}      # the rows ``found`` counts, by id
-        ahead: list[Any] = []      # rows of the order read past the last window handed out (``read_window``)
-        ahead_at: dict[str, Any] | None = None      # the edge of that window's last row: what ``ahead`` follows
-        ahead_end = False
+        # Rows of the order read in one chain from ``chain_at`` (the edge before the first): those already handed out, from the window the page's last kept row is
+        # in (where a refusal rewinds to), and those read ahead of the windows (``read_window``).
+        chain: list[Any] = []
+        chain_at: dict[str, Any] | None = None
+        chain_end = False
 
         async def read_order(n: int, at: dict[str, Any] | None) -> list[Any]:
             p = kgl.Params(list(pbase.values))
@@ -638,28 +644,39 @@ class KhListingMixin(PgBase):
             branches = kgl.after(sort_field, order, direction, at, p) if at is not None else None
             return await profile.fetch(kgl.page_sql(sort_field, order, direction, page_where, branches, admit_sql, scopes, mark=within, held_twice=by_class is not None), tuple(p.values))
 
+        def past(at: dict[str, Any] | None) -> int | None:
+            """Where the rows past ``at`` start in ``chain`` (past every row with its key and id, as ``kgl.after`` reads), or None when ``chain`` does not hold ``at``."""
+            if at == chain_at:
+                return 0
+            i = next((k for k in range(len(chain) - 1, -1, -1) if edge(chain[k]) == at), None)
+            if i is None:
+                return None
+            while i + 1 < len(chain) and edge(chain[i + 1]) == at:
+                i += 1
+            return i + 1
+
         async def read_window(n: int, at: dict[str, Any] | None) -> list[Any]:
             """The window of ``n`` rows past ``at``, as its own statement would read it. While a page still looks for rows, windows at WINDOW_MAX that hand back every row
             they read are read WINDOW_AHEAD rows (within the scan budget) at a time and handed out a window at a time, and the classes of those rows are read at once
-            (``WindowClasses.prime``): a sparse listing at 10M records read 18 windows, each its statement and its classes' four, for one page."""
-            nonlocal ahead, ahead_at, ahead_end
+            (``WindowClasses.prime``): a sparse listing at 10M records read 18 windows, each its statement and its classes' four, for one page. A window the chain holds
+            (one read ahead, or one after a refusal's rewind) is not read again, so no row is read twice and the rows read stay within the scan budget."""
+            nonlocal chain, chain_at, chain_end
             if admit_sql is not None:      # an admitted window hands back only the rows it admits: it cannot be cut into windows
                 return await read_order(n, at)
-            if at != ahead_at:
-                ahead, ahead_end = [], False
-            while ahead and edge(ahead[0]) == at:      # a read past ``at`` leaves out a row with its key and id (``kgl.after``)
-                ahead.pop(0)
-            if len(ahead) < n and not ahead_end:
+            pos = past(at)
+            if pos is None:
+                chain, chain_at, chain_end, pos = [], at, False, 0
+            elif len(kept) < need:      # the page's last kept row will be in this window or a later one: nothing before it is rewound to
+                chain, chain_at, pos = chain[pos:], at, 0
+            if len(chain) - pos < n and not chain_end:
                 more = WINDOW_AHEAD if n >= WINDOW_MAX and len(kept) < need else n
-                want = max(n, min(more, MAX_SCANNED - scanned)) - len(ahead)
-                got = await read_order(want, edge(ahead[-1]) if ahead else at)
-                ahead_end = len(got) < want
-                ahead += got
-                if by_class is not None and len(ahead) > n:
-                    await by_class.prime(ahead if within is None else [r for r in ahead if r["hit"]])
-            out, ahead = ahead[:n], ahead[n:]
-            ahead_at = edge(out[-1]) if out else at
-            return out
+                want = pos + max(n, min(more, MAX_SCANNED - scanned)) - len(chain)
+                got = await read_order(want, edge(chain[-1]) if chain else chain_at)
+                chain_end = len(got) < want
+                chain += got
+                if by_class is not None and len(chain) - pos > n:
+                    await by_class.prime(got if within is None else [r for r in got if r["hit"]])
+            return chain[pos:pos + n]
         try:
             while True:
                 while len(kept) < need or counting:
