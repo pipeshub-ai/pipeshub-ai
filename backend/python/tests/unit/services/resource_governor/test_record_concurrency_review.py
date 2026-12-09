@@ -51,7 +51,7 @@ async def test_a_key_nothing_embeds_against_does_not_hold_the_pools_from_growing
     await _warm(rig)
     await rig.tick()
     tick = rig.governor._record
-    signals = tick._key_signals(rig.keys.snapshot(), tick._previous)
+    signals = tick._key_signals(rig.keys.snapshot(), tick._previous, {})
     assert len(signals) == 1, "the idle key has no signal of its own"
     assert key_verdict(signals[0], 0.5) in {"short", "bound", "window", "at_target"}
 
@@ -301,3 +301,111 @@ async def test_a_pool_held_back_in_downstream_recovery_can_still_be_raised_by_th
         await rig.tick()
     assert rig.limit(LIGHT) > low, "the hold keeps the applied limit down, not the tick's own raises"
     runtime.reset_for_tests()
+
+
+# -- a tick is all or nothing ---------------------------------------------------------------------------------------------------
+
+
+def _fingerprint(rig) -> str:
+    """Everything a tick may change in the wiring and in its controllers, as text."""
+    tick = rig.governor._record
+    previous = tick._previous
+    return repr((
+        previous, sorted(tick._owned, key=str), sorted(tick._differenced, key=str), tick._reasons, tick._lead_seconds,
+        {pool: tick._controllers[pool].snapshot() for pool in (HEAVY, LIGHT)},
+        rig.governor._incident_pending,
+    ))
+
+
+class _ReaderFailingFor:
+    def __init__(self, inner, pool: Pool | None) -> None:
+        self.inner, self.pool = inner, pool
+
+    def observe(self, sample) -> None:
+        self.inner.observe(sample)
+
+    def read(self, pool: Pool, unlanded: dict[Pool, int]) -> object:
+        if pool is self.pool:
+            raise RuntimeError(f"memory reading failed for {pool.value}")
+        return self.inner.read(pool, unlanded)
+
+
+class _Failing:
+    """A controller that fails on its step and otherwise is the real one."""
+
+    def __init__(self, inner) -> None:
+        self.inner = inner
+
+    limit = property(lambda self: self.inner.limit)
+    reason = property(lambda self: self.inner.reason)
+    growth_threshold = property(lambda self: self.inner.growth_threshold)
+
+    def step(self, signals):  # noqa: ANN202
+        raise RuntimeError("controller step failed")
+
+    def on_policy_shrink(self, *a, **kw) -> None:
+        self.inner.on_policy_shrink(*a, **kw)
+
+    def commit(self, applied: int) -> None:
+        self.inner.commit(applied)
+
+    def snapshot(self) -> object:
+        return self.inner.snapshot()
+
+    def restore(self, state: object) -> None:
+        self.inner.restore(state)
+
+
+@pytest.mark.asyncio
+async def test_a_light_memory_reading_that_fails_leaves_the_heavy_pool_as_it_was(rig_factory) -> None:  # noqa: F811
+    rig = rig_factory()
+    await _warm(rig)
+    tick = rig.governor._record
+    heavy = tick._controllers[HEAVY]
+    rig.governor.report_memory_incident("test")  # the heavy pool's controller would cut on it, and hold off
+    before = (heavy.limit, heavy.reason, heavy.growth_threshold, rig.governor._incident_pending, repr(tick._previous), tick._owned)
+    tick._memory = _ReaderFailingFor(tick._memory, LIGHT)
+    with pytest.raises(RuntimeError):
+        await rig.tick()
+    assert (heavy.limit, heavy.reason, heavy.growth_threshold, rig.governor._incident_pending, repr(tick._previous), tick._owned) == before
+    tick._memory = tick._memory.inner
+    await rig.tick()  # the retry still has the incident
+    assert heavy.limit < before[0], "and the heavy pool takes the cut now"
+    assert rig.governor._incident_pending is False
+
+
+_POINTS = ["keys", "lead", "writes", "feedback", "heavy_memory", "light_memory", "heavy_step", "light_step"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("point", _POINTS)
+async def test_a_tick_that_fails_at_any_step_leaves_every_piece_of_state_as_it_was(rig_factory, point) -> None:  # noqa: F811
+    rig = rig_factory()
+    await _warm(rig)
+    await rig.backlog(HEAVY, 4, land=False)
+    await rig.backlog(LIGHT, 4, land=False)
+    await _throttled(rig)
+    rig.governor.report_memory_incident("test")
+    rig.clock.now += 1.0
+    await rig.governor._sample_once()
+    tick = rig.governor._record
+    before = _fingerprint(rig)
+
+    def boom(*_a: object, **_k: object) -> object:
+        raise RuntimeError(f"{point} failed")
+
+    if point in {"keys", "lead", "writes", "feedback"}:
+        source = getattr(tick._sources, point)
+        original = source.snapshot
+        source.snapshot = boom  # type: ignore[method-assign]
+    elif point.endswith("_memory"):
+        tick._memory = _ReaderFailingFor(tick._memory, HEAVY if point.startswith("heavy") else LIGHT)
+    else:
+        pool = HEAVY if point.startswith("heavy") else LIGHT
+        tick._controllers[pool] = _Failing(tick._controllers[pool])
+    rig.clock.now += 1.0
+    with pytest.raises(RuntimeError):
+        await rig.governor.record_tick()
+    if point in {"keys", "lead", "writes", "feedback"}:
+        source.snapshot = original  # type: ignore[method-assign]
+    assert _fingerprint(rig) == before, f"a failure at {point} left state changed"

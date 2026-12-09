@@ -562,6 +562,12 @@ class _Recording:
     def commit(self, applied) -> None:
         self.inner.commit(applied)
 
+    def snapshot(self) -> object:
+        return self.inner.snapshot()
+
+    def restore(self, state) -> None:
+        self.inner.restore(state)
+
 
 @pytest.mark.asyncio
 async def test_the_tick_feeds_unlanded_records_the_registry_limit_and_the_landed_memory_ratio(rig_factory) -> None:
@@ -630,6 +636,13 @@ class _Scripted:
     def commit(self, applied: int) -> None:
         self.committed.append(applied)
         self._limit = min(self._limit, applied)
+
+    def snapshot(self) -> object:
+        return (self._limit, list(self.seen), list(self.committed))
+
+    def restore(self, state) -> None:
+        self._limit, seen, committed = state
+        self.seen, self.committed = list(seen), list(committed)
 
 
 def _install(rig: Rig, pool: Pool, controller) -> None:

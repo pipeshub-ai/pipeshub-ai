@@ -27,6 +27,7 @@ from app.services.resource_governor.models import Pool
 from app.services.resource_governor.policy import SERVICE_POOL, growth_hold
 from app.services.resource_governor.record_concurrency import (
     ControllerConfig,
+    Decision,
     KeySignals,
     PoolConfig,
     PoolController,
@@ -248,42 +249,40 @@ class RecordTick:
         self, now: float, policy: PolicyRead, loads: Mapping[Pool, GateLoad], current: Mapping[Pool, int], *,
         memory_incident: bool,
     ) -> TickResult:
-        """One tick over the index pools. *loads* has a reading for every pool that has a gate; a pool without one is not owned."""
+        """One tick over the index pools. *loads* has a reading for every pool that has a gate; a pool without one is not owned.
+
+        All or nothing. Every input is read first, and each pool's signals are built, before anything changes; the controllers are
+        then stepped, and if any step fails they are put back as they were. What the tick keeps of its own (baselines, credits, the
+        reasons, the pools it owns) is changed only after every step has succeeded, so a failure anywhere leaves this object and its
+        controllers exactly as they were, and the tick can be run again."""
         previous = self._previous
         period = None if previous.at is None else max(1e-6, now - previous.at)
+        # -- 1. read: nothing here changes the tick ---------------------------------------------------------------------
         keys = self._sources.keys.snapshot()
         lead = self._sources.lead.snapshot()
         writes = self._sources.writes.snapshot()
         feedback = self._sources.feedback.snapshot()
         lease_wait = max((r.wait_s for r in (s.snapshot() for s in self._leases) if r is not None), default=0.0)
-        self._lead_seconds = lead.seconds
-
-        key_signals = self._key_signals(keys, previous)
+        admissions_after = dict(previous.admissions)
+        key_signals = self._key_signals(keys, previous, admissions_after)
         new_leads = lead.recent[max(0, len(lead.recent) - max(0, lead.total - previous.lead_total)):] if previous.at is not None else ()
         write_errors = max(0, writes.errors_total - previous.writes_errors) if previous.at is not None else 0
         throttles_now = {pool: self._pool_throttles(feedback, pool) for pool in RECORD_POOLS}
-        graph = self._graph_wait(feedback, previous)
-
-        limits: dict[Pool, int] = {}
-        reasons: dict[Pool, str] = {}
-        owned: set[Pool] = set()
-        deferred: set[Pool] = set()
-        # What the tick takes from the policy and from the pools is staged and kept only once every pool has been stepped: a pool whose
-        # reading fails after another was stepped leaves that one's throttles to the policy and to the next tick.
-        stepped: set[Pool] = set()
+        graph, graph_after = self._graph_wait(feedback, previous)
         answered_after: dict[Pool, int] = {}
         owed_after: dict[Pool, int] = dict(previous.owed)
+        loads_after = dict(previous.loads)
         unlanded_by_pool = {
             pool: admitted_since_last(loads[pool].in_use, previous.loads[pool].in_use, loads[pool].completions - previous.loads[pool].completions)
             for pool in RECORD_POOLS
             if pool in loads and pool in previous.loads
         }
+        plan: list[tuple[Pool, PoolSignals, GateLoad]] = []
         for pool in RECORD_POOLS:
             load, before = loads.get(pool), previous.loads.get(pool)
-            controller = self._controllers[pool]
             if load is None or before is None or period is None:
                 if load is not None:
-                    previous.loads[pool] = load
+                    loads_after[pool] = load
                 continue  # the first reading of a pool: nothing to difference yet
             state = policy.state.get(pool)
             unlanded = unlanded_by_pool[pool]
@@ -302,10 +301,26 @@ class RecordTick:
                 declared_per_record=None if memory is None else memory.declared_gb, k_hat=None if memory is None else memory.k_hat,
                 k_obs=PRIOR_RATIO if memory is None else memory.k_obs, unlanded=unlanded, warm_unlanded=load.warm_unlanded, registry_limit=current[pool],
             )
-            decision = controller.step(signals)
-            stepped.add(pool)
+            plan.append((pool, signals, load))
+        # -- 2. step the controllers; a failure puts every one back ----------------------------------------------------
+        saved = {pool: controller.snapshot() for pool, controller in self._controllers.items()}
+        decisions: dict[Pool, Decision] = {}
+        try:
+            for pool, signals, _load in plan:
+                decisions[pool] = self._controllers[pool].step(signals)
+        except BaseException:
+            for pool, state in saved.items():
+                self._controllers[pool].restore(state)
+            raise
+        # -- 3. keep: assignments only, nothing here can fail -----------------------------------------------------------
+        limits: dict[Pool, int] = {}
+        reasons: dict[Pool, str] = {}
+        owned: set[Pool] = set()
+        deferred: set[Pool] = set()
+        for pool, _signals, load in plan:
+            decision = decisions[pool]
             self._reasons[pool] = decision.reason
-            previous.loads[pool] = load
+            loads_after[pool] = load
             if decision.defer:
                 deferred.add(pool)
                 if decision.limit < current[pool]:  # a cut is not a raise: it is the controller's to make
@@ -321,7 +336,11 @@ class RecordTick:
                 answered_after[pool] = 0
         previous.answered.update(answered_after)
         previous.owed = owed_after
-        self._differenced |= stepped
+        previous.admissions = admissions_after
+        previous.graph = graph_after
+        previous.loads = loads_after
+        self._lead_seconds = lead.seconds
+        self._differenced |= {pool for pool, _s, _l in plan}
         previous.at = now
         previous.throttles = throttles_now
         previous.writes_errors = writes.errors_total
@@ -330,11 +349,12 @@ class RecordTick:
         return TickResult(limits, reasons, frozenset(deferred))
 
     # -- readings -------------------------------------------------------------------------------------------------------
-    def _key_signals(self, keys: KeysReading, previous: _Previous) -> tuple[KeySignals, ...]:
+    def _key_signals(self, keys: KeysReading, previous: _Previous, admissions_after: dict[str, tuple[int, int]]) -> tuple[KeySignals, ...]:
+        """The key signals; each key's new admissions baseline is put in *admissions_after*, for the caller to keep once the tick is done."""
         out: list[KeySignals] = []
         for k in keys.keys:
             adm, zero = previous.admissions.get(k.key, (k.headroom.admissions, k.headroom.zero_wait_admissions))
-            previous.admissions[k.key] = (k.headroom.admissions, k.headroom.zero_wait_admissions)
+            admissions_after[k.key] = (k.headroom.admissions, k.headroom.zero_wait_admissions)
             if k.records == 0 and k.headroom.admissions == adm and k.headroom.waiting_batches == 0:
                 continue  # a key this process used before and nothing now embeds against: it has no say in how the pools grow
             out.append(KeySignals(
@@ -345,16 +365,17 @@ class RecordTick:
         return tuple(out)
 
     @staticmethod
-    def _graph_wait(feedback: FeedbackSnapshot, previous: _Previous) -> bool | None:
-        """Whether graph calls waited for a pooled connection, on average, over the period; ``None`` when the graph store reports nothing."""
+    def _graph_wait(feedback: FeedbackSnapshot, previous: _Previous) -> tuple[bool | None, tuple[int, float] | None]:
+        """Whether graph calls waited for a pooled connection, on average, over the period (``None`` when the graph store reports nothing),
+        and the baseline for the next period, which the caller keeps once the tick is done."""
         wait = feedback.pool_waits.get("neo4j")
         if wait is None:
-            return None
+            return None, previous.graph
         before = previous.graph
-        previous.graph = (wait.count, wait.seconds)
+        after = (wait.count, wait.seconds)
         if before is None or wait.count <= before[0]:
-            return False
-        return (wait.seconds - before[1]) / (wait.count - before[0]) > GRAPH_POOL_WAIT_OVER_S
+            return False, after
+        return (wait.seconds - before[1]) / (wait.count - before[0]) > GRAPH_POOL_WAIT_OVER_S, after
 
     @staticmethod
     def _new_throttles(previous: _Previous, pool: Pool, total: int, answered_after: dict[Pool, int]) -> int:
