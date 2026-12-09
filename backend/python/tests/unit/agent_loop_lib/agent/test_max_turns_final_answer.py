@@ -159,6 +159,8 @@ class TestFinalAnswerTurn:
         assert carrier.step_footer.startswith("\n\n[loop: step 3/3")
         assert "maximum number of steps" in carrier.step_footer
         assert "Do not call any more tools" in carrier.step_footer
+        # A cut-short run still hands over the deliverable it was asked for, marked partial, not a refusal.
+        assert "still produce your best version of it" in carrier.step_footer
         # Still sent: providers reject tool history without tool definitions.
         assert [schema.name for schema in final_call["tools"]] == ["run_query"]
         assert final_call["tool_choice"] == "none"

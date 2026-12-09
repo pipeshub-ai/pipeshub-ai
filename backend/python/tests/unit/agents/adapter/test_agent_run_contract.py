@@ -166,6 +166,7 @@ class TestWrapUpNote:
         assert isinstance(wrap_up[-1], ToolMessage)
         assert "last tool round" in wrap_up[-1].step_footer
         assert "plain text, without calling tools" in wrap_up[-1].step_footer
+        assert "still produce your best version of it" in wrap_up[-1].step_footer
         assert not any(
             isinstance(m, UserMessage) and m.injected for m in wrap_up
         ), "no injected user message"
