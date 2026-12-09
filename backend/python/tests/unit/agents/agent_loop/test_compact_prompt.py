@@ -20,6 +20,7 @@ from app.agents.agent_loop.compact_prompt import (
 )
 from app.agents.chat_modes.private_mode import FETCH_TOOL, PROFILE_TOOLS, SEARCH_TOOL
 from app.ai_mode.tokens import estimate_tokens
+from tests.support.log_capture import assert_not_logged
 
 if TYPE_CHECKING:
     import pytest
@@ -107,6 +108,26 @@ class TestTools:
         await tool.execute(**args)
         assert inner.calls == [args]
 
+    def test_the_wrapped_tools_display_name_summaries_and_risk_are_its_own(self) -> None:
+        registry = _registry()
+        inner = registry.resolve_by_name(SEARCH_TOOL)
+        type(inner).display_name = property(lambda self: "Search the workspace")
+        type(inner).summarize_args = lambda self, args: f"Searching: {args.get('query')}"
+        type(inner).summarize_result = lambda self, args, result: "3 passages"
+        type(inner).log_kind = property(lambda self: "search")
+        try:
+            grant_profile_tools(registry, PROFILE_TOOLS["compact"], compact_schemas=True)
+            tool = registry.resolve_by_name(SEARCH_TOOL)
+            assert isinstance(tool, CompactSchemaTool)
+            assert tool.display_name == "Search the workspace"
+            assert tool.summarize_args({"query": "tides"}) == "Searching: tides"
+            assert tool.summarize_result({}, None) == "3 passages"
+            assert tool.log_kind == "search"
+            assert tool.description != inner.description and tool.name == inner.name
+        finally:
+            for member in ("display_name", "summarize_args", "summarize_result", "log_kind"):
+                delattr(type(inner), member)
+
     def test_without_compact_schemas_the_tools_are_untouched(self) -> None:
         registry = _registry()
         grant_profile_tools(registry, PROFILE_TOOLS["compact_plus"], compact_schemas=False)
@@ -134,12 +155,12 @@ class TestWorkspaceInstructions:
         assert secret.startswith(block)
         [line] = [r for r in caplog.records if r.getMessage() == "compact_prompt.custom_instructions_cut"]
         assert line.instruction_tokens == estimate_tokens(secret.strip()) and line.kept_tokens <= 300
-        assert "Falcon" not in caplog.text
+        assert_not_logged(caplog.records, "Falcon")
 
     def test_short_ones_are_not_cut(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.WARNING):
             assert compact_system_prompt("Be brief.").endswith("Be brief.")
-        assert "custom_instructions_cut" not in caplog.text
+        assert not [r for r in caplog.records if r.getMessage() == "compact_prompt.custom_instructions_cut"]
 
 
 class TestProjectInstructions:
@@ -167,7 +188,7 @@ class TestProjectInstructions:
         assert 0 < estimate_tokens(kept) <= PROJECT_INSTRUCTIONS_MAX_TOKENS and secret.startswith(kept)
         [line] = [r for r in caplog.records if r.getMessage() == "compact_prompt.project_instructions_cut"]
         assert line.kept_tokens <= PROJECT_INSTRUCTIONS_MAX_TOKENS
-        assert "Falcon" not in caplog.text
+        assert_not_logged(caplog.records, "Falcon")
 
 
 class TestResponseLanguage:

@@ -22055,7 +22055,8 @@ components:
           `duration`.
           Optional `result.meta.searchDegraded` (`true`) is present only when a search behind the answer was answered from a partial search.
         - `RUN_ERROR` — `{ type, message, code? }`. The conversation row is
-          marked FAILED before the stream closes. In a Private AI mode a
+          marked FAILED before the stream closes. In a Private AI mode that
+          turns built agents off (`cpu`, `gpu_small`; `gpu_large` runs them) a
           built agent's turn is refused with `code` `AI_MODE_AGENTS_OFF`, and a
           model the mode does not allow with `AI_MODE_PLACEMENT_REFUSED`.
           A model call that timed out, found the model busy or could not reach
@@ -85554,8 +85555,9 @@ paths:
                             runs on a model server on this deployment's private
                             network. On such a model the model thinks only when
                             a reasoning effort was chosen (by the user, the agent
-                            or the model's own default); with none, thinking is
-                            off.
+                            or the model's own default), or by the Private AI
+                            mode's own default when none was: `gpu_large`
+                            defaults to `high`, `cpu` and `gpu_small` to off.
                           example: local
               examples:
                 two_llm_models:
@@ -89822,8 +89824,8 @@ paths:
             The body failed validation (`VALIDATION_ERROR`), or a model check was refused: the
             provider or gateway rejected the key, the model or the test call (`HTTP_BAD_REQUEST`).
             For a refused check `error.message` is the reason in words, `error.reason` is the same
-            reason in the provider's short form (up to 300 characters) and `error.reasonCode` is the
-            check's machine code when it has one (for example `budget_exceeded`, or
+            reason in the provider's short form (up to 300 characters) when the check gives one, and
+            `error.reasonCode` is the check's machine code when it has one (for example `budget_exceeded`, or
             `AI_MODE_MODEL_NOT_LOCAL` when the organization runs a Private AI mode and the model is not
             marked local on a private address). Nothing is stored.
 

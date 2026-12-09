@@ -162,6 +162,18 @@ async def test_a_model_that_did_not_start_answering_in_time(mode: str | None, co
     _no_raw_text(completion)
 
 
+@pytest.mark.parametrize(("mode", "code"), [(None, "model_timeout"), ("cpu", "model_timeout_cpu")])
+@pytest.mark.parametrize("shown", [["---"], ["\n\n", "***"]])
+async def test_a_stall_after_nothing_readable_is_a_timeout_not_an_empty_answer(
+    mode: str | None, code: str, shown: list[str],
+) -> None:
+    completion = await _turn(_FailingModel(shown, _stalled), mode)
+
+    assert completion["errorCode"] == code
+    assert "took too long to start answering" in completion["answer"]
+    _no_raw_text(completion)
+
+
 @pytest.mark.parametrize(("mode", "code"), [(None, "answer_cut_off"), ("cpu", "answer_cut_off_cpu")])
 async def test_a_model_that_stalled_mid_answer_keeps_what_it_had_shown(mode: str | None, code: str) -> None:
     model = _FailingModel(_PARTIAL, _stalled)

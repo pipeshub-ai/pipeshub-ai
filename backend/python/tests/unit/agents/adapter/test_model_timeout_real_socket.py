@@ -53,14 +53,15 @@ FIXED = set(_USER_MESSAGES.values())
 class FakeOpenAI:
     """A real TCP server speaking just enough of /v1/chat/completions (stream=True)."""
 
-    def __init__(self, mode: str, first_delay: float = 0.0, chunks: list[str] | None = None) -> None:
+    def __init__(self, mode: str, chunks: list[str] | None = None) -> None:
         self.mode = mode
-        self.first_delay = first_delay
         self.chunks = chunks or ["The deploy failed because ", "the migration "]
         self.requests = 0
         self.server: asyncio.base_events.Server | None = None
         self.port = 0
         self._handlers: set[asyncio.Task[Any]] = set()
+        # Never set: a delay or a stall lasts until stop() cancels it, so the client's timeout always wins.
+        self._held = asyncio.Event()
 
     async def start(self) -> str:
         self.server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
@@ -90,7 +91,7 @@ class FakeOpenAI:
                 await reader.readexactly(length)
             self.requests += 1
             if self.mode == "delay":
-                await asyncio.sleep(self.first_delay)
+                await self._held.wait()
             writer.write(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n")
             await writer.drain()
 
@@ -104,7 +105,7 @@ class FakeOpenAI:
                 writer.write(chunk(b"data: " + json.dumps(frame).encode() + b"\n\n"))
                 await writer.drain()
             if self.mode == "stall":
-                await asyncio.sleep(2)  # past the client's 0.4 s read timeout
+                await self._held.wait()  # past the client's read timeout, until stop()
             writer.write(chunk(b"data: [DONE]\n\n") + b"0\r\n\r\n")
             await writer.drain()
         except (asyncio.IncompleteReadError, ConnectionError, asyncio.CancelledError):
@@ -114,11 +115,16 @@ class FakeOpenAI:
 
 
 @pytest.fixture(autouse=True)
-def _no_retry_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The SDK's retry still runs, without its backoff sleep: the classes under test do not depend on it."""
+def _isolated_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The SDK's retry still runs, without its backoff sleep: the classes under test do not depend on it. No proxy
+    from the developer's environment: one would answer for the fake servers and the unresolvable host with a status,
+    not the connection failure or timeout under test."""
     from openai._base_client import BaseClient
 
+    from tests.support.ai_mode_world import clear_proxy_env
+
     monkeypatch.setattr(BaseClient, "_calculate_retry_timeout", lambda *_, **__: 0.0)
+    clear_proxy_env(monkeypatch)
 
 
 def _refusing_url() -> str:
@@ -175,7 +181,7 @@ def _chat(url: str, timeout: float, **kw: Any) -> ChatOpenAI:  # noqa: ANN401
 @pytest.mark.parametrize(("mode", "code"), [(None, "model_timeout"), ("cpu", "model_timeout_cpu"),
                                             ("gpu_small", "model_timeout")])
 async def test_real_socket_first_token_timeout(mode: str | None, code: str) -> None:
-    server = FakeOpenAI("delay", first_delay=2.0)
+    server = FakeOpenAI("delay")
     url = await server.start()
     try:
         completion, events = await _turn_with(_chat(url, 0.4), mode)
