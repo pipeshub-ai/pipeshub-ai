@@ -733,7 +733,7 @@ export interface ChatSlots {
   useComposerInput(opts: ComposerInputOptions): ComposerInputExtension;
   /** The `@` menu's groups besides Sources; the default adds none, so `@` names sources only. */
   useMentionGroups(ctx: MentionGroupsContext): MentionGroupsResult;
-  /** A menu opened from typed text other than `@`; the default opens none. A plain field only. */
+  /** A menu opened from typed text other than `@`; the default opens none. Every composer field asks it, the rich one too. */
   useComposerTrigger(ctx: ComposerTriggerContext): ComposerTriggerMenu | null;
   ComposerField: ForwardRefExoticComponent<ComposerFieldProps & RefAttributes<ComposerInputHandle>>;
   /**
