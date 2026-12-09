@@ -227,6 +227,18 @@ describe('ChatPanelSection', () => {
     expect(patches).toEqual([{ openByDefault: true }, { openByDefault: false }]);
   });
 
+  it('stays enabled while it saves, so a keyboard user keeps their place on it; a change meanwhile is not sent', async () => {
+    render(<Theme><ChatPanelSection /></Theme>);
+    await waitFor(() => expect(toggle().hasAttribute('disabled')).toBe(false));
+    toggle().focus();
+    fireEvent.click(toggle());
+    expect(toggle().hasAttribute('disabled')).toBe(false);
+    expect(document.activeElement).toBe(toggle());
+    fireEvent.click(toggle());
+    await waitFor(() => expect(toggle().getAttribute('aria-checked')).toBe('true'));
+    expect(patches).toEqual([{ openByDefault: true }]);
+  });
+
   it('says so when the server refuses, and keeps the switch as it was', async () => {
     refuse = true;
     render(<Theme><ChatPanelSection /></Theme>);

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Flex, Switch, Text } from '@radix-ui/themes';
 import {
@@ -15,7 +15,7 @@ import { SettingsSection } from './settings-section';
 export function ChatPanelSection() {
   const { t } = useTranslation();
   const pref = usePanelPreferenceStore((s) => s.pref);
-  const [saving, setSaving] = useState(false);
+  const saving = useRef(false);
   const [failed, setFailed] = useState(false);
   const label = t('workspace.profile.chatPanel.label');
 
@@ -23,15 +23,17 @@ export function ChatPanelSection() {
     void loadPanelPreference();
   }, []);
 
+  // One save at a time. The switch is not disabled meanwhile: a disabled switch drops a keyboard user's focus.
   const change = async (next: boolean) => {
-    setSaving(true);
+    if (saving.current) return;
+    saving.current = true;
     setFailed(false);
     try {
       await setOpenByDefault(next);
     } catch {
       setFailed(true);
     } finally {
-      setSaving(false);
+      saving.current = false;
     }
   };
 
@@ -43,7 +45,7 @@ export function ChatPanelSection() {
           <Flex justify="end">
             <Switch
               checked={pref?.openByDefault === true}
-              disabled={pref === null || saving}
+              disabled={pref === null}
               onCheckedChange={(next) => void change(next)}
               aria-label={label}
               data-testid="chat-panel-default-switch"
