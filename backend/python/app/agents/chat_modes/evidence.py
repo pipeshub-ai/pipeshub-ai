@@ -20,7 +20,10 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
+import regex
+
 from app.ai_mode.tokens import estimate_tokens
+from app.modules.retrieval.context.evidence import TEXT_CUT_KEY
 from app.modules.retrieval.context.ranking import overlap_scores
 from app.modules.retrieval.context.units import unit_children
 
@@ -54,6 +57,8 @@ class ShownPassage:
     tokens: int
     # A passage of several blocks: each block's link and text, in the order shown. Empty for a single block.
     blocks: tuple[tuple[str, str], ...] = ()
+    # Cut to fit the room: its start only, so its blocks were not shown whole.
+    trimmed: bool = False
 
     def rendered(self) -> str:
         return render_doc(self.ref, self.title, self.text)
@@ -64,7 +69,12 @@ def _unit_text(unit: Mapping[str, Any]) -> str:
     if isinstance(content, str) and content.strip():
         return content.strip()
     children = [c.get("content") for c in unit_children(dict(unit)) if isinstance(c, dict)]
-    return "\n".join(c.strip() for c in children if isinstance(c, str) and c.strip())
+    text = "\n".join(c.strip() for c in children if isinstance(c, str) and c.strip())
+    if text:
+        return text
+    # A table returned as its summary alone (no text rows) is still evidence: its summary is the passage.
+    summary = content[0] if isinstance(content, tuple) and content and isinstance(content[0], str) else ""
+    return summary.strip()
 
 
 _BLOCK_INDEX: Final = "#blockIndex="
@@ -86,14 +96,59 @@ def _unit_blocks(unit: Mapping[str, Any], url: str) -> tuple[tuple[str, str], ..
     return blocks if len(blocks) > 1 else ()
 
 
+# The least a trimmed passage keeps: below this it would show a title and a sliver, not evidence.
+_MIN_TRIMMED_TOKENS: Final = 40
+_TRIM_MARK: Final = " …"
+
+
+# How far back a cut looks for a space before it settles for a character boundary (scripts written without spaces).
+_TRIM_WORD_WINDOW: Final = 80
+
+
+def _clean_cut(text: str, end: int) -> int:
+    """``end`` moved back to a boundary a reader sees as one: the last space within reach, else the last grapheme
+    cluster boundary (never between a letter and its vowel sign, inside a conjunct or an emoji sequence)."""
+    space = text.rfind(" ", max(0, end - _TRIM_WORD_WINDOW), end + 1)
+    if space > 0:
+        return space
+    boundary = 0
+    for cluster in regex.finditer(r"\X", text[: end + _TRIM_WORD_WINDOW]):
+        if cluster.end() > end:
+            break
+        boundary = cluster.end()
+    return boundary
+
+
+def _trimmed(ref: str, title: str, text: str, max_tokens: int) -> str | None:
+    """The longest start of ``text``, cut at a word or grapheme boundary, whose rendered passage (with a trim mark)
+    fits ``max_tokens``; None when even a useful start does not fit."""
+    low, high = 0, len(text)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if estimate_tokens(render_doc(ref, title, text[:mid].rstrip() + _TRIM_MARK)) <= max_tokens:
+            low = mid
+        else:
+            high = mid - 1
+    kept = text[: _clean_cut(text, low)].rstrip() if low < len(text) else text
+    if not kept or estimate_tokens(kept) < _MIN_TRIMMED_TOKENS:
+        return None
+    return kept + _TRIM_MARK
+
+
 def passages_from_units(
     units: Iterable[Mapping[str, Any]],
     records: Mapping[str, Mapping[str, Any]],
     mapper: CitationRefMapper,
     *,
     max_tokens: int | None,
+    first_max_tokens: int | None = None,
+    keep: int = 1,
+    trim_first: bool = False,
 ) -> list[ShownPassage]:
-    """This turn's evidence, most relevant first, kept within ``max_tokens`` (whole passages only).
+    """This turn's evidence, in the order given, kept within ``max_tokens`` (whole passages only). The first ``keep``
+    passages may use up to ``first_max_tokens`` together when that is more, so a share smaller than the passages a
+    turn must show still shows them. With ``trim_first``, a first passage larger than that is cut to fit (its start,
+    marked), rather than showing nothing.
 
     Each passage is minted its id on the turn's mapper only when it is kept, so the ids the model can cite are
     exactly the passages it was shown.
@@ -109,11 +164,20 @@ def passages_from_units(
         record = records.get(unit.get("virtual_record_id") or "") or {}
         title = str(record.get("record_name") or (unit.get("metadata") or {}).get("recordName") or "")
         tokens = estimate_tokens(render_doc(mapper.peek_ref(url), title, text))
-        if max_tokens is not None and spent + tokens > max_tokens:
-            break
+        cap = max_tokens
+        if len(shown) < keep and first_max_tokens is not None and max_tokens is not None:
+            cap = max(max_tokens, first_max_tokens)
+        blocks = _unit_blocks(unit, url)
+        if cap is not None and spent + tokens > cap:
+            cut = _trimmed(mapper.peek_ref(url), title, text, cap) if trim_first and not shown else None
+            if cut is None:
+                break
+            text = cut
+            blocks = tuple(block for block in blocks if block[1] in text)
+            tokens = estimate_tokens(render_doc(mapper.peek_ref(url), title, text))
         spent += tokens
         seen.add(url)
-        shown.append(ShownPassage(mapper.get_or_create_ref(url), title, text, tokens, _unit_blocks(unit, url)))
+        shown.append(ShownPassage(mapper.get_or_create_ref(url), title, text, tokens, blocks, trimmed=text != _unit_text(unit) or bool(unit.get(TEXT_CUT_KEY))))
     return shown
 
 
@@ -356,10 +420,8 @@ def _cite_blocks(text: str, passages: Iterable[ShownPassage], ref_to_url: Mappin
     return _LINK_RE.sub(point, text)
 
 
-# A streamed answer is sent only up to where nothing later can change it: before a link still open (up to this many
-# characters, past which it is not a link worth waiting for) and before the last word, which may still grow into a
-# URL or an id.
-_STREAM_HOLD_MAX_CHARS: Final = 400
+# A streamed answer is sent only up to where nothing later can change it: before a link still open (a link never
+# spans a line, so a newline ends the wait) and before the last word, which may still grow into a URL or an id.
 _LAST_WORD_RE: Final = re.compile(r"\s*\S*\Z")
 
 
@@ -417,11 +479,10 @@ def _open_link_start(text: str) -> int | None:
 def settled_for_stream(text: str) -> str:
     """The part of a streamed answer that later text cannot turn into a link or an id: filtering it gives a prefix
     of what filtering the whole answer gives, so it can be sent as it streams."""
-    end = len(text)
-
     def held(part: str) -> bool:
-        start = _open_link_start(part)
-        return start is not None and end - start <= _STREAM_HOLD_MAX_CHARS
+        # However long: text released from an open link would stop being a prefix of the filtered answer once the
+        # link closes on a target outside the turn (its bracket and target are then removed).
+        return _open_link_start(part) is not None
 
     while True:
         if held(text):

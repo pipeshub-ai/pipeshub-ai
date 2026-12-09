@@ -43,11 +43,16 @@ class TestTheSelectedModelIsBudgeted:
     async def test_a_key_is_budgeted_as_itself(self) -> None:
         assert await _selected_model_key(_config(), "small", "gemma-big") == "small"
 
-    @pytest.mark.parametrize("name", [None, ""])
-    async def test_no_selection_is_the_default_model_and_reads_no_configuration(self, name: str | None) -> None:
+    async def test_no_selection_is_the_default_model_and_reads_no_configuration(self) -> None:
         config = _config()
-        assert await _selected_model_key(config, None, name) is None
+        assert await _selected_model_key(config, None, None) is None
         config.get_config.assert_not_awaited()
+
+    async def test_an_empty_name_is_budgeted_as_the_entry_that_is_built(self) -> None:
+        # get_model_config takes "" as a name that matches nothing: the build takes the first entry, not the default.
+        config = AsyncMock()
+        config.get_config = AsyncMock(return_value={"llm": [NAMED, DEFAULT]})
+        assert await _selected_model_key(config, None, "") == "big"
 
     async def test_an_unknown_name_is_budgeted_as_the_entry_that_is_built(self) -> None:
         # get_model_config answers every entry and the build takes the first: here NAMED, not the default.

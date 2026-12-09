@@ -75,7 +75,33 @@ class TestSystemPrompt:
         assert "the range a number falls in" in COMPACT_SYSTEM_PROMPT
 
 
+    def test_a_whole_document_request_fetches_the_document_by_its_ref_first(self) -> None:
+        # A small local model answered "list all 14 actions" from four prefetched passages and called no tool: the
+        # passages looked like an answer, and fetch took only a Record ID that the evidence never shows.
+        assert "complete list, every item, all sections, or a summary of a document" in COMPACT_SYSTEM_PROMPT
+        assert f'call {FETCH_TOOL} with that document\'s id (such as ref2) and mode "full"' in COMPACT_SYSTEM_PROMPT
+        assert "a <doc> id, or the Record ID a search result gives" in COMPACT_SYSTEM_PROMPT
+        assert "say that your answer covers only the part you read" in COMPACT_SYSTEM_PROMPT
+
+    def test_ordinary_questions_still_answer_without_a_tool(self) -> None:
+        assert "For other questions, do not call a tool when the documents already answer the question." in (
+            COMPACT_SYSTEM_PROMPT
+        )
+
+    def test_its_size_is_pinned(self) -> None:
+        # 497 tokens before fetch by ref; the whole-document rule added 103. A change here is a cache-prefix change:
+        # measure it against the budget's prompt cap before moving the number.
+        assert estimate_tokens(COMPACT_SYSTEM_PROMPT) == 600
+
+
 class TestTools:
+    def test_fetch_takes_a_ref_and_a_full_mode(self) -> None:
+        registry = _registry()
+        grant_profile_tools(registry, PROFILE_TOOLS["compact"], compact_schemas=True)
+        schema = registry.resolve_by_name(FETCH_TOOL).raw_input_schema
+        assert "ref2" in schema["properties"]["record_ids"]["description"]
+        assert schema["properties"]["mode"]["enum"] == ["full"] and schema["required"] == ["record_ids"]
+
     def test_only_the_profiles_tools_are_granted_in_its_order(self) -> None:
         registry = _registry()
         assert grant_profile_tools(registry, PROFILE_TOOLS["compact"], compact_schemas=True) == [SEARCH_TOOL, FETCH_TOOL]

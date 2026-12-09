@@ -267,6 +267,32 @@ class TestAskAIStreamGenericError:
 
     @pytest.mark.asyncio
     @patch("app.api.routes.chatbot.get_llm_for_chat", new_callable=AsyncMock)
+    async def test_a_private_modes_refusal_of_the_model_keeps_its_code(self, mock_get_llm) -> None:
+        from app.ai_mode.funnel import ModelNotLocalError
+        from app.api.routes.chatbot import askAIStream
+
+        mock_get_llm.side_effect = ModelNotLocalError("llm")
+        mock_request = MagicMock()
+        mock_request.state.user = {"orgId": "org-1", "userId": "user-1"}
+        mock_request.query_params = {"sendUserInfo": True}
+        mock_request.json = AsyncMock(return_value={"query": "test", "protocol": "agui"})
+        mock_container = MagicMock()
+        mock_container.logger.return_value = logging.getLogger("tests.chatbot")
+        mock_request.app.container = mock_container
+
+        response = await askAIStream(
+            request=mock_request, retrieval_service=AsyncMock(),
+            graph_provider=AsyncMock(), config_service=resolver_ready(AsyncMock()),
+            cancellation_registry=AsyncMock(is_active=AsyncMock(return_value=False)),
+        )
+        combined = "".join(
+            c.decode() if isinstance(c, bytes) else str(c) for c in [chunk async for chunk in response.body_iterator]
+        )
+        assert '"code": "AI_MODE_PLACEMENT_REFUSED"' in combined
+        assert "llm_initialization_failed" not in combined
+
+    @pytest.mark.asyncio
+    @patch("app.api.routes.chatbot.get_llm_for_chat", new_callable=AsyncMock)
     async def test_llm_init_failure_logs_one_failure_and_one_turn_end(self, mock_get_llm, caplog) -> None:
         from app.api.routes.chatbot import askAIStream
         from app.utils.logger import log_record_fields
