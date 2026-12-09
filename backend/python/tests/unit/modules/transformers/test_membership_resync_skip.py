@@ -408,3 +408,35 @@ async def test_a_refused_bump_whose_mark_lands_while_the_token_is_being_confirme
     await world.sync(expected)
     assert world.wrote()
     assert world.outcomes.count("refused_mark") == 1
+
+
+async def test_a_writer_that_read_the_graph_before_the_skip_has_already_bumped_so_the_run_does_not_skip(world: World) -> None:
+    """Another replica resolves the record while the graph still says c0, then pauses; the graph moves to c1 (what the first-index run
+    bound) and the run reaches its skip decision. The writer would go on to write c0 after the run skipped. It bumps before it reads the
+    graph, so the run's confirm fails and it resyncs instead."""
+    bound = await world.opened()            # bound: c1's arrays, read while the graph said c1
+    read_old, release = asyncio.Event(), asyncio.Event()
+    state = {"first": True, "connector": "conn-0"}
+
+    async def get_document(key: str, collection: str, *a: Any, **k: Any) -> dict[str, Any] | None:
+        if collection == "syncPoints":
+            return await world.marks.get_document(key, collection)
+        if key != "rec-a":
+            return None
+        doc = _record("rec-a", state["connector"])
+        if state["first"]:
+            state["first"] = False
+            read_old.set()
+            state["connector"] = "conn-1"   # the graph moves on after this read (conn-1 is what the run bound)
+            await release.wait()
+        return doc
+
+    world.gp.get_document = AsyncMock(side_effect=get_document)
+    # another replica: its own process holds no lock of this one
+    other = asyncio.create_task(membership_mod._sync_vector_membership_locked(world.vdb, world.locator, world.gp, VRID, MagicMock()))
+    await read_old.wait()
+    await world.sync(bound)          # the first-index run decides while the other writer is paused
+    release.set()
+    await other
+    assert world.outcomes.count("skipped") == 0, "the run skipped although a writer had already read the graph"
+    assert world.outcomes.count("changed") == 1

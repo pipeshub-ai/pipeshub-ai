@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING
 
 from app.services.vector_db import membership_seq as seq
@@ -49,8 +50,9 @@ def test_a_real_refused_bump_reaches_the_scrape_output(tmp_path: Path, monkeypat
 
 
 async def _bump_once() -> None:
-    async with seq.bump_before_write(["v1"]):
-        pass
+    with contextlib.suppress(seq.MembershipFenceUnavailable):   # no mark writer is registered here, so the fence is unavailable
+        async with seq.bump_before_write(["v1"]):
+            pass
 
 
 def test_every_outcome_the_code_counts_is_in_the_closed_label_set() -> None:

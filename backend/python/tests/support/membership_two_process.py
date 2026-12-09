@@ -41,6 +41,7 @@ class Step:
     refuse_bump: bool = False       # the coordination store refuses the bump (the refused mark is written)
     bumps_off: bool = False         # a process older than the bumps: it never bumps
     skip_on: bool = False
+    mark_fails: bool = False        # the graph refuses the refused-mark write too
 
 
 class SharedGraph:
@@ -48,6 +49,7 @@ class SharedGraph:
 
     def __init__(self, shared: Any) -> None:
         self.shared = shared
+        self.mark_fails = False
 
     def _record(self) -> dict[str, Any]:
         c = self.shared["connector"]
@@ -59,6 +61,8 @@ class SharedGraph:
         return self._record() if key == RECORD else None
 
     async def batch_upsert_nodes(self, nodes: list[dict], collection: str, *a: Any, **k: Any) -> bool:
+        if self.mark_fails:
+            return False
         self.shared["mark_doc"] = dict(nodes[0])
         return True
 
@@ -111,6 +115,7 @@ async def _child(redis: tuple[str, int] | None, shared: Any, points: Any, steps:
     seq.set_refused_mark_writer(graph)  # type: ignore[arg-type]
     for step in steps:
         shared["connector"] = step.connector
+        graph.mark_fails = step.mark_fails
         os.environ[seq.ENV_RESYNC_SKIP] = "on" if step.skip_on else "off"
         vdb = SharedVectorStore(points, fail=step.fail_after_bump)
         real = seq.membership_seq()
@@ -128,7 +133,7 @@ async def _child(redis: tuple[str, int] | None, shared: Any, points: Any, steps:
 
 
 def _redis_config(redis: tuple[str, int]) -> Any:
-    async def get() -> SimpleNamespace:
+    async def get(*, raise_on_error: bool = False) -> SimpleNamespace:
         return SimpleNamespace(host=redis[0], port=redis[1])
 
     return get

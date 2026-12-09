@@ -69,3 +69,14 @@ async def test_process_2_changes_membership_while_process_1_is_still_writing_its
     vdb = await world.resync(expected)
     assert vdb.writes > 0, "process 1 skipped although process 2 changed membership while it wrote"
     assert world.memberships() == {("A",)}
+
+
+async def test_a_skip_off_writer_whose_two_fences_both_fail_does_not_complete_its_change(world: tp.TwoProcessWorld) -> None:
+    """Mixed rollout: the writer runs with the skip off, its bump is refused and the refused mark cannot be written. It must not complete the
+    change (B, then back to A), so the skip-on reader that bound A sees an unchanged world and skips over points that are still right."""
+    expected = await world.first_index_run()
+    await world.write_points(0, 5, expected.connector_ids, delay=0)
+    world.other_process([tp.Step("B", refuse_bump=True, mark_fails=True), tp.Step("A", refuse_bump=True, mark_fails=True)])
+    assert world.memberships() == {("A",)}, "the unfenced change B was written"
+    vdb = await world.resync(expected)
+    assert vdb.writes == 0 and world.memberships() == {("A",)}

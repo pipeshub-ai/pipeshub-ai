@@ -974,6 +974,26 @@ async def _sync_vector_membership_locked(
         # No org to sync under, but a stamp already on the points may now be wrong: invalidate it via the owners, then fail closed.
         await mark_scope_stale(vector_db, locator, virtual_record_id, logger)
         raise
+    # A writer bumps BEFORE it reads the graph (a first-index run's own skip check writes nothing and bumps nothing). Then a first-index run
+    # that confirmed its token and skipped saw no bump before its confirm, so every writer that bumps afterwards resolves the graph after
+    # that confirm and cannot persist a state older than the one the run verified; a writer that read the graph before the run's confirm
+    # has bumped by then, and the run resyncs instead of skipping.
+    async with membership_seq.bump_before_write([virtual_record_id] if expected is None else []):
+        return await _resolve_and_write_membership(
+            vector_db, locator, graph_provider, virtual_record_id, logger, org_id, expected, written_collection
+        )
+
+
+async def _resolve_and_write_membership(
+    vector_db,
+    locator: CollectionLocator,
+    graph_provider,
+    virtual_record_id: str,
+    logger,
+    org_id: str,
+    expected: BoundMembership | None,
+    written_collection: str | None,
+) -> Optional[list[str]]:
     state = await resolve_virtual_record_state(graph_provider, virtual_record_id, org_id=org_id)
     connector_ids, record_group_ids = state.connector_ids, state.record_group_ids
 

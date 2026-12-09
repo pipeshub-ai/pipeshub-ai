@@ -239,7 +239,7 @@ def register(graph_provider: IGraphDBProvider | None, config_service: Configurat
 
 class MembershipFenceUnavailable(RuntimeError):
     """A bump was refused and the refused mark could not be written either, so nothing tells a first-index run in flight that membership
-    is about to change. Raised before the write it would have fenced, only while the skip is on; the caller's own failure path retries."""
+    is about to change. Raised before the write it would have fenced, whatever this process's own skip setting (a mixed fleet has skipping readers beside writers that do not); the caller's own failure path retries."""
 
 
 class NoRedisConfigSource(RuntimeError):
@@ -319,7 +319,7 @@ _sent: ContextVar[set[str] | None] = ContextVar("membership_bumps_sent", default
 
 async def _publish(vrids: list[str], orgs: Sequence[str] | None) -> None:
     """Two tries of 0.5 s; if the store does not take it, count it and write the refused mark. Raises only ``MembershipFenceUnavailable``
-    (with the skip on, when the mark could not be written either) and cancellation."""
+    (when the mark could not be written either) and cancellation."""
     for attempt in range(BUMP_TRIES):
         try:
             async with asyncio.timeout(STORE_CALL_TIMEOUT_S):
@@ -340,9 +340,9 @@ async def _publish(vrids: list[str], orgs: Sequence[str] | None) -> None:
                 written.append(await write_refused_mark())
     else:
         written = [await write_refused_mark()]
-    if resync_skip_enabled() and not all(written):
-        # Both fences failed: a run that opened before this change could still pass both skip checks. With the skip on the write does not
-        # go ahead unfenced (with it off nothing reads either fence, and the write goes on as it always did).
+    if not all(written):
+        # Both fences failed: a first-index run that opened before this change could still pass both skip checks. The write does not go
+        # ahead unfenced, whether or not this process itself skips: a mixed fleet has skipping readers beside writers that do not.
         raise MembershipFenceUnavailable("a membership token bump was refused and the refused mark was not written")
 
 

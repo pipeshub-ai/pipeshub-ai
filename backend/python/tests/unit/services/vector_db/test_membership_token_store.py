@@ -274,21 +274,23 @@ async def test_each_refused_bump_moves_the_mark_to_a_new_value(mark_graph: InMem
     assert first and second and first != second
 
 
-async def test_a_mark_write_that_fails_does_not_stop_the_operation(mark_graph: InMemoryMarkGraph) -> None:
+async def test_a_mark_write_that_fails_after_a_refused_bump_stops_the_operation(mark_graph: InMemoryMarkGraph) -> None:
     store = seq.membership_seq()
     store.fail_bump = True  # type: ignore[attr-defined]
     mark_graph.fail_write = True
     ran = False
-    async with seq.bump_before_write(["a"]):
-        ran = True
-    assert ran
+    with pytest.raises(seq.MembershipFenceUnavailable):
+        async with seq.bump_before_write(["a"]):
+            ran = True
+    assert not ran
 
 
-async def test_a_refused_bump_with_no_registered_writer_does_not_raise() -> None:
+async def test_a_refused_bump_with_no_registered_writer_stops_the_operation() -> None:
     store = seq.membership_seq()
     store.fail_bump = True  # type: ignore[attr-defined]
-    async with seq.bump_before_write(["a"]):
-        pass
+    with pytest.raises(seq.MembershipFenceUnavailable):
+        async with seq.bump_before_write(["a"]):
+            pass
 
 
 async def test_a_bump_that_hangs_is_cut_at_half_a_second(monkeypatch: pytest.MonkeyPatch, mark_graph: InMemoryMarkGraph) -> None:
@@ -438,8 +440,8 @@ async def test_with_in_process_redis_no_token_is_opened_and_the_store_is_not_cal
     assert seq.membership_seq().calls == []  # type: ignore[attr-defined]
 
 
-@pytest.mark.parametrize(("skip", "blocked"), [("on", True), ("off", False)])
-async def test_a_refused_bump_whose_mark_write_also_fails_blocks_the_write_only_while_the_skip_is_on(
+@pytest.mark.parametrize(("skip", "blocked"), [("on", True), ("off", True)])
+async def test_a_refused_bump_whose_mark_write_also_fails_blocks_the_write_whatever_the_skip_setting(
     monkeypatch: pytest.MonkeyPatch, mark_graph: InMemoryMarkGraph, skip: str, blocked: bool
 ) -> None:
     monkeypatch.setenv(seq.ENV_RESYNC_SKIP, skip)
