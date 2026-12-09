@@ -226,8 +226,13 @@ async def test_a_model_no_hook_can_see_is_refused_in_a_private_mode() -> None:
 
     model = install_ai_mode_guards(Opaque(), "llm", "bedrock", {"provider": "bedrock", "configuration": {}})
     await refuse_unguarded(ModeConfig("cloud"), model)
-    with pytest.raises(ModelNotAllowedError):
+    with pytest.raises(ModelNotAllowedError) as refused:
         await refuse_unguarded(ModeConfig("cpu"), model)
+    # A Private mode's own refusal, so the chat answers its code (`AI_MODE_PLACEMENT_REFUSED`), not a missing model.
+    from app.ai_mode.funnel import ModelNotLocalError
+
+    assert isinstance(refused.value, ModelNotLocalError)
+    assert refused.value.code == "AI_MODE_PLACEMENT_REFUSED"
 
 
 async def test_a_botocore_client_is_refused_while_the_org_is_private() -> None:

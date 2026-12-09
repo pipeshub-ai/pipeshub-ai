@@ -36,6 +36,7 @@ from app.services.graph_db.common.record_visibility import (
     is_live_record,
 )
 from app.services.graph_db.conditions import EQ, NOT_TRUE, ONE_OF, Cond
+from app.services.graph_db.interface.graph_db_provider import OWED_MARKER_FIELDS
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
 from app.services.vector_db import membership_seq
@@ -116,7 +117,9 @@ class SwapCommitter:
         fence = leaving_vrid(graph, record.id, swap.old_vrid, self.logger) if scope_fields_enabled() else contextlib.nullcontext()
         async with fence:
             won = await graph.update_node_fields_if(
-                record.id, _RECORDS, {"virtualRecordId": swap.new_vrid}, conditions, unset=[PENDING_VIRTUAL_RECORD_ID],
+                record.id, _RECORDS, {"virtualRecordId": swap.new_vrid}, conditions,
+                # The record leaves the revision it was owed enrichment on: its markers go in this same statement.
+                unset=[PENDING_VIRTUAL_RECORD_ID, *sorted(OWED_MARKER_FIELDS)],
             )
         if not won:
             return await self._refused(swap)

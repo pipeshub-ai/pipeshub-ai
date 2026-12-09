@@ -12,11 +12,13 @@ import logging
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any, Protocol
 
 from app.config.constants.arangodb import ProgressStatus
 from app.core.org_context import for_org
 from app.modules.pipeline.models import (
+    FollowerJob,
     ForeignStatus,
     Priority,
     RecordView,
@@ -31,6 +33,7 @@ from app.modules.pipeline.policy import PipelinePolicy
 from app.modules.pipeline.publisher import PublisherNotBoundError
 from app.modules.pipeline.registry import StageRegistry
 from app.modules.pipeline.stage import HeadlineStatusWriter, Stage, StageStateStore
+from app.services.resource_governor.models import ParseTier
 
 STAGE_JOB_EVENT = "stageJob"
 # A published job still QUEUED after this long may have been lost by the broker (a trimmed stream).
@@ -64,6 +67,31 @@ class StagePublishError(Exception):
         self.job_id = job_id
 
 
+class FollowerRedrive(StrEnum):
+    """What ``Coordinator.redrive_for_followers`` did."""
+
+    NOT_APPLICABLE = "not_applicable"  # the stage is not registered: the settle removes the marker
+    SKIPPED = "skipped"  # the stage does not apply to the representative: recorded SKIPPED
+    CLAIMED = "claimed"  # claimed and published (or left claimed for the sweep to publish)
+    REFUSED = "refused"  # another run owns the state, or it is not claimable
+    UNRECORDED = "unrecorded"  # the runtime never saw this revision
+
+
+@dataclass(frozen=True)
+class Representative:
+    """The one owed copy a redrive is bound to: its record, its connector, and its tier when known."""
+
+    record_id: str
+    connector_id: str
+    tier: ParseTier | None = None
+
+
+class FollowerPublishing(Protocol):
+    async def publish(self, job: FollowerJob) -> bool: ...
+
+    async def mark_published(self, state: StageState) -> None: ...
+
+
 class StageBudgetResetError(Exception):
     """A user's reindex could not start the stage's send budget over (the pause store was unreadable). A spent budget is kept for 90 days
     (a sliding TTL), so letting the run go on would fail it again with no send and nothing to show the reindex did not take: the claim
@@ -81,6 +109,8 @@ class SweepReport:
     reclaimed: int
     # Stale states with no organisation: left alone, never run unscoped.
     skipped_no_org: int = 0
+    # Follower chains republished from a standing ``followers_due``.
+    followers_republished: int = 0
 
 
 def _now_ms() -> int:
@@ -99,8 +129,10 @@ class Coordinator:
         logger: logging.Logger,
         clock_ms: Callable[[], int] = _now_ms,
         pause_store: PauseStore | None = None,
+        followers: FollowerPublishing | None = None,
     ) -> None:
         super().__init__()
+        self._followers = followers
         # Where a revision's pause budget lives; only a forced claim starts it over (``pause_budget``).
         self._pause_store = pause_store
         self._registry = registry
@@ -179,6 +211,90 @@ class Coordinator:
         if target.headline is not None:
             _ = await self._headlines.set_headline(view.record_ids, target.headline, ProgressStatus.QUEUED, rev=view.rev)
         return job.job_id
+
+    async def redrive_for_followers(
+        self, virtual_record_id: str, rev: str, stage: str, representative: Representative
+    ) -> FollowerRedrive:
+        """Re-run a stage for a revision whose state was superseded (or never made), bound to ONE owed copy.
+
+        The run makes one model call and writes the representative's output; the other copies then settle
+        from the resulting COMPLETED state through its follower job. A stage that is not registered returns
+        ``NOT_APPLICABLE``. One that does not apply to the representative's view is recorded SKIPPED (not
+        superseded). Otherwise it claims from ``{NOT_STARTED, missing, SKIPPED with superseded}`` only: never
+        from FAILED (its copies follow the revision's next outcome) and never from COMPLETED. BULK priority,
+        not forced, and a refused publish leaves the claim for the sweep."""
+        if not self._registry.has(stage):
+            return FollowerRedrive.NOT_APPLICABLE
+        states = await self._states.get_many(virtual_record_id, rev)
+        origin = next((s for s in states.values() if not isinstance(s.status, ForeignStatus)), None)
+        if origin is None:
+            return FollowerRedrive.UNRECORDED
+        base = origin.to_job().view
+        view = base.model_copy(
+            update={
+                "record_ids": (representative.record_id,),
+                "connector_id": representative.connector_id,
+                "tier": representative.tier or base.tier,
+            }
+        )
+        target = self._registry.get(stage)
+        existing = states.get(stage)
+        if existing is not None and (
+            isinstance(existing.status, ForeignStatus)
+            or not (existing.status is ProgressStatus.NOT_STARTED or (
+                existing.status is ProgressStatus.SKIPPED and existing.superseded
+            ))
+        ):
+            return FollowerRedrive.REFUSED
+        if not getattr(target, "runs_when_not_applicable", False) and not target.applies(
+            view, self._policy_for(view.org_id)
+        ):
+            await self._skip_for_followers(target, view, existing)
+            return FollowerRedrive.SKIPPED
+        job = self._job_for(
+            target.name, target.version, view, priority=Priority.BULK, trigger="followers", force=False
+        )
+        only_from = frozenset({ProgressStatus.NOT_STARTED, ProgressStatus.SKIPPED})
+        if await self._claim(job, only_from) is None:
+            return FollowerRedrive.REFUSED
+        await self._publish(job, release_to=None)
+        if target.headline is not None:
+            _ = await self._headlines.set_headline(view.record_ids, target.headline, ProgressStatus.QUEUED, rev=view.rev)
+        return FollowerRedrive.CLAIMED
+
+    async def _skip_for_followers(self, stage: Stage[Any], view: RecordView, existing: StageState | None) -> None:
+        """End the stage SKIPPED (not superseded) for a revision it does not apply to, as a terminal outcome:
+        ``followers_due`` is written with it, so the copies settle as genuinely SKIPPED."""
+        job = self._job_for(stage.name, stage.version, view, priority=Priority.BULK, trigger="followers", force=False)
+        reason = "not applicable to this record"
+        marks = StageStatePatch(
+            reason=reason, superseded=False, followers_due=True, followers_after_key=None, published_at_ms=None
+        )
+        if existing is None:
+            state = StageState.from_job(job, ProgressStatus.SKIPPED, self._clock_ms(), reason=reason).model_copy(
+                update={"followers_due": True}
+            )
+            if not await self._states.create_if_absent(state):
+                return
+            attempt = 0
+        else:
+            if not await self._states.cas(
+                job.state_key, expected=existing.status, new=ProgressStatus.SKIPPED, patch=marks,
+                expected_attempt=existing.attempt,
+            ):
+                return
+            attempt = existing.attempt
+        if stage.headline is not None:
+            _ = await self._headlines.set_headline(
+                view.record_ids, stage.headline, ProgressStatus.SKIPPED, rev=view.rev, reason=reason
+            )
+        if self._followers is not None:
+            _ = await self._followers.publish(
+                FollowerJob(
+                    org_id=view.org_id, virtual_record_id=view.virtual_record_id, rev=view.rev, stage=stage.name,
+                    row=True, attempt=attempt,
+                )
+            )
 
     def stage_names(self) -> tuple[str, ...]:
         """The runnable stages, in dependency order."""
@@ -360,8 +476,30 @@ class Coordinator:
                     if reclaimed_state and await self._send(job):
                         await self._mark_published(job)
                         reclaimed += 1
+        followers_republished = 0
+        if self._followers is not None:
+            # A follower chain that has not finished: its message may be lost, or the worker may have
+            # stopped between the terminal CAS and the publish. Resumes from ``followers_after_key``.
+            standing = await self._states.followers_due(updated_before_ms=now - queued_older_than_ms, limit=limit)
+            for state in standing:
+                scanned += 1
+                if not self._registry.has(state.stage) or not has_org(state):
+                    continue
+                if state.published_at_ms is not None and now - state.published_at_ms < republish_after_ms:
+                    continue
+                with for_org(state.org_id, job="stage_sweep"):
+                    if await self._followers.publish(
+                        FollowerJob(
+                            org_id=state.org_id or "", virtual_record_id=state.virtual_record_id, rev=state.rev,
+                            stage=state.stage, after_key=state.followers_after_key or "", row=True,
+                            attempt=state.attempt,
+                        )
+                    ):
+                        await self._followers.mark_published(state)
+                        followers_republished += 1
         return SweepReport(
-            scanned=scanned, republished=republished, reclaimed=reclaimed, skipped_no_org=skipped_no_org
+            scanned=scanned, republished=republished, reclaimed=reclaimed, skipped_no_org=skipped_no_org,
+            followers_republished=followers_republished,
         )
 
     async def _dispatch_after(
