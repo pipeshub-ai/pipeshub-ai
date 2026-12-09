@@ -8716,6 +8716,11 @@ class IGraphDBProvider(ABC):
         how many were planned. 0 for a backend with no plan cache to keep."""
         return 0
 
+    async def kh_warm_classes(self) -> int:
+        """Build, off the request path, what the bound org's listings keep per connector between requests, so that no person's page builds it; how many connectors
+        it holds that for afterwards. 0 for a backend that keeps nothing of the kind."""
+        return 0
+
     async def kh_scope_enabled(self) -> bool:
         return False
 
