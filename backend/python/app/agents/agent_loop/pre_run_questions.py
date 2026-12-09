@@ -141,8 +141,9 @@ class PreRunSearch:
             filter_groups[STRICT_SCOPE_FILTER_KEY] = True
         if agent_filters.get("entityFilters"):
             filter_groups["entityFilters"] = agent_filters["entityFilters"]
+        question = self._query if query is None else query
         response = await retrieval_service.search_with_filters(
-            queries=[self._query if query is None else query],
+            queries=[question],
             org_id=org_id,
             user_id=knowledge_user_id_of(state),
             limit=limit,
@@ -150,6 +151,7 @@ class PreRunSearch:
             time_range=None,
             virtual_record_ids_from_tool=None,
             caller_user_id=caller_user_id_of(state.get("user_info")),
+            evidence_for=question,
         )
         self.admitted |= record_ids_in_search(response)
         return response

@@ -141,6 +141,7 @@ async def test_the_chat_prefetch_started_from_the_turn_passes_the_flag(scope, ex
 async def test_the_assistant_chat_route_puts_the_flag_in_the_turn_dict() -> None:
     from app.api.routes.chatbot import ChatQuery, _generate_chat_stream_via_agent_loop
     from app.services.graph_db.interface.graph_db_provider import AccessCheck
+    from tests.support.ai_mode_config import cloud_mode
 
     seen: dict[str, object] = {}
 
@@ -157,7 +158,8 @@ async def test_the_assistant_chat_route_puts_the_flag_in_the_turn_dict() -> None
     graph.check_access = AsyncMock(return_value=AccessCheck(records_by_vrid={}))
     for scope in ("summary", None):
         seen.clear()
-        with patch("app.api.routes.chatbot.get_llm_for_chat",
+        # The route reads the org's AI mode before it builds the model; this test is about the turn dict, so cloud.
+        with cloud_mode(), patch("app.api.routes.chatbot.get_llm_for_chat",
                    new=AsyncMock(return_value=(MagicMock(), {"provider": "openai", "isMultimodal": False}, {}))), \
                 patch("app.api.routes.chatbot.run_chat_stream", side_effect=fake_run_chat_stream):
             [c async for c in _generate_chat_stream_via_agent_loop(request, ChatQuery(query="hi", codeVectorScope=scope), AsyncMock(), graph, AsyncMock())]

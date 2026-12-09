@@ -286,10 +286,21 @@ async def test_skp1_loop_a_narrowing_mid_run_stops_the_skill_at_its_next_read(
     assert f"skill:{SKILL}" in (*lost.value.changed, *lost.value.missing)
 
 
-async def test_skp1_a_pin_no_stored_version_matches_is_capability_lost(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A resource edit keeps the version and leaves no snapshot, so the admitted content is in no stored version.
+async def test_skp1_a_resource_edit_keeps_the_admitted_content_claimable(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A file edit is a new version: the admitted content is archived, so the pin still finds it.
     rig = await Rig.admitted(monkeypatch)
     assert await rig.author().write_resource(SKILL, "notes.md", "changed")
+
+    _ = await rig.claim()
+
+
+async def test_skp1_a_pin_no_stored_version_matches_is_capability_lost(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The admitted content was archived by the edit; with that archive gone, no stored version matches the pin.
+    rig = await Rig.admitted(monkeypatch)
+    assert await rig.author().write_resource(SKILL, "notes.md", "changed")
+    versions = rig.skills._col(CollectionNames.AGENT_SKILL_VERSIONS.value)
+    for key in [k for k, doc in versions.items() if doc.get("name") == SKILL]:
+        del versions[key]
 
     with pytest.raises(CapabilityLost) as lost:
         _ = await rig.claim()

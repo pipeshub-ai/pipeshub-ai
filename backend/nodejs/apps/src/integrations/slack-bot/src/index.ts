@@ -101,6 +101,7 @@ import {
   messageHasQuestionText,
   resolveMentionsInText,
   resolveSlackErrorMessage,
+  slackFailureText,
   resolveSlackErrorMessageAsync,
   parseSSEEvents,
   finalTurnRow,
@@ -1401,9 +1402,7 @@ async function processSlackMessage(
     if (finalRow?.messageType === 'error') {
       // A failed turn streams its error text as answer text; replace that copy so it shows once.
       await deleteStreamMessages();
-      await sendOrUpdateNonStreamMessage(
-        resolveSlackErrorMessage(finalRow.content),
-      );
+      await sendOrUpdateNonStreamMessage(slackFailureText(finalRow));
       return;
     }
     // The turn's last row is not an error, so the newest answer is this turn's.

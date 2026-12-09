@@ -229,6 +229,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     logger = app.container.logger()
     logger.debug("🚀 Starting retrieval application")
+    # Skill files live in blob storage (graph_store.py); every service that reads or writes skills needs this.
+    from app.agents.agent_loop.skills.resource_blobs import (
+        StorageSkillResourceBlobs,
+        configure_skill_resource_blobs,
+    )
+
+    configure_skill_resource_blobs(StorageSkillResourceBlobs(app_container.config_service(), logger))
 
     await configure_envelope(app_container.config_service())
     from app.modules.indexing.replay_set import check_main_redis_eviction_policy
@@ -543,6 +550,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.harness.inline import drain_on_termination
 
     drain_on_termination(app.state)
+    # The agent's navigate tool lists through the Knowledge Hub, and this service runs no plan keeper.
+    from app.containers.connector import kh_warm_before_serving
+
+    await kh_warm_before_serving(graph_provider, logger)
     # Each answer allocates and drops many short-lived objects; a gen-0 threshold
     # of 10,000 (default 700) makes young collections rarer while generations 1
     # and 2 keep their default ratios.

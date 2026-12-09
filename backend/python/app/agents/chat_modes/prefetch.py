@@ -204,6 +204,7 @@ async def prefetch_retrieval(
             # Only when set, so a turn without the option makes the call it always made.
             **({"code_vector_scope": code_vector_scope} if code_vector_scope else {}),
             **sink,
+            evidence_for=query,
         )
         # The search's results are known now: their review answers by this moment plus its budget.
         known_at = review_clock()
@@ -314,6 +315,7 @@ async def prefetch_retrieval(
         include_fk_children=True,
         # A table the review left out must not come back as one a kept table names by its keys.
         withheld=not_kept,
+        evidence=result.get("evidencePlan"),
     )
     virtual_record_id_to_result = {
         vrid: record for vrid, record in knowledge.virtual_record_id_to_result.items() if vrid not in not_kept
@@ -333,7 +335,12 @@ async def prefetch_retrieval(
 
     # TARGETED_RETRIEVAL: the first-turn context is held to what one search
     # result may hold, a few passages per record, like the search tool's.
-    targeted = targeted_retrieval_enabled()
+    # A Private mode's evidence cut has already sized the passages to its
+    # token budget: trimming one it admitted drops text it paid for (a form's
+    # cells that sit far from the matched one). A selection with no token cut
+    # (gpu_large) keeps these limits.
+    token_cut = knowledge.selection is not None and knowledge.selection.evidence_tokens is not None
+    targeted = targeted_retrieval_enabled() and not token_cut
     per_record = passages_per_record(limit) if targeted else 0
     omitted: dict[str, int] = {}
     if targeted:

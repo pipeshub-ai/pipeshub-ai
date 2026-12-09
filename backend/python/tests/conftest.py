@@ -747,7 +747,9 @@ def mock_vector_db_service():
     service.get_capabilities = _MagicMock(return_value=caps)
     service.get_service_name = _MagicMock(return_value="mock")
     service.transient_search_error = _MagicMock(return_value=None)
-    return service
+    from tests.support.write_batch import with_write_path_defaults
+
+    return with_write_path_defaults(service)
 
 
 @pytest.fixture
@@ -767,3 +769,18 @@ def mock_blob_store():
     return MagicMock()
 
 
+
+
+@pytest.fixture(autouse=True)
+def skill_blobs() -> Iterator[object]:
+    """Skill files live in blob storage (`resource_blobs.py`); a test keeps them in memory. Ask for this fixture to
+    look at what was stored."""
+    from app.agents.agent_loop.skills.resource_blobs import (
+        configure_skill_resource_blobs,
+    )
+    from tests.support.skill_blobs import InMemorySkillResourceBlobs
+
+    blobs = InMemorySkillResourceBlobs()
+    configure_skill_resource_blobs(blobs)
+    yield blobs
+    configure_skill_resource_blobs(None)

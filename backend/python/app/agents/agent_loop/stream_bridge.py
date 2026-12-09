@@ -57,16 +57,23 @@ from app.agents.agent_loop.factory import (
 from app.agents.agent_loop.hooks import CitationCollector
 from app.agents.agent_loop.model_call_interceptor import report_run_end
 from app.agents.agent_loop.pre_run_questions import may_ask_before_run, pre_run_question
+from app.agents.agent_loop.private_turn import turn_profile
 from app.agents.agent_loop.protocol.run_usage import emit_run_usage
 from app.agents.agent_loop.respond import AnswerFinalizer
 from app.agents.agent_loop.retrieval_ledger import emit_prefetch_retrieval_context
 from app.agents.agent_loop.turn_log import AgentRunTiming
 from app.agents.chat_modes.policy import ChatModePolicy, resolve_chat_mode_policy
+from app.agents.chat_modes.private_mode import (
+    CLOUD_PROFILE,
+    ChatProfile,
+    bind_for_this_task,
+)
 from app.agents.chat_modes.setup import (
     ChatSetup,
     TurnScopeRefused,
     apply_prefetch,
     prepare_chat_state,
+    read_whole_target,
     start_prefetch,
 )
 from app.api.middlewares.identified_caller import loop_caller_refusal
@@ -329,8 +336,8 @@ class GoalShaping(Protocol):
         """Called just before `create()`, so work can overlap it."""
         ...
 
-    async def apply(self, context: AgentContext, goal: Any, runtime: Any) -> None:  # noqa: ANN401
-        """Called with `create()`'s goal and runtime, before the agent runs."""
+    async def apply(self, context: AgentContext, goal: Any, runtime: Any, agent: Any = None) -> None:  # noqa: ANN401
+        """Called with `create()`'s goal, runtime and agent, before the agent runs."""
         ...
 
 
@@ -416,6 +423,8 @@ async def _stream_run(
         # weekday included. Set inside this task so it reaches every tool
         # call of the run and nothing outside it.
         set_llm_time_zone(context.timezone)
+        # The turn's AI mode reaches the side calls its tools make (grep, rewrite); the task dies with the turn.
+        bind_for_this_task(turn_profile(context))
         begin_run()
         # Background tasks the run's tools start reach only this run's answer.
         set_task_run(run_id)
@@ -449,7 +458,7 @@ async def _stream_run(
             if stage_timer:
                 stage_timer.mark("factory.create")
             if shaping is not None:
-                await shaping.apply(context, goal, _runtime)
+                await shaping.apply(context, goal, _runtime, agent)
 
             if clarifying_questions:
                 # Too ambiguous to safely reorganize into a Goal — skip
@@ -544,6 +553,11 @@ async def _stream_run(
                     agent_cancelled=result.cancelled,
                     # Only on an answer a limit cut short (BUDGETEND), so every other completion is called as before.
                     **({"truncated_by": cut} if (cut := getattr(result, "truncated_by", None)) in CUT_SHORT_REASONS else {}),
+                    # Only on a failed run: what its model call's failure is answered from (`model_failure_answer`).
+                    **({} if result.success else {
+                        "agent_error_code": getattr(result, "error_code", None),
+                        "cut_off_answer": streamer.cut_off_answer,
+                    }),
                 )
                 run_timer.stop("finish")
                 await report_run_end(result, parked=parked, answer=str((completion or {}).get("answer") or ""))
@@ -705,6 +719,7 @@ async def run_agent_loop_stream(
     cancellation_registry: "RunCancellationRegistry | None" = None,
     cancellation_owner: "RunOwner | None" = None,
     entity_vector_store: Any = None,
+    chat_profile: ChatProfile = CLOUD_PROFILE,
 ) -> "AsyncGenerator[str, None]":
     """agent-loop counterpart to `app.api.routes.agent.stream_response()` —
     same signature/SSE wire format, so `chat_stream`'s feature-flag branch
@@ -777,6 +792,11 @@ async def run_agent_loop_stream(
             entity_vector_store=entity_vector_store,
         )
         exclude_from_state(chat_state, demo_excluded)
+        if chat_profile.private:
+            from app.agents.agent_loop.private_turn import PROFILE_STATE_KEY
+
+            # The route resolved the turn's mode: a Private agent run replays and cites as a Private chat does.
+            chat_state[PROFILE_STATE_KEY] = chat_profile
         await note_org_real_data(chat_state, graph_provider, user_info.get("orgId", ""), log)
         # Before any tool runs, as on the chat route: the records chosen earlier, or the mark that they could not load.
         await apply_chosen_records(
@@ -848,10 +868,11 @@ class _ChatTurn:
             graph_provider=self._graph, is_multimodal_llm=self._multimodal, log=self._log,
         )
 
-    async def apply(self, context: AgentContext, goal: Any, runtime: Any) -> None:  # noqa: ANN401
+    async def apply(self, context: AgentContext, goal: Any, runtime: Any, agent: Any = None) -> None:  # noqa: ANN401
         prefetched = await self._prefetch if self._prefetch is not None else None
         self.prefetched = prefetched
         apply_prefetch(context, goal, prefetched, registry=runtime.tool_registry, log=self._log)
+        await read_whole_target(context, goal, log=self._log, agent=agent)
         # After the merge, so the frame reports what reached the model; emitted even when the
         # prefetch was skipped or found nothing, so a consumer can tell those apart.
         await emit_prefetch_retrieval_context(context, scheduled=self._prefetch is not None, result=prefetched)
@@ -883,6 +904,7 @@ async def run_chat_stream(
     cancellation_registry: "RunCancellationRegistry | None" = None,
     cancellation_owner: "RunOwner | None" = None,
     entity_vector_store: EntityVectorStore | None = None,
+    chat_profile: ChatProfile = CLOUD_PROFILE,
 ) -> "AsyncGenerator[str, None]":
     """`/chat/stream` (the built-in assistant, every mode): the turn
     `chat_modes.setup` describes, streamed like an agent turn.
@@ -914,7 +936,7 @@ async def run_chat_stream(
             reranker_service=reranker_service, config_service=config_service,
             org_info=org_info, model_name=model_name, model_key=model_key,
             is_multimodal_llm=is_multimodal_llm, system_prompts_config=system_prompts_config or {},
-            client_name=client_name, entity_vector_store=entity_vector_store,
+            client_name=client_name, entity_vector_store=entity_vector_store, profile=chat_profile,
         )
         # Before any tool runs: the records chosen earlier, or the mark that they could not be loaded.
         await apply_chosen_records(

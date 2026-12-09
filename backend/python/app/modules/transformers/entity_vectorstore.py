@@ -58,7 +58,7 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
-from app.config.constants.ai_models import DEFAULT_EMBEDDING_MODEL
+from app.config.constants.ai_models import fallback_embedding_model
 from app.config.constants.arangodb import QdrantCollectionNames
 from app.config.constants.service import config_node_constants
 from app.core import org_context
@@ -774,7 +774,7 @@ class EntityVectorStore:
         if not embedding_configs:
             self._dense_embeddings = await build_embeddings(self.config_service, None)
             self._embedding_entry = None
-            self._model_id = f"default:{DEFAULT_EMBEDDING_MODEL}"
+            self._model_id = f"default:{fallback_embedding_model()}"
         else:
             config = next(
                 (c for c in embedding_configs if c.get("isDefault")), embedding_configs[0]

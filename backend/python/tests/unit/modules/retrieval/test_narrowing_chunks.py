@@ -298,6 +298,10 @@ class TestChunksRunOneSearchEach:
             }
         # Every search the chunks make ends its review before the one deadline they share.
         assert len(set(deadlines)) == 1 and isinstance(deadlines[0], float)
+        # The question a Private-mode search is evidence for reaches every chunk's search and the final one too.
+        seen.clear()
+        await service.search_with_filters(queries=["q"], user_id="u1", org_id="o1", evidence_for="what changed in May")
+        assert len(seen) == 3 and all(k.get("evidence_for") == "what changed in May" for _, _, k in seen)
 
     @pytest.mark.asyncio
     async def test_a_final_search_that_finds_nothing_keeps_the_merged_answer(self, service) -> None:

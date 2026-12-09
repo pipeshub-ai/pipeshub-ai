@@ -404,6 +404,11 @@ class AgentContext(BaseModel):
     virtual_filesystem: Any = Field(default=None, exclude=True)
     workspace_manifest: Any = Field(default=None, exclude=True)
 
+    # Files of every skill `load_skill` loaded in this run (`skills/<name>/<path>` -> bytes). Each tool call runs in
+    # its own task, so a skill loaded in one call reaches a later `run_code` only through this run-wide map, which
+    # `sandbox_bridge.coding_sandbox_skill_staging` stages into each code run.
+    skill_sandbox_files: dict[str, bytes] = Field(default_factory=dict, exclude=True)
+
     # Flipped to True by `sandbox_bridge.py::coding_sandbox_artifact_bridge`
     # the moment ANY `run_code` call (top-level or from a spawned
     # `coding_agent` child — both dispatch through this same shared

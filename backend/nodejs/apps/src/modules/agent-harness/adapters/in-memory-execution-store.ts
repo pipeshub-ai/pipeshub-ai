@@ -86,7 +86,10 @@ import {
   TERMINAL_RUN_STATUSES,
   transitionEffects,
   validateCommitBatch,
-  waitForPersonMs,
+  deploymentWaitMs,
+  expiresApprovals,
+  approvalWaitExpired,
+  leftToApprovalExpiry,
   WORKER_OWNED_RUN_STATUSES,
   endsWithoutTranscript,
   heldByAnotherAttempt,
@@ -1320,6 +1323,15 @@ export class InMemoryExecutionStore
     return copy(run);
   }
 
+  async approvalWaitsDue(limit: number): Promise<HarnessRun[]> {
+    const now = this.clock.now();
+    return [...this.runs.values()]
+      .filter((run) => approvalWaitExpired(run, now))
+      .sort((left, right) => left.absoluteDeadlineAt - right.absoluteDeadlineAt)
+      .slice(0, Math.max(limit, 0))
+      .map(copy);
+  }
+
   async unclaimedRuns(ageMs: number, limit: number): Promise<HarnessRun[]> {
     if (limit <= 0) return [];
     const cutoff = this.clock.now() - ageMs;
@@ -1494,7 +1506,13 @@ export class InMemoryExecutionStore
           personWaitDeadline(
             run,
             now,
-            personWaitWindowMs(run, waitForPersonMs()),
+            personWaitWindowMs(
+              run,
+              deploymentWaitMs(
+                effects.suspendedFor,
+                run.openInteractions ?? [],
+              ),
+            ),
           ),
         );
         holds = true;
@@ -1823,7 +1841,11 @@ export class InMemoryExecutionStore
       if (ids.length === 0) assertResolvable(run, '');
       for (const interactionId of ids) assertResolvable(run, interactionId);
       const resumes = RESUMABLE_RUN_STATUSES.has(run.status);
-      if (resumes && run.absoluteDeadlineAt <= now) {
+      if (
+        resumes &&
+        run.absoluteDeadlineAt <= now &&
+        !expiresApprovals(command)
+      ) {
         throw new HarnessConflictError(
           'DEADLINE_EXCEEDED',
           'Run deadline has elapsed',
@@ -2300,6 +2322,7 @@ export class InMemoryExecutionStore
       if (run.absoluteDeadlineAt > now || !IDLE_RUN_STATUSES.has(run.status)) {
         continue;
       }
+      if (leftToApprovalExpiry(run, now)) continue;
       const before = copy(run);
       const data = { reason: 'deadline_exceeded' };
       if (await this.expireFailed(run, data, now, transcripts)) {

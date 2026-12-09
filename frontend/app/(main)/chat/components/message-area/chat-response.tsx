@@ -95,7 +95,7 @@ import { TRAIL_FOLD_EVENT } from './keep-on-screen';
 import { ExpandableUserQuery } from './expandable-user-query';
 import { answerQuestionCard } from '../../question-answer';
 import { questionSendKey, useCardSend } from '../../card-send';
-import { admissionRefusalText, oneClickStep } from '../../harness-errors';
+import { admissionRefusalText, answerErrorText, isCutOffAnswer, oneClickStep } from '../../harness-errors';
 import { CardSendNotice } from './card-send-notice';
 import { SentPasteChip } from './sent-paste-chip';
 import { AnswerFailed } from './answer-failed';
@@ -1283,10 +1283,13 @@ export const ChatResponse = React.memo(function ChatResponse({
         if (answerFailed) {
           // A typed error whose next step is not a retry (the conversation was deleted: New chat; reload) offers that step in
           // the card's place: sending the same question again would be refused again. A retry is the card's own Try again.
+          // The model stopped mid-answer: what it had shown stays, with the code's notice under it.
+          const cutOffNotice = isCutOffAnswer(streamError?.code) && answer.trim() ? answerErrorText(streamError?.code) : null;
           return (
             <Box style={spacing}>
+              {cutOffNotice !== null && <Box mb="3" data-testid="answer-cut-off">{answerContent}</Box>}
               <AnswerFailed
-                message={answer}
+                message={cutOffNotice ?? answer}
                 onRetry={stepIsNotARetry ? undefined : canRetry ? retry : canAskAgain ? askAgain : undefined}
                 askAgain={!stepIsNotARetry && !canRetry && canAskAgain}
               />

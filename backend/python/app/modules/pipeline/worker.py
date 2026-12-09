@@ -24,6 +24,7 @@ from app.core.org_context import for_org
 from app.exceptions.indexing_exceptions import ProcessingError
 from app.modules.pipeline.connector_gate import ConnectorBeingDeleted
 from app.modules.pipeline.coordinator import Coordinator
+from app.modules.pipeline.followers import FOLLOWER_STAGES, FollowerPublisher
 from app.modules.pipeline.models import (
     FOREIGN_REASON,
     MODEL_BUDGET,
@@ -182,9 +183,12 @@ class StageJobHandler:
         on_headline_settled: HeadlineSettled | None = None,
         pause_judge: PauseJudge | None = None,
         stage_enabled: Callable[[str, str], bool] | None = None,
+        followers: FollowerPublisher | None = None,
     ) -> None:
         super().__init__()
         self._stage_enabled = stage_enabled or (lambda _stage, _org: True)
+        # Publishes the follower job when a classify or entities state becomes terminal (None: no hook).
+        self._followers = followers
         # The pause budget (``pause_budget``). None runs without one: a paused job then waits without bound.
         self._pause = pause_judge
         self._redrive_passes = 0
@@ -238,10 +242,14 @@ class StageJobHandler:
                 job.state_key,
                 expected=state.status,
                 new=ProgressStatus.FAILED,
-                patch=StageStatePatch(reason=why, finished_at_ms=self._clock_ms(), worker_id=None),
+                patch=StageStatePatch(
+                    reason=why, finished_at_ms=self._clock_ms(), worker_id=None, **self._terminal_marks(job.stage)
+                ),
                 # A newer run claimed since is not this message's to fail.
                 expected_attempt=state.attempt,
             )
+            if failed:
+                await self._publish_followers(job, state.attempt)
             if failed and self._registry.has(job.stage):
                 headline = self._registry.get(job.stage).headline
                 if headline is not None:
@@ -510,10 +518,13 @@ class StageJobHandler:
             job.state_key,
             expected=status,
             new=ProgressStatus.COMPLETED,
-            patch=StageStatePatch() if already else StageStatePatch(finished_at_ms=self._clock_ms(), reason=None),
+            patch=StageStatePatch(**self._terminal_marks(job.stage))
+            if already
+            else StageStatePatch(finished_at_ms=self._clock_ms(), reason=None, **self._terminal_marks(job.stage)),
             expected_attempt=state.attempt,
         ):
             raise StageRetry(f"stage job {job.job_id} changed state while completing")
+        await self._publish_followers(job, state.attempt)
         result = StageResult(
             outcome=StageOutcome.COMPLETED, fingerprint=fingerprint, reason="inputs unchanged", record_view=job.view
         )
@@ -545,7 +556,9 @@ class StageJobHandler:
             await self._finish(job, stage, result.model_copy(update={"record_view": result.record_view or job.view}))
         elif outcome is StageOutcome.STALE:
             # Terminal for this revision so the sweeper never revives it; nothing else is written.
-            _ = await self._settle(job, ProgressStatus.SKIPPED, attempt=attempt, reason=result.reason or SUPERSEDED)
+            _ = await self._settle(
+                job, ProgressStatus.SKIPPED, attempt=attempt, reason=result.reason or SUPERSEDED, superseded=True
+            )
         elif outcome is StageOutcome.RETRY:
             if not await self._settle(job, ProgressStatus.QUEUED, attempt=attempt, reason=result.reason):
                 return
@@ -753,6 +766,21 @@ class StageJobHandler:
             await self._headline_settled(job, updated, status)
         _ = await self._coordinator.on_stage_done(job, result)
 
+    @staticmethod
+    def _terminal_marks(stage: str) -> dict[str, Any]:
+        """What the terminal CAS also writes for a stage whose copies follow it: the follower obligation,
+        durable on the state row in the same statement, with its progress reset for the new outcome."""
+        if stage not in FOLLOWER_STAGES:
+            return {}
+        return {"followers_due": True, "followers_after_key": None, "published_at_ms": None}
+
+    async def _publish_followers(self, job: StageJob, attempt: int) -> None:
+        """Publish the one follower job of this terminal outcome. Never raises: ``followers_due`` stands on the
+        row, and the coordinator sweep republishes it."""
+        if self._followers is None or job.stage not in FOLLOWER_STAGES:
+            return
+        await self._followers.publish_terminal(job.org_id, job.virtual_record_id, job.rev, job.stage, attempt)
+
     async def _headline_settled(self, job: StageJob, record_ids: Sequence[str], status: ProgressStatus) -> None:
         if self._on_headline_settled is not None and record_ids:
             await self._on_headline_settled(job, record_ids, status)
@@ -766,6 +794,7 @@ class StageJobHandler:
         fingerprint: str | None = None,
         reason: str | None = None,
         output: str | None = None,
+        superseded: bool = False,
     ) -> bool:
         """Move this run's state (claimed as ``attempt``) out of IN_PROGRESS; whether it still owned it.
 
@@ -775,7 +804,8 @@ class StageJobHandler:
         terminal = status in _TERMINAL
         patch = (
             StageStatePatch(
-                fingerprint=fingerprint, output=output, reason=reason, finished_at_ms=self._clock_ms(), worker_id=None
+                fingerprint=fingerprint, output=output, reason=reason, finished_at_ms=self._clock_ms(), worker_id=None,
+                superseded=superseded, **self._terminal_marks(job.stage),
             )
             if terminal
             else StageStatePatch(reason=reason, worker_id=None)
@@ -783,6 +813,8 @@ class StageJobHandler:
         if await self._states.cas(
             job.state_key, expected=ProgressStatus.IN_PROGRESS, new=status, patch=patch, expected_attempt=attempt
         ):
+            if terminal:
+                await self._publish_followers(job, attempt)
             return True
         current = await self._states.get(job.state_key)
         if (
@@ -794,6 +826,8 @@ class StageJobHandler:
                 job.state_key, expected=current.status, new=status, patch=patch, expected_attempt=attempt
             )
         ):
+            if terminal:
+                await self._publish_followers(job, attempt)
             return True
         self._logger.debug(
             "Stage job %s (attempt %d) could not record %s; its state is now %s (attempt %s)",
