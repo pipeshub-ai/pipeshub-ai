@@ -860,14 +860,17 @@ class TestGetEmbeddingModel:
         assert kwargs["timeout"] == REMOTE_EMBEDDING_REQUEST_TIMEOUT_SECONDS
 
     @patch("app.utils.aimodels._create_bedrock_client")
-    @patch("langchain_aws.BedrockEmbeddings")
-    def test_bedrock(self, mock_cls, mock_create_client):
-        mock_cls.return_value = MagicMock()
-        mock_create_client.return_value = MagicMock()
+    def test_bedrock(self, mock_create_client):
+        from langchain_aws import BedrockEmbeddings
+
+        client = MagicMock()
+        mock_create_client.return_value = client
         config = self._base_config()
-        result = get_embedding_model(EmbeddingProvider.AWS_BEDROCK.value, config)
-        mock_cls.assert_called_once()
-        assert _beneath_limiter(result) is mock_cls.return_value
+        result = get_embedding_model(EmbeddingProvider.AWS_BEDROCK.value, config, "amazon.titan-embed-text-v2:0")
+        inner = _beneath_limiter(result)
+        assert isinstance(inner, BedrockEmbeddings)
+        assert inner.client is client
+        assert inner.model_id == "amazon.titan-embed-text-v2:0"
 
     @patch("app.utils.aimodels.get_embedding_server_embeddings")
     def test_sentence_transformers(self, mock_fn):

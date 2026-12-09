@@ -16,7 +16,6 @@ from logging import Logger
 from typing import TYPE_CHECKING
 
 from app.config.configuration_service import ConfigurationService
-from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.telemetry.modules.db_metrics import instrument_store
 
@@ -122,7 +121,7 @@ class GraphDBProviderFactory:
     async def _create_arango_http_provider(
         logger: Logger,
         config_service: ConfigurationService,
-    ) -> ArangoHTTPProvider:
+    ) -> IGraphDBProvider:
         """
         Create and connect an ArangoDB HTTP provider (fully async).
 
@@ -139,6 +138,9 @@ class GraphDBProviderFactory:
             ConnectionError: If unable to connect to ArangoDB
         """
         logger.debug("Creating ArangoDB HTTP provider...")
+        # The edition's class, as for Neo4j and PostgreSQL: a process built from this factory gets its overrides too.
+        from app.edition_services import ArangoHTTPProvider
+
         provider = ArangoHTTPProvider(
             logger=logger,
             config_service=config_service,

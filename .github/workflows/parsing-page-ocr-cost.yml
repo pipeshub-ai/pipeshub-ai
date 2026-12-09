@@ -1,0 +1,136 @@
+name: parsing page OCR cost
+
+# Reading the pages of a text PDF that have no text layer costs the parsing container model calls, memory and time. This
+# runs the parsing container (PIPESHUB_ROLE=parsing, 8 GiB) against the fake model provider and holds three documents to
+# their budgets (backend/python/tests/perf/test_parsing_page_ocr_cost.py): the heavy-parse ceiling of image-heavy pages,
+# a 3,000-page document, and a document with 200 candidate pages. The baseline is the same run with PDF_PAGE_OCR_MAX_PAGES=0.
+# A new workflow cannot be dispatched before it is on the default branch, so the pull request run is the gate.
+on:
+  pull_request:
+    paths:
+      - 'backend/python/app/modules/parsers/pdf/**'
+      - 'backend/python/app/services/parsing/**'
+      - 'backend/python/tests/perf/test_parsing_page_ocr_cost.py'
+      - 'backend/python/tests/perf/parsing_page_ocr_cost_driver.py'
+      - 'backend/python/tests/support/page_ocr_fixtures.py'
+      - 'integration-tests/perf/fake_ai/**'
+      - 'deployment/docker-compose/integration/docker-compose.integration.parsing.yml'
+      - 'deployment/docker-compose/integration/docker-compose.integration.fake-ai.yml'
+      - 'deployment/docker-compose/integration/docker-compose.integration.neo4j.yml'
+      - '.github/workflows/parsing-page-ocr-cost.yml'
+  schedule:
+    - cron: '41 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: parsing-page-ocr-cost-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cost:
+    name: Page OCR on the parsing container
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      IT_COMPOSE: integration
+      PARSING_MEMORY_LIMIT: 8G
+      PIPESHUB_REQUIRE_PARSING_PAGE_OCR_COST: '1'
+      PIPESHUB_BASE_URL: http://localhost:3000
+      # The model settings routes take an interactive session: the suite's helpers sign in as the admin user below.
+      PIPESHUB_TEST_ENV: local
+      PIPESHUB_TEST_USER_EMAIL: cost@example.com
+      PIPESHUB_TEST_USER_PASSWORD: ${{ github.run_id }}-Cost-1aA!
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Install the Python dependencies
+        working-directory: backend/python
+        run: requirements/install.sh dev --project . --editable
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+
+      - name: Install the integration suite's dependencies
+        working-directory: integration-tests
+        run: uv sync --locked
+
+      - name: Build the three large PDFs
+        working-directory: backend/python
+        run: |
+          mkdir -p "$RUNNER_TEMP/page-ocr-pdfs"
+          python - <<'PY'
+          import os, pathlib
+          from tests.support import page_ocr_fixtures as fx
+          out = pathlib.Path(os.environ["RUNNER_TEMP"]) / "page-ocr-pdfs"
+          for name in ("image_100", "long_3000", "many_candidates_400"):
+              (out / f"{name}.pdf").write_bytes(fx.build_big(name))
+          PY
+
+      # The stack's own settings: a fresh key for this run, never reused.
+      - name: Make the stack's secret key
+        run: echo "SECRET_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
+
+      - name: Build the stack images
+        working-directory: deployment/docker-compose
+        run: docker compose -f integration/docker-compose.integration.neo4j.yml build
+
+      - name: Run the two arms
+        working-directory: deployment/docker-compose
+        env:
+          PDFS: ${{ runner.temp }}/page-ocr-pdfs
+        run: |
+          # pipefail: a driver run that fails must fail the step, not leave fewer results for the budget test.
+          set -euo pipefail
+          FILES="-f integration/docker-compose.integration.neo4j.yml -f integration/docker-compose.integration.fake-ai.yml -f integration/docker-compose.integration.parsing.yml"
+          mkdir -p "$RUNNER_TEMP/cost"
+          for arm in branch baseline; do
+            if [ "$arm" = baseline ]; then export PDF_PAGE_OCR_MAX_PAGES=0; else export PDF_PAGE_OCR_MAX_PAGES=25; fi
+            docker compose $FILES up -d
+            timeout 600 bash -c 'until curl -sf http://localhost:3000/api/v1/health | grep -q healthy; do sleep 5; done'
+            # The model settings are checked against the services behind the app, which start after it answers.
+            timeout 600 bash -c 'until curl -sf http://localhost:3000/api/v1/health/services | grep -q "\"status\":\"healthy\""; do sleep 5; done'
+            jq -n --arg name "Cost" --arg short "COST" '{
+                accountType: "business", adminFullName: "\($name) Admin", contactEmail: $ENV.PIPESHUB_TEST_USER_EMAIL,
+                password: $ENV.PIPESHUB_TEST_USER_PASSWORD, confirmPassword: $ENV.PIPESHUB_TEST_USER_PASSWORD,
+                registeredName: "\($name) Org", shortName: $short
+              }' | curl -sf "$PIPESHUB_BASE_URL/api/v1/org" -H "Content-Type: application/json" --data-binary @- >/dev/null
+            HEADERS=$(mktemp)
+            jq -n '{email: $ENV.PIPESHUB_TEST_USER_EMAIL}' | curl -sf "$PIPESHUB_BASE_URL/api/v1/userAccount/initAuth" \
+              -H "Content-Type: application/json" --data-binary @- -D "$HEADERS" -o /dev/null
+            SESSION_TOKEN=$(grep -i "x-session-token:" "$HEADERS" | tr -d '\r' | awk '{print $2}')
+            ACCESS_TOKEN=$(jq -n '{method: "password", credentials: {password: $ENV.PIPESHUB_TEST_USER_PASSWORD}, email: $ENV.PIPESHUB_TEST_USER_EMAIL}' \
+              | curl -sf "$PIPESHUB_BASE_URL/api/v1/userAccount/authenticate" -H "Content-Type: application/json" \
+                -H "x-session-token: ${SESSION_TOKEN}" --data-binary @- | jq -r '.accessToken')
+            curl -sf -X PUT "$PIPESHUB_BASE_URL/api/v1/org/onboarding-status" -H "Content-Type: application/json" \
+              -H "Authorization: Bearer ${ACCESS_TOKEN}" -d '{"status": "configured"}' >/dev/null
+            # The parse route admits a service token for one organisation, and the driver must name it.
+            ORG_ID=$(curl -sf "$PIPESHUB_BASE_URL/api/v1/org" -H "Authorization: Bearer ${ACCESS_TOKEN}" | jq -r '._id')
+            test -n "$ORG_ID" && test "$ORG_ID" != null
+            # The fake provider is the multimodal model of this run (the cost-class benchmark's seeding).
+            ( cd "$GITHUB_WORKSPACE/integration-tests" && uv run python perf/seed_fake_ai.py http://fake-ai:8080/v1 )
+            docker compose $FILES exec -T parsing mkdir -p /tmp/cost
+            docker compose $FILES cp "$PDFS/." parsing:/tmp/cost/
+            docker compose $FILES cp "$GITHUB_WORKSPACE/backend/python/tests/perf/parsing_page_ocr_cost_driver.py" parsing:/tmp/cost/driver.py
+            for _ in 1 2 3; do
+              docker compose $FILES exec -T -w /app/python -e PYTHONPATH=/app/python -e PAGE_OCR_COST_ORG_ID="$ORG_ID" parsing python /tmp/cost/driver.py /tmp/cost 3 | tail -n 1 >> "$RUNNER_TEMP/cost/$arm.jsonl"
+            done
+            docker compose $FILES down -v
+          done
+
+      - name: Hold the numbers to the budgets
+        working-directory: backend/python
+        env:
+          PAGE_OCR_COST_BRANCH: ${{ runner.temp }}/cost/branch.jsonl
+          PAGE_OCR_COST_BASELINE: ${{ runner.temp }}/cost/baseline.jsonl
+        run: python -m pytest tests/perf/test_parsing_page_ocr_cost.py -p no:cacheprovider -v -rs

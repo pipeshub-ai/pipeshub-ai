@@ -120,7 +120,7 @@ describe('ResourcesTab', () => {
     mocks.api.getResource.mockRejectedValue(new Error('network'));
     renderTab();
     fireEvent.click(screen.getByRole('button', { name: 'View notes.md' }));
-    await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith("Couldn't open the file"));
+    await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith("Couldn't open the file", expect.objectContaining({ description: expect.any(String) })));
     expect(screen.queryByTestId('skill-text-viewer')).toBeNull();
   });
 
@@ -148,7 +148,7 @@ describe('ResourcesTab', () => {
     mocks.api.downloadResource.mockRejectedValue(new Error('network'));
     renderTab();
     fireEvent.click(screen.getByRole('button', { name: 'Download notes.md' }));
-    await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith("Couldn't download the file"));
+    await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith("Couldn't download the file", expect.objectContaining({ description: expect.any(String) })));
   });
 
   it('a read-only viewer can download but not change the files', () => {

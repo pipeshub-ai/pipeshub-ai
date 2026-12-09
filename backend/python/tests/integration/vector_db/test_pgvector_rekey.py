@@ -27,6 +27,7 @@ from tests.support.index_world import (
     make_store,
     parse,
 )
+from tests.support.write_batch import write_batch
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -70,7 +71,7 @@ def _content_ids(text: str) -> set[str]:
 async def _legacy(pg: PgVectorService) -> tuple[object, Blob]:
     store = make_store(pg, dim=DIM)
     legacy = parse(_doc())  # random ids, as stored before ids followed content
-    await store._embed_and_upsert_documents(documents(legacy), RID, COLL)
+    await write_batch(store, documents(legacy), RID, COLL)
     store._embed_documents_with_retry.reset_mock()
     blob = Blob()
     blob.saved = ReconciliationService().build_metadata(legacy).to_dict()
