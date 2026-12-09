@@ -338,6 +338,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     _distinct_connector_types,
     _unsupported_container_filters,
     promoted_duplicate_extraction_status,
+    refuse_key_field,
     requested_scope_ids,
 )
 from app.services.graph_db.neo4j import kh_scope
@@ -5481,6 +5482,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         transaction: str | None = None,
     ) -> int:
         """Remove nodes matching field value"""
+        refuse_key_field(field_name)
         try:
             label = collection_to_label(collection)
 

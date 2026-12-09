@@ -285,6 +285,12 @@ class SinkOrchestrator(Transformer):
         # record, and the stored record is what `fetch_record` serves.
         self.image_describer = ImageDescriber(logger, config_service)
         self.artifact_writer = ArtifactWriter(NodeArtifactStore(blob_storage, logger), logger)
+        self.release_abandoned_virtual_record: Callable[[str, str], Awaitable[Any]] | None = None
+
+    def bind_release_owner(self, release: "Callable[[str, str], Awaitable[Any]]") -> None:
+        """Wire the one owner that releases an abandoned virtual record (points, stored content, mapping row), here and in the vector store."""
+        self.release_abandoned_virtual_record = release
+        self.vector_store.release_abandoned_virtual_record = release
 
     # This is not a good long-term solution and should be improved in the future.
     LIMIT_SQL_ROW_BLOCKS_TO = 10

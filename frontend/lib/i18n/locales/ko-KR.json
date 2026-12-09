@@ -1135,8 +1135,15 @@
     "forkOriginUnavailable": "원본 채팅을 더 이상 사용할 수 없습니다",
     "regenerate": "다시 생성",
     "answerHidden": {
-      "lost": "이 답변은 더 이상 접근할 수 없는 콘텐츠를 사용했습니다.",
-      "unconfirmed": "접근 권한을 확인하지 못했습니다. 다시 시도하세요.",
+      "lost": "이 답변은 더 이상 접근할 수 없는 소스(예: 공유 설정이 바뀐 커넥터나 파일)를 사용해서 숨겨졌습니다. 필요하면 관리자에게 요청하거나, 지금 열 수 있는 내용으로 답변을 받으려면 다시 질문하세요.",
+      "lostReader": "이 답변은 접근 권한이 없는 소스(예: 공유 설정이 바뀐 커넥터나 파일)를 사용해서 숨겨졌습니다. 필요하면 관리자에게 요청하세요.",
+      "notTheirs": {
+        "personal": "이 답변은 질문한 사람의 접근 권한으로 만들어져 숨겨졌습니다. 회원님에게는 그 권한이 없습니다.",
+        "agent": "이 답변은 사용할 수 없는 에이전트를 사용해서 숨겨졌습니다.",
+        "deleted": "이 답변은 사용한 소스가 삭제되어 숨겨졌습니다.",
+        "stopped": "질문한 사람이 이 답변을 중지했습니다."
+      },
+      "unconfirmed": "이 답변이 사용한 소스에 대한 접근 권한을 확인하지 못해 지금은 숨겨져 있습니다. 잠시 후 다시 시도하세요.",
       "askAgain": "다시 질문하기"
     },
     "readAloud": "소리 내어 읽기",
@@ -2966,6 +2973,7 @@
         "serviceAccountLoading": "서비스 계정을 불러오는 중…",
         "serviceAccountNone": "아직 서비스 계정이 없습니다. 워크스페이스 → 서비스 계정에서 만든 다음 다시 돌아오세요.",
         "serviceAccountLoadError": "서비스 계정을 불러오지 못했습니다. 잠시 후 다시 시도하세요.",
+        "clientCredentialsAdminOnly": "클라이언트 자격 증명을 사용하는 애플리케이션은 관리자만 만들 수 있습니다.",
         "serviceAccountRetry": "다시 시도",
         "errorServiceAccountRequired": "이 애플리케이션이 대신 작업할 서비스 계정을 선택하세요."
       }
@@ -4879,17 +4887,20 @@
       "accessCheck": {
         "open": "사용자의 접근 권한 확인",
         "title": "사용자의 접근 권한 확인",
-        "description": "이 커넥터의 레코드를 특정 사용자가 읽을 수 있는지, 읽을 수 없다면 이유가 무엇인지 확인합니다.",
+        "description": "이 커넥터의 항목을 특정 사용자가 읽을 수 있는지, 읽을 수 없다면 이유가 무엇인지 확인합니다.",
         "personLabel": "사용자",
-        "personPlaceholder": "사용자 선택",
+        "personPlaceholder": "이름 또는 이메일로 검색",
         "peopleLoading": "사용자를 불러오는 중...",
+        "peopleNoMatches": "이 이름이나 이메일과 일치하는 사용자가 없습니다.",
+        "peopleMore": "{{total}}명 중 {{shown}}명을 표시합니다. 이름이나 이메일을 계속 입력해 목록을 좁히세요.",
+        "peopleMatches": "일치하는 사용자",
         "peopleFailed": "사용자 목록을 불러오지 못했습니다.",
-        "recordLabel": "레코드",
-        "recordHint": "이름으로 검색하거나 레코드 ID를 붙여 넣으세요. 검색에는 열 수 있는 레코드만 표시됩니다.",
+        "recordLabel": "항목",
+        "recordHint": "이름으로 검색하거나 항목 ID를 붙여 넣으세요. 검색에는 열 수 있는 항목만 표시됩니다.",
         "recordSearching": "검색 중...",
-        "recordSearchFailed": "검색에 실패했습니다. 레코드 ID를 붙여 넣을 수는 있습니다.",
-        "recordNoMatches": "열 수 있는 레코드 중 일치하는 항목이 없습니다. 레코드 ID를 붙여 넣을 수는 있습니다.",
-        "recordMatches": "일치하는 레코드",
+        "recordSearchFailed": "검색에 실패했습니다. 항목 ID를 붙여 넣을 수는 있습니다.",
+        "recordNoMatches": "열 수 있는 항목 중 일치하는 것이 없습니다. 항목 ID는 붙여 넣을 수 있습니다.",
+        "recordMatches": "일치하는 항목",
         "check": "확인",
         "checking": "확인하는 중...",
         "close": "닫기",
@@ -4899,20 +4910,20 @@
         "pathLabel": "위치: {{path}}",
         "reference": "참조: {{ref}} (이유가 잘못된 것 같으면 지원팀에 전달하세요)",
         "verdict": {
-          "granted": "{{name}}님은 이 레코드를 볼 수 있습니다.",
-          "denied": "{{name}}님은 이 레코드를 볼 수 없습니다."
+          "granted": "{{name}}님은 이 항목을 볼 수 있습니다.",
+          "denied": "{{name}}님은 이 항목을 볼 수 없습니다."
         },
         "reason": {
           "granted": "검색에 나타나지 않는다면 아직 색인되지 않았거나 커넥터가 아직 동기화 중일 수 있습니다.",
           "not_linked": "{{name}}님의 계정이 이 커넥터에 연결되어 있지 않습니다.",
           "no_grant": "{{container}}의 어떤 항목도 {{name}}님에게 접근 권한을 주지 않습니다.",
           "restricted_container": "{{container}}은(는) 다른 사용자로 제한되어 있습니다.",
-          "item_restricted": "이 레코드에는 자체 제한이 있으며 {{name}}님은 포함되어 있지 않습니다.",
-          "parent_not_readable": "{{name}}님은 이 레코드에 필요한 상위 항목을 열 수 없습니다.",
-          "pending_rewrite": "이 레코드가 있는 폴더를 업데이트하는 중입니다.",
+          "item_restricted": "이 항목에는 자체 제한이 있으며 {{name}}님은 포함되어 있지 않습니다.",
+          "parent_not_readable": "{{name}}님은 이 항목에 필요한 상위 항목을 열 수 없습니다.",
+          "pending_rewrite": "이 항목이 있는 폴더를 업데이트하는 중입니다.",
           "syncing": "커넥터가 이 부분의 동기화를 아직 끝내지 않았습니다.",
           "scheme_unreadable": "커넥터가 이 영역의 접근 규칙을 읽을 수 없어 모든 사용자에게 숨겨져 있습니다.",
-          "deleted_at_source": "이 레코드는 원본에서 삭제되었습니다.",
+          "deleted_at_source": "이 항목은 원본에서 삭제되었습니다.",
           "unexplained": "이유를 표시할 수 없습니다."
         },
         "next": {
@@ -4929,11 +4940,11 @@
         },
         "errors": {
           "failed": "확인하지 못했습니다. 다시 시도하세요.",
-          "notFound": "이 커넥터에서 해당 사용자 또는 레코드를 찾을 수 없습니다.",
+          "notFound": "이 커넥터에서 해당 사용자 또는 항목을 찾을 수 없습니다.",
           "rateLimited": "확인 요청이 너무 많습니다. 1분 후에 다시 시도하세요."
         },
         "peopleRetry": "다시 시도",
-        "askedAbout": "레코드 {{record}} 관련"
+        "askedAbout": "{{record}} 관련"
       },
       "access": {
         "title": "접근",
@@ -11285,6 +11296,7 @@
       "keys": {
         "title": "단축키",
         "expand": "펼치기",
+        "toggle": "펼치기 또는 접기",
         "hide": "숨기기",
         "fit": "화면에 맞추기",
         "clear": "선택 해제",
