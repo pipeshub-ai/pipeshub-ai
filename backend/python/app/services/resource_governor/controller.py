@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from app.core.org_context import spawn_detached
 from app.services.resource_governor import shape_scan
 from app.services.resource_governor.container_link import auto_inputs as _auto_inputs
 from app.services.resource_governor.download_ahead import (
@@ -261,6 +262,7 @@ class ResourceGovernor:
         # Adaptive record concurrency (``None`` sources: static limits, exactly what the policy alone sets). The tick raises the index
         # pools it has signals for; the policy keeps every shrink and raises the rest.
         self._record: RecordTick | None = None
+        self._shared_bound: dict[Pool, int] = {}  # per index pool: the limit the shared ramp last gave this process (auto profile only)
         self._policy_read: PolicyRead | None = None
         self._incident_pending = False
         if record_sources is not None:
@@ -557,7 +559,7 @@ class ResourceGovernor:
         """
         self._running = True
         shape_scan.governor_started()
-        ticks = asyncio.create_task(self._run_record_ticks()) if self._record is not None else None
+        ticks = spawn_detached(self._run_record_ticks(), name="record-ticks") if self._record is not None else None
         try:
             while self._running:
                 delay = self._sample_interval + self._rng() * self._jitter
@@ -630,6 +632,10 @@ class ResourceGovernor:
             result = tick.step(now, policy, loads, current, memory_incident=incident)
             changed: list[tuple[Pool, int, int]] = []
             for pool, value in result.limits.items():  # each is within the ceiling: min with the policy's memory target, or a cut
+                if self._container is not None and value > current[pool]:
+                    # PIPESHUB_CAPACITY_PROFILE=auto: the registry's limit may not rise past what the shared ramp last allowed this process
+                    # (the gate admits against the registry, not the shared ledger); a cut is never held back.
+                    value = max(current[pool], min(value, self._shared_bound.get(pool, current[pool])))
                 if self._registry.set(pool, value):
                     changed.append((pool, current[pool], value))
                 tick.applied(pool, self._registry.get(pool))
@@ -658,6 +664,10 @@ class ResourceGovernor:
                 after = values[pool] = tick.cap_policy_raise(pool, before, after)
             tick.note_policy_sample(pool, before, after, now=now)
         return Limits(values=values)
+
+    def _record_active(self) -> bool:
+        """Whether the record tick answers this process's throttles (it does not once it has fallen back to static limits)."""
+        return self._record is not None and self._record.active
 
     def stop(self) -> None:
         self._running = False
@@ -781,10 +791,11 @@ class ResourceGovernor:
             stepped = await asyncio.to_thread(
                 self._container.step,
                 own=(new_limits, new_state), snap=snapshot, ceilings=self._ceilings, demand=demand, now=now,
-                interval=self._sample_interval, feedback=feedback if self._record is None else feedback.without_throttles(), heavy_working_set_gb=ws_gb,
+                interval=self._sample_interval, feedback=feedback if not self._record_active() else feedback.without_throttles(), heavy_working_set_gb=ws_gb,
             )
             with self._state_lock:
                 new_limits, new_state = stepped
+                self._shared_bound = {pool: new_limits.get(pool) for pool in RECORD_POOLS}  # what the shared ramp allows; the tick's raises stay within it
                 current = self._registry.snapshot()
                 if self._state is not state_at_start:
                     # report_memory_incident() ran meanwhile: its state and its halved heavy limit stand.
@@ -794,9 +805,15 @@ class ResourceGovernor:
                         for p in Pool
                     })
                 if self._record is not None:
-                    # The container's step may not raise a pool the record tick owns.
+                    # The container's step may not raise a pool the record tick owns, and a pool the tick deferred recovers one record at a
+                    # time past a throttle, as the policy's own raise does.
+                    owned, tick = self._record.owned, self._record
                     new_limits = Limits(values={
-                        p: (min(new_limits.get(p), current.get(p)) if p in self._record.owned else new_limits.get(p)) for p in Pool
+                        p: (
+                            min(new_limits.get(p), current.get(p)) if p in owned
+                            else tick.cap_policy_raise(p, current.get(p), new_limits.get(p)) if p in RECORD_POOLS and new_limits.get(p) > current.get(p)
+                            else new_limits.get(p)
+                        ) for p in Pool
                     })
                 self._count_brake_entries(self._state, new_state, now)
                 self._state = new_state

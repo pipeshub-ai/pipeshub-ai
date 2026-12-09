@@ -1,0 +1,232 @@
+"""Edge cases of the record-concurrency wiring: what the tick keeps of a failed step, what it owes the memory reader, how it shares
+the auto profile's limit and how a fallen-back process answers throttles. Each test fails without the change it pins."""
+from __future__ import annotations
+
+import pytest
+
+from app.capacity import runtime
+from app.services.llm_gateway.embed_window import Headroom, KeyReading, KeysReading
+from app.services.resource_governor.models import Limits, Pool
+from app.services.resource_governor.record_concurrency import key_verdict
+
+from .test_record_concurrency_container import _real_container
+from .test_record_concurrency_wiring import (  # noqa: F401
+    HEAVY,
+    LIGHT,
+    FakeKeys,
+    _policy_sample,
+    _throttled,
+    _warm,
+    rig_factory,
+)
+
+
+def _headroom(*, admissions: int, waiting: int = 0, share: float | None = 0.3) -> Headroom:
+    return Headroom(
+        share=share, tpm_share=share, rpm_share=None, slot_wait_s=0.0, slot_waits=0, byte_wait_s=0.0, byte_waits=0, bucket_wait_s=0.0,
+        bucket_waits=0, waiting_batches=waiting, admissions=admissions, zero_wait_admissions=admissions, window=8, in_use=1,
+    )
+
+
+class _TwoKeys:
+    """An idle key this process once used, and a key with records on it."""
+
+    def __init__(self) -> None:
+        self.step = 0
+
+    def admit(self, n: int, *, zero_wait: int) -> None:
+        pass
+
+    def snapshot(self) -> KeysReading:
+        self.step += 1
+        return KeysReading((
+            KeyReading("old", _headroom(admissions=5), 0, True),
+            KeyReading("live", _headroom(admissions=10 * self.step), 2, True),
+        ))
+
+
+@pytest.mark.asyncio
+async def test_a_key_nothing_embeds_against_does_not_hold_the_pools_from_growing(rig_factory) -> None:  # noqa: F811
+    rig = rig_factory(keys=_TwoKeys())
+    await _warm(rig)
+    await rig.tick()
+    tick = rig.governor._record
+    signals = tick._key_signals(rig.keys.snapshot(), tick._previous)
+    assert len(signals) == 1, "the idle key has no signal of its own"
+    assert key_verdict(signals[0], 0.5) in {"short", "bound", "window", "at_target"}
+
+
+@pytest.mark.asyncio
+async def test_a_throttle_the_tick_could_not_finish_stepping_is_left_to_the_policy(rig_factory) -> None:  # noqa: F811
+    class FailsForLight:
+        def observe(self, sample) -> None:
+            pass
+
+        def read(self, pool: Pool, unlanded: dict[Pool, int]) -> object:
+            if pool is LIGHT:
+                raise RuntimeError("memory reading failed")
+
+    rig = rig_factory(memory=FailsForLight())
+    await _warm_without_memory(rig)
+    tick = rig.governor._record
+    await _throttled(rig)
+    before = dict(tick._previous.answered)
+    with pytest.raises(RuntimeError):
+        await rig.tick()
+    assert tick.take_throttle_ownership() == frozenset(), "the pool stepped before the failure is not acknowledged"
+    assert tick._previous.answered == before
+
+
+async def _warm_without_memory(rig) -> None:
+    """Samples and one tick that only takes baselines (the memory reader is not asked before a pool has a previous reading)."""
+    await rig.sample()
+    await rig.tick()
+
+
+@pytest.mark.asyncio
+async def test_the_policys_answer_before_the_first_tick_is_not_spent_on_a_later_throttle(rig_factory) -> None:  # noqa: F811
+    rig = rig_factory()
+    await rig.sample()
+    await _throttled(rig)  # throttle A, drained and answered by this sample
+    await _policy_sample(rig)
+    assert rig.governor._record._previous.answered, "the policy's answer is a credit"
+    await rig.tick()  # the first tick takes the baseline, which already holds A
+    assert not any(rig.governor._record._previous.answered.values())
+    told: list[int] = []
+    controllers = rig.governor._record._controllers
+    inner = controllers[LIGHT]
+
+    class Spy:
+        def __getattr__(self, name):  # noqa: ANN204
+            return getattr(inner, name)
+
+        def step(self, signals):  # noqa: ANN202
+            told.append(signals.throttles)
+            return inner.step(signals)
+
+    controllers[LIGHT] = Spy()
+    await _throttled(rig)  # throttle B
+    await rig.tick()
+    assert told[-1] == 1, "B is the tick's to answer, not the answer to A"
+
+
+@pytest.mark.asyncio
+async def test_records_admitted_since_the_last_memory_sample_stay_owed_on_every_tick(rig_factory) -> None:  # noqa: F811
+    rig = rig_factory()
+    await _warm(rig)
+    asked: list[dict[Pool, int]] = []
+    tick = rig.governor._record
+    inner = tick._memory
+
+    class Recording:
+        def observe(self, sample) -> None:
+            inner.observe(sample)
+
+        def read(self, pool: Pool, unlanded: dict[Pool, int]) -> object:
+            asked.append(dict(unlanded))
+            return inner.read(pool, unlanded)
+
+    tick._memory = Recording()
+    await rig.backlog(HEAVY, 6, land=False)
+    await rig.tick()
+    first = max(a.get(HEAVY, 0) for a in asked)
+    assert first > 0
+    asked.clear()
+    rig.clock.now += 2.0
+    await rig.governor.record_tick()  # the same records are still there and no policy sample has seen them
+    assert max(a.get(HEAVY, 0) for a in asked) >= first
+    asked.clear()
+    await rig.sample()  # a new policy sample accounts for them
+    rig.clock.now += 2.0
+    await rig.governor.record_tick()
+    assert max(a.get(HEAVY, 0) for a in asked) < first
+
+
+@pytest.mark.asyncio
+async def test_a_raise_by_the_tick_stays_within_what_the_shared_ramp_allows(rig_factory, tmp_path) -> None:  # noqa: F811
+    runtime.reset_for_tests()
+    rig = rig_factory()
+    await _warm(rig)
+    container = _real_container(rig, tmp_path)
+    rig.governor._container = container
+    start = rig.limit(LIGHT)
+    allowed = {"n": start}
+
+    def step(**kw):  # noqa: ANN202
+        limits, state = kw["own"]
+        return Limits(values={**limits.values, LIGHT: allowed["n"], HEAVY: rig.limit(HEAVY)}), state
+
+    container.step = step
+    await rig.sample()  # the shared ramp gives this process `start` for the light pool
+    await rig.backlog(LIGHT)
+    for _ in range(2):  # inside the policy's reading: the tick raises, the shared limit holds it
+        await rig.tick()
+    assert rig.limit(LIGHT) == start, "a follower's tick does not lift the gate above the shared limit"
+    allowed["n"] = start + 6
+    await rig.sample()
+    for _ in range(2):
+        await rig.tick()
+    assert start < rig.limit(LIGHT) <= start + 6
+    runtime.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_a_fallen_back_process_still_gives_the_shared_ramp_its_throttles(rig_factory, tmp_path) -> None:  # noqa: F811
+    runtime.reset_for_tests()
+    rig = rig_factory()
+    await _warm(rig)
+    container = _real_container(rig, tmp_path)
+    rig.governor._container = container
+    sent: list[int] = []
+    real = container.step
+
+    def spy(**kw):  # noqa: ANN202
+        sent.append(sum(kw["feedback"].throttles.values()))
+        return real(**kw)
+
+    container.step = spy
+    await _throttled(rig)
+    await _policy_sample(rig)
+    assert sent and sent[-1] == 0, "while the tick answers throttles, the shared ramp does not"
+    for _ in range(3):
+        rig.governor._record.tick_failed()
+    assert rig.governor.record_mode == "static"
+    sent.clear()
+    await _throttled(rig)
+    await _policy_sample(rig)
+    assert sent and sent[-1] > 0, "after the fall back the shared ramp answers them again"
+    runtime.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_a_deferred_pool_recovers_one_record_at_a_time_on_the_shared_path_too(rig_factory, tmp_path) -> None:  # noqa: F811
+    runtime.reset_for_tests()
+    keys = FakeKeys()
+    rig = rig_factory(keys=keys)
+    await _warm(rig)
+    container = _real_container(rig, tmp_path)
+    rig.governor._container = container
+    start = rig.limit(LIGHT)
+    shared = {"n": None}
+
+    def step(**kw):  # noqa: ANN202
+        limits, state = kw["own"]
+        n = limits.get(LIGHT) if shared["n"] is None else shared["n"]
+        return Limits(values={**limits.values, LIGHT: n}), state
+
+    container.step = step
+    await _throttled(rig)
+    await rig.tick()
+    cut = rig.limit(LIGHT)
+    assert cut < start
+    keys.present = False  # a missing signal: once the cut's hold-off is over the pool is deferred to the policy
+    for _ in range(8):
+        await rig.tick()
+    assert LIGHT not in rig.governor._record.owned, "the pool is deferred"
+    cut = rig.limit(LIGHT)
+    shared["n"] = start  # the shared ramp still allows the old limit
+    for _ in range(3):
+        await _policy_sample(rig)
+        assert rig.limit(LIGHT) <= cut + 1, f"cut {start}->{cut}, then {rig.limit(LIGHT)}: the shared result jumped back"
+        cut = rig.limit(LIGHT)
+    runtime.reset_for_tests()

@@ -119,6 +119,7 @@ class _Previous:
     admissions: dict[str, tuple[int, int]] = field(default_factory=dict)
     throttles: dict[Pool, int] = field(default_factory=dict)  # per pool: the throttles its own records can cause, cumulative
     answered: dict[Pool, int] = field(default_factory=dict)  # per pool: throttles the policy already answered that the tick has not differenced yet
+    owed: dict[Pool, int] = field(default_factory=dict)  # per pool: records admitted since the memory reader last saw a policy sample
     writes_errors: int = 0
     lead_total: int = 0
     graph: tuple[int, float] | None = None
@@ -197,8 +198,10 @@ class RecordTick:
                 self._previous.answered[pool] = self._previous.answered.get(pool, 0) + count
 
     def observe_policy_sample(self, sample: MemorySample) -> None:
-        """The policy sampled: show the memory reader what the sample saw (once per policy sample)."""
+        """The policy sampled: show the memory reader what the sample saw (once per policy sample). That sample accounts for the records
+        admitted before it, so none of them is owed to the reader any more."""
         self._memory.observe(sample)
+        self._previous.owed.clear()
 
     def take_throttle_ownership(self) -> frozenset[Pool]:
         """The pools whose throttles this tick answers: those it completed a differenced step for since the last call (the first step of
@@ -265,6 +268,11 @@ class RecordTick:
         reasons: dict[Pool, str] = {}
         owned: set[Pool] = set()
         deferred: set[Pool] = set()
+        # What the tick takes from the policy and from the pools is staged and kept only once every pool has been stepped: a pool whose
+        # reading fails after another was stepped leaves that one's throttles to the policy and to the next tick.
+        stepped: set[Pool] = set()
+        answered_after: dict[Pool, int] = {}
+        owed_after: dict[Pool, int] = dict(previous.owed)
         unlanded_by_pool = {
             pool: admitted_since_last(loads[pool].in_use, previous.loads[pool].in_use, loads[pool].completions - previous.loads[pool].completions)
             for pool in RECORD_POOLS
@@ -278,13 +286,15 @@ class RecordTick:
                     previous.loads[pool] = load
                 continue  # the first reading of a pool: nothing to difference yet
             state = policy.state.get(pool)
-            memory = self._memory.read(pool, unlanded_by_pool)  # None: no figure, so the controller defers the pool
             unlanded = unlanded_by_pool[pool]
+            # The memory sample only changes with the policy's, so the records admitted since it stay charged on every tick until then.
+            owed_after[pool] = owed_after.get(pool, 0) + unlanded
+            memory = self._memory.read(pool, owed_after)  # None: no figure, so the controller defers the pool
             limit_now = max(1, current[pool])
             signals = PoolSignals(
                 now=now, in_use=load.in_use, keys=key_signals, mem_raw=policy.snapshot.mem_pressure_raw,
                 memory_incident=memory_incident, write_ratio=writes.ratio, write_errors=write_errors, graph_wait_over=graph,
-                throttles=self._new_throttles(previous, pool, throttles_now[pool]),
+                throttles=self._new_throttles(previous, pool, throttles_now[pool], answered_after),
                 room=None if memory is None else memory.room, blocked_acquires=load.blocked_acquires - before.blocked_acquires + before.waiting,  # started this period, or still queued from the last
                 utilisation=(load.permit_seconds - before.permit_seconds) / (limit_now * period),
                 lease_wait=lease_wait, cooling=now < state.cooldown_until, grow_hold=growth_hold(state.rule),
@@ -293,7 +303,7 @@ class RecordTick:
                 k_obs=PRIOR_RATIO if memory is None else memory.k_obs, unlanded=unlanded, warm_unlanded=load.warm_unlanded, registry_limit=current[pool],
             )
             decision = controller.step(signals)
-            self._differenced.add(pool)
+            stepped.add(pool)
             self._reasons[pool] = decision.reason
             previous.loads[pool] = load
             if decision.defer:
@@ -305,6 +315,13 @@ class RecordTick:
             owned.add(pool)
             limits[pool] = min(decision.limit, policy.memory_targets[pool])
             reasons[pool] = decision.reason
+        # A pool with no throttle baseline yet takes it now: the policy's earlier answers are in it, so their credits are spent.
+        for pool in RECORD_POOLS:
+            if pool not in previous.throttles:
+                answered_after[pool] = 0
+        previous.answered.update(answered_after)
+        previous.owed = owed_after
+        self._differenced |= stepped
         previous.at = now
         previous.throttles = throttles_now
         previous.writes_errors = writes.errors_total
@@ -318,6 +335,8 @@ class RecordTick:
         for k in keys.keys:
             adm, zero = previous.admissions.get(k.key, (k.headroom.admissions, k.headroom.zero_wait_admissions))
             previous.admissions[k.key] = (k.headroom.admissions, k.headroom.zero_wait_admissions)
+            if k.records == 0 and k.headroom.admissions == adm and k.headroom.waiting_batches == 0:
+                continue  # a key this process used before and nothing now embeds against: it has no say in how the pools grow
             out.append(KeySignals(
                 limited=k.limited, weight=float(max(1, k.records)), share=k.headroom.share,
                 admissions=k.headroom.admissions - adm, zero_wait_admissions=k.headroom.zero_wait_admissions - zero,
@@ -338,13 +357,15 @@ class RecordTick:
         return (wait.seconds - before[1]) / (wait.count - before[0]) > GRAPH_POOL_WAIT_OVER_S
 
     @staticmethod
-    def _new_throttles(previous: _Previous, pool: Pool, total: int) -> int:
-        """The throttles since the last step, less those the policy already answered (which are used up as they show)."""
+    def _new_throttles(previous: _Previous, pool: Pool, total: int, answered_after: dict[Pool, int]) -> int:
+        """The throttles since the last step, less those the policy already answered (which are used up as they show).
+
+        The credits left are put in *answered_after*, for the caller to keep once the whole tick has been stepped."""
         seen = max(0, total - previous.throttles.get(pool, total))
         answered = previous.answered.get(pool, 0)
         used = min(seen, answered)
         if answered:
-            previous.answered[pool] = answered - used
+            answered_after[pool] = answered - used
         return seen - used
 
     @staticmethod
