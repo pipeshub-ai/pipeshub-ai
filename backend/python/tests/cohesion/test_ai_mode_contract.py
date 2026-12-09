@@ -135,9 +135,18 @@ def test_deploy_parity_the_release_switch_ships_off_everywhere() -> None:
     assert yaml.safe_load(HELM_VALUES.read_text(encoding="utf-8"))["config"]["privateAiModes"] is False
 
 
-def test_deploy_parity_the_deployment_floor_is_not_templated_yet() -> None:
-    """PIPESHUB_AI_MODE is read when an operator sets it, but no shipped file sets it until the installer offers it."""
-    for path in (COMPOSE, COMPOSE_ENV, HELM_HELPERS, HELM_VALUES, INSTALL_SH):
+def test_deploy_parity_the_deployment_floor_is_set_only_by_the_installer() -> None:
+    """``install.sh --ai-mode`` writes PIPESHUB_AI_MODE and Compose passes it to the app, empty unless chosen. Helm
+    does not set it yet."""
+    compose = COMPOSE.read_text(encoding="utf-8")
+    assert "- PIPESHUB_AI_MODE=${PIPESHUB_AI_MODE:-}\n" in compose
+    assert "\nPIPESHUB_AI_MODE=\n" in COMPOSE_ENV.read_text(encoding="utf-8")
+    install = INSTALL_SH.read_text(encoding="utf-8")
+    # The floor is written through ai_mode_set_env, which saves to .env and exports for this launch.
+    assert "ai_mode_set_env PIPESHUB_AI_MODE " in install
+    setter = re.search(r"\nai_mode_set_env\(\) \{[^\n]*\n(.*?)\n\}\n", install, re.S)
+    assert setter and 'persist_env_var "$1" "$2"' in setter.group(1) and 'export "${1?}"' in setter.group(1)
+    for path in (HELM_HELPERS, HELM_VALUES):
         assert "PIPESHUB_AI_MODE=" not in path.read_text(encoding="utf-8").replace("PIPESHUB_AI_MODES", ""), path
         assert "name: PIPESHUB_AI_MODE\n" not in path.read_text(encoding="utf-8"), path
 

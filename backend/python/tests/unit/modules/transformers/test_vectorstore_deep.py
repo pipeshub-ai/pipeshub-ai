@@ -1505,7 +1505,8 @@ def _make_vectorstore_p1(supports_sparse=False):
 
     # Dense embeddings pre-configured
     dense = MagicMock()
-    dense.aembed_documents = AsyncMock(return_value=[[0.1] * 1024])
+    # One vector per text, as a provider answers: a short answer is now refused (re-embedded one text at a time).
+    dense.aembed_documents = AsyncMock(side_effect=lambda texts, **_: [[0.1] * 1024 for _ in texts])
     dense.aembed_query = AsyncMock(return_value=[0.1] * 1024)
     vs.dense_embeddings = dense
     vs.embedding_provider = None
@@ -1668,9 +1669,8 @@ class TestOrphanCleanup:
 
         containers = _make_blocks_container(blocks=[], block_groups=[])
 
-        with patch(
-            "app.modules.transformers.vectorstore.rewrite_or_delete_virtual_record",
-            new_callable=AsyncMock,
+        with patch.object(
+            vs, "release_abandoned_virtual_record", new_callable=AsyncMock, create=True,
         ) as release:
             await vs.index_documents(
                 block_containers=containers,

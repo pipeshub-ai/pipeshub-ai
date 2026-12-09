@@ -192,6 +192,27 @@ async def test_dp2_the_error_tracker_streak_holds_on_a_resumed_dispatch(
     assert "is paused for 2 turns" in str(denied.content)
 
 
+async def test_an_outage_pause_survives_a_resume_from_the_journaled_error_codes() -> None:
+    """The live hook counts "unavailable" failures in their own, longer streak; a resumed attempt reads each
+    failure's error code back from its journaled result, so five outages still pause the tool (and are not
+    replayed as ordinary failures, whose pause would already be over)."""
+    from harness_core.effects.results import encode_result
+    from harness_core.journal.inline import inline_ref
+
+    down = inline_ref(encode_result("sandbox broker unavailable", is_error=True, error_code="unavailable"))
+    agent = w.agent_doc()
+    spec = w.pinned_spec(**_full_grant(agent))
+    resumed, slots, _ = await _durable_turn_one(w.Services(agent=agent), spec, "quick", "find the bug")
+    fresh = resumed.shaper
+    fresh._scope = fresh._turn = None  # type: ignore[union-attr] - a new attempt has not begun
+    outages = {k: inv.model_copy(update={"result_ref": down}) for k, inv in _failed_turns(1, 2, 3, 4, 5).items()}
+    await fresh.enter(6, RunState(run_id="run-1", slots=slots, turn=6, invocations=outages))  # type: ignore[union-attr]
+    paused = await resumed.tools.execute(
+        ToolCall(id="c6", name="jira__search_issues", arguments={"jql": "x"}), CTX
+    )
+    assert "unavailable 5+ times" in str(paused.content) and "paused for 2 turns" in str(paused.content)
+
+
 async def test_sync3_the_repeated_read_memory_survives_a_resume() -> None:
     """Main's RepeatedReadGuard on a resumed attempt: an MCP read that already ran twice with the same arguments
     (journaled) is refused on the next turn, as on an uninterrupted run."""

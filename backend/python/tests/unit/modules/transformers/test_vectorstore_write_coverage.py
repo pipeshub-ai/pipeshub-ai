@@ -159,8 +159,8 @@ def accepts_coverage(cls: type) -> None:
 
 
 def test_resync_overrides_accept_coverage() -> None:
-    # Every application subclass that exists is checked, whichever edition defines it. The walk finds only the subclasses whose
-    # module is imported, so an edition's own test imports its subclass and asserts it is in the set (see the test beside it).
+    # Every application subclass that exists is checked, whichever package defines it. The walk finds only the subclasses whose
+    # module is imported, so a package's own test imports its subclass and asserts it is in the set (see the test beside it).
     for cls in {VectorStore} | app_subclasses_of_vector_store():
         accepts_coverage(cls)
 

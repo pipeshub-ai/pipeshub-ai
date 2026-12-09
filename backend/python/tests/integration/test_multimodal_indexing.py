@@ -30,8 +30,16 @@ from tests.integration.vector_db.conftest import (  # noqa: F401  (fixtures)
     redis_service,
 )
 from tests.integration.vector_db.helpers import DIM
+from tests.support.mock_config_ai_mode import (  # noqa: F401  (fixture)
+    _ai_mode_of_a_mock_config_is_cloud,
+)
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
+# The image path resolves the AI mode before it builds the model; the VectorStore here has a mock configuration service.
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.asyncio(loop_scope="module"),
+    pytest.mark.usefixtures("_ai_mode_of_a_mock_config_is_cloud"),
+]
 
 from app.models.blocks import BlockType  # noqa: E402
 from app.services.embeddings.multimodal.interface import (  # noqa: E402

@@ -3,6 +3,7 @@ import { sessionRepositorySchema } from '../../agent-harness/domain/repository';
 import { runGatesSchema } from '../../agent-harness/domain/run-gates';
 import { contract } from '../../agent-harness/contracts/zod-contract';
 import {
+  MAX_FILTER_IDS,
   NAMED_ENTITY_KINDS,
   REQUEST_FILTER_KEYS,
   requestFiltersSchema,
@@ -59,7 +60,7 @@ export function withBodyFields(
     return schema;
   }
   const body = (schema.shape as ZodRawShape).body as z.ZodObject;
-  return schema.extend({ body: body.extend(fields) });
+  return schema.extend({ body: body.safeExtend(fields) });
 }
 
 /** Common pagination preprocessor: coerce string -> number with bounds. */
@@ -287,9 +288,44 @@ const chatQuerySchema = z
   })
   .refine((query) => query.trim().length > 0, { message: 'Query is required' });
 
-const enterpriseSearchCreateBodySchema = z.object({
+/** Records the turn is limited to; the same scope as `filters.records` (see buildAiChatRequest). */
+const recordIdsSchema = z
+  .array(
+    z
+      .string()
+      .check(guidCheck('Each id in recordIds must be a record id (a UUID)')),
+  )
+  .max(MAX_FILTER_IDS, {
+    message: `At most ${MAX_FILTER_IDS} ids may be selected in one request`,
+  })
+  .optional();
+
+/** `recordIds` joins `filters.records`, so the cap on ids in one request covers both. */
+const withinFilterIdLimit = (
+  body: { recordIds?: string[]; filters?: Record<string, unknown> },
+  ctx: z.RefinementCtx,
+): void => {
+  const filters = body.filters ?? {};
+  const added = new Set(body.recordIds ?? []);
+  if (Array.isArray(filters.records)) {
+    (filters.records as string[]).forEach((id) => added.delete(id));
+  }
+  const selected = Object.values(filters).reduce<number>(
+    (count, ids) => count + (Array.isArray(ids) ? ids.length : 0),
+    added.size,
+  );
+  if (selected > MAX_FILTER_IDS) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['recordIds'],
+      message: `At most ${MAX_FILTER_IDS} ids may be selected in one request`,
+    });
+  }
+};
+
+const enterpriseSearchCreateBodyFields = z.object({
   query: chatQuerySchema,
-  recordIds: z.array(objectId('record ID')).optional(),
+  recordIds: recordIdsSchema,
   filters: filtersSchema,
   appliedFilters: appliedFiltersSchema,
   attachments: z.array(attachmentRefSchema).optional(),
@@ -303,6 +339,9 @@ const enterpriseSearchCreateBodySchema = z.object({
   ...retrievalContextFieldsSchema,
   ...keywordSearchFieldsSchema,
 });
+
+const enterpriseSearchCreateBodySchema =
+  enterpriseSearchCreateBodyFields.superRefine(withinFilterIdLimit);
 
 /** Opt-in: this turn is also being answered by a second model (Compare models); the stream announces the question's id early. */
 const compareTurnSchema = z.boolean().optional();
@@ -393,7 +432,7 @@ export const newChatRepositorySchema = sessionRepositorySchema.optional();
 export const turnGatesSchema = contract(runGatesSchema).optional();
 
 export const enterpriseSearchStreamCreateSchema = z.object({
-  body: enterpriseSearchCreateBodySchema
+  body: enterpriseSearchCreateBodyFields
     .extend({
       chatMode: assistantChatModeSchema,
       compareTurn: compareTurnSchema,
@@ -403,6 +442,7 @@ export const enterpriseSearchStreamCreateSchema = z.object({
       repository: newChatRepositorySchema,
       temporary: z.boolean().optional(),
     })
+    .superRefine(withinFilterIdLimit)
     .refine((body) => !(body.temporary && body.projectId), {
       message: 'Temporary chats cannot be added to a project',
       path: ['temporary'],
@@ -660,8 +700,9 @@ export const cardAnswersSchema = z
   .min(1)
   .max(CARD_ANSWERS_MAX);
 
-const addMessageBodySchema = z.object({
+const addMessageBodyFields = z.object({
   query: chatQuerySchema,
+  recordIds: recordIdsSchema,
   filters: filtersSchema,
   appliedFilters: appliedFiltersSchema,
   attachments: z.array(attachmentRefSchema).optional(),
@@ -672,6 +713,9 @@ const addMessageBodySchema = z.object({
   ...retrievalContextFieldsSchema,
   ...keywordSearchFieldsSchema,
 });
+
+const addMessageBodySchema =
+  addMessageBodyFields.superRefine(withinFilterIdLimit);
 
 export const addMessageParamsSchema = z.object({
   params: z.object(conversationIdParam),
@@ -685,12 +729,14 @@ export const slackAddMessageStreamSchema = z.object({
 
 export const addMessageStreamParamsSchema = z.object({
   params: z.object(conversationIdParam),
-  body: addMessageBodySchema.extend({
-    chatMode: assistantChatModeSchema,
-    compareTurn: compareTurnSchema,
-    harness: assistantHarnessSchema,
-    gates: turnGatesSchema,
-  }),
+  body: addMessageBodyFields
+    .extend({
+      chatMode: assistantChatModeSchema,
+      compareTurn: compareTurnSchema,
+      harness: assistantHarnessSchema,
+      gates: turnGatesSchema,
+    })
+    .superRefine(withinFilterIdLimit),
 });
 
 /**
@@ -711,19 +757,24 @@ const agentChatModeSchema = z.enum(AGENT_CHAT_MODES, {
   error: 'Invalid chat mode',
 });
 
-const agentAddMessageBodySchema = addMessageBodySchema.extend({
+const agentAddMessageBodyFields = addMessageBodyFields.extend({
   chatMode: agentChatModeSchema,
   harness: assistantHarnessSchema,
   gates: turnGatesSchema,
 });
 
-const agentStreamCreateBodySchema = enterpriseSearchCreateBodySchema.extend({
+const agentStreamCreateBodyFields = enterpriseSearchCreateBodyFields.extend({
   chatMode: agentChatModeSchema,
   harness: assistantHarnessSchema,
   gates: turnGatesSchema,
   codingEngine: newChatCodingEngineSchema,
   repository: newChatRepositorySchema,
 });
+
+const agentAddMessageBodySchema =
+  agentAddMessageBodyFields.superRefine(withinFilterIdLimit);
+const agentStreamCreateBodySchema =
+  agentStreamCreateBodyFields.superRefine(withinFilterIdLimit);
 
 // ---------------------------------------------------------------------------
 // Agent stream: create + add message
@@ -749,12 +800,16 @@ export const agentAddMessageParamsSchema = z.object({
  * keep them. These routes once took the bot's body unvalidated, so a field missing here is one the bot's turns lose.
  */
 export const agentInternalStreamCreateSchema = agentStreamCreateSchema.extend({
-  body: agentStreamCreateBodySchema.extend(slackTurnFieldsSchema),
+  body: agentStreamCreateBodyFields
+    .extend(slackTurnFieldsSchema)
+    .superRefine(withinFilterIdLimit),
 });
 
 export const agentInternalAddMessageParamsSchema =
   agentAddMessageParamsSchema.extend({
-    body: agentAddMessageBodySchema.extend(slackTurnFieldsSchema),
+    body: agentAddMessageBodyFields
+      .extend(slackTurnFieldsSchema)
+      .superRefine(withinFilterIdLimit),
   });
 
 // ---------------------------------------------------------------------------
@@ -763,9 +818,9 @@ export const agentInternalAddMessageParamsSchema =
 
 export const agentCreateConversationSchema = z.object({
   params: z.object(agentKeyParam),
-  body: agentStreamCreateBodySchema.extend({
-    chatMode: agentChatModeSchema.optional(),
-  }),
+  body: agentStreamCreateBodyFields
+    .extend({ chatMode: agentChatModeSchema.optional() })
+    .superRefine(withinFilterIdLimit),
 });
 
 export const agentAddMessageSchema = z.object({
@@ -773,9 +828,9 @@ export const agentAddMessageSchema = z.object({
     ...agentKeyParam,
     ...conversationIdParam,
   }),
-  body: agentAddMessageBodySchema.extend({
-    chatMode: agentChatModeSchema.optional(),
-  }),
+  body: agentAddMessageBodyFields
+    .extend({ chatMode: agentChatModeSchema.optional() })
+    .superRefine(withinFilterIdLimit),
 });
 
 // ---------------------------------------------------------------------------

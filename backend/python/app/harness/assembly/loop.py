@@ -18,6 +18,7 @@ and the system prompt (``PipesHubPromptBuilder`` over that spec and goal).
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
 from typing import TYPE_CHECKING, Any, cast
 
@@ -32,7 +33,7 @@ from app.harness.assembly.prompt_shown import PROMPT_SHOWN_SLOT, prompt_shown
 from harness_core.kernel.durable.slots import PRE_RUN_SLOT_PREFIX
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Awaitable, Callable, Mapping
 
     from pydantic import JsonValue
 
@@ -49,7 +50,7 @@ if TYPE_CHECKING:
     from app.harness.assembly.tool_environment import ToolEnvironment
     from harness_core.context.types import HostBands
     from harness_core.kernel.durable.ports import ModelCall
-    from harness_core.kernel.fold import RunState
+    from harness_core.kernel.fold import Invocation, RunState
     from harness_core.kernel.task_ledger import TaskLedger
     from harness_core.logs import HarnessLog
     from harness_core.models.transports.base import LLMTransport
@@ -455,6 +456,7 @@ class PipesHubTurnShaper:
         sub_agent: Any = None,  # noqa: ANN401 - the AgentSpec a child run is (K-L)
         deep: bool = False,
         plan: TaskLedger | None = None,
+        content: Callable[[], Awaitable[Any]] | None = None,  # the run's content store: a resume reads failed results' error codes
         log: HarnessLog,
     ) -> None:
         from app.agent_loop_lib.runtime.runtime import AgentRuntime
@@ -477,6 +479,7 @@ class PipesHubTurnShaper:
         self._sub_agent = sub_agent
         self._deep = deep
         self._plan = plan
+        self._content = content
         self._log = log
         self._builder = PipesHubPromptBuilder(env.context)
         # Deep mode's planning tools resolve the run's model through the runtime (K-L).
@@ -600,6 +603,7 @@ class PipesHubTurnShaper:
         goal = goal_from_slot(goal_slot, self._run.query)
         await self.begin(goal.model_copy(deep=True), goal_slot if isinstance(goal_slot, dict) else {})
         self._scope.goal = goal
+        from app.agents.agent_loop.hooks.tool_blocking import SERVICE_DOWN
         from harness_core.tools.executor import ToolExecutor
 
         resolve = ToolExecutor(self._registry).resolve_tool_name
@@ -609,7 +613,10 @@ class PipesHubTurnShaper:
                 continue
             # The executor's path for a name it cannot resolve, as its hooks saw it.
             path = self._registry.path_for_name(resolve(inv.name)) or f"/unresolved/{inv.name}"
-            self._hooks.tracker.record(path, is_error=inv.status != "ok", turn_index=inv.turn - 1)
+            self._hooks.tracker.record(
+                path, is_error=inv.status != "ok", turn_index=inv.turn - 1,
+                outage=await self._error_code(inv) in SERVICE_DOWN,
+            )
             self._hooks.repeated_reads.replay(
                 self._scope, path, inv.args_digest, inv.turn - 1, ok=inv.status == "ok"
             )
@@ -617,6 +624,19 @@ class PipesHubTurnShaper:
         # The completion gate's nudge count comes back with the journal's request state (CitationJournal.restore).
         continued = sum(1 for r in state.responses if not r.tool_calls and r.turn < state.turn)
         self._log.info("hook.state_rebuilt", outcomes=tracked, continuedTurns=continued)
+
+    async def _error_code(self, inv: Invocation) -> str | None:
+        """A failed call's journaled ``ToolErrorCode`` (the live hook saw it on the response), or None."""
+        if inv.status == "ok" or inv.result_ref is None or self._content is None:
+            return None
+        try:
+            doc = json.loads(await (await self._content()).get(inv.result_ref))
+        except Exception as exc:
+            # Unreadable: replayed as an ordinary failure, as before outages had their own streak.
+            self._log.warning("hook.failed", stage="replay_error_code", errorType=type(exc).__name__)
+            return None
+        code = doc.get("errorCode") if isinstance(doc, dict) else None
+        return code if isinstance(code, str) else None
 
     async def scope(self, state: RunState) -> Any:  # noqa: ANN401 - RunScope
         if self._scope is None:

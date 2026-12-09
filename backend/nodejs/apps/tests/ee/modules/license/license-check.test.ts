@@ -13,7 +13,9 @@ import sinon from 'sinon';
 import { PUBLIC_URL_ENV } from '../../../../src/ee/modules/license/license-binding';
 import {
   createLicenseRouter,
+  defaultStore,
   encryptedLicenseStore,
+  setLicenseStore,
 } from '../../../../src/ee/modules/license/license-boot';
 import {
   checkLicense,
@@ -33,12 +35,18 @@ import {
 } from '../../../../src/ee/modules/license/license-policy';
 import {
   AFFECTED_REPORT_SKEW_MS,
+  CLOCK_KEY,
+  featureLicensed,
   INSTALL_AFFECTED_KEY,
+  installId,
   installLicense,
   LICENSE_FILES_KEY,
+  licenseNow,
   licenseStatus,
   PERMISSION_SYNC_LICENCE_KEY,
   publishPermissionSync,
+  setInstallId,
+  useRunningClockForTesting,
   UPGRADE_KEY,
   type LicenseStore,
   type UpgradeRecord,
@@ -104,6 +112,29 @@ const reasonOf = async (run: () => Promise<unknown>): Promise<string> => {
   return 'accepted';
 };
 
+/** A key-value store in memory with the compare-and-set the licence store needs. */
+const memoryKv = (kv: Map<string, string>) => ({
+  get: async <T>(key: string) => (kv.get(key) ?? null) as T | null,
+  set: async (key: string, value: unknown) => {
+    kv.set(key, value as string);
+  },
+  compareAndSet: async <T>(key: string, expected: T | null, next: T) => {
+    if ((kv.get(key) ?? null) !== expected) return false;
+    kv.set(key, next as string);
+    return true;
+  },
+});
+
+const reasonOfSync = (run: () => unknown): string => {
+  try {
+    run();
+  } catch (error) {
+    if (error instanceof LicenseError) return error.reason;
+    throw error;
+  }
+  return 'accepted';
+};
+
 // Four parameters, or Express does not treat it as the error handler.
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 const sendError: express.ErrorRequestHandler = (err, _req, res, _next) => {
@@ -149,9 +180,16 @@ describe('license check: features, install and the permission sync answer', () =
     else process.env[PUBLIC_URL_ENV] = previousAddress;
   });
 
+  // Outside 'the clock mark', time passes as each check's wall clock says (the real running clock would add the
+  // milliseconds a test takes to licence time); 'the clock mark' moves its own running clock.
+  let restoreRunningClock: () => void;
+
   beforeEach(() => {
     store = new MemoryStore();
+    restoreRunningClock = useRunningClockForTesting((wall) => wall.getTime());
   });
+
+  afterEach(() => restoreRunningClock());
 
   describe('features (K2)', () => {
     it('keeps a features list under the signature', () => {
@@ -371,10 +409,14 @@ describe('license check: features, install and the permission sync answer', () =
 
     it('writes the answer only when it changes', async () => {
       await installLicense(store, signed(payload()), NOW);
-      const before = store.writes.length;
+      // The clock mark moves on every pass; the answer must not be rewritten.
+      const answerWrites = () =>
+        store.writes.filter((key) => key === PERMISSION_SYNC_LICENCE_KEY)
+          .length;
+      const before = answerWrites();
       await publishAt(at(NOW, 1000));
       await publishAt(at(NOW, 2000));
-      expect(store.writes.length).to.equal(before);
+      expect(answerWrites()).to.equal(before);
     });
   });
 
@@ -489,6 +531,404 @@ describe('license check: features, install and the permission sync answer', () =
     });
   });
 
+  describe('the install ID (billing-issued keys)', () => {
+    const HERE = '0b6f3a52-6c1e-4d8a-9f2b-3e7c1d5a4b90';
+    const ELSEWHERE = '7d2e9c14-1a3b-4c5d-8e6f-a0b1c2d3e4f5';
+    const bound = (id: string, overrides: Partial<LicensePayload> = {}) => {
+      const license = payload({ licenseId: 'lic_bound', installId: id, ...overrides });
+      if (license.url === undefined) delete license.url;
+      return signed(license);
+    };
+
+    it('stores the install ID and refuses anything that is not a lowercase UUID', async () => {
+      expect(await installId(store)).to.equal(null);
+      await setInstallId(store, HERE);
+      expect(await installId(store)).to.equal(HERE);
+      for (const bad of [HERE.toUpperCase(), 'install-1', '']) {
+        expect(
+          await reasonOf(() => setInstallId(store, bad)),
+        ).to.equal('TypeError');
+      }
+      expect(await installId(store)).to.equal(HERE);
+    });
+
+    it('refuses a key whose installId is not a lowercase UUID', () => {
+      expect(
+        reasonOfSync(() => checkLicense(bound(HERE.toUpperCase()), NOW)),
+      ).to.equal('MALFORMED');
+    });
+
+    it('runs a bound key only on the install it names, whatever its address', async () => {
+      // No address at all, and one that is not this server's: neither is checked for a bound key.
+      const noUrl = bound(HERE, { url: undefined });
+      expect(
+        await reasonOf(() => installLicense(store, noUrl, NOW)),
+      ).to.equal('WRONG_INSTALL');
+      await setInstallId(store, ELSEWHERE);
+      expect(
+        await reasonOf(() => installLicense(store, noUrl, NOW)),
+      ).to.equal('WRONG_INSTALL');
+
+      await setInstallId(store, HERE);
+      expect(await reasonOf(() => installLicense(store, noUrl, NOW))).to.equal(
+        'accepted',
+      );
+      expect(
+        await reasonOf(() =>
+          installLicense(
+            store,
+            bound(HERE, { licenseId: 'lic_bound_2', url: 'https://other.test' }),
+            NOW,
+          ),
+        ),
+      ).to.equal('accepted');
+      expect((await licenseStatus(store, NOW)).status).to.equal('active');
+
+      // Moved to another install, the stored keys stop counting.
+      await setInstallId(store, ELSEWHERE);
+      const moved = await licenseStatus(store, NOW);
+      expect(moved.status).to.equal('none');
+      expect(moved.ignored).to.equal(2);
+    });
+
+    it('keeps the address rule for a key without an installId', async () => {
+      await setInstallId(store, HERE);
+      const unbound = payload({ licenseId: 'lic_unbound' });
+      delete unbound.url;
+      expect(
+        await reasonOf(() => installLicense(store, signed(unbound), NOW)),
+      ).to.equal('ADDRESS_REQUIRED');
+      expect(
+        await reasonOf(() =>
+          installLicense(
+            store,
+            signed(payload({ licenseId: 'lic_unbound', url: 'https://other.test' })),
+            NOW,
+          ),
+        ),
+      ).to.equal('WRONG_ADDRESS');
+    });
+  });
+
+  describe('the clock mark', () => {
+    const HOUR_MS = 60 * 60 * 1000;
+    // The process's running clock, which setting the system clock does not move.
+    let running = 0;
+    let restoreRunning: () => void;
+    const restart = () => {
+      restoreRunning();
+      restoreRunning = useRunningClockForTesting(() => running);
+    };
+
+    beforeEach(() => {
+      running = 0;
+      restoreRunning = useRunningClockForTesting(() => running);
+    });
+
+    // The key is installed at NOW with the running clock at 0: this process has really run from then until `when`.
+    const runUntil = (when: Date) => {
+      running = when.getTime() - NOW.getTime();
+    };
+
+    afterEach(() => restoreRunning());
+
+    it('keeps a key that ended an hour ago ended when the clock is set back a month', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      runUntil(at(GRACE_END, HOUR_MS));
+      expect(await publishAt(at(GRACE_END, HOUR_MS))).to.deep.include({
+        allowed: false,
+      });
+      running += 5 * 60 * 1000;
+      const setBack = at(GRACE_END, HOUR_MS - 30 * DAY_MS);
+      expect(await publishAt(setBack)).to.deep.include({ allowed: false });
+      expect(await featureLicensed(store, SSO_FEATURE, setBack)).to.equal(
+        false,
+      );
+      expect((await licenseStatus(store, setBack)).status).to.equal('expired');
+    });
+
+    for (const [how, offsetMs] of [
+      ['reset to the same time before every check', 0],
+      ['held back two hours', -2 * HOUR_MS],
+    ] as const) {
+      it(`moves time on while the clock is ${how}, so a live key ends on schedule`, async () => {
+        await installLicense(store, signed(payload()), NOW);
+        expect(await publishAt(NOW)).to.deep.include({ allowed: true });
+        const heldBack = at(NOW, offsetMs);
+        for (let day = 1; day <= 45; day += 1) {
+          running = day * DAY_MS;
+          await publishAt(heldBack);
+          if (day === 32) {
+            expect((await licenseStatus(store, heldBack)).status).to.equal(
+              'grace',
+            );
+          }
+        }
+        expect(await publishAt(heldBack)).to.deep.include({ allowed: false });
+        expect((await licenseStatus(store, heldBack)).status).to.equal(
+          'expired',
+        );
+      });
+    }
+
+    it('counts only measured time once the clock is set back, never the wall clock moving forward again', async () => {
+      // The mark ends up { at: T, clock: T - 48 h }: a check, then the clock set back two days before the next.
+      const T = at(END, -DAY_MS);
+      await installLicense(store, signed(payload()), NOW);
+      runUntil(T);
+      await publishAt(T);
+      await publishAt(at(T, -48 * HOUR_MS));
+      // The wall clock moves 46 h forward again, and one second really passed: the key still has a day to run.
+      running += 1000;
+      const view = await licenseStatus(store, at(T, -2 * HOUR_MS));
+      expect(view.status).to.equal('expiring');
+    });
+
+    it('never moves licence time back within a process, though the clock read ahead first', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      runUntil(at(END, -30 * 60 * 1000));
+      await publishAt(at(END, -30 * 60 * 1000));
+      expect((await licenseStatus(store, at(END, 30 * 60 * 1000))).status).to.equal(
+        'grace',
+      );
+      // 70 minutes behind the mark: counted on from the mark, but never before the time already given out.
+      expect(
+        (await licenseStatus(store, at(END, -100 * 60 * 1000))).status,
+      ).to.equal('grace');
+    });
+
+    it("keeps an ended key ended when another replica saves a mark from a clock set back within tolerance", async () => {
+      await installLicense(store, signed(payload()), NOW);
+      // This process saves a mark half an hour before grace ends, then measures two hours more: past grace.
+      runUntil(at(GRACE_END, -30 * 60 * 1000));
+      await publishAt(at(GRACE_END, -30 * 60 * 1000));
+      running += 2 * HOUR_MS;
+      const setBack = at(GRACE_END, -10 * 60 * 1000);
+      expect((await licenseStatus(store, setBack)).status).to.equal('expired');
+      // A replica started after the host clock was set back saves its wall time, ahead of the old mark.
+      await store.write(CLOCK_KEY, {
+        at: setBack.toISOString(),
+        clock: setBack.toISOString(),
+      });
+      expect((await licenseStatus(store, setBack)).status).to.equal('expired');
+      expect(await publishAt(setBack)).to.deep.include({ allowed: false });
+      expect((await licenseStatus(store, setBack)).status).to.equal('expired');
+    });
+
+    it('counts the time spent saving the mark towards the next check', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      const slow: LicenseStore = {
+        read: (key) => store.read(key),
+        write: (key, value) => store.write(key, value),
+        async update(key, next) {
+          if (key === CLOCK_KEY) running += 2 * 60 * 1000;
+          const value = next(await store.read(key));
+          if (value !== undefined) await store.write(key, value);
+        },
+      };
+      const T = at(NOW, DAY_MS);
+      runUntil(T);
+      await publishPermissionSync(slow, () => T);
+      running += 60 * 1000;
+      // The clock set back past the tolerance: only measured time counts, and all three minutes of it.
+      expect((await licenseNow(store, at(T, -2 * HOUR_MS))).toISOString()).to.equal(
+        at(T, 3 * 60 * 1000).toISOString(),
+      );
+    });
+
+    it('follows the clock again once the mark is removed, after a clock read far ahead', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      // A process started while the clock read a year ahead saves that as the mark; the key looks ended.
+      restart();
+      await publishAt(at(NOW, 365 * DAY_MS));
+      expect((await licenseStatus(store, NOW)).status).to.equal('expired');
+      // The operator removes the mark; the next check at the real clock saves a mark from it.
+      await store.write(CLOCK_KEY, null);
+      await publishAt(NOW);
+      expect((await licenseStatus(store, NOW)).status).to.equal('active');
+      expect(await publishAt(NOW)).to.deep.include({ allowed: true });
+    });
+
+    for (const [how, aheadMs] of [
+      ['45 days', 45 * DAY_MS],
+      ['five years', 5 * 365 * DAY_MS],
+    ] as const) {
+      it(`keeps a key running when the clock reads ${how} ahead for one check while running`, async () => {
+        await installLicense(store, signed(payload()), NOW);
+        const T = at(NOW, DAY_MS);
+        runUntil(T);
+        expect(await publishAt(T)).to.deep.include({ allowed: true });
+        running += 5 * 60 * 1000;
+        expect(await publishAt(at(T, aheadMs))).to.deep.include({
+          allowed: true,
+        });
+        // The clock is put right five minutes later: licence time moved on by what was measured, plus the tolerance.
+        running += 5 * 60 * 1000;
+        const fixed = at(T, 10 * 60 * 1000);
+        expect((await licenseStatus(store, fixed)).status).to.equal('active');
+        expect(await publishAt(fixed)).to.deep.include({ allowed: true });
+        expect((await licenseNow(store, fixed)).toISOString()).to.equal(
+          at(T, 10 * 60 * 1000 + HOUR_MS).toISOString(),
+        );
+      });
+    }
+
+    it('does not add the tolerance again at every check while the clock stays ahead', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      const T = at(NOW, DAY_MS);
+      runUntil(T);
+      await publishAt(T);
+      // A day of checks every five minutes with the clock 45 days ahead: one hour of slack in all, not one per check.
+      for (let check = 1; check <= 288; check += 1) {
+        running += 5 * 60 * 1000;
+        await publishAt(at(T, 45 * DAY_MS + check * 5 * 60 * 1000));
+      }
+      expect((await licenseNow(store, at(T, DAY_MS))).toISOString()).to.equal(
+        at(T, DAY_MS + HOUR_MS).toISOString(),
+      );
+      expect((await licenseStatus(store, at(T, DAY_MS))).status).to.equal(
+        'active',
+      );
+    });
+
+    it('follows a clock moved forward within the tolerance', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      const T = at(NOW, DAY_MS);
+      runUntil(T);
+      await publishAt(T);
+      running += 60 * 1000;
+      const corrected = at(T, 40 * 60 * 1000);
+      expect((await licenseNow(store, corrected)).toISOString()).to.equal(
+        corrected.toISOString(),
+      );
+    });
+
+    it("follows a later mark another replica saved, beyond this process's cap", async () => {
+      await installLicense(store, signed(payload()), NOW);
+      const T = at(NOW, DAY_MS);
+      runUntil(T);
+      await publishAt(T);
+      // Another replica, never suspended, has seen two days more than this one measured.
+      const theirs = at(T, 2 * DAY_MS).toISOString();
+      await store.write(CLOCK_KEY, { at: theirs, clock: theirs });
+      running += 60 * 1000;
+      expect(
+        (await licenseNow(store, at(T, 2 * DAY_MS))).toISOString(),
+      ).to.equal(theirs);
+      // This process saves a mark from there and measures on from it, with no tolerance added on top.
+      await publishAt(at(T, 2 * DAY_MS));
+      running += 60 * 1000;
+      expect(
+        (await licenseNow(store, at(T, 2 * DAY_MS + 60 * 1000))).toISOString(),
+      ).to.equal(at(T, 2 * DAY_MS + 60 * 1000).toISOString());
+      running += 60 * 1000;
+      expect(
+        (await licenseNow(store, at(T, 2 * DAY_MS + 3 * HOUR_MS))).toISOString(),
+      ).to.equal(at(T, 2 * DAY_MS + 2 * 60 * 1000).toISOString());
+    });
+
+    it('lags by the time a suspended VM stood still, as its running clock stops', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      const T = at(NOW, DAY_MS);
+      runUntil(T);
+      await publishAt(T);
+      // Suspended for two days: the wall clock moved on, the running clock did not.
+      const resumed = at(T, 2 * DAY_MS);
+      expect((await licenseNow(store, resumed)).toISOString()).to.equal(
+        at(T, HOUR_MS).toISOString(),
+      );
+    });
+
+    it('keeps a later mark another replica saved between this check reading it and writing', async () => {
+      const later = {
+        at: at(NOW, HOUR_MS).toISOString(),
+        clock: at(NOW, HOUR_MS).toISOString(),
+      };
+      let raced = false;
+      const racing: LicenseStore = {
+        read: (key) => store.read(key),
+        write: (key, value) => store.write(key, value),
+        async update(key, next) {
+          if (!raced) {
+            raced = true;
+            await store.write(key, later);
+          }
+          const value = next(await store.read(key));
+          if (value !== undefined) await store.write(key, value);
+        },
+      };
+      await installLicense(store, signed(payload()), NOW);
+      await publishPermissionSync(racing, () => NOW);
+      expect(raced).to.equal(true);
+      expect(await store.read(CLOCK_KEY)).to.deep.equal(later);
+    });
+
+    /** The shared store, where another replica's writes land just before this pass's first update of `key`. */
+    const racingOn = (key: string, theirs: Record<string, unknown>) => {
+      const raced = { done: false };
+      const racing: LicenseStore = {
+        read: (k) => store.read(k),
+        write: (k, value) => store.write(k, value),
+        async update(k, next) {
+          if (k === key && !raced.done) {
+            raced.done = true;
+            for (const [theirKey, value] of Object.entries(theirs))
+              await store.write(theirKey, value);
+          }
+          const value = next(await store.read(k));
+          if (value !== undefined) await store.write(k, value);
+        },
+      };
+      return { racing, raced };
+    };
+
+    it('decides from a later mark another replica saved first, and never writes an answer from its own older time', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      const denied = { allowed: false, until: null, status: 'expired' };
+      const later = at(GRACE_END, HOUR_MS).toISOString();
+      const { racing, raced } = racingOn(CLOCK_KEY, {
+        [CLOCK_KEY]: { at: later, clock: later },
+        [PERMISSION_SYNC_LICENCE_KEY]: denied,
+      });
+      const answer = await publishPermissionSync(racing, () => NOW);
+      expect(raced.done).to.equal(true);
+      expect(answer).to.deep.include({ allowed: false });
+      expect(store.answer()).to.deep.equal(denied);
+    });
+
+    it('does not overwrite an answer another replica wrote after this pass read it', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      const theirs = {
+        allowed: true,
+        until: at(GRACE_END, 30 * DAY_MS).toISOString(),
+        status: 'active',
+      };
+      const { racing, raced } = racingOn(PERMISSION_SYNC_LICENCE_KEY, {
+        [PERMISSION_SYNC_LICENCE_KEY]: theirs,
+      });
+      // This pass decides "not allowed"; the other replica, holding a renewal this one has not read, wrote "allowed".
+      runUntil(at(GRACE_END, HOUR_MS));
+      await publishPermissionSync(racing, () => at(GRACE_END, HOUR_MS));
+      expect(raced.done).to.equal(true);
+      expect(store.answer()).to.deep.equal(theirs);
+    });
+
+    it('does not let a restart with the clock set back bring an ended key back', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      runUntil(at(GRACE_END, HOUR_MS));
+      await publishAt(at(GRACE_END, HOUR_MS));
+      // Nothing survives a restart but the store; the running clock starts again.
+      restart();
+      const setBack = at(GRACE_END, -2 * HOUR_MS);
+      expect(await featureLicensed(store, SSO_FEATURE, setBack)).to.equal(
+        false,
+      );
+      expect((await licenseStatus(store, setBack)).status).to.equal('expired');
+      expect(await publishAt(setBack)).to.deep.include({ allowed: false });
+      expect(await publishAt(NOW)).to.deep.include({ allowed: false });
+    });
+  });
+
   describe('the stored values', () => {
     it('are encrypted the way the Python store reads every /services key', async () => {
       const kv = new Map<string, string>();
@@ -496,15 +936,7 @@ describe('license check: features, install and the permission sync answer', () =
         'aes-256-gcm',
         'a'.repeat(64),
       );
-      const encrypted = encryptedLicenseStore(
-        {
-          get: async (key: string) => kv.get(key) ?? null,
-          set: async (key: string, value: string) => {
-            kv.set(key, value);
-          },
-        } as never,
-        encryption,
-      );
+      const encrypted = encryptedLicenseStore(memoryKv(kv), encryption);
       await installLicense(encrypted, signed(payload()), NOW);
       const raw = kv.get(PERMISSION_SYNC_LICENCE_KEY)!;
       expect(raw).to.not.include('allowed');
@@ -512,6 +944,59 @@ describe('license check: features, install and the permission sync answer', () =
         allowed: true,
       });
       expect(await encrypted.read('/services/licence/missing')).to.equal(null);
+    });
+
+    it('go through the compare-and-set from the default store the periodic check uses', async () => {
+      const memory = new MemoryStore();
+      const updated: string[] = [];
+      setLicenseStore({
+        read: (key) => memory.read(key),
+        write: (key, value) => memory.write(key, value),
+        async update(key, next) {
+          updated.push(key);
+          const value = next(await memory.read(key));
+          if (value !== undefined) await memory.write(key, value);
+        },
+      });
+      try {
+        await installLicense(memory, signed(payload()), NOW);
+        updated.length = 0;
+        await publishPermissionSync(defaultStore, () => at(NOW, 60_000));
+        expect(updated).to.include(CLOCK_KEY);
+      } finally {
+        setLicenseStore(null);
+      }
+    });
+
+    it('never lowers the saved clock mark when another replica saved a later one first', async () => {
+      const kv = new Map<string, string>();
+      const encryption = EncryptionService.getInstance(
+        'aes-256-gcm',
+        'a'.repeat(64),
+      );
+      const later = {
+        at: at(NOW, 60 * 60 * 1000).toISOString(),
+        clock: at(NOW, 60 * 60 * 1000).toISOString(),
+      };
+      const base = memoryKv(kv);
+      let raced = false;
+      const encrypted = encryptedLicenseStore(
+        {
+          ...base,
+          // The other replica's save lands between this one reading the mark and swapping in its own.
+          async compareAndSet<T>(key: string, expected: T | null, next: T) {
+            if (key === CLOCK_KEY && !raced) {
+              raced = true;
+              kv.set(key, encryption.encrypt(JSON.stringify(later)));
+            }
+            return base.compareAndSet(key, expected, next);
+          },
+        },
+        encryption,
+      );
+      await installLicense(encrypted, signed(payload()), NOW);
+      expect(raced).to.equal(true);
+      expect(await encrypted.read(CLOCK_KEY)).to.deep.equal(later);
     });
   });
 

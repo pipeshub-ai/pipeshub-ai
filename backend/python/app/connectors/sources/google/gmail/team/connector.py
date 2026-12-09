@@ -307,6 +307,8 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         # Batch processing configuration
         self.batch_size = 100
         self.max_concurrent_batches = 3
+        # Shared by the mailboxes synced at once: their record writes take turns (see GmailMailboxSync).
+        self._mailbox_write_lock = asyncio.Lock()
 
         self.sync_filters: FilterCollection = FilterCollection()
         self.indexing_filters: FilterCollection = FilterCollection()
@@ -1064,6 +1066,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             logger=self.logger,
             window=window,
             batch_size=self.batch_size,
+            write_lock=self._mailbox_write_lock,
         )
         await mailbox.run()
         self.logger.info(f"Finished sync for user {user_email}: {mailbox.stats}")

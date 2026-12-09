@@ -1006,6 +1006,42 @@ describe('OAuthProviderController', () => {
   })
 
   describe('introspect', () => {
+    beforeEach(() => {
+      mockOAuthAppService.getAppByClientId.resolves({ isConfidential: true })
+    })
+
+    it('introspects for a public client by client_id alone', async () => {
+      mockOAuthAppService.getAppByClientId.resolves({ isConfidential: false })
+      mockOAuthTokenService.introspectToken.resolves({ active: true, client_id: 'pipeshub-agent' })
+      const req = { body: { token: 'tok', client_id: 'pipeshub-agent' }, headers: {} } as any
+
+      await controller.introspect(req, mockRes, mockNext)
+      expect(mockOAuthAppService.verifyClientCredentials.called).to.be.false
+      expect(mockOAuthTokenService.introspectToken.calledOnceWith('tok', 'pipeshub-agent')).to.be.true
+      expect(mockRes.json.calledWith({ active: true, client_id: 'pipeshub-agent' })).to.be.true
+    })
+
+    it('answers inactive when a public client introspects a token of another client', async () => {
+      mockOAuthAppService.getAppByClientId.resolves({ isConfidential: false })
+      mockOAuthTokenService.introspectToken.resolves({ active: false })
+      const req = { body: { token: 'other-client-tok', client_id: 'pipeshub-agent' }, headers: {} } as any
+
+      await controller.introspect(req, mockRes, mockNext)
+      expect(mockOAuthTokenService.introspectToken.calledOnceWith('other-client-tok', 'pipeshub-agent')).to.be.true
+      expect(mockRes.json.calledWith({ active: false })).to.be.true
+    })
+
+    it('refuses a confidential client that sends no secret', async () => {
+      mockOAuthAppService.verifyClientCredentials.rejects(new InvalidClientError('client_secret is required'))
+      const req = { body: { token: 'tok', client_id: 'cid' }, headers: {} } as any
+
+      await controller.introspect(req, mockRes, mockNext)
+      expect(mockOAuthAppService.verifyClientCredentials.calledOnceWith('cid', undefined)).to.be.true
+      expect(mockOAuthTokenService.introspectToken.called).to.be.false
+      expect(mockRes.status.calledWith(401)).to.be.true
+      expect(mockRes.json.firstCall.args[0].error).to.equal('invalid_client')
+    })
+
     it('should return introspection result', async () => {
       mockOAuthAppService.verifyClientCredentials.resolves({})
       mockOAuthTokenService.introspectToken.resolves({ active: true })
@@ -1772,6 +1808,10 @@ describe('OAuthProviderController', () => {
   // introspect – additional branches
   // -----------------------------------------------------------------------
   describe('introspect (extended)', () => {
+    beforeEach(() => {
+      mockOAuthAppService.getAppByClientId.resolves({ isConfidential: true })
+    })
+
     it('should return 401 for invalid client on introspection', async () => {
       mockOAuthAppService.verifyClientCredentials.rejects(new InvalidClientError('bad client'))
       const req = {
