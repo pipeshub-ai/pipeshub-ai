@@ -173,3 +173,39 @@ async def test_the_search_checks_the_model_that_embedded_its_query_not_the_one_c
         with pytest.raises(EmbedderMismatchError):
             await service._execute_parallel_searches(["q"], None, 5, "o", "u", plan=plan)
     assert asked == [LARGE, LARGE]
+
+
+class _Embedder:
+    """Names its model in one attribute only, as Bedrock's embeddings do in ``model_id``; ``None``: in none."""
+
+    def __init__(self, attr: str | None, model: str) -> None:
+        if attr:
+            setattr(self, attr, model)
+
+    async def aembed_query(self, _text: str) -> list[float]:
+        return [0.1]
+
+
+@pytest.mark.parametrize(("attr", "refused"), [("model_id", False), ("model_id", True), (None, True)],
+                         ids=["model_id of the collection's model", "model_id of another model", "names no model"])
+async def test_a_search_names_its_embedder_by_any_attribute_and_an_unnamed_one_is_refused(attr, refused) -> None:
+    from unittest.mock import MagicMock
+
+    from app.modules.retrieval.retrieval_service import RetrievalService
+
+    registry = await _registry_holding(LARGE, points=500)
+    embedder = _Embedder(attr, M3 if refused else LARGE)
+    service = RetrievalService.__new__(RetrievalService)
+    service._cached_dense_embeddings = embedder
+    service.get_embedding_model_instance = AsyncMock(return_value=embedder)
+    service._cached_embedding_is_local = False
+    service._query_embeddings = None
+    service._ensure_sparse_embedder = AsyncMock(return_value=None)
+    service._capabilities = MagicMock(supports_sparse_vectors=False, supports_server_side_text_search=False)
+    service._accessible_connector_names = AsyncMock(return_value=None)
+    service.collection_registry = registry
+    if refused:
+        with pytest.raises(EmbedderMismatchError):
+            await service._execute_parallel_searches(["q"], None, 5, "o", "u")
+    else:
+        assert await service._resolve_search_collections("o", "u") == ["records"]

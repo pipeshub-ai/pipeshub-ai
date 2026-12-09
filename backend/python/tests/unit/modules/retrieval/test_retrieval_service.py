@@ -327,6 +327,12 @@ class TestGetEmbeddingModelName:
         emb.model = "text-embed"
         assert retrieval_service.get_embedding_model_name(emb) == "text-embed"
 
+    def test_from_model_id_attr(self, retrieval_service):
+        # Bedrock's embeddings name their model in ``model_id`` only.
+        emb = MagicMock(spec=["model_id"])
+        emb.model_id = "amazon.titan-embed-text-v2:0"
+        assert retrieval_service.get_embedding_model_name(emb) == "amazon.titan-embed-text-v2:0"
+
     def test_returns_none_no_attr(self, retrieval_service):
         emb = MagicMock(spec=[])
         assert retrieval_service.get_embedding_model_name(emb) is None

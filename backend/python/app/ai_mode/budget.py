@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 from dataclasses import dataclass, fields, replace
 from typing import TYPE_CHECKING, Final, Protocol
@@ -103,7 +104,8 @@ def _tuned(mode: str, start: EndpointBudget) -> EndpointBudget:
         tuning = json.loads(raw)
         values = tuning.get(mode, {}) if isinstance(tuning, dict) else None
         if not isinstance(values, dict) or any(
-            key not in _TUNABLE or isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0
+            key not in _TUNABLE or isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or value <= 0
             for key, value in values.items()
         ):
             raise ValueError("unreadable tuning")

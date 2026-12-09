@@ -84,6 +84,8 @@ async def test_cloud_ignores_any_tuning(monkeypatch: pytest.MonkeyPatch) -> None
     json.dumps({"cpu": {"evidence_tokens": "900"}}),
     json.dumps({"cpu": {"no_such_field": 5}}),
     json.dumps({"cpu": {"call_timeout_s": True}}),
+    '{"cpu": {"evidence_tokens": NaN}}',
+    '{"cpu": {"first_stage_k": Infinity}}',
 ])
 async def test_a_tuning_that_cannot_be_read_is_ignored_and_said_once(
     raw: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
