@@ -586,6 +586,94 @@ describe('Rate Limit Middleware', () => {
   })
 
   // -----------------------------------------------------------------------
+  // createGlobalRateLimiter: who shares a bucket, and what is not counted
+  // -----------------------------------------------------------------------
+  describe('createGlobalRateLimiter: users, sign-in, pages', () => {
+    const JWT_SECRET = 'global-limiter-test-secret'
+    const tokenOf = (userId: string, secret = JWT_SECRET) =>
+      `Bearer ${jwt.sign({ userId, orgId: 'org-1' }, secret, { expiresIn: '5m' })}`
+    const PAGE = { Accept: 'text/html,application/xhtml+xml,*/*;q=0.8' }
+
+    // Every request comes from 127.0.0.1, like an office behind one proxy. The '*' route stands for the web app's
+    // static files and page shells, mounted after `giveBack` as in app.ts.
+    async function run(
+      limit: number,
+      calls: Array<{ path: string; method?: string; headers?: Record<string, string> }>,
+    ): Promise<Response[]> {
+      const app = express()
+      const limiter = createGlobalRateLimiter(loggerStub as unknown as Logger, limit, undefined, JWT_SECRET)
+      app.use(limiter)
+      app.get('/api/v1/conversations', (_req, res) => { res.json({}) })
+      app.post('/api/v1/userAccount/authenticate', (_req, res) => { res.json({}) })
+      app.use(limiter.giveBack)
+      app.get('*', (_req, res) => { res.type('html').send('<html>app</html>') })
+      const server = app.listen(0)
+      await new Promise((resolve) => server.once('listening', resolve))
+      const { port } = server.address() as AddressInfo
+      try {
+        const out: Response[] = []
+        for (const c of calls) {
+          out.push(await fetch(`http://127.0.0.1:${port}${c.path}`, { method: c.method ?? 'GET', headers: c.headers }))
+        }
+        return out
+      } finally {
+        server.close()
+      }
+    }
+    const statuses = (rs: Response[]) => rs.map((r) => r.status)
+
+    it('counts signed-in API calls per user, so people behind one address do not share a bucket', async () => {
+      const api = (user: string) => ({ path: '/api/v1/conversations', headers: { Authorization: tokenOf(user) } })
+      const rs = await run(2, [api('ada'), api('ada'), api('bob'), api('bob'), api('ada')])
+      expect(statuses(rs)).to.deep.equal([200, 200, 200, 200, 429])
+    })
+
+    it('counts a token it cannot verify per address', async () => {
+      const forged = (user: string) => ({ path: '/api/v1/conversations', headers: { Authorization: tokenOf(user, 'another-secret') } })
+      expect(statuses(await run(1, [forged('ada'), forged('bob')]))).to.deep.equal([200, 429])
+    })
+
+    it('keeps sign-in routes per address, whatever token a request carries', async () => {
+      const signIn = (user: string) => ({ path: '/api/v1/userAccount/authenticate', method: 'POST', headers: { Authorization: tokenOf(user) } })
+      expect(statuses(await run(1, [signIn('ada'), signIn('bob')]))).to.deep.equal([200, 429])
+    })
+
+    it("does not count the web app's build files, fonts and pages", async () => {
+      const rs = await run(1, [
+        { path: '/_next/static/chunks/app.js' },
+        { path: '/fonts/icons.woff2' },
+        { path: '/chat/', headers: PAGE },
+        { path: '/chat/', headers: PAGE },
+        { path: '/icon.svg' },
+        { path: '/api/v1/conversations' },
+        { path: '/api/v1/conversations' },
+      ])
+      expect(statuses(rs)).to.deep.equal([200, 200, 200, 200, 200, 200, 429])
+    })
+
+    it('still counts an API path no route answered', async () => {
+      expect(statuses(await run(1, [{ path: '/api/v1/missing' }, { path: '/api/v1/missing' }]))).to.deep.equal([200, 429])
+    })
+
+    it('answers a refused page with a small page that retries after Retry-After, and an API call with JSON', async () => {
+      const [, page, api] = await run(1, [
+        { path: '/api/v1/conversations' },
+        { path: '/chat/', headers: PAGE },
+        { path: '/api/v1/conversations', headers: { Accept: 'application/json' } },
+      ])
+      expect(page!.status).to.equal(429)
+      expect(page!.headers.get('content-type')).to.match(/^text\/html/)
+      const retryAfter = Number(page!.headers.get('retry-after'))
+      expect(retryAfter).to.be.greaterThan(0)
+      const html = await page!.text()
+      expect(html).to.include(`<meta http-equiv="refresh" content="${retryAfter}">`)
+      expect(html).to.include('Too many requests')
+      expect(api!.status).to.equal(429)
+      expect(((await api!.json()) as { error: { code: string } }).error.code).to.equal('HTTP_TOO_MANY_REQUESTS')
+    })
+  })
+
+  // -----------------------------------------------------------------------
   // createAuthRateLimiter
   // -----------------------------------------------------------------------
   describe('createAuthRateLimiter', () => {

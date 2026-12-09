@@ -859,7 +859,8 @@ describe('Application', () => {
 
     it('runs the operator-key guard after the global rate limiter, so rejected requests still count', async () => {
       const globalRateLimiter: express.RequestHandler = (_req, _res, next) => next();
-      sandbox.stub(rateLimitModule, 'createGlobalRateLimiter').returns(globalRateLimiter);
+      const giveBack: express.RequestHandler = (_req, _res, next) => next();
+      sandbox.stub(rateLimitModule, 'createGlobalRateLimiter').returns(Object.assign(globalRateLimiter, { giveBack }));
       const orderedApp = new Application();
       await orderedApp.initialize();
 
@@ -869,6 +870,11 @@ describe('Application', () => {
       const guardAt = layerNames.indexOf('operatorKeyGuardMiddleware');
       expect(limiterAt).to.be.greaterThan(-1);
       expect(guardAt).to.be.greaterThan(limiterAt);
+      // Pages and their files are given back: after every route, right before the static files.
+      const giveBackAt = layerNames.indexOf('giveBack');
+      expect(giveBackAt).to.be.greaterThan(guardAt);
+      expect(layerNames[giveBackAt + 1]).to.equal('serveStatic');
+      expect(layerNames.lastIndexOf('router')).to.be.lessThan(giveBackAt);
     });
 
     it('writes an access-log line for API requests in any letter case, and none for pages', async () => {

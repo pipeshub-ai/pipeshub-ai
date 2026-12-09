@@ -22,8 +22,9 @@ const ALLOWED_VERIFIERS: Record<string, readonly string[]> = {
   'libs/services/authtoken.service.ts': ['this.jwtVerificationKey', 'key'],
   // service relay and caller-role lookup tokens, scope-checked
   'libs/middlewares/mcp-relay.ts': ['key'],
-  // caller-role lookup and service calls to internal routes, scope-checked, only to skip counting
-  'libs/middlewares/rate-limit.middleware.ts': ['key', 'key'],
+  // caller-role lookup and service calls to internal routes, scope-checked, only to skip counting; and a
+  // session token's user, only to pick the bucket it is counted in (the route still authenticates it)
+  'libs/middlewares/rate-limit.middleware.ts': ['key', 'key', 'key'],
   // verifies tokens this service issues
   'modules/oauth_provider/services/oauth_token.service.ts': [
     // Five in the shared service (client assertion, refresh, introspection, revocation, userinfo).
