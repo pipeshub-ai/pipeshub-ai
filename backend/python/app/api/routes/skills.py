@@ -30,25 +30,30 @@ read, usage included, decides visibility as `GET /{name}` does
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+import hashlib
+import json
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from enum import Enum
 from logging import Logger
 from typing import Annotated, Any, Literal, TypeVar
+from urllib.parse import quote
 
 import yaml
 from fastapi import (
     APIRouter,
     Depends,
     File,
+    Form,
     Header,
     HTTPException,
     Query,
     Request,
     UploadFile,
 )
-from fastapi.responses import JSONResponse, PlainTextResponse
-from pydantic import BaseModel, BeforeValidator, Field
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, BeforeValidator, Field, ValidationError
 
 from app.agent_loop_lib.commands.render import (
     COMMAND_ARGUMENTS_RULE,
@@ -74,10 +79,17 @@ from app.agent_loop_lib.modules.providers.skills.base import (
 from app.agent_loop_lib.modules.providers.skills.loader import render_skill_md
 from app.agent_loop_lib.modules.providers.skills.manager import SkillManager
 from app.agent_loop_lib.modules.providers.skills.validator import (
+    MAX_RESOURCE_FILE_BYTES,
+    MAX_RESOURCE_FILES,
     SkillFormatError,
     SkillValidator,
+    resource_bytes,
 )
-from app.agents.agent_loop.skills.bundle_source import GraphSkillSource
+from app.agents.agent_loop.skills.bundle_source import (
+    SKILL_READER_IDENTITY,
+    GraphSkillSource,
+    manifest_digest,
+)
 from app.agents.agent_loop.skills.graph_store import (
     MAX_DISPLAY_NAME,
     GraphSkillStore,
@@ -92,6 +104,10 @@ from app.agents.agent_loop.skills.manager_factory import (
     get_builtin_seeder,
     sync_builtin_skills,
 )
+from app.agents.agent_loop.skills.resource_blobs import (
+    SkillResourcesDamaged,
+    SkillResourcesUnavailable,
+)
 from app.api.middlewares.auth import confirmed_role, require_scopes
 from app.api.middlewares.caller_role import fetch_caller_role
 from app.config.constants.arangodb import CollectionNames
@@ -100,6 +116,7 @@ from app.core.org_context import bound_org_id, current_org_id, org_of
 from app.harness.supply_chain.skills import SkillTrust, with_imported_source
 from app.services.featureflag.platform_settings import is_skills_enabled
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.services.skills.binary_resources import admitted_content
 from app.services.skills.npm_command_parser import (
     CatalogSpec,
     NpmCommandParseError,
@@ -139,7 +156,34 @@ async def _require_skills_enabled(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Skills are disabled for this organization.")
 
 
-router = APIRouter(dependencies=[Depends(_require_skills_enabled)])
+# A file of a kind the edition does not let a skill hold.
+_NOT_ADMITTED = "This kind of file can't be added to a skill."
+
+# Shown when skill files can't be stored or read right now (storage unreachable or not configured).
+SKILL_FILES_UNAVAILABLE = "Skill files are unavailable right now. Try again shortly."
+# Shown when a skill file is gone from storage or no longer matches its hash: retrying cannot help.
+SKILL_FILES_DAMAGED = "A file of this skill is missing or damaged in storage. Upload it again."
+
+
+class _SkillRoute(APIRoute):
+    """Every route of this router answers 503, not 500, when skill files can't be stored or read: the request
+    was fine and can be retried."""
+
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Any]]:
+        handler = super().get_route_handler()
+
+        async def files_unavailable_is_503(request: Request) -> Any:  # noqa: ANN401
+            try:
+                return await handler(request)
+            except SkillResourcesDamaged as e:
+                raise HTTPException(status_code=409, detail=SKILL_FILES_DAMAGED) from e
+            except SkillResourcesUnavailable as e:
+                raise HTTPException(status_code=503, detail=SKILL_FILES_UNAVAILABLE) from e
+
+        return files_unavailable_is_503
+
+
+router = APIRouter(route_class=_SkillRoute, dependencies=[Depends(_require_skills_enabled)])
 
 # UI-B4: a version's change note, at most a line or two.
 MAX_CHANGE_NOTE = 500
@@ -415,7 +459,14 @@ def _preview_to_dict(preview: ImportPreview) -> dict[str, Any]:
         "description": preview.description,
         "version": preview.version,
         "content": preview.content,
-        "resources": preview.resources,
+        # Text files, as `finalize` takes them back; `files` lists every file, binary ones too.
+        "resources": {p: r for p, r in preview.resources.items() if isinstance(r, str)},
+        "files": [
+            {"path": p, "size": len(resource_bytes(r)), "binary": isinstance(r, bytes)}
+            for p, r in sorted(preview.resources.items())
+        ],
+        # Pass back to the `/import/{npm,url,upload}/save` route so the save stores this content and no other.
+        "digest": preview.digest,
         "warnings": preview.warnings,
         "skippedBinaryResources": preview.skipped_binary_resources,
         "sourceLabel": preview.source_label,
@@ -423,7 +474,7 @@ def _preview_to_dict(preview: ImportPreview) -> dict[str, Any]:
         "findings": [
             f.as_json()
             for f in scan_skill(
-                {"SKILL.md": preview.content.encode(), **{p: str(r).encode() for p, r in (preview.resources or {}).items()}}
+                {"SKILL.md": preview.content.encode(), **{p: resource_bytes(r) for p, r in preview.resources.items()}}
             )
         ],
     }
@@ -1054,23 +1105,110 @@ async def export_skill(request: Request, name: str) -> PlainTextResponse:
     )
 
 
-@router.post("/", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
-async def create_skill(request: Request, payload: SkillWriteRequest) -> JSONResponse:
+async def _create_new_skill(
+    request: Request,
+    payload: SkillWriteRequest,
+    read_resources: Callable[[], Awaitable[dict[str, str | bytes]]] | None = None,
+) -> JSONResponse:
+    """`POST /` and `POST /with-files`: the name checked, the caller's guards passed and SKILL.md built before
+    ``read_resources`` reads any file, then one `manager.create` with everything, so a refusal stores nothing."""
     if not payload.name or not payload.name.strip():
         raise HTTPException(status_code=400, detail="'name' is required to create a skill.")
     name = payload.name.strip()
     _reject_if_builtin_name(name)
-    manager, _ctx = await _build_manager(request)
+    manager, ctx = await _build_manager(request)
     content = _build_content(payload, name=name)
+    files: dict[str, Any] = {}
+    # Passed only when there are files: a plain create calls the manager as it always has.
+    if read_resources is not None:
+        # A taken name is refused before any file is read; the store checks again as it creates.
+        try:
+            await ctx["store"].ensure_name_available(name)
+        except RegistryError as e:
+            raise _handle_registry_error(e) from e
+        files["resources"] = await read_resources()
     try:
         metadata = await manager.create(
-            name, content, payload.category, payload.subcategory, change_note=payload.change_note,
+            name, content, payload.category, payload.subcategory, change_note=payload.change_note, **files,
         )
     except RegistryError as e:
         raise _handle_registry_error(e) from e
     except SkillFormatError as e:
         raise _handle_format_error(e) from e
     return JSONResponse(status_code=201, content=_metadata_to_dict(metadata))
+
+
+@router.post("/", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
+async def create_skill(request: Request, payload: SkillWriteRequest) -> JSONResponse:
+    return await _create_new_skill(request, payload)
+
+
+def _file_refusal(status_code: int, message: str, path: str) -> HTTPException:
+    """A refusal that names the file it is about, so the form can mark it."""
+    return HTTPException(status_code=status_code, detail={"message": message, "path": path})
+
+
+def _staged_paths(raw: str, count: int) -> list[str]:
+    """``paths`` of `POST /with-files`: a JSON array of strings, one per file part, each a valid and distinct
+    resource path. Checked before any file is read."""
+    try:
+        paths = json.loads(raw)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail="'paths' must be a JSON array of file paths.") from e
+    if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+        raise HTTPException(status_code=400, detail="'paths' must be a JSON array of file paths.")
+    if len(paths) != count:
+        raise HTTPException(status_code=400, detail="'paths' must name one path for each file sent.")
+    if len(paths) > MAX_RESOURCE_FILES:
+        raise HTTPException(status_code=400, detail=f"A skill bundles at most {MAX_RESOURCE_FILES} files.")
+    validator, seen = SkillValidator(), set()
+    for path in paths:
+        try:
+            validator.validate_resource_path(path)
+        except SkillFormatError as e:
+            raise _file_refusal(400, str(e), path) from e
+        if path in seen:
+            raise _file_refusal(400, f"The file {path!r} is sent twice.", path)
+        seen.add(path)
+    return paths
+
+
+async def _read_staged_files(paths: list[str], files: list[UploadFile]) -> dict[str, str | bytes]:
+    """Each part read bounded (one byte past the cap is enough to refuse) and admitted as `PUT /{name}/resource/file`
+    admits one file. The first refusal ends the read; nothing has been stored."""
+    resources: dict[str, str | bytes] = {}
+    for path, file in zip(paths, files, strict=True):
+        data = await file.read(MAX_RESOURCE_FILE_BYTES + 1)
+        if len(data) > MAX_RESOURCE_FILE_BYTES:
+            raise _file_refusal(413, f"A skill file is at most {MAX_RESOURCE_FILE_BYTES // (1 << 20)} MB.", path)
+        content = await asyncio.to_thread(admitted_content, path, data)
+        if content is None:
+            raise _file_refusal(415, _NOT_ADMITTED, path)
+        resources[path] = content
+    return resources
+
+
+@router.post("/with-files", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
+async def create_skill_with_files(
+    request: Request,
+    payload: Annotated[str, Form()],
+    paths: Annotated[str, Form()] = "[]",
+    files: Annotated[list[UploadFile] | None, File()] = None,
+) -> JSONResponse:
+    """Creates a skill and its files in one save (the "New skill" form). ``payload`` is the `SkillWriteRequest`
+    JSON of `POST /`, ``paths`` a JSON array naming the path of each ``files`` part, in order. A file that is too
+    large (413), may not be added (415) or has a bad path (400) is named in ``detail.path``; no skill is created."""
+    try:
+        body = SkillWriteRequest.model_validate_json(payload)
+    except ValidationError as e:
+        first = e.errors()[0] if e.errors() else {}
+        where = ".".join(str(part) for part in first.get("loc", ()))
+        raise HTTPException(
+            status_code=400, detail=f"Invalid skill payload: {where + ': ' if where else ''}{first.get('msg', e)}",
+        ) from e
+    parts = files or []
+    staged = _staged_paths(paths, len(parts))
+    return await _create_new_skill(request, body, lambda: _read_staged_files(staged, parts))
 
 
 @router.put("/{name}", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
@@ -1319,29 +1457,77 @@ async def rollback_skill(request: Request, name: str, payload: RollbackRequest) 
 # ============================================================================
 
 @router.get("/{name}/resource", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_READ))])
-async def get_resource(request: Request, name: str, path: str = Query(..., min_length=1)) -> PlainTextResponse:
+async def get_resource(request: Request, name: str, path: str = Query(..., min_length=1)) -> Response:
     manager, _ctx = await _build_manager(request)
     try:
         content = await manager.load_resource(name, path)
     except RegistryError as e:
         raise _handle_registry_error(e) from e
+    if isinstance(content, bytes):
+        # A download, never rendered: the browser must not guess the type of what a skill author uploaded.
+        return Response(
+            content=content,
+            media_type="application/octet-stream",
+            headers={"X-Content-Type-Options": "nosniff", "Content-Disposition": _attachment(path.rsplit("/", 1)[-1])},
+        )
     return PlainTextResponse(content=content)
+
+
+def _attachment(filename: str) -> str:
+    """`Content-Disposition` of a download named ``filename`` (RFC 6266). A header is Latin-1, so a name that is not
+    plain ASCII goes as `filename*=UTF-8''...` with an ASCII `filename` for older clients; quotes, backslashes and
+    control characters never reach the header."""
+    fallback = "".join(c if " " <= c <= "~" and c not in '"\\' else "_" for c in filename) or "download"
+    if fallback == filename:
+        return f'attachment; filename="{filename}"'
+    return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(filename, safe='')}"
+
+
+async def _write_resource(manager: SkillManager, name: str, path: str, content: str | bytes) -> None:
+    """One file written the way every resource write route answers: 400 bad file, 403 not yours, 404 no skill,
+    409 conflict."""
+    try:
+        ok = await manager.write_resource(name, path, content)
+    except SkillFormatError as e:
+        raise _handle_format_error(e) from e
+    except SkillConflictError as e:
+        raise _handle_conflict_error(e) from e
+    except RegistryError as e:
+        raise _handle_registry_error(e) from e
+    if not ok:
+        raise HTTPException(status_code=404, detail="Skill not found.")
 
 
 @router.put("/{name}/resource", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
 async def write_resource(request: Request, name: str, payload: ResourceWriteRequest) -> JSONResponse:
     manager, ctx = await _build_manager(request, ask_admin=_admin_question(request), manage=name)
     await _reject_if_builtin_skill(manager, name, ctx)
-    try:
-        ok = await manager.write_resource(name, payload.path, payload.content)
-    except SkillConflictError as e:
-        raise _handle_conflict_error(e) from e
-    except RegistryError as e:
-        raise _handle_registry_error(e) from e
-    except SkillFormatError as e:
-        raise _handle_format_error(e) from e
-    if not ok:
-        raise HTTPException(status_code=404, detail="Skill not found.")
+    # Text, but a file of a binary kind (a `.pdf` written as text) still goes past the binary policy.
+    await _write_resource(manager, name, payload.path, await _admitted(payload.path, payload.content.encode("utf-8")))
+    return JSONResponse(status_code=200, content={"status": "success"})
+
+
+async def _admitted(path: str, data: bytes) -> str | bytes:
+    """`admitted_content`, or 415. The check may read the whole file (an Office file's parts): off the event loop."""
+    content = await asyncio.to_thread(admitted_content, path, data)
+    if content is None:
+        raise HTTPException(status_code=415, detail=_NOT_ADMITTED)
+    return content
+
+
+@router.put("/{name}/resource/file", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
+async def upload_resource(
+    request: Request, name: str, path: str = Query(..., min_length=1), file: UploadFile = File(...),
+) -> JSONResponse:
+    """Adds or replaces a file from an upload. A UTF-8 file is stored as text; any other file only when the
+    edition admits it (`binary_resources.py`)."""
+    manager, ctx = await _build_manager(request, ask_admin=_admin_question(request), manage=name)
+    await _reject_if_builtin_skill(manager, name, ctx)
+    # One byte past the cap is enough to refuse: an upload is never read whole before it is bounded.
+    data = await file.read(MAX_RESOURCE_FILE_BYTES + 1)
+    if len(data) > MAX_RESOURCE_FILE_BYTES:
+        raise HTTPException(status_code=413, detail=f"A skill file is at most {MAX_RESOURCE_FILE_BYTES // (1 << 20)} MB.")
+    await _write_resource(manager, name, path, await _admitted(path, data))
     return JSONResponse(status_code=200, content={"status": "success"})
 
 
@@ -1462,63 +1648,55 @@ async def reject_candidate(request: Request, candidate_id: str) -> JSONResponse:
 
 
 # ============================================================================
-# Package import (npm / URL / upload) — stateless preview + finalize
+# Package import (npm / URL / upload) — stateless preview, then save
 # ============================================================================
 
-@router.post("/import/npm/preview", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
-async def preview_npm_import(request: Request, payload: NpmImportRequest) -> JSONResponse:
-    _manager, _ctx = await _build_manager(request)  # auth/scope check only — nothing persisted yet
-    try:
-        spec = parse_npm_command(payload.command_or_name)
-    except NpmCommandParseError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    try:
-        importer = SkillPackageImporter()
-        if isinstance(spec, UrlSpec):
-            preview = await importer.preview_url(spec.url, skill_filter=spec.skill_filter)
-        elif isinstance(spec, CatalogSpec):
-            preview = await importer.preview_catalog_slug(spec.slug, skill_filter=spec.skill_filter)
-        else:
-            preview = await importer.preview_npm(spec)
-    except PackageImportError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
+class ImportSaveParams(BaseModel):
+    """Query parameters of the save routes. A save repeats its preview request: the source is fetched and parsed
+    again, and ``digest`` (from the preview) must still match, so the user saves what they saw."""
+
+    digest: str = Field(..., min_length=1)
+    name: str | None = None
+    category: str | None = None
+    subcategory: str | None = None
+
+
+def _preview_response(preview: ImportPreview) -> JSONResponse:
     return JSONResponse(status_code=200, content=_preview_to_dict(_annotate_reserved_import_name(preview)))
 
 
-@router.post("/import/url/preview", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
-async def preview_url_import(request: Request, payload: UrlImportRequest) -> JSONResponse:
-    _manager, _ctx = await _build_manager(request)
+def _save_params(request: Request) -> ImportSaveParams:
+    """The save's query, checked before its source is fetched: a save without a digest costs no download."""
     try:
-        preview = await SkillPackageImporter().preview_url(payload.url)
-    except PackageImportError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    return JSONResponse(status_code=200, content=_preview_to_dict(_annotate_reserved_import_name(preview)))
+        return ImportSaveParams.model_validate(dict(request.query_params))
+    except ValidationError as e:
+        raise HTTPException(status_code=400, detail="Invalid import parameters.") from e
 
 
-@router.post("/import/upload/preview", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
-async def preview_upload_import(request: Request, file: UploadFile = File(...)) -> JSONResponse:
-    _manager, _ctx = await _build_manager(request)
-    # One byte past the cap is enough to refuse: an upload is never read whole before it is bounded.
-    data = await file.read(MAX_UPLOAD_BYTES + 1)
-    try:
-        preview = await asyncio.to_thread(
-            SkillPackageImporter().preview_upload, file.filename or "upload.zip", data
+async def _save_preview(request: Request, preview: ImportPreview, params: ImportSaveParams | None = None) -> JSONResponse:
+    params = params if params is not None else _save_params(request)
+    if params.digest != preview.digest:
+        raise HTTPException(
+            status_code=409, detail="The skill changed since it was previewed. Preview it again before saving.",
         )
-    except PackageImportError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    return JSONResponse(status_code=200, content=_preview_to_dict(_annotate_reserved_import_name(preview)))
+    return await _persist_import(
+        request, preview.content, preview.resources, params.name, params.category, params.subcategory, None,
+    )
 
 
-@router.post("/import/finalize", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
-async def finalize_import(request: Request, payload: FinalizeImportRequest) -> JSONResponse:
-    """Persists a preview from ANY of the three sources — source-agnostic
-    by design (DRY): the preview step already normalized npm/URL/upload
-    into the same `content`/`resources` shape.
-
-    The skill is recorded as imported whatever the package claims, so the skill admission policy decides
+async def _persist_import(
+    request: Request,
+    content: str,
+    resources: Mapping[str, str | bytes],
+    name_override: str | None,
+    category: str | None,
+    subcategory: str | None,
+    attestation: dict[str, Any] | None,
+) -> JSONResponse:
+    """The skill is recorded as imported whatever the package claims, so the skill admission policy decides
     whether agents use its exact content (ADR-SEC-01, SEC-SC-04)."""
     manager, ctx = await _build_manager(request)
-    name, content = _apply_import_name(payload.content, payload.name)
+    name, content = _apply_import_name(content, name_override)
     _reject_if_builtin_name(name)
     try:
         content = with_imported_source(content)
@@ -1527,16 +1705,108 @@ async def finalize_import(request: Request, payload: FinalizeImportRequest) -> J
         raise HTTPException(status_code=400, detail=_IMPORT_FRONTMATTER_UNREADABLE) from e
 
     try:
-        # One write: a bundle that cannot be stored whole leaves nothing behind.
-        metadata = await manager.create(name, content, payload.category, payload.subcategory, dict(payload.resources))
+        # One write: the skill exists with all its files or not at all, so a failed import can be retried.
+        metadata = await manager.create(name, content, category, subcategory, dict(resources))
     except SkillConflictError as e:
         raise _handle_conflict_error(e) from e
     except RegistryError as e:
         raise _handle_registry_error(e) from e
     except SkillFormatError as e:
         raise _handle_format_error(e) from e
-    review = await _import_review(request, ctx, name, payload.attestation)
+    try:
+        review = await _import_review(request, ctx, name, attestation, resources)
+    except HTTPException:
+        raise
+    except Exception as e:
+        # The skill is stored: answering an error now would make a retry fail with "already exists". Its standing
+        # is decided again whenever an agent loads it, so the answer only lacks the review.
+        _SUPPLY_LOG.warning("supply_chain.skill_import_review_failed", skill=name, error=type(e).__name__)
+        review = None
     return JSONResponse(status_code=201, content={**_metadata_to_dict(metadata), "review": review})
+
+
+async def _npm_preview(payload: NpmImportRequest) -> ImportPreview:
+    try:
+        spec = parse_npm_command(payload.command_or_name)
+    except NpmCommandParseError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    try:
+        importer = SkillPackageImporter()
+        if isinstance(spec, UrlSpec):
+            return await importer.preview_url(spec.url, skill_filter=spec.skill_filter)
+        if isinstance(spec, CatalogSpec):
+            return await importer.preview_catalog_slug(spec.slug, skill_filter=spec.skill_filter)
+        return await importer.preview_npm(spec)
+    except PackageImportError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+async def _url_preview(payload: UrlImportRequest) -> ImportPreview:
+    try:
+        return await SkillPackageImporter().preview_url(payload.url)
+    except PackageImportError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+async def _upload_preview(file: UploadFile) -> ImportPreview:
+    # One byte past the cap is enough to refuse: an upload is never read whole before it is bounded.
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    try:
+        return await asyncio.to_thread(SkillPackageImporter().preview_upload, file.filename or "upload.zip", data)
+    except PackageImportError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@router.post("/import/npm/preview", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
+async def preview_npm_import(request: Request, payload: NpmImportRequest) -> JSONResponse:
+    _manager, _ctx = await _build_manager(request)  # auth/scope check only — nothing persisted yet
+    return _preview_response(await _npm_preview(payload))
+
+
+@router.post("/import/url/preview", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
+async def preview_url_import(request: Request, payload: UrlImportRequest) -> JSONResponse:
+    _manager, _ctx = await _build_manager(request)
+    return _preview_response(await _url_preview(payload))
+
+
+@router.post("/import/upload/preview", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
+async def preview_upload_import(request: Request, file: UploadFile = File(...)) -> JSONResponse:
+    _manager, _ctx = await _build_manager(request)
+    return _preview_response(await _upload_preview(file))
+
+
+@router.post("/import/npm/save", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
+async def save_npm_import(request: Request, payload: NpmImportRequest) -> JSONResponse:
+    _manager, _ctx = await _build_manager(request)
+    params = _save_params(request)
+    return await _save_preview(request, await _npm_preview(payload), params)
+
+
+@router.post("/import/url/save", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
+async def save_url_import(request: Request, payload: UrlImportRequest) -> JSONResponse:
+    _manager, _ctx = await _build_manager(request)
+    params = _save_params(request)
+    return await _save_preview(request, await _url_preview(payload), params)
+
+
+@router.post("/import/upload/save", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
+async def save_upload_import(request: Request, file: UploadFile = File(...)) -> JSONResponse:
+    _manager, _ctx = await _build_manager(request)
+    params = _save_params(request)
+    return await _save_preview(request, await _upload_preview(file), params)
+
+
+@router.post("/import/finalize", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
+async def finalize_import(request: Request, payload: FinalizeImportRequest) -> JSONResponse:
+    """Persists a preview from ANY of the three sources — source-agnostic
+    by design (DRY): the preview step already normalized npm/URL/upload
+    into the same `content`/`resources` shape. Text files only; the `save`
+    routes store binary files too."""
+    resources = {path: await _admitted(path, text.encode("utf-8")) for path, text in payload.resources.items()}
+    return await _persist_import(
+        request, payload.content, resources, payload.name, payload.category, payload.subcategory,
+        payload.attestation,
+    )
 
 
 # ============================================================================
@@ -1545,20 +1815,44 @@ async def finalize_import(request: Request, payload: FinalizeImportRequest) -> J
 
 
 async def _current_bundle(graph: IGraphDBProvider, org_id: str, name: str) -> tuple[str | None, dict[str, bytes]]:
-    """The skill's current content and the digest admission would pin for it."""
-    source = GraphSkillSource(graph)
-    ref = SkillRef(name=name, version=None)
-    files = await source.files(org_id, ref)
-    digest = await source.content_digest(org_id, ref) if files is not None else None
-    return digest, dict(files or {})
+    """The skill's current content and the digest of exactly those bytes, from one read: an edit made meanwhile
+    can't pair the digest with other files."""
+    read = await GraphSkillSource(graph).content_with_digest(org_id, SkillRef(name=name, version=None))
+    if read is None:
+        return None, {}
+    digest, files = read
+    return digest, dict(files)
+
+
+async def _imported_bundle(
+    graph: IGraphDBProvider, org_id: str, name: str, resources: Mapping[str, str | bytes],
+) -> tuple[str | None, dict[str, bytes]]:
+    """`_current_bundle` of a skill just created from ``resources``, without downloading the files it stored:
+    the files in hand are used when they are what the stored metadata names, else the stored ones are read."""
+    # One read of the document: its file list and its SKILL.md (in the graph, not storage) are of the same write.
+    doc = await GraphSkillStore(graph, org_id, SKILL_READER_IDENTITY).content_document(name)
+    if doc is None:
+        return await _current_bundle(graph, org_id, name)
+    files = {path: resource_bytes(r) for path, r in resources.items()}
+    # The store renders SKILL.md again on create, so the stored text is read back.
+    files["SKILL.md"] = str(doc.get("content") or "").encode("utf-8")
+    in_hand = {path: (hashlib.sha256(data).hexdigest(), len(data)) for path, data in files.items()}
+    if in_hand != GraphSkillStore.document_manifest(doc):
+        return await _current_bundle(graph, org_id, name)
+    # The digest of the files in hand: the stored document names exactly these bytes.
+    return manifest_digest(in_hand), files
 
 
 async def _import_review(
-    request: Request, ctx: dict[str, Any], name: str, attestation: dict[str, Any] | None
+    request: Request,
+    ctx: dict[str, Any],
+    name: str,
+    attestation: dict[str, Any] | None,
+    resources: Mapping[str, str | bytes],
 ) -> dict[str, Any] | None:
     """A new import's standing, once the admission policy has seen what the importer sent with it."""
     config_service = request.app.container.config_service()
-    digest, files = await _current_bundle(ctx["graph_provider"], current_org_id(), name)
+    digest, files = await _imported_bundle(ctx["graph_provider"], current_org_id(), name, resources)
     if digest is None:
         return None
     trust = SkillTrust(config_service)

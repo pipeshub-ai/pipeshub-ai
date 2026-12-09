@@ -304,3 +304,16 @@ def test_stack_collector_keeps_only_the_watchdog_stacks() -> None:
     logger.warning("Event loop bench has not run for 1.0s; it is executing:\n  File \"/a/b.py\", line 1, in f")
     assert len(handler.stacks) == 1
     assert "b.py" in handler.stacks[0]
+
+
+@pytest.mark.asyncio
+async def test_the_layout_parser_reads_a_pdf_with_pages_without_a_text_layer() -> None:
+    """The benchmark has no AI settings store: such a page is left as parsed, not a failed parse."""
+    from app.services.parsing.interface import ParserProvider
+    from tests.support import page_ocr_fixtures as fx
+
+    pdf = driver.build_registry("pdfplumber", 0.0).resolve("application/pdf", "pdf", ParserProvider.DEFAULT)
+    plumber = pdf._large or pdf._primary
+    result = await plumber.parse(fx.small_12(), "x.pdf", {"skip_table_enrichment": True})
+    assert result.metadata.get("ocr_pages") in (None, [])
+    assert result.metadata["indexing_note"]  # the pages are named as not read

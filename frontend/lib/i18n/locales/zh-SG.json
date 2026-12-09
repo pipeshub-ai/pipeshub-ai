@@ -2677,16 +2677,16 @@
       },
       "seeWhatsInEnterprise": "查看企业版功能",
       "sidebarCard": {
-        "title": "Pro 和企业版",
+        "title": "Business 和企业版",
         "body": "权限同步、SAML 登录、多租户、审计日志等。",
         "action": "查看方案",
         "dismiss": "隐藏方案卡片",
-        "bodyPro": "您正在使用 Pro。企业版还提供多租户、SCIM 预配、审计日志等。"
+        "bodyPro": "您正在使用 Business。企业版还提供多租户、SCIM 预配、审计日志等。"
       },
       "overview": {
         "currentEdition": "您的方案：{{plan}}",
         "title": "方案",
-        "subtitle": "社区版免费。Pro 增加权限同步和 SAML 登录，可在线购买。企业版增加本页其余全部功能，由我们的团队与您一起部署。",
+        "subtitle": "社区版免费。Business 增加权限同步和 SAML 登录，可在线购买。企业版增加本页其余全部功能，由我们的团队与您一起部署。",
         "seePreview": "预览",
         "seePreviewLabel": "预览{{name}}",
         "plans": {
@@ -2704,17 +2704,17 @@
             "current": "您的当前方案"
           },
           "pro": {
-            "name": "Pro",
+            "name": "Business",
             "summary": "适合搜索必须遵循“谁能看到什么”的团队。在线购买，按月或按年计费。",
             "lead": "包含社区版的全部功能，另外还有：",
-            "buy": "购买 Pro",
+            "buy": "购买 Business",
             "manage": "管理许可证",
             "current": "您的当前方案"
           },
           "enterprise": {
             "name": "企业版",
             "summary": "适合规模较大的组织。价格请咨询。",
-            "lead": "包含 Pro 的全部功能，另外还有：",
+            "lead": "包含 Business 的全部功能，另外还有：",
             "seeAll": "查看全部功能"
           }
         },
@@ -2722,7 +2722,7 @@
           "title": "版本对比",
           "feature": "功能",
           "community": "社区版",
-          "pro": "Pro",
+          "pro": "Business",
           "enterprise": "企业版",
           "pricing": "价格请咨询",
           "proPricing": "在线购买",
@@ -2744,11 +2744,11 @@
             "answer": "会。它将继续开源且免费。"
           },
           "proVsEnterprise": {
-            "question": "Pro 和企业版有什么区别？",
-            "answer": "Pro 是您为此安装在线购买的许可证密钥，用于开启权限同步和 SAML 登录。企业版是由我们的团队与您一起部署的独立版本：包含 Pro 的全部功能，以及本页的其余功能。"
+            "question": "Business 和企业版有什么区别？",
+            "answer": "Business 是您为此安装在线购买的许可证密钥，用于开启权限同步和 SAML 登录。企业版是由我们的团队与您一起部署的独立版本：包含 Business 的全部功能，以及本页的其余功能。"
           },
           "getPro": {
-            "question": "如何获得 Pro？",
+            "question": "如何获得 Business？",
             "answer": "在“{{license}}”页面：用银行卡购买、开始 14 天免费试用，或获取用于测试的免费开发密钥。"
           },
           "preview": {
@@ -3968,8 +3968,8 @@
       },
       "edition": {
         "title": "方案",
-        "description": "开源，自行托管。Pro 增加权限同步和 SAML 登录；企业版增加多租户、SCIM 预配、审计日志等。",
-        "descriptionPro": "Pro 包含权限同步和 SAML 登录；“{{license}}”页面会显示此安装的密钥涵盖哪些内容。企业版还提供多租户、SCIM 预配、审计日志等。"
+        "description": "开源，自行托管。Business 增加权限同步和 SAML 登录；企业版增加多租户、SCIM 预配、审计日志等。",
+        "descriptionPro": "Business 包含权限同步和 SAML 登录；“{{license}}”页面会显示此安装的密钥涵盖哪些内容。企业版还提供多租户、SCIM 预配、审计日志等。"
       }
     },
     "mcpAccess": {
@@ -5716,21 +5716,30 @@
         "candidateGone": "该候选技能已审核过",
         "conflict": "此技能已在其他位置被更改",
         "conflictDescription": "请重新加载最新版本，然后再次应用您的编辑。",
-        "conflictReload": "重新加载"
+        "conflictReload": "重新加载",
+        "fileRefused": "无法添加 {{path}}，因此未创建技能",
+        "resourceReplaced": "已替换 {{path}}",
+        "resourceRemoved": "已移除 {{path}}"
       },
       "builtinReadOnly": "这是内置技能，无法编辑。",
       "editorPanel": {
         "createTitle": "新建技能",
         "reviewTitle": "审核并编辑候选技能",
-        "requiredHint": "必填：{{fields}}",
-        "bodyHint": "编写智能体使用此技能时要遵循的指令。可使用 Markdown 标题、列表和代码块。"
+        "bodyHint": "编写智能体使用此技能时要遵循的指令。可使用 Markdown 标题、列表和代码块。",
+        "uploading": "正在上传 {{percent}}%",
+        "creating": "正在创建…",
+        "closeWhileSaving": "正在保存技能，完成后即可关闭。",
+        "discardTitle": "放弃更改？",
+        "discardBody": "你对此技能的更改尚未保存。现在关闭，这些更改将会丢失。",
+        "keepEditing": "继续编辑"
       },
       "tabs": {
         "content": "内容",
         "metadata": "元数据",
         "resources": "资源",
         "versions": "版本",
-        "command": "命令"
+        "command": "命令",
+        "resourcesCount": "资源（{{count}}）"
       },
       "form": {
         "name": "名称",
@@ -5752,7 +5761,10 @@
         "replacedBy": "替代技能",
         "noReplacement": "无替代",
         "typeNameToConfirm": "输入“{{name}}”以确认",
-        "replacedBy_withName": "由 {{name}} 替代"
+        "replacedBy_withName": "由 {{name}} 替代",
+        "nameTooLong": "名称最多 {{max}} 个字符。",
+        "nameReserved": "{{name}} 是内置技能的名称。请换一个名称。",
+        "nameTaken": "已有名为 {{name}} 的技能。请换一个名称。"
       },
       "dangerZone": {
         "title": "危险操作区",
@@ -5770,7 +5782,32 @@
         "empty": "暂无捆绑资源。",
         "addNew": "添加资源",
         "path": "路径",
-        "content": "内容"
+        "content": "内容",
+        "download": "下载 {{path}}",
+        "remove": "移除 {{path}}",
+        "downloadError": "无法下载该文件",
+        "replaceTitle": "替换 {{path}}？",
+        "replaceBody": "{{path}} 已存在。添加此文本会替换现有文件。",
+        "stagedHint": "创建技能时，这些文件会随技能一起保存。",
+        "addText": "添加文本文件",
+        "refused": "此类文件无法添加到技能中。",
+        "pathAbsolute": "{{path}}：路径不能以 / 开头。",
+        "pathBackslash": "{{path}}：路径中请使用正斜杠（/）。",
+        "pathTraversal": "{{path}}：路径不能包含空的部分、. 或 ..。",
+        "pathReserved": "SKILL.md 是技能自身的文件，请使用其他名称。",
+        "fileTooLarge": "{{path}} 超过 25 MB。",
+        "totalTooLarge": "技能的文件和 SKILL.md 合计最多 50 MB。",
+        "tooManyFiles": "一个技能最多可包含 {{max}} 个文件。",
+        "replaceStagedBody": "{{path}} 已在列表中。添加此文件将替换它。",
+        "pathTooLong": "{{path}}：路径最多 255 个字符。",
+        "pathHiddenChars": "{{path}}：路径不能包含控制字符或不可见字符。",
+        "pathTooDeep": "{{path}}：路径最多 32 层文件夹。",
+        "pathAlias": "{{path}} 和 {{other}} 仅大小写或 Unicode 形式不同，一个技能不能同时包含两者。",
+        "view": "查看 {{path}}",
+        "previewCut": "仅显示前 200 KB。下载文件可查看全部内容。",
+        "previewError": "无法打开文件",
+        "removeTitle": "删除 {{path}}？",
+        "removeBody": "这会从技能中移除 {{path}}。技能历史中的早期版本仍保留该文件。"
       },
       "versions": {
         "empty": "暂无版本历史。",
@@ -5778,7 +5815,11 @@
         "updatedBy": "由 {{who}} 更新",
         "rollback": "回滚",
         "rollbackTitle": "回滚至 v{{version}}？",
-        "rollbackBody": "这将以 v{{version}} 的内容创建一个新版本。版本历史将保留。"
+        "rollbackBody": "这会用 v{{version}} 的说明和文件创建一个新版本。v{{version}} 之后添加的文件会从技能中移除，但仍保留在版本历史中。",
+        "view": "查看",
+        "viewLabel": "查看 v{{version}}",
+        "viewTitle": "v{{version}} 的说明",
+        "viewError": "无法加载此版本"
       },
       "import": {
         "title": "导入技能",
@@ -5799,7 +5840,8 @@
         "nameInvalid": "名称只能包含小写字母、数字和单个连字符。",
         "originalName": "原始名称：{{name}}",
         "resourceCount_other": "{{count}} 个资源",
-        "skippedBinary_other": "已跳过 {{count}} 个二进制文件（暂不支持）"
+        "skippedBinary_other": "有 {{count}} 个文件未导入。请查看警告。",
+        "filesLabel": "包中的文件"
       },
       "candidates": {
         "title": "待审核的候选技能",
@@ -6768,7 +6810,7 @@
     },
     "license": {
       "title": "许可证",
-      "subtitle": "为此安装安装 Pro 许可证密钥，并查看其涵盖的内容。",
+      "subtitle": "为此安装安装 Business 许可证密钥，并查看其涵盖的内容。",
       "loadFailed": "无法加载许可证状态。请刷新页面重试。",
       "upgradeGrace": "此安装实例会从数据源复制访问权限，这需要许可证密钥。权限同步将保持开启至 {{date}}。请安装包含权限同步、且在该日期仍然有效的密钥以保持开启。",
       "permissionSyncOff": "权限同步已关闭。从数据源复制访问权限的全公司连接器现在仅限其创建者使用。没有删除任何内容：安装包含权限同步的密钥后，当某次完整同步读完连接器的全部数据源时，其访问权限就会恢复。",
@@ -6782,9 +6824,9 @@
         "none": "无许可证密钥"
       },
       "type": {
-        "trial": "Pro 试用",
-        "pro": "Pro",
-        "development": "Pro 开发密钥"
+        "trial": "Business 试用",
+        "pro": "Business",
+        "development": "Business 开发密钥"
       },
       "notForProduction": "不可用于生产环境",
       "unlimitedSeats": "不限",
@@ -6812,6 +6854,7 @@
       },
       "errors": {
         "badSignature": "此密钥的签名不匹配。文件可能在签发后被修改，或并非由 PipesHub 签发。请按收到时的原样粘贴文件。",
+        "addressRequired": "此密钥未注明适用的网址。请向 PipesHub 索取为您的用户所访问地址签发的密钥。",
         "wrongAddress": "此密钥适用于其他网址。密钥只能在用户访问的地址（即 FRONTEND_PUBLIC_URL）上使用。请申请为此安装实例地址签发的密钥。",
         "wrongInstall": "此密钥是为其他安装签发的。密钥只能在获取它的安装上使用。",
         "expired": "此密钥已到期。请获取新密钥并安装。",
@@ -6823,8 +6866,8 @@
       "keyLacksPermissionSync": "此密钥不包含权限同步。从数据源复制访问权限的全公司连接器仅限其创建者使用。没有删除任何内容：安装包含权限同步的密钥后，当某次完整同步读完连接器的全部数据源时，其访问权限就会恢复。",
       "needMoreTime": "需要更多时间？请发送邮件至 <mail>{{email}}</mail>。",
       "procurement": {
-        "trialTitle": "14 天免费试用 Pro",
-        "trialDescription": "试用 Pro，包括权限同步和 SAML 登录，最多 100 名用户。无需银行卡。我们会通过邮件向您发送验证码以确认您的地址。",
+        "trialTitle": "14 天免费试用 Business",
+        "trialDescription": "试用 Business，包括权限同步和 SAML 登录，最多 100 名用户。无需银行卡。我们会通过邮件向您发送验证码以确认您的地址。",
         "startTrial": "开始 14 天试用",
         "emailLabel": "工作邮箱",
         "sendCode": "发送验证码",
@@ -6833,8 +6876,8 @@
         "verify": "验证并安装",
         "cancel": "取消",
         "trialInstalled": "试用密钥已安装",
-        "buyTitle": "购买 Pro",
-        "buyDescription": "Pro 会开启权限同步和 SAML 登录。通过 Stripe 用银行卡按月或按年付费。我们会先发送验证码到您的邮箱以确认地址。付款返回后，密钥会安装到这里，并在订阅期间自动续期。",
+        "buyTitle": "购买 Business",
+        "buyDescription": "Business 会开启权限同步和 SAML 登录。通过 Stripe 用银行卡按月或按年付费。我们会先发送验证码到您的邮箱以确认地址。付款返回后，密钥会安装到这里，并在订阅期间自动续期。",
         "buy": "购买",
         "seatsLabel": "用户数",
         "billingEmailLabel": "接收收据和密钥的邮箱",
@@ -6848,7 +6891,7 @@
         "planAnnual": "按年",
         "planMonthly": "按月",
         "continue": "继续",
-        "devTitle": "免费 Pro 开发密钥",
+        "devTitle": "免费 Business 开发密钥",
         "devDescription": "用于开发和测试：最多 10 位用户，有效期一年，不可用于生产环境。我们会发送验证码到您的邮箱以确认地址。用同一地址再次获取即可续期一年。",
         "getDevKey": "获取免费开发密钥",
         "devInstalled": "开发密钥已安装",
@@ -6867,7 +6910,7 @@
         "manageSubscription": "管理订阅",
         "subscriptionLoadFailed": "无法读取订阅。这里的密钥仍可使用；请稍后重试。",
         "errors": {
-          "domain_used": "贵公司已经试用过。请购买 Pro，如需更多时间请联系 PipesHub。",
+          "domain_used": "贵公司已经试用过。请购买 Business，如需更多时间请联系 PipesHub。",
           "email_used": "此邮箱地址已使用过试用。",
           "install_used": "此安装已使用过试用。",
           "install_licensed": "此安装已有许可证密钥，因此无法开始试用。",

@@ -21,7 +21,7 @@ import {
 
 const OVERVIEW = 'workspace.enterprise.overview';
 const COMPARE_ID = 'enterprise-compare';
-// Where Pro is bought, tried and managed.
+// Where Business is bought, tried and managed.
 const LICENSE_PAGE = '/workspace/license/';
 
 // Radix's Table.Root puts its props on a wrapper, so the table is named by its caption.
@@ -147,7 +147,7 @@ function CommunityPlan({ current }: { current: boolean }) {
   );
 }
 
-/** Pro: this build with a license key, bought, tried or managed on the License page. */
+/** Business: this build with a license key, bought, tried or managed on the License page. */
 function ProPlan({ current }: { current: boolean }) {
   const { t } = useTranslation();
   const id = 'enterprise-plan-pro';
@@ -267,7 +267,7 @@ function CompareRow({ item, compact }: { item: EnterpriseOverviewItem; compact: 
       <Table.Cell data-testid="enterprise-compare-community">
         <CommunityHas item={item} />
       </Table.Cell>
-      {/* Pro has what Community has, plus its own features. */}
+      {/* Business has what Community has, plus its own features. */}
       <Table.Cell data-testid="enterprise-compare-pro">
         {item.inPro ? <Included compact={compact} /> : <CommunityHas item={item} />}
       </Table.Cell>
@@ -442,7 +442,7 @@ function Questions() {
 }
 
 /**
- * The plans, for admins deciding what they need: Community Edition, Pro (this build with a license key)
+ * The plans, for admins deciding what they need: Community Edition, Business (this build with a license key)
  * and the Enterprise Edition side by side, then every feature compared, then the questions admins ask first.
  */
 export function EnterpriseOverviewPage() {

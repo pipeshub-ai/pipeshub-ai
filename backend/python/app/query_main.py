@@ -229,6 +229,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     logger = app.container.logger()
     logger.debug("🚀 Starting retrieval application")
+    # Skill files live in blob storage (graph_store.py); every service that reads or writes skills needs this.
+    from app.agents.agent_loop.skills.resource_blobs import (
+        StorageSkillResourceBlobs,
+        configure_skill_resource_blobs,
+    )
+
+    configure_skill_resource_blobs(StorageSkillResourceBlobs(app_container.config_service(), logger))
 
     await configure_envelope(app_container.config_service())
     from app.modules.indexing.replay_set import check_main_redis_eviction_policy
