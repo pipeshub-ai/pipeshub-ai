@@ -294,6 +294,9 @@ class _Links:
     def keys(self, email: str) -> list[str]:
         return sorted(u.source_user_id for u in self.links if u.email.lower() == email)
 
+    def withdraw(self, node: str) -> None:
+        self.links = [u for u in self.links if u.id != node]
+
 
 class TestAnAddressGivenToANewAccount:
     """A user key never changes, so an address whose one link names another key than the one account listed with it
@@ -314,6 +317,13 @@ class TestAnAddressGivenToANewAccount:
         dep.get_all_app_users = AsyncMock(return_value=[])  # org members only: none of these links count there
         dep.remove_user_node_access_to_connector = AsyncMock(side_effect=lambda c, node: calls.append(("strip", node)) or 2)
         dep.remove_user_access_to_connector = AsyncMock(side_effect=AssertionError("by node only"))
+
+        def withdraw(_c: str, node: str) -> int:
+            calls.append(("withdraw", node))
+            links.withdraw(node)
+            return 2
+
+        dep.withdraw_user_from_connector = AsyncMock(side_effect=withdraw)
         dep.on_new_app_users = AsyncMock(side_effect=link)
         dep.migrate_group_to_user_by_external_id = AsyncMock(
             side_effect=lambda **kw: calls.append(("migrate", kw["group_external_id"])))
@@ -323,6 +333,10 @@ class TestAnAddressGivenToANewAccount:
     @staticmethod
     def _strips(calls: list[tuple]) -> list[tuple]:
         return [c for c in calls if c[0] == "strip"]
+
+    @staticmethod
+    def _withdrawals(calls: list[tuple]) -> list[tuple]:
+        return [c for c in calls if c[0] == "withdraw"]
 
     @pytest.mark.asyncio
     async def test_strips_the_old_users_grants_by_node_before_the_new_key_is_linked(self) -> None:
@@ -362,14 +376,15 @@ class TestAnAddressGivenToANewAccount:
     @pytest.mark.asyncio
     async def test_a_key_linked_at_another_address_that_takes_this_one_strips_only_this_ones_user(self) -> None:
         """The key that now holds the address was linked at another address, which is not listed any more: the
-        address it took loses the old key's grants; the other address's link and grants are not touched here."""
+        address it took loses the old key's grants, and the other address loses the key's link and grants."""
         links = _Links(_linked("k-d", "d@x.com", "node-d"), _linked("k-c", "c@x.com", "node-c"))
         connector, calls = self._connector(links, _listing([("k-c", "d@x.com")]))
 
         await connector._sync_users()
 
         assert self._strips(calls) == [("strip", "node-d")]
-        assert links.keys("d@x.com") == ["k-c"] and links.keys("c@x.com") == ["k-c"]
+        assert self._withdrawals(calls) == [("withdraw", "node-c")]
+        assert links.keys("d@x.com") == ["k-c"] and links.keys("c@x.com") == []
 
     @pytest.mark.asyncio
     async def test_a_failed_removal_links_nothing_and_the_next_pass_strips_and_links(self) -> None:
@@ -435,6 +450,92 @@ class TestAnAddressGivenToANewAccount:
             await connector._sync_users()
             assert not self._strips(calls)
             assert links.keys("s@x.com") == want
+
+    # An account whose address changed: its key is listed with another address, and the old one with nobody.
+    @pytest.mark.asyncio
+    async def test_a_key_listed_at_a_new_address_takes_its_old_addresses_link_and_grants(self) -> None:
+        links = _Links(_linked("k-c", "c@x.com", "node-c"), _linked("k-a", "a@x.com", "node-a"))
+        connector, calls = self._connector(links, _listing([("k-a", "a@x.com"), ("k-c", "new-c@x.com")]))
+
+        await connector._sync_users()
+
+        assert self._withdrawals(calls) == [("withdraw", "node-c")]
+        assert not self._strips(calls), "the new address had no link: nothing of it to strip"
+        assert links.keys("c@x.com") == [] and links.keys("new-c@x.com") == ["k-c"]
+        assert links.keys("a@x.com") == ["k-a"], "an unrelated user keeps their link"
+
+    @pytest.mark.asyncio
+    async def test_a_guest_at_the_old_address_is_withdrawn_the_same_way(self) -> None:
+        """The user at c@x.com has no org membership (``get_all_app_users`` lists none of these links), so only the
+        store's links show it; its key now shows another address."""
+        links = _Links(_linked("k-c", "c@x.com", "node-guest"))
+        connector, calls = self._connector(links, _listing([("k-c", "new-c@x.com")]))
+        assert await connector.data_entities_processor.get_all_app_users() == []
+
+        await connector._sync_users()
+
+        assert self._withdrawals(calls) == [("withdraw", "node-guest")]
+        assert links.keys("c@x.com") == []
+
+    @pytest.mark.asyncio
+    async def test_a_listing_cut_short_withdraws_nothing(self) -> None:
+        links = _Links(_linked("k-c", "c@x.com", "node-c"))
+        connector, calls = self._connector(links, _listing([("k-c", "new-c@x.com")], cut=True))
+
+        await connector._sync_users()
+
+        assert not self._withdrawals(calls)
+        assert links.keys("c@x.com") == ["k-c"]
+
+    @pytest.mark.asyncio
+    async def test_a_failed_withdrawal_raises_and_the_next_pass_withdraws(self) -> None:
+        links = _Links(_linked("k-c", "c@x.com", "node-c"))
+        connector, calls = self._connector(links, _listing([("k-c", "new-c@x.com")]))
+        connector.data_entities_processor.withdraw_user_from_connector = AsyncMock(side_effect=RuntimeError("down"))
+
+        with pytest.raises(RuntimeError):
+            await connector._sync_users()
+        assert links.keys("c@x.com") == ["k-c"], "the link stays for the next pass to find"
+
+        connector, calls = self._connector(links, _listing([("k-c", "new-c@x.com")]))
+        await connector._sync_users()
+        assert self._withdrawals(calls) == [("withdraw", "node-c")] and links.keys("c@x.com") == []
+
+    @pytest.mark.asyncio
+    async def test_later_passes_withdraw_nothing_after_an_address_change(self) -> None:
+        links = _Links(_linked("k-c", "c@x.com", "node-c"))
+        for n in range(3):
+            connector, calls = self._connector(links, _listing([("k-c", "new-c@x.com")]))
+            await connector._sync_users()
+            assert len(self._withdrawals(calls)) == (1 if n == 0 else 0)
+            assert links.keys("new-c@x.com") == ["k-c"]
+
+    # Shapes where the old address is still someone's, or the key is not on exactly one address: left as on main.
+    KEPT = {
+        "old_address_still_listed_with_the_key": ([("k-c", "c@x.com"), ("k-c", "new-c@x.com")]),
+        "key_on_two_new_addresses": ([("k-c", "b@x.com"), ("k-c", "new-c@x.com")]),
+        "old_address_listed_with_another_key": ([("k-n", "c@x.com"), ("k-c", "new-c@x.com")]),
+        "key_not_listed": ([("k-z", "z@x.com")]),
+    }
+
+    @pytest.mark.parametrize("shape", list(KEPT))
+    @pytest.mark.asyncio
+    async def test_no_withdrawal_unless_the_key_moved_and_its_old_address_is_nobodys(self, shape: str) -> None:
+        links = _Links(_linked("k-c", "c@x.com", "node-c"))
+        connector, calls = self._connector(links, _listing(self.KEPT[shape]))
+
+        await connector._sync_users()
+
+        assert not self._withdrawals(calls)
+
+    @pytest.mark.asyncio
+    async def test_an_old_address_two_users_share_is_left_as_it_was(self) -> None:
+        links = _Links(_linked("k-c", "c@x.com", "node-c"), _linked("k-t", "C@x.com", "node-t"))
+        connector, calls = self._connector(links, _listing([("k-c", "new-c@x.com")]))
+
+        await connector._sync_users()
+
+        assert not self._withdrawals(calls)
 
     @pytest.mark.asyncio
     async def test_a_failed_read_of_the_links_fails_the_user_sync(self) -> None:

@@ -55,7 +55,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
 logger = logging.getLogger("it.confluence_dc.user_keys")
 ARANGO_DB = "confluence_dc_user_keys_it"
-PEOPLE = ("alice", "dave")
+PEOPLE = ("alice", "dave", "dave.new")  # dave.new: a PipesHub user at the address dave moves to
 
 
 def _email(name: str, run: str) -> str:
@@ -269,6 +269,65 @@ async def test_an_address_two_accounts_share_is_left_as_it_was(world: dict[str, 
         assert {n: await _reads(world, n) for n in readers} == seen
         assert set(before) <= set(after), "a linked user lost the link"
     assert removed == []
+
+
+@pytest.mark.parametrize("cut", [False, True], ids=["read_in_full", "read_cut_short"])
+async def test_a_key_listed_with_a_new_address_leaves_nothing_at_the_old_one(
+    world: dict[str, Any], cut: bool,
+) -> None:
+    """dave's address is changed to dave.new's (his key stays): whoever holds dave's old address in PipesHub reads
+    none of his restricted pages, and a page restricted to his key reaches the new address once it is read. A
+    listing cut short changes nothing, and the next one read in full does it. Later syncs remove nothing more and an
+    unrelated user keeps her own page throughout."""
+    processor, connector_id = world["processor"], world["connector_id"]
+    dave_node = world["user_keys"][PEOPLE.index("dave")]
+    withdrawn: list[str] = []
+    real_withdraw = processor.withdraw_user_from_connector
+
+    async def withdraw(connector: str, node: str) -> int:
+        withdrawn.append(node)
+        return await real_withdraw(connector, node)
+
+    processor.withdraw_user_from_connector = withdraw
+    await _list_users(world, _people(world, alice="k-alice", dave="k-dave"))
+    await _restricted_page(world, "dave's", "k-dave")
+    await _restricted_page(world, "alice's", "k-alice")
+    assert await _reads(world, "dave") == {"dave's"}
+
+    moved = _people(world, alice="k-alice", **{"dave.new": "k-dave"})
+    if cut:
+        await _list_users(world, moved, cut=True)
+        assert withdrawn == [] and (await _linked_keys(world))[dave_node] == "k-dave", "a cut listing changes nothing"
+    await _list_users(world, moved)
+    assert await _reads(world, "dave") == set()
+    assert dave_node not in await _linked_keys(world), "the old address keeps no link"
+    assert withdrawn == [dave_node]
+    user = await processor.get_user_by_source_id("k-dave", connector_id)
+    assert user is not None and user.email == _email("dave.new", world["run"])
+    await _restricted_page(world, "dave's, read again", "k-dave")
+    assert await _reads(world, "dave.new") == {"dave's, read again"}
+    assert await _reads(world, "alice") == {"alice's"}
+
+    for _ in range(2):
+        await _list_users(world, moved)
+        assert withdrawn == [dave_node]
+        assert await _reads(world, "dave") == set()
+        assert await _reads(world, "dave.new") == {"dave's, read again"}
+        assert await _reads(world, "alice") == {"alice's"}
+
+
+async def test_an_old_address_two_users_share_keeps_both_links(world: dict[str, Any]) -> None:
+    """Two users share dave's old address (in other case): which one held his key is not known, so nothing is
+    withdrawn, as on main."""
+    await _list_users(world, _people(world, alice="k-alice", dave="k-dave"))
+    await _add_dave_twin(world)
+    before = await _linked_keys(world)
+    processor = world["processor"]
+    processor.withdraw_user_from_connector = AsyncMock(side_effect=AssertionError("nothing is withdrawn"))
+    for _ in range(2):
+        await _list_users(world, _people(world, alice="k-alice", **{"dave.new": "k-dave"}))
+    after = await _linked_keys(world)
+    assert {node: after.get(node) for node in before} == before
 
 
 async def test_a_guest_whose_address_goes_to_a_new_key_keeps_nothing_restricted_to_the_old_one(

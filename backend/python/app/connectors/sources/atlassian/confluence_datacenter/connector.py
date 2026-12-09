@@ -832,6 +832,21 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             # listing cut short this acts on what was listed, as on a complete one.
             # shortcut: an address held by two accounts on either side is left as it was, since the email upsert
             # cannot place two accounts on one address; revisit with links keyed by account.
+            # The reverse: a key whose address changed (an administrator can edit it,
+            # https://confluence.atlassian.com/doc/edit-user-details-138316.html) leaves a link at its old address,
+            # which then resolves pages restricted to the key to whoever holds that address. After a listing read in
+            # full, a user whose one link names a key listed once, with another address, while its own address is
+            # listed with nobody, holds nothing of this connector any more: its grants and link go together, by node.
+            # A failed removal raises and keeps the link, so the next pass finds it and tries again.
+            if not listing.is_cut:
+                address_of: dict[str, list[str]] = defaultdict(list)
+                for email, users in listed.items():
+                    for u in users:
+                        address_of[u.source_user_id].append(email)
+                for email, links in sorted(stored.items()):
+                    if email not in listed and len(links) == 1 and len(address_of.get(links[0].source_user_id, [])) == 1:
+                        await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, links[0].id)
+
             moved_to = {u.email.lower() for u in held_back}
             for old in [stored[email][0] for email in sorted(moved_to) if len(by_address[email]) == 1]:
                 await self.data_entities_processor.remove_user_node_access_to_connector(self.connector_id, old.id)
