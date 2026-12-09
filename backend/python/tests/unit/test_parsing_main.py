@@ -315,6 +315,8 @@ class TestLiveness:
                 patch.object(parsing_main_app.state, "governor", governor, create=True),
                 patch("app.parsing_main.lanes_health", return_value={"mode": "off"}),
                 patch("app.parsing_main.container"),
+                # Long enough that no host stall lets a deep call finish before the first live answer; the lock wait is 8 s.
+                patch.dict("os.environ", {"PARSING_HEALTH_STATS_DEADLINE_SECONDS": "7"}),
             ):
                 runner.start()
                 for _ in range(200):
@@ -334,9 +336,10 @@ class TestLiveness:
                 for caller in callers:
                     caller.join(30)
                 assert [(code, body) for _, code, body in lives] == [(200, {"status": "alive"})] * 5
-                # Ordered, not timed: the first live answer came before any deep call finished (the lock holds them until
-                # their section deadline), so the live route did not wait for them.
-                assert lives[0][0] == 0, lives
+                # Ordered, not timed: a deep call that started the held section is still waiting (up to the 7 s deadline)
+                # when the first live answer arrives, so the live route did not wait for it. The other deep calls see the
+                # section pending and return at once, so only "not all finished" is stable.
+                assert lives[0][0] < 8, lives
                 assert len(deep) == 8 and {code for _, code in deep.values()} == {200}  # every deep call was answered (bounded) while the lock was held
                 assert calls == ["admission_explain"], "a pending section was submitted again"
         finally:
