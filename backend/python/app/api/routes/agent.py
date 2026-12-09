@@ -1614,7 +1614,7 @@ async def _create_from_body(
 
 
 def _write_hooks(
-    request: Request, services: dict[str, Any], body: dict[str, Any], user_key: str,
+    request: Request, services: dict[str, Any], body: dict[str, Any], user_key: str, *, keep_gone: bool = True,
 ) -> AgentWriteHooks:
     """What this API checks and adds around a save of ``body``: the MCP tools the build lets an agent attach, and
     the engine settings, role models, run gates, environment and owner team the body asks for."""
@@ -1626,8 +1626,10 @@ def _write_hooks(
         return await _agent_document_fields(request, services, org_key, agent_key, body, stored, user_key)
 
     async def keep_titles(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
-        # The nodes in the trash came to the editor left out (hide_gone_nodes): put them back.
-        await keep_gone_nodes(services["graph_provider"], incoming, stored_knowledge, current_org_id())
+        # The nodes in the trash came to the editor left out (hide_gone_nodes): put them back. A rollback writes a stored
+        # version, which no editor filtered: it stands as it is.
+        if keep_gone:
+            await keep_gone_nodes(services["graph_provider"], incoming, stored_knowledge, current_org_id())
         # A source the limit refuses this editor came to them without its saved titles: keep the stored ones.
         await keep_hidden_titles(
             services["graph_provider"], incoming, stored_knowledge, _get_user_context(request)["userId"],
@@ -2035,7 +2037,7 @@ async def rollback_agent_version(request: Request, agent_id: str, version: int) 
         discarded = definition_digest(agent_definition(draft)) != latest.digest
         note = _version_note(await request.body())
         try:
-            await _write_draft(request, agent_id, await _draft_body(services, target.definition, draft))
+            await _write_draft(request, agent_id, await _draft_body(services, target.definition, draft), keep_gone=False)
         except HTTPException:
             raise
         except Exception as e:
@@ -2692,7 +2694,7 @@ async def get_agents(
 
 
 async def _write_draft(
-    request: Request, agent_id: str, body: dict[str, Any],
+    request: Request, agent_id: str, body: dict[str, Any], *, keep_gone: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any], str, dict[str, Any]]:
     """Writes ``body`` over the agent (the draft) through the agent service: its document, then each of its
     toolsets, knowledge, MCP servers and skills that ``body`` names, each replaced whole. Publishes nothing.
@@ -2707,7 +2709,7 @@ async def _write_draft(
     )
     try:
         result = await _agent_service(
-            services, request, hooks=_write_hooks(request, services, body, actor.user_key),
+            services, request, hooks=_write_hooks(request, services, body, actor.user_key, keep_gone=keep_gone),
         ).update(actor, agent_id, patch)
     except Exception:
         # The agent's document may already be written when a later step (a toolset, knowledge, MCP

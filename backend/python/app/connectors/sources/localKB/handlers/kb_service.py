@@ -2177,7 +2177,8 @@ class KnowledgeBaseService:
             }
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to update KB record: {str(e)}")
+            # A driver's text can quote what was sent: logged without it.
+            error_class.log_failure(self.logger, "kb.record_update.failed", e, include_error_text=False)
             return _failed(e, action_failed("update this file"))
 
     async def delete_records_in_kb(
@@ -3643,10 +3644,10 @@ class KnowledgeBaseService:
                 f"Target folder {new_parent_id} not found in KB {kb_id}",
             )
         except Exception as e:
-            self.logger.error(
-                f"❌ move_record failed: record={record_id} target={new_parent_id!r} "
-                f"kb={kb_id} — {str(e)}",
-                exc_info=True,
+            # A driver's text can quote what was sent: logged without it.
+            error_class.log_failure(
+                self.logger, "kb.record_move.failed", e, include_error_text=False,
+                record_id=record_id, target=new_parent_id, kb_id=kb_id,
             )
             if txn_id is not None:
                 try:

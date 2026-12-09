@@ -777,11 +777,11 @@ class EventReconciler:
             # Not stored: copied, restored or moved in. Its subtree is walked as its owner.
             await c._fetch_and_sync_folders_for_owner(owner, [mark.id])
         else:
+            # Restored from the trash: its children were trashed with it and come back with a walk of it. Set before the
+            # folder is written and kept with the mark, so a retry walks it again though the folder itself is live by then.
+            mark.restore = mark.restore or existing.is_deleted
             await self._reread_known_folder(owner, entry, existing, ds, mark=mark)
-            if existing.is_deleted or mark.restore:
-                # Restored from the trash: its children were trashed with it and come back with a walk of it. Kept with
-                # the mark, so a retry after a cut-short walk walks it again though the folder itself is live by then.
-                mark.restore = True
+            if mark.restore:
                 await c._fetch_and_sync_folders_for_owner(owner, [mark.id])
         if mark.shared_with:
             await self._link_shared_with(mark, entry)
