@@ -14,9 +14,13 @@ vi.mock('@/lib/hooks/use-is-mobile', async (importOriginal) => ({
 let server = { openByDefault: false, introSeen: false };
 const patches: unknown[] = [];
 let refuse = false;
+let unreadable = false;
 vi.mock('@/lib/api', () => ({
   apiClient: {
-    get: vi.fn(async () => ({ data: { ...server } })),
+    get: vi.fn(async () => {
+      if (unreadable) throw new Error('unreachable');
+      return { data: { ...server } };
+    }),
     patch: vi.fn(async (_url: string, change: Partial<typeof server>) => {
       if (refuse) throw new Error('refused');
       patches.push(change);
@@ -54,6 +58,7 @@ const loaded = () => waitFor(() => expect(usePanelPreferenceStore.getState().pre
 beforeEach(() => {
   belowDesktop = false;
   refuse = false;
+  unreadable = false;
   server = { openByDefault: false, introSeen: false };
   patches.length = 0;
   // A sign-out: the next person reads their own choices afresh.
@@ -292,6 +297,20 @@ describe('ChatPanelSection', () => {
     fireEvent.click(toggle());
     await waitFor(() => expect(toggle().getAttribute('aria-checked')).toBe('true'));
     expect(patches).toEqual([{ openByDefault: true }]);
+  });
+
+  it('says so when the setting cannot be read, and Try again reads it', async () => {
+    unreadable = true;
+    usePanelPreferenceStore.setState({ pref: null });
+    render(<Theme><ChatPanelSection /></Theme>);
+    expect((await screen.findByRole('alert')).textContent).toBe("Couldn't load this setting.");
+    expect(toggle().hasAttribute('disabled')).toBe(true);
+    unreadable = false;
+    server = { openByDefault: true, introSeen: false };
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(toggle().hasAttribute('disabled')).toBe(false));
+    expect(toggle().getAttribute('aria-checked')).toBe('true');
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('says so when the server refuses, and keeps the switch as it was', async () => {

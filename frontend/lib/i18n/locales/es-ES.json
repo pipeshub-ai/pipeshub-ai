@@ -5914,6 +5914,7 @@
         "description": "Abre junto a cada chat el panel con las fuentes, citas y resultados de cada respuesta. Puedes seguir abriéndolo o cerrándolo en cualquier chat.",
         "failed": "No se pudo guardar este ajuste. Inténtalo de nuevo.",
         "label": "Mostrar el panel Contexto de forma predeterminada",
+        "loadFailed": "No se pudo cargar este ajuste.",
         "title": "Chat"
       }
     },
