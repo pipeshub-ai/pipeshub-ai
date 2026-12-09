@@ -15,6 +15,7 @@ Hub listing. Users are named by key, as Data Center names them.
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -32,6 +33,7 @@ from app.ee.permission_sync.jira_issue_security import (
     SchemeKnowledge,
 )
 from app.connectors.sources.atlassian.jira_data_center.connector import (
+    PEOPLE_REREAD_KEY,
     JiraDataCenterConnector,
     dc_rest_profile,
 )
@@ -187,7 +189,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         connector._epic_link_field_id = EPIC_FIELD
         connector._parent_link_field_id = ""
         yield {"graph": graph, "processor": processor, "connector": connector, "run": run,
-               "org_id": org_id, "connector_id": connector_id, "user_ids": user_ids}
+               "org_id": org_id, "connector_id": connector_id, "user_ids": user_ids, "user_keys": user_keys}
 
 
 def _user_holder(name: str) -> dict[str, Any]:
@@ -252,12 +254,13 @@ async def _sync_project(world: dict[str, Any]) -> None:
         await _write(world, [issue])
 
 
-async def _write(world: dict[str, Any], issues: list[dict], *, again: bool = False) -> None:
+async def _write(world: dict[str, Any], issues: list[dict], *, again: bool = False,
+                 users: list[AppUser] | None = None) -> None:
     """Build and write issues as a sync does; ``again`` rebuilds unchanged ones, as a re-read does."""
     for issue in issues:
         SOURCE[issue["id"]] = issue
     connector = world["connector"]
-    built = await connector._build_issue_records(issues, PROJECT_ID, _users(world), is_new_project=again)
+    built = await connector._build_issue_records(issues, PROJECT_ID, users or _users(world), is_new_project=again)
     await connector._process_new_records(built, PROJECT_KEY, {"new_count": 0, "updated_count": 0})
 
 
@@ -718,3 +721,197 @@ async def test_while_the_holders_are_unread_a_changed_issue_drops_its_reporter_a
         issue = BROWSE_ISSUES[label][0] if label == "PROJ-21" else leveled
         await _write(world, [{**issue, "fields": {**issue["fields"], "updated": later, "security": None}}])
     assert not await _mismatches(world, {**_browse_readers(), "PROJ-21": PROJECT_READERS, "PROJ-25": PROJECT_READERS}, by_key)
+
+
+
+def _reporter(label: str, updated: str, key: str, name: str) -> dict:
+    issue = BROWSE_ISSUES[label][0]
+    return {**issue, "fields": {**issue["fields"], "updated": updated, "reporter": {"key": key, "name": name}}}
+
+
+async def test_an_address_given_to_a_new_account_takes_nothing_the_old_account_was_granted(world: dict[str, Any]) -> None:
+    """dave reads PROJ-21, PROJ-23 and PROJ-24 only as their reporter. His Jira user is deactivated and a new user, named
+    on no issue, gets his address, on a user list cut short: the same PipesHub user stays linked through it, but those
+    issues (not read again, nothing on them changed) are no longer his, and an issue naming the old user read in that
+    run is not granted to him. An issue that names the new account, when read, is his again; two later syncs keep it.
+    Everyone else keeps what they read."""
+    by_key = await _sync_browse_project(world, [{"type": "reporter"}])
+    assert not await _mismatches(world, _browse_readers(), by_key)
+    connector, processor, connector_id = world["connector"], world["processor"], world["connector_id"]
+    new_dave = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="JIRAUSER10900",
+                       org_id=world["org_id"], email=_email("dave", world["run"]), full_name="dave", is_active=True)
+    listed = [*(u for u in _users(world) if u.source_user_id != PEOPLE["dave"]), new_dave]
+
+    connector._stored_app_users = await processor.get_all_app_users(connector_id)
+    # The user list was cut short: it showed the new account, not the old one.
+    connector._user_read_unfinished = True
+    connector._seen_user_keys = connector._listed_user_keys = {u.source_user_id for u in listed}
+    await connector._link_app_users(listed)  # what a sync and a link pass between syncs both do
+    readers = {key: who - {"dave"} for key, who in _browse_readers().items()}
+    assert not await _mismatches(world, readers, by_key)
+    await _write(world, [_reporter("PROJ-21", "2024-06-16T12:00:00.000+0000", PEOPLE["dave"], "dave")], users=listed)
+    assert not await _mismatches(world, readers, by_key), "an issue naming the old user grants nothing to the address"
+    connector._user_read_unfinished = False
+    linked = {u.source_user_id for u in await processor.get_all_app_users(connector_id) if u.email == new_dave.email}
+    assert linked == {"JIRAUSER10900"}, "the user stays linked through the new account"
+
+    await _write(world, [_reporter("PROJ-21", "2024-06-17T10:00:00.000+0000", "JIRAUSER10900", "dave2")], users=listed)
+    readers["PROJ-21"] = readers["PROJ-21"] | {"dave"}
+    assert not await _mismatches(world, readers, by_key)
+
+    # Later syncs: Jira still shows the old user deactivated, but the stored link names the new one now, so nothing is
+    # taken from the new account's own grants.
+    connector._licensed_keys = {u.source_user_id for u in listed}
+    connector._seen_user_keys = connector._listed_user_keys | {PEOPLE["dave"]}
+    for _ in range(2):
+        connector._stored_app_users = await processor.get_all_app_users(connector_id)
+        await connector._withdraw_ineligible_app_users(listed)
+        await connector._link_app_users(listed)
+        assert not await _mismatches(world, readers, by_key)
+
+
+async def _add_dave_twin(world: dict[str, Any]) -> None:
+    """A second PipesHub user whose address is dave's in other case, linked to its own Jira user."""
+    graph, org_id, run = world["graph"], world["org_id"], world["run"]
+    now = get_epoch_timestamp_in_ms()
+    twin_key = f"{run}-dave-twin"
+    world["user_keys"].append(twin_key)
+    assert await graph.batch_upsert_nodes(
+        [{"id": twin_key, "userId": f"user-{run}-dave-twin", "orgId": org_id, "email": _email("dave", run).upper(),
+          "fullName": "dave twin", "isActive": True, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+        collection=CollectionNames.USERS.value)
+    assert await graph.batch_create_edges(
+        [{"from_id": twin_key, "from_collection": CollectionNames.USERS.value, "to_id": org_id,
+          "to_collection": CollectionNames.ORGS.value, "entityType": "ORGANIZATION",
+          "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.BELONGS_TO.value)
+    assert await graph.batch_create_edges(
+        [{"from_id": twin_key, "from_collection": CollectionNames.USERS.value, "to_id": world["connector_id"],
+          "to_collection": CollectionNames.APPS.value, "sourceUserId": "dave-twin-key", "syncState": "NOT_STARTED",
+          "lastSyncUpdate": now, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+        collection=CollectionNames.USER_APP_RELATION.value)
+
+
+@pytest.mark.parametrize("cut_short", [False, True], ids=["read_in_full", "read_cut_short"])
+async def test_an_address_two_users_share_loses_only_the_replaced_users_grants(world: dict[str, Any], cut_short: bool) -> None:
+    """Two PipesHub users share dave's address (it differs only in case), each linked to its own Jira user, and dave's
+    user is replaced: JIRAUSER10900 and dave-twin-key are listed with the address. Jira shows the reporter rights of
+    PROJ-21, PROJ-23 and PROJ-24 to neither of them, so the grants written for the replaced user go, once. Grants written
+    for the two live users are kept, nobody else's access changes, and later passes with the real ``on_new_app_users``
+    remove and write nothing."""
+    by_key = await _sync_browse_project(world, [{"type": "reporter"}])
+    processor, connector = world["processor"], world["connector"]
+    org_id, connector_id, run = world["org_id"], world["connector_id"], world["run"]
+    await _add_dave_twin(world)
+    world["user_ids"]["dave-twin"] = f"user-{run}-dave-twin"
+    ids = list(by_key.values())
+
+    async def reads() -> dict[str, set[str]]:
+        return {name: set(await world["graph"].filter_accessible_record_ids(ids, uid, org_id))
+                for name, uid in world["user_ids"].items()}
+
+    before = await reads()
+    # A grant naming the address goes to whichever of the two users the store resolves it to.
+    assert any(by_key["PROJ-21"] in before[name] for name in ("dave", "dave-twin"))
+    replaced = {by_key[k] for k in ("PROJ-21", "PROJ-23", "PROJ-24")}
+
+    linked = {u.id for u in await processor.get_all_app_users(connector_id)}
+    twin = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="dave-twin-key", org_id=org_id,
+                   email=_email("dave", run), full_name="dave twin", is_active=True)
+    new_dave = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="JIRAUSER10900",
+                       org_id=org_id, email=_email("dave", run), full_name="dave", is_active=True)
+    listed = [*(u for u in _users(world) if u.source_user_id != PEOPLE["dave"]), new_dave, twin]
+    removed: list[str] = []
+    node_removed: list[str] = []
+    remove = processor.remove_user_access_to_connector
+
+    async def spy(c: str, email: str, **kw: Any) -> int:  # noqa: ANN401
+        removed.append(email.lower())
+        return await remove(c, email, **kw)
+
+    processor.remove_user_access_to_connector = AsyncMock(side_effect=spy)
+    processor.remove_user_node_access_to_connector = AsyncMock(side_effect=lambda _c, node: node_removed.append(node) or 0)
+    connector._user_read_unfinished = cut_short
+
+    async def link_pass() -> None:
+        stored = await processor.get_all_app_users(connector_id)
+        connector._stored_app_users = list(stored)
+        await connector._link_app_users(listed)
+        assert connector._stored_app_users == stored
+        assert linked <= {u.id for u in await processor.get_all_app_users(connector_id)}, "a linked user lost the link"
+
+    await link_pass()
+    assert removed == [_email("dave", run)], "the replaced user's address changed hands"
+    after = await reads()
+    assert after == {**before, **{n: before[n] - replaced for n in ("dave", "dave-twin")}}, "only the replaced user's grants went"
+
+    # Grants written for the two live users afterwards are kept.
+    await _write(world, [_reporter("PROJ-22", "2024-06-17T10:00:00.000+0000", "JIRAUSER10900", "dave"),
+                         _reporter("PROJ-21", "2024-06-17T10:00:00.000+0000", "dave-twin-key", "dave twin")], users=listed)
+    written = await reads()
+    new = {by_key["PROJ-21"], by_key["PROJ-22"]}
+    assert new <= written["dave"] | written["dave-twin"], "grants written for the live users are read"
+    # The rewritten issues name new reporters; everything else stays as it was, dave-twin's grants too.
+    assert {n: s - new for n, s in written.items()} == {n: s - new for n, s in after.items()}, "nobody's other grants changed"
+
+    for _ in range(2):
+        await link_pass()
+    assert removed == [_email("dave", run)] and node_removed == [], "a repeat pass removes nothing"
+    assert await reads() == written, "a repeat pass changes no grant"
+
+
+async def test_a_user_already_linked_elsewhere_that_takes_an_address_reads_its_issues_there_once_reread(
+    world: dict[str, Any],
+) -> None:
+    """dave's user is deactivated and carol's user, linked at carol's address, now shows dave's address. carol's user is
+    not newly listed, yet an unchanged issue naming it (as assignee) granted carol's address: it is queued for reread
+    before dave's grants go, and once reread the user at dave's address reads it."""
+    by_key = await _sync_browse_project(world, [{"type": "assignee"}])
+    processor, connector = world["processor"], world["connector"]
+    org_id, connector_id, run = world["org_id"], world["connector_id"], world["run"]
+    issue = BROWSE_ISSUES["PROJ-21"][0]
+    task = {**issue, "fields": {**issue["fields"], "updated": "2024-06-16T10:00:00.000+0000",
+                                "assignee": {"key": PEOPLE["carol"], "name": "carol"}}}
+    await _write(world, [task])
+
+    moved = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id=PEOPLE["carol"], org_id=org_id,
+                    email=_email("dave", run), full_name="carol", is_active=True)
+    listed = [*(u for u in _users(world) if u.source_user_id not in {PEOPLE["dave"], PEOPLE["carol"]}), moved]
+    connector._stored_app_users = await processor.get_all_app_users(connector_id)
+    await connector._link_app_users(listed)
+    assert PEOPLE["carol"] in connector._newly_listed_user_keys
+    saved = await connector.issues_sync_point.read_sync_point(PEOPLE_REREAD_KEY)
+    assert PEOPLE["carol"] in json.loads(saved["accounts"])
+
+    dave = world["user_ids"]["dave"]
+    assert not await world["graph"].filter_accessible_record_ids([by_key["PROJ-21"]], dave, org_id)
+    await _write(world, [task], again=True, users=listed)  # the reread of the unchanged issue naming carol's user
+    assert by_key["PROJ-21"] in await world["graph"].filter_accessible_record_ids([by_key["PROJ-21"]], dave, org_id)
+
+
+async def test_a_guest_whose_address_goes_to_a_new_account_loses_what_the_old_account_was_granted(
+    world: dict[str, Any],
+) -> None:
+    """gina was written as a guest (no org membership, so not among the stored org members) and reads PROJ-21 only as
+    its reporter. Her address goes to a new user: PROJ-21 is no longer hers, and her stored link names the new key."""
+    by_key = await _sync_browse_project(world, [{"type": "reporter"}])
+    processor, connector, graph = world["processor"], world["connector"], world["graph"]
+    org_id, connector_id, run = world["org_id"], world["connector_id"], world["run"]
+    gina = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="JIRAUSER20001", org_id=org_id,
+                   email=_email("gina", run), full_name="gina", is_active=True, is_guest=True)
+    await processor.on_new_app_users([gina])
+    node = await graph.get_user_by_email(gina.email, org_id=org_id)
+    world["user_keys"].append(node.id)
+    assert gina.email not in {u.email for u in await processor.get_all_app_users(connector_id)}, "a guest is no org member"
+    await _write(world, [_reporter("PROJ-21", "2024-06-16T10:00:00.000+0000", "JIRAUSER20001", "gina")],
+                 users=[*_users(world), gina])
+    assert by_key["PROJ-21"] in await graph.filter_accessible_record_ids([by_key["PROJ-21"]], "JIRAUSER20001", org_id)
+
+    new_gina = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="JIRAUSER20900",
+                       org_id=org_id, email=gina.email, full_name="gina", is_active=True)
+    listed = [*_users(world), new_gina]
+    connector._stored_app_users = await processor.get_all_app_users(connector_id)
+    await connector._link_app_users(listed)
+
+    assert not await graph.filter_accessible_record_ids([by_key["PROJ-21"]], "JIRAUSER20001", org_id)
+    links = {link.id: link.source_user_id for link in await processor.get_app_user_links(connector_id)}
+    assert links[node.id] == "JIRAUSER20900"

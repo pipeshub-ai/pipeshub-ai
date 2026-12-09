@@ -1169,7 +1169,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 jira_users = await self._eligible_users(jira_users)
                 self._newly_listed_user_keys = await self._note_newly_listed(jira_users)
                 if jira_users:
-                    await self.data_entities_processor.on_new_app_users(jira_users)
+                    await self._link_app_users(jira_users)
                     self.logger.info(f"👥 Synced {len(jira_users)} Jira users")
                 await self._withdraw_unlisted_app_users(jira_users)
             await self.register_authenticated_source_user(
@@ -1715,7 +1715,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             # Linked here, they are no longer new to the next sync: its re-read of their issues is saved first.
             await self._note_newly_listed(jira_users)
             if jira_users:
-                await self.data_entities_processor.on_new_app_users(jira_users)
+                await self._link_app_users(jira_users)
             await self._sync_user_groups(jira_users)
 
     async def _fetch_users(self) -> list[AppUser]:
@@ -2383,6 +2383,48 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 return None
             keys.update(members)
         return keys
+
+    async def _link_app_users(self, jira_users: list[AppUser]) -> None:
+        """Link the listed accounts. An address whose one stored link names another account than the one account
+        listed with it was given to a new user: Jira does not keep emails unique
+        (https://support.atlassian.com/jira/kb/having-two-users-with-the-same-email-address-can-cause-email-problems-jraserver-9182/),
+        a user named on issues is deactivated rather than deleted
+        (https://confluence.atlassian.com/adminjiraserver/create-edit-or-remove-a-user-938847025.html), and a new user
+        gets a new key (https://confluence.atlassian.com/jirasoftware/jira-software-8-4-x-upgrade-notes-1044101987.html).
+        That user's grants were written for the old account, and an issue naming it is not read again when nothing on
+        it changes, so they go first, by the user's node, and the old account stops counting as linked this run (on a
+        user list not read in full, ``_linked_not_read`` would resolve an issue naming it to the address). A failed
+        removal raises before anything is linked, and the next pass finds the old link and tries again. The link itself
+        is written by ``on_new_app_users`` as before. Groups, roles and projects are written again after this, and
+        issues naming the new account are read again because it is newly listed (``_note_newly_listed``)."""
+        listed: dict[str, list[AppUser]] = defaultdict(list)
+        for user in jira_users:
+            if user.email and user.source_user_id:
+                listed[user.email.lower()].append(user)
+        # Guests too: ``_stored_app_users`` lists org members only, and a link of a user with no org membership
+        # (written as a guest by another connector) changes hands the same way. A failed read raises.
+        links = await self.data_entities_processor.get_app_user_links(self.connector_id)
+        stored: dict[str, list[Any]] = defaultdict(list)
+        for link in links:
+            if link.email and link.source_user_id and link.id:
+                stored[link.email.lower()].append(link)
+        # shortcut: an address held by two accounts on either side is left as it was, since the email upsert cannot
+        # place two accounts on one address; revisit with links keyed by account.
+        changes = [
+            (stored[email][0], users[0]) for email, users in listed.items()
+            if len(users) == 1 and len(stored.get(email, [])) == 1 and stored[email][0].source_user_id != users[0].source_user_id
+        ]
+        replaced = [old for old, _new in changes]
+        # A new holder already linked at another address is not newly listed, yet its issues granted that address:
+        # queued for reread before anything is removed, so a pass that fails midway still reads them.
+        linked = {link.source_user_id for link in links}
+        if again := {new.source_user_id for _old, new in changes} & linked:
+            self._newly_listed_user_keys = await self._note_people_to_reread(again)
+        for old in replaced:
+            await self.data_entities_processor.remove_user_node_access_to_connector(self.connector_id, old.id)
+        gone = {old.source_user_id for old in replaced}
+        self._stored_app_users = [u for u in self._stored_app_users if u.source_user_id not in gone]
+        await self.data_entities_processor.on_new_app_users(jira_users)
 
     async def _withdraw_ineligible_app_users(self, jira_users: list[AppUser]) -> None:
         """Take the connector away from stored users without product access (deactivated ones

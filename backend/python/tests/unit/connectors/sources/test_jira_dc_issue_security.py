@@ -3,7 +3,8 @@
 import json
 import logging
 from collections.abc import AsyncIterator
-from unittest.mock import AsyncMock, MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
@@ -22,6 +23,7 @@ from app.connectors.sources.atlassian.jira_data_center.connector import (
 from app.connectors.sources.atlassian.jira_data_center_personal.connector import (
     JiraDataCenterPersonalConnector,
 )
+from app.exceptions.graph_db_exceptions import GraphQueryError
 from app.models.entities import AppUser, RecordType, TicketRecord
 from app.models.permission import EntityType, Permission, PermissionType
 
@@ -35,7 +37,11 @@ def _connector(cls=JiraDataCenterConnector) -> JiraDataCenterConnector:
     dep.get_record_by_external_id = AsyncMock(return_value=None)
     cs = MagicMock()
     cs.get_config = AsyncMock()
-    return cls(logging.getLogger("t"), dep, MagicMock(), cs, "c", "team", "u")
+    c = cls(logging.getLogger("t"), dep, MagicMock(), cs, "c", "team", "u")
+    # The store's links (guests included) are the stored users the test sets.
+    dep.get_app_user_links = AsyncMock(side_effect=lambda _cid: [
+        SimpleNamespace(id=u.id, source_user_id=u.source_user_id, email=u.email) for u in c._stored_app_users])
+    return c
 
 
 def _ticket(**overrides) -> TicketRecord:
@@ -424,6 +430,212 @@ class TestIssuesNamingNewAccounts:
             # Marked before the whole-project read that replaces the refused one, which may fail too.
             connector._update_project_sync_checkpoint.assert_awaited_once_with("P", browse_holders="?")
         assert clauses == ['(assignee in ("carol") OR cf[20000] in ("carol"))']
+
+
+def _linked(key: str, email: str, node: str | None = None) -> AppUser:
+    return AppUser(app_name="JIRA DATA CENTER", connector_id="c", source_user_id=key, org_id="org", email=email,
+                   full_name=key, is_active=True, **({"id": node} if node else {}))
+
+
+class TestAnAddressGivenToANewAccount:
+    """A user deactivated and a new user created with the same address (a new key): the user's grants written for the
+    old account go, by the user's node, before the link names the new one. An address two accounts hold on either side
+    is left as it was."""
+
+    @staticmethod
+    def _linking(stored: list[AppUser]) -> tuple[JiraDataCenterConnector, MagicMock]:
+        c = _connector()
+        calls = MagicMock()
+        calls.attach_mock(AsyncMock(return_value=3), "remove")
+        calls.attach_mock(AsyncMock(), "link")
+        c.data_entities_processor.remove_user_node_access_to_connector = calls.remove
+        c.data_entities_processor.on_new_app_users = calls.link
+        c._stored_app_users = stored
+        return c, calls
+
+    async def test_the_old_accounts_grants_go_by_node_before_the_new_account_is_linked(self) -> None:
+        near = [_linked(e, e, f"node-{e}") for e in ("dd@x.com", "d@x.co", "d@y.com")]
+        c, calls = self._linking([_linked("JIRAUSER10001", "D@x.com", "node-old"), *near])
+        listed = [_linked("JIRAUSER10900", "d@x.com"), *near]
+
+        await c._link_app_users(listed)
+
+        assert calls.mock_calls == [call.remove("c", "node-old"), call.link(listed)]
+        assert c._stored_app_users == near, "the old account no longer counts as linked this run"
+
+    async def test_a_guest_link_given_to_a_new_account_loses_the_old_accounts_grants(self) -> None:
+        """A user with no org membership (a guest another connector wrote) is not among the stored org members, but
+        their link changes hands the same way: it is read from the store's links, guests included."""
+        member = _linked("m-key", "m@x.com", "node-m")
+        c, calls = self._linking([member])
+        c.data_entities_processor.get_app_user_links = AsyncMock(return_value=[
+            SimpleNamespace(id="node-m", source_user_id="m-key", email="m@x.com"),
+            SimpleNamespace(id="node-guest", source_user_id="JIRAUSER10001", email="g@x.com"),
+        ])
+        listed = [member, _linked("JIRAUSER10900", "g@x.com")]
+
+        await c._link_app_users(listed)
+
+        assert calls.mock_calls == [call.remove("c", "node-guest"), call.link(listed)]
+        assert c._stored_app_users == [member]
+
+    async def test_the_link_pass_between_syncs_strips_before_it_links(self) -> None:
+        """The link pass reads the stored links itself, so an instance that ran no sync still strips first."""
+        old, new = _linked("JIRAUSER10001", "d@x.com", "node-old"), _linked("JIRAUSER10900", "d@x.com")
+        c, calls = self._linking([])
+        c.data_source = MagicMock()
+        c._read_server_version = AsyncMock()
+
+        async def fetch() -> list[AppUser]:
+            c._stored_app_users = [old]  # what _fetch_users reads from the store
+            return [new]
+
+        c._fetch_users = fetch
+        c._eligible_users = AsyncMock(side_effect=lambda users: users)
+        c._note_newly_listed = AsyncMock(return_value=set())
+        c._sync_user_groups = AsyncMock()
+
+        await c._link_users_and_groups()
+
+        assert calls.mock_calls == [call.remove("c", "node-old"), call.link([new])]
+
+    async def test_a_replaced_account_is_not_resolved_on_a_user_list_cut_short(self) -> None:
+        """A cut-short list shows the new account and not the old one: the old account must not count as a linked
+        account the list did not show, or an issue naming it would be granted to the address."""
+        old, other = _linked("JIRAUSER10001", "d@x.com", "node-old"), _linked("o-key", "o@x.com", "node-o")
+        new = _linked("JIRAUSER10900", "d@x.com")
+        c, _calls = self._linking([old, other])
+        c._user_read_unfinished = True
+        c._seen_user_keys = c._listed_user_keys = {"JIRAUSER10900"}
+
+        await c._link_app_users([new])
+
+        assert "JIRAUSER10001" not in c._grant_directory({"JIRAUSER10900": new})
+        assert c._linked_not_read() == [other], "an account the list merely did not show keeps its state"
+        grant = Permission(entity_type=EntityType.USER, external_id="JIRAUSER10001", type=PermissionType.READ)
+        assert c._directory_grants([grant], {"JIRAUSER10900": new}) == []
+
+    @pytest.mark.parametrize("cut_short", [False, True], ids=["read_in_full", "read_cut_short"])
+    @pytest.mark.parametrize(("stored_keys", "listed_keys"), [
+        (["a", "b"], ["a", "b"]),          # two accounts, both linked and listed
+        (["b"], ["a", "b"]),               # one stored, two listed
+        (["old", "b"], ["new", "b"]),      # two stored, two listed, one of them replaced
+        (["old", "b"], ["b"]),             # two stored, one listed
+        (["old"], ["new", "b"]),           # one stored, two listed, neither the stored one
+    ])
+    async def test_an_address_held_by_two_accounts_is_left_as_it_was(
+        self, stored_keys: list[str], listed_keys: list[str], cut_short: bool,
+    ) -> None:
+        """Jira does not keep emails unique, and the email upsert cannot place two accounts on one address: such an
+        address removes nothing and every stored account keeps counting as linked, over several passes."""
+        stored = [_linked(k, "d@x.com", f"node-{k}") for k in stored_keys]
+        c, calls = self._linking(list(stored))
+        c._user_read_unfinished = cut_short
+        listed = [_linked(k, "d@x.com") for k in listed_keys]
+
+        for _ in range(3):
+            c._stored_app_users = list(stored)
+            await c._link_app_users(listed)
+            assert c._stored_app_users == stored
+
+        calls.remove.assert_not_awaited()
+        assert calls.link.await_count == 3
+
+    @staticmethod
+    def _queue(c: JiraDataCenterConnector, calls: MagicMock, saved: dict | None = None) -> None:
+        calls.attach_mock(AsyncMock(return_value=saved or {}), "read")
+        calls.attach_mock(AsyncMock(), "save")
+        c.issues_sync_point = MagicMock(read_sync_point=calls.read, update_sync_point=calls.save)
+
+    async def test_a_new_holder_already_linked_elsewhere_is_queued_for_reread_before_the_strip(self) -> None:
+        """B, linked at another address, now holds A's address: B is not newly listed, yet issues naming B granted the
+        old address. B is queued for reread, saved before any grant is removed, and the queue already pending stays."""
+        a, b_before = _linked("A", "x@x.com", "node-x"), _linked("B", "y@x.com", "node-y")
+        b_now = _linked("B", "x@x.com")
+        c, calls = self._linking([a, b_before])
+        self._queue(c, calls, {"accounts": json.dumps(["N"]), "generation": 4, "base": 0})
+
+        await c._link_app_users([b_now])
+
+        names = [m[0] for m in calls.mock_calls]
+        assert names.index("save") < names.index("remove") < names.index("link")
+        calls.save.assert_awaited_once_with("people_reread", {"accounts": json.dumps(["B", "N"]), "generation": 5, "base": 0})
+        assert c._newly_listed_user_keys == {"B", "N"}
+        calls.remove.assert_awaited_once_with("c", "node-x")
+
+    async def test_a_failed_strip_leaves_the_new_holder_queued(self) -> None:
+        a, b_before, b_now = _linked("A", "x@x.com", "node-x"), _linked("B", "y@x.com", "node-y"), _linked("B", "x@x.com")
+        c, calls = self._linking([a, b_before])
+        self._queue(c, calls)
+        calls.remove.side_effect = GraphQueryError("graph down")
+
+        with pytest.raises(GraphQueryError):
+            await c._link_app_users([b_now])
+
+        calls.save.assert_awaited_once_with("people_reread", {"accounts": json.dumps(["B"]), "generation": 1, "base": 0})
+        calls.link.assert_not_awaited()
+
+    async def test_a_new_account_is_not_queued_twice(self) -> None:
+        """A new holder never linked is queued by ``_note_newly_listed`` already: no second admission."""
+        c, calls = self._linking([_linked("A", "x@x.com", "node-x")])
+        self._queue(c, calls)
+
+        await c._link_app_users([_linked("B", "x@x.com")])
+
+        calls.save.assert_not_awaited()
+        calls.remove.assert_awaited_once_with("c", "node-x")
+
+    async def test_the_link_pass_queues_a_new_holder_already_linked_elsewhere(self) -> None:
+        a, b_before, b_now = _linked("A", "x@x.com", "node-x"), _linked("B", "y@x.com", "node-y"), _linked("B", "x@x.com")
+        c, calls = self._linking([])
+        self._queue(c, calls)
+        c.data_source = MagicMock()
+        c._read_server_version = AsyncMock()
+
+        async def fetch() -> list[AppUser]:
+            c._stored_app_users = [a, b_before]
+            return [b_now]
+
+        c._fetch_users = fetch
+        c._eligible_users = AsyncMock(side_effect=lambda users: users)
+        c._note_newly_listed = AsyncMock(return_value=set())  # B is linked already: not newly listed
+        c._sync_user_groups = AsyncMock()
+
+        await c._link_users_and_groups()
+
+        assert [m[0] for m in calls.mock_calls if m[0] != "read"] == ["save", "remove", "link"]
+        calls.save.assert_awaited_once_with("people_reread", {"accounts": json.dumps(["B"]), "generation": 1, "base": 0})
+
+    async def test_a_failed_removal_leaves_the_old_link_so_the_next_pass_tries_again(self) -> None:
+        old, new = _linked("JIRAUSER10001", "d@x.com", "node-old"), _linked("JIRAUSER10900", "d@x.com")
+        c, calls = self._linking([old])
+        calls.remove.side_effect = GraphQueryError("graph down")
+
+        with pytest.raises(GraphQueryError):
+            await c._link_app_users([new])
+        calls.link.assert_not_awaited()  # the stored link still names the old account
+
+        calls.remove.side_effect = None
+        c._stored_app_users = [old]  # read again by the next pass
+        await c._link_app_users([new])
+        calls.remove.assert_awaited_with("c", "node-old")
+        calls.link.assert_awaited_once_with([new])
+
+    async def test_a_later_pass_takes_nothing_once_the_link_names_the_new_account(self) -> None:
+        """Jira still shows the old user deactivated, but the stored link names the new one: nothing is removed."""
+        new = _linked("JIRAUSER10900", "d@x.com", "node-d")
+        c, calls = self._linking([new])
+        c.data_entities_processor.withdraw_app_user_access = AsyncMock()
+        c._licensed_keys = {"JIRAUSER10900"}
+        c._listed_user_keys = {"JIRAUSER10900"}
+        c._seen_user_keys = {"JIRAUSER10900", "JIRAUSER10001"}
+
+        for _ in range(2):
+            await c._withdraw_ineligible_app_users([new])
+            await c._link_app_users([new])
+
+        calls.remove.assert_not_awaited()
+        c.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
 
 
 class TestWithdrawnAccounts:
