@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Never
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -558,10 +559,9 @@ def test_bedrock_embedding_model_passes_endpoint_url_to_the_client() -> None:
     with patch.object(aimodels, "_create_bedrock_client", return_value=MagicMock()) as made, patch(
         "langchain_aws.BedrockEmbeddings", MagicMock()
     ):
-        try:
+        # Only the client the factory asked for matters here, not what the mocked SDK does next.
+        with contextlib.suppress(Exception):
             aimodels.get_embedding_model("bedrock", config, "cohere.embed-multilingual-v3")
-        except Exception:  # noqa: BLE001 - only the client the factory asked for matters here
-            pass
     assert made.call_args.args[0]["endpoint_url"] == _VPCE
 
 
