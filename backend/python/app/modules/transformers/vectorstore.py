@@ -3590,7 +3590,8 @@ class VectorStore(Transformer):
                 admitted = await embed_admission.begin_attempt(
                     limiter, texts, dims=batch.dimension, extra_bytes=extra_bytes, slept_s=slept_s, progress=progress,
                 )
-                slept_s += admitted.paused_s  # the provider's pause this admission waited out is spent from the call's allowance
+                if admitted is not None:  # the provider's pause this admission waited out is spent from the call's allowance
+                    slept_s += admitted.paused_s
             attempt_ok = False
             try:
                 vectors = await self._embed_once(
