@@ -135,6 +135,17 @@ class TestTransport:
         assert not any(isinstance(e, TextDeltaEvent) for e in events)
         assert events[-1].response.stop_reason == StopReason.TOOL_USE
 
+    @pytest.mark.parametrize("template", [
+        '{"type": "function", "name": "knowledgegraph__search", "arguments": {"query": "%s"}}',  # type first
+        'knowledgegraph__search (query="%s")',  # a space before the arguments
+    ])
+    async def test_a_long_call_in_any_accepted_form_is_still_withheld(self, template: str) -> None:
+        from app.agents.agent_loop.text_tool_calls import _HOLD_MAX_CHARS
+
+        events = await _stream(template % ("snapshots " * (_HOLD_MAX_CHARS // 10 + 5)).strip())
+        assert not any(isinstance(e, TextDeltaEvent) for e in events)
+        assert events[-1].response.stop_reason == StopReason.TOOL_USE
+
     async def test_an_answer_opening_with_a_code_block_streams_past_the_hold_limit(self) -> None:
         from app.agents.agent_loop.text_tool_calls import _HOLD_MAX_CHARS
 
@@ -151,6 +162,7 @@ class TestTransport:
         ("```\nsnapshot_interval = 14\n", True),  # an answer that opened with a code block
         ("```\nCall knowledgegraph__search with the term to find it.\n", True),  # a sample naming a tool
         ('{"name": "knowledgegraph__search", "argu', False),  # a call cut off: never answer text
+        ('```json\n{"name": "nightly snapshots", "interval_days": 14,', True),  # JSON that names no tool
         ('```json\n{"name": "knowledgegraph__se', False),  # a fenced call cut off
     ])
     async def test_held_text_on_a_failed_reply_is_released_only_when_it_is_no_call(

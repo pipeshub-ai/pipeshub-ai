@@ -53,7 +53,6 @@ _GEMMA_QUOTE: Final = '<|"|>'
 # What a reply that may be a call starts with; others stream as they come.
 _MAYBE_CALL_STARTS: Final = ("{", "```", "<tool_call", "<|tool_call", "call:")
 _HOLD_MAX_CHARS: Final = 4_000
-_JSON_DECIDES_AT: Final = 12
 _FENCE_OPEN_RE: Final = re.compile(r"^```[\w-]*[ \t]*\n?")
 _RECORD_ID_ARGS: Final = ("record_ids", "record_id")
 _JSON_TYPES: Final = {
@@ -196,7 +195,9 @@ def admit(
 
 
 _CALL_OPENERS: Final = ("<tool_call", "<|tool_call", "call:")
-_JSON_CALL_RE: Final = re.compile(r'\{\s*"(?:name|tool|function)"\s*:')
+_JSON_TOOL_KEY_RE: Final = re.compile(r'"(?:name|tool|function)"\s*:\s*"([^"]*)(")?')
+_JSON_KEY_RE: Final = re.compile(r'"([^"\\]*)"\s*:')
+_ENVELOPE_KEYS: Final = frozenset({"name", "tool", "function", "arguments", "parameters", "args", "type", "id"})
 
 
 def _call_shaped(text: str, tools: list[ToolSchema] | None) -> bool:
@@ -206,10 +207,18 @@ def _call_shaped(text: str, tools: list[ToolSchema] | None) -> bool:
     body = _FENCE_OPEN_RE.sub("", text, count=1).lstrip()
     if body.startswith(_CALL_OPENERS):
         return True
+    names = [t.name for t in tools or ()]
     if body.startswith("{"):
-        # Too short to tell is still a possible call.
-        return len(body) < _JSON_DECIDES_AT or bool(_JSON_CALL_RE.match(body))
-    return any(body.startswith(t.name) and body[len(t.name):len(t.name) + 1] in ("", "(", "{") for t in tools or ())
+        # The envelope `_json_call` accepts, in any key order: its tool key names an offered tool (or, cut short,
+        # the start of one). With no tool key yet, a call only while every key so far is the envelope's.
+        named = _JSON_TOOL_KEY_RE.search(body)
+        if named:
+            value, closed = named.group(1), bool(named.group(2))
+            return value in names if closed else any(name.startswith(value) for name in names)
+        return all(key in _ENVELOPE_KEYS for key in _JSON_KEY_RE.findall(body))
+    return any(
+        body.startswith(name) and body[len(name):].lstrip()[:1] in ("", "(", "{") for name in names
+    )
 
 
 class TextToolCallTransport(LLMTransport):
