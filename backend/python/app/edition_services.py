@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from app.connectors.core.registry.oauth_config_registry import (  # noqa: F401
         get_oauth_config_registry,
     )
+    from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider  # noqa: F401
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider  # noqa: F401
     from app.services.graph_db.postgres.provider import PostgresGraphProvider  # noqa: F401
     from app.services.janitor.settings import RetentionSettings
@@ -89,6 +90,7 @@ _LAZY_SERVICES = {
     "ToolsetTokenRefreshService": "app.connectors.core.base.token_service.toolset_token_refresh_service",
     "MCPTokenRefreshService": "app.connectors.core.base.token_service.mcp_token_refresh_service",
     "get_oauth_config_registry": "app.connectors.core.registry.oauth_config_registry",
+    "ArangoHTTPProvider": "app.services.graph_db.arango.arango_http_provider",
     "Neo4jProvider": "app.services.graph_db.neo4j.neo4j_provider",
     "PostgresGraphProvider": "app.services.graph_db.postgres.provider",
 }
