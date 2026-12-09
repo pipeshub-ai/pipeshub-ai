@@ -2670,16 +2670,16 @@
       },
       "seeWhatsInEnterprise": "Ver qué incluye Enterprise",
       "sidebarCard": {
-        "title": "Pro y Enterprise",
+        "title": "Business y Enterprise",
         "body": "Sincronización de permisos, inicio de sesión SAML, multiinquilino, registros de auditoría y más.",
         "action": "Ver planes",
         "dismiss": "Ocultar la tarjeta de planes",
-        "bodyPro": "Tienes Pro. Enterprise Edition añade multiinquilino, aprovisionamiento SCIM, registros de auditoría y más."
+        "bodyPro": "Tienes Business. Enterprise Edition añade multiinquilino, aprovisionamiento SCIM, registros de auditoría y más."
       },
       "overview": {
         "currentEdition": "Tu plan: {{plan}}",
         "title": "Planes",
-        "subtitle": "Community Edition es gratuita. Pro añade la sincronización de permisos y el inicio de sesión SAML, y se compra en línea. Enterprise Edition añade el resto de esta página y la configura nuestro equipo contigo.",
+        "subtitle": "Community Edition es gratuita. Business añade la sincronización de permisos y el inicio de sesión SAML, y se compra en línea. Enterprise Edition añade el resto de esta página y la configura nuestro equipo contigo.",
         "seePreview": "Vista previa",
         "seePreviewLabel": "Vista previa de {{name}}",
         "plans": {
@@ -2697,17 +2697,17 @@
             "current": "Tu plan actual"
           },
           "pro": {
-            "name": "Pro",
+            "name": "Business",
             "summary": "Para equipos cuya búsqueda debe respetar quién puede ver qué. Se compra en línea, con facturación mensual o anual.",
             "lead": "Todo lo de Community, y además:",
-            "buy": "Comprar Pro",
+            "buy": "Comprar Business",
             "manage": "Gestionar la licencia",
             "current": "Tu plan actual"
           },
           "enterprise": {
             "name": "Enterprise Edition",
             "summary": "Para organizaciones grandes. Precio a consultar.",
-            "lead": "Todo lo de Pro, y además:",
+            "lead": "Todo lo de Business, y además:",
             "seeAll": "Ver todas las funciones"
           }
         },
@@ -2715,7 +2715,7 @@
           "title": "Comparar ediciones",
           "feature": "Función",
           "community": "Community",
-          "pro": "Pro",
+          "pro": "Business",
           "enterprise": "Enterprise",
           "pricing": "Precio a consultar",
           "proPricing": "Compra en línea",
@@ -2737,11 +2737,11 @@
             "answer": "Sí. Sigue siendo de código abierto y gratuita."
           },
           "proVsEnterprise": {
-            "question": "¿Qué diferencia hay entre Pro y Enterprise Edition?",
-            "answer": "Pro es una clave de licencia para esta instalación que compras en línea. Activa la sincronización de permisos y el inicio de sesión SAML. Enterprise Edition es una compilación aparte que nuestro equipo configura contigo: todo lo de Pro y, además, el resto de esta página."
+            "question": "¿Qué diferencia hay entre Business y Enterprise Edition?",
+            "answer": "Business es una clave de licencia para esta instalación que compras en línea. Activa la sincronización de permisos y el inicio de sesión SAML. Enterprise Edition es una compilación aparte que nuestro equipo configura contigo: todo lo de Business y, además, el resto de esta página."
           },
           "getPro": {
-            "question": "¿Cómo consigo Pro?",
+            "question": "¿Cómo consigo Business?",
             "answer": "En la página {{license}}: cómpralo con tarjeta, empieza una prueba gratuita de 14 días u obtén una clave de desarrollo gratuita para pruebas."
           },
           "preview": {
@@ -3864,8 +3864,8 @@
       },
       "edition": {
         "title": "Plan",
-        "description": "Código abierto y autoalojado. Pro añade la sincronización de permisos y el inicio de sesión SAML; Enterprise Edition añade multiinquilino, aprovisionamiento SCIM, registros de auditoría y más.",
-        "descriptionPro": "Pro incluye la sincronización de permisos y el inicio de sesión SAML; la página {{license}} muestra qué cubre la clave de esta instalación. Enterprise Edition añade multiinquilino, aprovisionamiento SCIM, registros de auditoría y más."
+        "description": "Código abierto y autoalojado. Business añade la sincronización de permisos y el inicio de sesión SAML; Enterprise Edition añade multiinquilino, aprovisionamiento SCIM, registros de auditoría y más.",
+        "descriptionPro": "Business incluye la sincronización de permisos y el inicio de sesión SAML; la página {{license}} muestra qué cubre la clave de esta instalación. Enterprise Edition añade multiinquilino, aprovisionamiento SCIM, registros de auditoría y más."
       }
     },
     "mcpAccess": {
@@ -6807,7 +6807,7 @@
     },
     "license": {
       "title": "Licencia",
-      "subtitle": "Instala la clave de licencia Pro de esta instalación y consulta qué incluye.",
+      "subtitle": "Instala la clave de licencia Business de esta instalación y consulta qué incluye.",
       "loadFailed": "No se pudo cargar el estado de la licencia. Actualiza la página para volver a intentarlo.",
       "upgradeGrace": "Esta instalación copia los accesos de sus orígenes, lo que requiere una clave de licencia. La sincronización de permisos seguirá activa hasta el {{date}}. Para mantenerla activa, instala una clave que incluya la sincronización de permisos y que siga en vigor en esa fecha.",
       "permissionSyncOff": "La sincronización de permisos está desactivada. Los conectores de toda la empresa que copian los accesos de su origen quedan limitados a la persona que los creó. No se ha eliminado nada: instala una clave que incluya la sincronización de permisos y el acceso de cada conector volverá cuando una sincronización completa lea todo su origen.",
@@ -6821,9 +6821,9 @@
         "none": "Sin clave de licencia"
       },
       "type": {
-        "trial": "Prueba de Pro",
-        "pro": "Pro",
-        "development": "Clave de desarrollo de Pro"
+        "trial": "Prueba de Business",
+        "pro": "Business",
+        "development": "Clave de desarrollo de Business"
       },
       "notForProduction": "No apta para producción",
       "unlimitedSeats": "Ilimitados",
@@ -6862,8 +6862,8 @@
       "keyLacksPermissionSync": "Esta clave no incluye la sincronización de permisos. Los conectores de toda la empresa que copian los accesos de su origen quedan limitados a la persona que los creó. No se ha eliminado nada: instala una clave que incluya la sincronización de permisos y el acceso de cada conector volverá cuando una sincronización completa lea todo su origen.",
       "needMoreTime": "¿Necesita más tiempo? Escriba a <mail>{{email}}</mail>.",
       "procurement": {
-        "trialTitle": "Prueba gratuita de Pro durante 14 días",
-        "trialDescription": "Prueba Pro, incluida la sincronización de permisos y el inicio de sesión SAML, para hasta 100 usuarios. Sin tarjeta. Te enviamos un código por correo para confirmar tu dirección.",
+        "trialTitle": "Prueba gratuita de Business durante 14 días",
+        "trialDescription": "Prueba Business, incluida la sincronización de permisos y el inicio de sesión SAML, para hasta 100 usuarios. Sin tarjeta. Te enviamos un código por correo para confirmar tu dirección.",
         "startTrial": "Iniciar prueba de 14 días",
         "emailLabel": "Correo electrónico del trabajo",
         "sendCode": "Enviar código",
@@ -6872,8 +6872,8 @@
         "verify": "Verificar e instalar",
         "cancel": "Cancelar",
         "trialInstalled": "Clave de prueba instalada",
-        "buyTitle": "Comprar Pro",
-        "buyDescription": "Pro activa la sincronización de permisos y el inicio de sesión SAML. Facturación mensual o anual con tarjeta, a través de Stripe. Primero te enviamos un código por correo para confirmar tu dirección. La clave se instala aquí cuando vuelves del pago y se renueva automáticamente mientras la suscripción esté activa.",
+        "buyTitle": "Comprar Business",
+        "buyDescription": "Business activa la sincronización de permisos y el inicio de sesión SAML. Facturación mensual o anual con tarjeta, a través de Stripe. Primero te enviamos un código por correo para confirmar tu dirección. La clave se instala aquí cuando vuelves del pago y se renueva automáticamente mientras la suscripción esté activa.",
         "buy": "Comprar",
         "seatsLabel": "Número de usuarios",
         "billingEmailLabel": "Correo para el recibo y la clave",
@@ -6887,7 +6887,7 @@
         "planAnnual": "Anual",
         "planMonthly": "Mensual",
         "continue": "Continuar",
-        "devTitle": "Clave de desarrollo de Pro gratuita",
+        "devTitle": "Clave de desarrollo de Business gratuita",
         "devDescription": "Para desarrollo y pruebas: hasta 10 usuarios durante un año, no apta para producción. Te enviamos un código por correo para confirmar tu dirección. Vuelve a obtenerla con la misma dirección para renovarla otro año.",
         "getDevKey": "Obtener una clave de desarrollo gratuita",
         "devInstalled": "Clave de desarrollo instalada",
@@ -6906,7 +6906,7 @@
         "manageSubscription": "Gestionar suscripción",
         "subscriptionLoadFailed": "No se pudo leer la suscripción. La clave de aquí sigue funcionando; inténtalo más tarde.",
         "errors": {
-          "domain_used": "Tu empresa ya tuvo una prueba. Compra Pro o contacta con PipesHub si necesitas más tiempo.",
+          "domain_used": "Tu empresa ya tuvo una prueba. Compra Business o contacta con PipesHub si necesitas más tiempo.",
           "email_used": "Esta dirección de correo ya ha tenido una prueba.",
           "install_used": "Esta instalación ya ha tenido una prueba.",
           "install_licensed": "Esta instalación ya tiene una clave de licencia, así que no puede iniciar una prueba.",

@@ -90,7 +90,7 @@ describe('License page: status', () => {
     );
     renderPage();
     expect(await screen.findByText('Active')).toBeTruthy();
-    expect(screen.getByText('Pro')).toBeTruthy();
+    expect(screen.getByText('Business')).toBeTruthy();
     expect(screen.getByText('25')).toBeTruthy();
     expect(screen.getByText('On')).toBeTruthy();
     expect(screen.queryByText('Not for production')).toBeNull();
@@ -107,7 +107,7 @@ describe('License page: status', () => {
     );
     renderPage();
     expect(await screen.findByText('Not for production')).toBeTruthy();
-    expect(screen.getByText('Pro development key')).toBeTruthy();
+    expect(screen.getByText('Business development key')).toBeTruthy();
     expect(screen.getByText('Unlimited')).toBeTruthy();
   });
 
@@ -227,7 +227,7 @@ describe('License page: a key dated ahead, and a key without permission sync', (
     renderPage();
     expect(await screen.findByText('Starts later')).toBeTruthy();
     expect(screen.getByText('Future Labs')).toBeTruthy();
-    expect(screen.getByText('Pro')).toBeTruthy();
+    expect(screen.getByText('Business')).toBeTruthy();
     expect(screen.getByText('40')).toBeTruthy();
     const starts = new Date(upcoming.startDate).toLocaleDateString('en-US', { dateStyle: 'medium' });
     expect(screen.getByText(`This key starts on ${starts}.`)).toBeTruthy();
