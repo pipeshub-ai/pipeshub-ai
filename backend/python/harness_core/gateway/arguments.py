@@ -13,10 +13,12 @@ the forgiven form; the tool still receives the arguments as sent.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import math
 import re
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, cast
 
@@ -32,7 +34,8 @@ from jsonschema import (
 )
 from jsonschema import exceptions as _exceptions
 from jsonschema.validators import validator_for
-from referencing import Registry, Resource
+from jsonschema_specifications import REGISTRY as SPECIFICATIONS
+from referencing import Resource
 from referencing.exceptions import Unresolvable
 from referencing.jsonschema import (
     DRAFT3,
@@ -44,8 +47,8 @@ from referencing.jsonschema import (
 )
 
 from harness_core.gateway.rust_patterns import (
+    PatternBudget,
     PatternUnreadable,
-    check_pattern,
     using,
     with_rust_patterns,
 )
@@ -294,43 +297,105 @@ _VALIDATORS_BY_SPECIFICATION: Final[dict[int, type]] = {
     id(DRAFT201909): Draft201909Validator,
     id(DRAFT202012): Draft202012Validator,
 }
-# Drafts that ignore every sibling of a `$ref`.
+# Drafts that ignore every sibling of a `$ref` (jsonschema's `ignore_ref_siblings`; pinned by a test).
 _REF_SIBLINGS_IGNORED: Final = frozenset({id(DRAFT3), id(DRAFT4), id(DRAFT6), id(DRAFT7)})
+# The deepest schema (counting every object and list level) and the deepest arguments for which a RecursionError is
+# put down to the schema and not to the caller.
+_MAX_SCHEMA_DEPTH: Final = 64
+_MAX_SHALLOW_ARGUMENTS: Final = 32
+_MAX_REPORTED: Final = 1024
+_reported: OrderedDict[str, None] = OrderedDict()
 
 
-def _unreadable_reference(root: object, resolver: object) -> str | None:
-    """Why a reference in the schema cannot be used, resolved as validation will resolve it, or ``None``.
+def _report_once(event: str, tool: str, reason: str) -> None:
+    """Log ``event`` once per tool and reason for the life of the process (bounded: the oldest are forgotten)."""
+    key = f"{event}:{tool}:{reason[:80]}"
+    if key in _reported:
+        return
+    _reported[key] = None
+    if len(_reported) > _MAX_REPORTED:
+        _reported.popitem(last=False)
+    _log.warning(event, extra={"tool_name": tool, "reason": reason[:80]})
+
+
+def _depth(node: object, limit: int) -> int:
+    """How deeply objects and lists nest in ``node``, counted without recursion and stopped just past ``limit``."""
+    deepest = 0
+    stack: list[tuple[object, int]] = [(node, 1)]
+    while stack:
+        current, level = stack.pop()
+        if isinstance(current, dict):
+            children: Iterable[object] = cast("dict[str, object]", current).values()
+        elif isinstance(current, list):
+            children = cast("list[object]", current)
+        else:
+            continue
+        deepest = max(deepest, level)
+        if deepest > limit:
+            return deepest
+        stack.extend((child, level + 1) for child in children if isinstance(child, dict | list))
+    return deepest
+
+
+def _draft_3_subschemas(contents: dict[str, Any]) -> list[dict[str, Any]]:
+    """What draft 3 reads as schemas outside the usual places: ``extends``, ``disallow`` and ``type``."""
+    found: list[dict[str, Any]] = []
+    for keyword in ("extends", "disallow", "type"):
+        value = contents.get(keyword)
+        found.extend(item for item in (value if isinstance(value, list) else [value]) if isinstance(item, dict))
+    return found
+
+
+def _unreadable_reference(root: object, resolver: object, patterns: PatternBudget | None = None) -> str | None:
+    """Why a reference or a pattern in the schema cannot be used, resolved as validation will resolve it, or ``None``.
 
     The walk is the library's: it visits the schema positions of each resource's own draft
-    (``Resource.subresources``), reads the keywords of that draft (not 2020-12's), rebases at each ``$id``/``id`` the
-    draft recognises, and follows every reference it resolves into what it points at, so a reference into
-    ``examples`` or ``$defs`` is checked too. A name that merely looks like a keyword (a property called ``$id``) is a
-    name, not a schema. A reference that cannot resolve, that points at something that is not a schema, or that
-    leads back to itself through references alone (``{"$ref": "#"}``) is named here, once, instead of failing a
-    call.
+    (``Resource.subresources``, and draft 3's ``extends``, ``disallow`` and ``type``), reads the keywords of that
+    draft (not 2020-12's), rebases at each ``$id``/``id`` the draft recognises, and follows every reference it resolves
+    into what it points at, so a reference into ``examples`` or ``$defs`` is checked too. A name that merely looks like
+    a keyword (a property called ``$id``) is a name, not a schema. A reference that cannot resolve, that points at
+    something that is not a schema, or that leads back to itself through references alone (``{"$ref": "#"}``, a
+    ``$dynamicRef`` or ``$recursiveRef`` loop) is named here, once, instead of failing a call. So is a ``$dynamicRef``
+    whose anchor name is defined in more than one place, because which one it reaches depends on the path a call
+    takes and a verdict that depends on the path (or on the order of the keys) is not one.
     """
     seen: set[tuple[int, str, int]] = set()
+    acyclic: set[tuple[int, str]] = set()
+    dynamic_anchors: dict[str, set[int]] = {}
+    dynamic_names: set[str] = set()
 
     def keywords_of(resource: Any) -> Any:  # noqa: ANN401
         return _VALIDATORS_BY_SPECIFICATION.get(id(resource._specification), Draft202012Validator).VALIDATORS
 
-    acyclic: set[tuple[int, str]] = set()
+    def next_target(contents: Any, keywords: Any) -> str | None:  # noqa: ANN401
+        for keyword in _REFERENCES:
+            target = contents.get(keyword)
+            if keyword in keywords and isinstance(target, str):
+                return target
+        if "$recursiveRef" in keywords and "$recursiveRef" in contents:
+            return "#"
+        return None
 
-    def cycles(contents: object, here: Any, keywords: Any) -> bool:  # noqa: ANN401
-        """Whether following ``$ref`` from ``contents`` comes back to a node it already passed. A chain that has been
-        followed to its end once is remembered, so a long run of references is read once, not once per link."""
+    def cycles(contents: object, here: Any, keywords: Any, known: tuple[str, Any] | None) -> bool:  # noqa: ANN401
+        """Whether following references from ``contents`` comes back to a node it already passed. A chain that has been
+        followed to its end once is remembered, so a long run of references is read once, not once per link; the
+        first link was resolved by the caller, who passes it in."""
         passed: dict[int, tuple[int, str]] = {}
-        while isinstance(contents, dict) and isinstance(contents.get("$ref"), str) and "$ref" in keywords:
+        while isinstance(contents, dict) and (target := next_target(contents, keywords)) is not None:
             mark = (id(contents), str(getattr(here, "_base_uri", "")))
             if mark in acyclic:
                 break
             if id(contents) in passed:
                 return True
             passed[id(contents)] = mark
-            try:
-                resolved = here.lookup(contents["$ref"])
-            except Unresolvable:
-                return False
+            if known is not None and known[0] == target:
+                resolved = known[1]
+            else:
+                try:
+                    resolved = here.lookup(target)
+                except Unresolvable:
+                    return False
+            known = None
             contents, here = resolved.contents, resolved.resolver
         acyclic.update(passed.values())
         return False
@@ -352,18 +417,23 @@ def _unreadable_reference(root: object, resolver: object) -> str | None:
             seen.add(mark)
             keywords = keywords_of(resource)
             legacy_ref = "$ref" in contents and id(resource._specification) in _REF_SIBLINGS_IGNORED
-            if not legacy_ref:
+            if not legacy_ref and patterns is not None:
                 # The patterns are read where the references are: in the schema positions of each resource, and
                 # in whatever a reference points at, so a pattern in `examples` that a `$ref` uses is checked and
                 # one in an annotation (`x-doc`) that nothing uses is not.
                 if "pattern" in keywords and isinstance(contents.get("pattern"), str) and (
-                    why := check_pattern(contents["pattern"])
+                    why := patterns.add(contents["pattern"])
                 ) is not None:
                     return why
                 if "patternProperties" in keywords and isinstance(contents.get("patternProperties"), dict):
                     for name in contents["patternProperties"]:
-                        if (why := check_pattern(name)) is not None:
+                        if (why := patterns.add(name)) is not None:
                             return why
+            anchor = contents.get("$dynamicAnchor")
+            # An identifier keyword, not a validation one, so it is not among the draft's `VALIDATORS`.
+            if id(resource._specification) == id(DRAFT202012) and isinstance(anchor, str):
+                dynamic_anchors.setdefault(anchor, set()).add(id(contents))
+            known: tuple[str, Any] | None = None
             for keyword in _REFERENCES:
                 target = contents.get(keyword)
                 if keyword not in keywords or not isinstance(target, str):
@@ -375,13 +445,17 @@ def _unreadable_reference(root: object, resolver: object) -> str | None:
                     return f"unresolvable reference {shown}"
                 if not isinstance(resolved.contents, dict | bool):
                     return f"reference {shown} points at something that is not a schema"
-                if cycles(contents, here, keywords):
-                    return f"reference {shown} leads back to itself"
+                if keyword == "$dynamicRef" and target.startswith("#") and "/" not in target:
+                    dynamic_names.add(target[1:])
+                if known is None:
+                    known = (target, resolved)
                 if isinstance(resolved.contents, dict):
                     pointed = Resource.from_contents(
                         resolved.contents, default_specification=resource._specification
                     )
                     pending.append((pointed, resolved.resolver))
+            if (known is not None or "$recursiveRef" in contents) and cycles(contents, here, keywords, known):
+                return f"reference {_shown_reference(next_target(contents, keywords) or '')} leads back to itself"
             subresources = list(resource.subresources())
             if "dependencies" in keywords and isinstance(contents.get("dependencies"), dict):
                 # The library yields these only when the first value is a schema; a mixed map has schemas after a list.
@@ -390,10 +464,18 @@ def _unreadable_reference(root: object, resolver: object) -> str | None:
                     for value in contents["dependencies"].values()
                     if isinstance(value, dict)
                 ]
-            if "$ref" in contents and id(resource._specification) in _REF_SIBLINGS_IGNORED:
+            if id(resource._specification) == id(DRAFT3):
+                subresources += [
+                    Resource.from_contents(value, default_specification=resource._specification)
+                    for value in _draft_3_subschemas(contents)
+                ]
+            if legacy_ref:
                 subresources = []
             # A draft-07 `dependencies` entry may be a list of names: not a schema, nothing to rebase or walk.
             pending.extend((sub, here.in_subresource(sub)) for sub in subresources if isinstance(sub.contents, dict))
+        for name in sorted(dynamic_names):
+            if len(dynamic_anchors.get(name, ())) > 1:
+                return f"dynamic reference #{name} depends on the path that reaches it"
         return None
 
     return walk(root, resolver)
@@ -404,13 +486,17 @@ class ArgumentCheck:
 
     A schema the validator cannot read at all (``SchemaError``) is not a reason to refuse the call: the tool's own
     checks still run behind the gateway. A schema whose references cannot be used (one that does not resolve, points
-    at something that is not a schema, or loops), or whose patterns no engine can read faithfully (too large for the
-    Rust engine, or not a regular expression) is different: it is decided here, once, and every call to that tool is
-    refused with the same error, so no call can choose to reach the broken branch and skip the rest of the check.
-    The same holds if the check itself fails, even on a schema nested too deeply to read: the schema is refused,
-    logged once, and the verdict is cached like any other. What only a call can show (a dynamic reference that fails
-    on one path) is refused for that call, and for every later call to the tool, so the outcome never depends on
-    which call came first.
+    at something that is not a schema, loops, or has a dynamic reference whose target depends on the path), or whose
+    patterns no engine can read faithfully (too large for the Rust engine, not a regular expression, or more large
+    patterns than the cache can hold) is different: it is decided here, once, and every call to that tool is refused
+    with the same error, so no call can choose to reach the broken branch and skip the rest of the check. The same
+    holds if the check itself fails, even on a schema nested too deeply to read (more than ``_MAX_SCHEMA_DEPTH``
+    levels, counted, not left to the stack): the schema is refused, logged once, and the verdict is cached like any
+    other. What only a call can show (a reference that points at something a path reaches, or a schema that loops
+    where the arguments are shallow) is refused for that call, and for every later call to the tool, so the outcome
+    never depends on which call came first. Arguments nested more than ``_MAX_SHALLOW_ARGUMENTS`` levels are refused
+    alone: a caller can send them to any tool and must not mark one broken. The first call to a tool resolves every
+    reference once (against a registry crawled once), so a schema with thousands of anchors pays for it then.
     """
 
     def __init__(self) -> None:
@@ -436,7 +522,7 @@ class ArgumentCheck:
             validator, why = None, "it could not be analysed"
         if why is not None:
             refusal = _unreadable(why)
-            _log.warning("gateway.schema_unreadable", extra={"tool_name": name, "reason": why[:80]})
+            _report_once("gateway.schema_unreadable", name, why)
         self._compiled[name] = (schema, validator, refusal)
         return validator, refusal
 
@@ -444,6 +530,8 @@ class ArgumentCheck:
     def _compile(schema: Mapping[str, JsonValue]) -> tuple[Validator | None, str | None]:
         """The validator for ``schema`` and, if the schema cannot be used, why not."""
         document = dict(schema)
+        if _depth(document, _MAX_SCHEMA_DEPTH) > _MAX_SCHEMA_DEPTH:
+            return None, "it is nested too deeply to be read"
         # `pattern` and `patternProperties` are matched with the engine pydantic uses (rust_patterns).
         cls = with_rust_patterns(validator_for(document, default=Draft202012Validator))
         try:
@@ -451,19 +539,26 @@ class ArgumentCheck:
             cls.check_schema(document, format_checker=_SCHEMA_FORMATS)
         except SchemaError:
             return None, None
-        # An empty registry: a remote `$ref` is never fetched (it would be an outbound request made on a
-        # sender's say-so, on the event loop), it is just a `$ref` that does not resolve.
-        candidate = cls(document, format_checker=FormatChecker(), registry=Registry())
+        # One registry, crawled once, shared by the walk and the validator: every lookup of an anchor would
+        # otherwise crawl the whole document again. It has no way to fetch anything, so a remote `$ref` (an
+        # outbound request on a sender's say-so, on the event loop) is just a `$ref` that does not resolve.
         root = Resource.from_contents(document, default_specification=DRAFT202012)
-        if (why := _unreadable_reference(root, cast("Any", candidate)._resolver)) is not None:
+        base = root.id() or ""
+        registry = SPECIFICATIONS.with_resource(base, root)
+        # The library cannot crawl every schema (a draft-07 `dependencies` list); lookups then crawl for themselves,
+        # as they always did, and the walk below says what it finds.
+        with contextlib.suppress(Exception):
+            registry = registry.crawl()
+        resolver = registry.resolver(base_uri=base)
+        candidate = cls(document, format_checker=FormatChecker(), _resolver=resolver)
+        if (why := _unreadable_reference(root, resolver, PatternBudget())) is not None:
             return None, why
         return candidate, None
 
     def _refuse(self, name: str, schema: Mapping[str, JsonValue], why: str) -> SchemaRefusal:
         """Remember that a call showed the schema cannot be read: every later call is refused too."""
         refusal = _unreadable(why)
-        if self._compiled.get(name, (None, None, None))[2] is None:
-            _log.warning("gateway.schema_unreadable", extra={"tool_name": name, "reason": why[:80]})
+        _report_once("gateway.schema_unreadable", name, why)
         self._compiled[name] = (schema, None, refusal)
         return refusal
 
@@ -488,18 +583,16 @@ class ArgumentCheck:
         except PatternUnreadable as error:
             return (self._refuse(name, schema, error.reason),)
         except RecursionError:
-            # Deeply nested arguments, or a schema that loops: this call cannot be checked, so it is refused. The
-            # tool is not marked broken, because a caller can send nested arguments to any tool.
+            if _depth(arguments, _MAX_SHALLOW_ARGUMENTS) <= _MAX_SHALLOW_ARGUMENTS:
+                # Shallow arguments cannot use up the stack: the schema loops or is too deep for this path.
+                return (self._refuse(name, schema, "it loops or nests too deeply on this path"),)
+            # Deeply nested arguments: this call cannot be checked, so it is refused. The tool is not marked
+            # broken, because a caller can send nested arguments to any tool.
             return (FieldError("", "is nested too deeply to be checked", "send a flatter structure"),)
         except (AttributeError, TypeError):
-            if name not in _reported_internal:
-                _reported_internal.add(name)
-                _log.warning("gateway.arguments_check_failed", extra={"tool_name": name})
+            _report_once("gateway.arguments_check_failed", name, "internal error")
             return (FieldError("", "could not be checked", "send the arguments again; if this repeats, tell an administrator"),)
         return tuple(sorted(found, key=lambda e: e.field)[:MAX_FIELD_ERRORS])
-
-
-_reported_internal: set[str] = set()
 
 
 def schema_refusal_text(tool: str, refusal: FieldError) -> str:

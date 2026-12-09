@@ -11,6 +11,7 @@ import inspect
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+import referencing.jsonschema as referencing_jsonschema
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from jsonschema import (
@@ -71,6 +72,16 @@ _PINNED = {
     "Validator.evolve": (
         Draft202012Validator.evolve,
         "954b12e7220fd537c80e000204016ab29182e5a95f5227e69b45bad5154fc291",
+    ),
+    # What the reference walk in arguments.py copies from the libraries: the drafts whose `$ref` ignores its siblings,
+    # and the heuristic by which a draft-07 `dependencies` map yields its schemas.
+    "_legacy_keywords.ignore_ref_siblings": (
+        _legacy_keywords.ignore_ref_siblings,
+        "e74683acd6f8b08241988392d9f1a2a5cb4027a69e59b00858ae5d2dd7089ddd",
+    ),
+    "referencing.jsonschema._subresources_of_with_crazy_items_dependencies": (
+        referencing_jsonschema._subresources_of_with_crazy_items_dependencies,
+        "c88611a5aba2272d77988ce6709c288fbecbaefa1010b0a42ad7fe66a6b0f5ec",
     ),
 }
 
