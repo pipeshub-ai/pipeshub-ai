@@ -31,6 +31,7 @@ from tests.support.index_world import (
     parse,
     record_of,
 )
+from tests.support.write_batch import write_batch
 
 log = logging.getLogger("record-end-epoch")
 
@@ -115,7 +116,7 @@ async def test_a_record_that_wrote_nothing_reads_no_epoch() -> None:
 
 async def test_the_record_summary_is_checked_against_the_epoch_it_was_written_under(store, monkeypatch) -> None:
     """The summary is written outside ``apply``: a reset during its write raises, so the stage writes it again."""
-    store._build_record_summary_document = MagicMock(return_value=MagicMock())
+    store._build_record_summary_document = MagicMock(return_value=MagicMock(page_content="the record's summary"))
     store._collection_with_model = AsyncMock(return_value=COLL)
     store.delete_blocks_by_ids = AsyncMock()
     store._bind_membership = AsyncMock(return_value=None)
@@ -146,7 +147,7 @@ async def test_the_batch_writer_notes_the_epoch_it_captures(store) -> None:
     log_, handle = _collector()
     try:
         doc = Document(page_content="alpha", metadata={"orgId": ORG, "virtualRecordId": VRID, "blockId": "b1"})
-        await store._embed_and_upsert_documents([doc], RID, COLL)  # no fence passed: it captures its own
+        await write_batch(store, [doc], RID, COLL)  # no fence passed: it captures its own
     finally:
         vs._POINTED.reset(handle)
     assert log_.tokens == {COLL: {await store._guard._pins.epochs.current(COLL)}}

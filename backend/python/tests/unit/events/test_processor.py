@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.modules.parsers.pdf.page_ocr import PdfPagesParsed
+
 from app.config.constants.ai_models import OCRProvider
 from app.config.constants.arangodb import (
     CollectionNames,
@@ -534,7 +536,7 @@ class TestProcessPdfWithPyMuPDFEvents:
 
         with patch("app.events.processor.PDFPlumberOpenCVProcessor") as mock_pymupdf:
             mock_instance = AsyncMock()
-            mock_instance.parse_document.return_value = {"pages": []}
+            mock_instance.parse_document_with_page_ocr = AsyncMock(return_value=PdfPagesParsed(pages=[]))
             mock_instance.create_blocks.return_value = []
             mock_pymupdf.return_value = mock_instance
 
@@ -558,7 +560,7 @@ class TestProcessPdfWithPyMuPDFEvents:
 
         with patch("app.events.processor.PDFPlumberOpenCVProcessor") as mock_pymupdf:
             mock_instance = AsyncMock()
-            mock_instance.parse_document.return_value = {"pages": []}
+            mock_instance.parse_document_with_page_ocr = AsyncMock(return_value=PdfPagesParsed(pages=[]))
             mock_instance.create_blocks.return_value = []
             mock_pymupdf.return_value = mock_instance
 
@@ -575,7 +577,7 @@ class TestProcessPdfWithPyMuPDFEvents:
                 )
 
         # parse_document should receive "test.pdf"
-        call_args = mock_instance.parse_document.call_args[0]
+        call_args = mock_instance.parse_document_with_page_ocr.call_args[0]
         assert call_args[0] == "test.pdf"
 
 

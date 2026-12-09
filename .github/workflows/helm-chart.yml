@@ -9,6 +9,9 @@ name: Helm chart
 # install: install into a throwaway kind cluster with the published slim image
 #          and wait for every core service to report healthy.
 #
+# A manual run with build_image builds the slim image from the checkout and installs it on the neo4j-kafka leg, which
+# then also checks that the parsing service passes its liveness probe on the shallow route the image carries.
+#
 # The weekly run also catches drift between the chart and the image on Docker
 # Hub, which moves without any change to this repository.
 on:
@@ -25,6 +28,13 @@ on:
   schedule:
     - cron: '0 7 * * 1'
   workflow_dispatch:
+    inputs:
+      build_image:
+        description: >-
+          Build the slim app image from this tree and install that, instead of the published one. Needed to try
+          what the published image does not have yet (the neo4j-kafka leg only: one build, not one per leg).
+        type: boolean
+        default: false
 
 # Every job runs pull-request code with no secrets and a read-only token, on
 # GitHub-hosted runners, and checks out without persisting credentials.
@@ -125,6 +135,31 @@ jobs:
           echo "${KIND_SHA256}  kind" | sha256sum -c -
           sudo install kind /usr/local/bin/kind
           rm kind
+
+      # From GHCR, so CI neither spends nor inflates Docker Hub pulls. The slim python-deps base is what the smoke is sized
+      # for (one 4-CPU node, 45 minutes): a plain `docker build .` would use the full one.
+      - name: Pull pre-built base images
+        if: inputs.build_image && matrix.variant == 'neo4j-kafka'
+        run: |
+          set -euo pipefail
+          for pair in PYTHON_DEPS_IMAGE=python-deps-slim RUNTIME_BASE_IMAGE=runtime; do
+            image="ghcr.io/pipeshub-ai/pipeshub-ai-base:${pair#*=}"
+            if ! docker pull "$image"; then
+              echo "::error::Could not pull ${image} (missing, or the package is not public yet). See the header of .github/workflows/base-images.yml."
+              exit 1
+            fi
+            echo "${pair%%=*}=${image}" >> "$GITHUB_ENV"
+          done
+
+      - name: Build the slim app image from this tree
+        if: inputs.build_image && matrix.variant == 'neo4j-kafka'
+        run: |
+          set -euo pipefail
+          docker build \
+            --build-arg PYTHON_DEPS_IMAGE="${PYTHON_DEPS_IMAGE}" \
+            --build-arg RUNTIME_BASE_IMAGE="${RUNTIME_BASE_IMAGE}" \
+            -t pipeshub-ai:ci .
+          echo "APP_IMAGE=pipeshub-ai:ci" >> "$GITHUB_ENV"
 
       - name: Install and check health
         env:
