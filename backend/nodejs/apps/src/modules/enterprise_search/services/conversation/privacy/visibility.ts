@@ -1180,15 +1180,16 @@ export function consentCovers(
 }
 
 /**
- * Whether `row`'s current share reaches a reader whose view of the chat starts at `from` (`JoinCut`): one that covers
- * them, made with everyone at or after `from`, or with people (it names them in the membership that began then).
+ * Whether `row`'s share of `ver` (its current version unless said) reaches a reader whose view of the chat starts at
+ * `from` (`JoinCut`): one that covers them, made with everyone at or after `from`, or with people (it names them in
+ * the membership that began then).
  */
 export function sharedSince(
   row: ReaderRow,
   reader: Reader,
   from: number,
+  ver: string = versionOf(row),
 ): boolean {
-  const ver = versionOf(row);
   const consent = consentAt(row, ver);
   if (!consent || !consentCovers(row, ver, reader)) return false;
   return (
@@ -4174,7 +4175,7 @@ async function builtBeforeCut(
   from: number,
   later: readonly ReaderRow[],
   known: ReadonlyMap<string, ReaderRow>,
-  clear: (row: ReaderRow) => boolean,
+  clear: (row: ReaderRow, ver: string) => boolean,
 ): Promise<Set<string>> {
   const rows = new Map(known);
   for (const row of later) {
@@ -4230,7 +4231,8 @@ async function builtBeforeCut(
         continue;
       }
       if (!node.own) {
-        if (clear(row)) {
+        // Cleared as the version it was built on: a share of a newer one says nothing of what that one said.
+        if (clear(row, node.ver)) {
           before.set(key, false);
           continue;
         }
@@ -4274,13 +4276,29 @@ async function builtBeforeCut(
         .catch((): readonly ReaderRow[] => []);
       for (const writer of writers) {
         const id = idOf(writer._id);
+        if (id === undefined) continue;
+        // Each version a run asked about wrote, as `Judge.loadWriters` reads them: the current one, or one archived
+        // on a regenerate or an edit.
+        const wrote: Array<{ runId: string; ver: string }> = [];
         const runId = runOf(writer);
-        const list = runId === undefined ? undefined : runs.get(runId);
-        if (id === undefined || !list) continue;
+        if (runId !== undefined && runs.has(runId))
+          wrote.push({ runId, ver: versionOf(writer) });
+        for (const entry of listOf<unknown>(writer.labelHistory)) {
+          if (
+            isPlain(entry) &&
+            typeof entry.runId === 'string' &&
+            runs.has(entry.runId) &&
+            typeof entry.ver === 'string' &&
+            entry.ver !== ''
+          )
+            wrote.push({ runId: entry.runId, ver: entry.ver });
+        }
+        if (wrote.length === 0) continue;
         if (!rows.has(id)) rows.set(id, writer);
-        const ver = versionOf(writer);
-        list.push(keyOf(id, ver));
-        next.push({ id, ver, own: false });
+        for (const { runId: run, ver } of wrote) {
+          runs.get(run)?.push(keyOf(id, ver));
+          next.push({ id, ver, own: false });
+        }
       }
       for (const [runId, list] of runs)
         parentsOf.set(`run:${runId}`, list.length > 0 ? list : [UNREAD_PARENT]);
@@ -4404,10 +4422,12 @@ async function markBeforeJoin(
     cut.from,
     later.map((row) => stored.get(idOf(row._id) ?? '') ?? row),
     known,
-    (row) =>
+    // An answer is cleared by a share of the version followed: `keep` names it by id, from a share of its current one.
+    (row, ver) =>
       own(row) ||
-      keep.has(idOf(row._id) ?? '') ||
-      sharedSince(row, reader, cut.from),
+      (isLabelledType(row)
+        ? sharedSince(row, reader, cut.from, ver)
+        : keep.has(idOf(row._id) ?? '')),
   );
   if (built.size === 0) return;
   const hidden: RowVerdict = {
@@ -6458,6 +6478,14 @@ export async function readerView<M extends object>(
       )) as unknown as R[]);
   if (judged.perRecord) {
     const deps = { ...configured, ...opts.deps };
+    // An answer the join cut hides as built on a row from before the reader's view starts (`markBeforeJoin`), with its
+    // cards: hidden as on the label path, whatever the per-record view shows of it.
+    const beforeJoin = new Map(
+      [...verdicts].filter(
+        ([, v]) =>
+          v.verdict === 'hidden' && v.reason === 'parent' && v.absent !== true,
+      ),
+    );
     // Whether an answer before the rows is hidden from the reader is read beside the rows' own view.
     const [shown, before] = await Promise.all([
       perRecord(rows, known, appConfig),
@@ -6485,6 +6513,7 @@ export async function readerView<M extends object>(
       agentThread: session?.agentRoomId != null,
       now,
     });
+    for (const [id, verdict] of beforeJoin) verdicts.set(id, verdict);
     // A reply to a row that is not this reader's at all quotes nothing, as under the label rule.
     const replies = await replyVerdicts(viewer, session, asRows, verdicts, {
       ...opts,
@@ -6494,9 +6523,22 @@ export async function readerView<M extends object>(
       rows: viewedRows.map((view, i) => {
         const row = asRows[i] ?? {};
         if (isAbsentFor(row)) return absentRow(row) as M;
+        const id = idOf(row._id);
+        const cut = id === undefined ? undefined : beforeJoin.get(id);
+        if (cut !== undefined)
+          return withoutSourcesRead(
+            othersWithoutRunIds(
+              hiddenRowFor(row, cut, {
+                userId: viewer.userId,
+                ownerId: turnOwnerOf(row, ownerId),
+              }) as M,
+              rows[i] as M,
+              viewer.userId,
+              ownerId,
+            ),
+          );
         // Someone else's answer to a card reads only as answered, as under the label rule. A row read with no id has no
         // verdict, so its own words tell whether it answers a card.
-        const id = idOf(row._id);
         const withheld =
           id === undefined
             ? rowAuthorOf(row, turnOwnerOf(row, ownerId)) !== viewer.userId &&

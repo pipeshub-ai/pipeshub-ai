@@ -247,3 +247,100 @@ describe('reader check: an answer from after a "from now on" add built on rows f
     }
   })
 })
+
+describe('reader check: the join cut, by the version a later answer was built on', () => {
+  afterEach(() => resetVisibility())
+
+  /** `row` regenerated after Bob joined: what it was is archived (with the run that wrote it), the new text current. */
+  const regenerated = (row: Row, content: string, over: Record<string, unknown> = {}): Row => {
+    const labelVer = nextId()
+    const parts = [{ type: 'text', content }]
+    const old = row.provenance as Record<string, unknown>
+    return {
+      ...row,
+      content,
+      parts,
+      labelVer,
+      provenance: { ...old, ver: labelVer, contentHash: labelContentHash(content, parts), parents: [] },
+      labelHistory: [{ ver: row.labelVer, provenance: old, ...(row.runId !== undefined && { runId: row.runId }) }],
+      ...over,
+    }
+  }
+
+  for (const closures of [false, true]) {
+    it(`a share of a newer version does not clear the older one a later answer was built on (${closures ? 'closures' : 'walk'})`, async () => {
+      const c = chat()
+      // a1 was built on what a0 said before Bob came; a0 was then regenerated, and only its new text shared with him.
+      const a0 = sharedWithBob(regenerated(c.a0, '16, 23, 42.'))
+      const rows = [c.q0, a0, c.q1, c.a1]
+      const w = world(rows, closures)
+      if (closures) await rememberAnswerClosures(ORG, [c.a0, c.a1])
+      const v = await visibleRows(reader(BOB), session, rows, { deps: w.deps, member: true })
+      expect(SHOWN).to.include(v.get(String(a0._id))?.verdict)
+      expect(v.get(String(c.a1._id))).to.include({ verdict: 'hidden', reason: 'parent' })
+      // Built on the version that was shared with him: it shows.
+      const q4 = question('Sum the new ones?', T2)
+      const a4 = answer(q4, '81.', T2, [a0])
+      const w2 = world([...rows, q4, a4], closures)
+      if (closures) await rememberAnswerClosures(ORG, [a4])
+      const v2 = await visibleRows(reader(BOB), session, [q4, a4], { deps: w2.deps, member: true })
+      expect(SHOWN).to.include(v2.get(String(a4._id))?.verdict)
+    })
+  }
+
+  /** An answer from after Bob joined that read a file written by `writer`'s run `run-old`, since regenerated. */
+  const fileReader = (writer: Row) => {
+    const q = question('@PipesHub what does the report say?', T2)
+    const a = answer(q, 'It says 7.', T2)
+    ;(a.provenance as { parents: unknown[] }).parents = [
+      { id: '', ver: '', mode: 'text', artifactId: 'art-1', runId: 'run-old' },
+    ]
+    const runs: VisibilityDeps['runs'] = async (_org, _chats, runIds) => (runIds.includes('run-old') ? [writer] : [])
+    return { q, a, runs }
+  }
+
+  it('a file written by a version since regenerated, all of it from after the start: followed as that version, it shows', async () => {
+    const wq = question('@PipesHub write the report', T2)
+    const written = answer(wq, 'Report written.', T2, [], { runId: 'run-old' })
+    const writer = regenerated(written, 'Report rewritten.', { runId: 'run-new' })
+    const f = fileReader(writer)
+    const rows = [wq, writer, f.q, f.a]
+    const w = world(rows)
+    const v = await visibleRows(reader(BOB), session, rows, { deps: { ...w.deps, runs: f.runs }, member: true })
+    expect(v.get(String(f.a._id))?.verdict).to.equal('visible')
+  })
+
+  it('a file written by a version since regenerated that was built on a row from before the start: it hides', async () => {
+    const c = chat()
+    const wq = question('@PipesHub write the numbers to a report', T2)
+    const written = answer(wq, 'Report written.', T2, [c.a0], { runId: 'run-old' })
+    const writer = regenerated(written, 'Report rewritten.', { runId: 'run-new' })
+    const f = fileReader(writer)
+    const rows = [c.q0, c.a0, wq, writer, f.q, f.a]
+    const w = world(rows)
+    const v = await visibleRows(reader(BOB), session, rows, { deps: { ...w.deps, runs: f.runs }, member: true })
+    expect(v.get(String(f.a._id))?.verdict).to.equal('hidden')
+  })
+
+  it('with the label rule off, an answer built on a row from before the start is withheld, with its card', async () => {
+    const c = chat()
+    const rows = [c.q0, c.a0, c.q1, c.a1, c.card, c.q3, c.a3]
+    const w = world(rows)
+    // Nothing is stored before these rows.
+    const deps = { ...w.deps, labelRule: async () => false, rowsUpTo: async () => [] }
+    configureVisibility(deps)
+    const { rows: shown } = await readerView(reader(BOB), session, rows, {
+      deps,
+      member: true,
+      perRecordView: async (list) => list,
+    })
+    const byId = new Map((shown as Row[]).map((r) => [String(r._id), r]))
+    const a1 = byId.get(String(c.a1._id)) as Row
+    expect(a1.content).to.not.include('4, 8')
+    expect(JSON.stringify(a1)).to.not.include('4, 8')
+    expect(a1.answerHidden).to.not.equal(undefined)
+    expect(byId.get(String(c.card._id))?.answerHidden).to.not.equal(undefined)
+    expect(byId.get(String(c.q1._id))?.content).to.equal(c.q1.content)
+    expect(byId.get(String(c.a3._id))?.content).to.equal('4.')
+  })
+})
