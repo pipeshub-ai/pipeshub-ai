@@ -7,6 +7,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Never
 
 import pytest
+from langchain_core.documents import Document
 
 from app.core import org_context as oc
 from app.services.permissions.mode import (
@@ -383,11 +384,17 @@ async def _summary_store(vdb, loaded, on_write) -> object:
     store = VectorStore.__new__(VectorStore)
     store.graph_provider, store.logger, store.vector_db_service, store.collection_locator = loaded.graph, log, vdb, loaded.locator
     store.dense_embeddings, store.embedding_size = object(), 8
-    store._build_record_summary_document = lambda *a, **k: object()
+    # a real document: the writer drops the ones with no text to embed
+    store._build_record_summary_document = lambda *a, **k: Document(page_content="a summary", metadata={"orgId": ORG})
     store._ensure_collection = AsyncMock(return_value=COLL)
     store.delete_blocks_by_ids = AsyncMock()
     store._record_is_gone = AsyncMock(return_value=False)
-    store._process_document_chunks = on_write
+
+    async def write_and_verify(docs, record_id, coll, *args, **kwargs) -> set[str]:  # the writer under test stands in for the embed and the write
+        await on_write(docs, record_id, coll)
+        return set()
+
+    store._write_and_verify = write_and_verify
     return store
 
 
