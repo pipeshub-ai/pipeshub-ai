@@ -2731,7 +2731,8 @@ EOF
     cmd="$(cd "$work" && "$REAL_DOCKER" compose --env-file .env -f docker-compose.yml config --format json 2>/dev/null \
       | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]["local-llm"]; print(" ".join(s["command"]), "|", s.get("ports"), "|", s["image"])')"
     for flag in "--no-kv-unified" "--cache-reuse 0" "--cache-ram 0" "--no-cache-idle-slots" "--no-slots" \
-                "--api-key-file /run/secrets/local_llm_api_key" "-lm none" "-np 2"; do
+                "--api-key-file /run/secrets/local_llm_api_key" "-lm none" "-np 2" "--reasoning off" \
+                "--reasoning-format deepseek"; do
       check "the local model server runs with $flag" "$cmd" "$flag"
     done
     for flag in "--slot-save-path" "--props" " -lv" "--swa-full" "--cache-type-k"; do

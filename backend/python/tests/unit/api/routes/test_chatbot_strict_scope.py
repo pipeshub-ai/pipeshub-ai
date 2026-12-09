@@ -9,9 +9,13 @@ first file upload). This file only covers the route-layer merge into
 covers the `search_with_filters` key-casing seam, and the graph-provider
 tests cover the actual short-circuit.
 """
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from starlette.datastructures import QueryParams
+
+from tests.support.ai_mode_config import cloud_mode
 
 
 class TestStrictScopeMergedIntoFilters:
@@ -118,3 +122,10 @@ class TestProjectFieldsReachTheRun:
         query_dict = await TestStrictScopeMergedIntoFilters()._run(ChatQuery(query="hello"))
 
         assert query_dict["projectId"] is None
+
+
+@pytest.fixture(autouse=True)
+def _cloud_mode() -> Iterator[None]:
+    """These tests are about the route, not AI modes: the org reads as cloud (`tests/support/ai_mode_config`)."""
+    with cloud_mode():
+        yield
