@@ -191,6 +191,10 @@ def line_of(words: list[OcrWord], language: str | None = None) -> OcrLine:
     return OcrLine(tuple(words), union_box([w.bbox for w in words]), language)
 
 
+# The height of an estimated line, as a share of the page: about a 14 pt line on an A4 page.
+ESTIMATED_LINE_HEIGHT: Final = 0.02
+
+
 def estimated_page(page_number: int, text_lines: list[str], language: str | None = None) -> OcrPage:
     """A page from text with no positions: each line a band of the page, its words spread along it in proportion
     to their length. Searchable and citable by page; not a highlight."""
@@ -201,7 +205,9 @@ def estimated_page(page_number: int, text_lines: list[str], language: str | None
     out: list[OcrLine] = []
     for index, tokens in enumerate(lines):
         top = margin + index * band
-        bottom = top + band * 0.8
+        # A line is as tall as a line of text, however few there are: a band of most of the page made each word a
+        # tall, narrow box, and the layer writer drew a single line of three or more words as no text at all.
+        bottom = top + min(band * 0.8, ESTIMATED_LINE_HEIGHT)
         total = sum(len(t) + 1 for t in tokens)
         x, words = margin, []
         for token in tokens:

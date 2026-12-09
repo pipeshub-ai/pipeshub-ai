@@ -111,7 +111,13 @@ def test_any_backends_result_is_written_with_no_ocr_binary_on_the_path(monkeypat
     original = scan_pdf([["   "]], dpi=100)
     monkeypatch.setenv("PATH", str(tmp_path))
 
-    for result, expected in ((native, "Harbourline Utilities"), (vision, "Master services agreement")):
+    # One line of three or more words, as a vision model gives for a short page: it once wrote no text at all.
+    one_line = _contract_result(estimated_page(1, ["Master services agreement signed"]), "gpu_local")
+
+    for result, expected in (
+        (native, "Harbourline Utilities"), (vision, "Master services agreement"),
+        (one_line, "Master services agreement signed"),
+    ):
         layered = write_text_layer(original, result, [LayerPass("skip", (1,))], OcrLimits(), 120)
         assert expected in page_texts(layered)[0].replace("\r\n", " ").replace("\n", " ")
 

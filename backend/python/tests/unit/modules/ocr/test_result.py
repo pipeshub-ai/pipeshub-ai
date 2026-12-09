@@ -83,3 +83,19 @@ def test_text_without_positions_gets_bands_down_the_page_in_reading_order() -> N
     assert [w.bbox[0] for w in first.words] == sorted(w.bbox[0] for w in first.words)
     assert all(0.0 <= v <= 1.0 for line in page.lines for w in line.words for v in w.bbox)
     assert estimated_page(1, []).lines == ()
+
+
+@pytest.mark.parametrize("lines", [["Master services agreement signed"], ["One", "Two words"], ["a"] * 60])
+def test_an_estimated_line_is_as_tall_as_a_line_of_text_however_few_there_are(lines: list[str]) -> None:
+    """One line of three or more words used to span most of the page, and the layer writer drew it as no text: every
+    estimated word box is now a line of text tall, and the lines stay in order down the page."""
+    from app.modules.ocr.result import ESTIMATED_LINE_HEIGHT
+
+    page = estimated_page(1, lines)
+
+    tops = [line.bbox[1] for line in page.lines]
+    assert tops == sorted(tops)
+    for line in page.lines:
+        for word in line.words:
+            assert 0 < word.bbox[3] - word.bbox[1] <= ESTIMATED_LINE_HEIGHT + 1e-9
+
