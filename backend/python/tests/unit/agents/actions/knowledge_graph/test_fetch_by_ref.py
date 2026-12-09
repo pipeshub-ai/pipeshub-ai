@@ -498,7 +498,11 @@ class TestARepeatedWholeRead:
 
         context = _private_context(retrieval_service=_hits("b", [5]))
         record = _text_record("b", 400, 400)
+        from app.agents.agent_loop.private_turn import FETCH_SPENT_STATE_KEY
+
         await self._read(context, [record], ["rec-b"], whole_record=True, start_block=start_block, start_block_sent=True)
+        # What is tested is the repeat guard, not the turn's reserve the continuation spent.
+        context.tool_state.pop(FETCH_SPENT_STATE_KEY, None)
         first, structured = await self._read(context, [record], ["rec-b"], whole_record=True)
         assert first != REPEAT_WHOLE_READ_NOTE and 0 in _shown(first, "b")
         structured.coroutine.assert_awaited_once()

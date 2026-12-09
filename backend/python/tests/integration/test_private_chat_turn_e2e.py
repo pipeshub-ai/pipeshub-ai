@@ -436,7 +436,7 @@ class TestFetchByRef:
         async def whole(**kwargs: Any) -> PrefetchResult:  # noqa: ANN401
             result = await _plan_prefetch(**kwargs)
             blocks = result.virtual_record_id_to_result["vr-plan"]["block_containers"]["blocks"]
-            blocks[:] = [b for b in blocks if b["index"] in (7, 31)]
+            blocks[:] = [b for b in blocks if b["index"] in (7, 19)]  # the record holds exactly the two blocks shown
             return result
 
         model = _Model()
@@ -500,8 +500,9 @@ class TestTheServerReadsTheOneDocumentAsked:
     LIST = "List all actions in the management action plan, each with its owner."
 
     @pytest.fixture(autouse=True)
-    def _gate(self) -> Any:  # noqa: ANN401
-        _RecordingGate.asked = []
+    def _gate(self, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
+        # A list of this test's own, put back at teardown: the class attribute is shared by every test.
+        monkeypatch.setattr(_RecordingGate, "asked", [])
         with patch("app.utils.fetch_full_record.RecordReadGate", _RecordingGate):
             yield
 
@@ -926,8 +927,9 @@ class TestRealSizedPassages:
     SUMMARY = "Summarize the management action plan."
 
     @pytest.fixture(autouse=True)
-    def _gate(self) -> Any:  # noqa: ANN401
-        _RecordingGate.asked = []
+    def _gate(self, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
+        # A list of this test's own, put back at teardown: the class attribute is shared by every test.
+        monkeypatch.setattr(_RecordingGate, "asked", [])
         with patch("app.utils.fetch_full_record.RecordReadGate", _RecordingGate):
             yield
 
@@ -996,8 +998,9 @@ class TestRealSizedPassages:
         human = _humans(model.calls[0])[-1]
         assert "RUN_FINISHED" in events and WHOLE_READ_NOTE not in human and human.endswith(WHOLE_DOCUMENT_HINT)
         assert "<doc id=" in human
-        failures = [r for r in caplog.records if r.getMessage() == "prefetch.private_whole_read_failed"]
-        assert len(failures) == 1 and "render broke" not in caplog.text
+        from tests.support.log_capture import failure_line
+
+        failure_line(caplog.records, "prefetch.private_whole_read_failed", "internal", logging.ERROR, "render broke")
 
     async def test_a_continuation_after_the_server_read_reads_on(self) -> None:
         from app.agents.actions.knowledge_graph.ops.fetch import REPEAT_WHOLE_READ_NOTE
@@ -1015,7 +1018,11 @@ class TestRealSizedPassages:
         await _turn({"query": self.SUMMARY, "chatMode": "internal_search"}, model,
                     prefetch=_sized_prefetch("AAAAA", 70, items=300))
         tool = _text(model.calls[1][-1])
-        assert REPEAT_WHOLE_READ_NOTE not in tool and "Action 2" in tool
+        assert REPEAT_WHOLE_READ_NOTE not in tool
+        # The read starts at block 200 exactly: its first action is Action 200, and nothing before it is shown.
+        first = re.search(r"Action (\d+):", tool)
+        assert first is not None and first.group(1) == "200", tool[:300]
+        assert "Action 199:" not in tool
         assert "rec-plan-0009" not in tool
 
     async def test_a_denied_fetch_by_ref_names_the_ref_not_the_record(self) -> None:
@@ -1057,8 +1064,9 @@ class TestServerReadKeepsTheOtherRecords:
     SUMMARY = "Summarize the management action plan."
 
     @pytest.fixture(autouse=True)
-    def _gate(self) -> Any:  # noqa: ANN401
-        _RecordingGate.asked = []
+    def _gate(self, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
+        # A list of this test's own, put back at teardown: the class attribute is shared by every test.
+        monkeypatch.setattr(_RecordingGate, "asked", [])
         with patch("app.utils.fetch_full_record.RecordReadGate", _RecordingGate):
             yield
 
@@ -1151,8 +1159,9 @@ class TestAReadOnlyWhereItFits:
     SUMMARY = "Summarize the management action plan."
 
     @pytest.fixture(autouse=True)
-    def _gate(self) -> Any:  # noqa: ANN401
-        _RecordingGate.asked = []
+    def _gate(self, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
+        # A list of this test's own, put back at teardown: the class attribute is shared by every test.
+        monkeypatch.setattr(_RecordingGate, "asked", [])
         with patch("app.utils.fetch_full_record.RecordReadGate", _RecordingGate):
             yield
 
@@ -1234,8 +1243,9 @@ class TestTheHistoryGivesWayForTheRead:
     must. A turn that does not read replays its history unchanged."""
 
     @pytest.fixture(autouse=True)
-    def _gate(self) -> Any:  # noqa: ANN401
-        _RecordingGate.asked = []
+    def _gate(self, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
+        # A list of this test's own, put back at teardown: the class attribute is shared by every test.
+        monkeypatch.setattr(_RecordingGate, "asked", [])
         with patch("app.utils.fetch_full_record.RecordReadGate", _RecordingGate):
             yield
 
@@ -1318,8 +1328,9 @@ class TestThePartialAnswerNote:
     SUMMARY = "Summarize the management action plan."
 
     @pytest.fixture(autouse=True)
-    def _gate(self) -> Any:  # noqa: ANN401
-        _RecordingGate.asked = []
+    def _gate(self, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
+        # A list of this test's own, put back at teardown: the class attribute is shared by every test.
+        monkeypatch.setattr(_RecordingGate, "asked", [])
         with patch("app.utils.fetch_full_record.RecordReadGate", _RecordingGate):
             yield
 
@@ -1349,8 +1360,9 @@ class TestHindiWholeDocumentRequests:
     read and the note, as the English one does."""
 
     @pytest.fixture(autouse=True)
-    def _gate(self) -> Any:  # noqa: ANN401
-        _RecordingGate.asked = []
+    def _gate(self, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
+        # A list of this test's own, put back at teardown: the class attribute is shared by every test.
+        monkeypatch.setattr(_RecordingGate, "asked", [])
         with patch("app.utils.fetch_full_record.RecordReadGate", _RecordingGate):
             yield
 
@@ -1373,8 +1385,9 @@ class TestHindiPinpointQuestionsStayOrdinary:
     "har mahine", "pure profit") is an ordinary turn on cpu: no read, no note, the whole history replayed."""
 
     @pytest.fixture(autouse=True)
-    def _gate(self) -> Any:  # noqa: ANN401
-        _RecordingGate.asked = []
+    def _gate(self, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
+        # A list of this test's own, put back at teardown: the class attribute is shared by every test.
+        monkeypatch.setattr(_RecordingGate, "asked", [])
         with patch("app.utils.fetch_full_record.RecordReadGate", _RecordingGate):
             yield
 
