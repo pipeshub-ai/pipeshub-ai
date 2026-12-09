@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import os
 import signal
 import socket
@@ -73,6 +74,7 @@ from app.services.messaging.config import ConsumerType, Topic, get_message_broke
 from app.services.messaging.messaging_factory import MessagingFactory
 from app.services.messaging.utils import MessagingUtils
 from app.telemetry.pusher import MetricsPusher
+from app.utils import error_class
 from app.utils.env_flags import validate_env_flags
 from app.utils.gc_startup import freeze_startup_heap
 from app.utils.process_hardening import mark_process_non_dumpable
@@ -96,6 +98,7 @@ if TYPE_CHECKING:
 WORKER_LEASE_MS = 60_000
 WORKER_RENEW_MS = 20_000
 WORKER_GROUP_ID = "agent-harness-workers"
+WORKER_LOGGER = "app.harness.worker"
 
 
 async def run_worker(
@@ -221,7 +224,7 @@ async def run_worker(
         broker_type=get_message_broker_type(),
         consumer_type=ConsumerType.SIMPLE,
     )
-    log = HarnessLog.named("app.harness.worker", workerId=worker_id, role="dispatched")
+    log = HarnessLog.named(WORKER_LOGGER, workerId=worker_id, role="dispatched")
     # Before the first claim: a SIGTERM from then on drains (RU-1), however long the broker takes to join.
     stopped = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -273,6 +276,8 @@ async def run_worker(
         if advertises:
             joined = advertisement(engines=True)
             journal.advertise(joined)
+            # A full worker sends no claim, and Node reads its features from claims: the claimer announces them.
+            claimer.capabilities_changed()
             log_capabilities(log, joined)
         # C20.20: the org references' background work (an extension point), beside the runs; none here.
         fills = references_job(plan, journal, worker_id, clock)
@@ -284,8 +289,17 @@ async def run_worker(
     async def joining(pending: PendingEngineKernel) -> None:
         try:
             await join_engines(pending)
-        except Exception as exc:
-            log.warning("worker.engines_unavailable", reason="join_failed", errorType=type(exc).__name__)
+        except Exception as exc:  # the worker serves chat runs without engines, as when the broker never answers
+            # Classified, with the stack for a bug, never the text: a broker's or a release's error can quote a URL.
+            error_class.log_failure(
+                logging.getLogger(WORKER_LOGGER),
+                "worker.engines_unavailable",
+                exc,
+                include_error_text=False,
+                reason="join_failed",
+                workerId=worker_id,
+                role="dispatched",
+            )
     # The Tool Gateway's request metrics leave the process as every service's do (a no-op with telemetry off).
     pusher = MetricsPusher(services.config_service(), "agent_harness_worker", logger)
     await pusher.start()
