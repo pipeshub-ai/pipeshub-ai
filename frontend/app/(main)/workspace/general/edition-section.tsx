@@ -6,19 +6,29 @@ import { Link } from '@/lib/navigation';
 import { useEnterprisePrompt } from '@/lib/hooks/use-enterprise-prompt';
 import { ENTERPRISE_OVERVIEW_ROUTE } from '@/lib/constants/enterprise';
 import { SettingsRow, SettingsSection } from '@/app/(main)/workspace/components';
+import { isPro, planLabelKey, useCurrentPlan } from '@/app/(main)/workspace/license/use-current-plan';
 
-/** Which edition this is, on General settings, with the way to what the Enterprise Edition adds. */
+/** Which plan this installation is on, on General settings, with the way to the plans page. */
 export function WorkspaceEditionSection() {
   const { t } = useTranslation();
   const show = useEnterprisePrompt();
-  if (!show) return null;
+  // Nothing until the license status is read: the section names a plan only once it is known.
+  const plan = useCurrentPlan();
+  if (!show || !plan) return null;
 
   return (
     <Box style={{ marginBottom: 'var(--space-5)' }}>
       <SettingsSection title={t('workspace.general.edition.title')}>
-        <SettingsRow label={t('workspace.general.edition.name')} description={t('workspace.general.edition.description')}>
+        <SettingsRow
+          label={t(planLabelKey(plan))}
+          description={
+            isPro(plan)
+              ? t('workspace.general.edition.descriptionPro', { license: t('workspace.license.title') })
+              : t('workspace.general.edition.description')
+          }
+        >
           <Button asChild size="2" variant="soft" className="touch-hit">
-            <Link href={`${ENTERPRISE_OVERVIEW_ROUTE}/`}>{t('workspace.enterprise.seeWhatsInEnterprise')}</Link>
+            <Link href={`${ENTERPRISE_OVERVIEW_ROUTE}/`}>{t('workspace.enterprise.seePlans')}</Link>
           </Button>
         </SettingsRow>
       </SettingsSection>

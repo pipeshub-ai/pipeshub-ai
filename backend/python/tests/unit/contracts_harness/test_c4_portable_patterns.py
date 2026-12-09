@@ -31,7 +31,11 @@ from pydantic import ValidationError
 from pydantic_core import SchemaValidator, core_schema
 
 from harness_core.contracts import validate_contract
-from harness_core.gateway.rust_patterns import matches
+from harness_core.gateway.rust_patterns import (
+    SCHEMA_DATA_KEYWORDS,
+    SCHEMA_NAME_MAPS,
+    matches,
+)
 
 from .support import (
     CONTRACTS_ROOT,
@@ -85,14 +89,6 @@ def _engine_defined(pattern: str) -> bool:
 
 
 _BMP = tuple(chr(c) for c in range(0x10000) if not 0xD800 <= c < 0xE000)
-
-
-# Instances, not schema: a field called ``pattern`` in an example or a default is data.
-SCHEMA_DATA_KEYWORDS = frozenset({"examples", "default", "const", "enum"})
-# Keywords whose value maps a name the author chose to a subschema: ``pattern`` there is a field.
-SCHEMA_NAME_MAPS = frozenset(
-    {"properties", "$defs", "definitions", "dependentSchemas", "dependencies"}
-)
 
 
 def _pattern_keywords(

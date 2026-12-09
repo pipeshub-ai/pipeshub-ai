@@ -295,9 +295,12 @@ export function PanelContext({
   slotId,
   askedByReader,
   askerName,
+  extras,
 }: {
   pair: MessagePair;
   slotId: string;
+  /** More of what the question was scoped to, as Context rows (`chatExtension.pairs.filterExtras`). */
+  extras?: ReactNode;
   /**
    * Who asked, when the caller knows: the reader, or someone else (named `askerName`), whose picks the caller lists
    * itself as the reader may see them. Unset: every question is the chat's owner's, so a reader who does not own the
@@ -319,7 +322,9 @@ export function PanelContext({
   // A caller that names the asker lists that person's picks and files itself, as the reader may see them.
   const listsPicks = askedByReader !== false;
   const filters = pair.appliedFilters;
-  if (listsPicks && hasAnyFilter(filters)) return <ContextList filters={filters} attachments={pair.attachments} />;
+  if (listsPicks && (hasAnyFilter(filters) || extras)) {
+    return <ContextList filters={filters} attachments={pair.attachments} after={extras} />;
+  }
   const mode = pair.modelInfo?.chatMode;
   if (scoped || mode === 'web_search' || mode === 'image') {
     return listsPicks && pair.attachments?.length ? <ContextList filters={NO_FILTERS} attachments={pair.attachments} /> : <ContextEmpty />;
