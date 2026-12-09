@@ -392,6 +392,36 @@ async def test_a_listing_left_open_survives_a_restart_after_its_sync_point(world
 
 
 @pytest.mark.asyncio
+async def test_an_incremental_listing_judges_at_once_an_account_the_source_reports_deleted(world) -> None:
+    """Positive evidence needs no full listing: the source lists the earlier account among its deleted ones, so a new
+    account with the address takes it over at once, as before."""
+    directory, accounts, _ = world
+    directory.link([_user("dave@x.com", "acc-a")])          # linked before this state was kept
+    directory.deleted["dave@x.com"] = "acc-a"                # the source still lists it among its deleted accounts
+    directory.calls.clear()
+    await _pages(directory, accounts, "r1", [_user("dave@x.com", "acc-b")], full=False)
+    await _grant_write()
+
+    assert [c for c in directory.calls if c[0] == "remove"] == [("remove", "dave@x.com")]
+
+
+@pytest.mark.asyncio
+async def test_an_incremental_listing_judges_at_once_an_account_that_was_withdrawn(world) -> None:
+    """The connector withdrew the earlier account (its link is gone): a new account with the address takes it over at
+    once, whatever the listing."""
+    directory, accounts, _ = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-a")])
+    gone = _user("dave@x.com", "acc-a").model_copy(update={"id": "node-dave@x.com"})
+    await accounts.note_withdrawn([gone])        # what withdraw_app_user_access does first
+    _withdraw(directory, "acc-a")
+    directory.calls.clear()
+    await _pages(directory, accounts, "r1", [_user("dave@x.com", "acc-b")], full=False)
+    await _grant_write()
+
+    assert [c for c in directory.calls if c[0] == "remove"] == [("remove", "dave@x.com")]
+
+
+@pytest.mark.asyncio
 async def test_an_incremental_listing_never_judges_an_account_it_did_not_list(world) -> None:
     directory, accounts, config = world
     await _admit(directory, accounts, [_user("dave@x.com", "acc-a")])

@@ -262,6 +262,7 @@ class SourceAccounts:
         self._pending: set[str] = set()   # addresses of that run whose remembered accounts were not listed yet
         self._link_users: dict[str, set[str]] = {}   # address -> the PipesHub users linked with it, as last read
         self._open: dict[int, dict[str, list[str]]] = {}   # a listing left open, saved: address -> accounts listed so far
+        self._withdrawn: dict[int, dict[str, list[str]]] = {}   # address -> its accounts the connector withdrew
         self._legacy: dict[str, str] = {}     # re-used addresses an earlier version saved in one value
         self._stored: dict[int, dict | None] = {}     # each bucket's value as read, for the compare-and-set
         self._deleted: dict[int, dict[str, str]] = {}  # deleted-account evidence no listing has reconciled yet
@@ -308,6 +309,7 @@ class SourceAccounts:
             self._linked[bucket], self._reused[bucket] = _lower(stored.get("linked")), _lower(stored.get("reused"))
             self._shared[bucket] = _lower(stored.get("shared"))
             self._open[bucket] = _lower(stored.get("open"))
+            self._withdrawn[bucket] = _lower(stored.get("withdrawn"))
             deleted[bucket] = self._deleted[bucket] = _lower(stored.get("deleted"))
             if self._epoch == epoch:   # else read before a change this process has seen: read again when wanted
                 self._read.add(bucket)
@@ -370,6 +372,8 @@ class SourceAccounts:
                 value["shared"] = dict(self._shared[bucket])
             if self._open.get(bucket):
                 value["open"] = dict(self._open[bucket])
+            if self._withdrawn.get(bucket):
+                value["withdrawn"] = dict(self._withdrawn[bucket])
             if not await self.config_service.compare_and_set_config(
                 source_accounts_key(self.connector_id, bucket), self._stored.get(bucket), value,
             ):
@@ -439,6 +443,11 @@ class SourceAccounts:
                 changed = set()
                 for email, sid in noted.items():
                     if self._linked.setdefault(_bucket(email), {}).setdefault(email, sid) == sid:
+                        changed.add(_bucket(email))
+                    # Positive evidence the account is gone: a listing that leaves it out judges the address at once.
+                    part = self._withdrawn.setdefault(_bucket(email), {})
+                    if sid not in part.get(email, ()):
+                        part[email] = sorted({*part.get(email, ()), sid})
                         changed.add(_bucket(email))
                 if changed:
                     await self._update_marker(changed=True, deleted_checked=None, fresh=buckets, saving=True)
@@ -589,16 +598,21 @@ class SourceAccounts:
                 others |= {old}
             # Nothing remembered: shortcut: a change of hands made before this state existed, with the link already
             # naming the new account, is caught only where ``deleted_users`` lists the old account.
-            if others - seen[email] - holders:
+            # Positive evidence judges at once, on any listing: the source lists the earlier account as deleted, or the
+            # connector withdrew every remembered account (``note_withdrawn``).
+            deleted_holder = old is not None and email not in reused and old not in seen[email]
+            if others - seen[email] - holders or deleted_holder:
                 moved = True
-            elif holders and not holders & seen[email] and run is not None:
-                # A remembered account not listed yet may be on a later page of this run's listing: judged once the
-                # listing is done (``settle``), before any grant of the run is written.
-                self._pending.add(email)
-                grant_fence().unsettled.add(self)
-                continue
+            elif holders and not holders & seen[email]:
+                if run is not None and holders - self._withdrawn_of(email):
+                    # Only absence: a remembered account not withdrawn may be on a later page of this run's listing,
+                    # or left out of an incremental one. Judged once the listing is done (``settle``).
+                    self._pending.add(email)
+                    grant_fence().unsettled.add(self)
+                    continue
+                moved = True
             else:
-                moved = bool(holders and not holders & seen[email])
+                moved = False
             if moved and not fenced:
                 raise _NeedsFence
             await self._judge(email, seen[email], moved=moved, changed=changed)
@@ -612,6 +626,9 @@ class SourceAccounts:
             fresh=touched, open_touched=touched,
         )
         return True
+
+    def _withdrawn_of(self, email: str) -> set[str]:
+        return set(self._withdrawn.get(_bucket(email), {}).get(email) or ())
 
     def _holders(self, email: str) -> set[str]:
         """The accounts that held the address: the ones this connector last listed with it (several where the source lists
@@ -629,6 +646,16 @@ class SourceAccounts:
         shared = self._shared.setdefault(bucket, {})
         if self._open.get(bucket, {}).pop(email, None) is not None:
             changed.add(bucket)
+        withdrawn = self._withdrawn.setdefault(bucket, {})
+        if email in withdrawn:
+            # A change of hands settles them; an account listed again is back.
+            still = [] if moved else [sid for sid in withdrawn[email] if sid not in live]
+            if still != withdrawn[email]:
+                if still:
+                    withdrawn[email] = still
+                else:
+                    withdrawn.pop(email)
+                changed.add(bucket)
         holders = self._holders(email)
         if moved:
             # Every linked PipesHub user with the address: a grant naming the address may have reached any of them.
@@ -669,13 +696,6 @@ class SourceAccounts:
         the next listing before it starts; a failed read or save raises, so no grant is written unjudged."""
         fence = grant_fence()
         if not self._pending:
-            fence.unsettled.discard(self)
-            return
-        if not self._run_full:
-            # An incremental listing: an account it did not list may still be there. Saved open with what it listed,
-            # for a full listing to judge; until then the earlier account keeps its grants (fail-open for removal).
-            await self.hold_open()
-            self._pending.clear()
             fence.unsettled.discard(self)
             return
         # Under this connector's own org, whichever path asked (``settle_listings`` never asks across bound orgs).
@@ -733,8 +753,20 @@ class SourceAccounts:
         for email in sorted(self._pending):
             live = seen.get(email, set())
             holders = self._holders(email)
-            if live:
-                await self._judge(email, live, moved=bool(holders and not holders & live), changed=changed)
+            if not live:
+                continue
+            if not holders or holders & live:
+                await self._judge(email, live, moved=False, changed=changed)
+            elif self._run_full or not holders - self._withdrawn_of(email):
+                # A full listing without any remembered account, or every one of them withdrawn: a change of hands.
+                await self._judge(email, live, moved=True, changed=changed)
+            else:
+                # Only absence from an incremental listing: an account it did not list may still be there. Kept open,
+                # saved with what was listed, for a full listing to judge; the earlier account keeps its grants.
+                part = self._open.setdefault(_bucket(email), {})
+                if part.get(email) != sorted(live):
+                    part[email] = sorted(live)
+                    changed.add(_bucket(email))
         if changed:
             await self._update_marker(changed=True, deleted_checked=None, fresh=touched, saving=True)
         await self._save(changed, deleted)

@@ -428,6 +428,7 @@ async def a_shared_address_split_over_pages_is_no_change_of_hands(processor: Any
       grant stays where it was;
     - ana's account on a later page than a new account with ana's address, with a sync point saved between the pages:
       nothing is removed either;
+    - ana2's account withdrawn and a new account with its address in an incremental listing: a change of hands at once;
     - cal's account gone and two new accounts with cal's address on two pages: an incremental listing judges nothing (it may just
       not have listed cal's account); a full one is a change of hands, judged once the listing is whole (before the run's next
       grant write), so cal's earlier grant reaches nobody."""
@@ -455,7 +456,8 @@ async def a_shared_address_split_over_pages_is_no_change_of_hands(processor: Any
                 processor.end_full_sync_run(connector_id, seen)
             reset_run_sync_id(token)
 
-    await run([first, account(connector_id, emails, "s-ana")], [second, account(connector_id, emails, "s-cal")])
+    await run([first, account(connector_id, emails, "s-ana"), account(connector_id, emails, "s-ana2", "ana2")],
+              [second, account(connector_id, emails, "s-cal")])
     await _link_twin(provider, connector_id, users, "s-d2")
     records = {name: _record(connector_id, org_id, name) for name in ("by-address", "by-id", "ana", "cal")}
     await processor.on_new_records([(records["by-address"], [grant(emails["dup"], None)]),
@@ -484,3 +486,9 @@ async def a_shared_address_split_over_pages_is_no_change_of_hands(processor: Any
     await processor.on_new_records([(_record(connector_id, org_id, "after2"), [grant(emails["ben"], None)])])
     assert removed == [emails["cal"].lower()], "cal's account was on no page: a change of hands, once"
     assert (await readers(records, people, allowed))["cal"] == set(), "cal's earlier grant reaches nobody"
+
+    # Positive evidence needs no full listing: ana2's account is withdrawn, then an incremental listing names a new one.
+    await processor.withdraw_app_user_access(connector_id, [account(connector_id, emails, "s-ana2", "ana2").model_copy(update={"id": users["ana2"]})])
+    await run([account(connector_id, emails, "s-ana2-new", "ana2")], full=False)
+    await processor.on_new_records([(_record(connector_id, org_id, "after3"), [grant(emails["ben"], None)])])
+    assert removed == [emails["cal"].lower(), emails["ana2"].lower()], "a withdrawn account's address changes hands at once"
