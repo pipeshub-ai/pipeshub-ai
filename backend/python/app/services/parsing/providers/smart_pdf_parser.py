@@ -16,6 +16,7 @@ import pdfplumber
 from app.exceptions.indexing_exceptions import MultimodalModelNotConfiguredError
 from app.models.blocks import Block, BlockType
 from app.modules.parsers.encryption import raise_if_pdf_needs_password
+from app.modules.parsers.parse_pool import ParseAbandonedError
 from app.modules.parsers.pdf.ocr_handler import OCRStrategy
 from app.modules.parsers.worker_verdict import worker_gave_up_on
 from app.services.docling.client import (
@@ -24,6 +25,7 @@ from app.services.docling.client import (
     docling_max_pages,
     docling_takes,
 )
+from app.services.messaging.consumer_concurrency import ParseAdmissionTimeout
 from app.services.parsing.interface import (
     IParser,
     ParseError,
@@ -259,6 +261,12 @@ class SmartPDFParser:
                 if large_exc.code in _NOT_RETRIED or worker_gave_up_on(large_exc):
                     raise
                 # Docling may read what PdfPlumber could not: retry once it serves again, not a verdict on the file.
+                raise exc  # noqa: B904 - keeps its ServiceCallError cause
+            except (ParseAdmissionTimeout, ParseAbandonedError):
+                # The local parser had no pool slot, which says nothing about the file: Docling's own error decides how
+                # the record is counted, as when the local parser fails. One that never reached Docling waits for it,
+                # uncounted (DoclingNotServing); one after Docling took the file stays counted, since the file may have
+                # caused it.
                 raise exc  # noqa: B904 - keeps its ServiceCallError cause
         except ParseError as exc:
             if self._large is None or primary is self._large or exc.code in _NOT_RETRIED:
