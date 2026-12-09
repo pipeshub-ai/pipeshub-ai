@@ -121,7 +121,8 @@ async def test_lookups_by_id_status_type_and_key(g: G) -> None:
     page1 = await g.graph.get_records_by_status(g.org, g.conn, None, limit=2)
     page2 = await g.graph.get_records_by_status(g.org, g.conn, None, after_key=page1[-1].id, limit=2)
     assert [r.id for r in page1] == ordered[:2] and [r.id for r in page2] == ordered[2:]
-    assert [r.id for r in await g.graph.get_records_by_status(g.org, g.conn, None, limit=1, offset=1)] == ordered[1:2]
+    with pytest.raises(ValueError, match="after_key"):      # an offset re-reads every earlier page; a listing pages by keyset
+        await g.graph.get_records_by_status(g.org, g.conn, None, limit=1, offset=1)
     with pytest.raises(ValueError, match="record status field"):
         await g.graph.get_records_by_status(g.org, g.conn, None, status_field="recordName")
 
