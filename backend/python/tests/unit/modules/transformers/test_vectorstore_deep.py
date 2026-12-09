@@ -1669,9 +1669,8 @@ class TestOrphanCleanup:
 
         containers = _make_blocks_container(blocks=[], block_groups=[])
 
-        with patch(
-            "app.modules.transformers.vectorstore.rewrite_or_delete_virtual_record",
-            new_callable=AsyncMock,
+        with patch.object(
+            vs, "release_abandoned_virtual_record", new_callable=AsyncMock, create=True,
         ) as release:
             await vs.index_documents(
                 block_containers=containers,
