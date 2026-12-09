@@ -27,7 +27,6 @@ import { exportConversation } from '@/chat/utils/export-conversation';
 import { sidebarDot, type SidebarDot } from '@/lib/harness-jobs/jobs-list';
 import { slotWaitingCount, waitsInScope } from '@/chat/interactions';
 import { chatExtension, chatSlots } from '@/config';
-import { usePageAgentId } from '../page-agent';
 
 /** Duration must match `typing-reveal` animation duration in globals.css */
 const TYPING_ANIMATION_DURATION_MS = 400;
@@ -683,8 +682,8 @@ export function GeneratingTitleItem({ slotId }: { slotId: string }) {
     ? currentConversationId === slotConvId
     : activeSlotId === slotId;
 
-  // The rail's agent: none on the main rail, which also shows while an agent's group chat is open.
-  const agentId = usePageAgentId();
+  const rawAgent = searchParams?.get('agentId') ?? null;
+  const agentId = rawAgent?.trim() ? rawAgent : null;
   const href =
     slotConvId != null && slotConvId !== ''
       ? buildChatHref({ agentId, conversationId: slotConvId })

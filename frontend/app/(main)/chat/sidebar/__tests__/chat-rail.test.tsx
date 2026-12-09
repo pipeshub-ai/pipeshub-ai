@@ -15,7 +15,6 @@ const h = vi.hoisted(() => ({
   mounts: { header: 0, footer: 0, railEffects: 0 },
   unmounts: { railEffects: 0 },
   listsEnabled: [] as boolean[],
-  onMainPage: false,
 }));
 
 vi.mock('next/navigation', () => ({
@@ -48,7 +47,6 @@ vi.mock('@/config', () => ({
     }, []);
     return <footer>footer</footer>;
   },
-  chatExtension: { agentChatOnMainPage: () => h.onMainPage },
   chatSlots: {
     useRailEffects: () => {
       useEffect(() => {
@@ -94,7 +92,6 @@ beforeEach(() => {
   h.mounts = { header: 0, footer: 0, railEffects: 0 };
   h.unmounts = { railEffects: 0 };
   h.listsEnabled = [];
-  h.onMainPage = false;
   useChatStore.getState().reset();
   useFeatureFlagsStore.setState({ flags: { ENABLE_PROJECTS: true } } as never);
   nav.setState({ params: new URLSearchParams(), pathname: '/chat/' });
@@ -129,23 +126,6 @@ describe('the chat rail across its views', () => {
     expect(h.listsEnabled[0]).toBe(true);
     expect(h.listsEnabled).toContain(false);
     expect(h.listsEnabled[h.listsEnabled.length - 1]).toBe(true);
-  });
-
-  it("shows the main chats for an agent's chat that opens on the main chat page, and the agent's for its others", () => {
-    useChatStore.setState({ agentConversations: [{ id: 'group-1' }, { id: 'solo-1' }] as never });
-    h.onMainPage = true;
-    render(<ChatSidebar />);
-
-    // The link carries the agent (its routes need it), but the chat is a group chat: the main rail, its lists loaded.
-    go('agentId=agent-1&conversationId=group-1');
-    expect(screen.getByText('main chats')).toBeTruthy();
-    expect(screen.getByText('nav rows')).toBeTruthy();
-    expect(screen.queryByText('agent chats agent-1')).toBeNull();
-    expect(h.listsEnabled[h.listsEnabled.length - 1]).toBe(true);
-
-    h.onMainPage = false;
-    go('agentId=agent-1&conversationId=solo-1');
-    expect(screen.getByText('agent chats agent-1')).toBeTruthy();
   });
 
   it("shows the main More beside the main chats only, and an agent's More beside its chats", () => {
