@@ -135,8 +135,9 @@ class SyncPoint(ISyncPoint):
         return decrypted_data
 
     async def create_sync_point(self, sync_point_key: str, sync_point_data: Dict[str, Any], encrypt_fields: Optional[List[str]] = None) -> Dict[str, Any]:
-        # A user listing left open is judged before the sync point moves past it: a restart would lose it otherwise.
-        await settle_listings(connector_id=self.connector_id, org_id=self.org_id)
+        # A user listing left open is saved before the sync point moves past it, so a restart resumes judging it. Not
+        # judged here: a sync point may be saved between pages, and an account on a later page keeps its address.
+        await settle_listings(connector_id=self.connector_id, org_id=self.org_id, hold=True)
         full_sync_point_key = self._get_full_sync_point_key(sync_point_key)
 
         # Encrypt specified fields before storage

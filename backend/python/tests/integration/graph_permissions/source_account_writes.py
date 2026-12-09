@@ -321,6 +321,8 @@ async def two_live_accounts_of_one_address_keep_their_grants(processor: Any, pro
     removed = _spy_removals(processor)
     pair = [account(connector_id, emails, "s-d1"), account(connector_id, emails, "s-d2").model_copy(update={"email": emails["dup"].upper()})]
     await processor.on_new_app_users(pair)
+    # Each of the two users is linked to its own account: a grant naming the address reaches whichever the store resolves.
+    await _link_twin(provider, connector_id, users, "s-d2")
     records = {name: _record(connector_id, org_id, name) for name in ("by-address", "by-id")}
     await processor.on_new_records([
         (records["by-address"], [grant(emails["dup"], None)]),
@@ -424,7 +426,8 @@ async def a_shared_address_split_over_pages_is_no_change_of_hands(processor: Any
     """A connector that lists its users a page per call, judged over the whole listing:
     - dup's two live accounts (one in other case) on different pages, in either order, run after run: nothing is removed and every
       grant stays where it was;
-    - ana's account on a later page than a new account with ana's address: nothing is removed either;
+    - ana's account on a later page than a new account with ana's address, with a sync point saved between the pages:
+      nothing is removed either;
     - cal's account gone and two new accounts with cal's address on two pages: a change of hands, judged once the listing is whole
       (before the run's next grant write), so cal's earlier grant reaches nobody."""
     from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync_id
@@ -432,15 +435,21 @@ async def a_shared_address_split_over_pages_is_no_change_of_hands(processor: Any
     removed = _spy_removals(processor)
     first, second = account(connector_id, emails, "s-d1"), account(connector_id, emails, "s-d2").model_copy(update={"email": emails["dup"].upper()})
 
-    async def run(*pages: list[AppUser]) -> None:
+    async def run(*pages: list[AppUser], checkpoint: bool = False) -> None:
+        from app.connectors.core.base.sync_point.sync_point import SyncDataPointType, SyncPoint
+
         token = set_run_sync_id(str(uuid.uuid4()))
         try:
-            for page in pages:
+            for n, page in enumerate(pages):
                 await processor.on_new_app_users(page)
+                if checkpoint:      # the connector saves its user sync point after each page
+                    await SyncPoint(connector_id, org_id, SyncDataPointType.USERS, processor.data_store_provider).update_sync_point(
+                        "users", {"page": n})
         finally:
             reset_run_sync_id(token)
 
     await run([first, account(connector_id, emails, "s-ana")], [second, account(connector_id, emails, "s-cal")])
+    await _link_twin(provider, connector_id, users, "s-d2")
     records = {name: _record(connector_id, org_id, name) for name in ("by-address", "by-id", "ana", "cal")}
     await processor.on_new_records([(records["by-address"], [grant(emails["dup"], None)]),
                                     (records["by-id"], [grant(emails["dup"].upper(), "s-d2")]),
@@ -453,7 +462,7 @@ async def a_shared_address_split_over_pages_is_no_change_of_hands(processor: Any
 
     for pages in (([second], [first]), ([first], [second]), ([second], [first])):
         await run(*pages)
-    await run([account(connector_id, emails, "s-ana-new", "ana")], [account(connector_id, emails, "s-ana")])
+    await run([account(connector_id, emails, "s-ana-new", "ana")], [account(connector_id, emails, "s-ana")], checkpoint=True)
     await processor.on_new_records([(_record(connector_id, org_id, "after"), [grant(emails["ben"], None)])])   # the run's next grant write
     assert removed == [], "accounts of one address on different pages of one run are no change of hands"
     assert await _holders(provider, records) == held and await readers(records, people, allowed) == read

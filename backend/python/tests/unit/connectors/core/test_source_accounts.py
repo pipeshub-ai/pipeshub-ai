@@ -326,26 +326,73 @@ async def test_a_listing_left_open_is_judged_only_under_its_own_org() -> None:
     assert [c for c in directory.calls if c[0] == "remove"] == [("remove", "dave@x.com")]
 
 
-@pytest.mark.asyncio
-async def test_a_listing_left_open_is_judged_before_the_sync_point_moves_past_it(world) -> None:
-    """A restart after the sync point is saved would lose the open listing: it is judged first."""
-    directory, accounts, _ = world
-    await _admit(directory, accounts, [_user("dave@x.com", "acc-old")])
-    directory.calls.clear()
-    await _pages(directory, accounts, "r1", [_user("dave@x.com", "acc-b")])
-    directory.calls.clear()
+def _sync_point(directory: _Directory, connector_id: str = CONNECTOR) -> SyncPoint:
     tx = MagicMock(update_sync_point=AsyncMock(side_effect=lambda *_: directory.calls.append(("sync point",))))
     provider = MagicMock()
     provider.transaction.return_value.__aenter__ = AsyncMock(return_value=tx)
     provider.transaction.return_value.__aexit__ = AsyncMock(return_value=False)
-    other = SyncPoint("another-connector", "o1", SyncDataPointType.USERS, provider)
-    mine = SyncPoint(CONNECTOR, "o1", SyncDataPointType.USERS, provider)
+    return SyncPoint(connector_id, "o1", SyncDataPointType.USERS, provider)
 
-    await other.update_sync_point("users", {"cursor": "1"})
-    assert directory.calls == [("sync point",)], "another connector's sync point leaves it open"
-    await mine.update_sync_point("users", {"cursor": "2"})
 
-    assert directory.calls == [("sync point",), ("remove", "dave@x.com"), ("sync point",)]
+async def _grant_write() -> None:
+    async with grant_fence().shared():
+        pass
+
+
+@pytest.mark.asyncio
+async def test_a_sync_point_saved_between_pages_keeps_an_account_on_the_later_page(world) -> None:
+    """The connector saves its user sync point after page 1; the address's account is on page 2: no change of hands."""
+    directory, accounts, _ = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-a")])
+    directory.calls.clear()
+    token = set_run_sync_id("r1")
+    try:
+        await _admit(directory, accounts, [_user("dave@x.com", "acc-b")])
+        await _sync_point(directory).update_sync_point("users", {"page": 1})
+        await _admit(directory, accounts, [_user("dave@x.com", "acc-a")])
+    finally:
+        reset_run_sync_id(token)
+    await _grant_write()
+
+    assert [c for c in directory.calls if c[0] == "remove"] == []
+    await accounts.ensure_loaded()
+    assert accounts.admits("dave@x.com", "acc-a") and accounts.admits("dave@x.com", "acc-b")
+
+
+@pytest.mark.asyncio
+async def test_a_listing_left_open_survives_a_restart_after_its_sync_point(world) -> None:
+    """The sync point moves past the listing and the process stops before any grant write: the next process's listing
+    resumes judging the address from what was saved, and its next grant write takes the earlier account's grants."""
+    directory, accounts, config = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-old")])
+    directory.calls.clear()
+    await _pages(directory, accounts, "r1", [_user("dave@x.com", "acc-b")])
+    await _sync_point(directory, "another-connector").update_sync_point("users", {"cursor": "1"})
+    await _sync_point(directory).update_sync_point("users", {"cursor": "2"})
+    assert [c for c in directory.calls if c[0] == "remove"] == [], "saved, not judged, at the sync point"
+
+    restarted = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+    await _pages(directory, restarted, "r2", [_user("bo@x.com", "acc-bo")])   # an incremental listing: dave not in it
+    await _grant_write()
+
+    assert [c for c in directory.calls if c[0] == "remove"] == [("remove", "dave@x.com")]
+    assert _saved(config)["reused"]["dave@x.com"] == "acc-b"
+    assert not _saved(config).get("open"), "judged: nothing left open"
+
+
+@pytest.mark.asyncio
+async def test_a_listing_resumed_after_a_restart_keeps_an_account_it_lists(world) -> None:
+    directory, accounts, config = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-a")])
+    directory.calls.clear()
+    await _pages(directory, accounts, "r1", [_user("dave@x.com", "acc-b")])
+    await _sync_point(directory).update_sync_point("users", {"cursor": "1"})
+
+    restarted = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+    await _pages(directory, restarted, "r2", [_user("dave@x.com", "acc-a")])
+    await _grant_write()
+
+    assert [c for c in directory.calls if c[0] == "remove"] == []
 
 
 @pytest.mark.asyncio

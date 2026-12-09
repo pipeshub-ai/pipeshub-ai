@@ -181,17 +181,18 @@ class GrantFence:
                 self._cond.notify_all()
 
 
-async def settle_listings(*, connector_id: str | None = None, org_id: str | None = None) -> None:
+async def settle_listings(*, connector_id: str | None = None, org_id: str | None = None, hold: bool = False) -> None:
     """Judge the user listings left open (``SourceAccounts.settle``) of ``org_id`` (else the bound org; every org when
-    none is bound) and, when given, of ``connector_id``: before a grant write starts, and before a connector saves the
-    sync point that would move it past the listing. Another org's listing waits for a write or listing of its own."""
+    none is bound) and, when given, of ``connector_id``, before a grant write starts. Another org's listing waits for a
+    write or listing of its own. ``hold``: save them instead (``hold_open``), for a sync point saved while the listing
+    may still go on."""
     fence = grant_fence()
     if fence._held.get():          # inside a grant write: its admission would wait for itself
         return
     org = org_id or bound_org_id()
     for accounts in list(fence.unsettled):
         if (connector_id is None or accounts.connector_id == connector_id) and (org is None or accounts.org_id in (None, org)):
-            await accounts.settle()
+            await (accounts.hold_open() if hold else accounts.settle())
 
 
 _FENCES: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, GrantFence]" = weakref.WeakKeyDictionary()
@@ -256,6 +257,7 @@ class SourceAccounts:
         self._run: tuple[str | None, dict[str, set[str]]] = (None, {})
         self._pending: set[str] = set()   # addresses of that run whose remembered accounts were not listed yet
         self._link_users: dict[str, set[str]] = {}   # address -> the PipesHub users linked with it, as last read
+        self._open: dict[int, dict[str, list[str]]] = {}   # a listing left open, saved: address -> accounts listed so far
         self._legacy: dict[str, str] = {}     # re-used addresses an earlier version saved in one value
         self._stored: dict[int, dict | None] = {}     # each bucket's value as read, for the compare-and-set
         self._deleted: dict[int, dict[str, str]] = {}  # deleted-account evidence no listing has reconciled yet
@@ -301,6 +303,7 @@ class SourceAccounts:
             self._stored[bucket] = raw     # exactly as read: a stored {} is present, and a compare-and-set expecting None (absent) never matches it
             self._linked[bucket], self._reused[bucket] = _lower(stored.get("linked")), _lower(stored.get("reused"))
             self._shared[bucket] = _lower(stored.get("shared"))
+            self._open[bucket] = _lower(stored.get("open"))
             deleted[bucket] = self._deleted[bucket] = _lower(stored.get("deleted"))
             if self._epoch == epoch:   # else read before a change this process has seen: read again when wanted
                 self._read.add(bucket)
@@ -361,6 +364,8 @@ class SourceAccounts:
                 value["deleted"] = dict(deleted[bucket])
             if self._shared.get(bucket):
                 value["shared"] = dict(self._shared[bucket])
+            if self._open.get(bucket):
+                value["open"] = dict(self._open[bucket])
             if not await self.config_service.compare_and_set_config(
                 source_accounts_key(self.connector_id, bucket), self._stored.get(bucket), value,
             ):
@@ -377,7 +382,7 @@ class SourceAccounts:
 
     async def _update_marker(
         self, *, changed: bool, deleted_checked: bool | None, fresh: Iterable[int], saving: bool = False,
-        seeded: bool = True,
+        seeded: bool = True, open_touched: Iterable[int] = (),
     ) -> None:
         """Merge this run into the marker by compare-and-set against what is stored now, not what the run read at its
         start: another replica may have written a newer version meanwhile, and writing an older one back would stop
@@ -400,6 +405,11 @@ class SourceAccounts:
                          "version": uuid.uuid4().hex if changed or stored.get("saving") else stored.get("version")}
                 if deleted_checked is not None or "deletedChecked" in stored:
                     noted["deletedChecked"] = bool(stored.get("deletedChecked")) or bool(deleted_checked)
+                # The buckets that hold a listing left open (``hold_open``): the next listing resumes judging them.
+                touched = set(open_touched)
+                held = (set(stored.get("openBuckets") or ()) - touched) | {b for b in touched if self._open.get(b)}
+                if held:
+                    noted["openBuckets"] = sorted(held)
             if noted == stored or await self.config_service.compare_and_set_config(key, raw, noted):
                 self._take_marker(noted, fresh)
                 return
@@ -517,6 +527,9 @@ class SourceAccounts:
         touched = {_bucket(email) for _, email in listed} | {_bucket(e) for e in new_deleted}
         if not seeded:
             touched |= {_bucket(e) for part in (by_address, legacy["reused"], legacy["linked"]) for e in part}
+        # A listing an earlier process left open (it saved a sync point, then stopped): this run's listing resumes it.
+        resumed = set(marker.get("openBuckets") or ()) if get_run_sync_id() is not None else set()
+        touched |= resumed
         deleted = await self._load(touched)     # fresh: another process may have written
         changed: set[int] = set()
 
@@ -541,6 +554,12 @@ class SourceAccounts:
                 stored_links.setdefault(link.email.lower(), set()).add(sid)
         self._link_users = _users_by_address(links)
         run, seen = self._seen_this_run(listed)
+        for bucket in resumed:
+            for email, accounts in self._open.get(bucket, {}).items():
+                if email not in self._pending:
+                    self._pending.add(email)
+                    seen.setdefault(email, set()).update(accounts)
+                    grant_fence().unsettled.add(self)
         for email in dict.fromkeys(email for _, email in listed):
             bucket = _bucket(email)
             old = deleted.get(bucket, {}).pop(email, None)       # the listing reconciles the deleted evidence
@@ -578,7 +597,7 @@ class SourceAccounts:
         await self._update_marker(
             changed=bool(changed),
             deleted_checked=None if self.deleted_users is None else read_deleted is not None,
-            fresh=touched,
+            fresh=touched, open_touched=touched,
         )
         return True
 
@@ -596,6 +615,8 @@ class SourceAccounts:
         bucket = _bucket(email)
         linked, reused = self._linked.setdefault(bucket, {}), self._reused.setdefault(bucket, {})
         shared = self._shared.setdefault(bucket, {})
+        if self._open.get(bucket, {}).pop(email, None) is not None:
+            changed.add(bucket)
         holders = self._holders(email)
         if moved:
             # Every linked PipesHub user with the address: a grant naming the address may have reached any of them.
@@ -656,6 +677,34 @@ class SourceAccounts:
                     continue
             raise RuntimeError(f"The account state of connector {self.connector_id} kept changing while it was saved")
 
+    async def hold_open(self) -> None:
+        """Save the listing left open with the accounts listed so far, for a sync point that moves past them: after a
+        restart the next listing resumes judging it (``_before_link``) rather than losing it. Not judged here: the
+        listing may go on, and an account on a later page keeps its address."""
+        if not self._pending:
+            return
+        async with self._lock:
+            for _ in range(_SAVE_ATTEMPTS):
+                buckets = {_bucket(e) for e in self._pending}
+                deleted = await self._load(buckets)
+                changed: set[int] = set()
+                for email in self._pending:
+                    accounts = sorted(self._run[1].get(email, ()))
+                    part = self._open.setdefault(_bucket(email), {})
+                    if accounts and part.get(email) != accounts:
+                        part[email] = accounts
+                        changed.add(_bucket(email))
+                if not changed:
+                    return
+                await self._update_marker(changed=True, deleted_checked=None, fresh=buckets, saving=True)
+                try:
+                    await self._save(changed, deleted)
+                except _Conflict:
+                    continue
+                await self._update_marker(changed=True, deleted_checked=None, fresh=buckets, open_touched=changed)
+                return
+            raise RuntimeError(f"The account state of connector {self.connector_id} kept changing while it was saved")
+
     async def _settle_pending(self) -> None:
         self._link_users = _users_by_address(await self.processor.get_app_user_links(self.connector_id))
         seen = self._run[1]
@@ -670,7 +719,7 @@ class SourceAccounts:
         if changed:
             await self._update_marker(changed=True, deleted_checked=None, fresh=touched, saving=True)
         await self._save(changed, deleted)
-        await self._update_marker(changed=bool(changed), deleted_checked=None, fresh=touched)
+        await self._update_marker(changed=bool(changed), deleted_checked=None, fresh=touched, open_touched=touched)
         self._pending.clear()
         grant_fence().unsettled.discard(self)
 
