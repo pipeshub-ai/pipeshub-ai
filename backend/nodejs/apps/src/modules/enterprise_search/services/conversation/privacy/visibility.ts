@@ -339,6 +339,15 @@ export interface VisibilityDeps {
    * view a shared chat has always had.
    */
   labelRule(orgId: string): Promise<boolean>;
+  /**
+   * Of a chat's answers its sender's model would be given, the ids everyone who reads the chat sees; undefined where it
+   * can't be told (a chat nobody else reads). Left out, every such answer goes as before.
+   */
+  seenByAll?(
+    sender: Reader,
+    session: ReaderSession | undefined,
+    rows: ReadonlyArray<ReaderRow & Plain>,
+  ): Promise<ReadonlySet<string> | undefined>;
   /** Where the permission epochs are; none means verdicts are never stored. */
   epochs?: EpochSource;
   /** Where closures are kept; none means every read makes the closures it needs from the labels. */
@@ -7440,7 +7449,8 @@ export const sealedRef = <R extends object>(row: R, pub = false): R => {
  * (`_ref`, `_ver`) and whether that version restricts nobody (`_pub`, which an outbound send's check reads), and one
  * they read only through someone else's share with `VIA_SHARE`, which that check reads too.
  * Questions and notes go as they are, another person's without a quoted excerpt. The sender's
- * own answers go while they can still see them, whether or not they reply to them. Where others read the chat, an
+ * own answers go while they can still see them, whether or not they reply to them; where others read the chat and
+ * `seenByAll` is configured, only while everyone who reads it sees them too, or when the question replies to them. Where others read the chat, an
  * answer from before the rules, whoever asked it, goes as text, and only while every member could read it then or the
  * question replies to it. Another person's answer goes
  * as text only when the sender can see it and either replied to it, or it was shared with them, or it restricts
@@ -7581,6 +7591,35 @@ export async function includableRows<R extends object>(
     ownerId,
     opts,
   );
+  // Where others read the chat, an answer one of them can't see goes to the model only when the question replies to it,
+  // so a later answer isn't kept from them for what it was never asked about. Its card goes with it. One that restricts
+  // nobody is seen by all; the others are asked about as stored, with their labels and shares.
+  const leftOut = othersReadIt
+    ? await hiddenFromSome(
+        reader,
+        session,
+        kept,
+        deps,
+        (row) => {
+          const id = idOf(row._id);
+          if (
+            id === undefined ||
+            id === opts.replyTargetId ||
+            !isLabelledType(row) ||
+            versionOf(row) === LEGACY_LABEL_VER ||
+            pubOf(row)
+          )
+            return false;
+          const verdict = verdicts.get(id);
+          return rowAuthorOf(row, ownerId) === reader.userId
+            ? verdict?.verdict === 'visible'
+            : verdict?.verdict === 'consented' || sharedWithSender(row);
+        },
+        (row) =>
+          (judged.rows.get(idOf(row._id) ?? '') as typeof row | undefined) ??
+          row,
+      )
+    : { ids: new Set<string>(), runs: new Set<string>() };
   return kept.map((passed) => {
     // The row as stored, where the history filter emptied it only for sources a service agent's run read as itself.
     const m = unemptied.get(passed) ?? passed;
@@ -7607,6 +7646,8 @@ export async function includableRows<R extends object>(
     }
     if (type === 'tool_call') {
       if (!own || verdict?.verdict !== 'visible') return blank(m);
+      const run = runOf(row);
+      if (run !== undefined && leftOut.runs.has(run)) return blank(m);
       // A card from before labels, where others read the chat, goes with its turn's answer. Any other card goes: its
       // questions go to the model on its run's answer, whose seal makes that answer a parent of the new one.
       return oldCards.has(row) && !everyMemberSaw.has(row) ? blank(m) : m;
@@ -7617,6 +7658,7 @@ export async function includableRows<R extends object>(
       verdict.verdict === 'unchecked'
     )
       return blank(m);
+    if (id !== undefined && leftOut.ids.has(id)) return blank(m);
     if (own) {
       if (verdict.verdict !== 'visible') return blank(m);
       if (!othersReadIt || versionOf(row) !== LEGACY_LABEL_VER)
@@ -7667,6 +7709,38 @@ export async function includableRows<R extends object>(
     // Another person's answer that restricts nobody, or the one the sender replied to.
     return replied || pubOf(row) ? sealed(othersText(m)) : blank(m);
   });
+}
+
+/**
+ * Of `rows`, those `candidate` picks that someone who reads the chat can't see, as `deps.seenByAll` says of each as
+ * `stored`, with their runs. None when it can't say: they go as before, and the new answer is kept from whoever can't
+ * see them.
+ */
+async function hiddenFromSome(
+  sender: Reader,
+  session: ReaderSession | undefined,
+  rows: readonly object[],
+  deps: VisibilityDeps,
+  candidate: (row: ReaderRow & Plain) => boolean,
+  stored: (row: ReaderRow & Plain) => ReaderRow & Plain,
+): Promise<{ ids: Set<string>; runs: Set<string> }> {
+  const out = { ids: new Set<string>(), runs: new Set<string>() };
+  const picked = (rows as unknown as Array<ReaderRow & Plain>).filter(
+    candidate,
+  );
+  if (picked.length === 0 || !deps.seenByAll) return out;
+  const seen = await deps
+    .seenByAll(sender, session, picked.map(stored))
+    .catch(() => undefined);
+  if (seen === undefined) return out;
+  for (const row of picked) {
+    const id = idOf(row._id);
+    if (id === undefined || seen.has(id)) continue;
+    out.ids.add(id);
+    const run = runOf(row);
+    if (run !== undefined) out.runs.add(run);
+  }
+  return out;
 }
 
 /**
