@@ -31,8 +31,8 @@ export const chatPanelPreferenceSchema = z.object({
 });
 
 /**
- * GET and PATCH `/me/chat-panel`: the caller's own chat context-panel choices, never anyone else's. Every edition's
- * user router adds them, before its `/:id` routes.
+ * GET and PATCH `/me/chat-panel`: the caller's own chat context-panel choices, never anyone else's. Each user
+ * router adds them, before its `/:id` routes.
  */
 export function addChatPanelRoutes(router: Router, container: Container): void {
   // eslint-disable-next-line @typescript-eslint/unbound-method -- AuthMiddleware binds authenticate in its constructor

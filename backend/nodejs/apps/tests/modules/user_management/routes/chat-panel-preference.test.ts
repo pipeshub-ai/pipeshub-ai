@@ -14,7 +14,7 @@ function fakeKv() {
     set: async (key: string, value: unknown) => {
       // KeyValueStoreService serializes with Buffer.from, which refuses an object.
       if (typeof value !== 'string') throw new TypeError('The store keeps strings only')
-      // As the edition's store does for a key it keeps encrypted: never a plain overwrite.
+      // As a store does for a key it keeps encrypted: never a plain overwrite.
       if (keys.has(key)) throw new Error('PlainWriteRefused')
       keys.set(key, value)
     },

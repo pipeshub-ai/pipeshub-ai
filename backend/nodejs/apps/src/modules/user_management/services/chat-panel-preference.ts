@@ -37,7 +37,7 @@ export async function readChatPanelPreference(
 
 /**
  * Stored only when on, so a person who never chose reads the default (off). The intro is never unseen. A key is
- * written only when it changes: the edition's store keeps unlisted keys encrypted and refuses to overwrite one.
+ * written only when it changes: a store that keeps a key encrypted refuses to overwrite it.
  */
 export async function writeChatPanelPreference(
   kv: KeyValueStoreService,
