@@ -27,6 +27,7 @@ vi.mock('@/lib/api', () => ({
 }));
 
 import { clearSessionCache } from '@/lib/api/session-cache';
+import { chatExtension } from '@/config';
 import { useChatStore } from '../../../store';
 import { useAnswerPanelStore, useColumnOpensPerChat, setPanelOpen } from '../answer-panel-store';
 import { hasFinishedAnswer, usePanelPreferenceStore, usePanelStart } from '../panel-preference';
@@ -185,6 +186,60 @@ describe('usePanelStart', () => {
     expect(open()).toBe(true);
     update(slot, { convId: 'c-new' });
     expect(open()).toBe(true);
+  });
+
+  it('with the setting on, starts open in a chat whose only question is in a slot shown inside it', async () => {
+    server = { openByDefault: true, introSeen: true };
+    // A slot shown inside the chat (an extension's thread): its host is the chat's own slot.
+    const hosts = new Map<string, string>();
+    const hostOf = vi.spyOn(chatExtension.slot, 'hostOf').mockImplementation((slot) => hosts.get(slot.convId ?? ''));
+    try {
+      const chat = newChat('c1');
+      const inside = newChat('t1');
+      hosts.set('t1', chat);
+      renderHook(() => useChat(chat));
+      await loaded();
+      expect(open()).toBe(false);
+      update(inside, { messages: [question('q'), answer('a')] });
+      expect(open()).toBe(true);
+    } finally {
+      hostOf.mockRestore();
+    }
+  });
+
+  it('opens the intro on the first finished answer in a slot shown inside the chat', async () => {
+    const hosts = new Map<string, string>();
+    const hostOf = vi.spyOn(chatExtension.slot, 'hostOf').mockImplementation((slot) => hosts.get(slot.convId ?? ''));
+    try {
+      const chat = newChat('c1');
+      const inside = newChat('t1');
+      hosts.set('t1', chat);
+      renderHook(() => useChat(chat));
+      await loaded();
+      update(inside, { messages: [question('q'), answer('a')] });
+      expect(open()).toBe(true);
+      expect(patches).toEqual([{ introSeen: true }]);
+    } finally {
+      hostOf.mockRestore();
+    }
+  });
+
+  it('a slot shown inside another chat does not open this one', async () => {
+    server = { openByDefault: true, introSeen: true };
+    const hosts = new Map<string, string>();
+    const hostOf = vi.spyOn(chatExtension.slot, 'hostOf').mockImplementation((slot) => hosts.get(slot.convId ?? ''));
+    try {
+      const chat = newChat('c1');
+      const other = newChat('c2');
+      const inside = newChat('t1');
+      hosts.set('t1', other);
+      renderHook(() => useChat(chat));
+      await loaded();
+      update(inside, { messages: [question('q'), answer('a')] });
+      expect(open()).toBe(false);
+    } finally {
+      hostOf.mockRestore();
+    }
   });
 
   it("keeps the reader's own close in that chat while answers stream in", async () => {
