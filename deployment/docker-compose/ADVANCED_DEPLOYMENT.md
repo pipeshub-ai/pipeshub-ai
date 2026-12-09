@@ -982,6 +982,28 @@ PipesHub starts and indexes documents **without** outbound internet when models 
 already cached locally. The default **slim** image downloads the embedding model
 on first use, so leave `HF_HUB_OFFLINE` unset there. Set `HF_HUB_OFFLINE=1` only
 on air-gapped hosts that already have the models (or use the full `latest` image).
+
+In a **Private AI mode** (`PIPESHUB_AI_MODE` set to `cpu`, `gpu_small` or `gpu_large`) the container turns
+the model hub clients offline itself and never downloads a model at run time. This is a setting of the whole
+install: it follows `PIPESHUB_AI_MODE` (what `install.sh --ai-mode` saves), not the mode an admin picks for an
+organization in the settings, because every organization shares the same model processes. An install without
+`PIPESHUB_AI_MODE` keeps downloading models on first use.
+
+`install.sh` fetches the models before it starts the stack (any Private mode, `--model-url` included). A re-run
+whose volume already holds them downloads nothing; if the fetch fails, the install stops before anything starts
+and prints the command below. To fetch the embedder, the reranker and Docling's layout and table models into the
+model volume by hand, where huggingface.co is reachable:
+
+```bash
+docker compose -p <project> run --rm --no-deps --entrypoint /usr/local/bin/docker-entrypoint.sh \
+  -e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c 'cd /app/python && python -m app.ai_mode.prefetch'
+```
+
+Both also fetch or check the embedding model the install will use when it is not the pinned one: the saved embedding model when the bundled server runs it. With none saved the app uses `BAAI/bge-m3` in a Private mode, which is already in the pinned set, so nothing extra is fetched. Settings that cannot be read count as none saved on a new install, before its stack has first started (the installer passes `-e PIPESHUB_PREFETCH_NEW_INSTALL=true`), and where no stack exists (a CI job or an image build, which pass nothing). On an existing install (`-e PIPESHUB_PREFETCH_NEW_INSTALL=false`) whose settings store is not running, both fetch or check the rest and exit 2: the saved embedding model was not checked, and the installer says so and goes on. `python -m app.ai_mode.prefetch --check` lists what is missing. On an air-gapped host, run the fetch on a
+connected machine with `HF_HOME` set to an empty folder and copy that folder into the `<project>_pipeshub_hf_cache` volume; the installer's check then finds the models and
+downloads nothing. A missing model fails its component with an `ai_mode.model_missing` log line that names the
+command.
+
 **Cloud LLMs** (Gemini, OpenAI,
 Anthropic, …) and **external connectors** (Google, Slack, Microsoft, …) require
 the **`pipeshub-ai` container** to reach the public internet — not just your

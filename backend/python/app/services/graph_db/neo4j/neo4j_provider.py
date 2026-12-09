@@ -82,6 +82,7 @@ if TYPE_CHECKING:
 
     from app.modules.retrieval.record_query.pushdown import Pushdown, PushedFacts
     from app.services.cache.interface import IAccessibleRecordsCache
+    from app.services.graph_db.copy_fence import CopyFence
 from app.config.constants.neo4j import (
     COLLECTION_TO_LABEL,
     EDGE_COLLECTION_TO_RELATIONSHIP,
@@ -98,6 +99,7 @@ from app.config.constants.service import DefaultEndpoints, config_node_constants
 from app.config.constants.service_accounts import cypher_not_a_service_account
 from app.core.org_context import (
     MissingOrgContext,
+    current_org_id,
     for_org,
     org_optional,
     require_system,
@@ -294,6 +296,7 @@ from app.services.graph_db.conditions import (
     EdgeSpec,
     check_conditions,
 )
+from app.services.graph_db.copy_fence import CopyFenceError
 from app.services.graph_db.dated_scope import (
     DatedRow,
     frozen_filters,
@@ -314,16 +317,22 @@ from app.services.graph_db.errors import (
 )
 from app.services.graph_db.interface.graph_db_provider import (
     ACCESS_WALK_MAX_DEPTH,
+    CLASSIFY_OWED_FIELD,
     CONTAINER_SCOPE_FILTER_KEYS,
     DUPLICATE_RECONCILE_ATTEMPTS_FIELD,
     DUPLICATE_RECONCILE_DUE_AT_FIELD,
     DUPLICATE_RECONCILE_GRACE_MS,
     DUPLICATE_RECONCILE_PENDING_FIELD,
+    DUPLICATE_RECONCILE_TOKEN_FIELD,
+    ENTITIES_OWED_FIELD,
+    EXTRACTION_WAITING_KINDS,
     GATE_GRANTEE_SCAN_MAX,
     KH_CHILDREN_ORDER_FLAG,
     KH_LISTING_STATE_FLAG,
     KH_SKIP_READS,
     MAX_INDEXED_COPIES_PER_ITEM,
+    OWED_FIELDS,
+    OWED_SINCE_FIELD,
     REF_LINKS_PER_DOC,
     STRICT_SCOPE_FILTER_KEY,
     UNSUPPORTED_PAGE_FIELDS,
@@ -337,7 +346,8 @@ from app.services.graph_db.interface.graph_db_provider import (
     WaitingRecordPage,
     _distinct_connector_types,
     _unsupported_container_filters,
-    promoted_duplicate_extraction_status,
+    copy_enrichment_fields,
+    next_reconcile_token,
     refuse_key_field,
     requested_scope_ids,
 )
@@ -1357,7 +1367,54 @@ _STAGE_STATE_INDEXES = (
     "CREATE INDEX stage_state_virtual_record IF NOT EXISTS FOR (n:StageState) ON (n.virtualRecordId)",
     # A stage retry pages a connector's states in one status by id, off this index alone.
     "CREATE INDEX stage_state_page IF NOT EXISTS FOR (n:StageState) ON (n.connectorId, n.stage, n.status, n.id)",
+    # The coordinator republishes follower jobs of terminal states whose ``followersDue`` still stands.
+    "CREATE INDEX stage_state_followers_due IF NOT EXISTS FOR (n:StageState) ON (n.followersDue, n.updatedAtMs)",
 )
+
+
+_OWED_CLASSIFY_HINT = "USING INDEX SEEK n:Record(orgId, classifyOwedDueAt, id)"
+_OWED_ENTITIES_HINT = "USING INDEX SEEK n:Record(orgId, entitiesOwedDueAt, id)"
+_OWED_DUE_HINTS = {"classifyOwedDueAt": _OWED_CLASSIFY_HINT, "entitiesOwedDueAt": _OWED_ENTITIES_HINT}
+
+
+_EXTRACTION_QUEUED_HINT = "USING INDEX SEEK n:Record(orgId, indexingStatus, extractionStatus, id)"
+_EXTRACTION_DEFERRED_HINT = "USING INDEX SEEK n:Record(orgId, indexingStatus, extractionDeferred, extractionStatus, id)"
+_EXTRACTION_WAITING_HINTS = {"queued": _EXTRACTION_QUEUED_HINT, "deferred": _EXTRACTION_DEFERRED_HINT}
+
+
+def extraction_waiting_page_query(kind: str, label: str, *, hinted: bool = True) -> str:
+    """The page of ``get_extraction_waiting_page``: a seek of the set's composite index (every property but the key bound by an
+    equality), read in its own order, so no row outside the set and no sort is touched."""
+    if kind == "queued":
+        where = "n.orgId = $org AND n.indexingStatus = 'COMPLETED' AND n.extractionStatus = 'QUEUED'"
+        order = "n.orgId, n.indexingStatus, n.extractionStatus, n.id"
+    else:
+        where = (
+            "n.orgId = $org AND n.indexingStatus = 'COMPLETED' AND n.extractionDeferred = true AND n.extractionStatus = 'NOT_STARTED'"
+        )
+        order = "n.orgId, n.indexingStatus, n.extractionDeferred, n.extractionStatus, n.id"
+    return f"""
+            MATCH (n:{label})
+            {_EXTRACTION_WAITING_HINTS[kind] if hinted else ''}
+            WHERE {where} AND n.id > $after
+            RETURN properties(n) AS doc
+            ORDER BY {order}
+            LIMIT $limit
+            """
+
+
+def _owed_due_cypher(label: str, due_field: str, *, hinted: bool = True) -> str:
+    """The keyset page of owed copies whose due time has come: one seek on the ``(orgId, dueAt, id)`` index."""
+    return f"""
+            MATCH (n:{label})
+            {_OWED_DUE_HINTS[due_field] if hinted else ''}
+            WHERE n.orgId = $org AND n.{due_field} >= $after_due AND n.{due_field} <= $due
+              AND n.id >= ''  /* the planner seeks a composite index only with a predicate on every property */
+              AND (n.{due_field} > $after_due OR n.id > $after_id)
+            RETURN properties(n) AS doc
+            ORDER BY n.{due_field}, n.id
+            LIMIT $limit
+            """
 
 
 def _unique_id_constraint(label: str) -> str:
@@ -2000,6 +2057,23 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         indexes.append(
             "CREATE INDEX record_virtual_record_id IF NOT EXISTS "
             "FOR (n:Record) ON (n.virtualRecordId)"
+        )
+        # Owed-enrichment due times of duplicate copies (keyset pages by (dueAt, id), owed rows only: a
+        # row without the property is not in the index).
+        for _marker, due_field in OWED_FIELDS.values():
+            indexes.append(
+                f"CREATE INDEX record_{due_field.lower()} IF NOT EXISTS "
+                f"FOR (n:Record) ON (n.orgId, n.{due_field}, n.id)"
+            )
+        # Indexed records whose classification has not run (QUEUED; deferred to first use): keyset pages by (org, indexing status, extraction
+        # state, id). The deferred index holds only the rows that carry the flag (a row without the property is not in it).
+        indexes.append(
+            "CREATE INDEX record_extraction_waiting IF NOT EXISTS "
+            "FOR (n:Record) ON (n.orgId, n.indexingStatus, n.extractionStatus, n.id)"
+        )
+        indexes.append(
+            "CREATE INDEX record_extraction_deferred_waiting IF NOT EXISTS "
+            "FOR (n:Record) ON (n.orgId, n.indexingStatus, n.extractionDeferred, n.extractionStatus, n.id)"
         )
         # The virtual record a record is indexing into: the holder lookups also match it (record_visibility.cypher_holds_vrid)
         indexes.append(
@@ -9674,6 +9748,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         virtual_record_id: str | None = None,
         transaction: str | None = None,
         reason: str | None = None,
+        *,
+        entities_owed: bool = False,
     ) -> int:
         """
         Find all QUEUED duplicate records with the same md5 hash and update their status.
@@ -9729,16 +9805,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # this org's virtualRecordId. No orgId fails closed, as dedup does.
             if not org_id:
                 self.logger.debug(f"Record {record_id} missing orgId, skipping queued duplicate update")
-                return 0
-
-            extraction_status = promoted_duplicate_extraction_status(
-                new_indexing_status, ref_record
-            )
-            if extraction_status is None:
-                self.logger.info(
-                    "Record %s is indexed but its enrichment has not ended; its queued duplicates wait",
-                    record_id,
-                )
                 return 0
 
             # Find all queued duplicate records directly from RECORDS collection
@@ -9814,7 +9880,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     "lastIndexTimestamp": current_timestamp,
                     "isDirty": False,
                     "virtualRecordId": virtual_record_id,
-                    "extractionStatus": extraction_status,
+                    # The status and the owed-enrichment markers are one write: a copy is searchable
+                    # as soon as its twin is indexed, and carries what it still owes from then on.
+                    **copy_enrichment_fields(
+                        new_indexing_status, ref_record, current_timestamp, entities_owed=entities_owed
+                    ),
                     **run_reference({}, WriteKind.STATUS_VAR, current_timestamp, status=new_indexing_status),
                     **(parser_plan or {}).get(record_key, {}),
                 }
@@ -9832,6 +9902,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     "id": record_id,
                     DUPLICATE_RECONCILE_PENDING_FIELD: True,
                     DUPLICATE_RECONCILE_ATTEMPTS_FIELD: 0,
+                    DUPLICATE_RECONCILE_TOKEN_FIELD: next_reconcile_token(ref_record),
                     DUPLICATE_RECONCILE_DUE_AT_FIELD: current_timestamp + DUPLICATE_RECONCILE_GRACE_MS,
                 }], CollectionNames.RECORDS.value, transaction)
                 if not bookkeeping_ok:
@@ -9879,7 +9950,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         self,
         source_key: str,
         target_key: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        fence: CopyFence | None = None,
     ) -> bool:
         """
         Copy all relationships (edges) from source document to target document.
@@ -9889,50 +9962,134 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             source_key (str): Key/ID of the source document
             target_key (str): Key/ID of the target document
             transaction (Optional[str]): Optional transaction ID
+            fence (Optional[CopyFence]): with it each edge type is copied by one statement that takes the write locks of both
+                records (in key order), checks the revisions they hold and writes only if both are the fence's; a refusal
+                raises ``CopyFenceError``. The statements run in one transaction (the caller's, which commits, or one of
+                its own), so nothing can move a record until it ends and there is nothing to take back. Without real
+                transactions (``NEO4J_CREATE_TRANSACTIONS`` off) each statement is still atomic, but the edge types are
+                separate statements: a twin that moves between two of them gets the earlier types copied for the old
+                revision, the later ones refused (the copy then stays owed, or ends ``SKIPPED`` holding those edges).
 
         Returns:
             bool: True if successful, False otherwise
         """
         try:
+            if fence is not None:
+                return await self._copy_relationships_fenced(source_key, target_key, transaction, fence)
             self.logger.debug(f"🚀 Copying relationships from {source_key} to {target_key}")
-
-            relationship_types = [
-                edge_collection_to_relationship(edge)
-                for edge in RECORD_ENRICHMENT_EDGE_COLLECTIONS
-                if edge != CollectionNames.MENTIONS_ENTITY.value
-            ]
-
-            # BELONGS_TO_CATEGORY targets both Categories and Subcategories1/2/3
-            # nodes. Resolving to a single hardcoded collection dropped every
-            # subcategory edge on copy (batch_create_edges MATCHes on the
-            # label). Build rel_type -> {label: collection} from the same
-            # taxonomy map get_taxonomy_entities_for_record uses, so the real
-            # node label picked out below always resolves correctly.
-            label_to_collection_by_rel_type: dict[str, dict[str, str]] = {}
-            for edge_collection, node_map in self._TAXONOMY_EDGE_GROUPS.values():
-                rel_type_key = edge_collection_to_relationship(edge_collection)
-                label_to_collection_by_rel_type[rel_type_key] = {
-                    collection_to_label(coll): coll for coll in node_map
-                }
-
-            for rel_type in relationship_types:
-                # Each step re-reads what the target lacks, so it is safe to
-                # repeat after a deadlock with another copy onto the same hubs.
-                await self._retry_idempotent_write(
-                    lambda rel_type=rel_type: self._copy_relationships_of_type(
-                        source_key, target_key, rel_type,
-                        label_to_collection_by_rel_type.get(rel_type, {}), transaction,
-                    ),
-                    transaction,
-                )
-
+            await self._copy_all_relationship_types(source_key, target_key, transaction)
             self.logger.debug(f"✅ Successfully copied all relationships to {target_key}")
             return True
 
+        except CopyFenceError:
+            raise
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="copy_document_relationships")
             return False
+
+    async def _in_copy_transaction(
+        self, transaction: str | None, work: Callable[[str | None], Awaitable[bool]]
+    ) -> bool:
+        """Run ``work`` in the caller's transaction, or in one of its own that commits when ``work`` returns and is run again after a
+        deadlock with another writer. Without real transactions (``NEO4J_CREATE_TRANSACTIONS`` off) ``work`` runs as separate
+        auto-commit statements."""
+        if transaction is not None:
+            return await work(transaction)
+        if not self.opens_explicit_transaction(True):
+            return await work(None)
+        for attempt in range(WRITE_CONFLICT_ATTEMPTS):
+            tx = await self.begin_transaction([], [], explicit=True)
+            try:
+                done = await work(tx)
+                await self.commit_transaction(tx)
+                return done
+            except BaseException as exc:
+                with contextlib.suppress(Exception):
+                    await self.rollback_transaction(tx)
+                if attempt + 1 < WRITE_CONFLICT_ATTEMPTS and isinstance(exc, Exception) and self.is_transient_error(exc, explicit=True):
+                    await asyncio.sleep(random.uniform(0.02, 0.1) * (attempt + 1))
+                    continue
+                raise
+        raise AssertionError("unreachable")
+
+    async def _copy_relationships_fenced(self, source_key: str, target_key: str, transaction: str | None, fence: CopyFence) -> bool:
+        async def work(tx: str | None) -> bool:
+            await self._copy_all_relationship_types(source_key, target_key, tx, fence)
+            return True
+
+        return await self._in_copy_transaction(transaction, work)
+
+    async def _copy_all_relationship_types(
+        self, source_key: str, target_key: str, transaction: str | None, fence: CopyFence | None = None
+    ) -> None:
+        relationship_types = [
+            edge_collection_to_relationship(edge)
+            for edge in RECORD_ENRICHMENT_EDGE_COLLECTIONS
+            if edge != CollectionNames.MENTIONS_ENTITY.value
+        ]
+
+        # BELONGS_TO_CATEGORY targets both Categories and Subcategories1/2/3
+        # nodes. Resolving to a single hardcoded collection dropped every
+        # subcategory edge on copy (batch_create_edges MATCHes on the
+        # label). Build rel_type -> {label: collection} from the same
+        # taxonomy map get_taxonomy_entities_for_record uses, so the real
+        # node label picked out below always resolves correctly.
+        label_to_collection_by_rel_type: dict[str, dict[str, str]] = {}
+        for edge_collection, node_map in self._TAXONOMY_EDGE_GROUPS.values():
+            rel_type_key = edge_collection_to_relationship(edge_collection)
+            label_to_collection_by_rel_type[rel_type_key] = {
+                collection_to_label(coll): coll for coll in node_map
+            }
+
+        for rel_type in relationship_types:
+            # Each step re-reads what the target lacks, so it is safe to
+            # repeat after a deadlock with another copy onto the same hubs.
+            await self._retry_idempotent_write(
+                lambda rel_type=rel_type: self._copy_relationships_of_type(
+                    source_key, target_key, rel_type,
+                    label_to_collection_by_rel_type.get(rel_type, {}), transaction, fence,
+                ),
+                transaction,
+            )
+
+    async def _copy_relationships_of_type_fenced(
+        self, source_key: str, target_key: str, rel_type: str, transaction: str | None, fence: CopyFence
+    ) -> None:
+        """One statement: lock both records (a no-op write, in key order), check their revisions, and only if both are the fence's copy
+        the edges the target lacks. The check and the write cannot be separated by another writer, with or without an explicit transaction."""
+        rows = await self.client.execute_query(
+            f"""
+            UNWIND [$source_key, $target_key] AS key
+            MATCH (record:Record {{id: key}})
+            WITH record ORDER BY record.id
+            SET record.id = record.id
+            WITH collect(record) AS held
+            WITH [x IN held WHERE x.id = $source_key][0] AS source, [x IN held WHERE x.id = $target_key][0] AS target
+            WITH source, target, (
+                source IS NOT NULL AND target IS NOT NULL
+                AND coalesce(source.contentRev, '') = $source_rev AND coalesce(target.contentRev, '') = $target_rev
+            ) AS ok
+            CALL {{
+                WITH source, target, ok
+                MATCH (source)-[r:{rel_type}]->(node)
+                // An edge the target already has keeps its own spelling.
+                WHERE ok AND NOT EXISTS {{ MATCH (target)-[:{rel_type}]->(node) }}
+                MERGE (target)-[c:{rel_type}]->(node)
+                ON CREATE SET c.createdAtTimestamp = coalesce(r.createdAtTimestamp, $now),
+                              c.extractedName = r.extractedName, c.extractedNames = r.extractedNames
+                RETURN count(c) AS made
+            }}
+            RETURN ok, made
+            """,
+            parameters={
+                "source_key": source_key, "target_key": target_key, "source_rev": fence.source_rev, "target_rev": fence.target_rev,
+                "now": get_epoch_timestamp_in_ms(),
+            },
+            txn_id=transaction,
+        )
+        if not rows or not rows[0].get("ok"):
+            raise CopyFenceError(f"record {target_key} or its source is no longer on the revision the copy was read against")
 
     async def _copy_relationships_of_type(
         self,
@@ -9941,7 +10098,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         rel_type: str,
         label_to_collection: dict[str, str],
         transaction: str | None,
+        fence: CopyFence | None = None,
     ) -> None:
+        if fence is not None:
+            await self._copy_relationships_of_type_fenced(source_key, target_key, rel_type, transaction, fence)
+            return
         query = f"""
         MATCH (source:Record {{id: $source_key}})-[r:{rel_type}]->(target)
         // An edge the target already has keeps its own spelling.
@@ -19234,6 +19395,48 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         return found[:limit]
 
     @override
+    async def stage_state_followers_cas(
+        self,
+        key: str,
+        *,
+        expected_attempt: int,
+        expected_after_key: str | None,
+        after_key: str | None,
+        clear_due: bool,
+    ) -> bool:
+        label = collection_to_label(CollectionNames.STAGE_STATES.value)
+        write = "REMOVE n.followersDue, n.followersAfterKey" if clear_due else "SET n.followersAfterKey = $after_key"
+        rows = await self._stage_cypher(
+            f"""
+            MATCH (n:{label} {{id: $key}})
+            SET n.{_MATCH_LOCK} = true
+            REMOVE n.{_MATCH_LOCK}
+            WITH n
+            WHERE n.attempt = $attempt AND n.followersDue = true
+              AND (($expected_after IS NULL AND n.followersAfterKey IS NULL) OR n.followersAfterKey = $expected_after)
+            {write}
+            RETURN n.id AS id
+            """,
+            {"key": key, "attempt": expected_attempt, "expected_after": expected_after_key, "after_key": after_key},
+        )
+        return bool(rows)
+
+    @override
+    async def stage_states_followers_due(self, updated_before_ms: int, limit: int) -> list[dict[str, Any]]:
+        label = collection_to_label(CollectionNames.STAGE_STATES.value)
+        rows = await self._stage_cypher(
+            f"""
+            MATCH (n:{label})
+            WHERE n.followersDue = true AND n.updatedAtMs < $before
+            RETURN properties(n) AS doc, n.updatedAtMs AS updated
+            ORDER BY updated ASC
+            LIMIT $limit
+            """,
+            {"before": updated_before_ms, "limit": limit},
+        )
+        return [dict(row["doc"]) for row in rows]
+
+    @override
     async def stage_states_delete_for_virtual_records(self, virtual_record_ids: list[str]) -> int:
         ids = sorted({vrid for vrid in virtual_record_ids if vrid})
         if not ids:
@@ -19466,6 +19669,137 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             {"keys": keys, "rev": content_rev, "fields": fields, "status": fields.get("indexingStatus"), "now": get_epoch_timestamp_in_ms()},
         )
         return [row["id"] for row in rows if row.get("id")]
+
+    # ==================== Duplicate copies that owe enrichment ====================
+
+    @staticmethod
+    def _owed_fields(stage: str) -> tuple[str, str]:
+        try:
+            return OWED_FIELDS[stage]
+        except KeyError:
+            raise ValueError(f"unknown enrichment stage {stage!r}") from None
+
+    @override
+    async def owed_copies_for_revision(
+        self, org_id: str, virtual_record_id: str, rev: str, stage: str, after_key: str, limit: int
+    ) -> list[dict[str, Any]]:
+        marker, _due = self._owed_fields(stage)
+        label = collection_to_label(CollectionNames.RECORDS.value)
+        rows = await self._stage_cypher(
+            f"""
+            MATCH (n:{label} {{virtualRecordId: $vrid}})
+            WHERE n.orgId = $org AND n.contentRev = $rev AND n.{marker} = true AND n.id > $after
+            RETURN properties(n) AS doc
+            ORDER BY n.id
+            LIMIT $limit
+            """,
+            {"vrid": virtual_record_id, "org": org_id, "rev": rev, "after": after_key, "limit": limit},
+        )
+        return [self._neo4j_to_arango_node(dict(row["doc"]), CollectionNames.RECORDS.value) for row in rows]
+
+    @override
+    async def get_extraction_waiting_page(self, org_id: str, kind: str, after_key: str | None, limit: int) -> list[dict[str, Any]]:
+        if kind not in EXTRACTION_WAITING_KINDS:
+            raise ValueError(f"get_extraction_waiting_page pages {EXTRACTION_WAITING_KINDS}, not {kind!r}")
+        label = collection_to_label(CollectionNames.RECORDS.value)
+        index = "record_extraction_waiting" if kind == "queued" else "record_extraction_deferred_waiting"
+        rows = await self._execute_hinted(
+            extraction_waiting_page_query(kind, label),
+            extraction_waiting_page_query(kind, label, hinted=False),
+            {"org": org_id, "after": after_key or "", "limit": limit},
+            None,
+            index=index,
+        )
+        return [self._neo4j_to_arango_node(dict(row["doc"]), CollectionNames.RECORDS.value) for row in rows]
+
+    @override
+    async def owed_copies_due(
+        self, org_id: str, stage: str, due_at_or_before_ms: int, after: tuple[int, str] | None, limit: int
+    ) -> list[dict[str, Any]]:
+        _marker, due = self._owed_fields(stage)
+        label = collection_to_label(CollectionNames.RECORDS.value)
+        after_due, after_id = after if after is not None else (-1, "")
+        rows = await self._execute_hinted(
+            _owed_due_cypher(label, due),
+            _owed_due_cypher(label, due, hinted=False),
+            {"org": org_id, "due": due_at_or_before_ms, "after_due": after_due, "after_id": after_id, "limit": limit},
+            None,
+            index=f"record_{due.lower()}",
+        )
+        return [self._neo4j_to_arango_node(dict(row["doc"]), CollectionNames.RECORDS.value) for row in rows]
+
+    @override
+    async def settle_owed_copy(
+        self, record_id: str, rev: str, stage: str, fields: dict[str, Any], *, keep_marker: bool = False,
+        expected_due_ms: int | None = None, fence_due: bool = False,
+    ) -> bool:
+        marker, due = self._owed_fields(stage)
+        self.validator.validate_node_update(CollectionNames.RECORDS.value, fields)
+        label = collection_to_label(CollectionNames.RECORDS.value)
+        removed = f"n.{due}" if keep_marker else f"n.{marker}, n.{due}"
+        other = ENTITIES_OWED_FIELD if marker == CLASSIFY_OWED_FIELD else CLASSIFY_OWED_FIELD      # the other of the two owed markers: two constants
+        # The lock comes first so the fence reads a write that committed while this waited.
+        rows = await self._stage_cypher(
+            f"""
+            MATCH (n:{label} {{id: $key}})
+            SET n.{_MATCH_LOCK} = true
+            REMOVE n.{_MATCH_LOCK}
+            WITH n
+            WHERE n.orgId = $org AND n.indexingStatus = 'COMPLETED' AND coalesce(n.contentRev, '') = $rev
+              AND n.{marker} = true
+              AND (NOT $fence_due OR ($expected_due IS NULL AND n.{due} IS NULL) OR n.{due} = $expected_due)
+            SET n += $fields
+            REMOVE {removed}
+            SET n.{OWED_SINCE_FIELD} = CASE WHEN NOT $keep AND n.{other} IS NULL THEN null ELSE n.{OWED_SINCE_FIELD} END
+            RETURN n.id AS id
+            """,
+            {"key": record_id, "org": current_org_id(), "rev": rev, "fields": with_parked_flag(_owned(fields)), "expected_due": expected_due_ms,
+             "fence_due": fence_due, "keep": keep_marker},
+        )
+        return bool(rows)
+
+    @override
+    async def set_owed_due_time(
+        self, record_id: str, rev: str, stage: str, due_at_ms: int | None, *, expected_due_ms: int | None = None,
+        fence_due: bool = False,
+    ) -> bool:
+        marker, due = self._owed_fields(stage)
+        label = collection_to_label(CollectionNames.RECORDS.value)
+        rows = await self._stage_cypher(
+            f"""
+            MATCH (n:{label} {{id: $key}})
+            SET n.{_MATCH_LOCK} = true
+            REMOVE n.{_MATCH_LOCK}
+            WITH n
+            WHERE n.orgId = $org AND coalesce(n.contentRev, '') = $rev AND n.{marker} = true
+              AND (NOT $fence_due OR ($expected_due IS NULL AND n.{due} IS NULL) OR n.{due} = $expected_due)
+            SET n.{due} = $due
+            RETURN n.id AS id
+            """,
+            {"key": record_id, "org": current_org_id(), "rev": rev, "due": due_at_ms, "expected_due": expected_due_ms, "fence_due": fence_due},
+        )
+        return bool(rows)
+
+    @override
+    async def remove_orphan_owed_markers(self, record_id: str, rev: str) -> bool:
+        label = collection_to_label(CollectionNames.RECORDS.value)
+        names = [name for pair in OWED_FIELDS.values() for name in pair]
+        removed = ", ".join(f"n.{name}" for name in [*names, OWED_SINCE_FIELD])
+        has_any = " OR ".join(f"n.{name} IS NOT NULL" for name in names)
+        rows = await self._stage_cypher(
+            f"""
+            MATCH (n:{label} {{id: $key}})
+            SET n.{_MATCH_LOCK} = true
+            REMOVE n.{_MATCH_LOCK}
+            WITH n
+            WHERE n.orgId = $org AND ({has_any})
+              AND n.indexingStatus <> 'COMPLETED' AND coalesce(n.contentRev, '') = $rev
+            REMOVE {removed}
+            RETURN n.id AS id
+            """,
+            {"key": record_id, "org": current_org_id(), "rev": rev},
+        )
+        return bool(rows)
 
     async def get_existing_keys(
         self,

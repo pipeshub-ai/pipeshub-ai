@@ -180,7 +180,7 @@ NO_BUMP = {
     "agents/agent_purge.py::purge_agent": AGENT,
     "agents/agent_purge.py::purge_template": AGENT,
     "agents/knowledge_cleanup.py::_drop_one": AGENT,
-    "agents/agent_loop/skills/graph_store.py::erase_session_learned_skills": AGENT,
+    "agents/agent_loop/skills/graph_store.py::_erase_skill": AGENT,
     "agents/agent_loop/skills/graph_store.py::erase_skill_author": AGENT,
     "agents/agent_loop/skills/graph_store.py::transfer_skill_author": AGENT,
     "services/principal_lifecycle/user_transfer.py::_move_owner_edge": (

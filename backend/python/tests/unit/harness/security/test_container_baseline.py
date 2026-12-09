@@ -483,12 +483,15 @@ def test_a_weakened_helm_container_is_caught() -> None:
 # The stacks CI's integration, e2e, SDK and perf jobs run; never shipped to an install.
 INTEGRATION_FILES = ("integration/docker-compose.integration.arango.yml", "integration/docker-compose.integration.neo4j.yml",
                      "integration/docker-compose.integration.bookstack-sim.yml",
+                     "integration/docker-compose.integration.box-sim.yml",
+                     "integration/docker-compose.integration.google-sim.yml",
                      "integration/docker-compose.integration.graph-db.yml",
                      "integration/docker-compose.integration.kv.yml", "integration/docker-compose.integration.messaging.yml",
                      "integration/docker-compose.integration.redis-cluster.yml",
                      "integration/docker-compose.integration.salesforce-sim.yml",
                      "integration/docker-compose.integration.servicenow-sim.yml",
                      "integration/docker-compose.integration.sharepoint-sim.yml",
+                     "integration/docker-compose.integration.slack-sim.yml",
                      "integration/docker-compose.integration.vector-db.yml",
                      "integration/docker-compose.integration.zammad-sim.yml",
                      "integration/docker-compose.integration.drupal-wiki-sim.yml",
@@ -497,6 +500,8 @@ INTEGRATION_FILES = ("integration/docker-compose.integration.arango.yml", "integ
                      "integration/docker-compose.integration.linear-sim.yml",
                      "integration/docker-compose.integration.zoom-sim.yml",
                      "integration/docker-compose.integration.zendesk-sim.yml",
+                     "integration/docker-compose.integration.fake-ai.yml",
+                     "integration/docker-compose.integration.parsing.yml",
                      # Main's cost-class benchmark stack, started only by integration-tests/perf.
                      "integration/docker-compose.bench.yml")
 # Compose files one directory down: the beta and hot-reload layouts, the test-only overlays the shell suites
