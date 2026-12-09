@@ -6,9 +6,9 @@ updates 0 rows without an error, which a bump cannot tell from an absent key, so
 
 import asyncio
 
+import asyncpg
 import pytest
 
-from app.core.db.errors import DbError
 from app.services import pg_state
 from app.services.pg_runtime import RuntimeDb
 from app.services.pg_state import PgState
@@ -68,7 +68,8 @@ async def test_a_read_only_session_fails_the_confirm(runtime, uid, monkeypatch) 
         return (await runtime.db()).runtime_uow(write=False)
 
     monkeypatch.setattr(state, "_tx", read_only)
-    with pytest.raises(DbError):
+    # The unit of work passes SQLSTATE 25006 through unchanged (it is not a typed DbError); the skip treats any confirm error as a refusal.
+    with pytest.raises(asyncpg.exceptions.ReadOnlySQLTransactionError):
         await state.mtoken_confirm(vrid, "b:t")
 
 
