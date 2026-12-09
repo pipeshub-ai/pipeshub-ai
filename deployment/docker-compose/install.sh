@@ -1148,6 +1148,11 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
 # store is not running), so it is reported, not certified. Only a new install's store is known to hold none, so an
 # existing one says so (false): unset, the prefetch would take no stack and cover the default model.
 # Args: --build for a source install, so the fetch runs this checkout's code, not an older local image.
+manual_prefetch_command() { # the fetch an operator runs by hand, through the image's entrypoint and not held offline
+  printf "docker compose -p %s run --rm --no-deps --entrypoint /usr/local/bin/docker-entrypoint.sh -e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c '%s'" \
+    "$PROJECT_NAME" "cd /app/python && python -m app.ai_mode.prefetch"
+}
+
 prefetch_private_models() {
   local mode rc=0 new_install=false fetch="cd /app/python && python -m app.ai_mode.prefetch"
   [[ "${_ai_mode_env_existed:-true}" != false ]] || new_install=true
@@ -1178,7 +1183,7 @@ prefetch_private_models() {
   fi
   die "Could not fetch the AI mode's models (this needs a route to huggingface.co); the stack was not started.
   Where huggingface.co is reachable, re-run install.sh, or run:
-    docker compose -p ${PROJECT_NAME} run --rm --no-deps --entrypoint /usr/local/bin/docker-entrypoint.sh -e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c '${fetch}'
+    $(manual_prefetch_command)
   Air-gapped: run '${fetch}' on a connected machine with HF_HOME set to an empty folder, copy that folder into
   the volume ${PROJECT_NAME}_pipeshub_hf_cache, then re-run install.sh (it checks the volume and downloads nothing)."
 }
@@ -4606,6 +4611,12 @@ if $FLAG_PRINT_ENV_ONLY; then
   _build_flag=""
   [[ "${IMAGE_SOURCE:-prebuilt}" == "local" ]] && _build_flag=" --build"
   printf "\n"
+  _pf_mode="$(ai_mode_floor)"
+  if [[ -n "$_pf_mode" && "$_pf_mode" != cloud ]]; then
+    # process_monitor.sh holds the hub clients offline in a Private mode: without its models in the volume, the first embed fails.
+    info "AI mode ${_pf_mode} loads its models only from the model volume. First fetch them (needs a route to huggingface.co; about 3 to 5 GB, once):"
+    printf "\n  ${BOLD}%s${RESET}\n\n" "$(manual_prefetch_command)"
+  fi
   info "Run the following to start PipesHub:"
   printf "\n  ${BOLD}COMPOSE_PROFILES=%s \\\\\n    docker compose %s -p %s up -d%s${RESET}\n\n" \
     "${COMPOSE_PROFILES:-}" "$COMPOSE_FILES_SHOWN" "$PROJECT_NAME" "$_build_flag"

@@ -2693,8 +2693,13 @@ EOF
   # The installer's group is its own here (as on most Linux hosts), so the key may be group-readable.
   group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
   printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' >"$work/.env"
-  (cd "$work" && bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1) \
+  out="$(cd "$work" && bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
     && pass "--ai-mode cpu exits 0" || fail "--ai-mode cpu exits 0"
+  # Its models load only from the model volume: the printed start is preceded by the manual fetch, not held offline.
+  check "--print-env-only in a Private mode prints the model fetch before the start" \
+    "$(sed -n '/app.ai_mode.prefetch/,$p' <<<"$out")" " up -d"
+  check "with the image's entrypoint, not held offline by a saved HF_HUB_OFFLINE" "$out" \
+    "-p testproj run --rm --no-deps --entrypoint /usr/local/bin/docker-entrypoint.sh -e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c 'cd /app/python && python -m app.ai_mode.prefetch'"
   env_text="$(cat "$work/.env")"
   check "--ai-mode cpu holds the install to cpu" "$env_text" "PIPESHUB_AI_MODE=cpu"
   check "--ai-mode cpu turns Private modes on" "$env_text" "PIPESHUB_PRIVATE_AI_MODES=true"
@@ -2746,7 +2751,9 @@ EOF
   else
     pass "the local model server's flags (skipped: no docker compose here)"
   fi
-  (cd "$work" && bash ./install.sh --ai-mode cloud --yes --print-env-only >/dev/null 2>&1)
+  out="$(cd "$work" && bash ./install.sh --ai-mode cloud --yes --print-env-only 2>&1)"
+  [[ "$out" != *"app.ai_mode.prefetch"* ]] && pass "--print-env-only in cloud mode prints no model fetch" \
+    || fail "--print-env-only in cloud mode prints no model fetch"
   check "--ai-mode cloud takes the floor off" "$(cat "$work/.env")" "PIPESHUB_AI_MODE="
   [[ "$(grep '^PIPESHUB_AI_MODE=' "$work/.env" | tail -1)" == "PIPESHUB_AI_MODE=" ]] \
     && pass "--ai-mode cloud leaves no floor" || fail "--ai-mode cloud leaves no floor"
@@ -3523,7 +3530,7 @@ PY
 
 echo "== In-tree installer: prefetch_private_models (real function, stubbed Docker) =="
 (
-  eval "$(extract_fn prefetch_private_models "$INNER_INSTALLER")"
+  eval "$(extract_fn prefetch_private_models "$INNER_INSTALLER"; extract_fn manual_prefetch_command "$INNER_INSTALLER")"
   info() { echo "INFO $*"; }; success() { echo "OK $*"; }; warn() { echo "WARN $*"; }; die() { echo "DIE $*"; exit 1; }
   ENV_FILE="$TMP_ROOT/prefetch.env"; PROJECT_NAME=pf; COMPOSE_FILES=(-f x.yml)
   CALLS="$TMP_ROOT/prefetch.calls"
