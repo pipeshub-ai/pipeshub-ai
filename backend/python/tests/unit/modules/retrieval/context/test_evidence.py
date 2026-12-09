@@ -33,6 +33,7 @@ from app.modules.retrieval.context.neighbours import expand_neighbours
 from app.modules.retrieval.context.ranking import rank_units
 from app.modules.retrieval.context.renderer import render_knowledge
 from app.utils.chat_helpers import CitationRefMapper
+from tests.support.log_capture import assert_not_logged, failure_line
 
 _BUILDER = "app.modules.retrieval.context.builder"
 
@@ -65,14 +66,15 @@ def _unit(vrid: str, index: int, text: str, score: float) -> dict:
 class SpyReranker(IReranker):
     """Scores a passage by how many query words it holds, and keeps every passage it was shown."""
 
-    def __init__(self, *, fail: Exception | None = None, delay: float = 0.0, delay_after_call: int = 0) -> None:
+    def __init__(self, *, fail: Exception | None = None, hang: bool = False, hang_after_call: int = 0) -> None:
         self.seen: list[str] = []
         self.batches: list[list[str]] = []
         self.calls = 0
         self._fail = fail
-        self._delay = delay
-        # Calls up to this one answer at once; later ones take ``delay`` (a host that got busy mid-rerank).
-        self._delay_after_call = delay_after_call
+        self._hang = hang
+        # Calls up to this one answer at once; later ones never answer until the rerank's wait cancels them (a host
+        # that got busy mid-rerank).
+        self._hang_after_call = hang_after_call
 
     @property
     def model_name(self) -> str:
@@ -82,8 +84,8 @@ class SpyReranker(IReranker):
         self.calls += 1
         self.seen.extend(documents)
         self.batches.append(list(documents))
-        if self._delay and self.calls > self._delay_after_call:
-            await asyncio.sleep(self._delay)
+        if self._hang and self.calls > self._hang_after_call:
+            await asyncio.Event().wait()
         if self._fail is not None:
             raise self._fail
         words = set(query.lower().split())
@@ -140,7 +142,7 @@ class TestOnlyReadablePassagesAreScored:
         assert {u["virtual_record_id"] for u in chosen.units} <= set(access)
         assert chosen.unreadable_dropped == 3
         assert "evidence.unreadable_passage" in caplog.text
-        assert "SECRET" not in caplog.text
+        assert_not_logged(caplog.records, "SECRET")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("denied", [0, 1, 40])
@@ -227,16 +229,21 @@ class TestRerank:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "spy", [SpyReranker(fail=RerankerError("down")), SpyReranker(delay=0.2)], ids=["error", "timeout"],
+        ("spy", "error_class"),
+        [(SpyReranker(fail=RerankerError("down tides")), "internal"), (SpyReranker(hang=True), "timeout")],
+        ids=["error", "timeout"],
     )
-    async def test_a_failed_reranker_keeps_the_retrieval_order_and_gives_no_scores(self, spy) -> None:
+    async def test_a_failed_reranker_keeps_the_retrieval_order_and_gives_no_scores(self, spy, error_class, caplog) -> None:
         units, records, access = _world(readable=5, denied=0)
-        chosen = await select_evidence(
-            units, readable=access, records=records,
-            plan=_plan(reranker=spy, floor=100.0, rerank_timeout_s=0.05),
-        )
+        with caplog.at_level(logging.INFO, logger="app.modules.retrieval.context.evidence"):
+            chosen = await select_evidence(
+                units, readable=access, records=records,
+                plan=_plan(reranker=spy, floor=100.0, rerank_timeout_s=0.05),
+            )
         assert not chosen.reranked and chosen.top_score is None and not chosen.all_below_floor
         assert chosen.units == rank_units(units)
+        # Classed like every other failure; neither the error's text nor a passage is logged.
+        failure_line(caplog.records, "evidence.rerank_failed", error_class, logging.WARNING, "tides", "passage")
 
     @pytest.mark.asyncio
     async def test_the_floor_drops_weak_passages_but_never_all_of_them(self) -> None:
@@ -452,6 +459,23 @@ class TestBuilder:
         assert evidence_tokens_of(knowledge.ranked, shown) <= 1_200
 
 
+def test_related_records_go_before_the_only_passage_is_shortened() -> None:
+    """A header that leaves room for only part of the passage loses its optional related records first."""
+    from app.modules.retrieval.context.evidence import SelectedEvidence, fit_to_budget
+
+    unit = _unit("a", 1, "the tides follow the moon " * 60, 0.9)
+    bare = {"a": _record("a")}
+    budget = evidence_tokens_of([unit], bare) + RENDER_SLACK_TOKENS  # the whole passage fits without the relations
+    related = [{"record_id": f"rel-{i}", "record_name": f"Related {i}", "labels": ["CHILD"]} for i in range(8)]
+    records = {"a": {**_record("a"), "node_relations": related}}
+    assert evidence_tokens_of([unit], records) > budget - RENDER_SLACK_TOKENS  # with them it does not
+
+    kept = fit_to_budget(SelectedEvidence(units=[unit], language="en"), records, budget)
+
+    assert [u["content"] for u in kept] == [unit["content"]]
+    assert not records["a"]["node_relations"]
+
+
 class TestNothingRelevant:
     _TURN = {
         "first_turn": True, "knowledge_only": True, "has_attachments_or_selected_records": False,
@@ -523,7 +547,7 @@ class TestRerankOnABusyHost:
         units, records, access = _world(readable=40, denied=0)
         units[5] = _unit("r5", 1, "the tides follow the moon", 0.5 - 5 / 1000)
         units[30] = _unit("r30", 1, "tides moon tides moon", 0.5 - 30 / 1000)
-        spy = SpyReranker(delay=5.0, delay_after_call=1)
+        spy = SpyReranker(hang=True, hang_after_call=1)
         chosen = await select_evidence(
             units, readable=access, records=records,
             plan=_plan(reranker=spy, rerank_top_n=16, floor=100.0, rerank_timeout_s=0.2),
@@ -554,7 +578,7 @@ class TestRerankOnABusyHost:
                 return [hit for hit in hits if hit.index in (2, 0)]  # what came back before the deadline
 
         units, records, access = _world(readable=40, denied=0)
-        spy = ScoresAFew(delay=5.0, delay_after_call=1)
+        spy = ScoresAFew(hang=True, hang_after_call=1)
         chosen = await select_evidence(
             units, readable=access, records=records,
             plan=_plan(reranker=spy, rerank_top_n=16, rerank_timeout_s=0.2),
@@ -606,8 +630,8 @@ class TestRerankOnABusyHost:
         ("spy", "expected"),
         [
             (SpyReranker(), {"documents": 40, "scored": 40, "unscored": 0, "timeouts": 0, "errors": 0}),
-            (SpyReranker(delay=5.0, delay_after_call=2), {"documents": 40, "scored": 32, "unscored": 8, "timeouts": 1, "errors": 0}),
-            (SpyReranker(delay=5.0), {"documents": 40, "scored": 0, "unscored": 40, "timeouts": 1, "errors": 0}),
+            (SpyReranker(hang=True, hang_after_call=2), {"documents": 40, "scored": 32, "unscored": 8, "timeouts": 1, "errors": 0}),
+            (SpyReranker(hang=True), {"documents": 40, "scored": 0, "unscored": 40, "timeouts": 1, "errors": 0}),
             (SpyReranker(fail=RerankerError("down")), {"documents": 40, "scored": 0, "unscored": 40, "timeouts": 0, "errors": 1}),
         ],
         ids=["complete", "partial", "timeout", "error"],
@@ -621,7 +645,7 @@ class TestRerankOnABusyHost:
         [line] = [r for r in caplog.records if r.getMessage() == "evidence.selected"]
         assert line.levelno == logging.INFO
         assert {key: getattr(line, f"rerank_{key}") for key in expected} == expected
-        assert "tides" not in caplog.text and "passage" not in caplog.text
+        assert_not_logged(caplog.records, "tides", "passage")
 
 
 class TestStageTimings:
@@ -640,7 +664,7 @@ class TestStageTimings:
         fields = {name: getattr(line, name, None) for name in self.STAGES}
         assert fields["query_embed_ms"] == 11 and fields["first_stage_ms"] == 22 and fields["permission_check_ms"] == 33
         assert isinstance(fields["rerank_ms"], int) and isinstance(fields["cut_ms"], int)
-        assert "tides" not in caplog.text
+        assert_not_logged(caplog.records, "tides")
 
     @pytest.mark.asyncio
     async def test_the_search_records_its_stages_on_the_plan(self) -> None:

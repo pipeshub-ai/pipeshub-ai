@@ -64,14 +64,17 @@ DOCLING_REPOS: Final = tuple(DOCLING_FILES)
 IGNORE_PATTERNS: Final = [
     "*.onnx", "*.msgpack", "*.h5", "*.tflite", "*.ot", "onnx/**", "openvino/**", "coreml/**",
 ]
-# Files every sentence-transformers snapshot needs; ``modules.json`` then names the modules whose files are checked too.
-_REQUIRED: Final = ("config.json", "modules.json", "tokenizer_config.json")
+# The file every sentence-transformers snapshot needs; it names the modules, each loaded from its own ``path`` (the
+# root holds no model files when no module sits there, as in a word-embedding model).
+_REQUIRED: Final = ("modules.json",)
 # One of each group. An interrupted download leaves the files it finished, so the weights and tokenizer are looked for.
 _WEIGHTS: Final = ("model.safetensors", "pytorch_model.bin", "model.safetensors.index.json", "pytorch_model.bin.index.json")
 _TOKENIZER: Final = ("tokenizer.json", "tokenizer.model", "sentencepiece.bpe.model", "spiece.model", "vocab.txt", "vocab.json")
 # What a module type (the class name in ``modules.json``) loads from its folder; Normalize and other types load nothing.
 _MODULE_FILES: Final = {
     "Transformer": (("config.json",), _WEIGHTS, _TOKENIZER),
+    "WordEmbeddings": (("wordembedding_config.json",), _WEIGHTS, ("whitespacetokenizer_config.json",
+                       "phrasetokenizer_config.json", *_TOKENIZER)),
     "Pooling": (("config.json",),),
     "Dense": (("config.json",), _WEIGHTS),
     "LayerNorm": (("config.json",), _WEIGHTS),

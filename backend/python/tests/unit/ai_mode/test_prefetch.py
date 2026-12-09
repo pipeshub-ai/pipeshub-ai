@@ -113,7 +113,7 @@ _MODULES = json.dumps([
     {"path": "1_Pooling", "type": "sentence_transformers.models.Pooling"},
     {"path": "2_Normalize", "type": "sentence_transformers.models.Normalize"},
 ])
-ST_FILES = (*prefetch._REQUIRED, "model.safetensors", "tokenizer.json", "1_Pooling/config.json")
+ST_FILES = (*prefetch._REQUIRED, "config.json", "model.safetensors", "tokenizer.json", "1_Pooling/config.json")
 
 
 def _cache(root: Path, repo: str, revision: str, files: tuple[str, ...], ref: str | None = None) -> None:
@@ -192,6 +192,25 @@ def test_the_rerankers_dense_and_layer_norm_modules_need_their_weights(hub) -> N
     assert prefetch.missing() == [CPU_RERANKER_MODEL]
     (snapshot / "3_LayerNorm" / "model.safetensors").write_text("{}")
     assert prefetch.missing() == []
+
+
+@pytest.mark.parametrize("gone", [None, "0_WordEmbeddings/pytorch_model.bin",
+                                  "0_WordEmbeddings/whitespacetokenizer_config.json", "1_Pooling/config.json"])
+def test_a_word_embedding_model_is_checked_in_its_module_folders(hub, gone) -> None:
+    """Its modules.json names no module at the root, so the root holds no config or tokenizer (as the hub serves
+    sentence-transformers/average_word_embeddings_glove.6B.300d)."""
+    _fill(hub)
+    files = ("modules.json", "0_WordEmbeddings/wordembedding_config.json", "0_WordEmbeddings/pytorch_model.bin",
+             "0_WordEmbeddings/whitespacetokenizer_config.json", "1_Pooling/config.json")
+    _cache(hub, "org/glove", "d" * 40, files, ref="main")
+    snapshot = _snapshot_dir(hub, "org/glove", "d" * 40)
+    (snapshot / "modules.json").write_text(json.dumps([
+        {"idx": 0, "name": "0", "path": "0_WordEmbeddings", "type": "sentence_transformers.models.WordEmbeddings"},
+        {"idx": 1, "name": "1", "path": "1_Pooling", "type": "sentence_transformers.models.Pooling"},
+    ]))
+    if gone:
+        (snapshot / gone).unlink()
+    assert prefetch.missing("org/glove") == ([] if gone is None else ["org/glove"])
 
 
 def test_a_sharded_checkpoint_needs_every_shard(hub) -> None:

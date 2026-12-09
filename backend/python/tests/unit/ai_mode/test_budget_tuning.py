@@ -16,6 +16,7 @@ from app.ai_mode.budget import (
     EndpointBudget,
     budget_for,
 )
+from tests.support.log_capture import assert_not_logged
 
 
 @dataclass(frozen=True)
@@ -94,4 +95,4 @@ async def test_a_tuning_that_cannot_be_read_is_ignored_and_said_once(
     with caplog.at_level(logging.WARNING):
         assert await budget_for(_Resolved("cpu", True)) == STARTING_BUDGETS["cpu"]
     assert [r.getMessage() for r in caplog.records].count("ai_mode.budget_tuning_ignored") >= 1
-    assert raw not in caplog.text
+    assert_not_logged(caplog.records, raw)

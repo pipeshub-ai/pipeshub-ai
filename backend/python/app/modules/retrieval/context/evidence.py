@@ -36,6 +36,7 @@ from app.modules.retrieval.context.ranking import rank_units
 from app.modules.retrieval.context.renderer import render_knowledge
 from app.modules.retrieval.context.targeted import _child_order
 from app.modules.retrieval.context.units import unit_children
+from app.utils import error_class
 from app.utils.chat_helpers import CitationRefMapper, is_base64_image
 
 if TYPE_CHECKING:
@@ -192,9 +193,9 @@ async def _rerank(
             break
         except Exception as exc:  # the passages not scored keep the retrieval order
             outcome["timeouts" if isinstance(exc, TimeoutError) else "errors"] += 1
-            logger.warning(
-                "evidence.rerank_failed",
-                extra={"error_class": type(exc).__name__, "documents": len(documents), "scored": len(scores)},
+            error_class.log_failure(
+                logger, "evidence.rerank_failed", exc, level=logging.WARNING, include_error_text=False,
+                documents=len(documents), scored=len(scores),
             )
             break
         for hit in hits:
@@ -275,7 +276,9 @@ def fit_to_budget(selection: SelectedEvidence, records: dict[str, Any], budget: 
     """Cut ``selection``'s units again to ``budget``, after enrichment added related tables and record headers,
     and keep its counts true to what is returned."""
     units = _within_budget(selection.units, records, budget)
-    best = records.get(selection.units[0].get("virtual_record_id")) if selection.units and not units else None
+    # The best passage was cut short or left out (a unit kept whole is the same object).
+    cut = bool(selection.units) and (not units or units[0] is not selection.units[0])
+    best = records.get(selection.units[0].get("virtual_record_id")) if cut else None
     if best and (best.get("node_relations") or best.get("address_links")):
         # The related records a header lists are optional, the passage is not: they go before it does.
         records[selection.units[0].get("virtual_record_id")] = {**best, "node_relations": [], "address_links": None}
