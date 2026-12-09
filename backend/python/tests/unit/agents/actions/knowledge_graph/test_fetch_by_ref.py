@@ -24,17 +24,13 @@ from app.agents.chat_modes.private_mode import CLOUD_PROFILE
 from app.ai_mode.budget import STARTING_BUDGETS
 from app.utils.chat_helpers import CitationRefMapper, build_block_web_url
 from harness_core.knowledge.publications import ReadGrant
-from tests.unit.agents.actions.knowledge_graph.test_fetch_private_budget import (
-    _cpu,
-    _private_context,
-)
-from tests.unit.agents.actions.knowledge_graph.test_fetch_sizing import (
-    _context,
-    _fetch,
-    _hits,
-    _shown,
-    _text_record,
-)
+from tests.support.knowledge_fetch import cpu_profile as _cpu
+from tests.support.knowledge_fetch import fetch as _fetch
+from tests.support.knowledge_fetch import fetch_context as _context
+from tests.support.knowledge_fetch import hits as _hits
+from tests.support.knowledge_fetch import private_context as _private_context
+from tests.support.knowledge_fetch import shown as _shown
+from tests.support.knowledge_fetch import text_record as _text_record
 
 _FRONTEND = "https://app.test"
 CPU_FETCH = STARTING_BUDGETS["cpu"].fetch_tokens
