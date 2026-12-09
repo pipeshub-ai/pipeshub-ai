@@ -16,8 +16,6 @@ from app.harness.citations import EVENT as CITATIONS_EVENT
 from app.harness.contracts.generated.pipeshub.event_catalog import EVENT_MODELS
 from harness_core.contracts import validate_contract
 from harness_core.journal.types import SKILL_LABELS, NewEvent
-from harness_core.skills import SKILL_ENTRYPOINT
-from harness_core.skills.builder import pinned_content
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -74,8 +72,8 @@ async def _read(graph: object | None, org_id: str, pin: SkillPin) -> tuple[dict[
     if graph is None:
         return dict(UNKNOWN_LABEL), ""
     try:
-        files = await pinned_content(GraphSkillSource(graph), org_id, pin)  # type: ignore[arg-type]
-        skill = parse_skill_md(files[SKILL_ENTRYPOINT].decode("utf-8"), expected_name=pin.name)
+        head = await GraphSkillSource(graph).pinned_head(org_id, pin)  # type: ignore[arg-type]  # SKILL.md, no file read
+        skill = parse_skill_md(head.skill_md.decode("utf-8"), expected_name=pin.name)
     except Exception:
         # The bundle the engine mounts is this content; unread, it cannot show it holds nothing a run wrote.
         return dict(UNKNOWN_LABEL), ""

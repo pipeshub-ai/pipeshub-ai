@@ -10,7 +10,12 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
 
     from harness_core.logs import HarnessLog
-    from harness_core.skills import SkillBundleBuilder, SkillContentSource, SkillRef
+    from harness_core.skills import (
+        SkillBundleBuilder,
+        SkillContentSource,
+        SkillPin,
+        SkillRef,
+    )
     from harness_core.workspace import ObjectScope
     from harness_core.workspace.ports import BinaryObjectStore, WorkspaceStore
 
@@ -42,6 +47,14 @@ class SkillBundleService(StoredSkillBundleBuilder):
             log=log,
         )
 
+    async def pinned_files(self, tenant_id: str, pin: SkillPin) -> Mapping[str, bytes]:
+        """From the source's own pin lookup where it has one (``GraphSkillSource.pinned_files``: the version is found
+        from metadata, and only its files are downloaded); else every version is read (``pinned_content``)."""
+        pinned = getattr(self._source, "pinned_files", None)
+        if pinned is None:
+            return await super().pinned_files(tenant_id, pin)
+        return await pinned(tenant_id, pin)
+
 
 class GraphProviderSkillSource:
     """``GraphSkillSource`` over the deployment's graph store, built on first use: an idle worker imports nothing
@@ -63,6 +76,10 @@ class GraphProviderSkillSource:
 
     async def versions(self, tenant_id: str, name: str) -> Sequence[str]:
         return await (await self._resolved()).versions(tenant_id, name)
+
+    async def pinned_files(self, tenant_id: str, pin: SkillPin) -> Mapping[str, bytes]:
+        source = await self._resolved()
+        return await source.pinned_files(tenant_id, pin)  # type: ignore[attr-defined]  # a GraphSkillSource
 
 
 def session_skill_bundles(source: SkillContentSource) -> SkillBundlesFor:

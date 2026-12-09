@@ -190,8 +190,9 @@ installer says so and engine runs are refused.
 - **Chat and engine models.** Add an Ollama, LM Studio or OpenAI-compatible model in Workspace → **AI models**
   with its in-network address. The Model Gateway serves engines from the same configured models, so engines need
   no route out either.
-- **Embeddings.** The built-in embedding server (port 8002) runs `BAAI/bge-large-en-v1.5`. The `latest` image
-  carries it; the `slim` image downloads it on first use. Offline, use `latest`, or fill the `pipeshub_hf_cache`
+- **Embeddings.** With no embedding model saved, the built-in embedding server (port 8002) runs `BAAI/bge-large-en-v1.5`
+  (`BAAI/bge-m3` when `PIPESHUB_AI_MODE` is a Private mode; `python -m app.ai_mode.prefetch` fetches it). The `latest` image
+  carries bge-large; the `slim` image downloads it on first use. Offline, use `latest`, or fill the `pipeshub_hf_cache`
   volume on a connected host, then set `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` in `.env`.
 - **Document layout.** The image carries the layout model of the pdfplumber parser. Docling's own models (its
   layout model `docling-project/docling-layout-heron` and its table model `docling-project/docling-models`) are

@@ -5,7 +5,17 @@ import json
 import logging
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Optional, Tuple, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncGenerator,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+    cast,
+)
 
 from app.config.constants.ai_models import AzureDocIntelligenceModel, OCRProvider
 from app.config.constants.arangodb import (
@@ -42,6 +52,7 @@ from app.models.blocks import (
 from app.models.entities import Record
 from app.models.record_convert import (
     convert_record_dict_to_record,  # re-exported for existing importers
+    stamp_parse_outcome,  # re-exported: the one place the OCR flag is stamped
 )
 from app.modules.artifacts.reader import (
     LegacyRecordArtifactReader,
@@ -78,7 +89,6 @@ from app.modules.parsers.markdown.image_references import extract_and_replace_im
 from app.modules.parsers.markdown.markdown_parser import MarkdownParser
 from app.modules.parsers.pdf.docling_processor import DoclingProcessor
 from app.modules.parsers.pdf.ocr_handler import OCRHandler
-from app.modules.parsers.pdf.page_ocr import ocr_textless_pages
 from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
     PDFPlumberOpenCVProcessor,
 )
@@ -129,6 +139,7 @@ from app.services.parsing.text_fallback import (
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
 from app.services.resource_governor.kinds import ParseKind
+from app.telemetry.modules.page_ocr_metrics import PARSE_NOTE_WRITE_FAILED
 from app.telemetry.modules.record_storage_metrics import pushed_properties_refused
 from app.utils.aimodels import INDEXING_SDK_RETRIES, is_multimodal_llm
 from app.utils.concurrency import MAX_CONCURRENT_PAGE_BUILDS
@@ -146,6 +157,7 @@ from app.utils.table_enrichment import enhance_tables_with_llm
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import (
     SCANNED_DOCUMENT_NEEDS_OCR,
+    page_detection_failed_note,
     text_file_too_large,
     unreadable_pages_note,
 )
@@ -155,6 +167,15 @@ if TYPE_CHECKING:
 
 
 SCANNED_PDF_NO_OCR_MESSAGE = SCANNED_DOCUMENT_NEEDS_OCR
+
+
+class Checkpoint(NamedTuple):
+    """What an interrupted run stored for a revision: its blocks, semantic metadata and whether OCR read it whole."""
+
+    blocks: BlocksContainer
+    semantic: Any
+    is_vlm_ocr_processed: bool | None = None
+
 # A mail's worker past this is stuck on the file, not slow.
 MSG_PARSE_TIMEOUT_SECONDS = 60
 
@@ -241,6 +262,8 @@ class Processor:
         provided_properties: object = NOT_PROVIDED,
         downloaded_rev: str | None = None,
         pushed_revision_id: str | None = None,
+        *,
+        whole_document_ocr: bool = False,
     ) -> TransformContext:
         """Create TransformContext with per-invocation reconciliation context.
 
@@ -248,7 +271,11 @@ class Processor:
         (``push_properties``); ``NOT_PROVIDED`` puts nothing in the settings. ``downloaded_rev`` is the
         ``contentRev`` of the bytes the run parsed: the sink stores the run's content under it, not under
         whatever revision the record names when the sink reads it.
+
+        ``whole_document_ocr`` says that OCR read the whole document: the record's ``isVLMOcrProcessed`` is stamped
+        from it, so every indexing writes the flag of the parse it indexes and never a stale one.
         """
+        stamp_parse_outcome(record, whole_document_ocr=whole_document_ocr)
         # The parse-now run, if any, rides in the settings (see parse_now_marker).
         settings = run_settings()
         if provided_properties is not NOT_PROVIDED:
@@ -267,8 +294,8 @@ class Processor:
 
     async def load_checkpoint(
         self, virtual_record_id: str, org_id: str, rev: str
-    ) -> tuple[BlocksContainer, Any] | None:
-        """The blocks and semantic metadata the interrupted run stored for ``virtual_record_id``.
+    ) -> Checkpoint | None:
+        """The blocks, semantic metadata and OCR flag the interrupted run stored for ``virtual_record_id``.
 
         Loading is only a shortcut, so anything that stops it (a missing, oversized, truncated or
         undecodable document, a storage outage, a blob written for another revision than ``rev``)
@@ -297,7 +324,7 @@ class Processor:
                 "Stored blocks of %s could not be loaded (%s); parsing again", virtual_record_id, type(exc).__name__
             )
             return None
-        return container, semantic
+        return Checkpoint(container, semantic, blob.get("is_vlm_ocr_processed") is True)
 
     async def load_stored_blocks(self, virtual_record_id: str, org_id: str) -> BlocksContainer | None:
         """The blocks stored for ``virtual_record_id``, whatever revision wrote them; ``None`` when nothing is stored.
@@ -312,13 +339,13 @@ class Processor:
     async def resume_from_checkpoint(
         self,
         record_id: str,
-        checkpoint: tuple[BlocksContainer, Any],
+        checkpoint: Checkpoint,
         virtual_record_id: str,
         event_type: Optional[str] = None,
         prev_virtual_record_id: Optional[str] = None,
     ) -> AsyncGenerator[PipelineEvent, None]:
         """Index a record from the blocks an interrupted run stored, without parsing or enriching it again."""
-        container, semantic = checkpoint
+        container, semantic, whole_document_ocr = checkpoint
         record_doc = await self.graph_provider.get_document(
             record_id, CollectionNames.RECORDS.value, raise_on_error=True
         )
@@ -331,7 +358,9 @@ class Processor:
         record.virtual_record_id = virtual_record_id
         if semantic is not None:
             record.semantic_metadata = semantic
-        ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
+        ctx = self._create_transform_context(
+            record, event_type, prev_virtual_record_id, whole_document_ocr=whole_document_ocr is True
+        )
         await self._pipeline().apply(ctx)
         yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
 
@@ -474,10 +503,16 @@ class Processor:
 
             # Phase 1: Parse PDF layout (no LLM calls)
             source = spool_handle if spool_handle is not None else pdf_binary
-            parsed_data = await processor.parse_document(record_name, source)
-            # Pages drawn as outlines have no text layer; read them with OCR, replacing their regions.
-            await ocr_textless_pages(source, parsed_data, self.config_service, self.logger)
+            # Pages drawn as outlines have no text layer: they are read with OCR, replacing their regions.
+            parsed = await processor.parse_document_with_page_ocr(record_name, source)
+            parsed_data = parsed.pages
             pdf_binary = source = spool_handle = None
+            # Said on the record before indexing starts, so a run that fails later still leaves it true of this parse.
+            if parsed.detection_failed:
+                await self._note_unreadable_pages(recordId, [], note=page_detection_failed_note())
+            elif parsed.unread_pages:
+                await self._note_unreadable_pages(recordId, parsed.unread_pages)
+            parsed = None
 
             # Signal parsing complete
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -730,9 +765,10 @@ class Processor:
                 record = self._convert_record(record)
                 record.block_containers = combined_block_containers
                 record.virtual_record_id = virtual_record_id
-                record.is_vlm_ocr_processed = True
 
-                ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
+                ctx = self._create_transform_context(
+                    record, event_type, prev_virtual_record_id, whole_document_ocr=True
+                )
                 pipeline = self._pipeline()
                 await pipeline.apply(ctx)
 
@@ -2732,15 +2768,19 @@ class Processor:
                 details={"error": str(e)},
             ) from e
 
-    async def _note_unreadable_pages(self, recordId: str, pages: list[int]) -> None:
-        """Say on the record which pages OCR could not read whole; marked fresh so the end of the run keeps it."""
+    async def _note_unreadable_pages(self, recordId: str, pages: list[int], note: str | None = None) -> None:
+        """Say on the record which pages OCR could not read whole (or *note*); marked fresh so the end of the run keeps it."""
         self.__dict__.setdefault("fallback_noted", set()).add(recordId)
         try:
             await self.graph_provider.update_node(
-                recordId, CollectionNames.RECORDS.value, {"indexingNote": unreadable_pages_note(pages)},
+                recordId, CollectionNames.RECORDS.value, {"indexingNote": note or unreadable_pages_note(pages)},
             )
         except Exception as exc:
-            self.logger.warning("Could not note the unread pages of %s: %s", recordId, type(exc).__name__)
+            PARSE_NOTE_WRITE_FAILED.inc("in_process")
+            self.logger.warning(
+                "parse.note_write_failed",
+                extra={"record_id": recordId, "error_type": type(exc).__name__},
+            )
 
     async def _read_as_text(
         self, recordName: str, recordId: str, text: str, virtual_record_id: str, extension: str,

@@ -71,6 +71,7 @@
         "deployment/docker-compose/docker-compose.build.neo4j.yml",
         "deployment/docker-compose/integration/docker-compose.integration.arango.yml",
         "deployment/docker-compose/integration/docker-compose.integration.neo4j.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.parsing.yml",
         "deployment/docker-compose/hot-reload/docker-compose.dev.arango.yml",
         "deployment/docker-compose/hot-reload/docker-compose.dev.neo4j.yml"
       ],
@@ -83,14 +84,17 @@
       "files": [
         "deployment/docker-compose/integration/docker-compose.integration.arango.yml",
         "deployment/docker-compose/integration/docker-compose.integration.bookstack-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.box-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.drupal-wiki-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.github-teams-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.gitlab-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.google-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.linear-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.neo4j.yml",
         "deployment/docker-compose/integration/docker-compose.integration.salesforce-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.servicenow-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.sharepoint-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.slack-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.zammad-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.zoom-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.zendesk-sim.yml"

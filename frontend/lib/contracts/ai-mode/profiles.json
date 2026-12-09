@@ -30,7 +30,7 @@
         "webSearchDefault": false,
         "indexing": {"classify": false, "imageDescription": false, "knowledge": false, "ner": false, "relations": false, "tableLlm": false},
         "promptProfile": "compact",
-        "retrieval": {"rerankTopN": 24, "keepMax": null, "sparseList": true},
+        "retrieval": {"rerankTopN": 16, "keepMax": null, "sparseList": true},
         "rerankerClass": "cpu_small",
         "ocrClass": "cpu",
         "reasoning": "off"
@@ -41,16 +41,16 @@
       "requires": ["llm", "embedding"],
       "policy": {
         "locality": "local_only",
-        "builtAgents": true,
-        "agentChatMode": "agent",
-        "sideCalls": ["intent"],
+        "builtAgents": false,
+        "agentChatMode": "quick",
+        "sideCalls": [],
         "webSearchDefault": false,
         "indexing": {"classify": true, "imageDescription": false, "knowledge": false, "ner": false, "relations": false, "tableLlm": true},
-        "promptProfile": "compact_plus",
+        "promptProfile": "compact",
         "retrieval": {"rerankTopN": 50, "keepMax": 8, "sparseList": true},
         "rerankerClass": "gpu_base",
         "ocrClass": "gpu_local",
-        "reasoning": "low"
+        "reasoning": "off"
       }
     },
     "gpu_large": {
