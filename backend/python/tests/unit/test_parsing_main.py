@@ -241,7 +241,6 @@ class TestLiveness:
         ``/health`` is in flight: ``/health/live`` still answers at once."""
         import asyncio
         import threading
-        import time
         from concurrent.futures import ThreadPoolExecutor
 
         from app.parsing_main import app as parsing_main_app
@@ -264,13 +263,11 @@ class TestLiveness:
                 async with self._client() as client:
                     deep = asyncio.ensure_future(client.get("/health"))
                     await asyncio.sleep(0.2)
-                    started = time.monotonic()
-                    live = await asyncio.wait_for(client.get("/health/live"), 5)
-                    elapsed = time.monotonic() - started
+                    live = await asyncio.wait_for(client.get("/health/live"), 5)  # a hang guard, not a speed claim
                     assert live.status_code == 200
                     assert live.json() == {"status": "alive"}
-                    # wall-clock-ok: the deep section is held for the whole test; a live route that waited for it would not answer at all, and the fast path is milliseconds
-                    assert elapsed < 1.0
+                    # Ordered, not timed: the deep call is held by the state lock, so it cannot have finished before live did.
+                    assert not deep.done(), "live answered only after the held deep call"
                     assert (await deep).status_code == 200
         finally:
             release.set()
@@ -330,18 +327,17 @@ class TestLiveness:
                 time.sleep(0.1)
                 lives = []
                 for _ in range(5):
-                    sent = time.monotonic()
                     reply = httpx.get(f"{base}/health/live", timeout=60)
-                    lives.append((time.monotonic() - sent, reply.status_code, reply.json()))
+                    # How many deep calls had finished when this live answer arrived (none, while the lock holds them).
+                    lives.append((len(deep), reply.status_code, reply.json()))
                     time.sleep(0.2)
                 for caller in callers:
                     caller.join(30)
                 assert [(code, body) for _, code, body in lives] == [(200, {"status": "alive"})] * 5
-                # wall-clock-ok: five live calls while eight deep requests are held; waiting on the deep path would not return before the test's end, the fast path is milliseconds
-                assert max(seconds for seconds, _, _ in lives) < 1.5, lives
-                assert {code for _, code in deep.values()} == {200}
-                # wall-clock-ok: the deep answer is bounded by its section deadline (2 s); an unbounded wait would hang for the whole hold
-                assert max(seconds for seconds, _ in deep.values()) < 5.0
+                # Ordered, not timed: the first live answer came before any deep call finished (the lock holds them until
+                # their section deadline), so the live route did not wait for them.
+                assert lives[0][0] == 0, lives
+                assert len(deep) == 8 and {code for _, code in deep.values()} == {200}  # every deep call was answered (bounded) while the lock was held
                 assert calls == ["admission_explain"], "a pending section was submitted again"
         finally:
             state_lock.release()
@@ -377,7 +373,6 @@ class TestLiveness:
         Control: with the lock released the same call has everything."""
         import asyncio
         import threading
-        import time
 
         from app import parsing_main
         from app.parsing_main import app as parsing_main_app
@@ -394,15 +389,12 @@ class TestLiveness:
                 patch("app.parsing_main.container"),
             ):
                 async with self._client() as client:
-                    started = time.monotonic()
                     first = asyncio.ensure_future(client.get("/health"))
                     await asyncio.sleep(0.1)
-                    live_started = time.monotonic()
                     live = await client.get("/health/live")
-                    live_seconds = time.monotonic() - live_started
-                    response = await first
-                    # wall-clock-ok: the deep answer is bounded by its section deadline (2 s); an unbounded wait would hang for the whole hold
-                    assert time.monotonic() - started < 5.0
+                    still_waiting = not first.done()  # live answered while the deep call was still in its section wait
+                    response = await first  # answered with the lock still held: the call is bounded by its section deadline
+                    assert state_lock.locked()
                     body = response.json()
                     assert response.status_code == 200
                     assert body["status"] == "healthy"
@@ -410,13 +402,10 @@ class TestLiveness:
                     assert body["lanes"] == {"mode": "off"}
                     assert body["admission"] == {"error": "unavailable"}
                     assert live.status_code == 200
-                    # wall-clock-ok: the held deep section would block a live route that waited for it; the fast path is milliseconds
-                    assert live_seconds < 1.0
+                    assert still_waiting, "live answered only after the deep call"
 
-                    second_started = time.monotonic()
                     second = await client.get("/health")
-                    # wall-clock-ok: a section whose earlier job is still pending is not submitted again, so this answer is immediate; a second wait on it would last the whole hold
-                    assert time.monotonic() - second_started < 5.0
+                    assert state_lock.locked()  # answered while the section's earlier job is still held
                     assert second.json()["admission"] == {"error": "unavailable"}
                     assert calls == ["admission_explain"], "a pending section was submitted again"
 
