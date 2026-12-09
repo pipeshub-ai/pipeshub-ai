@@ -70,7 +70,7 @@ describe('toast host', () => {
     expect(card.style.width).toBe('calc(var(--space-9) * 5 + var(--space-7))');
   });
 
-  const CORNER_BOTTOM = 'max(var(--space-4), env(safe-area-inset-bottom, 0px))';
+  const CORNER_BOTTOM = 'max(var(--space-4), env(safe-area-inset-bottom, 0px), calc(var(--ph-toast-clearance, 0px) + var(--space-3)))';
   const CORNER_RIGHT = 'max(var(--space-4), env(safe-area-inset-right, 0px))';
 
   it('sits in the bottom-right corner, 16 px from the edges, on a laptop, and at the top on a phone', async () => {

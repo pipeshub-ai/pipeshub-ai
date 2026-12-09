@@ -13,9 +13,12 @@ export interface CornerStack {
 
 const EMPTY: CornerStack = { px: 0, gaps: 0 };
 
+/** Set while a chat composer shows at the foot of the page: how far its top is above the screen's bottom edge. */
+const CLEARANCE = '--ph-toast-clearance';
+
 /** The bottom edge of a toast with `below` under it in the corner. */
 export function toastBottom(below: CornerStack = EMPTY): string {
-  const edge = `max(${TOAST_EDGE}, env(safe-area-inset-bottom, 0px))`;
+  const edge = `max(${TOAST_EDGE}, env(safe-area-inset-bottom, 0px), calc(var(${CLEARANCE}, 0px) + var(--space-3)))`;
   return below.gaps > 0 ? `calc(${edge} + ${below.px}px + ${below.gaps} * var(--space-3))` : edge;
 }
 
@@ -90,4 +93,30 @@ export function useToastCornerCard(card: HTMLElement | null): CornerStack {
   }, [card, id]);
   if (list.some(([key]) => key === id)) last.current = stackBefore(list, id);
   return last.current;
+}
+
+/**
+ * While `composer` shows at the foot of the page, bottom toasts and corner cards sit above it, so none covers its
+ * Send button or model picker. Pages without a composer keep them in the corner.
+ */
+export function useToastClearance(composer: HTMLElement | null): void {
+  useLayoutEffect(() => {
+    if (!composer) return undefined;
+    const root = document.documentElement.style;
+    const measure = () => {
+      const box = composer.getBoundingClientRect();
+      // Not laid out (hidden): nothing to keep clear of.
+      if (box.height === 0) root.removeProperty(CLEARANCE);
+      else root.setProperty(CLEARANCE, `${Math.max(0, Math.round(window.innerHeight - box.top))}px`);
+    };
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    observer?.observe(composer);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+      root.removeProperty(CLEARANCE);
+    };
+  }, [composer]);
 }
