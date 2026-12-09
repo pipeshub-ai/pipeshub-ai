@@ -590,8 +590,10 @@ class ResourceGovernor:
                 await self.record_tick()
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                self._logger.exception("ResourceGovernor record tick failed; keeping previous limits")
+            except Exception as exc:
+                from app.utils.error_class import log_failure  # imported here: the lane child processes import this module and must print nothing
+
+                log_failure(self._logger, "governor.record_tick_failed", exc, note="keeping previous limits")
                 if tick.tick_failed():
                     self._logger.warning(
                         "ResourceGovernor: three record ticks failed in a row; record limits are static from here on"
@@ -628,8 +630,10 @@ class ResourceGovernor:
                 tick.defer_all()  # no fresh policy reading: the policy alone raises the pools until there is one
                 return
             current = {pool: self._registry.get(pool) for pool in RECORD_POOLS}
-            incident, self._incident_pending = self._incident_pending, False
+            incident = self._incident_pending
             result = tick.step(now, policy, loads, current, memory_incident=incident)
+            if incident:
+                self._incident_pending = False  # only once the tick has used it: a tick that fails keeps it for the retry
             changed: list[tuple[Pool, int, int]] = []
             for pool, wanted in result.limits.items():  # each is within the ceiling: min with the policy's memory target, or a cut
                 value = wanted
@@ -796,7 +800,8 @@ class ResourceGovernor:
             )
             with self._state_lock:
                 new_limits, new_state = stepped
-                self._shared_bound = {pool: new_limits.get(pool) for pool in RECORD_POOLS}  # what the shared ramp allows; the tick's raises stay within it
+                raw = getattr(self._container, "shared_limits", None) or new_limits  # the shared ramp's own allowance, before this process holds a pool back
+                self._shared_bound = {pool: raw.get(pool) for pool in RECORD_POOLS}  # the tick's raises stay within it
                 current = self._registry.snapshot()
                 if self._state is not state_at_start:
                     # report_memory_incident() ran meanwhile: its state and its halved heavy limit stand.

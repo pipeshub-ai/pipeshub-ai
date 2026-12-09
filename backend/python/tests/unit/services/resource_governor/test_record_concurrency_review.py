@@ -230,3 +230,74 @@ async def test_a_deferred_pool_recovers_one_record_at_a_time_on_the_shared_path_
         assert rig.limit(LIGHT) <= cut + 1, f"cut {start}->{cut}, then {rig.limit(LIGHT)}: the shared result jumped back"
         cut = rig.limit(LIGHT)
     runtime.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_a_memory_incident_survives_a_tick_that_fails_and_is_used_once(rig_factory) -> None:  # noqa: F811
+    class FailsOnce:
+        def __init__(self) -> None:
+            self.fail = True
+
+        def observe(self, sample) -> None:
+            pass
+
+        def read(self, pool: Pool, unlanded: dict[Pool, int]) -> object:
+            if self.fail:
+                raise RuntimeError("memory reading failed")
+            return None
+
+    memory = FailsOnce()
+    rig = rig_factory(memory=memory)
+    memory.fail = False
+    await _warm(rig)
+    memory.fail = True
+    rig.governor.report_memory_incident("test")
+    assert rig.governor._incident_pending is True
+    with pytest.raises(RuntimeError):
+        await rig.tick()
+    assert rig.governor._incident_pending is True, "the incident is kept for the retry"
+    memory.fail = False
+    await rig.tick()
+    assert rig.governor._incident_pending is False, "and used once"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_record_tick_is_logged_with_the_failure_fields(rig_factory, caplog) -> None:  # noqa: F811
+    rig = rig_factory()
+    await _warm(rig)
+
+    async def boom() -> None:
+        raise RuntimeError("tick failed")
+
+    async def one_round(_delay: float) -> None:
+        rig.governor._running = False  # the loop ends after this round
+
+    rig.governor.record_tick = boom
+    rig.governor._sleep = one_round
+    rig.governor._running = True
+    with caplog.at_level("DEBUG"):
+        await rig.governor._run_record_ticks()
+    records = [r for r in caplog.records if getattr(r, "event_name", None) == "governor.record_tick_failed"]
+    assert records, [r.getMessage() for r in caplog.records]
+    assert records[0].outcome == "failure"
+    assert records[0].error_class
+
+
+@pytest.mark.asyncio
+async def test_a_pool_held_back_in_downstream_recovery_can_still_be_raised_by_the_tick(rig_factory, tmp_path) -> None:  # noqa: F811
+    runtime.reset_for_tests()
+    rig = rig_factory()
+    await _warm(rig)
+    container = _real_container(rig, tmp_path)
+    rig.governor._container = container
+    shared_light = rig.limit(LIGHT)
+    low = max(2, shared_light // 2)
+    rig.governor._registry.set(LIGHT, low)  # this process cut the pool for a downstream symptom; the shared ramp allows more
+    container._downstream_recovering.add(LIGHT)
+    await rig.backlog(LIGHT)
+    await rig.sample()
+    assert container.shared_limits.get(LIGHT) >= shared_light
+    for _ in range(2):
+        await rig.tick()
+    assert rig.limit(LIGHT) > low, "the hold keeps the applied limit down, not the tick's own raises"
+    runtime.reset_for_tests()

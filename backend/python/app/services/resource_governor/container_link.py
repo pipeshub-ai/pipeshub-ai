@@ -85,6 +85,7 @@ class ContainerLink:
         # Index pools this process's own policy cut for a downstream symptom (with record control the shared ramp never hears of a
         # throttle): they stay at the lower of the local and the shared limit until the local ramp has caught up with the shared one.
         self._downstream_recovering: set[Pool] = set()
+        self.shared_limits: Limits | None = None  # the shared ramp's last allowance for this process, before any hold (the record tick's raises stay within it)
 
     def step(
         self,
@@ -163,6 +164,7 @@ class ContainerLink:
                 self._downstream_recovering.add(p)
             elif p in self._downstream_recovering and own[0].get(p) >= limits.get(p):
                 self._downstream_recovering.discard(p)
+        self.shared_limits = limits  # before the holds below: what the shared ramp gives this process
         held = {
             p: min(limits.get(p), own[0].get(p))
             for p in Pool
