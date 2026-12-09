@@ -6273,6 +6273,9 @@ class DataSourceEntitiesProcessor:
                         record_group.access_only = bool(existing_record_group.access_only or record_group.access_only)
                         if id(record_group) in gated_groups:
                             record_group.access_rule = existing_record_group.access_rule
+                            # The kept grants were written for the kept model: a group granted to fewer people
+                            # than its subtree must not start opening that subtree.
+                            record_group.permission_model = existing_record_group.permission_model
                         self.logger.debug(f"Updating existing record group with id: {record_group.id}")
                         # Ensure update timestamp is fresh for the edge
                         record_group.updated_at = get_epoch_timestamp_in_ms()
