@@ -51462,12 +51462,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: |
-            Nothing was restored. The message says what to do: the folder the record was
-            in is still in the trash (restore that folder first), another item has taken
-            this record's place (delete that item first, then restore), or the record
-            changed while it was being restored (refresh and try again).
-
-            The knowledge base is being deleted (`error.code` is `HTTP_KB_BEING_DELETED`): it can no longer be changed. Reads still work and show `status: DELETING`; retry the delete instead.
+            Not sent any more: every restore is refused with `403`.
           content:
             application/json:
               schema:
@@ -51616,7 +51611,7 @@ paths:
         - name: cursor
           in: query
           required: false
-          description: The `pagination.nextCursor` of the page before; the page then starts right after it, and `page` is only sent back
+          description: Checked as shown, then unused (the list always answers `403`)
           schema:
             type: string
             minLength: 1
@@ -51634,11 +51629,6 @@ paths:
             or any of them is sent more than once (`VALIDATION_ERROR` naming `query.page`, `query.limit` or
             `query.cursor`, for example "Page must be 1 or more." or "Limit must be between 1 and 100.").
             Ask for a page from 1 up, with 1 to 100 items per page.
-
-            Also returned when the page asked for starts past the first 10,000 items (`HTTP_PAGE_BEYOND_LIMIT`):
-            follow `nextCursor` from the page before instead. And when the cursor was not issued by this
-            list for this collection and the caller's current access, or does not parse (`HTTP_BAD_REQUEST`):
-            start again from the first page.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
