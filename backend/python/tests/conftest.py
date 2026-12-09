@@ -757,7 +757,9 @@ def mock_vector_db_service():
     service.get_capabilities = _MagicMock(return_value=caps)
     service.get_service_name = _MagicMock(return_value="mock")
     service.transient_search_error = _MagicMock(return_value=None)
-    return service
+    from tests.support.write_batch import with_write_path_defaults
+
+    return with_write_path_defaults(service)
 
 
 @pytest.fixture

@@ -7,6 +7,6 @@
     {"path": "tests/perf/indexing_throughput/test_vector_write_memory.py", "built": false}
   ],
   "weekly": [
-    {"path": "tests/perf/indexing_throughput/test_vector_write_gates.py", "built": false}
+    {"path": "tests/perf/indexing_throughput/test_vector_write_gates.py", "built": true}
   ]
 }

@@ -426,6 +426,8 @@ class ContainerUtils:
         if pipeline_runtime is not None:
             # The classify stage releases a record's QUEUED copies; their reconcile syncs membership.
             pipeline_runtime.queued_copies.bind(event_processor.sync_vector_membership)
+            # A copy settles what it owes from its revision's state right after it is written.
+            event_processor.settle_owed_copy = pipeline_runtime.follower_sweep.settle_copy
         return event_processor
 
     async def create_parsing_client(self, config_service: object) -> "ParsingClient":
