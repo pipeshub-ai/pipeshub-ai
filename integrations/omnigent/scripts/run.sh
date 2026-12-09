@@ -68,15 +68,28 @@ fi
 
 load_credentials
 
+# The refresh header file and the materialized agent hold a token: remove them
+# however this script ends, including Ctrl-C.
+REFRESH_HEADER=""
+TMP_AGENT=""
+cleanup() {
+  rm -f -- "${REFRESH_HEADER}"
+  if [[ -n "${TMP_AGENT}" ]]; then rm -rf -- "${TMP_AGENT}"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
 if jwt_is_expired "${PIPESHUB_MCP_TOKEN}"; then
   if [[ -n "${PIPESHUB_REFRESH_TOKEN:-}" ]]; then
     info "Access token expired; attempting refresh ..."
     ORIGIN="${PIPESHUB_URL}"
     REFRESH_BODY="$(mktemp)"
+    REFRESH_HEADER="$(printf 'Authorization: Bearer %s\n' "${PIPESHUB_REFRESH_TOKEN}" | private_tmp)"
     HTTP_CODE="$(curl -sS -o "$REFRESH_BODY" -w '%{http_code}' \
       -X POST "${ORIGIN}/api/v1/userAccount/refresh/token" \
-      -H "Authorization: Bearer ${PIPESHUB_REFRESH_TOKEN}" \
+      -H @"$REFRESH_HEADER" \
       -H 'Content-Type: application/json' || true)"
+    rm -f "$REFRESH_HEADER"
     if [[ "$HTTP_CODE" == "200" ]]; then
       NEW_TOKEN="$(python3 - "$REFRESH_BODY" <<'PY'
 import json,sys
@@ -128,24 +141,19 @@ export PIPESHUB_MCP_TOKEN
 export PIPESHUB_URL
 export PIPESHUB_MCP_URL
 
-# Omnigent 0.7.0 does not expand ${PIPESHUB_MCP_TOKEN} in inline MCP headers
-# inside config.yaml. Materialize a temp agent with the token substituted.
+# Omnigent before 0.17.0 does not expand ${PIPESHUB_MCP_TOKEN} in inline MCP
+# headers when it uploads the agent. Materialize a temp agent with the token
+# substituted; the helpers read the token from the environment.
 TMP_AGENT="$(
   python3 "${SCRIPT_DIR}/materialize_agent.py" \
     --agent-dir "${AGENT_DIR}" \
-    --token "${PIPESHUB_MCP_TOKEN}" \
     --mcp-url "${PIPESHUB_MCP_URL}"
 )"
-cleanup() {
-  rm -rf "${TMP_AGENT}"
-}
-trap cleanup EXIT
 
 # Quick preflight so a dead/unauthorized MCP fails before the chat UI.
 # shellcheck disable=SC2086
 python3 "${SCRIPT_DIR}/mcp-check.py" \
   --url "${PIPESHUB_MCP_URL}" \
-  --token "${PIPESHUB_MCP_TOKEN}" \
   --require-tool ${REQUIRED_TOOLS} >/dev/null
 
 # Omnigent may auto-resume the last chat for this agent, which can ignore a new
@@ -167,6 +175,6 @@ if [[ "$want_resume" -eq 0 ]]; then
   EXTRA_ARGS+=(--no-session)
 fi
 
-info "Starting Omnigent with PipesHub tools (default: pipeshub__pipeshub_chat) ..."
+info "Starting Omnigent with PipesHub tools (search, then read) ..."
 # Bash 3.2 (macOS) + set -u treats empty "${arr[@]}" as unbound.
 omnigent run "${TMP_AGENT}" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} "$@"

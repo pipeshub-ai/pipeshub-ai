@@ -170,6 +170,21 @@ class TestEmptyManifestRebuild:
         registry.ensure_collection.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_the_rebuild_records_the_new_model(self, monkeypatch) -> None:
+        """The outgoing model left on a rebuilt collection refuses every search and write of the new one."""
+        from app.api.routes import health
+
+        registry = make_collection_registry("records")
+        registry.recreate_records_collections = AsyncMock(return_value=["records"])
+        await recreate_collection(_retrieval_service(registry=registry), 1024, MagicMock(), embedding_model="bge-m3")
+        registry.recreate_records_collections.assert_awaited_once_with(1024, embedding_model="bge-m3")
+
+        recreate = AsyncMock()
+        monkeypatch.setattr(health, "recreate_collection", recreate)
+        await health.handle_model_change(MagicMock(), "bge-large-en-v1.5", "BAAI/bge-m3", 1024, 0, 1024, MagicMock())
+        assert recreate.await_args.kwargs["embedding_model"] == "bge-m3"
+
+    @pytest.mark.asyncio
     async def test_rebuild_failure_propagates(self):
         registry = make_collection_registry("records")
         registry.recreate_records_collections = AsyncMock(side_effect=RuntimeError("boom"))

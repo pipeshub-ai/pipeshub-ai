@@ -10,11 +10,12 @@ LOCAL_DIR="${LOCAL_DIR:-${INTEGRATION_ROOT}/.local}"
 CREDENTIALS_FILE="${CREDENTIALS_FILE:-${LOCAL_DIR}/credentials.env}"
 CONFIG_EXAMPLE="${CONFIG_EXAMPLE:-${AGENT_DIR}/config.yaml.example}"
 CONFIG_FILE="${CONFIG_FILE:-${AGENT_DIR}/config.yaml}"
-REQUIRED_TOOL="${REQUIRED_TOOL:-pipeshub_chat}"
-# Space-separated MCP tools that setup/run preflight must see.
-REQUIRED_TOOLS="${REQUIRED_TOOLS:-pipeshub_chat pipeshub_search pipeshub_sources pipeshub_directory pipeshub_download_record pipeshub_agents}"
-# OAuth client_credentials scopes for the full PipesHub MCP tool surface.
-OAUTH_SCOPES="${OAUTH_SCOPES:-semantic:write kb:read conversation:write conversation:chat agent:read agent:execute user:read team:read}"
+# Space-separated MCP tools that setup/run preflight must see: search and
+# reading a record, which a personal access token's default scopes cover.
+REQUIRED_TOOLS="${REQUIRED_TOOLS:-pipeshub_search pipeshub_get_record_content}"
+# OAuth client_credentials scopes for the agent's read-only tools. Add
+# conversation:chat and agent:execute to use pipeshub_chat and org agents.
+OAUTH_SCOPES="${OAUTH_SCOPES:-semantic:write connector:read kb:read user:read team:read agent:read code:read}"
 MIN_OMNIGENT_VERSION="${MIN_OMNIGENT_VERSION:-0.7.0}"
 
 die() {
@@ -135,13 +136,23 @@ PY
   chmod 600 "${CONFIG_FILE}"
 }
 
+# Copy stdin to a new file only the owner can read and print its path. curl
+# reads secrets from it (@file), so they never appear in its argv.
+private_tmp() {
+  local f
+  f="$(mktemp)"
+  chmod 600 "$f"
+  cat >"$f"
+  printf '%s\n' "$f"
+}
+
 jwt_is_expired() {
   # Exit 0 when expired (or unknown/unparseable — force re-auth path only when
   # clearly expired). Exit 1 when the token is still valid.
-  local token="$1"
-  python3 - "$token" <<'PY'
-import base64, json, sys, time
-token = sys.argv[1]
+  # The token reaches python3 through the environment, not its argv.
+  JWT_TO_CHECK="$1" python3 - <<'PY'
+import base64, json, os, sys, time
+token = os.environ["JWT_TO_CHECK"]
 parts = token.split(".")
 if len(parts) < 2:
     raise SystemExit(1)  # unknown shape; try the request
