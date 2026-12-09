@@ -1265,6 +1265,22 @@ Usage: include "pipeshub-ai.imageCan" (dict "root" . "cap" "sandbox-broker")
 {{- end -}}
 
 {{/*
+The path the parsing pod's liveness probe asks. An explicit parsing.healthCheck.livenessProbe.path always wins. Otherwise
+the shallow /health/live, when the image can answer it (capability live-probes), and the deep /health when it cannot:
+a chart upgraded ahead of its image would otherwise probe a route the image lacks, get a 404 and restart the pod in a loop.
+*/}}
+{{- define "pipeshub-ai.parsingLivenessPath" -}}
+{{- $explicit := .Values.parsing.healthCheck.livenessProbe.path | default "" | toString | trim -}}
+{{- if $explicit -}}
+{{- $explicit -}}
+{{- else if eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "live-probes")) "true" -}}
+/health/live
+{{- else -}}
+/health
+{{- end -}}
+{{- end -}}
+
+{{/*
 The app's liveness probe path. An explicit healthCheck.livenessProbe.path wins. Otherwise the shallow
 /api/v1/health/live, but only for an image whose label lists live-probes (image.capabilities): an older image has no
 such route and would answer 404 until the pod restarts. The deep /api/v1/health also probes the connectors service

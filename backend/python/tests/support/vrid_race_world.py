@@ -73,6 +73,9 @@ class Graph:
         }
         self.mapping: set[str] = set()
 
+    async def accepts_owed_copy_fields(self) -> bool:
+        return True
+
     async def get_document(self, key: str, collection: str, *_a: object, **_k: object) -> dict[str, Any] | None:
         if collection == CollectionNames.RECORDS.value:
             return dict(self.records[key]) if key in self.records else None
@@ -122,7 +125,7 @@ class Graph:
     async def stage_states_delete_for_virtual_records(self, _ids: list[str]) -> None:
         return None
 
-    async def update_queued_duplicates_status(self, record_id: str, status: str, vrid: str | None) -> int:
+    async def update_queued_duplicates_status(self, record_id: str, status: str, vrid: str | None, *, entities_owed: bool = False) -> int:
         """Promotes the reference's QUEUED copies, but only for a live reference (as every provider now reads it)."""
         ref = self.records.get(record_id)
         if not ref or not is_live_record(ref):

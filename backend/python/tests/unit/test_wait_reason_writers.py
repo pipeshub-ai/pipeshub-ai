@@ -148,7 +148,14 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', 'hard_reject_reason'): 1,
     ('modules/parsers/pdf/page_ocr.py', 'dict', "'model_returned_no_text'"): 1,  # a log line's field, never a record's
     ('modules/parsers/pptx/chat_presentation.py', 'attribute', 'reason'): 1,
-    ('modules/pipeline/coordinator.py', 'keyword', 'reason'): 2,
+    ('modules/pipeline/coordinator.py', 'keyword', 'reason'): 3,
+    # the owed duplicate copies' enrichment outcome (a copy is COMPLETED, indexed: the reason says why its enrichment is skipped, failed or
+    # given up, never a wait, so the UI hides it while the record is queued or in progress)
+    ('modules/pipeline/followers.py', 'dict', 'None'): 1,
+    ('modules/pipeline/followers.py', 'dict', "document.get('reason')"): 1,
+    ('modules/pipeline/followers.py', 'subscript', 'ENRICHMENT_FAILED'): 1,
+    ('modules/pipeline/followers.py', 'subscript', 'None'): 1,
+    ('modules/pipeline/followers.py', 'subscript', 'reason'): 1,
     ('modules/pipeline/models.py', 'keyword', 'None'): 1,
     ('modules/pipeline/models.py', 'keyword', 'reason'): 4,
     ('modules/pipeline/models.py', 'keyword', "reason or f'Waiting for {MODEL_BUDGET}: the model gateway refused the call for budget'"): 1,

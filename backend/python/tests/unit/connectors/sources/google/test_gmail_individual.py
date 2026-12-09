@@ -891,7 +891,8 @@ class TestIndividualDriveAttachmentFallback:
         assert result is None
         assert "allowed to read mail but not Google Drive" in caplog.text
 
-    async def test_drive_file_the_user_cannot_open_is_still_recorded(self, connector) -> None:
+    async def test_drive_file_the_user_cannot_open_is_skipped(self, connector, caplog) -> None:
+        # The record could never be downloaded, so it would only sit in the index as a failed file.
         attachment_info = {
             "attachmentId": None, "driveFileId": "drive-unshared",
             "stableAttachmentId": "drive-unshared", "filename": "plan.pdf",
@@ -901,15 +902,15 @@ class TestIndividualDriveAttachmentFallback:
             "app.connectors.sources.google.gmail.individual.connector.GoogleClient.build_from_services",
             new_callable=AsyncMock,
             return_value=self._drive_refusing_metadata("insufficientFilePermissions"),
-        ):
+        ), caplog.at_level(logging.INFO, logger="test_gmail_individual"):
             result = await connector._process_gmail_attachment(
                 user_email="user@example.com", message_id="msg-1",
                 attachment_info=attachment_info, parent_mail_permissions=[],
                 external_record_group_id="user@example.com:INBOX",
             )
 
-        assert result is not None
-        assert result.record.record_name == "plan.pdf"
+        assert result is None
+        assert "the mailbox owner cannot open it" in caplog.text
 
     async def test_unnamed_attachment_default_name(self, connector):
         attachment_info = {
