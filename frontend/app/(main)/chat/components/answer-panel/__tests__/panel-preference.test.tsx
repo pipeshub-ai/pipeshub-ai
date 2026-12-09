@@ -30,6 +30,7 @@ vi.mock('@/lib/api', () => ({
   },
 }));
 
+import { apiClient } from '@/lib/api';
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { chatExtension } from '@/config';
 import { useChatStore } from '../../../store';
@@ -40,6 +41,8 @@ import { ChatPanelSection } from '@/app/(main)/workspace/profile/components/chat
 const initialChatState = useChatStore.getState();
 const question = (id: string) => ({ id, role: 'user' as const, content: [{ type: 'text' as const, text: 'What is open?' }] });
 const answer = (id: string) => ({ id, role: 'assistant' as const, content: [{ type: 'text' as const, text: 'This.' }] });
+/** A reply that failed: the error row the chat keeps in the answer's place (`metadata.custom.failed`). */
+const failed = (id: string) => ({ ...answer(id), metadata: { custom: { failed: true } } });
 
 /** A chat as the page holds it: the column reset on leaving it, and its start applied. */
 function useChat(slotId: string) {
@@ -77,6 +80,11 @@ describe('hasFinishedAnswer', () => {
     expect(hasFinishedAnswer({ messages: [question('q'), answer('a'), question('q2'), answer('a2')], isStreaming: true })).toBe(true);
   });
 
+  it('never counts a failed reply as an answer, whether just sent or read back from the chat', () => {
+    expect(hasFinishedAnswer({ messages: [question('q'), failed('a')], isStreaming: false })).toBe(false);
+    expect(hasFinishedAnswer({ messages: [question('q'), failed('a'), question('q2'), answer('a2')], isStreaming: false })).toBe(true);
+  });
+
   it('counts a run on the server, a durable run or a stop under way as still running', () => {
     const one = [question('q'), answer('a')];
     expect(hasFinishedAnswer({ messages: one, isStreaming: false, remoteRunInProgress: true })).toBe(false);
@@ -110,6 +118,30 @@ describe('usePanelStart', () => {
     await loaded();
     expect(open()).toBe(false);
     expect(patches).toEqual([{ introSeen: true }]);
+  });
+
+  it('a failed first reply neither opens the panel nor uses up the intro', async () => {
+    const slot = newChat('c1');
+    update(slot, { messages: [question('q'), failed('a')] });
+    renderHook(() => useChat(slot));
+    await loaded();
+    expect(open()).toBe(false);
+    expect(patches).toEqual([]);
+  });
+
+  it('a first read that failed is tried again in the next chat, with the view still mounted', async () => {
+    unreadable = true;
+    const first = newChat('c1');
+    const { rerender } = renderHook(({ id }) => useChat(id), { initialProps: { id: first } });
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalled());
+    await act(async () => undefined);
+    expect(usePanelPreferenceStore.getState().pref).toBeNull();
+    unreadable = false;
+    const second = newChat('c2');
+    update(second, { messages: [question('q'), answer('a')] });
+    rerender({ id: second });
+    await loaded();
+    await waitFor(() => expect(open()).toBe(true));
   });
 
   it('opens on a chat that already has an answer, when that is the first one seen', async () => {

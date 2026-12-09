@@ -72,12 +72,16 @@ onSessionEnd(() => {
 
 type RunState = Pick<ChatSlot, 'messages' | 'isStreaming' | 'durableRun' | 'remoteRunInProgress' | 'stopping'>;
 
+/** A reply that failed: the error row a chat keeps in the answer's place, just sent or read back. */
+const failedReply = (m: ChatSlot['messages'][number]): boolean =>
+  (m.metadata?.custom as { failed?: unknown } | undefined)?.failed === true;
+
 /**
  * A finished answer is on screen: one while another still runs, or one with nothing running. A run may stream here,
- * run on the server, or be stopping; any of them leaves the newest answer unfinished.
+ * run on the server, or be stopping; any of them leaves the newest answer unfinished. A failed reply is no answer.
  */
 export function hasFinishedAnswer(slot: Partial<RunState> | undefined): boolean {
-  const answers = slot?.messages?.filter((m) => m.role === 'assistant').length ?? 0;
+  const answers = slot?.messages?.filter((m) => m.role === 'assistant' && !failedReply(m)).length ?? 0;
   const running = Boolean(slot?.isStreaming || slot?.durableRun || slot?.remoteRunInProgress || slot?.stopping);
   return answers > (running ? 1 : 0);
 }
@@ -106,9 +110,10 @@ export function usePanelStart(slotId: string | null | undefined): void {
   // A new chat gets its id on its first send; a view keyed by that id starts the panel afresh then, so apply again.
   const convId = useChatStore((s) => (slotId ? s.slots[slotId]?.convId : undefined) ?? null);
 
+  // Read once; a read that failed is tried again when the chat changes, as the view stays mounted across chats.
   useEffect(() => {
     void loadPanelPreference();
-  }, []);
+  }, [slotId]);
 
   useEffect(() => {
     if (!wide || !pref || !slotId) return;
