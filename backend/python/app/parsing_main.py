@@ -25,6 +25,7 @@ from app.api.validation_errors import input_free_422
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.ai_models import OCRProvider
 from app.containers.parsing import ParsingAppContainer, initialize_container
+from app.core.org_context import spawn_in_request
 from app.edition import check_runtime_settings
 from app.edition_services import configure_app
 from app.modules.parsers.blocks.blocks_parser import BlocksParser
@@ -445,7 +446,7 @@ def _start_health_section(name: str, fn: Callable[..., Any], *args: object) -> a
     """Run ``fn`` on the health executor. ``None`` when this section's earlier job has not finished."""
     if name in _PENDING_HEALTH_SECTIONS:
         return None
-    job = asyncio.ensure_future(run_for_health(fn, *args))
+    job = spawn_in_request(run_for_health(fn, *args), name=f"health-{name}")
     _PENDING_HEALTH_SECTIONS[name] = job
 
     def _finished(done: asyncio.Future) -> None:
