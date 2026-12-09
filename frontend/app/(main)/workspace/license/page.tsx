@@ -111,6 +111,8 @@ export default function LicensePage() {
     if (++installs.current > 1) void load();
     // The banners and connector notices change with the key.
     revalidateSwrNamespace(SWR_NS.licenseNotice);
+    // The plan named in the sidebar and on the plans page changes with the key too.
+    revalidateSwrNamespace(SWR_NS.licenseStatus);
     addToast({ variant: 'success', title });
   };
 

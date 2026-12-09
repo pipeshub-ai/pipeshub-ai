@@ -2677,21 +2677,22 @@
       },
       "seeWhatsInEnterprise": "Enterprise 기능 보기",
       "sidebarCard": {
-        "title": "Enterprise Edition",
-        "body": "멀티 테넌시, SSO, SCIM 프로비저닝, 감사 로그 등.",
-        "action": "포함된 기능 보기",
-        "dismiss": "Enterprise Edition 카드 숨기기"
+        "title": "Pro 및 Enterprise",
+        "body": "권한 동기화, SAML 로그인, 멀티 테넌시, 감사 로그 등.",
+        "action": "플랜 보기",
+        "dismiss": "플랜 카드 숨기기",
+        "bodyPro": "현재 Pro를 사용 중입니다. Enterprise Edition은 멀티 테넌시, SCIM 프로비저닝, 감사 로그 등을 추가합니다."
       },
       "overview": {
-        "currentEdition": "현재 에디션: Community Edition",
-        "title": "Enterprise Edition",
-        "subtitle": "Community Edition의 모든 기능에 멀티 테넌시, SSO, SCIM 프로비저닝, 감사 로그, 비용 관리를 더합니다.",
+        "currentEdition": "현재 플랜: {{plan}}",
+        "title": "플랜",
+        "subtitle": "Community Edition은 무료입니다. Pro는 권한 동기화와 SAML 로그인을 추가하며 온라인으로 구매합니다. Enterprise Edition은 이 페이지의 나머지 기능을 추가하며 저희 팀이 함께 설정합니다.",
         "seePreview": "미리 보기",
         "seePreviewLabel": "{{name}} 미리 보기",
         "plans": {
           "community": {
             "name": "Community Edition",
-            "yourPlan": "현재 에디션",
+            "yourPlan": "현재 플랜",
             "summary": "무료 오픈 소스, 직접 호스팅",
             "lead": "Community에 포함",
             "items": {
@@ -2700,12 +2701,20 @@
               "people": "사용자와 팀",
               "signIn": "비밀번호, 이메일 일회용 코드, Google, Microsoft 로그인"
             },
-            "current": "현재 사용 중인 에디션"
+            "current": "현재 사용 중인 플랜"
+          },
+          "pro": {
+            "name": "Pro",
+            "summary": "누가 무엇을 볼 수 있는지 검색에 반영해야 하는 팀을 위한 플랜입니다. 온라인으로 구매하고 월간 또는 연간으로 결제합니다.",
+            "lead": "Community의 모든 기능에 더해:",
+            "buy": "Pro 구매",
+            "manage": "라이선스 관리",
+            "current": "현재 사용 중인 플랜"
           },
           "enterprise": {
             "name": "Enterprise Edition",
             "summary": "규모가 큰 조직용. 가격은 문의해 주세요.",
-            "lead": "Community의 모든 기능에 더해:",
+            "lead": "Pro의 모든 기능에 더해:",
             "seeAll": "모든 기능 보기"
           }
         },
@@ -2713,15 +2722,19 @@
           "title": "에디션 비교",
           "feature": "기능",
           "community": "Community",
+          "pro": "Pro",
           "enterprise": "Enterprise",
           "pricing": "가격 문의",
+          "proPricing": "온라인 구매",
           "included": "포함",
           "notIncluded": "포함되지 않음",
           "communityHas": {
+            "permissionSync": "접근 권한을 복사하는 회사 전체 커넥터는 만든 사람만 사용할 수 있습니다",
+            "samlSso": "비밀번호, 이메일 일회용 코드, Google, Microsoft",
             "scim": "수동 사용자 관리",
             "collaborativeChat": "읽기용 채팅 공유",
             "groups": "팀",
-            "sso": "비밀번호, 이메일 일회용 코드, Google, Microsoft"
+            "oidc": "Google, Microsoft"
           }
         },
         "faq": {
@@ -2729,6 +2742,14 @@
           "free": {
             "question": "Community Edition은 계속 무료인가요?",
             "answer": "네. 계속 오픈 소스이며 무료입니다."
+          },
+          "proVsEnterprise": {
+            "question": "Pro와 Enterprise Edition의 차이는 무엇인가요?",
+            "answer": "Pro는 온라인으로 구매하는 이 설치용 라이선스 키로, 권한 동기화와 SAML 로그인을 켭니다. Enterprise Edition은 저희 팀이 함께 설정하는 별도 빌드로, Pro의 모든 기능에 이 페이지의 나머지 기능이 더해집니다."
+          },
+          "getPro": {
+            "question": "Pro는 어떻게 받나요?",
+            "answer": "{{license}} 페이지에서 카드로 구매하거나, 14일 무료 체험을 시작하거나, 테스트용 무료 개발 키를 받으세요."
           },
           "preview": {
             "question": "기능을 먼저 미리 볼 수 있나요?",
@@ -2746,6 +2767,14 @@
           "cost": "비용 및 인덱싱"
         },
         "items": {
+          "permissionSync": {
+            "name": "권한 동기화",
+            "description": "검색, 채팅, 에이전트가 각 사용자에게 원본 앱에서 열 수 있는 내용만 보여 줍니다."
+          },
+          "samlSso": {
+            "name": "SAML 싱글 사인온",
+            "description": "Okta, OneLogin 또는 모든 SAML 2.0 공급자로 로그인합니다."
+          },
           "tenants": {
             "name": "멀티 테넌시",
             "description": "하나의 배포에서 팀, 지역, 고객마다 별도의 조직."
@@ -2774,10 +2803,6 @@
             "name": "사용자 앱 거버넌스",
             "description": "사용자가 연결한 OAuth 앱, 작업, MCP 서버를 검토하고 제거합니다."
           },
-          "sso": {
-            "name": "SSO(싱글 사인온)",
-            "description": "Okta, OneLogin 또는 SAML 2.0·OpenID Connect(OIDC) 공급자로 로그인합니다."
-          },
           "auditLogs": {
             "name": "감사 로그",
             "description": "모든 작업을 행위자, 시간, IP 주소, 결과별로 추적합니다. 필터, 알림, 내보내기."
@@ -2793,9 +2818,14 @@
           "indexingPriority": {
             "name": "인덱싱 우선순위",
             "description": "먼저 인덱싱할 레코드, 컬렉션, 업로드를 고릅니다."
+          },
+          "oidc": {
+            "name": "OpenID Connect(OIDC) 로그인",
+            "description": "모든 OpenID Connect 공급자로 로그인합니다."
           }
         }
-      }
+      },
+      "seePlans": "플랜 보기"
     },
     "teams": {
       "title": "팀",
@@ -3657,7 +3687,7 @@
         "superOrgs": "조직",
         "oauthApps": "커넥터 OAuth 앱",
         "serviceAccounts": "서비스 계정",
-        "enterprise": "Enterprise Edition",
+        "enterprise": "플랜",
         "aiAccounts": "AI 계정",
         "schedules": "스케줄",
         "memories": "메모리",
@@ -3937,9 +3967,9 @@
         "cancel": "계속 편집"
       },
       "edition": {
-        "title": "에디션",
-        "name": "Community Edition",
-        "description": "오픈 소스이며 직접 호스팅합니다. Enterprise Edition은 멀티 테넌시, SSO, SCIM 프로비저닝, 감사 로그 등을 더합니다."
+        "title": "플랜",
+        "description": "오픈 소스이며 직접 호스팅합니다. Pro는 권한 동기화와 SAML 로그인을 추가하고, Enterprise Edition은 멀티 테넌시, SCIM 프로비저닝, 감사 로그 등을 추가합니다.",
+        "descriptionPro": "이 설치의 라이선스 키로 권한 동기화와 SAML 로그인이 켜져 있습니다. Enterprise Edition은 멀티 테넌시, SCIM 프로비저닝, 감사 로그 등을 추가합니다."
       }
     },
     "mcpAccess": {
@@ -6735,7 +6765,7 @@
     },
     "license": {
       "title": "라이선스",
-      "subtitle": "이 설치의 라이선스 키를 설치하고 적용 범위를 확인하세요.",
+      "subtitle": "이 설치의 Pro 라이선스 키를 설치하고 포함된 내용을 확인하세요.",
       "loadFailed": "라이선스 상태를 불러오지 못했습니다. 페이지를 새로고침해 다시 시도하세요.",
       "upgradeGrace": "이 설치는 소스의 접근 권한을 복사하며, 여기에는 라이선스 키가 필요합니다. 권한 동기화는 {{date}}까지 계속 켜져 있습니다. 계속 사용하려면 권한 동기화가 포함되고 그 날짜에도 유효한 키를 설치하세요.",
       "permissionSyncOff": "권한 동기화가 꺼져 있습니다. 소스의 접근 권한을 복사하는 회사 전체 커넥터는 만든 사람만 사용할 수 있도록 제한됩니다. 삭제된 것은 없습니다. 권한 동기화가 포함된 키를 설치하면, 전체 동기화가 각 커넥터의 소스 전체를 읽은 뒤 접근 권한이 돌아옵니다.",
@@ -6749,14 +6779,14 @@
         "none": "라이선스 키 없음"
       },
       "type": {
-        "trial": "체험판",
+        "trial": "Pro 체험판",
         "pro": "Pro",
-        "development": "개발용"
+        "development": "Pro 개발 키"
       },
       "notForProduction": "프로덕션용 아님",
       "unlimitedSeats": "무제한",
       "fields": {
-        "type": "유형",
+        "type": "플랜",
         "licensee": "라이선스 대상",
         "seats": "사용자",
         "endDate": "종료일",
@@ -6790,8 +6820,8 @@
       "keyLacksPermissionSync": "이 키에는 권한 동기화가 포함되어 있지 않습니다. 소스의 접근 권한을 복사하는 회사 전체 커넥터는 만든 사람만 사용할 수 있도록 제한됩니다. 삭제된 것은 없습니다. 권한 동기화가 포함된 키를 설치하면, 전체 동기화가 각 커넥터의 소스 전체를 읽은 뒤 접근 권한이 돌아옵니다.",
       "needMoreTime": "시간이 더 필요하신가요? <mail>{{email}}</mail>(으)로 이메일을 보내 주세요.",
       "procurement": {
-        "trialTitle": "14일 무료 체험",
-        "trialDescription": "권한 동기화를 포함한 모든 기능을 최대 100명의 사용자로 사용해 보세요. 카드가 필요 없습니다. 주소 확인을 위해 이메일로 코드를 보내 드립니다.",
+        "trialTitle": "14일 Pro 무료 체험",
+        "trialDescription": "권한 동기화와 SAML 로그인을 포함한 Pro를 최대 100명까지 사용해 보세요. 카드가 필요 없습니다. 주소 확인을 위해 이메일로 코드를 보내 드립니다.",
         "startTrial": "14일 체험 시작",
         "emailLabel": "업무용 이메일",
         "sendCode": "코드 보내기",
@@ -6800,8 +6830,8 @@
         "verify": "확인 후 설치",
         "cancel": "취소",
         "trialInstalled": "체험 키가 설치되었습니다",
-        "buyTitle": "라이선스 구매",
-        "buyDescription": "Stripe를 통해 카드로 월간 또는 연간 결제합니다. 먼저 주소를 확인하기 위해 코드를 이메일로 보내 드립니다. 결제 후 돌아오면 키가 여기에 설치되고, 구독이 유지되는 동안 자동으로 갱신됩니다.",
+        "buyTitle": "Pro 구매",
+        "buyDescription": "Pro는 권한 동기화와 SAML 로그인을 켭니다. Stripe를 통해 카드로 월간 또는 연간 결제합니다. 먼저 주소를 확인하기 위해 코드를 이메일로 보내 드립니다. 결제 후 돌아오면 키가 여기에 설치되고, 구독이 유지되는 동안 자동으로 갱신됩니다.",
         "buy": "구매",
         "seatsLabel": "사용자 수",
         "billingEmailLabel": "영수증과 키를 받을 이메일",
@@ -6815,7 +6845,7 @@
         "planAnnual": "연간",
         "planMonthly": "월간",
         "continue": "계속",
-        "devTitle": "무료 개발 키",
+        "devTitle": "무료 Pro 개발 키",
         "devDescription": "개발 및 테스트용: 1년 동안 최대 10명, 운영 환경에서는 사용할 수 없습니다. 주소를 확인하기 위해 코드를 이메일로 보내 드립니다. 같은 주소로 다시 받으면 1년 더 갱신됩니다.",
         "getDevKey": "무료 개발 키 받기",
         "devInstalled": "개발 키가 설치되었습니다",
@@ -6834,7 +6864,7 @@
         "manageSubscription": "구독 관리",
         "subscriptionLoadFailed": "구독 정보를 읽을 수 없습니다. 여기 있는 키는 계속 작동합니다. 나중에 다시 시도하세요.",
         "errors": {
-          "domain_used": "회사에서 이미 체험을 사용했습니다. 라이선스를 구매하거나, 시간이 더 필요하면 PipesHub에 문의하세요.",
+          "domain_used": "회사에서 이미 체험판을 사용했습니다. Pro를 구매하거나, 시간이 더 필요하면 PipesHub에 문의하세요.",
           "email_used": "이 이메일 주소로 이미 체험을 사용했습니다.",
           "install_used": "이 설치는 이미 체험을 사용했습니다.",
           "install_licensed": "이 설치에는 이미 라이선스 키가 있어 체험을 시작할 수 없습니다.",

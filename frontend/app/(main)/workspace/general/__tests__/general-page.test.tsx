@@ -284,7 +284,7 @@ describe('General settings page', () => {
   });
 
   describe('the Edition link, with the form edited', () => {
-    const editionLink = () => screen.getByRole('link', { name: 'workspace.enterprise.seeWhatsInEnterprise' });
+    const editionLink = () => screen.getByRole('link', { name: 'workspace.enterprise.seePlans' });
 
     it('asks before leaving, and goes on to the Enterprise page once the edits are discarded', async () => {
       await renderPage();

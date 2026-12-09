@@ -1,0 +1,51 @@
+'use client';
+
+import useSWR from 'swr';
+import { SWR_NS, SWR_POLICY } from '@/lib/api/swr-cache';
+import { useEnterprisePrompt } from '@/lib/hooks/use-enterprise-prompt';
+import { LicenseApi } from './api';
+import type { LicenseStatusView } from './types';
+
+/**
+ * The plan this installation is on, as admins see it named: Community Edition without a key in force,
+ * Pro while one is (a trial and a development key are Pro too). Enterprise Edition is a separate build,
+ * never this one.
+ */
+export type CurrentPlan = 'community' | 'pro' | 'proTrial' | 'proDevelopment';
+
+const IN_FORCE: ReadonlySet<string> = new Set(['active', 'expiring', 'grace']);
+const PRO_BY_TYPE: Readonly<Record<string, CurrentPlan>> = {
+  pro: 'pro',
+  trial: 'proTrial',
+  development: 'proDevelopment',
+};
+
+export function planOf(view: LicenseStatusView): CurrentPlan {
+  if (!view.license || !IN_FORCE.has(view.status)) return 'community';
+  return PRO_BY_TYPE[view.license.type] ?? 'community';
+}
+
+export const isPro = (plan: CurrentPlan | undefined): boolean => plan !== undefined && plan !== 'community';
+
+const LICENSE_STATUS_KEY = [SWR_NS.licenseStatus] as const;
+
+const fetchPlan = async (): Promise<CurrentPlan> => planOf(await LicenseApi.getStatus({ quiet: true }));
+
+/**
+ * For admins (the license status is theirs only): undefined until known, and when it can't be read, so
+ * nothing claims a plan it hasn't checked. An install on the license page refreshes it.
+ */
+export function useCurrentPlan(): CurrentPlan | undefined {
+  const isAdmin = useEnterprisePrompt();
+  const { data } = useSWR(isAdmin ? LICENSE_STATUS_KEY : null, fetchPlan, SWR_POLICY.list5m);
+  return data;
+}
+
+/** The translation key of `plan`'s name: the edition's, or the license type's for Pro and its trial and development keys. */
+export const planLabelKey = (plan: CurrentPlan): string =>
+  ({
+    community: 'workspace.enterprise.overview.plans.community.name',
+    pro: 'workspace.license.type.pro',
+    proTrial: 'workspace.license.type.trial',
+    proDevelopment: 'workspace.license.type.development',
+  })[plan];

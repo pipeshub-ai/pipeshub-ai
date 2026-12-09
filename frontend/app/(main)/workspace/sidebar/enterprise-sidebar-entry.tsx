@@ -7,6 +7,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ICON_SIZE_DEFAULT } from '@/app/components/sidebar';
 import { ENTERPRISE_OVERVIEW_ROUTE } from '@/lib/constants/enterprise';
 import { useEnterprisePromptsStore } from '@/app/(main)/workspace/enterprise/store';
+import { isPro, useCurrentPlan } from '@/app/(main)/workspace/license/use-current-plan';
 import { WorkspaceSidebarItem } from './sidebar-item';
 
 interface EnterpriseSidebarEntryProps {
@@ -14,13 +15,15 @@ interface EnterpriseSidebarEntryProps {
 }
 
 /**
- * The way into the Enterprise Edition page from every settings page: a small card under the
- * list, or, once the admin closes it, a one-line link in its place so the page stays findable.
+ * The way into the plans page (Pro and the Enterprise Edition) from every settings page: a small card
+ * under the list, or, once the admin closes it, a one-line link in its place so the page stays findable.
+ * On Pro it says what Enterprise adds, not what the admin already has.
  */
 export function EnterpriseSidebarEntry({ isActive }: EnterpriseSidebarEntryProps) {
   const { t } = useTranslation();
   const dismissed = useEnterprisePromptsStore((s) => s.sidebarCardDismissed);
   const dismiss = useEnterprisePromptsStore((s) => s.dismissSidebarCard);
+  const plan = useCurrentPlan();
   const href = `${ENTERPRISE_OVERVIEW_ROUTE}/`;
 
   if (dismissed) {
@@ -69,7 +72,7 @@ export function EnterpriseSidebarEntry({ isActive }: EnterpriseSidebarEntryProps
           </IconButton>
         </Flex>
         <Text size="1" style={{ color: 'var(--slate-11)' }}>
-          {t('workspace.enterprise.sidebarCard.body')}
+          {t(isPro(plan) ? 'workspace.enterprise.sidebarCard.bodyPro' : 'workspace.enterprise.sidebarCard.body')}
         </Text>
         <Button asChild size="1" className="touch-hit" style={{ alignSelf: 'flex-start' }}>
           <Link href={href}>{t('workspace.enterprise.sidebarCard.action')}</Link>

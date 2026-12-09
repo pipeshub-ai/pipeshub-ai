@@ -23,7 +23,14 @@ vi.mock('react-i18next', async (importOriginal) => ({
   }),
 }));
 
+let plan: CurrentPlan | undefined = 'community';
+vi.mock('@/app/(main)/workspace/license/use-current-plan', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/app/(main)/workspace/license/use-current-plan')>()),
+  useCurrentPlan: () => plan,
+}));
+
 import { EnterpriseSidebarEntry } from '../enterprise-sidebar-entry';
+import type { CurrentPlan } from '@/app/(main)/workspace/license/use-current-plan';
 import { useEnterprisePromptsStore } from '@/app/(main)/workspace/enterprise/store';
 
 const CARD = en.workspace.enterprise.sidebarCard;
@@ -34,7 +41,10 @@ beforeEach(() => {
   useEnterprisePromptsStore.setState({ sidebarCardDismissed: false });
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  plan = 'community';
+});
 
 function renderEntry(isActive = false) {
   return render(
@@ -45,13 +55,25 @@ function renderEntry(isActive = false) {
 }
 
 describe('EnterpriseSidebarEntry', () => {
-  it('shows a card that leads to the Enterprise Edition page', () => {
+  it('shows a card that leads to the plans page', () => {
     renderEntry();
 
     expect(screen.getByTestId('enterprise-sidebar-card')).toBeTruthy();
+    expect(screen.getByText(CARD.title)).toBeTruthy();
     expect(screen.getByText(CARD.body)).toBeTruthy();
     expect(route(screen.getByRole('link', { name: CARD.action }))).toBe('/workspace/enterprise');
   });
+
+  it.each(['pro', 'proTrial', 'proDevelopment'] as const)(
+    'on %s, offers only what Enterprise adds, not what the key already turned on',
+    (current) => {
+      plan = current;
+      renderEntry();
+
+      expect(screen.getByText(CARD.bodyPro)).toBeTruthy();
+      expect(screen.queryByText(CARD.body)).toBeNull();
+    },
+  );
 
   it('turns into a one-line link once closed, and stays closed', () => {
     renderEntry();
