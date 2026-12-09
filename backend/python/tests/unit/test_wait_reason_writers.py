@@ -330,6 +330,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'no_stage_state'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'no_virtual_record_id'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'not_found'"): 1,
+    ('services/messaging/kafka/handlers/record.py', 'keyword', "'not_indexed'"): 1,  # chat content's dropped event; a log note, never a record's
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'org_deleted'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'parse_now_refused'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'queued_copies_release_failed'"): 1,

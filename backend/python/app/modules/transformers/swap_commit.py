@@ -47,7 +47,6 @@ from app.services.vector_db.const.const import (
 from app.services.vector_db.filters import org_for_filter
 from app.services.vector_db.membership import (
     mark_scope_stale,
-    rewrite_or_delete_virtual_record,
     sync_vector_membership,
 )
 from app.services.vector_db.models import ScrollWindowExceededError, VectorChunkPayload
@@ -511,10 +510,12 @@ class SwapCommitter:
     async def _release_unheld(self, org_id: str, vrid: str) -> None:
         """Points, then stored content, of a copy that no record holds (each step re-reads the holders itself), under the copy's
         guard so a duplicate cannot attach to it in between."""
-        graph, vs = self.o.graph_provider, self.o.vector_store
+        release = self.o.release_abandoned_virtual_record
+        if release is None:
+            self.logger.error("No release owner is wired, so copy %s was left for the orphan sweeper", vrid)
+            return
         async with guard_virtual_record(f"swap-release:{vrid}", org_id, vrid):
-            await rewrite_or_delete_virtual_record(vs.vector_db_service, vs.collection_locator, graph, vrid, self.logger)
-            await self.o.blob_storage.delete_storage_docs_for_vrid(org_id, vrid)
+            await release(org_id, vrid)
 
     # ------------------------------------------------------------------ failure
 

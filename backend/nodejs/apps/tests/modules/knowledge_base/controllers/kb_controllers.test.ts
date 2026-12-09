@@ -11,6 +11,7 @@ const makePresence = (online: boolean | null, connected: boolean | null = null) 
 import { ConflictError } from '../../../../src/libs/errors/http.errors'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import {
+  BadGatewayError,
   BadRequestError,
   InternalServerError,
 } from '../../../../src/libs/errors/http.errors'
@@ -3232,7 +3233,7 @@ describe('Knowledge Base Controller', () => {
 
     it('should update record with file upload', async () => {
       const connectorStub = stubUpdateRecordFileUploadConnectorCalls()
-      const uploadStub = sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves()
+      const uploadStub = sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves({ documentId: 'ext-doc-123', documentName: 'report' })
 
       const handler = updateRecord(
         createMockKeyValueStore(),
@@ -3262,7 +3263,7 @@ describe('Knowledge Base Controller', () => {
 
     it('writes no INFO line for an update (the access line has it), and never logs the file itself', async () => {
       stubUpdateRecordFileUploadConnectorCalls()
-      sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves()
+      sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves({ documentId: 'ext-doc-123', documentName: 'report' })
       const info = sinon.stub(Logger.prototype, 'info')
       const debug = sinon.stub(Logger.prototype, 'debug')
 
@@ -3374,14 +3375,14 @@ describe('Knowledge Base Controller', () => {
     })
 
     for (const status of [401, 403]) {
-      it(`answers our own 500 when storage refuses our scoped token (${status})`, async () => {
+      it(`answers a 502 when storage refuses our scoped token (${status})`, async () => {
         const storageError = Object.assign(new Error(`Request failed with status code ${status}`), {
           response: { status, data: { error: { code: 'HTTP_UNAUTHORIZED', message: 'Invalid token' } } },
         })
 
         const err = await replaceWhenStorageRejects(storageError)
 
-        expect(err).to.be.instanceOf(InternalServerError)
+        expect(err).to.be.instanceOf(BadGatewayError)
         expect(err.message).to.include('PipesHub tried to save this file')
         expect(err.message).to.not.include('Invalid token')
         expect(err.cause).to.deep.equal({ status })
@@ -3427,11 +3428,34 @@ describe('Knowledge Base Controller', () => {
       expect(connectorStub.callCount).to.equal(2)
     })
 
+    it('passes on a storage refusal of the file as a 400 and leaves the record as it was', async () => {
+      const connectorStub = stubUpdateRecordFileUploadConnectorCalls()
+      const refusal: any = new Error('Request failed with status code 400')
+      refusal.response = { status: 400, data: { error: { message: 'This document cannot be versioned' } } }
+      sinon.stub(kbUtils, 'uploadNextVersionToStorage').rejects(refusal)
+
+      const handler = updateRecord(
+        createMockKeyValueStore(),
+        createMockAppConfig(),
+      )
+      const req = createMockRequest({
+        params: { recordId: 'r1' },
+        body: UPDATE_RECORD_FILE_BUFFER,
+      })
+      const next = createMockNext()
+
+      await handler(req, createMockResponse(), next)
+
+      expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError)
+      expect(next.firstCall.args[0].message).to.equal('This document cannot be versioned')
+      expect(connectorStub.callCount).to.equal(2)
+    })
+
     it('should call next when existing record has no externalRecordId for file upload', async () => {
       const connectorStub = stubUpdateRecordFileUploadConnectorCalls({
         existingExternalRecordId: null,
       })
-      const uploadStub = sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves()
+      const uploadStub = sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves({ documentId: 'ext-doc-123', documentName: 'report' })
 
       const handler = updateRecord(
         createMockKeyValueStore(),
@@ -3461,7 +3485,7 @@ describe('Knowledge Base Controller', () => {
           version: 2,
         },
       })
-      sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves()
+      sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves({ documentId: 'ext-doc-123', documentName: 'report' })
 
       const handler = updateRecord(
         createMockKeyValueStore(),
@@ -3493,7 +3517,7 @@ describe('Knowledge Base Controller', () => {
       const connectorStub = stubUpdateRecordFileUploadConnectorCalls({
         getRecordStatus: 404,
       })
-      const uploadStub = sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves()
+      const uploadStub = sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves({ documentId: 'ext-doc-123', documentName: 'report' })
 
       const handler = updateRecord(
         createMockKeyValueStore(),

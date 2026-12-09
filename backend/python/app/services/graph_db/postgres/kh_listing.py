@@ -123,6 +123,8 @@ VIEWER_GRANTS = """/* pipeshub:kg.viewer_grants */ SELECT m.app_sk, array_agg(DI
       AND m.app_sk = ANY($3::bigint[]) AND (c.via <> 'org' OR m.gtype = ANY($4::text[])) AND (c.app_sk = 0 OR m.app_sk = c.app_sk) OFFSET 0) m
     GROUP BY m.app_sk"""
 APP_KEYS = "/* pipeshub:kg.app_keys */ SELECT sk, id FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = ANY($2::text[])"
+# Every connector kg holds a key for (``kh_warm_classes``).
+WARM_APPS = "/* pipeshub:kg.warm_apps */ SELECT sk, id FROM kg.node_keys WHERE org_id = $1 AND coll = 1 ORDER BY id"
 
 
 @dataclass(frozen=True)
@@ -424,6 +426,30 @@ class KhListingMixin(PgBase):
     async def _kq_page(self, sql: str, values: tuple[Any, ...], transaction: str | None) -> list[Any]:
         """A read of :func:`indexed_fetch` in the page's transaction."""
         return await self._kq(lambda tx: indexed_fetch(tx, sql, *values), transaction)
+
+    async def kh_warm_classes(self) -> int:
+        """The class index of each connector of the bound org that kg serves (``kg_read.connector_classes``, kept per kg epoch), built at the epoch kg holds now, so that
+        a page finds it kept: else the first page of each process and epoch built it (for a connector of 49,000 classes, 43,000 literals read and 0.5 s of parsing, seconds
+        at 16 pages at once). The index holds nothing of a viewer, and is kept only in the room the cache has left. How many connectors it built one for at this epoch (a connector over CLASS_MAX has its count only)."""
+        if not kg_read.enabled():
+            return 0
+        org = current_org_id()
+
+        async def read(tx: Tx) -> tuple[int, list[Any]]:
+            return await tx.fetchval(kg_read.EPOCH, org), await tx.fetch(WARM_APPS, org)
+        epoch, apps = await self._q(read, None)
+        for app in apps:      # an index of an older epoch serves no unit: a look at this one drops it, so it never counts as a full cache below
+            kg_read.CLASSES_KEPT.at((org, app["sk"]), epoch)
+        n = 0
+        for app in apps:
+            if kg_read.CLASSES_KEPT.used >= kg_read.CLASS_CACHE_MAX:      # full of indexes of this epoch
+                break
+
+            async def build(tx: Tx, sk: int = app["sk"], app_id: str = app["id"]) -> bool:
+                # never evicting: an index a page uses, put out for one nobody may ask for, would only be built again on that page's path
+                return await kg_read.serves(tx, org, app_id) and await kg_read.connector_classes(tx, org, sk, CLASS_MAX, evict=False) is not None
+            n += await self._q(build, None)
+        return n
 
     async def get_knowledge_hub_connector_page_v3(
         self, app_id: str, org_id: str, grantee_ids: list[str], gated_app_ids: list[str], granted_ids: list[str] | None = None, limit: int = 50, *, flatten: bool = True,

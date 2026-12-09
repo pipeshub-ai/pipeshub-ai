@@ -393,6 +393,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     gate_opens_every_record,
     promoted_duplicate_extraction_status,
     record_filter_scope,
+    refuse_key_field,
     requested_scope_ids,
 )
 from app.services.graph_db.property_projection_queries import (
@@ -6787,6 +6788,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         Returns:
             int: Number of nodes removed
         """
+        refuse_key_field(field)
         query = f"""
         FOR doc IN {collection}
             FILTER doc.{field} == @value

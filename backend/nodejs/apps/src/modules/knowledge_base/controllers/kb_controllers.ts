@@ -19,10 +19,6 @@ import {
   UnauthorizedError,
 } from '../../../libs/errors/http.errors';
 import {
-  markClientSafe,
-  serverFailureMessage,
-} from '../../../libs/errors/reader-friendly';
-import {
   uploadNextVersionToStorage,
   createPlaceholderDocument,
   processUploadsInBackground,
@@ -1391,6 +1387,7 @@ export const updateRecord =
       // receives the update event and tries to download it.
       let fileUploaded = false;
       let storageDocumentId = null;
+      let restorePreviousFile: (() => Promise<void>) | undefined;
 
       if (hasFileBuffer) {
         // Get the existing record's externalRecordId for storage upload
@@ -1467,7 +1464,7 @@ export const updateRecord =
             appConfig.scopedJwtSecret,
             userId,
           );
-          await uploadNextVersionToStorage(
+          const stored = await uploadNextVersionToStorage(
             req,
             fileBuffer,
             storageDocumentId,
@@ -1475,6 +1472,7 @@ export const updateRecord =
             appConfig.storage,
             storageToken,
           );
+          restorePreviousFile = stored.restorePrevious;
 
           logger.debug('File uploaded to storage successfully', {
             storageDocumentId,
@@ -1490,16 +1488,9 @@ export const updateRecord =
               status,
             });
           }
-          // Storage checked our scoped token, not the person's session: its 401 or 403 is our failure.
-          if (status === 401 || status === 403) {
-            throw withCause(
-              markClientSafe(
-                new InternalServerError(serverFailureMessage('save this file')),
-              ),
-              { status },
-            );
-          }
-          throw handleBackendError(storageError, 'save this file');
+          throw handleBackendError(storageError, 'save this file', {
+            credential: 'service',
+          });
         }
       }
 
@@ -1516,8 +1507,21 @@ export const updateRecord =
           fileMetadata: fileMetadata,
         },
       );
-
       if (response.statusCode < 200 || response.statusCode >= 300) {
+        // A file replaced in place has no earlier version to fall back to. The connector answers a 4xx before it
+        // saves anything, so the old bytes go back; after a 5xx or no answer the update may have been saved, so the
+        // new bytes stay with it.
+        if (restorePreviousFile && response.statusCode < 500) {
+          try {
+            await restorePreviousFile();
+          } catch (restoreError) {
+            logger.error('Restoring the replaced file failed', {
+              recordId,
+              storageDocumentId,
+              error: restoreError,
+            });
+          }
+        }
         throw handleBackendError(response, 'update record');
       }
 

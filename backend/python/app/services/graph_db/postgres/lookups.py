@@ -31,7 +31,10 @@ from app.services.graph_db.common.utils import (
     jira_issue_browse_url_regex,
     record_status_field,
 )
-from app.services.graph_db.interface.graph_db_provider import REF_LINKS_PER_DOC
+from app.services.graph_db.interface.graph_db_provider import (
+    REF_LINKS_PER_DOC,
+    refuse_key_field,
+)
 from app.services.graph_db.postgres import connector_stats
 from app.services.graph_db.postgres.base import (
     _LINK_COLLS,
@@ -835,6 +838,7 @@ class LookupsMixin(PgBase):
         return bool(await self._q(go, transaction, write=True))
 
     async def remove_nodes_by_field(self, collection: str, field_name: str, *, field_value: str | int | bool | None, transaction: str | None = None) -> int:
+        refuse_key_field(field_name)
         org = current_org_id()
         if field_value is None:      # as Neo4j's ``n.f = null``: never true, so nothing (a node lacking the field is not removed)
             return 0

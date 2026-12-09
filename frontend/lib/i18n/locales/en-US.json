@@ -2738,21 +2738,22 @@
       },
       "seeWhatsInEnterprise": "See what's in Enterprise",
       "sidebarCard": {
-        "title": "Enterprise Edition",
-        "body": "Multi-tenancy, SSO, SCIM provisioning, audit logs and more.",
-        "action": "See what's included",
-        "dismiss": "Hide the Enterprise Edition card"
+        "title": "Business and Enterprise",
+        "body": "Permission sync, SAML sign-in, multi-tenancy, audit logs and more.",
+        "action": "See plans",
+        "dismiss": "Hide the plans card",
+        "bodyPro": "You're on Business. Enterprise Edition adds multi-tenancy, SCIM provisioning, audit logs and more."
       },
       "overview": {
-        "currentEdition": "Current edition: Community Edition",
-        "title": "Enterprise Edition",
-        "subtitle": "Everything in Community Edition, plus multi-tenancy, SSO, SCIM provisioning, audit logs and cost controls.",
+        "currentEdition": "Your plan: {{plan}}",
+        "title": "Plans",
+        "subtitle": "Community Edition is free. Business adds permission sync and SAML sign-in, and you buy it online. Enterprise Edition adds the rest of this page, set up with our team.",
         "seePreview": "Preview",
         "seePreviewLabel": "Preview {{name}}",
         "plans": {
           "community": {
             "name": "Community Edition",
-            "yourPlan": "Current edition",
+            "yourPlan": "Current plan",
             "summary": "Free and open source, self-hosted",
             "lead": "Included in Community",
             "items": {
@@ -2761,12 +2762,20 @@
               "people": "Users and teams",
               "signIn": "Password, email one-time code, Google and Microsoft sign-in"
             },
-            "current": "Your current edition"
+            "current": "Your current plan"
+          },
+          "pro": {
+            "name": "Business",
+            "summary": "For teams whose search must respect who can see what. Bought online, billed monthly or yearly.",
+            "lead": "Everything in Community, plus:",
+            "buy": "Buy Business",
+            "manage": "Manage license",
+            "current": "Your current plan"
           },
           "enterprise": {
             "name": "Enterprise Edition",
             "summary": "For larger organizations. Pricing on request.",
-            "lead": "Everything in Community, plus:",
+            "lead": "Everything in Business, plus:",
             "seeAll": "See all features"
           }
         },
@@ -2774,15 +2783,19 @@
           "title": "Compare editions",
           "feature": "Feature",
           "community": "Community",
+          "pro": "Business",
           "enterprise": "Enterprise",
           "pricing": "Pricing on request",
+          "proPricing": "Bought online",
           "included": "Included",
           "notIncluded": "Not included",
           "communityHas": {
+            "permissionSync": "Limited to each connector's creator once license keys are required",
+            "samlSso": "Password, email one-time code, Google and Microsoft",
             "scim": "Manual user management",
             "collaborativeChat": "Share a chat to read",
             "groups": "Teams",
-            "sso": "Password, email one-time code, Google and Microsoft"
+            "oidc": "Google and Microsoft"
           }
         },
         "faq": {
@@ -2790,6 +2803,14 @@
           "free": {
             "question": "Does Community Edition stay free?",
             "answer": "Yes. It stays open source and free."
+          },
+          "proVsEnterprise": {
+            "question": "What's the difference between Business and Enterprise Edition?",
+            "answer": "Business is a license key you buy online for this installation. It turns on permission sync and SAML sign-in. Enterprise Edition is a separate build our team sets up with you: everything in Business, plus the rest of this page."
+          },
+          "getPro": {
+            "question": "How do I get Business?",
+            "answer": "On the {{license}} page: buy it by card, start a free 14-day trial, or get a free development key for testing."
           },
           "preview": {
             "question": "Can I preview a feature first?",
@@ -2807,6 +2828,14 @@
           "cost": "Cost and indexing"
         },
         "items": {
+          "permissionSync": {
+            "name": "Permission sync",
+            "description": "Search, chat and agents show each person only what they can open in the source app."
+          },
+          "samlSso": {
+            "name": "SAML single sign-on",
+            "description": "Sign in through Okta, OneLogin or any SAML 2.0 provider."
+          },
           "tenants": {
             "name": "Multi-tenancy",
             "description": "Separate organizations for each team, region or customer, on one deployment."
@@ -2835,10 +2864,6 @@
             "name": "Governance over user apps",
             "description": "Review and remove the OAuth apps, actions and MCP servers users connect."
           },
-          "sso": {
-            "name": "Single sign-on (SSO)",
-            "description": "Sign in through Okta, OneLogin or any SAML 2.0 or OpenID Connect (OIDC) provider."
-          },
           "auditLogs": {
             "name": "Audit logs",
             "description": "Track every action by actor, time, IP address and outcome. Filter, alert and export."
@@ -2854,9 +2879,14 @@
           "indexingPriority": {
             "name": "Indexing priority",
             "description": "Choose which records, collections and uploads are indexed first."
+          },
+          "oidc": {
+            "name": "OpenID Connect (OIDC) sign-in",
+            "description": "Sign in through any OpenID Connect provider."
           }
         }
-      }
+      },
+      "seePlans": "See plans"
     },
     "teams": {
       "title": "Teams",
@@ -3102,6 +3132,7 @@
         "serviceAccountLoading": "Loading service accounts…",
         "serviceAccountNone": "There are no service accounts yet. Create one in Workspace → Service accounts, then come back.",
         "serviceAccountLoadError": "Could not load service accounts. Try again in a moment.",
+        "clientCredentialsAdminOnly": "Only an administrator can create an application that uses client credentials.",
         "serviceAccountRetry": "Try again",
         "errorServiceAccountRequired": "Choose the service account this application acts as."
       }
@@ -3720,7 +3751,7 @@
         "superOrgs": "Organisations",
         "oauthApps": "Connector OAuth apps",
         "serviceAccounts": "Service accounts",
-        "enterprise": "Enterprise Edition",
+        "enterprise": "Plans",
         "aiAccounts": "AI accounts",
         "schedules": "Schedules",
         "memories": "Memories",
@@ -4000,9 +4031,9 @@
         "cancel": "Continue editing"
       },
       "edition": {
-        "title": "Edition",
-        "name": "Community Edition",
-        "description": "Open source and self-hosted. Enterprise Edition adds multi-tenancy, SSO, SCIM provisioning, audit logs and more."
+        "title": "Plan",
+        "description": "Open source and self-hosted. Business adds permission sync and SAML sign-in; Enterprise Edition adds multi-tenancy, SCIM provisioning, audit logs and more.",
+        "descriptionPro": "Business includes permission sync and SAML sign-in; the {{license}} page shows what this installation's key covers. Enterprise Edition adds multi-tenancy, SCIM provisioning, audit logs and more."
       }
     },
     "mcpAccess": {
@@ -5019,17 +5050,20 @@
       "accessCheck": {
         "open": "Check someone's access",
         "title": "Check someone's access",
-        "description": "See whether a person can read a record from this connector, and why not.",
+        "description": "See whether a person can read an item from this connector, and why not.",
         "personLabel": "Person",
-        "personPlaceholder": "Choose a person",
+        "personPlaceholder": "Search by name or email",
         "peopleLoading": "Loading people...",
+        "peopleNoMatches": "No one matches that name or email.",
+        "peopleMore": "Showing {{shown}} of {{total}}. Keep typing a name or an email to narrow the list.",
+        "peopleMatches": "Matching people",
         "peopleFailed": "We could not load the list of people.",
-        "recordLabel": "Record",
-        "recordHint": "Search by name, or paste a record ID. The search shows only records you can open.",
+        "recordLabel": "Item",
+        "recordHint": "Search by name, or paste an item ID. The search shows only items you can open.",
         "recordSearching": "Searching...",
-        "recordSearchFailed": "The search did not work. You can still paste a record ID.",
-        "recordNoMatches": "No records you can open match. You can still paste a record ID.",
-        "recordMatches": "Matching records",
+        "recordSearchFailed": "The search did not work. You can still paste an item ID.",
+        "recordNoMatches": "Nothing you can open matches. You can still paste an item ID.",
+        "recordMatches": "Matching items",
         "check": "Check",
         "checking": "Checking...",
         "close": "Close",
@@ -5039,20 +5073,20 @@
         "pathLabel": "Where it sits: {{path}}",
         "reference": "Reference: {{ref}} (give this to support if the reason looks wrong)",
         "verdict": {
-          "granted": "{{name}} can see this record.",
-          "denied": "{{name}} cannot see this record."
+          "granted": "{{name}} can see this item.",
+          "denied": "{{name}} cannot see this item."
         },
         "reason": {
           "granted": "If it is missing from search, it may not be indexed yet or the connector may still be syncing.",
           "not_linked": "{{name}} has no account linked to this connector.",
           "no_grant": "Nothing in {{container}} gives {{name}} access.",
           "restricted_container": "{{container}} is limited to other people.",
-          "item_restricted": "This record has its own limit and {{name}} is not on it.",
-          "parent_not_readable": "{{name}} cannot open a parent this record needs.",
-          "pending_rewrite": "The folder this record is in is being updated.",
+          "item_restricted": "This item has its own limit and {{name}} is not on it.",
+          "parent_not_readable": "{{name}} cannot open a parent this item needs.",
+          "pending_rewrite": "The folder this item is in is being updated.",
           "syncing": "The connector has not finished syncing this part.",
           "scheme_unreadable": "The connector cannot read the access rules for this area, so it is hidden from everyone.",
-          "deleted_at_source": "This record was deleted at the source.",
+          "deleted_at_source": "This item was deleted at the source.",
           "unexplained": "We cannot show the reason."
         },
         "next": {
@@ -5069,11 +5103,11 @@
         },
         "errors": {
           "failed": "We could not check. Try again.",
-          "notFound": "We could not find that person or record in this connector.",
+          "notFound": "We could not find that person or item in this connector.",
           "rateLimited": "Too many checks. Try again in a minute."
         },
         "peopleRetry": "Try again",
-        "askedAbout": "About record {{record}}"
+        "askedAbout": "About {{record}}"
       },
       "access": {
         "title": "Access",
@@ -6813,7 +6847,7 @@
     },
     "license": {
       "title": "License",
-      "subtitle": "Install the license key for this installation and see what it covers.",
+      "subtitle": "Install the Business license key for this installation and see what it covers.",
       "loadFailed": "Couldn't load the license status. Refresh the page to try again.",
       "upgradeGrace": "This installation copies access from its sources, which needs a license key. Permission sync stays on until {{date}}. To keep it on, install a key that includes permission sync and is still in force on that date.",
       "permissionSyncOff": "Permission sync is off. Company-wide connectors that copy access from their source are limited to the person who created them. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source.",
@@ -6827,14 +6861,14 @@
         "none": "No license key"
       },
       "type": {
-        "trial": "Trial",
-        "pro": "Pro",
-        "development": "Development"
+        "trial": "Business trial",
+        "pro": "Business",
+        "development": "Business development key"
       },
       "notForProduction": "Not for production",
       "unlimitedSeats": "Unlimited",
       "fields": {
-        "type": "Type",
+        "type": "Plan",
         "licensee": "Licensed to",
         "seats": "Users",
         "endDate": "Ends on",
@@ -6857,6 +6891,7 @@
       },
       "errors": {
         "badSignature": "This key's signature doesn't match. The file may have been changed after it was issued, or it wasn't issued by PipesHub. Paste the file exactly as you received it.",
+        "addressRequired": "This key doesn't name the web address it's for. Ask PipesHub for a key issued for the address your users open.",
         "wrongAddress": "This key is for a different web address. A key works only on the address your users open, set as FRONTEND_PUBLIC_URL. Ask for a key issued for this installation's address.",
         "wrongInstall": "This key was issued for a different installation. A key works only on the installation that got it.",
         "expired": "This key has already ended. Get a new key and install it.",
@@ -6868,8 +6903,8 @@
       "keyLacksPermissionSync": "This key does not include permission sync. Company-wide connectors that copy access from their source are limited to the person who created them. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source.",
       "needMoreTime": "Need more time? Email <mail>{{email}}</mail>.",
       "procurement": {
-        "trialTitle": "Free 14-day trial",
-        "trialDescription": "Try every feature, including permission sync, for up to 100 users. No card needed. We email you a code to confirm your address.",
+        "trialTitle": "Free 14-day Business trial",
+        "trialDescription": "Try Business, including permission sync and SAML sign-in, for up to 100 users. No card needed. We email you a code to confirm your address.",
         "startTrial": "Start 14-day trial",
         "emailLabel": "Work email",
         "sendCode": "Send code",
@@ -6878,8 +6913,8 @@
         "verify": "Verify and install",
         "cancel": "Cancel",
         "trialInstalled": "Trial key installed",
-        "buyTitle": "Buy a license",
-        "buyDescription": "Billed monthly or yearly by card, through Stripe. We email you a code to confirm your address first. The key is installed here when you come back from paying, and renewed automatically while the subscription runs.",
+        "buyTitle": "Buy Business",
+        "buyDescription": "Business turns on permission sync and SAML sign-in. Billed monthly or yearly by card, through Stripe. We email you a code to confirm your address first. The key is installed here when you come back from paying, and renewed automatically while the subscription runs.",
         "buy": "Buy",
         "seatsLabel": "Number of users",
         "billingEmailLabel": "Email for the receipt and the key",
@@ -6893,7 +6928,7 @@
         "planAnnual": "Yearly",
         "planMonthly": "Monthly",
         "continue": "Continue",
-        "devTitle": "Free development key",
+        "devTitle": "Free Business development key",
         "devDescription": "For development and testing: up to 10 users for a year, not for production use. We email you a code to confirm your address. Get it again from the same address to renew it for another year.",
         "getDevKey": "Get a free development key",
         "devInstalled": "Development key installed",
@@ -6912,7 +6947,7 @@
         "manageSubscription": "Manage subscription",
         "subscriptionLoadFailed": "Couldn't read the subscription. The key here keeps working; try again later.",
         "errors": {
-          "domain_used": "Your company has already had a trial. Buy a license, or contact PipesHub if you need more time.",
+          "domain_used": "Your company has already had a trial. Buy Business, or contact PipesHub if you need more time.",
           "email_used": "This email address has already had a trial.",
           "install_used": "This installation has already had a trial.",
           "install_licensed": "This installation already has a license key, so it can't start a trial.",
@@ -11550,6 +11585,7 @@
       "keys": {
         "title": "Shortcuts",
         "expand": "expand",
+        "toggle": "expand or collapse",
         "hide": "hide",
         "fit": "fit to screen",
         "clear": "clear selection",
