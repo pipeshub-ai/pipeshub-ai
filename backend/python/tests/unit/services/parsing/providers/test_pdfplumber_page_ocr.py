@@ -250,6 +250,7 @@ async def test_an_untyped_outage_on_every_page_completes_with_a_note_and_an_even
 
 
 @pytest.mark.asyncio
+@pytest.mark.timeout(180)  # four full layout parses of a twelve-page PDF, each with its page OCR
 async def test_unread_pages_are_counted_by_cause(small_12: bytes, caplog: pytest.LogCaptureFixture) -> None:
     counter = MagicMock()
     # One refused, one unreadable, two read: no event, each counted once under its own cause.

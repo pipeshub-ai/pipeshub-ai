@@ -42,6 +42,12 @@ REV = content_revision(ORIGINAL)
 KEPT = {OCR_LAYER_DOCUMENT_ID: "layer-doc", OCR_LAYER_REV: REV}
 
 
+@pytest.fixture(autouse=True)
+def fresh_layered_opens(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test starts with every layered-open permit free: a response a test leaves unsent keeps its permit."""
+    monkeypatch.setattr(viewing, "LAYERED_OPENS", asyncio.Semaphore(viewing.MAX_LAYERED_OPENS))
+
+
 def _text_of(pdf: bytes) -> str:
     doc = pdfium.PdfDocument(io.BytesIO(pdf))
     try:

@@ -156,8 +156,16 @@ def tesseract_pages(pdf: bytes, page_numbers: Sequence[int], limits: OcrLimits, 
                 png = os.path.join(workdir, f"{number}.png")
                 with io.open(png, "wb") as fh:
                     pil.save(fh, format="PNG", dpi=(round(scale * 72), round(scale * 72)))
+                if time.monotonic() - started > deadline_s:  # the render ran past the deadline: never started
+                    failed.append(number)
+                    continue
                 pending.append((number, pool.submit(_read_page, png, number, pil.size, limits)))
                 del pil, image
+        except BaseException:
+            # The call raises: the pool does not wait on the way out for pages still queued.
+            for _, queued in pending:
+                queued.cancel()
+            raise
         finally:
             document.close()
         for index, (number, future) in enumerate(pending):
