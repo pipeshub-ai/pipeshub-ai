@@ -227,6 +227,54 @@ class TestJiraSiteUrlCheck:
                 config_service=MagicMock(), logger=MagicMock(), toolset_config={"authType": "API_TOKEN"}, state=None,
             ) is client
 
+    @pytest.mark.asyncio
+    async def test_a_site_that_is_not_atlassian_is_a_settings_problem_not_a_crash(self) -> None:
+        """The agent tells the user an admin must fix the site, instead of the toolset quietly vanishing."""
+        from app.agents.tools.factories.base import ToolsetMisconfiguredError
+        from app.agents.tools.factories.jira import JiraClientFactory
+        with patch("app.agents.tools.factories.jira.JiraClient.build_from_toolset",
+                   AsyncMock(return_value=self._client("https://jira.example.com"))):
+            with pytest.raises(ToolsetMisconfiguredError, match="your-company.atlassian.net"):
+                await JiraClientFactory().create_client(
+                    config_service=MagicMock(), logger=MagicMock(), toolset_config={"authType": "API_TOKEN"}, state=None,
+                )
+
+
+class TestJiraSiteUrlCheckOnSave:
+    """The same rule, checked when the site URL is saved, so a bad one never reaches an agent run."""
+
+    MESSAGE = "The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net"
+
+    @pytest.mark.parametrize("base_url", ["https://jira.example.com", "http://10.0.0.5:8080", "acme.atlassian.net.evil.io"])
+    def test_a_site_that_is_not_atlassian_is_refused(self, base_url: str) -> None:
+        from app.agents.tools.factories.base import ToolsetMisconfiguredError
+        from app.agents.tools.factories.jira import JiraClientFactory
+        with pytest.raises(ToolsetMisconfiguredError) as exc:
+            JiraClientFactory().check_settings("API_TOKEN", {"baseUrl": base_url})
+        assert str(exc.value) == self.MESSAGE
+
+    @pytest.mark.parametrize("base_url", ["https://acme.atlassian.net", "acme.atlassian.net/jira/your-work", "", None])
+    def test_an_atlassian_site_or_none_yet_is_accepted(self, base_url: object) -> None:
+        from app.agents.tools.factories.jira import JiraClientFactory
+        JiraClientFactory().check_settings("API_TOKEN", {"baseUrl": base_url})
+
+    def test_an_operator_allowed_host_is_accepted(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.agents.tools.factories.jira import JiraClientFactory
+        monkeypatch.setenv("PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS", "jira-sim.test")
+        JiraClientFactory().check_settings("API_TOKEN", {"baseUrl": "http://jira-sim.test:8080"})
+
+    def test_oauth_matches_the_site_against_the_token_instead(self) -> None:
+        from app.agents.tools.factories.jira import JiraClientFactory
+        JiraClientFactory().check_settings("OAUTH", {"baseUrl": "https://jira.example.com"})
+
+    def test_data_center_keeps_its_private_address(self) -> None:
+        from app.agents.tools.factories.jira import JiraDataCenterClientFactory
+        JiraDataCenterClientFactory().check_settings("API_TOKEN", {"baseUrl": "http://jira.corp.internal:8080"})
+
+    def test_other_toolsets_accept_any_settings_by_default(self) -> None:
+        from app.agents.tools.factories.confluence import ConfluenceClientFactory
+        ConfluenceClientFactory().check_settings("API_TOKEN", {"baseUrl": "https://wiki.example.com"})
+
 
 class TestJiraDataCenterFactory:
     """The DC factory adds an auth-type guardrail before delegating to the shared

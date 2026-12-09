@@ -5685,7 +5685,11 @@ async def create_connector_instance(
         if config and isinstance(config.get(OAuthConfigKeys.AUTH), dict):
             _require_valid_auth_config(connector_type, config[OAuthConfigKeys.AUTH])
         # Before the instance exists, so a refused save leaves nothing behind.
-        _reject_auth_the_connector_refuses(connector_type, _auth_section(config) or None, None)
+        # The auth type the instance gets is the body's, not a field of its auth section.
+        create_auth = _auth_section(config)
+        _reject_auth_the_connector_refuses(
+            connector_type, {**create_auth, "authType": selected_auth_type} if create_auth else None, None,
+        )
         # Filters can arrive with the new connector too: the same Exclude Paths admission as on every save (a new connector
         # has no stored value, so every entry is judged).
         if isinstance(config, dict):
