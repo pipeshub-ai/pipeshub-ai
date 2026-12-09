@@ -253,6 +253,8 @@ class TimestampBackfill:
             filters["sourceLastModifiedTimestamp"] = None
         nodes = await self.c.data_entities_processor.get_nodes_by_filters(
             collection=CollectionNames.RECORDS.value, filters=filters,
+            # only what the passes read: whole nodes of a 100k-file repository cost far more (PostgreSQL still reads whole docs)
+            return_fields=["_key", "externalRecordId", "sourceCreatedAtTimestamp", "sourceLastModifiedTimestamp", "isDeleted"],
         )
         return [n for n in nodes if not n.get("isDeleted")]
 

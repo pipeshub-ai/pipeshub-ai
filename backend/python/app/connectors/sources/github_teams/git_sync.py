@@ -26,6 +26,7 @@ import contextlib
 import dataclasses
 import hashlib
 import ipaddress
+import itertools
 import logging
 import math
 import os
@@ -1001,17 +1002,21 @@ class GitSync:
                 if step.kind is StepKind.OVERSIZE:
                     oversize_bytes += sum(step.sizes.values())
                 call_blobs.update(step.shas)
-                records = []
-                for held in index.held_paths(list(step.shas)):
-                    size = step.sizes.get(held.sha, held.size_est)  # a REST fallback keeps the size the walk measured
-                    records.append(
+                # A step can hold the whole repository: build and save its records a slice at a time, each behind the gate,
+                # so the heap holds one slice of Records, not one per file of the step.
+                for part in itertools.batched(index.held_paths(list(step.shas)), self.c.batch_size * 4):
+                    await self._gate(run, watchdog)
+                    records = [
                         r._build_code_file_record(
-                            repo, held.path.decode("utf-8"), held.sha, code_on, tests_on, size=size, commit_sha=head_sha
+                            repo, held.path.decode("utf-8"), held.sha, code_on, tests_on,
+                            size=step.sizes.get(held.sha, held.size_est),  # a REST fallback keeps the size the walk measured
+                            commit_sha=head_sha,
                         )
-                    )
-                if not await r._process_records(records):
-                    complete = False
-                self.stats.persisted += len(records)
+                        for held in part
+                    ]
+                    if not await r._process_records(records):
+                        complete = False
+                    self.stats.persisted += len(part)
         elapsed = max(time.monotonic() - started, 1e-3)
         self.rates.observe("sync_s", elapsed)
         if call_blobs:  # the distinct blobs of this call, not the records persisted over every call so far
