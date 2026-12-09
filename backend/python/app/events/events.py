@@ -1116,6 +1116,9 @@ class EventProcessor:
             # The generic OCR route decided per page and, where pages needed it, wrote a text layer into a copy:
             # that copy is parsed like any text PDF. The original bytes and the spool file stay as they were.
             needs_ocr = False
+            if ocr.skipped:
+                # The pages it could not read are said on the record, as a fresh note the end of the run keeps.
+                await self.processor._note_unreadable_pages(record_id, sorted(ocr.skipped))
             if ocr.layered:
                 pdf_binary, from_file = ocr.content, False
                 pdf_size = len(pdf_binary)

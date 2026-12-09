@@ -37,6 +37,7 @@ def _event_processor(document: dict[str, Any] | None, *, with_resolver: bool = T
         yield MagicMock()
 
     processor = MagicMock()
+    processor._note_unreadable_pages = AsyncMock()
     for name in ("process_pdf_with_docling", "process_pdf_with_pdf_plumber", "process_pdf_document_with_ocr"):
         setattr(processor, name, MagicMock(side_effect=parsed))
     config = FakeConfig(document)
@@ -84,6 +85,19 @@ async def test_cloud_and_no_mode_take_todays_route(
 
     assert _calls(processor) == calls
     layer.assert_not_called()
+
+
+async def test_pages_the_ocr_route_could_not_read_are_said_on_the_record() -> None:
+    """A partial read: the parse of the layered copy succeeds, and the record still names the page left unread."""
+    ep, processor = _event_processor(models("cpu"))
+    outcome = OcrOutcome(
+        "partial", LAYERED, OcrIdentity.of("cpu_local", "tesseract", "5.5.0"), (1, 3), {2: "low_confidence"},
+    )
+    with patch("app.events.events.ocr_pipeline.add_text_layer", new_callable=AsyncMock, return_value=outcome):
+        await _dispatch(ep, blank_pdf(pages=3))
+
+    processor._note_unreadable_pages.assert_awaited_once_with("rec-1", [2])
+    assert _calls(processor) == (0, 1, 0)
 
 
 async def test_a_private_scan_is_parsed_from_its_layered_copy_never_by_todays_ocr_route() -> None:
