@@ -685,6 +685,8 @@ describe('Rate Limit Middleware', () => {
       async get<T>(): Promise<T | null> { return null }
       async set(): Promise<void> {}
       async delete(key: string): Promise<void> { this.counts.delete(key) }
+      async take<T>(): Promise<T | null> { return null }
+      async setIfAbsent(): Promise<boolean> { return true }
       async increment(key: string, options?: { ttl?: number }): Promise<number> {
         if (this.fail) throw new Error('redis down')
         const next = (this.counts.get(key) ?? 0) + 1
