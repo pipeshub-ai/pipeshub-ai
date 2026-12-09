@@ -3579,10 +3579,6 @@ class KnowledgeBaseService:
                         return {"success": False, "code": 400, "reason": FOLDER_DEPTH_LIMIT_REASON}
 
             # ── 6.5. Check for destination sibling name conflicts ────────────
-            # Read the record again: a rename during the checks above changes the name the destination must not hold.
-            moving_record = await self.graph_provider.get_document(record_id, "records", raise_on_error=True)
-            if not moving_record or not is_live_record(moving_record):
-                return {"success": False, "code": 404, "reason": f"Record {record_id} not found"}
             record_name = moving_record.get("recordName", "")
             is_folder = await self.graph_provider.is_record_folder(record_id)
             
