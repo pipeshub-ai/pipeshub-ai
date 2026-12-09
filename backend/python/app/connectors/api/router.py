@@ -873,7 +873,11 @@ async def _resolve_record_content_response(
         logger=logger,
     )
 
-    if text_layer and convert_to is None:
+    # An original the record says is over the layer cap is never compared with a layer (it would be read whole to
+    # learn that): it takes the original's own path, byte ranges included.
+    size = record.size_in_bytes
+    over_cap = isinstance(size, int) and size > ocr_viewing.max_layer_bytes()
+    if text_layer and convert_to is None and not over_cap:
         named = await ocr_viewing.layer_name(
             graph_provider, config_service, logger, org_id=org_id, record_id=record.id,
         )
@@ -973,7 +977,12 @@ def _released_when_sent(
                 async for chunk in body:
                     yield chunk
             finally:
-                once()
+                try:
+                    close = getattr(body, "aclose", None)
+                    if callable(close):
+                        await close()
+                finally:
+                    once()
 
         response.body_iterator = held()
     weakref.finalize(response, once)
@@ -1055,11 +1064,17 @@ async def _revision_of(
             digest.update(part)
 
     async def replay() -> AsyncGenerator[bytes, None]:
-        while held:
-            yield held.popleft()
-        if over:
-            async for rest in iterator:
-                yield rest
+        try:
+            while held:
+                yield held.popleft()
+            if over:
+                async for rest in iterator:
+                    yield rest
+        finally:
+            # A client that goes away closes this; the source's own stream (an open file, a connection) closes with it.
+            close = getattr(iterator, "aclose", None)
+            if callable(close):
+                await close()
 
     # The same value as content_revision of the joined bytes.
     revision = None if over else digest.hexdigest()[:16]

@@ -177,3 +177,34 @@ def test_a_long_scan_is_read_in_batches_so_its_pages_are_not_all_held(tmp_path: 
 
     assert batches == [8, 8, 4]
     assert [p.page_number for p in result.pages] == list(range(1, 21)) and result.failed_pages == ()
+
+
+def test_a_batch_that_fails_after_others_were_read_keeps_what_was_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    import subprocess
+
+    import pypdfium2
+
+    from app.modules.ocr import ocria
+    from app.modules.ocr.limits import OcrLimits
+    from tests.unit.modules.ocr.samples import scan_pdf
+
+    _install(tmp_path)
+    runs: list[int] = []
+
+    def flaky_lit(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        runs.append(1)
+        if len(runs) == 2:
+            return subprocess.CompletedProcess(command, 1, b"", b"crash")
+        source, target = command[2], command[command.index("-o") + 1]
+        count = len(pypdfium2.PdfDocument(source))
+        item = {"text": "Invoice", "x": 10, "y": 10, "width": 50, "height": 10, "confidence": 0.9}
+        Path(target).write_text(json.dumps({"pages": [{"width": 600, "height": 800, "text_items": [item]}] * count}))
+        return subprocess.CompletedProcess(command, 0, b"", b"")
+
+    monkeypatch.setattr(ocria.subprocess, "run", flaky_lit)
+    result = ocria.ocria_pages(scan_pdf([["a"]] * 20, dpi=50), list(range(1, 21)), OcrLimits(), 120.0, str(tmp_path))
+
+    assert [p.page_number for p in result.pages] == [*range(1, 9), *range(17, 21)]
+    assert result.failed_pages == tuple(range(9, 17))
+

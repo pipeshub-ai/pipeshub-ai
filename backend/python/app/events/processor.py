@@ -505,7 +505,8 @@ class Processor:
             # Phase 1: Parse PDF layout (no LLM calls)
             source = spool_handle if spool_handle is not None else pdf_binary
             # Pages drawn as outlines have no text layer: they are read with OCR, replacing their regions.
-            parsed = await processor.parse_document_with_page_ocr(record_name, source)
+            # Indexing runs the generic OCR route on every PDF in a Private mode before this parse (events.py).
+            parsed = await processor.parse_document_with_page_ocr(record_name, source, private_ocr_done=True)
             parsed_data = parsed.pages
             pdf_binary = source = spool_handle = None
             # Said on the record before indexing starts, so a run that fails later still leaves it true of this parse.

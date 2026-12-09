@@ -610,6 +610,7 @@ async def test_private_modes_never_send_textless_pages_to_a_vision_model(
 
 
 async def test_an_undecidable_mode_sends_nothing(pdf: bytes) -> None:
+    from app.ai_mode.errors import AiModeNotUnderstoodError
     from app.core.org_context import for_org
     from tests.unit.modules.pipeline.ai_mode_support import FakeAiConfig, use_gate
 
@@ -617,7 +618,24 @@ async def test_an_undecidable_mode_sends_nothing(pdf: bytes) -> None:
     config.document = {**(config.document or {}), "llm": [LOCAL_VISION], "ocr": []}
     use_gate(config)
     built = MagicMock(return_value=_stub_handler())
-    with patch.object(page_ocr, "OCRHandler", built), for_org("org-1", job="test"):
-        _, parsed = await _read(pdf, config)
-    assert parsed.ocr_pages == []
+    with patch.object(page_ocr, "OCRHandler", built), for_org("org-1", job="test"), \
+            pytest.raises(AiModeNotUnderstoodError):
+        await _read(pdf, config)  # the admin's to fix, never a partial parse
     built.assert_not_called()
+
+
+async def test_a_private_parse_after_the_ocr_route_names_no_page_unread(pdf: bytes) -> None:
+    """Indexing ran the generic OCR route on the file first: it decided every page, so a short page it layered is not
+    named unread again here."""
+    from app.core.org_context import for_org
+    from tests.unit.modules.pipeline.ai_mode_support import FakeAiConfig, use_gate
+
+    config = FakeAiConfig("cpu")
+    config.document = {**(config.document or {}), "llm": [LOCAL_VISION], "ocr": []}
+    use_gate(config)
+    proc = PDFPlumberOpenCVProcessor(logger=logging.getLogger("t"), config=config)
+    with for_org("org-1", job="test"):
+        parsed = await proc.parse_document_with_page_ocr("x.pdf", pdf, private_ocr_done=True)
+
+    assert (parsed.ocr_pages, parsed.unread_pages) == ([], [])
+

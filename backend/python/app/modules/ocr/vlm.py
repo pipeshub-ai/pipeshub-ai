@@ -50,7 +50,8 @@ class _PinnedVlmStrategy(VLMOCRStrategy):
     """VLM OCR on exactly one model entry, refused unless that entry is local."""
 
     def __init__(self, logger: logging.Logger, config: ConfigurationService, entry: Mapping[str, Any]) -> None:
-        super().__init__(logger, config)
+        # A page the model refuses is given up alone and listed, so the pages it read are kept.
+        super().__init__(logger, config, contain_page_refusals=True)
         self._entry = dict(entry)
 
     async def _get_multimodal_llm(self) -> BaseChatModel:

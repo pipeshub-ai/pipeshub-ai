@@ -300,6 +300,8 @@ async def plan_page_ocr(
     source: bytes | SpoolHandle,
     config: ConfigurationService,
     logger: logging.Logger,
+    *,
+    private_ocr_done: bool = False,
 ) -> PageOcrPlan:
     """Look for the pages of *source* without a text layer and, only when there are some to read, read the AI settings.
 
@@ -338,13 +340,15 @@ async def plan_page_ocr(
         )
     if not scan.selected:
         return PageOcrPlan(scan, None, logger)
+    # Read before any model is built, and raised as it is: an outage is retried, a mode this release does not know is
+    # the admin's to fix, and neither sends anything.
+    if (await indexing_mode()).private:
+        # Nothing is sent. ``private_ocr_done``: the generic OCR route already decided every page of this file (and named
+        # the ones it could not read), so this step adds nothing. Otherwise (the parsing service, which gets the file
+        # as it was) the pages found here are left as parsed and named as unread.
+        logger.info("page_ocr.skipped", extra={"reason": "ai_mode", "pages": len(scan.selected)})
+        return PageOcrPlan(empty if private_ocr_done else scan, None, logger)
     try:
-        # Read before any model is built: an outage is retried, a mode this release does not know sends nothing.
-        if (await indexing_mode()).private:
-            # Nothing is sent. Pages the generic OCR route read have a text layer by now and are not selected; any still
-            # selected (a parse that did not go through that route) are left as parsed and named as unread.
-            logger.info("page_ocr.skipped", extra={"reason": "ai_mode", "pages": len(scan.selected)})
-            return PageOcrPlan(scan, None, logger)
         handler = await _vlm_ocr_handler(config, logger)
     except Exception as e:
         if must_propagate(e):
