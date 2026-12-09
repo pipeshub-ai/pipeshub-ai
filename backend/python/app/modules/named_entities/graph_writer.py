@@ -343,6 +343,8 @@ class NamedEntityGraphWriter:
             # retry, and a retry's write goes on only while its retry is still the one
             # it read. A claimed write that then fails is queued again by the caller.
             await claim.take(self._graph, record_id, tx.txn)
+            # Before the mention edges: on Neo4j a new or deleted edge locks its shared entity node until commit.
+            await self._graph.replace_named_entity_values(record_id, values, tx.txn)
             await EdgeReconciler(self._logger).reconcile(
                 tx,
                 record_id=record_id,
@@ -353,7 +355,6 @@ class NamedEntityGraphWriter:
                 edge_properties=properties,
                 update_existing=True,
             )
-            await self._graph.replace_named_entity_values(record_id, values, tx.txn)
 
 
 def _embeddable(
