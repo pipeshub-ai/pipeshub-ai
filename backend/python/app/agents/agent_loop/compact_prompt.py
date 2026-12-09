@@ -224,6 +224,26 @@ class CompactSchemaTool(Tool):
         return getattr(self._inner, name)
 
 
+def _forwarded(name: str, member: object) -> object:
+    if isinstance(member, property):
+        return property(lambda self: getattr(self._inner, name))
+
+    def method(self: CompactSchemaTool, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        return getattr(self._inner, name)(*args, **kwargs)
+
+    return method
+
+
+# `__getattr__` never sees what the base `Tool` defines (a display name, the summarizers, the risk level): Python
+# finds the base's default first. Every such member the wrapper does not replace is the wrapped tool's.
+for _cls in reversed(Tool.__mro__[:-1]):
+    for _name, _member in vars(_cls).items():
+        if _name.startswith("_") or _name in vars(CompactSchemaTool):
+            continue
+        if isinstance(_member, property) or callable(_member) and not isinstance(_member, (staticmethod, classmethod, type)):
+            setattr(CompactSchemaTool, _name, _forwarded(_name, _member))
+
+
 def grant_profile_tools(registry: ToolRegistry, allowed: tuple[str, ...], *, compact_schemas: bool) -> list[str]:
     """The tools of ``allowed`` this request has, in the profile's order; with ``compact_schemas`` their schemas
     are replaced by the compact ones."""
