@@ -148,6 +148,15 @@ class RefAccess:
 
 #: Linking records taken per document and per call; any readable one grants, more than the cap is not an error.
 REF_LINKS_PER_DOC = 8
+
+# Fields that name a node, which are stored differently on each store (Arango's ``_key``, a node's ``id``).
+_NODE_KEY_FIELDS = frozenset({"_key", "_id", "id"})
+
+
+def refuse_key_field(field_name: str) -> None:
+    """Refuse a key field in ``remove_nodes_by_field``: it matches on one store and silently on none of the others."""
+    if field_name in _NODE_KEY_FIELDS:
+        raise ValueError(f"remove_nodes_by_field cannot match on the key field {field_name!r}; use delete_nodes")
 REF_LINKS_PER_CALL = 128
 
 
@@ -8702,6 +8711,11 @@ class IGraphDBProvider(ABC):
     async def kh_refresh_plans(self, max_age: float | None = None) -> int:
         """Plan again, off the request path, the listing statements in use whose cached plan is older than ``max_age``;
         how many were planned. 0 for a backend with no plan cache to keep."""
+        return 0
+
+    async def kh_warm_classes(self) -> int:
+        """Build, off the request path, what the bound org's listings keep per connector between requests, so that no person's page builds it; how many connectors
+        it holds that for afterwards. 0 for a backend that keeps nothing of the kind."""
         return 0
 
     async def kh_scope_enabled(self) -> bool:
