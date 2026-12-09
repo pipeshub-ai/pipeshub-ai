@@ -2168,6 +2168,7 @@ async def test_get_entity_access_context_forwards_timeout_and_wraps_timeout_erro
     from tests.support.settle import settle
 
     real_wait = asyncio.wait
+    recorded_timeouts: list[float] = []
 
     async def _expire_outer_once_started(
         fs: set[asyncio.Task[object]],
@@ -2177,6 +2178,7 @@ async def test_get_entity_access_context_forwards_timeout_and_wraps_timeout_erro
     ) -> tuple[set[asyncio.Task[object]], set[asyncio.Task[object]]]:
         if timeout is not None and timeout <= 5.0:
             await started.wait()
+            recorded_timeouts.append(timeout)
             return set(), set(fs)
         return await real_wait(fs, timeout=timeout, return_when=return_when)
 
@@ -2186,6 +2188,7 @@ async def test_get_entity_access_context_forwards_timeout_and_wraps_timeout_erro
             with pytest.raises(EntityAccessError) as exc_info:
                 await settle(get_entity_access_context({}, graph, org_id=ORG, user_id=USER, timeout=5.0))
         assert started.is_set()
+        assert recorded_timeouts and all(0.0 < t <= 5.0 for t in recorded_timeouts)
         assert isinstance(exc_info.value.__cause__, TimeoutError)
         await settle(cancelled.wait())
         # Cleanup is still blocked when EntityAccessError is raised, proving outer await_bounded

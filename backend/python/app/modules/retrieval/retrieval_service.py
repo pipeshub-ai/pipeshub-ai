@@ -1797,8 +1797,7 @@ class RetrievalService:
                         or (result.get("metadata") or {}).get("virtualRecordId") not in denied
                     ]
                 except Exception as exc:
-                    if isinstance(exc, PermissionVerificationUnavailableError):
-                        _mark_access_budget_timed_out(exc)
+                    _mark_access_budget_timed_out(exc)
                     log_failure(self.logger, "search.hit_check_failed", exc, include_error_text=False)
                     return self._create_empty_response(
                         "Could not verify document permissions right now. "
@@ -3792,10 +3791,18 @@ class RetrievalService:
             return None
         if not user_id or not self.graph_provider:
             return None
+        limit = _notice_timeout()
+        if limit <= 0.0:
+            return None
         try:
-            names = await self.graph_provider.get_accessible_connector_types(
-                user_id, org_id
-            )
+            kw = {"timeout": limit} if accepts_timeout(self.graph_provider.get_accessible_connector_types) else {}
+            with optional_turn_lookups():
+                names = await await_bounded(
+                    self.graph_provider.get_accessible_connector_types(user_id, org_id, **kw),
+                    limit,
+                    timeout_message="Accessible connector types lookup timed out",
+                    task_pool=_BACKGROUND_NOTICE_TASKS,
+                )
         except Exception as exc:
             log_failure(self.logger, "search.connector_types_unreadable", exc, include_error_text=False)
             return None

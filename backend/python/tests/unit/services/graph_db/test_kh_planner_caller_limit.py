@@ -100,9 +100,12 @@ async def test_timed_planner_expires_at_client_deadline_and_longer_waiter_retrie
     from unittest.mock import patch
 
     from app.services.graph_db.common import transaction_timeout as tt_mod
+    from app.services.graph_db.neo4j import neo4j_provider as neo4j_mod
     from app.utils import request_deadline as deadline_mod
 
     first_started = asyncio.Event()
+    waiter_joined = asyncio.Event()
+    expire_planner = asyncio.Event()
     release_first = asyncio.Event()
     calls = 0
 
@@ -122,19 +125,60 @@ async def test_timed_planner_expires_at_client_deadline_and_longer_waiter_retrie
     p._KH_PLAN_WAIT_S = 5.0
     p._KH_SERVER_CHECK_S = 0.0
 
+    real_wait = asyncio.wait
+    real_wait_for = neo4j_mod.asyncio.wait_for
+    longer_waiter: asyncio.Task[list[dict]] | None = None
+
+    async def _spy_wait_for(fut, timeout=None):  # noqa: ANN202
+        if longer_waiter is not None and asyncio.current_task() is longer_waiter:
+            waiter_joined.set()
+        return await real_wait_for(fut, timeout=timeout)
+
+    async def _gate_planner_wait(
+        fs: set[asyncio.Task[object]],
+        *,
+        timeout: float | None = None,
+        return_when: str = asyncio.FIRST_COMPLETED,
+    ) -> tuple[set[asyncio.Task[object]], set[asyncio.Task[object]]]:
+        if timeout is None or expire_planner.is_set():
+            return await real_wait(fs, timeout=timeout, return_when=return_when)
+        gate = asyncio.create_task(expire_planner.wait())
+        try:
+            done, _ = await real_wait({*fs, gate}, return_when=asyncio.FIRST_COMPLETED)
+            if gate in done and not any(t in done for t in fs):
+                return set(), set(fs)
+            return {t for t in fs if t in done}, {t for t in fs if t not in done}
+        finally:
+            if not gate.done():
+                gate.cancel()
+
     try:
-        with patch.object(tt_mod, "READ_CLIENT_GRACE_SECONDS", 0.0):
+        with (
+            patch.object(tt_mod, "READ_CLIENT_GRACE_SECONDS", 5.0),
+            patch.object(neo4j_mod.asyncio, "wait_for", side_effect=_spy_wait_for),
+            patch.object(asyncio, "wait", side_effect=_gate_planner_wait),
+        ):
             short_planner = asyncio.create_task(p._kh_query(STATEMENT, timeout=0.05))
             await settle(first_started.wait())
             longer_waiter = asyncio.create_task(p._kh_query(STATEMENT, timeout=5.0))
+            await settle(waiter_joined.wait())
 
+            # Short caller's 50 ms wait expires while the shared planner task is still pending.
             with pytest.raises(TimeoutError):
                 await settle(short_planner)
+            planning, planned = p._kh_plans()
+            assert len(planning) == 1
+            assert not next(iter(planning.values())).done()
+            assert not longer_waiter.done()
+
+            # Now allow the shared planner's own client deadline to expire; the longer waiter retries.
+            expire_planner.set()
             assert await settle(longer_waiter) == [{"n": 2}]
             assert calls == 2
             planning, planned = p._kh_plans()
             assert not planning and len(planned) == 1
     finally:
+        expire_planner.set()
         release_first.set()
         if deadline_mod._DETACHED_TIMED_OUT_TASKS:
             await settle(asyncio.gather(*list(deadline_mod._DETACHED_TIMED_OUT_TASKS), return_exceptions=True))

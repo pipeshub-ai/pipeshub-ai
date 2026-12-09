@@ -128,6 +128,7 @@ def _trigger_access_timeout_after(
     from app.utils.request_deadline import seconds_left
 
     real_wait = asyncio.wait
+    recorded: list[tuple[float, float | None]] = []
 
     async def _gated_wait(
         fs: set[asyncio.Task[object]],
@@ -135,18 +136,14 @@ def _trigger_access_timeout_after(
         timeout: float | None = None,
         return_when: str = asyncio.ALL_COMPLETED,
     ) -> tuple[set[asyncio.Task[object]], set[asyncio.Task[object]]]:
-        if timeout is None:
-            return await real_wait(fs, timeout=None, return_when=return_when)
+        if timeout is None or (max_timeout is not None and timeout > max_timeout):
+            return await real_wait(fs, timeout=timeout, return_when=return_when)
         entry_req_left = seconds_left()
         waiter = asyncio.create_task(started.wait())
         try:
             done, _ = await real_wait({*fs, waiter}, return_when=asyncio.FIRST_COMPLETED)
             if waiter in done and not any(t in done for t in fs):
-                assert timeout > 0
-                if max_timeout is not None:
-                    assert timeout <= max_timeout
-                if entry_req_left is not None:
-                    assert timeout <= entry_req_left
+                recorded.append((timeout, entry_req_left))
                 return set(), set(fs)
             return {t for t in fs if t in done}, {t for t in fs if t not in done}
         finally:
@@ -155,6 +152,14 @@ def _trigger_access_timeout_after(
 
     with patch.object(asyncio, "wait", side_effect=_gated_wait):
         yield
+
+    assert recorded, "expected gated wait to trigger timeout after target started"
+    for timeout, entry_req_left in recorded:
+        assert timeout > 0
+        if max_timeout is not None:
+            assert timeout <= max_timeout
+        if entry_req_left is not None:
+            assert timeout <= entry_req_left
 
 
 async def _search(svc: RetrievalService) -> dict[str, object]:
@@ -2270,3 +2275,76 @@ async def test_narrowing_pass_remaining_leaves_response_reserve_before_request_d
     assert seen_caps
     # 20.0s request deadline (< 30s narrowing window) leaves min(_RESPONSE_RESERVE_SECONDS=1.0, 20.0 * 0.25=5.0) = 1.0s reserve -> 19.0s pass cap.
     assert seen_caps[0] == pytest.approx(19.0)
+
+
+async def test_accessible_connector_names_bounds_lookup_and_falls_back_to_wider_fanout(
+    service: RetrievalService,
+) -> None:
+    from app.utils import request_deadline as deadline_mod
+
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hung_connector_types(user_id: str, org_id: str) -> list[str]:
+        started.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return ["SLACK"]
+
+    service.collection_registry.strategy = SimpleNamespace(
+        read_narrowing_axes=frozenset({mod.ContextAxis.CONNECTOR_NAME}),
+    )
+    service.graph_provider.get_accessible_connector_types = hung_connector_types
+    try:
+        with (
+            deadline_mod.deadline_after(15.0),
+            _trigger_access_timeout_after(started, max_timeout=mod._NOTICE_LOOKUP_TIMEOUT_SECONDS),
+        ):
+            names = await settle(service._accessible_connector_names("u1", "o1"))
+        assert names is None
+        assert started.is_set()
+        await settle(cancelled.wait())
+    finally:
+        release.set()
+        if mod._BACKGROUND_NOTICE_TASKS:
+            await settle(asyncio.gather(*list(mod._BACKGROUND_NOTICE_TASKS), return_exceptions=True))
+
+
+async def test_row_scope_exception_marks_budget_timed_out_for_non_pvu_timeout(
+    service: RetrievalService, mock_vector_db_service,
+) -> None:
+    service.graph_provider.get_accessible_containers = AsyncMock(
+        return_value=AccessibleContainers(fallback_reason="test")
+    )
+    service.graph_provider.get_accessible_virtual_record_ids = AsyncMock(
+        return_value={"vr1": "rec1"}
+    )
+    service.graph_provider.check_access = AsyncMock(
+        return_value=AccessCheck(records_by_vrid={"vr1": "rec1"})
+    )
+    mock_vector_db_service.query_nearest_points = AsyncMock(return_value=[[_point("vr1")]])
+
+    # Raw TimeoutError from _published_hits (not wrapped in PermissionVerificationUnavailableError)
+    # still marks the access budget timed out and returns PERMISSION_CHECK_UNAVAILABLE.
+    with (
+        mod._access_budget_scope(fresh=True) as timeout_budget,
+        patch.object(service, "_published_hits", AsyncMock(side_effect=TimeoutError("scope timed out"))),
+    ):
+        res_timeout = await settle(_search(service))
+    assert res_timeout["status_code"] == 503
+    assert res_timeout["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
+    assert timeout_budget is not None and timeout_budget.timed_out is True
+
+    # Non-timeout exception returns PERMISSION_CHECK_UNAVAILABLE without marking timed_out.
+    with (
+        mod._access_budget_scope(fresh=True) as other_budget,
+        patch.object(service, "_published_hits", AsyncMock(side_effect=RuntimeError("boom"))),
+    ):
+        res_err = await settle(_search(service))
+    assert res_err["status_code"] == 503
+    assert res_err["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
+    assert other_budget is not None and other_budget.timed_out is False

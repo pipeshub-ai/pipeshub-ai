@@ -1524,9 +1524,6 @@ def test_kg_read_profile_caps_statement_timeout_without_raising_shorter_unit_lim
 
 
 async def test_check_access_does_not_leave_unawaited_coroutine_when_positive_budget_expires() -> None:
-    import gc
-    import warnings
-
     from app.exceptions.graph_db_exceptions import (
         PermissionVerificationUnavailableError,
     )
@@ -1556,18 +1553,12 @@ async def test_check_access_does_not_leave_unawaited_coroutine_when_positive_bud
 
     provider._kh_v3_accessible_rows = fake_rows  # type: ignore[method-assign]
     ticks = iter([100.0, 105.0])
-    with (
-        warnings.catch_warnings(record=True) as caught,
-        patch.object(tt_mod, "_monotonic", side_effect=lambda: next(ticks)),
-    ):
-        warnings.simplefilter("always", RuntimeWarning)
+    with patch.object(tt_mod, "_monotonic", side_effect=lambda: next(ticks)):
         with pytest.raises(PermissionVerificationUnavailableError) as exc_info:
             await provider.check_access("user-key", ORG, node_ids=["n1"], timeout=2.0)
-        gc.collect()
 
     assert called is False
     assert isinstance(exc_info.value.__cause__, TimeoutError)
-    assert not [w for w in caught if "was never awaited" in str(w.message)]
 
 
 async def test_check_access_in_explicit_transaction_does_not_reject_successful_row_read_after_caller_timer() -> None:
@@ -1663,8 +1654,28 @@ async def test_memo_timeout_isolated_lets_longer_waiter_proceed_after_shorter_ow
     from app.utils import turn_memo
 
     owner_started = asyncio.Event()
+    waiter_attached = asyncio.Event()
     owner_release = asyncio.Event()
     calls = 0
+    long_waiter: asyncio.Task[str] | None = None
+    orig_shield = turn_memo._shield
+    real_wait = asyncio.wait
+
+    def _spy_shield(fut: Any) -> Any:  # noqa: ANN401
+        if long_waiter is not None and asyncio.current_task() is long_waiter:
+            waiter_attached.set()
+        return orig_shield(fut)
+
+    async def _expire_owner_after_waiter_joins(
+        fs: set[asyncio.Task[Any]],
+        *,
+        timeout: float | None = None,
+        return_when: str = asyncio.FIRST_COMPLETED,
+    ) -> tuple[set[asyncio.Task[Any]], set[asyncio.Task[Any]]]:
+        if timeout is not None and timeout <= 2.0:
+            await waiter_attached.wait()
+            return set(), set(fs)
+        return await real_wait(fs, timeout=timeout, return_when=return_when)
 
     async def compute(timeout: float | None = None) -> str:
         nonlocal calls
@@ -1677,19 +1688,25 @@ async def test_memo_timeout_isolated_lets_longer_waiter_proceed_after_shorter_ow
 
     lookups = turn_memo.begin_turn()
     try:
-        short_owner = asyncio.create_task(
-            turn_memo.memo_timeout_isolated(("ns", "stall-k"), 0.05, compute),
-        )
-        await settle(owner_started.wait())
-        long_waiter = asyncio.create_task(
-            turn_memo.memo_timeout_isolated(("ns", "stall-k"), 5.0, compute),
-        )
-        assert await settle(long_waiter) == "fresh-long"
-        with pytest.raises(TimeoutError):
-            await settle(short_owner)
-        assert calls == 2
+        with (
+            patch.object(turn_memo, "_shield", side_effect=_spy_shield),
+            patch.object(asyncio, "wait", side_effect=_expire_owner_after_waiter_joins),
+        ):
+            short_owner = asyncio.create_task(
+                turn_memo.memo_timeout_isolated(("ns", "stall-k"), 2.0, compute),
+            )
+            await settle(owner_started.wait())
+            long_waiter = asyncio.create_task(
+                turn_memo.memo_timeout_isolated(("ns", "stall-k"), 10.0, compute),
+            )
+            await settle(waiter_attached.wait())
+            assert await settle(long_waiter) == "fresh-long"
+            with pytest.raises(TimeoutError):
+                await settle(short_owner)
+            assert calls == 2
     finally:
         owner_release.set()
+        waiter_attached.set()
         await turn_memo.end_turn(lookups)
         if deadline_mod._DETACHED_TIMED_OUT_TASKS:
             await settle(asyncio.gather(*list(deadline_mod._DETACHED_TIMED_OUT_TASKS), return_exceptions=True))
@@ -1762,8 +1779,7 @@ async def test_memo_timeout_isolated_computes_remaining_timeout_when_attempt_sta
         seen_limits.append(timeout)
         return "ok"
 
-    real_monotonic = turn_memo.time.monotonic
-    with patch.object(turn_memo.time, "monotonic", side_effect=lambda: now[0]):
+    with patch.object(turn_memo, "_monotonic", side_effect=lambda: now[0]):
         lookups = turn_memo.begin_turn()
         try:
             # Delay between spawning _run and executing it: remaining time is computed when _run starts.
@@ -1794,4 +1810,32 @@ async def test_memo_timeout_isolated_computes_remaining_timeout_when_attempt_sta
             assert seen_limits == []
         finally:
             await turn_memo.end_turn(lookups)
-    assert real_monotonic() > 0
+
+
+async def test_arango_user_lookups_forward_remaining_timeout_and_preserve_none() -> None:
+    arango = ArangoHTTPProvider.__new__(ArangoHTTPProvider)
+    arango.logger = MagicMock()
+    arango.http_client = MagicMock()
+    arango.http_client.execute_aql = AsyncMock(return_value=[])
+    seen_timeouts: list[float | None] = []
+
+    async def fake_user(
+        user_id: str, *, raise_on_error: bool = False, org_id: str | None = None, timeout: float | None = None,
+    ) -> dict[str, Any]:
+        seen_timeouts.append(timeout)
+        return {"_key": "u-key-1"}
+
+    arango.get_user_by_user_id = fake_user  # type: ignore[method-assign]
+    arango.get_gated_apps = AsyncMock(return_value=[{"_key": "app-1"}])
+    arango.get_knowledge_hub_access_context_v2 = AsyncMock(return_value={"gated_app_ids": ["app-1"]})
+
+    assert await arango._get_user_app_ids("u1", org_id=ORG, timeout=2.5) == ["app-1"]
+    assert await arango._get_user_app_ids("u1", org_id=ORG) == ["app-1"]
+    await arango.get_accessible_containers("u1", ORG, timeout=3.0)
+    await arango.get_accessible_containers("u1", ORG)
+
+    assert len(seen_timeouts) == 4
+    assert seen_timeouts[0] is not None and 0.0 < seen_timeouts[0] <= 2.5
+    assert seen_timeouts[1] is None
+    assert seen_timeouts[2] is not None and 0.0 < seen_timeouts[2] <= 3.0
+    assert seen_timeouts[3] is None

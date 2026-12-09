@@ -43,6 +43,7 @@ P = ParamSpec("P")
 _turn: ContextVar[dict[Hashable, asyncio.Task] | None] = ContextVar("pipeshub_turn_memo", default=None)
 _optional: ContextVar[bool] = ContextVar("pipeshub_turn_memo_optional", default=False)
 _shield = asyncio.shield
+_monotonic = time.monotonic
 _OPTIONAL_TASKS: weakref.WeakSet[asyncio.Task[Any]] = weakref.WeakSet()
 _TASK_DEADLINES: weakref.WeakKeyDictionary[asyncio.Task[Any], float | None] = weakref.WeakKeyDictionary()
 _DETACHED_TURN_TASKS: set[asyncio.Task[Any]] = set()
@@ -156,7 +157,7 @@ async def memo_timeout_isolated(
     if timeout is not None:
         if not math.isfinite(timeout) or timeout <= 0.0:
             raise TimeoutError("Memoized read timeout exhausted")
-        my_deadline = time.monotonic() + timeout
+        my_deadline = _monotonic() + timeout
 
     is_optional = _optional.get()
     inflight_key = (shared_key, is_optional, timeout is not None)
@@ -169,13 +170,13 @@ async def memo_timeout_isolated(
         task = cache.get(inflight_key)
         started_by_me = False
         if task is None or (task.done() and (task.cancelled() or task.exception() is not None)):
-            if my_deadline is not None and (my_deadline - time.monotonic()) <= 0.0:
+            if my_deadline is not None and (my_deadline - _monotonic()) <= 0.0:
                 raise TimeoutError("Memoized read timeout exhausted")
 
             async def _run(deadline_at: float | None = my_deadline) -> Any:  # noqa: ANN401
                 if deadline_at is None:
                     return await _call_compute(compute, None)
-                limit = deadline_at - time.monotonic()
+                limit = deadline_at - _monotonic()
                 if limit <= 0.0:
                     raise TimeoutError("Memoized read timeout exhausted")
                 return await await_bounded(
@@ -208,13 +209,13 @@ async def memo_timeout_isolated(
         )
         try:
             if my_deadline is not None:
-                own_left = my_deadline - time.monotonic()
+                own_left = my_deadline - _monotonic()
                 if own_left <= 0.0:
                     raise TimeoutError("Memoized read timeout exhausted")
             else:
                 own_left = None
             if has_longer_budget:
-                owner_left = owner_deadline - time.monotonic()
+                owner_left = owner_deadline - _monotonic()
                 if owner_left <= 0.0:
                     if cache.get(inflight_key) is task:
                         del cache[inflight_key]
@@ -228,7 +229,7 @@ async def memo_timeout_isolated(
             if (
                 has_longer_budget
                 and _is_timeout_failure(exc)
-                and (my_deadline is None or my_deadline > time.monotonic())
+                and (my_deadline is None or my_deadline > _monotonic())
             ):
                 if cache.get(inflight_key) is task:
                     del cache[inflight_key]

@@ -10277,9 +10277,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     ) -> list[str]:
         try:
             deadline = deadline_after_timeout(timeout)
+            user_rem = remaining_timeout(deadline)
             user = await run_with_read_timeout(
-                self.get_user_by_user_id(user_id, raise_on_error=raise_on_error, org_id=org_id),
-                remaining_timeout(deadline),
+                self.get_user_by_user_id(
+                    user_id,
+                    raise_on_error=raise_on_error,
+                    org_id=org_id,
+                    timeout=user_rem,
+                ),
+                user_rem,
             )
             if not user:
                 return []
@@ -10290,9 +10296,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 rem_kw = {"timeout": remaining_timeout(deadline)} if deadline is not None else {}
                 apps = await self.get_gated_apps(user_key, org_id, **rem_kw)
             else:
+                apps_rem = remaining_timeout(deadline)
                 apps = await run_with_read_timeout(
                     self.get_user_apps(user_key, raise_on_error=raise_on_error),
-                    remaining_timeout(deadline),
+                    apps_rem,
                 )
             return [a.get("_key") or a.get("id") for a in apps if a and (a.get("_key") or a.get("id"))]
         except Exception as e:
@@ -29640,7 +29647,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             deadline = deadline_after_timeout(timeout)
 
             async def _fetch() -> AccessibleContainers | list[dict[str, Any]]:
-                user = await self.get_user_by_user_id(user_id, org_id=org_id)
+                user = await self.get_user_by_user_id(
+                    user_id, org_id=org_id, timeout=remaining_timeout(deadline),
+                )
                 user_key = (user or {}).get("_key") or (user or {}).get("id")
                 if not user_key:
                     return AccessibleContainers(fallback_reason="user_not_found")

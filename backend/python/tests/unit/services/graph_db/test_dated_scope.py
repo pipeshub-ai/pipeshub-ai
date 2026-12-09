@@ -12,9 +12,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 from app.services.graph_db import dated_scope as ds
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
@@ -390,7 +394,18 @@ async def test_shared_walk_ignores_first_search_private_timeout_and_bounds_each_
     provider._get_virtual_ids_for_connector = AsyncMock(side_effect=gated_connector_walk)  # type: ignore[method-assign]
     provider._get_kb_virtual_ids = AsyncMock(side_effect=gated_kb_walk)  # type: ignore[method-assign]
 
-    with shared_dated_scope(SPAN):
+    with shared_dated_scope(SPAN) as scope:
+        long_joined = asyncio.Event()
+        orig_rows = scope.rows
+
+        async def _spy_rows(key: object, load: Callable[[], Awaitable[list[DatedRow]]]) -> list[DatedRow]:
+            existing = scope._reads.get(key)
+            if existing is not None and not existing.done():
+                long_joined.set()
+            return await orig_rows(key, load)
+
+        scope.rows = _spy_rows  # type: ignore[method-assign]
+
         short_search = asyncio.create_task(provider.get_accessible_virtual_record_ids(
             "user-1", "org-1", time_range=PERIODS[0], raise_on_error=True, timeout=0.05,
         ))
@@ -399,6 +414,7 @@ async def test_shared_walk_ignores_first_search_private_timeout_and_bounds_each_
         long_search = asyncio.create_task(provider.get_accessible_virtual_record_ids(
             "user-1", "org-1", time_range=PERIODS[1], raise_on_error=True, timeout=5.0,
         ))
+        await settle(long_joined.wait())
 
         await settle(asyncio.wait({short_search}))
         assert short_search.done()
