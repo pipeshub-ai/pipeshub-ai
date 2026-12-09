@@ -31840,7 +31840,7 @@ components:
               type: object
               additionalProperties:
                 type: integer
-              description: Files left out altogether, by reason (the client's counts, and the server's `sensitive`, `ignored_path`, `generated`, `gitattributes`, for files the root `.gitattributes` marks `linguist-generated` or `linguist-vendored`, and `gitignore`, for files that were pushed but that the repository's own `.gitignore` files match). A reason both sides use is one count, their sum; a client's `gitignore` count, for files it did not push, adds to the server's.
+              description: Files left out altogether, by reason (the client's counts, and the server's `sensitive`, `ignored_path`, `generated`, and `gitattributes`, for files the root `.gitattributes` marks `linguist-generated` or `linguist-vendored`). The server does not apply a pushed `.gitignore`, so it reports no `gitignore` reason; the `gitignore` count is the client's, for files it did not push. A reason both sides use is one count, their sum.
         codeGraph:
           type: string
           description: Status of the repository's code graph (`ready`, `building`, `no_code`, ...)
