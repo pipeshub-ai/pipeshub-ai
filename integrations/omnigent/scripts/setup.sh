@@ -285,7 +285,7 @@ write_agent_config "$MCP_URL"
 if [[ "$SKIP_MCP_CHECK" -eq 0 ]]; then
   info "Checking MCP endpoint ${MCP_URL} ..."
   # shellcheck disable=SC2086
-  python3 "${SCRIPT_DIR}/mcp-check.py" --url "$MCP_URL" --token "$ACCESS_TOKEN" --require-tool ${REQUIRED_TOOLS}
+  PIPESHUB_MCP_TOKEN="$ACCESS_TOKEN" python3 "${SCRIPT_DIR}/mcp-check.py" --url "$MCP_URL" --require-tool ${REQUIRED_TOOLS}
 else
   info "Skipped MCP check (--skip-mcp-check)."
 fi

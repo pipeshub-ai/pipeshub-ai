@@ -146,34 +146,55 @@ else
   pass "mcp-check does not print token on connection failure"
 fi
 
-# --- generated config contains full MCP tool allowlist ---
+# --- generated config contains the read-only MCP tool allowlist ---
 EXPECTED_TOOLS=(
-  pipeshub_chat
   pipeshub_search
+  pipeshub_get_record_content
   pipeshub_sources
   pipeshub_directory
   pipeshub_download_record
+  pipeshub_indexing_status
+  pipeshub_chat
   pipeshub_agents
+  pipeshub_code_repos
+  pipeshub_code_symbols
+  pipeshub_code_neighbours
+  pipeshub_code_read
+  pipeshub_code_path
+  pipeshub_code_search
+  pipeshub_code_semantic_search
+  pipeshub_code_outline
+  pipeshub_code_impact
+  pipeshub_code_impact_of_diff
+  pipeshub_code_history
+  pipeshub_code_entry_points
 )
 missing_tools=()
 for tool in "${EXPECTED_TOOLS[@]}"; do
   grep -Fq -- "- ${tool}" "${CONFIG_FILE}" || missing_tools+=("$tool")
 done
 if [[ "${#missing_tools[@]}" -eq 0 ]]; then
-  pass "generated config allowlists all MCP tools"
+  pass "generated config allowlists the read-only MCP tools"
 else
   fail "generated config missing tools: ${missing_tools[*]}"
 fi
 
-# --- OAuth scopes cover conversation/agent/directory needs ---
+# --- generated config leaves out PipesHub's write tools ---
+if grep -Eq -- '- pipeshub_(create_collection|upload|add_web_source)' "${CONFIG_FILE}"; then
+  fail "generated config allowlists a write tool"
+else
+  pass "generated config leaves out write tools"
+fi
+
+# --- OAuth scopes cover the read-only tools ---
 missing_scopes=()
-for scope in semantic:write kb:read conversation:write conversation:chat agent:read agent:execute user:read team:read; do
+for scope in semantic:write connector:read kb:read user:read team:read agent:read code:read; do
   if [[ " ${OAUTH_SCOPES} " != *" ${scope} "* ]]; then
     missing_scopes+=("$scope")
   fi
 done
 if [[ "${#missing_scopes[@]}" -eq 0 ]]; then
-  pass "OAUTH_SCOPES cover full MCP surface"
+  pass "OAUTH_SCOPES cover the read-only tools"
 else
   fail "OAUTH_SCOPES missing: ${missing_scopes[*]}"
 fi
@@ -182,7 +203,7 @@ fi
 if out="$(python3 "${ROOT}/scripts/mcp-check.py" \
   --url "http://127.0.0.1:9/mcp" \
   --token "tok" \
-  --require-tool pipeshub_chat pipeshub_search pipeshub_sources 2>&1 || true)"; then
+  --require-tool pipeshub_search pipeshub_get_record_content pipeshub_sources 2>&1 || true)"; then
   :
 fi
 if [[ "$out" == *"unrecognized arguments"* ]]; then
@@ -193,9 +214,8 @@ fi
 
 # --- materialize resolves inline MCP token and keeps all tools ---
 MAT="$(
-  python3 "${ROOT}/scripts/materialize_agent.py" \
+  PIPESHUB_MCP_TOKEN="super-secret-token-xyz" python3 "${ROOT}/scripts/materialize_agent.py" \
     --agent-dir "${AGENT_DIR}" \
-    --token "super-secret-token-xyz" \
     --mcp-url "http://localhost:3000/mcp"
 )"
 mat_missing=()
@@ -211,12 +231,19 @@ else
 fi
 rm -rf "${MAT}"
 
-# --- AGENTS.md chat-first routing ---
-if grep -Fq 'Default tool: `pipeshub__pipeshub_chat`' "${AGENT_DIR}/AGENTS.md" \
-  && grep -Fq 'must use **chat**, not directory' "${AGENT_DIR}/AGENTS.md"; then
-  pass "AGENTS.md defaults to chat for knowledge/who-is questions"
+# --- the scripts never put the token on a command line ---
+if grep -n -- '--token' "${ROOT}/scripts/run.sh" "${ROOT}/scripts/setup.sh"; then
+  fail "run.sh / setup.sh pass the token as a command-line argument"
 else
-  fail "AGENTS.md defaults to chat for knowledge/who-is questions"
+  pass "run.sh / setup.sh pass the token through the environment"
+fi
+
+# --- AGENTS.md search-then-read routing ---
+if grep -Fq '## Default: search, then read' "${AGENT_DIR}/AGENTS.md" \
+  && grep -Fq 'pipeshub__pipeshub_get_record_content' "${AGENT_DIR}/AGENTS.md"; then
+  pass "AGENTS.md defaults to search, then read"
+else
+  fail "AGENTS.md defaults to search, then read"
 fi
 
 # --- offline agent validation ---

@@ -19,14 +19,32 @@ EXAMPLE = ROOT / "agent" / "config.yaml.example"
 AGENTS_MD = ROOT / "agent" / "AGENTS.md"
 PLACEHOLDER = "__PIPESHUB_MCP_URL__"
 SAMPLE_URL = "http://localhost:3000/mcp"
-EXPECTED_TOOLS = [
-    "pipeshub_chat",
+CORE_TOOLS = [
     "pipeshub_search",
+    "pipeshub_get_record_content",
     "pipeshub_sources",
     "pipeshub_directory",
     "pipeshub_download_record",
+    "pipeshub_indexing_status",
+    "pipeshub_chat",
     "pipeshub_agents",
 ]
+CODE_TOOLS = [
+    "pipeshub_code_repos",
+    "pipeshub_code_symbols",
+    "pipeshub_code_neighbours",
+    "pipeshub_code_read",
+    "pipeshub_code_path",
+    "pipeshub_code_search",
+    "pipeshub_code_semantic_search",
+    "pipeshub_code_outline",
+    "pipeshub_code_impact",
+    "pipeshub_code_impact_of_diff",
+    "pipeshub_code_history",
+    "pipeshub_code_entry_points",
+]
+# The read-only allowlist: the core tools, then the code-graph tools.
+EXPECTED_TOOLS = CORE_TOOLS + CODE_TOOLS
 
 
 def validate_with_omnigent(agent_dir: Path) -> None:
@@ -68,8 +86,8 @@ def validate_structure(example_text: str) -> None:
     if not AGENTS_MD.is_file():
         raise SystemExit(f"missing {AGENTS_MD}")
     agents = AGENTS_MD.read_text(encoding="utf-8")
-    if "pipeshub__pipeshub_chat" not in agents:
-        raise SystemExit("AGENTS.md must route to pipeshub__pipeshub_chat")
+    if "pipeshub__pipeshub_search" not in agents:
+        raise SystemExit("AGENTS.md must route to pipeshub__pipeshub_search")
     print("Structural validation OK (Omnigent package not installed)")
 
 
@@ -113,7 +131,7 @@ def main() -> int:
             if args.require_omnigent:
                 raise SystemExit(
                     "Omnigent package not installed. "
-                    "Install with: uv pip install 'omnigent==0.7.0'"
+                    "Install with: uv pip install omnigent"
                 ) from None
             validate_structure(text)
         else:

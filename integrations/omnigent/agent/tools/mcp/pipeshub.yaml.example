@@ -1,20 +1,36 @@
 # Copy this into another Omnigent agent's tools/mcp/ directory to attach
-# PipesHub. Replace the URL with your PipesHub origin + /mcp.
+# PipesHub. Set PIPESHUB_MCP_URL (your PipesHub origin + /mcp) and
+# PIPESHUB_MCP_TOKEN in the environment; Omnigent fills both in when it loads
+# the agent (`url` needs Omnigent >= 0.17.0 with `omnigent run`).
 #
-# Note: Omnigent 0.7.0 directory MCP files do not apply the tools: allowlist.
-# Prefer the inline tools.pipeshub block in config.yaml.example when you need
-# a hard allowlist.
+# The allowlist is read-only, as in config.yaml.example. Omnigent applies it
+# to files under tools/mcp/ from 0.15.0; older releases ignore it here, so use
+# the inline block in config.yaml.example on those.
 
 name: pipeshub
 transport: http
-url: https://your-pipeshub.example.com/mcp
+url: ${PIPESHUB_MCP_URL}
 headers:
   Authorization: "Bearer ${PIPESHUB_MCP_TOKEN}"
 tools:
-  - pipeshub_chat
   - pipeshub_search
+  - pipeshub_get_record_content
   - pipeshub_sources
   - pipeshub_directory
   - pipeshub_download_record
+  - pipeshub_indexing_status
+  - pipeshub_chat
   - pipeshub_agents
+  - pipeshub_code_repos
+  - pipeshub_code_symbols
+  - pipeshub_code_neighbours
+  - pipeshub_code_read
+  - pipeshub_code_path
+  - pipeshub_code_search
+  - pipeshub_code_semantic_search
+  - pipeshub_code_outline
+  - pipeshub_code_impact
+  - pipeshub_code_impact_of_diff
+  - pipeshub_code_history
+  - pipeshub_code_entry_points
 timeout: 120

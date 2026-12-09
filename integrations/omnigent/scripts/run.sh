@@ -128,12 +128,12 @@ export PIPESHUB_MCP_TOKEN
 export PIPESHUB_URL
 export PIPESHUB_MCP_URL
 
-# Omnigent 0.7.0 does not expand ${PIPESHUB_MCP_TOKEN} in inline MCP headers
-# inside config.yaml. Materialize a temp agent with the token substituted.
+# Omnigent before 0.17.0 does not expand ${PIPESHUB_MCP_TOKEN} in inline MCP
+# headers when it uploads the agent. Materialize a temp agent with the token
+# substituted; the helpers read the token from the environment.
 TMP_AGENT="$(
   python3 "${SCRIPT_DIR}/materialize_agent.py" \
     --agent-dir "${AGENT_DIR}" \
-    --token "${PIPESHUB_MCP_TOKEN}" \
     --mcp-url "${PIPESHUB_MCP_URL}"
 )"
 cleanup() {
@@ -145,7 +145,6 @@ trap cleanup EXIT
 # shellcheck disable=SC2086
 python3 "${SCRIPT_DIR}/mcp-check.py" \
   --url "${PIPESHUB_MCP_URL}" \
-  --token "${PIPESHUB_MCP_TOKEN}" \
   --require-tool ${REQUIRED_TOOLS} >/dev/null
 
 # Omnigent may auto-resume the last chat for this agent, which can ignore a new
@@ -167,6 +166,6 @@ if [[ "$want_resume" -eq 0 ]]; then
   EXTRA_ARGS+=(--no-session)
 fi
 
-info "Starting Omnigent with PipesHub tools (default: pipeshub__pipeshub_chat) ..."
+info "Starting Omnigent with PipesHub tools (search, then read) ..."
 # Bash 3.2 (macOS) + set -u treats empty "${arr[@]}" as unbound.
 omnigent run "${TMP_AGENT}" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} "$@"

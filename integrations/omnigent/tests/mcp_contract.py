@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Offline contract: agent config/examples expose the full PipesHub MCP surface.
+"""Offline contract: agent config/examples expose PipesHub's read-only MCP tools.
 
-Fails if a tool is dropped from allowlists, AGENTS.md routing, or OAuth scopes.
-No live PipesHub required.
+Fails if a tool is dropped from allowlists, AGENTS.md routing, or OAuth scopes,
+or if a write tool is allowlisted. No live PipesHub required.
 """
 
 from __future__ import annotations
@@ -13,24 +13,48 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-EXPECTED_TOOLS = [
-    "pipeshub_chat",
+CORE_TOOLS = [
     "pipeshub_search",
+    "pipeshub_get_record_content",
     "pipeshub_sources",
     "pipeshub_directory",
     "pipeshub_download_record",
+    "pipeshub_indexing_status",
+    "pipeshub_chat",
     "pipeshub_agents",
 ]
+CODE_TOOLS = [
+    "pipeshub_code_repos",
+    "pipeshub_code_symbols",
+    "pipeshub_code_neighbours",
+    "pipeshub_code_read",
+    "pipeshub_code_path",
+    "pipeshub_code_search",
+    "pipeshub_code_semantic_search",
+    "pipeshub_code_outline",
+    "pipeshub_code_impact",
+    "pipeshub_code_impact_of_diff",
+    "pipeshub_code_history",
+    "pipeshub_code_entry_points",
+]
+# The read-only allowlist: the core tools, then the code-graph tools.
+EXPECTED_TOOLS = CORE_TOOLS + CODE_TOOLS
+WRITE_TOOLS = [
+    "pipeshub_create_collection",
+    "pipeshub_upload",
+    "pipeshub_add_web_source",
+]
+# What setup/run preflight requires: what a token's default scopes always get.
+REQUIRED_TOOLS = ["pipeshub_search", "pipeshub_get_record_content"]
 
 EXPECTED_OAUTH_SCOPES = [
     "semantic:write",
+    "connector:read",
     "kb:read",
-    "conversation:write",
-    "conversation:chat",
-    "agent:read",
-    "agent:execute",
     "user:read",
     "team:read",
+    "agent:read",
+    "code:read",
 ]
 
 
@@ -88,13 +112,15 @@ def check_config_example() -> None:
             break
     if tools != EXPECTED_TOOLS:
         _fail(f"config.yaml.example tools={tools!r} expected {EXPECTED_TOOLS!r}")
+    if any(f"- {tool}" in text for tool in WRITE_TOOLS):
+        _fail("config.yaml.example allowlists a write tool")
     if "__PIPESHUB_MCP_URL__" not in text:
         _fail("config.yaml.example missing MCP URL placeholder")
     if "${PIPESHUB_MCP_TOKEN}" not in text:
         _fail("config.yaml.example missing PIPESHUB_MCP_TOKEN placeholder")
     if "transport: http" not in text:
         _fail("config.yaml.example missing transport: http")
-    _pass("config.yaml.example allowlists all MCP tools")
+    _pass("config.yaml.example allowlists the read-only MCP tools")
 
 
 def check_directory_mcp_example() -> None:
@@ -103,20 +129,20 @@ def check_directory_mcp_example() -> None:
     tools = _tools_under_key(text, "tools")
     if tools != EXPECTED_TOOLS:
         _fail(f"pipeshub.yaml.example tools={tools!r} expected {EXPECTED_TOOLS!r}")
-    _pass("pipeshub.yaml.example allowlists all MCP tools")
+    _pass("pipeshub.yaml.example allowlists the read-only MCP tools")
 
 
 def check_agents_md() -> None:
     text = (ROOT / "agent" / "AGENTS.md").read_text(encoding="utf-8")
-    for tool in EXPECTED_TOOLS:
+    for tool in CORE_TOOLS:
         namespaced = f"pipeshub__{tool}"
         if namespaced not in text:
             _fail(f"AGENTS.md missing namespaced tool {namespaced}")
-    if "Default tool: `pipeshub__pipeshub_chat`" not in text:
-        _fail("AGENTS.md must declare pipeshub__pipeshub_chat as the default tool")
-    if "must use **chat**, not directory" not in text:
-        _fail("AGENTS.md should steer who-is questions to chat, not directory")
-    _pass("AGENTS.md documents every namespaced MCP tool (chat-first)")
+    if "pipeshub__pipeshub_code_" not in text:
+        _fail("AGENTS.md missing the pipeshub__pipeshub_code_* tools")
+    if "## Default: search, then read" not in text:
+        _fail("AGENTS.md must default to search, then read (as PipesHub does)")
+    _pass("AGENTS.md documents every namespaced MCP tool (search, then read)")
 
 
 def check_lib_scopes_and_required_tools() -> None:
@@ -126,9 +152,9 @@ def check_lib_scopes_and_required_tools() -> None:
     if scopes != EXPECTED_OAUTH_SCOPES:
         # Allow default-expansion form; compare as sets only if order differs? Prefer exact.
         _fail(f"lib.sh OAUTH_SCOPES={scopes!r} expected {EXPECTED_OAUTH_SCOPES!r}")
-    if tools != EXPECTED_TOOLS:
-        _fail(f"lib.sh REQUIRED_TOOLS={tools!r} expected {EXPECTED_TOOLS!r}")
-    _pass("lib.sh OAuth scopes and REQUIRED_TOOLS cover full MCP surface")
+    if tools != REQUIRED_TOOLS:
+        _fail(f"lib.sh REQUIRED_TOOLS={tools!r} expected {REQUIRED_TOOLS!r}")
+    _pass("lib.sh OAuth scopes and REQUIRED_TOOLS match the read-only tools")
 
 
 def check_mcp_check_defaults() -> None:
@@ -137,8 +163,8 @@ def check_mcp_check_defaults() -> None:
     if not match:
         _fail("mcp-check.py missing REQUIRED_TOOLS tuple")
     tools = re.findall(r'"(pipeshub_[a-z0-9_]+)"', match.group(1))
-    if tools != EXPECTED_TOOLS:
-        _fail(f"mcp-check.py REQUIRED_TOOLS={tools!r} expected {EXPECTED_TOOLS!r}")
+    if tools != REQUIRED_TOOLS:
+        _fail(f"mcp-check.py REQUIRED_TOOLS={tools!r} expected {REQUIRED_TOOLS!r}")
     require_tool = re.search(r'(?s)add_argument\(\s*"--require-tool".*?\)', text)
     if not require_tool or "nargs" not in require_tool.group(0):
         _fail("mcp-check.py must accept multiple --require-tool values (nargs)")
@@ -146,16 +172,18 @@ def check_mcp_check_defaults() -> None:
         _fail("mcp-check.py must follow tools/list nextCursor pagination")
     if "MCP-Protocol-Version" not in text:
         _fail("mcp-check.py must send MCP-Protocol-Version on follow-up requests")
-    _pass("mcp-check.py defaults include all MCP tools")
+    _pass("mcp-check.py requires search and reading a record")
 
 
 def check_readme() -> None:
     text = (ROOT / "README.md").read_text(encoding="utf-8")
     # README tool table should list each namespaced tool explicitly.
-    for tool in EXPECTED_TOOLS:
+    for tool in CORE_TOOLS:
         if f"pipeshub__{tool}" not in text:
             _fail(f"README.md missing namespaced tool pipeshub__{tool}")
-    _pass("README mentions the full MCP tool surface")
+    if "pipeshub__pipeshub_code_" not in text:
+        _fail("README.md missing the pipeshub__pipeshub_code_* tools")
+    _pass("README mentions every allowlisted MCP tool")
 
 
 def main() -> int:

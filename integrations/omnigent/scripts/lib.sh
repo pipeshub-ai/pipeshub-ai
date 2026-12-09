@@ -10,11 +10,12 @@ LOCAL_DIR="${LOCAL_DIR:-${INTEGRATION_ROOT}/.local}"
 CREDENTIALS_FILE="${CREDENTIALS_FILE:-${LOCAL_DIR}/credentials.env}"
 CONFIG_EXAMPLE="${CONFIG_EXAMPLE:-${AGENT_DIR}/config.yaml.example}"
 CONFIG_FILE="${CONFIG_FILE:-${AGENT_DIR}/config.yaml}"
-REQUIRED_TOOL="${REQUIRED_TOOL:-pipeshub_chat}"
-# Space-separated MCP tools that setup/run preflight must see.
-REQUIRED_TOOLS="${REQUIRED_TOOLS:-pipeshub_chat pipeshub_search pipeshub_sources pipeshub_directory pipeshub_download_record pipeshub_agents}"
-# OAuth client_credentials scopes for the full PipesHub MCP tool surface.
-OAUTH_SCOPES="${OAUTH_SCOPES:-semantic:write kb:read conversation:write conversation:chat agent:read agent:execute user:read team:read}"
+# Space-separated MCP tools that setup/run preflight must see: search and
+# reading a record, which a personal access token's default scopes cover.
+REQUIRED_TOOLS="${REQUIRED_TOOLS:-pipeshub_search pipeshub_get_record_content}"
+# OAuth client_credentials scopes for the agent's read-only tools. Add
+# conversation:chat and agent:execute to use pipeshub_chat and org agents.
+OAUTH_SCOPES="${OAUTH_SCOPES:-semantic:write connector:read kb:read user:read team:read agent:read code:read}"
 MIN_OMNIGENT_VERSION="${MIN_OMNIGENT_VERSION:-0.7.0}"
 
 die() {
