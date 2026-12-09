@@ -3041,6 +3041,7 @@
         "serviceAccountLoading": "正在加载服务账户…",
         "serviceAccountNone": "目前还没有服务账户。请在“工作区 → 服务账户”中创建一个，然后返回此处。",
         "serviceAccountLoadError": "无法加载服务账户。请稍后重试。",
+        "clientCredentialsAdminOnly": "只有管理员可以创建使用客户端凭据的应用。",
         "serviceAccountRetry": "重试",
         "errorServiceAccountRequired": "请选择此应用程序代表其行事的服务账户。"
       }

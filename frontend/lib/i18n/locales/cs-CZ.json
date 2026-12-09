@@ -3200,6 +3200,7 @@
         "serviceAccountLoading": "Načítání servisních účtů…",
         "serviceAccountNone": "Zatím neexistují žádné servisní účty. Vytvořte jeden v Pracovní prostor → Servisní účty a pak se sem vraťte.",
         "serviceAccountLoadError": "Servisní účty se nepodařilo načíst. Zkuste to za okamžik znovu.",
+        "clientCredentialsAdminOnly": "Aplikaci, která používá klientské přihlašovací údaje, může vytvořit pouze administrátor.",
         "serviceAccountRetry": "Zkusit znovu",
         "errorServiceAccountRequired": "Vyberte servisní účet, jehož jménem tato aplikace jedná."
       }

@@ -3029,6 +3029,7 @@
         "serviceAccountLoading": "Cargando cuentas de servicio…",
         "serviceAccountNone": "Todavía no hay cuentas de servicio. Crea una en Espacio de trabajo → Cuentas de servicio y vuelve aquí.",
         "serviceAccountLoadError": "No se han podido cargar las cuentas de servicio. Inténtalo de nuevo en un momento.",
+        "clientCredentialsAdminOnly": "Solo un administrador puede crear una aplicación que use credenciales de cliente.",
         "serviceAccountRetry": "Reintentar",
         "errorServiceAccountRequired": "Elige la cuenta de servicio en cuyo nombre actúa esta aplicación.",
         "returnToAppsButton": "Volver a aplicaciones OAuth 2.0",
