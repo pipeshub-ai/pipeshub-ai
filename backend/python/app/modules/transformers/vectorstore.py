@@ -2083,8 +2083,8 @@ class VectorStore(Transformer):
                     # The moved points were written from payloads read moments earlier: membership is re-applied from the graph, and
                     # a record deleted meanwhile is released, as after any other write of points.
                     with stage("vector.cleanup"):
-                        await self._cleanup_orphaned_embeddings_if_needed(record_id, virtual_record_id, org_id, record)
-                        await self._resync_membership_after_write(virtual_record_id, record_id)
+                        if not await self._cleanup_orphaned_embeddings_if_needed(record_id, virtual_record_id, org_id, record):
+                            await self._resync_membership_after_write(virtual_record_id, record_id, record_checked=True)
                     await self._sweep_stray_points(record, record.block_containers)
                     return True
             if log is not None and not rekey_ids and recorded is not None:
@@ -2746,6 +2746,7 @@ class VectorStore(Transformer):
         record_id: str | None = None,
         *,
         coverage: WriteCoverage | None = None,
+        record_checked: bool = False,
     ) -> None:
         """Re-apply membership from graph once the points for this VRID exist.
 
@@ -2772,9 +2773,12 @@ class VectorStore(Transformer):
         ``coverage`` says what the caller's write covered (see ``WriteCoverage``). A first write that covered every chunk, by a run
         that holds an open token, may skip the recomputation when nothing changed (see ``membership_seq``); every other call
         recomputes membership as before.
+
+        ``record_checked`` says the caller read the record after its last write and found it there
+        (``_cleanup_orphaned_embeddings_if_needed``, which raises when its read fails), so it is not read again.
         """
         try:
-            if record_id and await self._record_is_gone(record_id):
+            if record_id and not record_checked and await self._record_is_gone(record_id):
                 self.logger.warning(
                     "Record %s disappeared while it was being indexed; "
                     "reconciling virtual record %s so its points are not orphaned",
@@ -2862,23 +2866,26 @@ class VectorStore(Transformer):
                 virtual_record_id=virtual_record_id, record_id=record_id,
             )
 
-    async def _record_is_gone(self, record_id: str) -> bool:
-        """True only when the graph positively reports the record as absent.
+    async def _record_is_gone(self, record_id: str) -> bool | None:
+        """True only when the graph positively reports the record as absent; False when it is there.
 
-        A lookup failure returns False: not knowing is not the same as knowing it
-        is gone, and the caller uses this to decide whether deleting is allowed.
+        A lookup failure returns None, which is falsy: not knowing is not the same
+        as knowing it is gone, and the caller uses this to decide whether deleting
+        is allowed.
         """
         try:
+            # Without raise_on_error a provider answers a failed read with None, which would read as a deletion.
             return (
                 await self.graph_provider.get_document(
-                    record_id, CollectionNames.RECORDS.value
+                    record_id, CollectionNames.RECORDS.value, raise_on_error=True
                 )
             ) is None
         except Exception as e:
-            self.logger.warning(
-                "Could not confirm whether record %s still exists: %s", record_id, e
+            log_failure(
+                self.logger, "membership.record_check_failed", e,
+                level=logging.WARNING, include_error_text=False, record_id=record_id,
             )
-            return False
+            return None
 
     async def _bind_membership(
         self, virtual_record_id: str, record: Optional["Record"] = None, org_id: str | None = None
@@ -3136,13 +3143,23 @@ class VectorStore(Transformer):
         virtual_record_id: str,
         org_id: str,
         record: Optional["Record"] = None,
-    ) -> None:
-        """Release the virtual record when the record was deleted while it was indexed."""
-        record_doc = await self.graph_provider.get_document(
-            record_id, CollectionNames.RECORDS.value
-        )
+    ) -> bool:
+        """Release the virtual record when the record was deleted while it was indexed. True when it was released.
+
+        A failed read raises: an outage is not a deletion, and going on would only meet the same outage at the next graph
+        step. The job fails as retryable and its retry checks again.
+        """
+        try:
+            record_doc = await self.graph_provider.get_document(
+                record_id, CollectionNames.RECORDS.value, raise_on_error=True
+            )
+        except Exception as e:
+            # An IndexingError is retried wherever this runs; some callers (the re-key move) sit outside index_documents' wrapper.
+            raise IndexingError(
+                "Could not read the record after its points were written", details={"record_id": record_id},
+            ) from e
         if record_doc is not None:
-            return
+            return False
 
         self.logger.info(
             f"Record {record_id} not found in org {org_id}; "
@@ -3153,6 +3170,7 @@ class VectorStore(Transformer):
         # record on another VRID is no reason to keep them; that kept them forever.
         await _require_lease("the release of an orphaned virtual record")
         await self._release_abandoned(org_id, virtual_record_id)
+        return True
 
     async def _release_abandoned(self, org_id: str, virtual_record_id: str) -> None:
         """Release a copy whose record is gone through the one release owner: points, stored content, then the mapping row."""
@@ -5006,10 +5024,8 @@ class VectorStore(Transformer):
             )
 
             with stage("vector.cleanup"):
-                await self._cleanup_orphaned_embeddings_if_needed(
-                    record_id, virtual_record_id, org_id, record
-                )
-                await self._resync_membership_after_write(virtual_record_id, record_id, coverage=coverage)
+                if not await self._cleanup_orphaned_embeddings_if_needed(record_id, virtual_record_id, org_id, record):
+                    await self._resync_membership_after_write(virtual_record_id, record_id, coverage=coverage, record_checked=True)
             return True
 
         except (IndexingError, VectorStoreError, DocumentProcessingError, EmbeddingError, NonRetryableError, RecordBusy):
