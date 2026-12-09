@@ -195,12 +195,13 @@ describe('closures kept beside the rows', () => {
     }
     expect((danas.labelHistory as Array<{ ver: string }>).some((e) => e.ver === first)).to.equal(false)
     const forCarol = await visibleRows(reader(CAROL), session, [carols], { member: true })
-    expect(forCarol.get(String(carols._id))?.verdict).to.equal('visible')
+    // By the closure's evidence, not only as her own: a closure lost would still show it to her, as the asker.
+    expect(forCarol.get(String(carols._id))).to.include({ verdict: 'visible', basis: 'label' })
     const forBob = await visibleRows(reader(BOB), session, [carols], { member: true })
     expect(forBob.get(String(carols._id))?.verdict).to.equal('hidden')
     // The walk finds the version gone, so hides the follow-up from Bob; Carol's own, it never hides from her.
     expect((await walk.visibleRows(reader(BOB), session, [carols], { member: true, deps: w.deps })).get(String(carols._id))?.verdict).to.equal('hidden')
-    expect((await walk.visibleRows(reader(CAROL), session, [carols], { member: true, deps: w.deps })).get(String(carols._id))?.verdict).to.equal('visible')
+    expect((await walk.visibleRows(reader(CAROL), session, [carols], { member: true, deps: w.deps })).get(String(carols._id))).to.include({ verdict: 'visible', basis: 'asker' })
   })
 
   it(`a closure past ${String(CLOSURE_IDS_MAX)} ids is not kept whole: what is built on it hides, but never from its asker`, async () => {

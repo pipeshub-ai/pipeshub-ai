@@ -275,7 +275,8 @@ export interface AgentExtension {
   /**
    * Before an agent is deleted, while it can still say who may use it: gets ready to keep some of its chats. Resolves to
    * what the delete calls once the agent is gone, which returns the ids of the agent's chats to keep; every other chat of
-   * the agent is deleted with it. When the delete fails, that is never called.
+   * the agent is deleted with it. When the delete fails, that is never called. When `deleting` rejects, or what it
+   * resolved to rejects, nothing is kept: every chat of the agent is deleted with it, as before any build kept one.
    */
   deleting(
     identity: CallerIdentity,

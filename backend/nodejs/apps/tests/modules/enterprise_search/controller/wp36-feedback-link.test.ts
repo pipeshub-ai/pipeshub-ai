@@ -57,14 +57,19 @@ function runs() {
   }
 }
 
-const request = (params: Record<string, string>, body: Record<string, unknown>, userId: unknown = OWNER): never =>
+const request = (
+  params: Record<string, string>,
+  body: Record<string, unknown>,
+  userId: unknown = OWNER,
+  requestId = 'req-wp36',
+): never =>
   ({
     headers: {},
     params,
     body,
     query: {},
     user: { userId, orgId: ORG, email: 'owner@example.com' },
-    context: { requestId: 'req-wp36' },
+    context: { requestId },
   }) as never
 
 /** As the route serves a rating: the conversation guard first, then the handler. */
@@ -112,10 +117,20 @@ describe('WP-36 G-15 feedback is linked to its run and agent version (FB)', () =
     const s = setup()
     const errors = sinon.spy(Logger.prototype, 'error')
     const warns = sinon.spy(Logger.prototype, 'warn')
-    const out = await call(controller.updateFeedbackWith(runs().port), request({ conversationId: s.chatId, messageId: String(oid()) }, { isHelpful: true }))
+    // This request's own log lines: the spies hear every request the worker serves meanwhile.
+    const requestId = `req-wp36-404-${String(oid())}`
+    const ours = (spy: sinon.SinonSpy): unknown[] =>
+      spy
+        .getCalls()
+        .filter((c) => (c.args[1] as { requestId?: unknown } | undefined)?.requestId === requestId)
+        .map((c) => c.args[0])
+    const out = await call(
+      controller.updateFeedbackWith(runs().port),
+      request({ conversationId: s.chatId, messageId: String(oid()) }, { isHelpful: true }, OWNER, requestId),
+    )
     expect((out.error as { statusCode?: number } | undefined)?.statusCode).to.equal(404)
-    expect(errors.getCalls().map((c) => c.args[0])).to.not.include('Error updating conversation feedback')
-    expect(warns.getCalls().map((c) => c.args[0])).to.include('Error updating conversation feedback')
+    expect(ours(errors)).to.not.include('Error updating conversation feedback')
+    expect(ours(warns)).to.include('Error updating conversation feedback')
   })
 
   it("FB-3: an agent's answer records the agent and the version it ran", async () => {
