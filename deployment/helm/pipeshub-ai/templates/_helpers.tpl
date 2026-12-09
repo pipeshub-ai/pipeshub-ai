@@ -1539,6 +1539,15 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ include "pipeshub-ai.hardened" . | quote }}
             - name: PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS
               value: {{ .Values.config.agentMaxTurnOutputChars | quote }}
+            {{- /* Only when set: an explicit empty value would mask the same variable from extraEnvFrom. */}}
+            {{- if .Values.config.agentMaxTurns }}
+            - name: PIPESHUB_AGENT_MAX_TURNS
+              value: {{ .Values.config.agentMaxTurns | quote }}
+            {{- end }}
+            {{- if .Values.config.agentMaxTurnsDeepResearch }}
+            - name: PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH
+              value: {{ .Values.config.agentMaxTurnsDeepResearch | quote }}
+            {{- end }}
             - name: HIGH_ACCURACY_MODE
               value: {{ .Values.config.highAccuracyMode | quote }}
             - name: DISTRIBUTED_INDEXING_CONCURRENCY

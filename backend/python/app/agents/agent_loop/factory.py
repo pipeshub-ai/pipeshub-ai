@@ -249,6 +249,7 @@ from app.services.featureflag.platform_settings import (
     is_skills_enabled,
 )
 from app.utils.citations import rewrite_request_refs
+from app.utils.env_utils import env_positive_int
 from app.utils.image_policy import resolve_image_policy
 from app.utils.logging_fields import log_event, log_once
 from app.utils.render_budget import fetch_result_cap
@@ -337,6 +338,20 @@ _SWITCHED_TOOL_NAMES: frozenset[str] = frozenset({SEARCH_BY_ENTITIES_TOOL_NAME, 
 _MAX_TURNS = 15
 # Deep research searches, reads and cross-checks before answering; its web budget bounds the cost.
 _DEEP_RESEARCH_MAX_TURNS = 30
+MAX_TURNS_ENV_VAR = "PIPESHUB_AGENT_MAX_TURNS"
+DEEP_RESEARCH_MAX_TURNS_ENV_VAR = "PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH"
+# Long tasks (a coding benchmark, a large migration) need more turns than a chat; the ceiling keeps a stray extra
+# digit from letting one request run, and bill, for thousands of model calls.
+_MAX_TURNS_CEILING = 200
+
+
+def _max_turns(deep_research: bool) -> int:  # noqa: FBT001
+    """The root agent's turn cap, read per request so an operator's change applies without a restart.
+    A value below 1 or not a number falls back to the default (logged once per process); one above the ceiling
+    is clamped. Classic chat only: a harness run keeps its policy's `budgets.maxTurns`."""
+    if deep_research:
+        return min(env_positive_int(DEEP_RESEARCH_MAX_TURNS_ENV_VAR, _DEEP_RESEARCH_MAX_TURNS, once=True), _MAX_TURNS_CEILING)
+    return min(env_positive_int(MAX_TURNS_ENV_VAR, _MAX_TURNS, once=True), _MAX_TURNS_CEILING)
 
 #: Traversal results L3 keeps past its turn window. A walk spans more turns
 #: than the window holds, and each hop is the address the next one needs —
@@ -743,7 +758,10 @@ class PipesHubAgentFactory:
             _mark("f:sandbox")
             skill_manager = await build_skill_manager(context, transport_registry)
             if skill_manager is not None:
-                register_skill_tools(tool_registry, skill_manager)
+                register_skill_tools(
+                    tool_registry, skill_manager, run_skill_files=context.skill_sandbox_files,
+                    code_execution=sandbox_manager is not None,
+                )
                 log_event(logger, "skills.enabled", level=logging.DEBUG, skills=catalog_size(skill_manager))
 
         _mark("f:sandbox+skills")
@@ -1098,7 +1116,7 @@ class PipesHubAgentFactory:
             pinned_toolsets=pinned_toolsets,
             model=ModelSpec(provider=_transport_provider(), model=model_name, context_window=configured_window),
             loop=loop,
-            max_turns=_DEEP_RESEARCH_MAX_TURNS if context.deep_research else _MAX_TURNS,
+            max_turns=_max_turns(context.deep_research),
         )
         # Let `hooks/citations.py` grant `dynamic_fetch_full_record` to this
         # spec too once any nested search populates it — see

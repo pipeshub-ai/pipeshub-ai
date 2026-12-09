@@ -233,6 +233,7 @@ if TYPE_CHECKING:
     from app.services.model_identity.forwarders.registry import ForwarderRegistry
     from app.services.model_identity.groups import GroupMembershipResolver
     from app.services.principal_lifecycle.org_purge import OrgPurgeExtension
+    from app.services.skills.binary_resources import SkillBinaryResourcePolicy
     from app.web.ports import WebAccessGate
     from harness_core.edition import HarnessEdition
     from harness_core.tools.registry import ToolRegistry
@@ -417,6 +418,17 @@ async def stop_sync_reaper(task) -> None:
 
 def sync_executor_enabled() -> bool:
     return False
+
+
+def extra_builtin_pack_roots() -> list[str]:
+    """Directories of built-in skill packs the edition adds to `builtin_packs/`. OSS: none."""
+    return []
+
+
+def skill_binary_resource_policy() -> "SkillBinaryResourcePolicy | None":
+    """Which binary files a skill may bundle (`app/services/skills/binary_resources.py`). OSS: none, so a skill's
+    files are text and an import skips binary ones."""
+    return None
 
 
 def connector_deleted_hook(app_container: Any) -> "Callable[[str, str], Awaitable[None]] | None":  # noqa: ANN401 - an untyped dependency-injection object

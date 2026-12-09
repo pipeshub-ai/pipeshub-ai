@@ -127,6 +127,7 @@ from app.services.vector_db.redis.utils import (
     within_values_count,
 )
 from app.services.vector_db.storage_layout import refuse_unsupported
+from app.utils.env_config import env_positive_int
 from app.utils.logger import create_logger
 from app.utils.loop_local import LoopLocal
 from redis.exceptions import ResponseError
@@ -225,6 +226,11 @@ _SCROLL_CURSORS_KEPT = 8
 
 # Fallback for when the service was built without a parsed config.
 _DEFAULT_MAX_CONCURRENT_SEARCHES = 8
+# Searches one event loop runs at once, across every request it serves (a process with
+# several loops runs this many on each). The per-request fan-out bound alone let N
+# concurrent chats run 8*N searches on the one shared Redis.
+_INFLIGHT_SEARCHES_ENV = "REDIS_VECTOR_MAX_INFLIGHT_SEARCHES"
+_DEFAULT_INFLIGHT_SEARCHES = 32
 
 # Minimum Redis version required for FT.HYBRID
 _MIN_REDIS_MAJOR = 8
@@ -283,6 +289,11 @@ class RedisVectorService(IVectorDBService):
         # (index, query) -> (position, cursor id) of the cursor the last past-the-window page left open
         self._scroll_cursors: dict[tuple[str, str], tuple[int, int]] = {}
         self._max_concurrent_searches: int = _DEFAULT_MAX_CONCURRENT_SEARCHES
+        self._inflight_searches = env_positive_int(_INFLIGHT_SEARCHES_ENV, _DEFAULT_INFLIGHT_SEARCHES)
+        # Per loop: an asyncio.Semaphore binds to the loop that first waits on it.
+        self._search_slots: LoopLocal[asyncio.Semaphore] = LoopLocal(
+            lambda: asyncio.Semaphore(self._inflight_searches)
+        )
 
     # ------------------------------------------------------------------
     # Factory
@@ -330,6 +341,11 @@ class RedisVectorService(IVectorDBService):
                         decode_responses=False,  # we handle bytes ourselves for vectors
                         socket_timeout_seconds=cfg.timeout,
                         socket_connect_timeout_seconds=cfg.timeout,
+                        # Queues for a connection, waiting as long as a command may take.
+                        # Room for every search slot and the writes and scrolls beside them.
+                        blocking=True,
+                        max_connections=max(100, 2 * self._inflight_searches),
+                        pool_timeout_seconds=cfg.timeout,
                     ),
                 )
             )
@@ -1484,9 +1500,10 @@ class RedisVectorService(IVectorDBService):
         # Bound the fan-out: one request per agent source means a wide query
         # would otherwise issue unbounded concurrent FT.HYBRID commands.
         semaphore = asyncio.Semaphore(self._max_concurrent_searches)
+        slots = self._search_slots.get()
 
         async def _bounded(req: HybridSearchRequest) -> list[SearchResult]:
-            async with semaphore:
+            async with semaphore, slots:
                 return await self._run_single_hybrid_query(idx, collection_name, req)
 
         return list(await asyncio.gather(*[_bounded(r) for r in requests]))
