@@ -249,6 +249,19 @@ async def test_off_for_everyone_holds_even_when_the_real_data_probe_fails() -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("include_pref", "expected"), [(True, frozenset()), (False, frozenset({"demo-1"}))])
+async def test_excluded_demo_skips_real_data_probe_when_preference_is_set(
+    include_pref: bool, expected: frozenset[str],
+) -> None:
+    graph = _graph([DEMO, JIRA])
+    graph.get_records_by_status = AsyncMock(side_effect=AssertionError("must not probe when preference is set"))
+    config = _config({"include": include_pref})
+
+    assert await excluded_demo_connector_ids(graph, config, "org", "u1") == expected
+    graph.get_records_by_status.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_an_unreadable_organization_setting_keeps_the_demo_out() -> None:
     config = _config({"include": True})
     real_get = config.get_config.side_effect

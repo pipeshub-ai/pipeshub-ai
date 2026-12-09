@@ -1603,3 +1603,44 @@ class TestIncompleteExactTextSearch:
             result = await execute_search(_state(retrieval), "p99 latency regression")
 
         assert "more records matched than are listed" in result
+
+    @pytest.mark.asyncio
+    @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
+    async def test_narrowing_incomplete_adds_warning_and_preserves_search_incomplete(self, mock_parse) -> None:
+        retrieval = AsyncMock()
+        retrieval.search_with_filters.return_value = {
+            **_found(),
+            "searchIncomplete": "1 of 2 parts of the search index could not be searched.",
+            "narrowingIncomplete": True,
+            "narrowingIncompleteReason": "cutoff",
+        }
+        with _RENDER_PATCHES[0], _RENDER_PATCHES[1], _RENDER_PATCHES[2], _RENDER_PATCHES[3], \
+                _RENDER_PATCHES[4], _RENDER_PATCHES[5], _RENDER_PATCHES[6], _RENDER_PATCHES[7], \
+                _RENDER_PATCHES[8], _RENDER_PATCHES[9], _RENDER_PATCHES[10]:
+            result = await execute_search(_state(retrieval), "p99 latency regression")
+
+        assert "1 of 2 parts of the search index could not be searched." in result
+        assert "Only part of the requested scope could be searched before the search cutoff" in result
+
+    @pytest.mark.asyncio
+    @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
+    async def test_per_source_narrowing_incomplete_surfaces_warning_and_keeps_hits(self, mock_parse) -> None:
+        retrieval = AsyncMock()
+        retrieval.search_with_filters.side_effect = [
+            {
+                **_found(),
+                "searchIncomplete": "1 of 2 parts of the search index could not be searched.",
+                "narrowingIncomplete": True,
+                "narrowingIncompleteReason": "cutoff",
+            },
+            _empty(),
+        ]
+        st = _state(retrieval)
+        st["filters"] = {"apps": ["app-1", "app-2"], "kb": []}
+        with _RENDER_PATCHES[0], _RENDER_PATCHES[1], _RENDER_PATCHES[2], _RENDER_PATCHES[3], \
+                _RENDER_PATCHES[4], _RENDER_PATCHES[5], _RENDER_PATCHES[6], _RENDER_PATCHES[7], \
+                _RENDER_PATCHES[8], _RENDER_PATCHES[9], _RENDER_PATCHES[10]:
+            result = await execute_search(st, "p99 latency regression", source_ids=["app-1", "app-2"])
+
+        assert "1 of 2 parts of the search index could not be searched." in result
+        assert "Only part of the requested scope could be searched before the search cutoff" in result

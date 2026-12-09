@@ -77,6 +77,23 @@ describe('access notice codes on a search that found nothing or could not check'
     expect(processed.details).toEqual({ accessNotices: [{ code: 'check_unavailable' }] });
     expect(processed.message).toBe('try later');
   });
+
+  it('a 404 preserves searchIncomplete alone or alongside accessNotices and reads as empty search', async () => {
+    const { isSearchNoAccessibleDocumentsNotFound } = await import('../api-error');
+    const note = 'Title matching could not finish in time; results may be incomplete.';
+
+    const alone = processError(httpError(404, { error: { message: 'none' }, searchIncomplete: note }));
+    expect(alone.details).toEqual({ searchIncomplete: note });
+    expect(isSearchNoAccessibleDocumentsNotFound(alone)).toBe(true);
+
+    const both = processError(httpError(404, { error: { message: 'none' }, accessNotices: notices, searchIncomplete: note }));
+    expect(both.details).toEqual({ accessNotices: notices, searchIncomplete: note });
+    expect(isSearchNoAccessibleDocumentsNotFound(both)).toBe(true);
+
+    const blank = processError(httpError(404, { error: { message: 'gone' }, searchIncomplete: '   ' }));
+    expect(blank.details).toBeUndefined();
+    expect(isSearchNoAccessibleDocumentsNotFound(blank)).toBe(false);
+  });
 });
 
 describe("the busy sentence in the reader's language", () => {

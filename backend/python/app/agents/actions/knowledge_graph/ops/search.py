@@ -527,7 +527,11 @@ async def _unindexed_title_matches(
 
 
 def _search_gap_notes(
-    *, failed_sources: int, search_incomplete: str | None, titles_failed: bool = False,
+    *,
+    failed_sources: int,
+    search_incomplete: str | None,
+    titles_failed: bool = False,
+    narrowing_incomplete: str | None = None,
 ) -> str:
     """Notes for a search that returned results but did not cover everything."""
     notes: list[str] = []
@@ -542,6 +546,16 @@ def _search_gap_notes(
         notes.append(
             f"Note: {search_incomplete} A document missing here may still exist; "
             "search again before saying it does not."
+        )
+    if narrowing_incomplete == "cutoff":
+        notes.append(
+            "Note: Only part of the requested scope could be searched before the search cutoff, "
+            "so results may be incomplete; search again before saying a document does not exist."
+        )
+    elif narrowing_incomplete:
+        notes.append(
+            "Note: The search narrowing was incomplete, so results may be incomplete; "
+            "search again before saying a document does not exist."
         )
     return "".join(f"{note}\n\n" for note in notes)
 
@@ -900,6 +914,16 @@ async def _execute_search(
                     "results": [],
                     "result_count": 0,
                 })
+            if narrowing_incomplete == "cutoff":
+                return json.dumps({
+                    "status": "error",
+                    "message": (
+                        "Only part of the requested scope could be searched before the search cutoff "
+                        "and it returned nothing, so this does not show the information is missing. Try again."
+                    ) + _outside_dates_text(),
+                    "results": [],
+                    "result_count": 0,
+                })
             message = "No results found"
             # The model picks sources by name, and a name rarely says what a
             # source holds, so an empty narrowed search says little about
@@ -945,7 +969,11 @@ async def _execute_search(
                 ).max_chars
                 head = (
                     preamble
-                    + _search_gap_notes(failed_sources=failed_sources, search_incomplete=search_incomplete)
+                    + _search_gap_notes(
+                        failed_sources=failed_sources,
+                        search_incomplete=search_incomplete,
+                        narrowing_incomplete=narrowing_incomplete,
+                    )
                     + "No content blocks matched, but "
                     + (f"{len(unindexed)} records match" if len(unindexed) != 1 else "1 record matches")
                     + " by name.\n\n"
@@ -1013,6 +1041,8 @@ async def _execute_search(
         failed_sources = 0
         # Set when a search that answered could not reach part of the index.
         search_incomplete: str | None = None
+        # Set when narrowing was incomplete ('cutoff' or 'coarser').
+        narrowing_incomplete: str | None = None
 
         async def _search_one(
             fg: dict[str, list[str]],
@@ -1062,11 +1092,22 @@ async def _execute_search(
             """
             failed = 0
             incomplete: str | None = None
+            narrowing_gap: str | None = None
+
+            def _record_narrowing(payload: dict[str, Any]) -> None:
+                nonlocal narrowing_gap
+                if payload.get("narrowingIncomplete"):
+                    reason = payload.get("narrowingIncompleteReason")
+                    if reason == "cutoff":
+                        narrowing_gap = "cutoff"
+                    elif narrowing_gap is None:
+                        narrowing_gap = str(reason) if isinstance(reason, str) and reason else "coarser"
 
             def _keep_gaps() -> None:
-                nonlocal failed_sources, search_incomplete
+                nonlocal failed_sources, search_incomplete, narrowing_incomplete
                 if record_gaps:
                     search_incomplete = incomplete
+                    narrowing_incomplete = narrowing_gap
                     if fan_out_sources:
                         failed_sources = failed
 
@@ -1116,6 +1157,7 @@ async def _execute_search(
                         continue
                     any_success = True
                     incomplete = incomplete or raw.get("searchIncomplete") or None
+                    _record_narrowing(raw)
                     per_source.append(CollectionResults(
                         collection_name=f"source-{len(per_source)}",
                         results=raw.get("searchResults", []),
@@ -1146,6 +1188,7 @@ async def _execute_search(
                     "message": results.get("message", "Retrieval service unavailable"),
                 })
             incomplete = results.get("searchIncomplete") or None
+            _record_narrowing(results)
             _keep_gaps()
             return results.get("searchResults", []), results.get("virtual_to_record_map", {}), None
 
@@ -1364,6 +1407,7 @@ async def _execute_search(
         entity_notes = _search_gap_notes(
             failed_sources=failed_sources, search_incomplete=search_incomplete,
             titles_failed=title_lookup_failed,
+            narrowing_incomplete=narrowing_incomplete,
         ) + _entity_notes(
             unknown_entity_ids=unknown_entity_ids,
             selection_named=selection_named,

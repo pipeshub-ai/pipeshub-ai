@@ -125,6 +125,17 @@ export function SearchResultsView() {
   const accessNotices = readAccessNotices(
     (searchResponseMeta?.searchResponse as { accessNotices?: unknown } | undefined)?.accessNotices
   );
+  const rawSearchIncomplete = (
+    searchResponseMeta?.searchResponse as { searchIncomplete?: unknown } | undefined
+  )?.searchIncomplete;
+  const searchIncomplete =
+    typeof rawSearchIncomplete === 'string' && rawSearchIncomplete.trim().length > 0
+      ? rawSearchIncomplete.trim()
+      : '';
+  const emptyStateMessage =
+    searchIncomplete && serverEmptyMessage.startsWith(searchIncomplete)
+      ? serverEmptyMessage.slice(searchIncomplete.length).trim()
+      : serverEmptyMessage;
   // "Nothing to search yet" is only true of a connector that has never finished a sync; a resync gets the banner and the usual no-match text.
   const syncing = accessNotices.find((n) => n.code === 'connector_syncing' && n.firstSync === true);
   const showsEmptyState =
@@ -277,6 +288,13 @@ export function SearchResultsView() {
             <SearchDegradedNote />
           )}
 
+        {!isSearching && !searchError && searchIncomplete && (
+          <Flex align="center" gap="1" role="status" style={{ marginBlock: 'var(--space-2)', color: 'var(--slate-11)' }}>
+            <MaterialIcon name="info" size={14} color="var(--slate-11)" />
+            <Text size="1">{searchIncomplete}</Text>
+          </Flex>
+        )}
+
         {!isSearching && !searchError && <LimitedSourcesNote />}
 
         {!isSearching && !searchError && (
@@ -321,7 +339,7 @@ export function SearchResultsView() {
             <Text size="2" style={{ color: 'var(--slate-11)' }}>
               {syncing
                 ? t(syncing.connectorName ? 'accessNotice.emptySyncing' : 'accessNotice.emptySyncing_unnamed', { name: syncing.connectorName })
-                : serverEmptyMessage || t('chat.noResultsFor', { query: searchQuery })}
+                : emptyStateMessage || t('chat.noResultsFor', { query: searchQuery })}
             </Text>
             {syncing ? <Text size="1" style={{ color: 'var(--slate-11)' }}>{t('accessNotice.noAccess.justGotAccess')}</Text> : null}
           </Flex>

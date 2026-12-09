@@ -944,6 +944,7 @@ class IdentityMixin(PgBase):
         rows = await run_with_read_timeout(
             self._id_rows("/* pipeshub:graph.get_user_apps */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = ANY($2::text[])", [org, gated], transaction, **rows_kw),
             rem,
+            detach=transaction is None,
         )
         return [_arango(_doc(r["doc"]), "apps") for r in rows]
 

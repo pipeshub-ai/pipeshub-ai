@@ -587,7 +587,7 @@ class PermissionsMixin(PgBase):
             return {"grantee_ids": list(dict.fromkeys(gate[0])), "gated_app_ids": list(dict.fromkeys(gate[1]))} if gate else {"grantee_ids": [], "gated_app_ids": []}
         rem = remaining_timeout(deadline)
         limit_kw = {"timeout_ms": _timeout_ms(rem)} if rem is not None else {}
-        return await run_with_read_timeout(self._q(go, transaction, **limit_kw), rem)
+        return await run_with_read_timeout(self._q(go, transaction, **limit_kw), rem, detach=transaction is None)
 
     async def get_accessible_containers(self, user_id: str, org_id: str, filters: dict[str, list[str]] | None = None,
                                         time_range: dict[str, int] | None = None, *, timeout: float | None = None) -> AccessibleContainers:
@@ -632,7 +632,8 @@ class PermissionsMixin(PgBase):
                       AND ($3::text[] IS NULL OR a.id = ANY($3::text[])) AND (NOT coalesce((a.doc->>'isHidden')::boolean, false) OR $3::text[] IS NOT NULL)""",
                                                          org, list(access["gated_app_ids"]), sorted(scope_set) if scope_set is not None else None), None, **limit_kw)
 
-            rows = await run_with_read_timeout(_fetch(), remaining_timeout(deadline))
+            rem = remaining_timeout(deadline)
+            rows = await run_with_read_timeout(_fetch(), rem)
             if isinstance(rows, AccessibleContainers):
                 return rows
         except Exception as exc:
@@ -1056,7 +1057,8 @@ class PermissionsMixin(PgBase):
                         out.setdefault(c["vrid"], c["id"])
                 return out
 
-            return await run_with_read_timeout(_resolve(), remaining_timeout(deadline))
+            rem = remaining_timeout(deadline)
+            return await run_with_read_timeout(_resolve(), rem)
         except Exception as e:
             if raise_on_error:
                 raise

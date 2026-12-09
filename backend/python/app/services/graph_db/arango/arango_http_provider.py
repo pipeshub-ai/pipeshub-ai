@@ -22319,6 +22319,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     **_kh_check_limits(rem),
                 ),
                 rem,
+                detach=transaction is None,
             )
         except Exception:
             raise
@@ -22432,6 +22433,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 **_kh_check_limits(rem),
             ),
             rem,
+            detach=transaction is None,
         )
         return [a for a in results or [] if a]
 
@@ -29668,7 +29670,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     **_kh_check_limits(remaining_timeout(deadline)),
                 ) or []
 
-            apps = await run_with_read_timeout(_fetch(), remaining_timeout(deadline))
+            rem = remaining_timeout(deadline)
+            apps = await run_with_read_timeout(_fetch(), rem)
             if isinstance(apps, AccessibleContainers):
                 return apps
         except Exception as exc:
@@ -30154,6 +30157,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 **limit_kw,
             ),
             rem,
+            detach=transaction is None,
         )
         return rows[0] if rows else None
 

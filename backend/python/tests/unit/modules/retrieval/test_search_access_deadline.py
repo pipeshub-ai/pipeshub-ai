@@ -889,11 +889,17 @@ async def test_end_turn_does_not_block_on_hung_optional_notice_lookup(
             assert not allow_cleanup.is_set()
         finally:
             allow_cleanup.set()
-            pending = [*list(mod._BACKGROUND_NOTICE_TASKS), *list(turn_memo._DETACHED_TURN_TASKS)]
+            pending = [
+                *list(mod._BACKGROUND_NOTICE_TASKS),
+                *list(turn_memo._DETACHED_TURN_TASKS),
+                *list(deadline_mod._DETACHED_TIMED_OUT_TASKS),
+            ]
             if pending:
                 await settle(asyncio.gather(*pending, return_exceptions=True))
+                await asyncio.sleep(0)
         assert mod._BACKGROUND_NOTICE_TASKS == set()
         assert turn_memo._DETACHED_TURN_TASKS == set()
+        assert deadline_mod._DETACHED_TIMED_OUT_TASKS == set()
 
 
 async def test_narrowing_later_chunks_and_fusion_get_fresh_access_budget(
@@ -2142,7 +2148,7 @@ async def test_slow_location_enrichment_does_not_delay_verified_hits(
         return_value=AccessibleContainers(app_ids=frozenset({"app1"}))
     )
     service.graph_provider.check_access = AsyncMock(
-        return_value=AccessCheck(records_by_vrid={"vr1": "r1"})
+        return_value=AccessCheck(records_by_vrid={"vr1": "rec1"})
     )
     service.graph_provider.get_records_by_record_ids = AsyncMock(
         return_value=[dict(_RECORD)]
@@ -2162,7 +2168,7 @@ async def test_slow_location_enrichment_does_not_delay_verified_hits(
         except asyncio.CancelledError:
             await allow_cleanup.wait()
             raise
-        return {"r1": "Drive -> Secret"}
+        return {"rec1": "Drive -> Secret"}
 
     try:
         with (
@@ -2180,4 +2186,87 @@ async def test_slow_location_enrichment_does_not_delay_verified_hits(
     assert started.is_set()
     assert res["status_code"] == 200
     assert len(res["searchResults"]) == 1
-    assert "location" not in res["searchResults"][0]["metadata"]
+    assert "location" not in res["virtual_to_record_map"]["vr1"]
+
+    # Control: when the resolver completes in time, the trail appears on virtual_to_record_map["vr1"].
+    with (
+        patch(
+            "app.agents.actions.knowledge_graph.location.resolve_ancestor_locations",
+            AsyncMock(return_value={"rec1": "Drive -> Eng"}),
+        ),
+        patch.object(mod, "connection_bound_scope", AsyncMock(return_value=None)),
+    ):
+        ok_res = await settle(_search(service))
+    assert ok_res["status_code"] == 200
+    assert ok_res["virtual_to_record_map"]["vr1"]["location"] == "Drive -> Eng"
+
+
+async def test_require_post_vector_access_exhausted_marks_issued_false(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.modules.retrieval import search_trace
+    from app.utils import request_deadline as deadline_mod
+
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "4.0")
+    now = [100.0]
+    fake_time = SimpleNamespace(monotonic=lambda: now[0], time=mod.time.time)
+    monkeypatch.setattr(mod, "time", fake_time)
+    monkeypatch.setattr(deadline_mod, "time", fake_time)
+
+    with search_trace.recording() as trace, deadline_mod.deadline_after(10.0), mod._access_budget_scope(fresh=True) as budget:
+        assert budget is not None
+        budget.post_vector_remaining = 0.0
+        with pytest.raises(PermissionVerificationUnavailableError):
+            mod._require_post_vector_access({"vr1"}, AsyncMock(), via="check", form="vrid")
+
+    assert len(trace.calls) == 1
+    assert len(trace.calls[0].checks) == 1
+    outcome = trace.calls[0].checks[0]
+    assert outcome.unavailable is True
+    assert outcome.issued is False
+
+
+async def test_narrowing_pass_remaining_leaves_response_reserve_before_request_deadline(
+    service: RetrievalService, mock_vector_db_service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.modules.retrieval.selection_scope import VectorNarrowing
+    from app.utils import request_deadline as deadline_mod
+
+    plan = VectorNarrowing(key="recordGroupIds", values=["v1", "v2"], chunks=[["c1"], ["c2"]])
+    service.graph_provider.get_accessible_containers = AsyncMock(
+        return_value=AccessibleContainers(app_ids=frozenset({"app1"}))
+    )
+    service.graph_provider.check_access = AsyncMock(
+        return_value=AccessCheck(records_by_vrid={"vr1": "rec1"})
+    )
+    service.graph_provider.get_records_by_record_ids = AsyncMock(return_value=[dict(_RECORD)])
+    mock_vector_db_service.query_nearest_points = AsyncMock(return_value=[[_point("vr1")]])
+
+    now = [100.0]
+    fake_time = SimpleNamespace(monotonic=lambda: now[0], time=mod.time.time)
+    monkeypatch.setattr(mod, "time", fake_time)
+    monkeypatch.setattr(deadline_mod, "time", fake_time)
+
+    seen_caps: list[float | None] = []
+    real_scope = mod._access_budget_scope
+
+    @contextlib.contextmanager
+    def record_cap(*, fresh: bool = False, cap_seconds: float | None = None) -> Iterator[object]:
+        if cap_seconds is not None:
+            seen_caps.append(cap_seconds)
+        with real_scope(fresh=fresh, cap_seconds=cap_seconds) as b:
+            yield b
+
+    with (
+        deadline_mod.deadline_after(20.0),
+        patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=plan)),
+        patch.object(mod, "_access_budget_scope", side_effect=record_cap),
+    ):
+        res = await settle(service.search_with_filters(
+            queries=["q"], user_id="u1", org_id="o1", filter_groups={"projectApps": ["app1"]},
+        ))
+
+    assert res["status_code"] == 200
+    assert seen_caps
+    # 20.0s request deadline (< 30s narrowing window) leaves min(_RESPONSE_RESERVE_SECONDS=1.0, 20.0 * 0.25=5.0) = 1.0s reserve -> 19.0s pass cap.
+    assert seen_caps[0] == pytest.approx(19.0)

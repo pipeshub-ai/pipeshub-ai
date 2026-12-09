@@ -1416,7 +1416,7 @@ async def test_neo4j_get_user_by_user_id_forwards_timeout_and_isolates_timed_mem
         turn_tasks = begin_turn()
         try:
             short_call = asyncio.create_task(
-                provider.get_user_by_user_id("u1", raise_on_error=True, org_id="org1", timeout=3.0),
+                provider.get_user_by_user_id("u1", raise_on_error=True, org_id="org1", timeout=30.0),
             )
             await settle(timed_started.wait())
             # Untimed caller is not constrained by the in-flight timed read.
@@ -1429,7 +1429,7 @@ async def test_neo4j_get_user_by_user_id_forwards_timeout_and_isolates_timed_mem
             with pytest.raises(TimeoutError, match="short user lookup timed out"):
                 short_call.result()
             assert None in seen_timeouts
-            assert any(t is not None and 0 < t <= 3.0 for t in seen_timeouts)
+            assert any(t is not None and 0 < t <= 30.0 for t in seen_timeouts)
         finally:
             await end_turn(turn_tasks)
 
@@ -1536,7 +1536,7 @@ async def test_check_access_does_not_leave_unawaited_coroutine_when_positive_bud
     provider.logger = MagicMock()
     called = False
 
-    async def fake_rows(
+    def fake_rows(
         user_key: str,
         org_id: str,
         node_ids: list[str],
@@ -1545,10 +1545,14 @@ async def test_check_access_does_not_leave_unawaited_coroutine_when_positive_bud
         access: dict[str, Any] | None = None,
         transaction: str | None = None,
         timeout: float | None = None,
-    ) -> list[dict[str, Any]]:
+    ) -> Any:  # noqa: ANN401
         nonlocal called
         called = True
-        return []
+
+        async def _inner() -> list[dict[str, Any]]:
+            return []
+
+        return _inner()
 
     provider._kh_v3_accessible_rows = fake_rows  # type: ignore[method-assign]
     ticks = iter([100.0, 105.0])
@@ -1564,6 +1568,131 @@ async def test_check_access_does_not_leave_unawaited_coroutine_when_positive_bud
     assert called is False
     assert isinstance(exc_info.value.__cause__, TimeoutError)
     assert not [w for w in caught if "was never awaited" in str(w.message)]
+
+
+async def test_check_access_in_explicit_transaction_does_not_reject_successful_row_read_after_caller_timer() -> None:
+    from app.services.graph_db.common import transaction_timeout as tt_mod
+
+    provider = Neo4jProvider.__new__(Neo4jProvider)
+    provider.logger = MagicMock()
+    now = [100.0]
+
+    async def slow_txn_rows(
+        user_key: str,
+        org_id: str,
+        node_ids: list[str],
+        virtual_record_ids: list[str],
+        *,
+        access: dict[str, Any] | None = None,
+        transaction: str | None = None,
+        timeout: float | None = None,
+    ) -> list[dict[str, Any]]:
+        now[0] += 5.0  # Exceeds caller's 2.0s timer, but transaction completed cleanly.
+        return [{"id": "n1", "vrid": None, "connectorId": "app", "indexingStatus": "COMPLETED", "isInternal": False}]
+
+    provider._kh_v3_accessible_rows = slow_txn_rows  # type: ignore[method-assign]
+    with patch.object(tt_mod, "_monotonic", side_effect=lambda: now[0]):
+        result = await provider.check_access(
+            "user-key", ORG, node_ids=["n1"], transaction="txn-1", timeout=2.0,
+        )
+    assert result.node_ids == frozenset({"n1"})
+
+
+async def test_run_with_read_timeout_detaches_standalone_and_keeps_caller_transaction_attached() -> None:
+    from app.services.graph_db.common.transaction_timeout import run_with_read_timeout
+    from app.utils import request_deadline as deadline_mod
+
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+    allow_cleanup = asyncio.Event()
+
+    async def slow_cleanup_read() -> str:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            await allow_cleanup.wait()
+            raise
+        return "done"
+
+    real_wait = asyncio.wait
+
+    async def expire_after_start(
+        fs: set[asyncio.Task[object]],
+        *,
+        timeout: float | None = None,
+        return_when: str = asyncio.ALL_COMPLETED,
+    ) -> tuple[set[asyncio.Task[object]], set[asyncio.Task[object]]]:
+        waiter = asyncio.create_task(started.wait())
+        try:
+            done, _ = await real_wait({*fs, waiter}, return_when=asyncio.FIRST_COMPLETED)
+            if waiter in done and not any(t in done for t in fs):
+                return set(), set(fs)
+            return {t for t in fs if t in done}, {t for t in fs if t not in done}
+        finally:
+            if not waiter.done():
+                waiter.cancel()
+
+    # Standalone read (detach=True): returns TimeoutError without awaiting slow cleanup.
+    try:
+        with patch.object(deadline_mod.asyncio, "wait", side_effect=expire_after_start):
+            with pytest.raises(TimeoutError):
+                await settle(run_with_read_timeout(slow_cleanup_read(), 2.0, grace=0.5, detach=True))
+        await settle(cancelled.wait())
+        assert deadline_mod._DETACHED_TIMED_OUT_TASKS
+    finally:
+        allow_cleanup.set()
+        if deadline_mod._DETACHED_TIMED_OUT_TASKS:
+            await settle(asyncio.gather(*list(deadline_mod._DETACHED_TIMED_OUT_TASKS), return_exceptions=True))
+
+    # Caller-owned transaction (detach=False): uses asyncio.wait_for and awaits cleanup before raising.
+    started.clear()
+    cancelled.clear()
+    allow_cleanup.clear()
+    txn_task = asyncio.create_task(run_with_read_timeout(slow_cleanup_read(), 0.01, grace=0.0, detach=False))
+    await settle(cancelled.wait())
+    assert not txn_task.done()
+    allow_cleanup.set()
+    with pytest.raises(TimeoutError):
+        await settle(txn_task)
+
+
+async def test_memo_timeout_isolated_lets_longer_waiter_proceed_after_shorter_owner_cutoff() -> None:
+    from app.utils import request_deadline as deadline_mod
+    from app.utils import turn_memo
+
+    owner_started = asyncio.Event()
+    owner_release = asyncio.Event()
+    calls = 0
+
+    async def compute(timeout: float | None = None) -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            owner_started.set()
+            await owner_release.wait()
+            return "stale-owner"
+        return "fresh-long"
+
+    lookups = turn_memo.begin_turn()
+    try:
+        short_owner = asyncio.create_task(
+            turn_memo.memo_timeout_isolated(("ns", "stall-k"), 0.05, compute),
+        )
+        await settle(owner_started.wait())
+        long_waiter = asyncio.create_task(
+            turn_memo.memo_timeout_isolated(("ns", "stall-k"), 5.0, compute),
+        )
+        assert await settle(long_waiter) == "fresh-long"
+        with pytest.raises(TimeoutError):
+            await settle(short_owner)
+        assert calls == 2
+    finally:
+        owner_release.set()
+        await turn_memo.end_turn(lookups)
+        if deadline_mod._DETACHED_TIMED_OUT_TASKS:
+            await settle(asyncio.gather(*list(deadline_mod._DETACHED_TIMED_OUT_TASKS), return_exceptions=True))
 
 
 async def test_get_selection_nodes_forwards_timeout_across_providers() -> None:

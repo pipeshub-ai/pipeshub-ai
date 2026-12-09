@@ -24,6 +24,7 @@ from app.core.org_context import spawn_in_request
 from app.services.graph_db.common.transaction_timeout import (
     is_neo4j_transaction_timeout,
 )
+from app.utils.request_deadline import await_bounded
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -173,12 +174,15 @@ async def memo_timeout_isolated(
 
             async def _run(deadline_at: float | None = my_deadline) -> Any:  # noqa: ANN401
                 if deadline_at is None:
-                    limit: float | None = None
-                else:
-                    limit = deadline_at - time.monotonic()
-                    if limit <= 0.0:
-                        raise TimeoutError("Memoized read timeout exhausted")
-                return await _call_compute(compute, limit)
+                    return await _call_compute(compute, None)
+                limit = deadline_at - time.monotonic()
+                if limit <= 0.0:
+                    raise TimeoutError("Memoized read timeout exhausted")
+                return await await_bounded(
+                    _call_compute(compute, limit),
+                    limit,
+                    timeout_message="Memoized read timeout exhausted",
+                )
 
             task = spawn_in_request(_run())
             _TASK_DEADLINES[task] = my_deadline
@@ -197,20 +201,33 @@ async def memo_timeout_isolated(
             task.add_done_callback(_on_done)
 
         owner_deadline = _TASK_DEADLINES.get(task)
+        has_longer_budget = (
+            not started_by_me
+            and owner_deadline is not None
+            and (my_deadline is None or my_deadline > owner_deadline)
+        )
         try:
-            if my_deadline is None:
+            if my_deadline is not None:
+                own_left = my_deadline - time.monotonic()
+                if own_left <= 0.0:
+                    raise TimeoutError("Memoized read timeout exhausted")
+            else:
+                own_left = None
+            if has_longer_budget:
+                owner_left = owner_deadline - time.monotonic()
+                if owner_left <= 0.0:
+                    if cache.get(inflight_key) is task:
+                        del cache[inflight_key]
+                    continue
+                wait_s = owner_left if own_left is None else min(own_left, owner_left)
+                return await asyncio.wait_for(_shield(task), timeout=wait_s)
+            if own_left is None:
                 return await _shield(task)
-            wait_left = my_deadline - time.monotonic()
-            if wait_left <= 0.0:
-                raise TimeoutError("Memoized read timeout exhausted")
-            return await asyncio.wait_for(_shield(task), timeout=wait_left)
+            return await asyncio.wait_for(_shield(task), timeout=own_left)
         except Exception as exc:
             if (
-                not started_by_me
+                has_longer_budget
                 and _is_timeout_failure(exc)
-                and task.done()
-                and owner_deadline is not None
-                and (my_deadline is None or my_deadline > owner_deadline)
                 and (my_deadline is None or my_deadline > time.monotonic())
             ):
                 if cache.get(inflight_key) is task:

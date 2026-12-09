@@ -101,6 +101,40 @@ describe('search response meta', () => {
     expect(queryByRole('status')).toBeNull();
   });
 
+  it('renders searchIncomplete for both 200 results and 404 empty search responses', () => {
+    const note = 'Title matching could not finish in time; results may be incomplete.';
+
+    useChatStore.setState({
+      searchQuery: 'q',
+      searchError: null,
+      searchResults: [{ metadata: { recordId: 'r1' }, block_index: 0 } as never],
+      searchResponseMeta: {
+        searchId: 's',
+        searchResponse: { searchResults: [], searchIncomplete: note },
+      },
+      isSearching: false,
+    });
+
+    const okView = render(<Theme><SearchResultsView /></Theme>);
+    expect(okView.getByRole('status').textContent).toContain(note);
+    cleanup();
+
+    useChatStore.setState({
+      searchQuery: 'q',
+      searchError: null,
+      searchResults: [],
+      searchResponseMeta: {
+        message: `${note} No documents are available`,
+        searchResponse: { searchResults: [], searchIncomplete: note },
+      },
+      isSearching: false,
+    });
+
+    const emptyView = render(<Theme><SearchResultsView /></Theme>);
+    expect(emptyView.getByRole('status').textContent).toContain(note);
+    expect(emptyView.getByText('No documents are available')).toBeTruthy();
+  });
+
   it('lists name-only matches instead of the empty state', () => {
     useChatStore.setState({
       searchQuery: 'q',

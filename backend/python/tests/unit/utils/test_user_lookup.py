@@ -574,3 +574,58 @@ def test_raise_if_unavailable_is_a_503_to_retry_for_an_outage_and_returns_for_a_
     assert (refused.value.status_code, refused.value.detail, refused.value.headers) == (503, DATABASE_UNREACHABLE, {"Retry-After": "5"})
     assert refused.value.__cause__ is lost
     assert raise_if_unavailable(TypeError("bug")) is None
+
+
+@pytest.mark.asyncio
+async def test_get_caller_user_ensure_timeout_detaches_slow_cleanup() -> None:
+    import asyncio
+
+    from app.utils import request_deadline as deadline_mod
+    from tests.support.settle import settle
+
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+    allow_cleanup = asyncio.Event()
+
+    async def slow_cleanup_ensure(org_id: str, user_id: str, *, timeout: float | None = None) -> bool:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            await allow_cleanup.wait()
+            raise
+        return True
+
+    graph = AsyncMock()
+    graph.get_user_by_user_id = AsyncMock(return_value=None)
+    real_wait = asyncio.wait
+
+    async def expire_ensure_after_start(
+        fs: set[asyncio.Task[object]],
+        *,
+        timeout: float | None = None,
+        return_when: str = asyncio.ALL_COMPLETED,
+    ) -> tuple[set[asyncio.Task[object]], set[asyncio.Task[object]]]:
+        waiter = asyncio.create_task(started.wait())
+        try:
+            done, _ = await real_wait({*fs, waiter}, return_when=asyncio.FIRST_COMPLETED)
+            if waiter in done and not any(t in done for t in fs):
+                return set(), set(fs)
+            return {t for t in fs if t in done}, {t for t in fs if t not in done}
+        finally:
+            if not waiter.done():
+                waiter.cancel()
+
+    user_lookup._ensurer["caller_node"] = slow_cleanup_ensure
+    try:
+        with _as("u1", "org-1"), patch.object(deadline_mod.asyncio, "wait", side_effect=expire_ensure_after_start):
+            with pytest.raises(TimeoutError):
+                await settle(get_caller_user(graph, "u1", org_id="org-1", timeout=2.0))
+        await settle(cancelled.wait())
+        assert deadline_mod._DETACHED_TIMED_OUT_TASKS
+    finally:
+        user_lookup._ensurer.pop("caller_node", None)
+        allow_cleanup.set()
+        if deadline_mod._DETACHED_TIMED_OUT_TASKS:
+            await settle(asyncio.gather(*list(deadline_mod._DETACHED_TIMED_OUT_TASKS), return_exceptions=True))

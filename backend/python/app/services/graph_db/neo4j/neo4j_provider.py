@@ -10401,7 +10401,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     bounds=await self._walk_bounds() if seeds else self._enumeration_bounds,
                 )
 
-            found = await run_with_read_timeout(_collect(), remaining_timeout(deadline))
+            rem = remaining_timeout(deadline)
+            found = await run_with_read_timeout(_collect(), rem)
 
             # Execute query
             if with_dates:
@@ -11250,7 +11251,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     **({"timeout": remaining_timeout(deadline)} if deadline is not None else {}),
                 )
 
-            apps = await run_with_read_timeout(_fetch(), remaining_timeout(deadline))
+            rem = remaining_timeout(deadline)
+            apps = await run_with_read_timeout(_fetch(), rem)
             if isinstance(apps, AccessibleContainers):
                 return apps
         except Exception as exc:
@@ -23059,6 +23061,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 **limit_kw,
             ),
             rem,
+            detach=transaction is None,
         )
         return [
             self._neo4j_to_arango_node(dict(r["app"]), CollectionNames.APPS.value)
@@ -23105,6 +23108,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     txn_id=transaction, plain=True, **limit_kw,
                 ),
                 rem,
+                detach=transaction is None,
             )
         except Exception:
             raise
@@ -23208,6 +23212,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     **limit_kw,
                 ),
                 timeout,
+                detach=transaction is None,
             )
         except Exception:
             raise
@@ -23570,7 +23575,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 query, parameters=parameters, txn_id=txn_id, plain=True,
                 **({"timeout": timeout} if timeout is not None else {}),
             )
-            return await run_with_read_timeout(coro, timeout)
+            return await run_with_read_timeout(coro, timeout, detach=False)
         if self._kh_time_left(None) == 0:
             raise KnowledgeHubListingBusy(timed_out=True)
         await self._kh_server_restarted(remaining_timeout(call_deadline))
@@ -23587,7 +23592,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if call_deadline is not None
             else time.monotonic() + self._KH_PLAN_WAIT_S
         )
-        waited_on_plan = False
         # shortcut: a text is trusted as planned until the server restarts (`_kh_server_restarted`); a plan Neo4j evicts
         # from a running server is planned again by every request at once (bounded by the query timeout).
         text = self._kh_text(query)
@@ -23605,10 +23609,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     planning[key] = task
                     task.add_done_callback(lambda t, key=key: self._kh_planned(key, t))
                     return await self._kh_timed(self._kh_until_deadline(asyncio.shield(task)))
-                stmt_limit = remaining_timeout(call_deadline) if waited_on_plan else timeout
+                stmt_limit = remaining_timeout(call_deadline)
+                server_timeout = self._kh_time_left(stmt_limit)
                 task = spawn_in_request(
-                    self.client.execute_query(
-                        text, parameters=parameters, plain=True, timeout=self._kh_time_left(stmt_limit),
+                    run_with_read_timeout(
+                        self.client.execute_query(
+                            text, parameters=parameters, plain=True, timeout=server_timeout,
+                        ),
+                        server_timeout,
                     ),
                     name="kh-plan",
                 )
@@ -23623,9 +23631,21 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     if call_deadline is not None
                     else max(plan_deadline - time.monotonic(), 0)
                 )
-                waited_on_plan = True
                 await asyncio.wait_for(asyncio.shield(task), self._kh_time_left(wait_s))
             except TimeoutError as exc:
+                # If a timed planner task itself expired while this waiter still has budget, retry planning.
+                planner_timed_out = (
+                    task.done()
+                    and not task.cancelled()
+                    and isinstance(task.exception(), TimeoutError)
+                )
+                waiter_has_time = (
+                    call_deadline > time.monotonic()
+                    if call_deadline is not None
+                    else plan_deadline > time.monotonic() and self._kh_time_left(None) != 0
+                )
+                if planner_timed_out and waiter_has_time:
+                    continue
                 raise KnowledgeHubListingBusy(
                     timed_out=call_deadline is not None or self._kh_time_left(None) == 0,
                 ) from exc
@@ -23635,7 +23655,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         # The client may wait for a pooled connection and retry a lost one with the limit it was given: the request is
         # answered at its deadline whichever it is doing, and a statement already sent ends at that limit on the server.
         if call_deadline is not None:
-            rem = remaining_timeout(call_deadline) if waited_on_plan else timeout
+            rem = remaining_timeout(call_deadline)
             return await self._kh_timed(self._kh_until_deadline(
                 run_with_read_timeout(
                     self.client.execute_query(

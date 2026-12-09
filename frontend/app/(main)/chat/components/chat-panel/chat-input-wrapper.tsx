@@ -125,11 +125,18 @@ export function ChatInputWrapper() {
     } catch (error: unknown) {
       if (isRequestCancelledError(error) || isStale()) return;
       if (isSearchNoAccessibleDocumentsNotFound(error)) {
+        const errorDetails = (error as { details?: { accessNotices?: unknown; searchIncomplete?: unknown } }).details;
         // Keep the server's reason ("No documents are available…") for the empty state.
         store.setSearchResults([], null, query, {
           message: (error as Error).message,
-          // Codes say whether "nothing" is because a source is still syncing.
-          searchResponse: { searchResults: [], accessNotices: (error as { details?: { accessNotices?: unknown } }).details?.accessNotices },
+          // Codes say whether "nothing" is because a source is still syncing; searchIncomplete notes partial coverage.
+          searchResponse: {
+            searchResults: [],
+            accessNotices: errorDetails?.accessNotices,
+            ...(typeof errorDetails?.searchIncomplete === 'string' && errorDetails.searchIncomplete.trim().length > 0
+              ? { searchIncomplete: errorDetails.searchIncomplete.trim() }
+              : {}),
+          },
         });
         return;
       }

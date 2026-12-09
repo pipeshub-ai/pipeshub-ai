@@ -8881,9 +8881,14 @@ class IGraphDBProvider(ABC):
             else:
                 rows = await rows_coro
             # Inside the same guard: an edition's ancestor read that fails is a check that could not answer.
-            anc_rem = remaining_timeout(deadline)
-            anc_coro = with_ancestors(self, org_id, rows, scopes)
-            rows = await asyncio.wait_for(anc_coro, timeout=anc_rem) if anc_rem is not None else await anc_coro
+            # Inside an explicit transaction the transaction's own limit applies, so do not reject a
+            # successful row read against the caller's timer (including when no ancestor scope is needed).
+            if use_client_wait:
+                anc_rem = remaining_timeout(deadline)
+                anc_coro = with_ancestors(self, org_id, rows, scopes)
+                rows = await asyncio.wait_for(anc_coro, timeout=anc_rem)
+            else:
+                rows = await with_ancestors(self, org_id, rows, scopes)
         except NotImplementedError:
             raise
         except Exception as exc:

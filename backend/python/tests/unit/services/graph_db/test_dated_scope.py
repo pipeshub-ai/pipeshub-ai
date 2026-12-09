@@ -414,16 +414,23 @@ async def test_shared_walk_ignores_first_search_private_timeout_and_bounds_each_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("make_err", "expected_class", "expected_level"), [
+    # Uses shared graph_read_errors sentinels (host, Cypher query, graph key, record content).
+    *__import__("tests.support.graph_read_errors", fromlist=["CASES"]).CASES,
+])
 async def test_read_within_soft_failure_logs_without_cache_key_or_error_text(
     caplog: pytest.LogCaptureFixture,
+    make_err,
+    expected_class: str,
+    expected_level: int,
 ) -> None:
+    from tests.support import graph_read_errors
     from tests.support.log_capture import assert_text_free, failure_line
 
     secret_key = ("connector", "alice@example.com", "org-secret-1", "conn-secret", ())
-    secret_msg = "driver-secret-body-token-999"
 
     async def failing_walk() -> list[DatedRow]:
-        raise RuntimeError(secret_msg)
+        raise make_err()
 
     logger = logging.getLogger("test.dated_scope.soft_fail")
     with caplog.at_level(logging.DEBUG, logger=logger.name), shared_dated_scope(SPAN) as scope:
@@ -432,5 +439,11 @@ async def test_read_within_soft_failure_logs_without_cache_key_or_error_text(
         )
 
     assert got == {}
-    failure_line(caplog.records, "graph.provider.failed", "internal", logging.ERROR, secret_msg)
-    assert_text_free(caplog.records, secret_msg, "alice@example.com", "org-secret-1", "conn-secret")
+    failure_line(caplog.records, "graph.provider.failed", expected_class, expected_level, *graph_read_errors.SENTINELS)
+    assert_text_free(
+        caplog.records,
+        *graph_read_errors.SENTINELS,
+        "alice@example.com",
+        "org-secret-1",
+        "conn-secret",
+    )

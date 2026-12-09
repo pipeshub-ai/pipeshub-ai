@@ -6998,9 +6998,10 @@ components:
         searchIncomplete:
           type: string
           description: |
-            Present only on a `404` search error when optional lookup work (such as
-            unindexed title matching) could not finish, so the caller knows the
-            absence of matches may be incomplete.
+            Present only on a `404` search error when part of the search index could not be
+            searched (even when title matching finishes) or optional lookup work (such as
+            unindexed title matching) could not finish, so the caller knows the absence of
+            matches may be incomplete.
         error:
           type: object
           additionalProperties: false
@@ -18189,6 +18190,19 @@ components:
             by-name title matching did not finish, so the results may miss documents: for
             example `1 of 3 parts of the search index could not be searched, so this search
             may have missed documents.`
+        narrowingIncomplete:
+          type: boolean
+          description: |
+            Present (`true`) only when a narrowed search could not complete every chunk/fusion
+            pass within its deadline or had to fall back to a coarser narrowing, so results
+            may be incomplete.
+        narrowingIncompleteReason:
+          type: string
+          enum: [cutoff, coarser]
+          description: |
+            Cause of `narrowingIncomplete`: `cutoff` when the narrowing search stopped at a
+            deadline before covering the full scope or fusing chunks, or `coarser` when the
+            edition built a coarser narrowing.
     AccessNotices:
       type: array
       description: |

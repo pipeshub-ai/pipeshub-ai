@@ -10,6 +10,8 @@ from contextvars import ContextVar
 from time import monotonic as _monotonic
 from typing import TYPE_CHECKING, TypeVar
 
+from app.utils.request_deadline import await_bounded
+
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Iterable, Iterator
 
@@ -78,11 +80,21 @@ async def run_with_read_timeout(
     timeout: float | None,
     *,
     grace: float = READ_CLIENT_GRACE_SECONDS,
+    detach: bool = True,
 ) -> _T:
-    """Await ``coro`` bounded client-side by ``timeout + grace`` when ``timeout`` is set."""
+    """Await ``coro`` bounded client-side by ``timeout + grace`` when ``timeout`` is set.
+
+    When ``detach`` is True (reads that own their database unit), cancellation
+    cleanup is tracked in the background so returning at the client cutoff does
+    not block on rollback or pool release. Callers running inside an explicit
+    caller-owned transaction pass ``detach=False``.
+    """
     if timeout is None:
         return await coro
-    return await asyncio.wait_for(coro, timeout=max(0.0, timeout) + grace)
+    limit = max(0.0, timeout) + grace
+    if detach:
+        return await await_bounded(coro, limit, timeout_message="Graph read timed out")
+    return await asyncio.wait_for(coro, timeout=limit)
 
 
 def accepts_timeout(fn: object) -> bool:

@@ -69,9 +69,13 @@ _SEARCH_FAILED_STATUSES = frozenset({
 })
 # The raised exception's text describes our infrastructure, not the search.
 _SEARCH_RAISED_NOTICE = "The search could not run."
-# Explicit notice when a narrowed search did not cover every part of the scope.
+# Explicit notice when a narrowed search ran with coarser narrowing (results may be incomplete).
 _NARROWING_INCOMPLETE_NOTICE = (
-    "Only part of the requested scope could be searched, so results may be incomplete."
+    "The search narrowing was incomplete, so results may be incomplete."
+)
+# Explicit notice when a chunked narrowing search hit its deadline cutoff before covering the full scope.
+_NARROWING_CUTOFF_NOTICE = (
+    "Only part of the requested scope could be searched before the search cutoff, so results may be incomplete."
 )
 
 
@@ -205,7 +209,15 @@ async def prefetch_retrieval(
             error_message=message,
             filter_notice=message,
         )
-    narrowing_notice = _NARROWING_INCOMPLETE_NOTICE if result.get("narrowingIncomplete") else None
+    narrowing_notice = (
+        (
+            _NARROWING_CUTOFF_NOTICE
+            if result.get("narrowingIncompleteReason") == "cutoff"
+            else _NARROWING_INCOMPLETE_NOTICE
+        )
+        if result.get("narrowingIncomplete")
+        else None
+    )
     if status_code in _RETRIEVAL_ERROR_STATUS_CODES:
         message = result.get("message", "Search failed")
         return PrefetchResult(

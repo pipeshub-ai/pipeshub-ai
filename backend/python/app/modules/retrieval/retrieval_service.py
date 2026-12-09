@@ -402,7 +402,9 @@ def _require_post_vector_access(
     if limit <= 0.0:
         _mark_access_budget_timed_out()
         if asked:
-            search_trace.note_access_check(asked, (), unavailable=True, via=via, form=form, nodes=nodes)
+            search_trace.note_access_check(
+                asked, (), unavailable=True, via=via, form=form, nodes=nodes, issued=False,
+            )
         raise PermissionVerificationUnavailableError("Permission verification budget exhausted")
     provider_kw = {"timeout": limit} if accepts_timeout(target) else {}
     return provider_kw, {"timeout": limit}
@@ -1285,7 +1287,7 @@ class RetrievalService:
                 # The first chunk did not finish inside the deadline: the search was cut, not empty, and the answer says so.
                 return {**self._create_empty_response(
                     "The search did not finish in time. Please try again.", Status.EMPTY_RESPONSE,
-                ), "narrowingIncomplete": True}
+                ), "narrowingIncomplete": True, "narrowingIncompleteReason": "cutoff"}
         else:
             first = first_run.result()
         plan = sink.get("narrowing")
@@ -1295,7 +1297,9 @@ class RetrievalService:
         def _pass_remaining() -> float:
             left = deadline - time.monotonic()
             if (req_left := seconds_left()) is not None:
-                left = min(left, req_left)
+                # Leave a small reserve before the request deadline so verified hits can be merged and returned.
+                reserve = min(_RESPONSE_RESERVE_SECONDS, max(0.0, req_left) * 0.25)
+                left = min(left, max(0.0, req_left - reserve))
             return left
 
         def _has_verified_hits(responses: list[dict[str, Any]]) -> bool:
@@ -1364,20 +1368,20 @@ class RetrievalService:
         # fused over all of them in one query (the one-query answer).
         remaining = _pass_remaining()
         if remaining <= 0:
-            return _finish_narrowing({**merged, "narrowingIncomplete": True})
+            return _finish_narrowing({**merged, "narrowingIncomplete": True, "narrowingIncompleteReason": "cutoff"})
         try:
             final, final_timed_out = await _run_pass(
                 dataclasses.replace(plan, key="virtualRecordId", values=candidates, chunks=[], alternatives=[]),
                 remaining,
             )
         except TimeoutError:
-            return _finish_narrowing({**merged, "narrowingIncomplete": True})
+            return _finish_narrowing({**merged, "narrowingIncomplete": True, "narrowingIncompleteReason": "cutoff"})
         if (
             final.get("status") == Status.PERMISSION_CHECK_UNAVAILABLE.value
             and final_timed_out
             and _has_verified_hits([merged])
         ):
-            return _finish_narrowing({**merged, "narrowingIncomplete": True})
+            return _finish_narrowing({**merged, "narrowingIncomplete": True, "narrowingIncompleteReason": "cutoff"})
         if final.get("status") != Status.SUCCESS.value:
             selected = join_flags(merged, final) if final.get("status") in (Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value) else final
             return _finish_narrowing(selected)
@@ -1597,6 +1601,7 @@ class RetrievalService:
                     response["searchDegraded"] = True
                 if plan.narrowing_incomplete:
                     response["narrowingIncomplete"] = True
+                    response["narrowingIncompleteReason"] = "coarser"
                 # Nothing found: a syncing connector is now worth saying, whatever its history.
                 return await _with_optional_notices(response, target_plan=plan, is_empty=True)
 
@@ -2317,6 +2322,7 @@ class RetrievalService:
                     response_data["searchDegraded"] = True
                 if plan.narrowing_incomplete:
                     response_data["narrowingIncomplete"] = True
+                    response_data["narrowingIncompleteReason"] = "coarser"
                 # Add KB filtering info to response if KB filtering was applied
                 if kb_ids:
                     response_data["appliedFilters"] = {

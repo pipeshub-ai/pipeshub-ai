@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -117,7 +116,11 @@ async def get_caller_user(
             if accepts_timeout(ensure)
             else ensure(ctx.org_id, user_id)
         )
-        await asyncio.wait_for(ensure_coro, timeout=rem)
+        await await_bounded(
+            ensure_coro,
+            rem,
+            timeout_message="Caller user ensure timed out",
+        )
     else:
         await ensure(ctx.org_id, user_id)
     return await _read_user()

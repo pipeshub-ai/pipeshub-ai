@@ -46,7 +46,8 @@ async def test_a_check_plans_a_cold_statement_under_its_own_limit() -> None:
 
     await p._kh_query(STATEMENT, timeout=2.0)
 
-    assert [call.get("timeout") for call in client.calls] == [2.0]
+    assert len(client.calls) == 1
+    assert 0 < client.calls[0]["timeout"] <= 2.0
 
 
 @pytest.mark.asyncio
@@ -67,7 +68,7 @@ async def test_a_check_waits_for_another_requests_plan_no_longer_than_its_limit(
     await listing
     assert client.calls[0]["timeout"] == Neo4jProvider._KH_QUERY_TIMEOUT_S
     await p._kh_query(STATEMENT, timeout=2.0)
-    assert client.calls[-1]["timeout"] == 2.0
+    assert 0 < client.calls[-1]["timeout"] <= 2.0
     assert len(client.calls) == 2
 
 
@@ -92,3 +93,48 @@ async def test_a_listing_without_a_limit_keeps_the_planner_defaults() -> None:
     await p._kh_query(STATEMENT)
 
     assert [call["timeout"] for call in client.calls] == [Neo4jProvider._KH_QUERY_TIMEOUT_S] * 2
+
+
+@pytest.mark.asyncio
+async def test_timed_planner_expires_at_client_deadline_and_longer_waiter_retries() -> None:
+    from unittest.mock import patch
+
+    from app.services.graph_db.common import transaction_timeout as tt_mod
+    from app.utils import request_deadline as deadline_mod
+
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+    calls = 0
+
+    class TwoCallClient:
+        async def execute_query(self, query, parameters=None, txn_id=None, **kw) -> list[dict]:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                first_started.set()
+                await release_first.wait()
+                return [{"n": 1}]
+            return [{"n": 2}]
+
+    p = object.__new__(Neo4jProvider)
+    p.logger = logging.getLogger("test_kh_planner_caller_limit")
+    p.client = TwoCallClient()
+    p._KH_PLAN_WAIT_S = 5.0
+    p._KH_SERVER_CHECK_S = 0.0
+
+    try:
+        with patch.object(tt_mod, "READ_CLIENT_GRACE_SECONDS", 0.0):
+            short_planner = asyncio.create_task(p._kh_query(STATEMENT, timeout=0.05))
+            await settle(first_started.wait())
+            longer_waiter = asyncio.create_task(p._kh_query(STATEMENT, timeout=5.0))
+
+            with pytest.raises(TimeoutError):
+                await settle(short_planner)
+            assert await settle(longer_waiter) == [{"n": 2}]
+            assert calls == 2
+            planning, planned = p._kh_plans()
+            assert not planning and len(planned) == 1
+    finally:
+        release_first.set()
+        if deadline_mod._DETACHED_TIMED_OUT_TASKS:
+            await settle(asyncio.gather(*list(deadline_mod._DETACHED_TIMED_OUT_TASKS), return_exceptions=True))

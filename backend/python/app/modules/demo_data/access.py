@@ -253,8 +253,12 @@ async def excluded_demo_connector_ids(
         return frozenset(ids)
     if not enabled:
         return frozenset(ids)
-    status = await _status_for(graph_provider, config_service, org_id, user_id, ids, off_for_everyone=False)
-    return frozenset() if status.include else frozenset(status.demo_connector_ids)
+    # When the person has already chosen on or off, honor their preference without probing every org app for real data.
+    chosen = await read_preference(config_service, org_id, user_id)
+    if chosen is not None:
+        return frozenset() if chosen else frozenset(ids)
+    real_data = await org_has_real_data(graph_provider, org_id)
+    return frozenset(ids) if real_data else frozenset()
 
 
 async def is_hidden_demo_record(

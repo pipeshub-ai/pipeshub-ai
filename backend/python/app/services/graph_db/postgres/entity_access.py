@@ -271,7 +271,8 @@ class EntityAccessMixin(PgBase):
             limit_kw = {"timeout_ms": timeout_to_ms(remaining_timeout(deadline))} if deadline is not None else {}
             return await self._q(go, transaction, **limit_kw)
 
-        return await run_with_read_timeout(_load(), remaining_timeout(deadline))
+        rem = remaining_timeout(deadline)
+        return await run_with_read_timeout(_load(), rem, detach=transaction is None)
 
     # ---- the entity index --------------------------------------------------------------------------------------
     async def get_entity_index_candidate(self, collection: str, marker: str, *, sweep_before: int | None = None, transaction: str | None = None,
