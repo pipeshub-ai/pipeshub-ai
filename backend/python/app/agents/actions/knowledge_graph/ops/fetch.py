@@ -15,7 +15,6 @@ import os
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.ops.scope import ids_outside_scope
-from app.ai_mode.tokens import estimate_tokens
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.retrieval.selection_scope import (
     connection_sources_of,
@@ -279,26 +278,6 @@ def _private_selection(context: "AgentContext", record: dict[str, Any]) -> dict[
     return {"first": shown, "opening_share": 0.0, "headings_after_hits": True}
 
 
-_CUT_TO_RESERVE_NOTE = "\n[record continues; cut to fit this turn's room for a read]"
-
-
-def _within_tokens(text: str, tokens: int) -> str:
-    """``text`` as it is when it fits ``tokens`` by `estimate_tokens`; else cut at a line within them, with a note."""
-    if estimate_tokens(text) <= tokens:
-        return text
-    room = max(0, tokens - estimate_tokens(_CUT_TO_RESERVE_NOTE))
-    low, high = 0, len(text)
-    while low < high:
-        middle = (low + high + 1) // 2
-        if estimate_tokens(text[:middle]) <= room:
-            low = middle
-        else:
-            high = middle - 1
-    cut = text[:low]
-    line_end = cut.rfind("\n")
-    return (cut[:line_end] if line_end > 0 else cut) + _CUT_TO_RESERVE_NOTE
-
-
 def _showing_note(record: dict[str, Any], outcome: Any) -> str:  # noqa: ANN401 - RecordRenderOutcome
     """The one line a Private-mode fetch adds when it showed part of a record: how many of its sections."""
     containers = record.get("block_containers") or {}
@@ -360,6 +339,7 @@ async def _execute_fetch_record(
     from app.agents.agent_loop.answer_rules import READ_RECORDS_IN_FULL_STATE_KEY
     from app.agents.agent_loop.private_turn import (
         fetch_chars_within,
+        fetch_text_within,
         fetch_tokens_left,
         note_fetch_spent,
     )
@@ -658,10 +638,9 @@ async def _execute_fetch_record(
         if private_tokens is not None:
             # The render is sized in characters from a sample of the records; the reserve is in tokens, so a read of
             # denser text (CJK after ASCII) is cut here to what is left once the notes below are counted.
-            tail_tokens = estimate_tokens(
-                (focus_note if focus and selected_now else "") + entity_note + CITE_BLOCK_REFS_HINT
+            text = fetch_text_within(
+                text, private_tokens, (focus_note if focus and selected_now else "") + entity_note + CITE_BLOCK_REFS_HINT,
             )
-            text = _within_tokens(text, private_tokens - tail_tokens)
         if focus and selected_now:
             text += focus_note
         text += entity_note
