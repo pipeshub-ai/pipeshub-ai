@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import time
 from collections import deque
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from app.services.resource_governor.models import Pool, PoolDemand
@@ -31,6 +32,42 @@ _UNSPACED_POLL_SECONDS = 0.05
 _HOLD_SAMPLES_KEPT = 4
 # Bound on one interval's hold times; past it the oldest of that interval go.
 _MAX_HOLDS_PER_SAMPLE = 1024
+
+
+@dataclass(frozen=True, slots=True)
+class Permit:
+    """One granted admission: who it is (``id``, unique within its gate), when it was granted, and whether it is one of the gate's
+    warm-start permits (the first ``warm_start`` it ever granted).
+
+    The one identity of an admitted record. ``land()`` says its memory has landed (the record sent its first embedding batch); the
+    gate then stops counting it among the warm-start permits that have not landed. Releasing the permit without landing it ends the
+    count just as well, so a record that fails or is cancelled first leaves nothing behind. Both are idempotent and safe from any thread.
+    """
+
+    id: int
+    admitted_at: float
+    warm: bool
+    _gate: AdmissionGate = field(repr=False, compare=False)
+
+    def land(self) -> None:
+        self._gate.landed(self)
+
+
+@dataclass(frozen=True)
+class GateLoad:
+    """What a gate has carried since it was built (``AdmissionGate.snapshot``): cumulative, so a reader takes differences.
+
+    ``blocked_acquires`` counts acquires that had to wait, ``completions`` the permits returned, ``warm_unlanded`` the warm-start permits still out whose record has not landed; ``permit_seconds`` is the permits held, integrated over time (divide a
+    difference by the limit and the seconds between two readings for the mean utilisation). ``in_use`` and ``waiting`` are as of the call.
+    """
+
+    at: float
+    in_use: int
+    waiting: int
+    blocked_acquires: int
+    permit_seconds: float
+    completions: int = 0
+    warm_unlanded: int = 0
 
 
 class StartRateLimiter:
@@ -103,6 +140,7 @@ class AdmissionGate:
         *,
         rate_limiter: StartRateLimiter | None = None,
         clock: Callable[[], float] = time.monotonic,
+        warm_start: int = 0,
     ) -> None:
         self._pool = pool
         self._registry = registry
@@ -128,6 +166,14 @@ class AdmissionGate:
         self._completions = 0
         self._max_in_use = 0
         self._rate_limited_acquires = 0
+        # Never reset (``drain_demand`` resets the interval figures above): what ``snapshot`` reports.
+        self._blocked_total = 0
+        self._admitted_total = 0
+        self._completed_total = 0
+        self._permit_seconds_total = 0.0
+        # The first ``warm_start`` permits ever granted are warm; ``_warm_out`` holds those not yet landed or released.
+        self._warm_start = warm_start
+        self._warm_out: set[int] = set()
         self._sample_holds: deque[float] = deque(maxlen=_MAX_HOLDS_PER_SAMPLE)
         self._holds_by_sample: deque[tuple[float, ...]] = deque(maxlen=_HOLD_SAMPLES_KEPT)
         self._last_change = clock()
@@ -176,6 +222,7 @@ class AdmissionGate:
         elapsed = now - self._last_change
         if elapsed > 0:
             self._permit_seconds += self._in_use * elapsed
+            self._permit_seconds_total += self._in_use * elapsed
         self._last_change = now
 
     def _passes_rate_blocked_head(self, spaced: bool) -> bool:  # noqa: FBT001
@@ -188,7 +235,7 @@ class AdmissionGate:
             return False
         return (self._unspaced[0] is waiter) if self._unspaced else waiter is None
 
-    def _try_admit(self, cost: int, cap: int | None = None, *, spaced: bool = True, as_head: bool = True) -> bool:
+    def _try_admit(self, cost: int, cap: int | None = None, *, spaced: bool = True, as_head: bool = True) -> Permit | None:
         limit = self._registry.get(self._pool) if cap is None else cap
         # Deadlock guard: an oversized request (cost > limit, or limit fully
         # shrunk to 0) is still admitted alone rather than waiting forever.
@@ -196,7 +243,7 @@ class AdmissionGate:
         if not has_room:
             if as_head:
                 self._head_block = "room" if cap is None else "cap"
-            return False
+            return None
         if spaced and self._rate_limiter is not None and not self._rate_limiter.try_consume():
             self._head_block = "rate"
             # Distinct from "no room": capacity was free, this acquire was
@@ -204,21 +251,26 @@ class AdmissionGate:
             # operators can tell "throttled by the burst smoother" apart
             # from "genuinely at the concurrency limit" (drain_demand/stats).
             self._rate_limited_acquires += 1
-            return False
+            return None
         now = self._clock()
         self._fold_permit_seconds(now)
         self._in_use += cost
+        self._admitted_total += 1
+        warm = self._admitted_total <= self._warm_start
+        permit = Permit(self._admitted_total, now, warm, self)
+        if warm:
+            self._warm_out.add(permit.id)
         self._max_in_use = max(self._max_in_use, self._in_use)
         if as_head:
             self._head_block = "none"
-        return True
+        return permit
 
     # -- public API ----------------------------------------------------
 
     async def acquire(
         self, cost: int = 1, timeout: float | None = None, *, cap: int | None = None, priority: bool = False,
         spaced: bool = True,
-    ) -> bool:
+    ) -> Permit | None:
         """Acquire *cost* permits, against the pool's current limit or, when given, *cap*.
 
         *priority* puts the acquire ahead of every waiting normal acquire (behind earlier priority
@@ -232,7 +284,7 @@ class AdmissionGate:
         *spaced* False skips the start-rate limiter (and takes none of its tokens): the work is light, so
         spacing its start only adds latency (small CPU parses under ``PARSE_ADMISSION=classes``).
 
-        Returns ``False`` on timeout rather than raising, so callers can
+        Returns the ``Permit`` granted, or ``None`` on timeout rather than raising, so callers can
         respond with backpressure instead of an exception (plan section
         1.4 — a timeout here must never be treated as a service failure).
         """
@@ -241,13 +293,14 @@ class AdmissionGate:
         # the fast path while the queue is empty. A priority acquire goes ahead of the
         # normal ones, so it may take free room even while they are queued, but not
         # ahead of an earlier priority waiter.
-        if (not self._waiters or (priority and not self._priority_waiting)) and self._try_admit(cost, cap, spaced=spaced):
-            return True
-        if not priority and self._may_pass(None, spaced) and self._try_admit(cost, cap, spaced=False, as_head=False):
-            return True
+        if (not self._waiters or (priority and not self._priority_waiting)) and (permit := self._try_admit(cost, cap, spaced=spaced)):
+            return permit
+        if not priority and self._may_pass(None, spaced) and (permit := self._try_admit(cost, cap, spaced=False, as_head=False)):
+            return permit
 
         wait_start = self._clock()
         self._blocked_acquires += 1
+        self._blocked_total += 1
         deadline = None if timeout is None else wait_start + timeout
         waiter = _Waiter(loop)
         if priority:
@@ -263,7 +316,7 @@ class AdmissionGate:
             while True:
                 remaining = None if deadline is None else deadline - self._clock()
                 if remaining is not None and remaining <= 0:
-                    return False
+                    return None
                 poll = (
                     _SAFETY_NET_INTERVAL_SECONDS
                     if remaining is None
@@ -273,10 +326,10 @@ class AdmissionGate:
                     poll = min(poll, _UNSPACED_POLL_SECONDS)  # nothing wakes it while a rate-blocked head holds the line
                 await waiter.wait(poll)
                 if self._waiters[0] is waiter:
-                    if self._try_admit(cost, cap, spaced=spaced):
-                        return True
-                elif self._may_pass(waiter, spaced) and self._try_admit(cost, cap, spaced=False, as_head=False):
-                    return True
+                    if permit := self._try_admit(cost, cap, spaced=spaced):
+                        return permit
+                elif self._may_pass(waiter, spaced) and (permit := self._try_admit(cost, cap, spaced=False, as_head=False)):
+                    return permit
         finally:
             self._total_wait_seconds += self._clock() - wait_start
             with contextlib.suppress(ValueError):
@@ -292,15 +345,19 @@ class AdmissionGate:
             # one wake at a time.
             self._wake_head()
 
-    def release(self, cost: int = 1, held_seconds: float | None = None) -> None:
+    def release(self, cost: int = 1, held_seconds: float | None = None, *, permit: Permit | None = None) -> None:
         """Return *cost* permits. ``held_seconds``, when the holder knows it,
         is how long this permit was held; it feeds the pool's typical hold
-        time (``PoolDemand.hold_seconds_by_sample``)."""
+        time (``PoolDemand.hold_seconds_by_sample``). ``permit`` is the one this acquire returned: releasing it ends its place among
+        the warm-start permits whether or not its record landed."""
         now = self._clock()
         self._fold_permit_seconds(now)
         released = min(cost, self._in_use)
         self._in_use -= released
         self._completions += 1
+        self._completed_total += 1
+        if permit is not None and permit._gate is self:  # ids are per gate: another gate's permit ends nothing here
+            self._warm_out.discard(permit.id)
         if held_seconds is not None and held_seconds >= 0:
             self._sample_holds.append(held_seconds)
         self._wake_head()
@@ -313,12 +370,12 @@ class AdmissionGate:
         ``False`` yield and proceeds anyway is bypassing admission control,
         so this always yields the outcome rather than raising on timeout.
         """
-        admitted = await self.acquire(cost, timeout)
+        permit = await self.acquire(cost, timeout)
         try:
-            yield admitted
+            yield permit is not None
         finally:
-            if admitted:
-                self.release(cost)
+            if permit is not None:
+                self.release(cost, permit=permit)
 
     def drain_demand(self) -> PoolDemand:
         """Read and reset the interval accumulators (plan section 4.1)."""
@@ -342,6 +399,17 @@ class AdmissionGate:
         self._max_in_use = self._in_use
         self._rate_limited_acquires = 0
         return demand
+
+    def landed(self, permit: Permit) -> None:
+        """The record that holds *permit* has landed its memory; it no longer counts among the warm-start permits not landed."""
+        self._warm_out.discard(permit.id)
+
+    def snapshot(self) -> GateLoad:
+        """``SignalSource`` view of the gate: cumulative load and the current counts. Resets nothing, so it can be read as often as wanted."""
+        now = self._clock()
+        self._fold_permit_seconds(now)
+        return GateLoad(now, self._in_use, len(self._waiters), self._blocked_total, self._permit_seconds_total,
+                        self._completed_total, len(self._warm_out))
 
     @property
     def in_use(self) -> int:
