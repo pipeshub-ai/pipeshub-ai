@@ -82,11 +82,22 @@ describe('the toast corner', () => {
 describe('useToastClearance', () => {
   const clearance = () => document.documentElement.style.getPropertyValue('--ph-toast-clearance');
 
-  it('keeps bottom toasts above a composer at the foot of the page while it shows', () => {
+  /** A docked composer column whose box is `box`, with a 16px side gutter, and a toast corner whose left edge is `left`. */
+  function setup(box: () => Partial<DOMRect>, left = 648) {
     vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(800);
     const composer = document.createElement('div');
+    composer.style.paddingRight = '16px';
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === composer) return box() as DOMRect;
+      return (this.dataset.phToastProbe === undefined ? {} : { left }) as DOMRect;
+    });
+    return composer;
+  }
+
+  it('keeps bottom toasts above a composer that reaches under the toast corner while it shows', () => {
     let top = 680;
-    vi.spyOn(composer, 'getBoundingClientRect').mockImplementation(() => ({ top, height: 800 - top }) as DOMRect);
+    // 1024 wide: the composer runs to the right edge, under the toasts.
+    const composer = setup(() => ({ top, height: 800 - top, right: 1024 }));
     const hook = renderHook(({ el }) => useToastClearance(el), { initialProps: { el: composer as HTMLElement | null } });
     expect(clearance()).toBe('120px');
 
@@ -101,10 +112,37 @@ describe('useToastClearance', () => {
     expect(clearance()).toBe('');
   });
 
-  it('ignores a composer that is not laid out', () => {
-    const composer = document.createElement('div');
-    vi.spyOn(composer, 'getBoundingClientRect').mockReturnValue({ top: 0, height: 0 } as DOMRect);
+  it('leaves toasts in the corner when the composer ends left of them', () => {
+    let right = 1300;
+    // A wide window: the centred composer ends well left of the toasts' left edge.
+    const composer = setup(() => ({ top: 680, height: 120, right }), 1544);
     renderHook(() => useToastClearance(composer));
     expect(clearance()).toBe('');
+
+    // Only its empty side gutter reaches the corner: still nothing to cover.
+    right = 1560;
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(clearance()).toBe('');
+
+    // The window narrows and the composer itself reaches under the toasts.
+    right = 1561;
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(clearance()).toBe('120px');
+  });
+
+  it('ignores a composer that is not laid out', () => {
+    const composer = setup(() => ({ top: 0, height: 0, right: 0 }));
+    renderHook(() => useToastClearance(composer));
+    expect(clearance()).toBe('');
+  });
+
+  it('removes the corner probe it measures with', () => {
+    const composer = setup(() => ({ top: 680, height: 120, right: 1024 }));
+    renderHook(() => useToastClearance(composer));
+    expect(document.querySelector('[data-ph-toast-probe]')).toBeNull();
   });
 });
