@@ -474,6 +474,45 @@ class TestAPrivateModesEvidenceIsNotCutAgain:
         assert "Qty\n2,400" in passage.text and "EUR 92,400.00" in passage.text
         assert len(passage.blocks) == 20
 
+    @pytest.mark.parametrize(("evidence_tokens", "capped"), [(1_200, False), (None, True)])
+    async def test_only_a_token_cut_lifts_the_per_record_cap(self, evidence_tokens: int | None, capped: bool) -> None:
+        # gpu_large selects evidence with no token cut: its passages keep the search result's limits.
+        from app.modules.retrieval.context.evidence import EvidencePlan
+        from app.modules.retrieval.context.targeted import PassageCap
+        from app.utils.chat_helpers import get_flattened_results
+        from tests.support import scanned_po_turn as po
+
+        by_vrid = po.records()
+        hits = [{"metadata": {"virtualRecordId": "vr-po-55810", "blockIndex": 2, "isBlockGroup": False},
+                 "score": 0.9, "content": ""}]
+        plan = EvidencePlan(query="What did PO-55810 order?", language="en", first_stage=50, rerank_top_n=None,
+                            keep_max=None, evidence_tokens=evidence_tokens)
+        retrieval_service = AsyncMock()
+        retrieval_service.search_with_filters.return_value = {
+            "status_code": 200, "searchResults": hits, "virtual_to_record_map": dict.fromkeys(by_vrid, {}),
+            "evidencePlan": plan,
+        }
+
+        async def flatten(results, blob, org, mm, records, *args, **kwargs) -> list[dict]:
+            records.update(by_vrid)
+            return await get_flattened_results(results, blob, org, mm, records, *args, **kwargs)
+
+        cap = MagicMock(side_effect=lambda units, per_record: PassageCap(units=units, omitted={}))
+        blob_store = MagicMock()
+        blob_store.config_service.get_config = AsyncMock(return_value={})
+        with ExitStack() as stack:
+            stack.enter_context(patch(f"{_BUILDER}.get_flattened_results", side_effect=flatten))
+            stack.enter_context(patch(f"{_BUILDER}.enrich_virtual_record_id_to_result_with_fk_children", new=AsyncMock()))
+            stack.enter_context(patch(f"{_BUILDER}.enrich_records_with_graph_context", new=AsyncMock()))
+            stack.enter_context(patch(f"{_BUILDER}.enrich_records_with_address_links", new=AsyncMock()))
+            stack.enter_context(patch(f"{_BUILDER}.keep_record_text_inside_connection", new=AsyncMock()))
+            stack.enter_context(patch("app.agents.chat_modes.prefetch.targeted_retrieval_enabled", return_value=True))
+            stack.enter_context(patch("app.agents.chat_modes.prefetch.cap_passages_per_record", new=cap))
+            await prefetch_retrieval(**_make_kwargs(
+                query=plan.query, retrieval_service=retrieval_service, blob_store=blob_store, limit=50, force=True,
+            ))
+        assert cap.called is capped
+
     async def test_a_form_larger_than_the_budget_shows_its_blocks_that_best_match_the_question(self) -> None:
         import copy
 

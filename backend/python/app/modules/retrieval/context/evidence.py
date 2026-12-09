@@ -39,7 +39,7 @@ from app.utils import error_class
 from app.utils.chat_helpers import CitationRefMapper, is_base64_image
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     from app.modules.reranker.interface import IReranker
     from app.modules.retrieval.context.units import Unit
@@ -105,6 +105,8 @@ class SelectedEvidence:
     # The rerank's outcome, counts only: documents sent, scored, unscored (kept in retrieval order), timeouts, errors,
     # and loading (the reranker was still loading its model, so nothing was scored).
     rerank: dict[str, int] = field(default_factory=dict)
+    # The token budget the units were cut to; None when no token cut was made.
+    evidence_tokens: int | None = None
 
 
 @cache
@@ -339,9 +341,29 @@ def _blocks_within(unit: Unit, records: dict[str, Any], room: int, query: str) -
                     sum_low = middle
                 else:
                     sum_high = middle - 1
-            if not sum_low and evidence_tokens_of([with_summary(0)], records) > room:
-                return None
-            trimmed = with_summary(sum_low)
+            if sum_low or evidence_tokens_of([with_summary(0)], records) <= room:
+                trimmed = with_summary(sum_low)
+            else:
+                # Neither fits beside the other whole (a long summary and a long row): the summary keeps its start
+                # within a quarter of the room and the row, its identity kept, is shortened into the rest.
+                def both(summary_chars: int, row_chars: int) -> Unit:
+                    return {**unit, "content": (summary[:summary_chars], [{**lead_child, "content": text[:row_chars]}])}
+
+                def longest(size: int, fits: Callable[[int], bool]) -> int:
+                    low, high = 0, size
+                    while low < high:
+                        middle = (low + high + 1) // 2
+                        if fits(middle):
+                            low = middle
+                        else:
+                            high = middle - 1
+                    return low
+
+                head = longest(len(summary or ""), lambda n: evidence_tokens_of([both(n, 0)], records) <= room // 4)
+                row = longest(len(text), lambda n: evidence_tokens_of([both(head, n)], records) <= room)
+                if not row:
+                    return None
+                trimmed = both(head, row)
     # The unit's own block (its link, its citation's fallback, the blocks recorded as shown) and its hit were the
     # search's match, which the cut may have dropped: they become the best block shown.
     lead = children[best[0]]
@@ -394,6 +416,7 @@ async def select_evidence(
     result.counts["before_budget"] = len(ranked)
     if plan.evidence_tokens is not None:
         ranked = _within_budget(ranked, records, plan.evidence_tokens, plan.query)
+        result.evidence_tokens = plan.evidence_tokens
     result.units = ranked
     result.counts["kept"] = len(ranked)
     logger.info(

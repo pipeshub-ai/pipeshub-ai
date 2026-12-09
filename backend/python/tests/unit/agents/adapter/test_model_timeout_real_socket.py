@@ -60,6 +60,7 @@ class FakeOpenAI:
         self.requests = 0
         self.server: asyncio.base_events.Server | None = None
         self.port = 0
+        self._handlers: set[asyncio.Task[Any]] = set()
 
     async def start(self) -> str:
         self.server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
@@ -67,11 +68,18 @@ class FakeOpenAI:
         return f"http://127.0.0.1:{self.port}/v1"
 
     async def stop(self) -> None:
+        # A handler still sleeping out its delay is cancelled: waiting for it would add its whole delay to the test.
+        for task in self._handlers:
+            task.cancel()
         if self.server is not None:
             self.server.close()
             await self.server.wait_closed()
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        task = asyncio.current_task()
+        if task is not None:
+            self._handlers.add(task)
+            task.add_done_callback(self._handlers.discard)
         try:
             head = await reader.readuntil(b"\r\n\r\n")
             length = 0
@@ -103,6 +111,14 @@ class FakeOpenAI:
             pass
         finally:
             writer.close()
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The SDK's retry still runs, without its backoff sleep: the classes under test do not depend on it."""
+    from openai._base_client import BaseClient
+
+    monkeypatch.setattr(BaseClient, "_calculate_retry_timeout", lambda *_, **__: 0.0)
 
 
 def _refusing_url() -> str:

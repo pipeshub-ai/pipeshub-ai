@@ -368,6 +368,23 @@ class TestTokenBudget:
         assert evidence_tokens_of(chosen.units, records) <= 300
 
     @pytest.mark.asyncio
+    async def test_a_long_summary_and_a_long_row_are_both_shortened_rather_than_dropped(self) -> None:
+        records = {"a": _record("a")}
+        ddl = "CREATE TABLE tides (" + ", ".join(f"column_{i} VARCHAR(64)" for i in range(400)) + ")"
+        long_row = " ".join(f"Berth {i}: spring tide {i % 9}.{i % 7} m." for i in range(400))
+        row = {"content": long_row, "block_type": "table_row", "block_index": 3, "virtual_record_id": "a",
+               "metadata": {"blockNum": [4]}}
+        table = {"virtual_record_id": "a", "block_index": 3, "block_type": GroupType.TABLE.value, "score": 0.9,
+                 "metadata": {"blockNum": [4]}, "hit_block_scores": {3: 0.9}, "content": (ddl, [row])}
+        chosen = await select_evidence([table], readable={"a": {}}, records=records, plan=_plan(evidence_tokens=300))
+        [kept] = chosen.units
+        summary, [shown] = kept["content"]
+        assert shown["block_index"] == 3 and kept["block_index"] == 3 and kept["metadata"] == {"blockNum": [4]}
+        assert 0 < len(shown["content"]) < len(long_row) and long_row.startswith(shown["content"])
+        assert len(summary) < len(ddl) and ddl.startswith(summary)
+        assert evidence_tokens_of(chosen.units, records) <= 300
+
+    @pytest.mark.asyncio
     async def test_a_cut_prefers_a_search_hit_among_blocks_that_match_alike(self) -> None:
         records = {"a": _record("a")}
         rows = [{"content": f"Moon tides line {i}", "block_type": "text", "block_index": i, "virtual_record_id": "a"}
