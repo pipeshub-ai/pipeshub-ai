@@ -5,6 +5,7 @@ import { create } from 'zustand';
 import { apiClient } from '@/lib/api';
 import { captureSession, onSessionEnd } from '@/lib/api/session-cache';
 import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
+import { chatExtension } from '@/config';
 import { useChatStore } from '../../store';
 import type { ChatSlot } from '../../types';
 import { setPanelOpen, useAnswerPanelStore } from './answer-panel-store';
@@ -81,17 +82,27 @@ export function hasFinishedAnswer(slot: Partial<RunState> | undefined): boolean 
   return answers > (running ? 1 : 0);
 }
 
+/** The chat's own slot and every slot shown inside it (`chatExtension.slot.hostOf`). */
+export function chatSlotsOf(slots: Readonly<Record<string, ChatSlot>>, slotId: string | null | undefined): ChatSlot[] {
+  if (!slotId) return [];
+  const own = slots[slotId];
+  const inside = Object.values(slots).filter((slot) => slot !== own && chatExtension.slot.hostOf(slot) === slotId);
+  return own ? [own, ...inside] : inside;
+}
+
 /**
  * How a chat's panel starts, once the reader's choices are read: open with the setting on, once the chat has a
- * question; else shut, but for the one-time intro on the first finished answer the reader sees, which is then
- * recorded. Only while the reader has not opened or shut it in this chat, so their own choice always wins. Below
- * 1024 px the panel is not drawn beside the chat: nothing opens there and the intro waits for a wide screen.
+ * question (in its own slot or one shown inside it); else shut, but for the one-time intro on the first finished
+ * answer the reader sees, which is then recorded. Only while the reader has not opened or shut it in this chat, so
+ * their own choice always wins. Below 1024 px the panel is not drawn beside the chat: nothing opens there and the
+ * intro waits for a wide screen.
  */
 export function usePanelStart(slotId: string | null | undefined): void {
   const wide = !useIsBelowDesktop();
   const pref = usePanelPreferenceStore((s) => s.pref);
-  const asked = useChatStore((s) => Boolean(slotId && s.slots[slotId]?.messages.some((m) => m.role === 'user')));
-  const answered = useChatStore((s) => hasFinishedAnswer(slotId ? s.slots[slotId] : undefined));
+  // A question asked in a slot shown inside this chat (an extension's thread) counts as the chat's own.
+  const asked = useChatStore((s) => chatSlotsOf(s.slots, slotId).some((slot) => slot.messages.some((m) => m.role === 'user')));
+  const answered = useChatStore((s) => chatSlotsOf(s.slots, slotId).some(hasFinishedAnswer));
   // A new chat gets its id on its first send; a view keyed by that id starts the panel afresh then, so apply again.
   const convId = useChatStore((s) => (slotId ? s.slots[slotId]?.convId : undefined) ?? null);
 
