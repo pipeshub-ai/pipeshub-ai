@@ -597,6 +597,16 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.findById(byJob._id))!.isDeleted).to.equal(true);
     });
 
+    it('softDeleteByAgent leaves the chats it is told to keep', async () => {
+      const org = fx.newId(), u1 = fx.newId(), admin = fx.newId();
+      const withAgent = { sessionType: 'agent' as const, agentKey: 'ag', conversationSource: 'agent_chat' as const };
+      const goes = await open(org, u1, withAgent);
+      const stays = await open(org, u1, withAgent);
+      expect(await repo.softDeleteByAgent(org, 'ag', admin, undefined, [stays._id, 'not-an-id'])).to.equal(1);
+      expect((await repo.findById(goes._id))!.isDeleted).to.equal(true);
+      expect((await repo.findById(stays._id))!.isDeleted).to.not.equal(true);
+    });
+
     it('softDeleteByProject deletes every member\'s live chats of that project, private ones included', async () => {
       const org = fx.newId(), u1 = fx.newId(), u2 = fx.newId(), p1 = fx.newId(), p2 = fx.newId();
       const shared = await open(org, u1, { projectId: p1, projectVisibility: 'project' });

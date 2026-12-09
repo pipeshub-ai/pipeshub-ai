@@ -6312,6 +6312,10 @@ export const deleteAgent =
           );
         }
       }
+      // Asked while the agent can still say who may use it; a build that keeps none of its chats gets ready nothing.
+      const keeping = agentKey
+        ? await chatsToKeep(req, agentKey, requestId)
+        : undefined;
       const aiCommand = new AIServiceCommand(aiCommandOptions);
       const aiResponse = await aiCommand.execute();
       if (!aiResponse) {
@@ -6322,13 +6326,22 @@ export const deleteAgent =
       }
       const agent = aiResponse.data;
       conversationExtensions().agents.changed(callerIdentityOf(req), agentKey);
-      // Every member's chats go with the agent; the agent purge task repeats this before it removes the agent for good.
+      // Every member's chats go with the agent, but those the build keeps; the agent purge task repeats this before it
+      // removes the agent for good.
       if (agentKey) {
         try {
+          const kept = await keptAfterDelete(
+            keeping,
+            orgId,
+            agentKey,
+            requestId,
+          );
           const chats = await convRepo().softDeleteByAgent(
             orgId,
             agentKey,
             userId,
+            undefined,
+            kept,
           );
           logger.info('agent.chats_deleted', {
             requestId,
@@ -6391,6 +6404,59 @@ export const deleteAgent =
     }
   };
 
+/**
+ * What the build gets ready to keep of an agent's chats before the agent is deleted. A failure keeps none: the chats go
+ * with the agent, as they always did.
+ */
+const chatsToKeep = async (
+  req: AuthenticatedUserRequest,
+  agentKey: string,
+  requestId: string | undefined,
+): Promise<(() => Promise<readonly string[]>) | undefined> => {
+  try {
+    return await conversationExtensions().agents.deleting(
+      callerIdentityOf(req),
+      agentKey,
+    );
+  } catch (error) {
+    logger.warn('agent.chats_keep_unready', {
+      requestId,
+      agentKey,
+      errorType: error instanceof Error ? error.name : typeof error,
+    });
+    return undefined;
+  }
+};
+
+/** The ids of the agent's chats to keep, once it is deleted; none when they can't be told. */
+const keptAfterDelete = async (
+  keeping: (() => Promise<readonly string[]>) | undefined,
+  orgId: string,
+  agentKey: string,
+  requestId: string | undefined,
+): Promise<readonly string[]> => {
+  if (!keeping) return [];
+  try {
+    const kept = await keeping();
+    if (kept.length > 0)
+      logger.info('agent.chats_kept', {
+        requestId,
+        orgId,
+        agentKey,
+        chats: kept.length,
+      });
+    return kept;
+  } catch (error) {
+    logger.warn('agent.chats_keep_failed', {
+      requestId,
+      orgId,
+      agentKey,
+      errorType: error instanceof Error ? error.name : typeof error,
+    });
+    return [];
+  }
+};
+
 /** The agent purge, before it removes a deleted agent for good: every chat of that agent in the token's org. */
 export const deleteAgentChatsInternal =
   (keyValueStoreService?: KeyValueStoreService) =>
@@ -6404,7 +6470,18 @@ export const deleteAgentChatsInternal =
       const agentKey = req.params.agentKey;
       if (!orgId) throw new BadRequestError('Organization ID is required');
       if (!agentKey) throw new BadRequestError('Agent key is required');
-      const deleted = await convRepo().softDeleteByAgent(orgId, agentKey, null);
+      // A chat the delete kept stays: an unreadable list fails the purge, which runs again, rather than delete it.
+      const kept = await conversationExtensions().agents.keptChats(
+        orgId,
+        agentKey,
+      );
+      const deleted = await convRepo().softDeleteByAgent(
+        orgId,
+        agentKey,
+        null,
+        undefined,
+        kept,
+      );
       // Only the agent purge calls this: the schedules the delete disabled go with the agent.
       const schedules = await createScheduleStore().purgeAgent(orgId, agentKey);
       let slackBots = 0;

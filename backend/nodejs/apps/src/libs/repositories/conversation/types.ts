@@ -1161,14 +1161,15 @@ export interface ConversationRepository {
     tx?: Tx,
   ): Promise<ChatSessionDto | null>;
   /**
-   * Soft-deletes every live session of an agent in the org, whoever started it. Returns how many changed. A null
-   * `deletedBy` (a background job) leaves the field as it was.
+   * Soft-deletes every live session of an agent in the org, whoever started it, but those whose ids are in `keep`.
+   * Returns how many changed. A null `deletedBy` (a background job) leaves the field as it was.
    */
   softDeleteByAgent(
     orgId: string,
     agentKey: string,
     deletedBy: string | null,
     tx?: Tx,
+    keep?: readonly string[],
   ): Promise<number>;
   /** The ids of the live sessions linked to a project, private ones of every member included. */
   liveSessionIdsOfProject(orgId: string, projectId: string): Promise<string[]>;
