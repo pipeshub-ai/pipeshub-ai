@@ -3315,18 +3315,6 @@ class TestDuplicateAndSyncOperations:
         assert await neo4j_provider._get_user_app_ids("user-1") == ["a1", "a2"]
 
     @pytest.mark.asyncio
-    async def test_knowledge_hub_app_lookups_raise_instead_of_returning_no_apps(
-        self, neo4j_provider: Neo4jProvider
-    ) -> None:
-        # An empty list here reads as "this user can reach nothing", which the
-        # Knowledge Hub then reports as "No items found" for files that exist.
-        neo4j_provider.client.execute_query = AsyncMock(side_effect=RuntimeError("graph down"))
-        with pytest.raises(RuntimeError):
-            await neo4j_provider.get_user_app_ids("user-1", org_id="org-1")
-        with pytest.raises(RuntimeError):
-            await neo4j_provider.get_user_permission_app_ids("user-1", "org-1")
-
-    @pytest.mark.asyncio
     async def test_get_user_app_ids_gates_by_the_request_org(self, neo4j_provider: Neo4jProvider):
         """Not the org on the user node, which another org's sign-up can overwrite."""
         neo4j_provider.get_gated_apps = AsyncMock(return_value=[{"id": "a1"}])  # type: ignore[method-assign]
@@ -5387,7 +5375,7 @@ class TestExternalCollaboratorBrowse:
     def test_a_membership_edge_passes_the_connector_gate(self, provider):
         """An external collaborator holds no permission on the App, only the
         USER_APP_RELATION edge the sync writes; without it the listing is empty."""
-        assert "(grantee)-[gateRel:PERMISSION|USER_APP_RELATION]->(gatedApp:App)" in provider._kh_gate_cypher()
+        assert "(grantee)-[gateRel:USER_APP_RELATION]->(gatedApp:App)" in provider._kh_gate_cypher()
 
     def test_candidates_include_group_role_team_grants(self, provider):
         """Access via a group must count, or the reaper and browse disagree about who

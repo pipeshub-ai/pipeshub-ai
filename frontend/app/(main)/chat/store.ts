@@ -37,6 +37,7 @@ import type { AgentSidebarRowMenuAccess } from './sidebar/agent-sidebar-row-acce
 import type { ProjectSummary } from './project-types';
 import type { AgentGates } from '@/app/(main)/agents/agent-gates';
 import { chatExtension } from '@/config';
+import { useCompareStore } from './compare/compare-store';
 
 // ── localStorage helpers for agent capabilities ──────────────────────
 
@@ -1219,10 +1220,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const evictOne = (): boolean => {
         const ids = Object.keys(newSlots);
         if (ids.length <= MAX_SLOTS) return false;
+        // Evicting either half of an unchosen compare turn would discard an answer the user has not seen the last of.
+        // shortcut: these can push the count past MAX_SLOTS, cap unchosen turns if that ever grows large.
+        const compared = new Set(
+          Object.entries(useCompareStore.getState().turns).flatMap(([primary, turn]) => [primary, turn.branchSlotId]),
+        );
         const pool = ids.filter(
           (id) =>
             id !== slotId &&
             id !== state.activeSlotId &&
+            !compared.has(id) &&
             !chatExtension.slot.isOnScreen(newSlots[id], state.activeSlotId),
         );
         if (pool.length === 0) return false;
@@ -1271,7 +1278,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           ...state.slots,
           [slotId]: {
             ...existing,
-            ...(runChanged ? { pendingApprovals: [], interactionWaiting: null, queuedSteers: [] } : {}),
+            ...(runChanged ? { pendingApprovals: [], interactionWaiting: null, interactionWaits: {}, queuedSteers: [] } : {}),
             ...patch,
           },
         },

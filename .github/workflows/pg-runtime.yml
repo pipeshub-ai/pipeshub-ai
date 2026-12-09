@@ -1,7 +1,9 @@
 name: pg-runtime
 
 # The PostgreSQL runtime (unit of work, key-value store, work queue, job scheduler, shared state) against real PostgreSQL 17 and 18
-# and PgBouncer. The Python job runs tests/integration/db (throwaway clusters it starts itself), tests/integration/pg_runtime
+# and PgBouncer (both versions in every job nightly and on a manual run; on a pull request every job on 18, and on 17 only the
+# python shards that hold the plan tests, see the python job's matrix). The Python job runs tests/integration/db (throwaway clusters
+# it starts itself), tests/integration/pg_runtime
 # (a migrated database on the packaged server, Redis Streams for the cross-broker contract cases) and tests/integration/graph_db/postgres
 # (the PostgreSQL graph provider on a migrated database). The Node job runs test:pg-services
 # against the same kind of database; test:pg (the Node unit of work) runs in node-pg-runtime.yml. A skip is a failure here: the
@@ -17,6 +19,7 @@ on:
       - 'backend/python/app/core/**'
       - 'backend/python/app/services/vector_db/collection_pin.py'
       - 'backend/python/app/services/pg_*.py'
+      - 'backend/python/app/services/llm_gateway/rate_bucket*.py'
       - 'backend/python/app/services/messaging/**'
       # The window of the coalesced re-purge runs on the state tables in PostgreSQL mode (PgWindowStore).
       - 'backend/python/app/services/paid_cache/**'
@@ -29,6 +32,13 @@ on:
       - 'backend/python/tests/integration/pg_runtime/**'
       - 'backend/python/tests/integration/pg_fault/**'
       - 'backend/python/app/services/graph_db/postgres/**'
+      # The statement runner and the graph call metrics it reports to (graph_db/postgres/test_graph_call_metrics_pg.py).
+      - 'backend/python/app/core/db/**'
+      - 'backend/python/app/utils/graph_call_metrics.py'
+      - 'backend/python/tests/support/graph_call_overhead.py'
+      # The Knowledge Hub read service, answered against the connectors service on a real graph (graph_db/postgres/test_kh_read_service_pg.py).
+      - 'backend/python/app/kh_read_main.py'
+      - 'backend/python/app/api/middlewares/service_auth.py'
       - 'backend/python/app/migrations/local_repo_browse_migration.py'
       - 'backend/python/app/connectors/sources/local_folder/**'
       - 'backend/python/app/agents/agent_loop/skills/**'
@@ -36,6 +46,8 @@ on:
       - 'backend/python/app/api/routes/skills.py'
       - 'backend/python/app/modules/pipeline/parser_identity.py'
       - 'backend/python/app/services/graph_db/**'
+      # The start-up backfill of a code path's scope runs on the PostgreSQL graph (graph_db/postgres/test_code_path_scope.py).
+      - 'backend/python/app/migrations/code_path_scope_migration.py'
       # The startup removal of the creator-to-admin link, and the connectors whose credentials act as an admin account: their real-store tests.
       - 'backend/python/app/migrations/workspace_admin_link_migration.py'
       - 'backend/python/app/connectors/sources/google/gmail/team/**'
@@ -88,6 +100,9 @@ on:
       - 'backend/python/tests/integration/graph_permissions/loaders.py'
       - 'backend/python/tests/integration/graph_permissions/test_record_property_projection.py'
       - 'backend/python/tests/integration/graph_permissions/write_path_support.py'
+      - 'backend/python/tests/integration/graph_permissions/source_account_writes.py'
+      - 'backend/python/tests/support/in_memory_config.py'
+      - 'backend/python/app/connectors/core/base/data_processor/**'
       - 'backend/python/app/modules/record_metadata/**'
       - 'backend/python/pyproject.toml'
       - 'backend/nodejs/apps/src/libs/db/**'
@@ -103,9 +118,12 @@ on:
       - 'scripts/ensure_pg_cluster.sh'
       - 'scripts/assert_no_skips.py'
       - 'scripts/test_pg_runtime_shards.py'
+      - 'scripts/pg_runtime_shards.py'
+      - 'scripts/pg_runtime_shard_durations.json'
       # tests/integration/graph_db/postgres/test_jira_issue_security_pg.py runs these worlds through the Jira connector and the processor
       - 'backend/python/tests/integration/graph_db/test_jira_issue_security_real_backends.py'
-      - 'backend/python/app/connectors/sources/atlassian/core/jira_issue_security.py'
+      - 'backend/python/app/ee/permission_sync/jira_issue_security.py'
+      - 'backend/python/app/ee/permission_sync/jira_cloud.py'
       - 'backend/python/app/connectors/sources/atlassian/jira_cloud/connector.py'
       - 'backend/python/app/connectors/core/base/data_processor/data_source_entities_processor.py'
       - 'backend/python/app/connectors/core/base/connector/listed_authenticators.py'
@@ -132,99 +150,23 @@ jobs:
       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
     runs-on: ubuntu-latest
-    # The not-current adversarial worlds took ~22-26 min serial on CI as one case (2 min a world; ~10 min a world on a loaded workstation, past the
-    # case's hour). They are now six cases of two worlds, two cases to a shard (1, 9, 10), so each of those shards stays well inside its cap.
-    timeout-minutes: ${{ matrix.shard == 1 && 60 || 45 }}
+    # One limit for every shard: the plan (scripts/pg_runtime_shards.py) keeps each shard's predicted test time under its budget, and a
+    # shard that cannot be kept under it is a plan to fix, not a job to give more time.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
+        # On a pull request PostgreSQL 17 runs only the shards that hold the plan tests (EXPLAIN-based index-seek and no-scan gates, in the files that
+        # run EXPLAIN or read plan_gate): shards 1 to 5 (shard 1 the pinned plan gates, 2 also tests/integration/pg_runtime). The plan
+        # (scripts/pg_runtime_shards.py, PLAN_SHARDS) puts those files in shards 1 to 5 and nowhere else, whatever the durations say, and shard-times
+        # expects exactly these legs (expected_legs); scripts/test_pg_runtime_shards.py holds the three together. The failures seen on 17 alone were in
+        # those gates, whose plans differ between versions; the nightly and manual runs keep both versions in every shard.
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pg":"17","shard":6},{"pg":"17","shard":7},{"pg":"17","shard":8},{"pg":"17","shard":9},{"pg":"17","shard":10},{"pg":"17","shard":11}]' || '[]') }}
         pg: ['17', '18']
-        # The graph suite took ~46 min in one job (over 60 on PostgreSQL 18), so it is split by measured time. graph_tests
-        # are the pytest paths; graph_k splits one file by -k into sets that together hold each of its tests once. Shard 5 runs
-        # the folder minus what the others name (--ignore for a file, --deselect for a test), so a new test file runs there.
-        # scripts/test_pg_runtime_shards.py checks that every case runs exactly once; each shard checks its run against its own
-        # collection, so no count is written here. The jobs are sized to about 25 min of the 45 min limit (shard 1: 30-40 of
-        # 60); --durations in the graph step prints the per-test times to rebalance by.
+        # Every shard runs the same command with its own number. scripts/pg_runtime_shards.py (a pytest plugin, --pg-shard) splits
+        # tests/integration/graph_db/postgres by the per-test seconds in scripts/pg_runtime_shard_durations.json, so no file or test is
+        # named here and a new test needs no entry. SHARDS there is this list's length (scripts/test_pg_runtime_shards.py checks).
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-        include:
-          # test_conformance_kh_pg.py alone is longer than a shard should be: its not-current adversarial cases run two to a
-          # shard (1, 9, 10), the current adversarial ones in shard 2, and the rest is split by the state of the copy (3, 6)
-          - shard: 1
-            graph_tests: tests/integration/graph_db/postgres/test_conformance_kh_pg.py
-            graph_k: '[not_current-adversarial-1of6] or [not_current-adversarial-2of6]'
-          # also runs tests/integration/db and tests/integration/pg_runtime
-          - shard: 2
-            graph_tests: tests/integration/graph_db/postgres/test_conformance_kh_pg.py
-            graph_k: 'not ([not_current-adversarial-1of6] or [not_current-adversarial-2of6]) and not ([not_current-adversarial-3of6] or [not_current-adversarial-4of6]) and not ([not_current-adversarial-5of6] or [not_current-adversarial-6of6]) and [current-adversarial-'
-          - shard: 3
-            graph_tests: tests/integration/graph_db/postgres/test_conformance_kh_pg.py
-            graph_k: 'not ([not_current-adversarial-1of6] or [not_current-adversarial-2of6]) and not ([not_current-adversarial-3of6] or [not_current-adversarial-4of6]) and not ([not_current-adversarial-5of6] or [not_current-adversarial-6of6]) and not [current-adversarial- and not_current'
-          - shard: 6
-            graph_tests: tests/integration/graph_db/postgres/test_conformance_kh_pg.py
-            graph_k: 'not ([not_current-adversarial-1of6] or [not_current-adversarial-2of6]) and not ([not_current-adversarial-3of6] or [not_current-adversarial-4of6]) and not ([not_current-adversarial-5of6] or [not_current-adversarial-6of6]) and not [current-adversarial- and not not_current and not each_window_is_decided'
-          - shard: 9
-            graph_tests: tests/integration/graph_db/postgres/test_conformance_kh_pg.py
-            graph_k: 'not ([not_current-adversarial-1of6] or [not_current-adversarial-2of6]) and ([not_current-adversarial-3of6] or [not_current-adversarial-4of6])'
-          - shard: 10
-            graph_tests: tests/integration/graph_db/postgres/test_conformance_kh_pg.py
-            graph_k: 'not ([not_current-adversarial-1of6] or [not_current-adversarial-2of6]) and not ([not_current-adversarial-3of6] or [not_current-adversarial-4of6]) and ([not_current-adversarial-5of6] or [not_current-adversarial-6of6])'
-          # the window-classes case alone (14 min on 18, more on 17): with shard 3 or 6 it passed their 45 min limit
-          - shard: 11
-            graph_tests: tests/integration/graph_db/postgres/test_conformance_kh_pg.py
-            graph_k: 'not ([not_current-adversarial-1of6] or [not_current-adversarial-2of6]) and not ([not_current-adversarial-3of6] or [not_current-adversarial-4of6]) and not ([not_current-adversarial-5of6] or [not_current-adversarial-6of6]) and not [current-adversarial- and not not_current and each_window_is_decided'
-          # test_kg_read.py stays in shard 5, behind most of the files that run before it in the whole folder: its plan gate
-          # depends on the statistics they leave. From shard 5, by test: the corpus of test_kh_all_records_grants.py (4-5 min).
-          - shard: 4
-            graph_tests: >-
-              tests/integration/graph_db/postgres/test_accessible_scope_differential.py
-              tests/integration/graph_db/postgres/test_kg_service.py
-              tests/integration/graph_db/postgres/test_kg_stamps.py
-              tests/integration/graph_db/postgres/test_kh_browse.py
-              tests/integration/graph_db/postgres/test_kh_listing_flat.py
-              tests/integration/graph_db/postgres/test_robustness.py
-              tests/integration/graph_db/postgres/test_role_batch.py
-              tests/integration/graph_db/postgres/test_kh_all_records_grants.py::test_the_corpus_lists_in_all_records_what_the_oracle_admits_and_what_the_read_by_id_lists
-          # from shard 5, by test: the corpus and generated worlds of three kg readers, which sit in its slowest stretches (7-8 min
-          # each), and the generated worlds of test_kh_all_records_grants.py (8-9 min). The rest of their files, plan gates included,
-          # stays in shard 5 behind the files it followed.
-          - shard: 7
-            graph_tests: >-
-              tests/integration/graph_db/postgres/test_kg_breadcrumbs.py::test_the_corpus_trail_from_kg_equals_the_walk
-              tests/integration/graph_db/postgres/test_kg_breadcrumbs.py::test_generated_worlds_trail_from_kg_equals_the_walk
-              tests/integration/graph_db/postgres/test_kg_hierarchy.py::test_the_corpus_read_from_kg_equals_the_walk
-              tests/integration/graph_db/postgres/test_kg_hierarchy.py::test_generated_worlds_read_from_kg_equal_the_walk
-              tests/integration/graph_db/postgres/test_kg_trash.py::test_after_every_mutation_the_trash_from_kg_equals_the_walk
-              tests/integration/graph_db/postgres/test_kh_all_records_grants.py::test_generated_worlds_list_in_all_records_what_the_oracle_admits_and_what_the_read_by_id_lists
-          # from shard 5, by test, as shard 7: the corpus and generated worlds of test_kg_read.py (8-10 min) and the mutation
-          # worlds of test_kg_kb_root.py (3 min), with test_conformance.py from shard 4 (7 min)
-          - shard: 8
-            graph_tests: >-
-              tests/integration/graph_db/postgres/test_conformance.py
-              tests/integration/graph_db/postgres/test_kg_read.py::test_the_corpus_answered_from_kg_equals_the_walk_and_the_oracle
-              tests/integration/graph_db/postgres/test_kg_read.py::test_generated_worlds_answered_from_kg_equal_the_walk_and_the_oracle
-              tests/integration/graph_db/postgres/test_kg_kb_root.py::test_after_every_mutation_the_root_from_kg_equals_the_walk
-          - shard: 5
-            graph_tests: >-
-              tests/integration/graph_db/postgres
-              --ignore=tests/integration/graph_db/postgres/test_conformance_kh_pg.py
-              --ignore=tests/integration/graph_db/postgres/test_accessible_scope_differential.py
-              --ignore=tests/integration/graph_db/postgres/test_conformance.py
-              --ignore=tests/integration/graph_db/postgres/test_kg_service.py
-              --ignore=tests/integration/graph_db/postgres/test_kg_stamps.py
-              --ignore=tests/integration/graph_db/postgres/test_kh_browse.py
-              --ignore=tests/integration/graph_db/postgres/test_kh_listing_flat.py
-              --ignore=tests/integration/graph_db/postgres/test_robustness.py
-              --ignore=tests/integration/graph_db/postgres/test_role_batch.py
-              --deselect=tests/integration/graph_db/postgres/test_kg_breadcrumbs.py::test_the_corpus_trail_from_kg_equals_the_walk
-              --deselect=tests/integration/graph_db/postgres/test_kg_breadcrumbs.py::test_generated_worlds_trail_from_kg_equals_the_walk
-              --deselect=tests/integration/graph_db/postgres/test_kg_hierarchy.py::test_the_corpus_read_from_kg_equals_the_walk
-              --deselect=tests/integration/graph_db/postgres/test_kg_hierarchy.py::test_generated_worlds_read_from_kg_equal_the_walk
-              --deselect=tests/integration/graph_db/postgres/test_kg_trash.py::test_after_every_mutation_the_trash_from_kg_equals_the_walk
-              --deselect=tests/integration/graph_db/postgres/test_kg_read.py::test_the_corpus_answered_from_kg_equals_the_walk_and_the_oracle
-              --deselect=tests/integration/graph_db/postgres/test_kg_read.py::test_generated_worlds_answered_from_kg_equal_the_walk_and_the_oracle
-              --deselect=tests/integration/graph_db/postgres/test_kg_kb_root.py::test_after_every_mutation_the_root_from_kg_equals_the_walk
-              --deselect=tests/integration/graph_db/postgres/test_kh_all_records_grants.py::test_the_corpus_lists_in_all_records_what_the_oracle_admits_and_what_the_read_by_id_lists
-              --deselect=tests/integration/graph_db/postgres/test_kh_all_records_grants.py::test_generated_worlds_list_in_all_records_what_the_oracle_admits_and_what_the_read_by_id_lists
     services:
       redis:
         image: redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90
@@ -331,22 +273,50 @@ jobs:
       - name: PostgreSQL graph provider (tests/integration/graph_db/postgres, shard ${{ matrix.shard }})
         working-directory: backend/python
         env:
-          GRAPH_TESTS: ${{ matrix.graph_tests }}
-          GRAPH_K: ${{ matrix.graph_k }}
+          PYTHONPATH: ${{ github.workspace }}/scripts
+          PG_SHARD_FOLDER_OUT: ${{ runner.temp }}/py-graph.folder
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh")"
-          read -ra args <<< "$GRAPH_TESTS"
-          args+=(-m integration -p no:cacheprovider)
-          if [ -n "$GRAPH_K" ]; then args+=(-k "$GRAPH_K"); fi
+          args=(tests/integration/graph_db/postgres -m integration -p no:cacheprovider -p pg_runtime_shards --pg-shard ${{ matrix.shard }})
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/py-graph.collected" "${args[@]}"
           python -m pytest "${args[@]}" --timeout=600 --durations=30 --junitxml="$RUNNER_TEMP/py-graph-junit.xml"
 
-      # One job is enough: the split is the same in every job. Collecting the folder and every shard takes a few minutes, so it
-      # runs in shard 4, the shortest.
-      - name: Every graph case runs in exactly one shard
-        if: ${{ matrix.shard == 4 && matrix.pg == '17' }}
-        run: python scripts/test_pg_runtime_shards.py --collect
+      # The PostgreSQL suites that write through the processor again, with every connector keeping its accounts as SourceAccount nodes
+      # (PERM_SOURCE_ACCOUNTS=1, tests/support/in_memory_config.py): what anyone reads must not change. Its skips are designed (the address
+      # registry's immediate hand-over, the case of the setting off). Under a minute, in shard 4.
+      - name: PostgreSQL processor suites with the source-account writers on
+        if: ${{ matrix.shard == 4 }}
+        working-directory: backend/python
+        env:
+          PERM_SOURCE_ACCOUNTS: '1'
+        run: |
+          PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
+          eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh" pipeshub_accounts)"
+          sel=(tests/integration/graph_db/postgres/test_identity.py tests/integration/graph_db/postgres/test_source_account_writers.py -m integration -p no:cacheprovider)
+          python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/accounts.collected" "${sel[@]}"
+          python -m pytest "${sel[@]}" --timeout=600 -rs --junitxml="$RUNNER_TEMP/accounts-junit.xml"
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/accounts-junit.xml" --collected "$RUNNER_TEMP/accounts.collected" \
+            --allow 'test_identity::test_a_group_rewrite_after_an_address_changed_hands_admits_only_the_account_holding_it' \
+            --allow 'test_source_account_writers::test_with_the_setting_off_nothing_new_is_written_and_everyone_reads_what_they_did'
+          # The licence gate's write side on PostgreSQL too (permission-conformance.yml runs its Neo4j and ArangoDB cases the same way).
+          lic=(tests/integration/graph_db/test_licence_gate_write_real_backends.py -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
+          python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/licence.collected" "${lic[@]}"
+          python -m pytest "${lic[@]}" --timeout=600 -rs --junitxml="$RUNNER_TEMP/licence-junit.xml"
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/licence-junit.xml" --collected "$RUNNER_TEMP/licence.collected"
+
+      # Per-test times of this shard: the input of the shard plan (scripts/pg_runtime_shards.py report).
+      - name: Upload test timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pg-runtime-junit-${{ matrix.pg }}-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/py-graph-junit.xml
+            ${{ runner.temp }}/py-graph.collected
+            ${{ runner.temp }}/py-graph.folder
+          retention-days: 14
+          if-no-files-found: warn
 
       - name: PostgreSQL clusters (on failure)
         if: ${{ failure() }}
@@ -367,6 +337,75 @@ jobs:
           fi
           python3 scripts/assert_no_skips.py "${reports[@]}" "${collected[@]}"
 
+  # Every graph case runs in exactly one shard. It collects the folder and every shard (a few minutes), so it is a job of its own:
+  # in a shard's job it ran after the tests and the job timeout cut it off (python (17, 4) was cancelled after all its tests passed).
+  shards:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CI: 'true'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Install the Python dependencies
+        run: |
+          cd backend/python
+          requirements/install.sh dev --project . --editable
+
+      - name: Every graph case runs in exactly one shard
+        run: python scripts/pg_runtime_shards.py check --collect
+
+  # Each shard's measured time against the budget, at the committed runner speed: a case with no committed time that is slow, or times that
+  # went stale, show here before a shard reaches its job's limit. It also writes the refreshed per-test times (see pg_runtime_shards.py).
+  shard-times:
+    needs: python
+    if: >-
+      (github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !cancelled() && needs.python.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download test timings
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pg-runtime-junit-*
+          path: junit
+
+      - name: Every shard stays within its budget
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: python3 scripts/pg_runtime_shards.py report --event "$EVENT_NAME" --write "$RUNNER_TEMP/durations.json" --source "pg-runtime run ${{ github.run_id }}" junit/*
+
+      - name: Upload refreshed per-test times
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pg-runtime-durations
+          path: ${{ runner.temp }}/durations.json
+          retention-days: 90
+          if-no-files-found: warn
+
   # Infrastructure faults while every component is under load (tests/integration/pg_fault): the server restarted (fast and
   # immediate), the pooler restarted, every service role's sessions terminated, the server away for 60 s. It restarts its own
   # throwaway cluster, so it runs in a job of its own. The `chaos` cases of tests/integration/pg_runtime (a consumer killed
@@ -382,7 +421,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ['17', '18']
+        # PostgreSQL 18 only on a pull request (no plan tests here); both versions nightly and on a manual run
+        pg: ${{ fromJSON(github.event_name == 'pull_request' && '["18"]' || '["17","18"]') }}
     env:
       PG_BIN: /usr/lib/postgresql/${{ matrix.pg }}/bin
       CI: 'true'
@@ -452,7 +492,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ['17', '18']
+        # PostgreSQL 18 only on a pull request (no plan tests here); both versions nightly and on a manual run
+        pg: ${{ fromJSON(github.event_name == 'pull_request' && '["18"]' || '["17","18"]') }}
     env:
       CI: 'true'
     steps:

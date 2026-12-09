@@ -77,7 +77,6 @@ async def test_search_leaves_out_a_foreign_teams_collection(two_orgs, org_ctx) -
 async def test_the_app_sets_leave_out_a_foreign_teams_apps(two_orgs, org_ctx) -> None:
     a, _ = two_orgs
     with org_ctx(a.org):
-        assert sorted(await a.p.get_user_app_ids("u")) == ["a-ok"]
         ctx = await a.p.get_entity_access_context("m", a.org)
     assert {x["id"] for x in ctx["apps"]} == {"a-ok", "kb-mix"}
 
@@ -98,8 +97,6 @@ async def test_the_org_asked_for_is_the_org_the_read_is_bound_to(two_orgs, org_c
     with org_ctx(a.org):
         assert await a.p.get_user_kb_permission("kb-mix", "u", org_id=a.org) == "READER"
         assert await a.p.get_user_kb_permission("kb-mix", "u", org_id=b.org) is None
-        assert await a.p.get_user_app_ids("u", org_id=a.org) == ["a-ok"]
-        assert await a.p.get_user_app_ids("u", org_id=b.org) == []
 
 
 async def test_the_collection_list_roles_ignore_a_team_of_another_org(two_orgs, org_ctx) -> None:

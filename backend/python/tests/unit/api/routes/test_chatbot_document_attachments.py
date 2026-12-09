@@ -927,11 +927,22 @@ class TestLongPdfAttachment:
 
 
 @pytest.mark.asyncio
-async def test_describing_images_never_runs_past_the_upload_budget() -> None:
+async def test_describing_images_never_runs_past_the_upload_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     """A proxy drops an upload that stays silent past 60s, so reading the files
     and describing their images share one budget."""
     from app.api.routes.chatbot import upload_chat_attachments
     from app.modules.transformers.transformer import IMAGE_DESCRIPTION_BUDGET_S
+
+    # The route's clock is the loop's: reading the file takes 0.5s of it and nothing else does, so the budget left
+    # for describing is exact however fast the runner is.
+    loop = asyncio.get_running_loop()
+    now = [loop.time()]
+    monkeypatch.setattr(loop, "time", lambda: now[0])
+    fake_blocks = BlocksContainer(blocks=[], block_groups=[])
+
+    async def read_csv(*_args: object, **_kwargs: object) -> BlocksContainer:
+        now[0] += 0.5
+        return fake_blocks
 
     csv_bytes = b"name,amount\nAlice,10\n"
     req = MagicMock()
@@ -940,7 +951,6 @@ async def test_describing_images_never_runs_past_the_upload_budget() -> None:
     req.app.container = MagicMock()
     gp = AsyncMock()
     gp.get_user_by_user_id = AsyncMock(return_value={"_key": "uk"})
-    fake_blocks = BlocksContainer(blocks=[], block_groups=[])
     contexts: list[dict] = []
 
     with patch("app.api.routes.chatbot.BlobStorage") as mock_bs_cls, patch(
@@ -951,15 +961,16 @@ async def test_describing_images_never_runs_past_the_upload_budget() -> None:
     ), patch(
         "app.api.routes.chatbot.TransformContext",
         MagicMock(side_effect=lambda **kwargs: contexts.append(kwargs) or MagicMock()),
-    ), patch(
-        "app.api.routes.chatbot._build_csv_blocks", new_callable=AsyncMock, return_value=fake_blocks,
-    ), patch("app.api.routes.chatbot._CHAT_ATTACHMENT_UPLOAD_BUDGET_S", 2.0):
+    ), patch("app.api.routes.chatbot._build_csv_blocks", side_effect=read_csv), patch(
+        "app.api.routes.chatbot._CHAT_ATTACHMENT_UPLOAD_BUDGET_S", 2.0
+    ):
         mock_bs_cls.return_value = AsyncMock(save_binary_to_storage=AsyncMock(return_value=("ext", None)))
         mock_sink_cls.return_value = AsyncMock()
 
         await upload_chat_attachments(req, gp, AsyncMock())
 
-    assert 0 < contexts[0]["settings"][IMAGE_DESCRIPTION_BUDGET_S] <= 2.0
+    # What is left of the upload's 2s, not the 40s a description may take on its own.
+    assert contexts[0]["settings"][IMAGE_DESCRIPTION_BUDGET_S] == pytest.approx(1.5)
 
 
 def test_the_chat_pdf_page_cap_is_fifty_pages() -> None:

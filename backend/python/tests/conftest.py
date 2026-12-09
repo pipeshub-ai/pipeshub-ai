@@ -471,6 +471,19 @@ def _opik_client_ended() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _vrid_lease_binding_is_per_test() -> Iterator[None]:
+    """The lease manager that guards virtual records is a class attribute (``VectorStore.vrid_leases``), set by the service's
+    start-up. A test that runs that start-up (test_indexing_main) left it bound, and every later test in the process then
+    guarded a virtual record on a lease store that was not there: the guard reported its records busy, and deletes kept them."""
+    module = sys.modules.get("app.modules.transformers.vectorstore")
+    before = None if module is None else module.VectorStore.vrid_leases
+    yield
+    module = sys.modules.get("app.modules.transformers.vectorstore")
+    if module is not None:
+        module.VectorStore.vrid_leases = before
+
+
+@pytest.fixture(autouse=True)
 def _scope_generation_is_per_test() -> Iterator[None]:
     """The scope generation a service resolves at start is process-wide (``scope_fields._resolved``). A test that runs a
     service's start-up with a stubbed configuration leaves it unavailable (-2), and every later test in that xdist worker
@@ -512,6 +525,18 @@ def _sse_shutdown_state_is_per_test() -> Iterator[None]:
     sse = sys.modules.get("sse_starlette.sse")
     if sse is not None:
         sse.AppStatus.should_exit = False
+
+
+@pytest.fixture(autouse=True)
+def _tracemalloc_stops_with_its_test() -> Iterator[None]:
+    """A test that measures memory and times out between ``tracemalloc.start()`` and ``stop()`` would leave tracing on for every
+    later test of its worker, which runs them several times slower (two byte-budget tests then ran past the job's limit)."""
+    import tracemalloc
+
+    was_tracing = tracemalloc.is_tracing()
+    yield
+    if not was_tracing and tracemalloc.is_tracing():
+        tracemalloc.stop()
 
 
 @pytest.fixture(autouse=True)

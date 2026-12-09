@@ -4,6 +4,7 @@ import type { CitationMaps, StreamingCitationData } from "./components/message-a
 import type { ThreadMessageLike } from "@assistant-ui/react";
 import {
   ACCEPTED_MIME_TYPES,
+  ATTACHMENT_DEFAULT_MAX_BYTES,
   SUPPORTED_FILE_TYPES,
 } from "./utils/attachment-file-types";
 import type { CutShortReason, InteractionDecision, RuleLayer } from '@/lib/contracts/harness/generated/core/enums';
@@ -539,8 +540,8 @@ export interface AttachmentRef {
 export const CHAT_ATTACHMENT_ACCEPTED_MIMETYPES =
   Object.keys(ACCEPTED_MIME_TYPES);
 
-/** Maximum file size for a single chat attachment (5 MB). */
-export const CHAT_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024;
+/** Maximum size of a chat attachment that is not a presentation (5 MB); see `attachmentMaxBytes`. */
+export const CHAT_ATTACHMENT_MAX_BYTES = ATTACHMENT_DEFAULT_MAX_BYTES;
 
 /** Maximum number of attachments per message. */
 export const CHAT_ATTACHMENT_MAX_FILES = 10;
@@ -764,6 +765,8 @@ export interface ApprovalEffect {
 export interface SSEInteractionWaitingEvent {
   count: number;
   paused: boolean;
+  /** A sub-agent's wait, relayed on its parent's stream: it stands apart from the run's own and other children's. */
+  childRunId?: string;
 }
 
 /** `answered` (UX3): the person says an action whose outcome was unknown did happen. */
@@ -2224,6 +2227,9 @@ export interface ChatSlot {
 
   /** What the run says waits on a person (UXINT-5): the count a shared viewer sees, and whether it is paused. */
   interactionWaiting?: SSEInteractionWaitingEvent | null;
+
+  /** Each source's last wait (`childRunId`, or `self` for the run's own); `interactionWaiting` is their sum. */
+  interactionWaits?: Record<string, SSEInteractionWaitingEvent>;
 
   /** Messages sent to the running task that it has not read yet, shown until it does (UXINT-5). */
   queuedSteers?: QueuedSteer[];

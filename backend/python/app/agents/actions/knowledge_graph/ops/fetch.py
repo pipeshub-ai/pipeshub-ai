@@ -406,6 +406,15 @@ async def execute_fetch_record(
             shortener=record_id_shortener,
         )
 
+    # A record still being indexed is described by name and status (KN-09) whatever branch answers below; it is named
+    # among the call's records as a read one is, so the answer's label lists it and only its readers see the answer.
+    pending = result.get("not_indexed_records") if isinstance(result, dict) else None
+    if isinstance(pending, dict) and pending:
+        remember_record_ids(
+            context.tool_state, pending,
+            names={str(rid): str(entry.get("name") or "") for rid, entry in pending.items() if isinstance(entry, dict)},
+        )
+
     if isinstance(result, dict) and result.get("ok") and result.get("records"):
         parts: list[str] = []
         ref_mapper = citation_ref_mapper

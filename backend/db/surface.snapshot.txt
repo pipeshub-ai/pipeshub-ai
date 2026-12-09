@@ -933,6 +933,7 @@ column kg.projection_state.app_sk type=bigint notnull=true identity= generated= 
 column kg.projection_state.backfill_cursor type=text notnull=false identity= generated= default=-
 column kg.projection_state.code_epoch type=integer notnull=true identity= generated= default=0
 column kg.projection_state.cross_app type=boolean notnull=true identity= generated= default=false
+column kg.projection_state.depth_ready type=bigint notnull=false identity= generated= default=-
 column kg.projection_state.facts_set type=boolean notnull=true identity= generated= default=false
 column kg.projection_state.has_group_level type=boolean notnull=true identity= generated= default=false
 column kg.projection_state.mode type=text notnull=true identity= generated= default='legacy'::text
@@ -958,6 +959,7 @@ column kg.records.file_size type=bigint notnull=false identity= generated= defau
 column kg.records.folder type=boolean notnull=true identity= generated= default=false
 column kg.records.granted type=boolean notnull=true identity= generated= default=false
 column kg.records.group_sk type=bigint notnull=false identity= generated= default=-
+column kg.records.hdepth type=smallint notnull=false identity= generated= default=-
 column kg.records.hide_children type=boolean notnull=true identity= generated= default=false
 column kg.records.id type=text notnull=true identity= generated= default=-
 column kg.records.indexing_status type=text notnull=false identity= generated= default=-
@@ -2034,13 +2036,16 @@ func graph.records_by_revision(text[],text[]) owner=pipeshub_vetted_graph secdef
 func graph.records_by_virtual_id(text[]) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=7b37fec02326bf5e1b55832b1a484cb7 ext=-
 func graph.records_by_weburl(text[]) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=3b5614297fbcd4a23631d756abcadd7b ext=-
 func graph.records_count_by_group(text,text[],text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=9f70be44691c4a7224de0bbc88e3f2d1 ext=-
+func graph.records_needing_projection(text,text,bigint,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=7a0f21add4638f35128ab59735077dff ext=-
 func graph.records_page_by_connector(text,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=c8e66f78a7a13bd1a9d13be306081920 ext=-
 func graph.records_unsupported_page(text,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=f68e3b77011ee2fcc824ba844e39a954 ext=-
+func graph.records_updated_since(text,numeric,text,bigint,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=07a195aa756fedd39377c21154596f44 ext=-
+func graph.records_waiting_page(text,text,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=c8bec27405ee1478ae173e717ca78314 ext=-
 func graph.ref_links(text[],text,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=e5367feedf20b20cf09a1f9442128831 ext=-
 func graph.stage_states_by_revision(text,text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=60eaee6b0646cff685230c159b49ebff ext=-
 func graph.stage_states_page(text,text,text,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=a3208be1a7eb86259c302986beb3a97f ext=-
 func graph.stage_states_stale(text[],bigint,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=5bf31d0a9c981b840094d9d290c48b93 ext=-
-func graph.stage_states_unheld(text[]) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=ba9881d75c81ed3a8070a207d711a4a3 ext=-
+func graph.stage_states_unheld(text[]) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=85869c06804585166a548c5e15edbd79 ext=-
 func graph.stats_app_restored() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, pg_temp body=afda13637bd674ab8c91ebd15ebc5560 ext=-
 func graph.stats_log_change() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, graph, pg_temp;enable_nestloop=off;jit=off body=fd12d9a0cd5db04cbc89c3fbf70f4cfe ext=-
 func graph.system_app(text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on body=7e852a41157bd583b59cd355ecf2ab17 ext=-
@@ -2103,6 +2108,8 @@ func kg.coll_code(text) owner=pipeshub_owner secdef=false leakproof=false volati
 func kg.count_change() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp body=af173ac29cb98cf28aab9bc955ab04a1 ext=-
 func kg.count_keys(kg.records[],bigint) owner=pipeshub_owner secdef=false leakproof=false volatility=i language=sql config=search_path=pg_catalog, pg_temp body=e38f492d83d1b0c2389cc707e58d855f ext=-
 func kg.count_restored() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, pg_temp body=afda13637bd674ab8c91ebd15ebc5560 ext=-
+func kg.depth_restored() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, pg_temp body=53f627e8187ac76ef2990efe72c6215b ext=-
+func kg.depth_stale() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp body=0fe4cb096a911f0bfb2c7538a0d96fc0 ext=-
 func kg.edge_ends(text,text,text,text,text,jsonb) owner=pipeshub_owner secdef=false leakproof=false volatility=i language=sql config=- body=57337d71b2e3db93f671dd871f50f648 ext=-
 func kg.edge_sem(text,jsonb) owner=pipeshub_owner secdef=false leakproof=false volatility=i language=sql config=- body=4ee117750a97059370f78e27a2b20ea6 ext=-
 func kg.log_graph_change() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;enable_nestloop=off;jit=off body=3b9ed755d10934b1f4428a71e6fb5bcc ext=-
@@ -2122,6 +2129,9 @@ func kg.w_closure_delete(bigint[],bigint[],bigint[]) owner=pipeshub_vetted_kg se
 func kg.w_closure_set(bigint[],bigint[],bigint[],text[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=7672cf64c7dbee24a7eee45c5b40a796 ext=-
 func kg.w_counts_add(bigint[],smallint[],bigint[],smallint[],boolean[],text[],text[],bigint[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=8981284ce85e1d373ca9167918d7ab61 ext=-
 func kg.w_counts_delete(bigint[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=4c02df341628d49cf3e768e476f3416b ext=-
+func kg.w_depth_pending(bigint,bigint) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=fe49d7378f0341c2b36bc91e43958eab ext=-
+func kg.w_depth_ready(bigint,bigint,bigint) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=df13e124aa7521c6a6b59e45b07736fe ext=-
+func kg.w_depth_set(bigint[],smallint[],text[],smallint[],smallint[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=1e720aeaea38cec993384577f0fc7bde ext=-
 func kg.w_fence_rows(bigint[],smallint[],text[],smallint[],bigint[],integer) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=553a45ab631cf173e51e51324e74ee98 ext=-
 func kg.w_grant_marks_set(bigint[],bigint[],text[],boolean[],bigint[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=6a5abbf0a8471ca3b3e2e735386ad885 ext=-
 func kg.w_grant_parent_set(bigint[],bigint[],text[],bigint[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=fa7aeca54ef4d2f48147e0537dc1d9de ext=-
@@ -2148,13 +2158,14 @@ func kg.w_scopes_set(bigint[],smallint[],bigint[],boolean[],boolean[],boolean[],
 func kg.w_stamps_r13_set(bigint[],smallint[],text[],smallint[],bytea[],bigint[],boolean[],boolean[],boolean[],boolean[],smallint[],boolean[],boolean[],integer) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=46e864a0ddff2fe9ca18802abfa5c0e7 ext=-
 func kg.w_stamps_set(bigint[],smallint[],text[],smallint[],bytea[],bigint[],boolean[],boolean[],boolean[],boolean[],smallint[],boolean[],integer) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=07dfd059280826094b502e969bed24b0 ext=-
 func kg.w_trash_set(bigint[],smallint[],text[],smallint[],bigint[],text[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=99d501bfb5e69adbf628a2cc038ef5a4 ext=-
+func kg.write_mark() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp body=0f4f64987be40fd261c77b6c60fbcadd ext=-
 func platform.docstore_log_change() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, platform, pg_temp body=b3deca7d471ac77b2002c7f13ea80663 ext=-
 func platform.job_checkpoint(bigint,text) owner=pipeshub_vetted_platform secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, platform, pg_temp;standard_conforming_strings=on body=cf7661f94594d8ec819c0366b33552c3 ext=-
 func platform.job_finish(bigint,text) owner=pipeshub_vetted_platform secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, platform, pg_temp;standard_conforming_strings=on body=3d09739831c3da55ece8c82d25d49989 ext=-
 func platform.job_start(text) owner=pipeshub_vetted_platform secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, platform, pg_temp;standard_conforming_strings=on body=decc34a34ab24b2019d64f57cbcc241e ext=-
 func platform.kv_access_path(text) owner=pipeshub_owner secdef=false leakproof=false volatility=i language=sql config=- body=ef194eedc233b5b0a1afca5337f27086 ext=-
 func platform.kv_admin_or_credential(text) owner=pipeshub_owner secdef=false leakproof=false volatility=i language=sql config=- body=b86e9c8a9898ff8f0fd0a00639f98534 ext=-
-func platform.kv_may(text,boolean) owner=pipeshub_owner secdef=false leakproof=false volatility=s language=sql config=- body=4cec1fbc5855eefbedda18cc2992d599 ext=-
+func platform.kv_may(text,boolean) owner=pipeshub_owner secdef=false leakproof=false volatility=s language=sql config=- body=e7f51b3eba27ac1267274090a9260420 ext=-
 func platform.kv_outside(text,text,timestamp with time zone) owner=pipeshub_owner secdef=false leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, pg_temp body=da3fbdc19817fc5f91e2cb37c013aba4 ext=-
 func retrieval.collection_create(text,boolean,boolean,text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=6881aa406340bf1c4dcee0d6fc6c7b25 ext=-
 func retrieval.collection_get(text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=14c63d7ec9cef2ed8b66e1241e62fd0d ext=-
@@ -2176,7 +2187,7 @@ func retrieval.org_space_named_by() owner=pipeshub_vetted_retrieval secdef=true 
 func retrieval.org_space_replace_empty(text,integer,text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=1dfeb2fbdd5d12c80f3daf9de061cc5b ext=-
 func retrieval.points_member_keys() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp body=4ad58bfe8dca9b96d84ab6c6aa1919b4 ext=-
 func retrieval.postings_df_capture() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;enable_nestloop=off;jit=off body=3aafa56cc4be81c737ff962fda2dd794 ext=-
-func retrieval.search_sparse(smallint,bigint[],real[],text[],text[],text[],text[],text[],integer) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=c2f15cc27ee6f99fb6746bb0207db005 ext=-
+func retrieval.search_sparse(smallint,bigint[],real[],text[],text[],text[],text[],text[],integer) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=ab00913b2005463593ce024a531ebe7a ext=-
 func retrieval.sweep_purged_collections() owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=725126c563fc63490dc1e327c7fce78d ext=-
 func retrieval.vrid_held_elsewhere(text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=5fe07c5cf707ea14417034c8fe0d83e3 ext=-
 func retrieval.vrid_orgs(text[]) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=053b81fdd72b9c2dc3be4dde01323756 ext=-
@@ -2252,10 +2263,19 @@ funcacl graph.records_by_weburl(text[]) pipeshub_query EXECUTE
 funcacl graph.records_count_by_group(text,text[],text) pipeshub_connectors EXECUTE
 funcacl graph.records_count_by_group(text,text[],text) pipeshub_indexing EXECUTE
 funcacl graph.records_count_by_group(text,text[],text) pipeshub_query EXECUTE
+funcacl graph.records_needing_projection(text,text,bigint,text,integer) pipeshub_connectors EXECUTE
+funcacl graph.records_needing_projection(text,text,bigint,text,integer) pipeshub_indexing EXECUTE
 funcacl graph.records_page_by_connector(text,text,integer) pipeshub_connectors EXECUTE
 funcacl graph.records_page_by_connector(text,text,integer) pipeshub_indexing EXECUTE
 funcacl graph.records_page_by_connector(text,text,integer) pipeshub_query EXECUTE
 funcacl graph.records_unsupported_page(text,text,integer) pipeshub_connectors EXECUTE
+funcacl graph.records_updated_since(text,numeric,text,bigint,text,integer) pipeshub_connectors EXECUTE
+funcacl graph.records_updated_since(text,numeric,text,bigint,text,integer) pipeshub_indexing EXECUTE
+funcacl graph.records_waiting_page(text,text,text,integer) pipeshub_connectors EXECUTE
+funcacl graph.records_waiting_page(text,text,text,integer) pipeshub_indexing EXECUTE
+func graph.records_waiting_split(text,text,text,numeric,numeric,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=c7130453d8f5aa6853bf03144c1290f8 ext=-
+funcacl graph.records_waiting_split(text,text,text,numeric,numeric,text,integer) pipeshub_connectors EXECUTE
+funcacl graph.records_waiting_split(text,text,text,numeric,numeric,text,integer) pipeshub_indexing EXECUTE
 funcacl graph.ref_links(text[],text,text,integer) pipeshub_connectors EXECUTE
 funcacl graph.ref_links(text[],text,text,integer) pipeshub_indexing EXECUTE
 funcacl graph.ref_links(text[],text,text,integer) pipeshub_query EXECUTE
@@ -2327,6 +2347,8 @@ funcacl kg.coll_code(text) PUBLIC EXECUTE
 funcacl kg.count_change() PUBLIC EXECUTE
 funcacl kg.count_keys(kg.records[],bigint) PUBLIC EXECUTE
 funcacl kg.count_restored() PUBLIC EXECUTE
+funcacl kg.depth_restored() PUBLIC EXECUTE
+funcacl kg.depth_stale() PUBLIC EXECUTE
 funcacl kg.edge_ends(text,text,text,text,text,jsonb) PUBLIC EXECUTE
 funcacl kg.edge_sem(text,jsonb) PUBLIC EXECUTE
 funcacl kg.log_graph_change() PUBLIC EXECUTE
@@ -2346,6 +2368,9 @@ funcacl kg.w_closure_delete(bigint[],bigint[],bigint[]) pipeshub_connectors EXEC
 funcacl kg.w_closure_set(bigint[],bigint[],bigint[],text[]) pipeshub_connectors EXECUTE
 funcacl kg.w_counts_add(bigint[],smallint[],bigint[],smallint[],boolean[],text[],text[],bigint[]) pipeshub_connectors EXECUTE
 funcacl kg.w_counts_delete(bigint[]) pipeshub_connectors EXECUTE
+funcacl kg.w_depth_pending(bigint,bigint) pipeshub_connectors EXECUTE
+funcacl kg.w_depth_ready(bigint,bigint,bigint) pipeshub_connectors EXECUTE
+funcacl kg.w_depth_set(bigint[],smallint[],text[],smallint[],smallint[]) pipeshub_connectors EXECUTE
 funcacl kg.w_fence_rows(bigint[],smallint[],text[],smallint[],bigint[],integer) pipeshub_connectors EXECUTE
 funcacl kg.w_grant_marks_set(bigint[],bigint[],text[],boolean[],bigint[]) pipeshub_connectors EXECUTE
 funcacl kg.w_grant_parent_set(bigint[],bigint[],text[],bigint[]) pipeshub_connectors EXECUTE
@@ -2372,6 +2397,7 @@ funcacl kg.w_scopes_set(bigint[],smallint[],bigint[],boolean[],boolean[],boolean
 funcacl kg.w_stamps_r13_set(bigint[],smallint[],text[],smallint[],bytea[],bigint[],boolean[],boolean[],boolean[],boolean[],smallint[],boolean[],boolean[],integer) pipeshub_connectors EXECUTE
 funcacl kg.w_stamps_set(bigint[],smallint[],text[],smallint[],bytea[],bigint[],boolean[],boolean[],boolean[],boolean[],smallint[],boolean[],integer) pipeshub_connectors EXECUTE
 funcacl kg.w_trash_set(bigint[],smallint[],text[],smallint[],bigint[],text[]) pipeshub_connectors EXECUTE
+funcacl kg.write_mark() PUBLIC EXECUTE
 funcacl platform.job_checkpoint(bigint,text) pipeshub_import EXECUTE
 funcacl platform.job_checkpoint(bigint,text) pipeshub_owner EXECUTE
 funcacl platform.job_finish(bigint,text) pipeshub_owner EXECUTE
@@ -2463,6 +2489,7 @@ index conversation.semantic_search_members_by_user on conversation.semantic_sear
 index conversation.semantic_search_members_pkey on conversation.semantic_search_members unique=true exclusion=false valid=true def=47fc089f0ad23e20b90919c90e7671f4
 index conversation.semantic_searches_by_user on conversation.semantic_searches unique=false exclusion=false valid=true def=9a480d28e67f5fb38dde0e7f96244463
 index conversation.semantic_searches_pkey on conversation.semantic_searches unique=true exclusion=false valid=true def=5afcff0ea8f2d669186c57738eb82fd3
+index graph.edges_app_by_grantee on graph.edges unique=false exclusion=false valid=true def=306a9d11fd913275baf326b80dbd1c04
 index graph.edges_by_neighbour_in on graph.edges unique=false exclusion=false valid=true def=45e665142a6e336eb541b79f46f98cae
 index graph.edges_by_neighbour_out on graph.edges unique=false exclusion=false valid=true def=442cf41b6fe034fa520658aeee43de80
 index graph.edges_by_target on graph.edges unique=false exclusion=false valid=true def=f87b2d07ea6c1bb8dcebe54000a174c1
@@ -2492,6 +2519,7 @@ index graph.nodes_person_name_trgm on graph.nodes unique=false exclusion=false v
 index graph.nodes_person_parts on graph.nodes unique=false exclusion=false valid=true def=3426868b8c8675e27958efabae345f13
 index graph.nodes_person_source_key on graph.nodes unique=false exclusion=false valid=true def=d323e5dcb2e3f071a2800438a9566e43
 index graph.nodes_pkey on graph.nodes unique=true exclusion=false valid=true def=de1eb284c514a58aa3faf661f3ec3508
+index graph.nodes_record_change on graph.nodes unique=false exclusion=false valid=true def=777fb834c8f1b11be623609f14341d37
 index graph.nodes_record_connector_c on graph.nodes unique=false exclusion=false valid=true def=4563f2292eb5e031c329251800726514
 index graph.nodes_record_connector_id on graph.nodes unique=false exclusion=false valid=true def=e9822c643d639761d85db36c3c97c7b7
 index graph.nodes_record_external on graph.nodes unique=false exclusion=false valid=true def=722f3304e57357338b93de57feed4e54
@@ -2507,8 +2535,14 @@ index graph.nodes_record_trash on graph.nodes unique=false exclusion=false valid
 index graph.nodes_record_unsupported on graph.nodes unique=false exclusion=false valid=true def=7eaf118ae019fc9d31cd549544e76e1e
 index graph.nodes_record_virtual_rev on graph.nodes unique=false exclusion=false valid=true def=a10c3897ff0363e31ff8ae7c8069dcea
 index graph.nodes_record_vrid on graph.nodes unique=false exclusion=false valid=true def=c8f1528dde8fa54a9cf01bc2dfd49d53
+index graph.nodes_record_waiting on graph.nodes unique=false exclusion=false valid=true def=51e0db7c92298f8d7e1ba5d4279a180a
+index graph.nodes_record_waiting_upload on graph.nodes unique=false exclusion=false valid=true def=eee3f00b6fdd8470cccfa5934b1a0e57
+index graph.nodes_record_waiting_due on graph.nodes unique=false exclusion=false valid=true def=632f7ae201995e617c7ca340cdfd119f
+index graph.nodes_record_waiting_deferral on graph.nodes unique=false exclusion=false valid=true def=3120ec4f9c27306705b3f41cff4c5ece
 index graph.nodes_record_weburl on graph.nodes unique=false exclusion=false valid=true def=5230b5389a54eba9c0541e5258a1bfc6
 index graph.nodes_role_by_external on graph.nodes unique=false exclusion=false valid=true def=353135118a2dd9ecdfe83e015234d030
+index graph.nodes_source_account_connector on graph.nodes unique=false exclusion=false valid=true def=171e416a873def5757ff647e2066bb24
+index graph.nodes_source_account_email on graph.nodes unique=false exclusion=false valid=true def=7a5cabcb534e23b5deb1960e5e4528a9
 index graph.nodes_stage_page on graph.nodes unique=false exclusion=false valid=true def=140fa8afcd2b00f79ba1a2852132a781
 index graph.nodes_stage_revision on graph.nodes unique=false exclusion=false valid=true def=f470ce92e9ebd24b110106584a1c4de4
 index graph.nodes_stage_status on graph.nodes unique=false exclusion=false valid=true def=fc471448d0d184fc42b726fc4f117562
@@ -2683,6 +2717,7 @@ index identity.users_by_kind on identity.users unique=false exclusion=false vali
 index identity.users_org_id_email_key on identity.users unique=true exclusion=false valid=true def=c5018e3e96b3e1d8f69c9dcaec17494a
 index identity.users_org_id_slug_key on identity.users unique=true exclusion=false valid=true def=56898807ee2b6fc8735919970641f96f
 index identity.users_pkey on identity.users unique=true exclusion=false valid=true def=de515c6449b4090672c06a0b8d8ce9fb
+index identity.users_removed_by_time on identity.users unique=false exclusion=false valid=true def=bf04cf60aacc7cb7b26572d8b3b8aa8a
 index integrations.slack_threads_by_conversation on integrations.slack_threads unique=false exclusion=false valid=true def=5ad4fcb8a5604ad31237582bfd351e33
 index integrations.slack_threads_pkey on integrations.slack_threads unique=true exclusion=false valid=true def=6e98f4cafab310f91b4f56efc8aca468
 index integrations.slack_threads_updated on integrations.slack_threads unique=false exclusion=false valid=true def=a11e2b767c5d4c311678a2fb50c16ee4
@@ -2730,6 +2765,8 @@ index kg.records_children_name_asc on kg.records unique=false exclusion=false va
 index kg.records_children_name_desc on kg.records unique=false exclusion=false valid=true def=7f9672dee90fb95483eb67efbbed96d4
 index kg.records_children_updated_asc on kg.records unique=false exclusion=false valid=true def=84cf4379c58cd3c42b788447233e2769
 index kg.records_children_updated_desc on kg.records unique=false exclusion=false valid=true def=fc59ac81553df71071705201bc0ddbbb
+index kg.records_depth_pending on kg.records unique=false exclusion=false valid=true def=33407156d6234be21b896a547443c55b
+index kg.records_depth_updated on kg.records unique=false exclusion=false valid=true def=78e42036276f4b345964f82b03dce120
 index kg.records_fence on kg.records unique=false exclusion=false valid=true def=acd966d0d85df5042518c2d4790ed800
 index kg.records_group on kg.records unique=false exclusion=false valid=true def=f09dd2a84fcfd376871782231a60ea03
 index kg.records_hiders on kg.records unique=false exclusion=false valid=true def=01992b7650c083b1b083b168d9d1c2e5
@@ -2967,6 +3004,9 @@ pin kg.w_closure_delete(bigint[],bigint[],bigint[]) kg.principal_closure delete 
 pin kg.w_closure_set(bigint[],bigint[],bigint[],text[]) kg.principal_closure upsert key=- set=via txn=- max=5000
 pin kg.w_counts_add(bigint[],smallint[],bigint[],smallint[],boolean[],text[],text[],bigint[]) kg.counts insert key=- set=- txn=- max=5000
 pin kg.w_counts_delete(bigint[]) kg.counts delete key=id set=- txn=- max=5000
+pin kg.w_depth_pending(bigint,bigint) kg.projection_state update key=- set=- txn=- max=5000
+pin kg.w_depth_ready(bigint,bigint,bigint) kg.projection_state update key=- set=- txn=- max=5000
+pin kg.w_depth_set(bigint[],smallint[],text[],smallint[],smallint[]) kg.records upsert key=- set=hdepth txn=- max=5000
 pin kg.w_fence_rows(bigint[],smallint[],text[],smallint[],bigint[],integer) kg.records upsert key=- set=fence_job txn=- max=5000
 pin kg.w_grant_marks_set(bigint[],bigint[],text[],boolean[],bigint[]) kg.scope_members update key=- set=- txn=- max=5000
 pin kg.w_grant_parent_set(bigint[],bigint[],text[],bigint[]) kg.scope_members update key=- set=- txn=- max=5000
@@ -5704,9 +5744,22 @@ trigger identity.users docstore_change_log enabled=O function=platform.docstore_
 trigger integrations.slack_threads docstore_change_log enabled=O function=platform.docstore_log_change()
 trigger kg.counts kg_counts_restore enabled=O function=kg.count_restored()
 trigger kg.graph_changes kg_changes_stamp enabled=A function=kg.stamp_change()
+trigger kg.links kg_links_depth_delete enabled=O function=kg.depth_stale()
+trigger kg.links kg_links_depth_insert enabled=O function=kg.depth_stale()
+trigger kg.links kg_links_depth_update enabled=O function=kg.depth_stale()
+trigger kg.links kg_links_mark_delete enabled=O function=kg.write_mark()
+trigger kg.links kg_links_mark_insert enabled=O function=kg.write_mark()
+trigger kg.links kg_links_mark_update enabled=O function=kg.write_mark()
+trigger kg.projection_state kg_projection_depth_restore enabled=O function=kg.depth_restored()
 trigger kg.records kg_records_count_delete enabled=O function=kg.count_change()
 trigger kg.records kg_records_count_insert enabled=O function=kg.count_change()
 trigger kg.records kg_records_count_update enabled=O function=kg.count_change()
+trigger kg.records kg_records_depth_delete enabled=O function=kg.depth_stale()
+trigger kg.records kg_records_depth_insert enabled=O function=kg.depth_stale()
+trigger kg.records kg_records_depth_update enabled=O function=kg.depth_stale()
+trigger kg.records kg_records_mark_delete enabled=O function=kg.write_mark()
+trigger kg.records kg_records_mark_insert enabled=O function=kg.write_mark()
+trigger kg.records kg_records_mark_update enabled=O function=kg.write_mark()
 trigger oauth.access_tokens docstore_change_log enabled=O function=platform.docstore_log_change()
 trigger oauth.agent_registrations docstore_change_log enabled=O function=platform.docstore_log_change()
 trigger oauth.apps docstore_change_log enabled=O function=platform.docstore_log_change()

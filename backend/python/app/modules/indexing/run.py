@@ -447,10 +447,13 @@ class IndexingPipeline:
         """Delete the points of ``collection_name`` that name this connector and no other, a slice at a time, releasing
         each slice's mapping rows as it goes.
 
-        A page of the connector's points nominates the exclusive VRIDs it shows. The cursor stays put after a slice, so
-        the page's leftovers are read again, and moves on once a page shows none. Walks repeat from the start until one
-        finds nothing new, which also catches points a positional cursor skipped after a delete. Classifies on the payload
-        rather than scrolling with an array-length bound, which Redis cannot express in a query.
+        Pages of the connector's points nominate the exclusive VRIDs they show, read on until a slice's worth is found
+        (100 records, or pages holding ``PURGE_SLICE_MAX_POINTS`` points since the first record) or the points end: a store
+        that returns a record's points together (Redis) shows only a few records a page. After a
+        slice the walk goes back to the first page that nominated one, so what the slice left out is read again. Walks
+        repeat from the start until one finds nothing new, which also catches points a positional cursor skipped after a
+        delete. Classifies on the payload rather than scrolling with an array-length bound, which Redis cannot express in
+        a query.
 
         Safe to re-run: deleted points are gone and the rest are found again. A retry after a failure between a slice's
         delete and its release leaves that slice's rows to the orphan sweeper.
@@ -463,6 +466,9 @@ class IndexingPipeline:
         while True:
             offset = None
             found_new = False
+            batch: list[str] = []
+            batch_start = None
+            read_since_start = 0
             while True:
                 if loop.time() > deadline:
                     # Not an ack with points left: the retry resumes from what is left.
@@ -479,15 +485,23 @@ class IndexingPipeline:
                     with_payload=[VIRTUAL_RECORD_ID_FIELD, CONNECTOR_IDS_FIELD],
                 )
                 points = list(getattr(page, "points", None) or [])
-                batch: list[str] = []
                 for point in points:
+                    if len(batch) == QDRANT_BULK_DELETE_BATCH_SIZE:
+                        break
                     parsed = VectorChunkPayload.from_dict(point.payload or {})
                     vrid = parsed.metadata.virtualRecordId
                     if vrid and vrid not in sliced and vrid not in batch and len(parsed.connectorIds) <= 1:
+                        if not batch:
+                            batch_start = offset
                         batch.append(vrid)
-                        if len(batch) == QDRANT_BULK_DELETE_BATCH_SIZE:
-                            break
                 if batch:
+                    read_since_start += len(points)
+                next_offset = getattr(page, "next_offset", None)
+                ended = not points or next_offset is None or next_offset == offset
+                # A slice also goes once its pages hold the point cap: a record spread over many pages, or a long run of
+                # shared points, is not read to the end before the records already gathered are deleted.
+                full = len(batch) == QDRANT_BULK_DELETE_BATCH_SIZE or read_since_start >= PURGE_SLICE_MAX_POINTS
+                if batch and (ended or full):
                     batch = await self._cap_slice(collection_name, org_id, batch)
                     await self.vector_db_service.delete_points(
                         collection_name=collection_name,
@@ -502,9 +516,9 @@ class IndexingPipeline:
                     # Proven and released under their guard: a live connector that deduplicated onto one of these keeps
                     # its points, and so its row.
                     await self._reclaim_unpointed(collections, batch, org_id)
+                    batch, offset, read_since_start = [], batch_start, 0
                     continue
-                next_offset = getattr(page, "next_offset", None)
-                if not points or next_offset is None or next_offset == offset:
+                if ended:
                     break
                 offset = next_offset
             if not found_new:

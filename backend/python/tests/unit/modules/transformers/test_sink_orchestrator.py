@@ -352,6 +352,39 @@ class TestSyncRecordGroupEntity:
         entities = orch.entity_vector_store.upsert_entities_batch.call_args[0][0]
         assert [e.entity_type for e in entities] == [EntityType.RECORD, EntityType.RECORD_GROUP]
 
+    @staticmethod
+    def _ticket_ctx() -> MagicMock:
+        """As indexing hands it: a base Record, which does not hold the type its Ticket node stores."""
+        from app.models.entities import Record, RecordType
+
+        ctx = MagicMock()
+        ctx.record = Record(
+            id="rec-t1", org_id="org-1", record_name="Checkout fails on Safari", record_type=RecordType.TICKET,
+            external_record_id="20001", version=1, origin="CONNECTOR", connector_name="JIRA", connector_id="conn-1",
+        )
+        return ctx
+
+    @pytest.mark.asyncio
+    async def test_a_tickets_point_keeps_the_item_type_its_ticket_node_stores(self) -> None:
+        """Kind search filters on itemType once the app's facets are complete: a rewrite without it hid the ticket."""
+        orch = self._make_orchestrator_with_evs()
+        orch.graph_provider.get_nodes_by_field_in = AsyncMock(return_value=[{"id": "rec-t1", "type": "Bug"}])
+
+        await orch._sync_record_identity_entities(self._ticket_ctx())
+
+        [point] = orch.entity_vector_store.upsert_entities_batch.call_args[0][0]
+        assert point.entity_id == "rec-t1"
+        assert (point.record_type, point.item_type) == ("TICKET", "BUG")
+
+    @pytest.mark.asyncio
+    async def test_a_tickets_point_is_left_as_stored_when_its_item_type_cannot_be_read(self) -> None:
+        orch = self._make_orchestrator_with_evs()
+        orch.graph_provider.get_nodes_by_field_in = AsyncMock(side_effect=ConnectionError("graph down"))
+
+        await orch._sync_record_identity_entities(self._ticket_ctx())
+
+        orch.entity_vector_store.upsert_entities_batch.assert_not_awaited()
+
     @pytest.mark.asyncio
     async def test_people_the_record_names_get_points_with_merged_membership(self) -> None:
         """KG-13 slice 2: each member the record names gets a person point,

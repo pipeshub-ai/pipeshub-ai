@@ -23,10 +23,12 @@ from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes, Pr
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.sources.atlassian.confluence_datacenter.connector import (
     CONTENT_EXPAND_PARAMS,
-    PSEUDO_USER_GROUP_PREFIX,
     TIME_OFFSET_HOURS,
     ConfluenceDataCenterConnector,
     ContentListing,
+)
+from app.ee.permission_sync.confluence_datacenter import (  # noqa: E402
+    PSEUDO_USER_GROUP_PREFIX,
 )
 from app.models.entities import (
     AppUser,
@@ -56,6 +58,7 @@ def _make_mock_deps():
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[])
     dep.get_all_app_users = AsyncMock(return_value=[])
@@ -1840,7 +1843,9 @@ class TestSyncUsers:
     async def test_no_response(self):
         c = _conn()
         ds = MagicMock()
-        ds.get_user_list_v1 = AsyncMock(return_value=None)
+        c._server_version = (10, 2, 0)
+        c.data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
+        ds.get_active_users_v1 = AsyncMock(return_value=None)
         c._get_fresh_datasource = AsyncMock(return_value=ds)
         await c._sync_users()
 
@@ -1848,7 +1853,9 @@ class TestSyncUsers:
     async def test_error_response(self):
         c = _conn()
         ds = MagicMock()
-        ds.get_user_list_v1 = AsyncMock(return_value=_resp(500))
+        c._server_version = (10, 2, 0)
+        c.data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
+        ds.get_active_users_v1 = AsyncMock(return_value=_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=ds)
         await c._sync_users()
 
@@ -1856,7 +1863,9 @@ class TestSyncUsers:
     async def test_empty_results(self):
         c = _conn()
         ds = MagicMock()
-        ds.get_user_list_v1 = AsyncMock(return_value=_resp(200, {"results": []}))
+        c._server_version = (10, 2, 0)
+        c.data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
+        ds.get_active_users_v1 = AsyncMock(return_value=_resp(200, {"results": []}))
         c._get_fresh_datasource = AsyncMock(return_value=ds)
         await c._sync_users()
 

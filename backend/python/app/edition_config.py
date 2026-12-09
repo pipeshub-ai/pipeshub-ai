@@ -28,6 +28,11 @@ mcp_runner_settings = None
 # a person may answer for the conversation or for good. None: no layer governs web search or page opening, and every
 # other layer's ask is answered once, as each card asks it.
 layer_ask_answers = None
+# Conditions and aggregates added to find_records, as "package.module:ATTRIBUTE"
+# paths: an internal extension hook, subject to change
+# (``app.modules.retrieval.record_query.extensions``). The default adds
+# ``inside``, the records within a folder or page.
+record_query_extensions: tuple[str, ...] = ("app.modules.retrieval.record_query.inside:INSIDE",)
 # A service account agent's own credentials: any editor of the agent sets them.
 agent_credentials_admin_only = False
 from app.config.redaction import can_reveal_secrets, hide_secrets_by_default
@@ -87,6 +92,9 @@ from app.connectors.api.connector_resolvers import (
     strip_redacted_fields,
 )
 vector_store_rebuild_available = True
+# Extension hook for domain packs (app.modules.record_index.packs): None, a callable returning packs, or a
+# "module:attr" path to one, imported on first use so this module never imports a pack.
+domain_packs = None
 # Low-level service classes (token refresh, OAuth registry, EventService):
 
 from app.edition_services import TokenRefreshService, ToolsetTokenRefreshService

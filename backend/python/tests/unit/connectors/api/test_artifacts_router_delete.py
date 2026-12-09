@@ -62,7 +62,7 @@ def session() -> dict:
 
 @pytest.fixture(autouse=True)
 def _graph_edges_grant() -> Iterator[None]:
-    # The gallery as the graph's own permissions grant it, whichever edition is installed.
+    # The gallery as the graph's own permissions grant it, whichever build is installed.
     with patch("app.services.artifact_registry.gallery.get_chat_content_access", return_value=NoChatContentAccess()):
         yield
 

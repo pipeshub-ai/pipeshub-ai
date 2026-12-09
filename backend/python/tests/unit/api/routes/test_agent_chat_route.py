@@ -374,6 +374,7 @@ class TestChatStreamToolsets:
             "items": [{
                 "kind": "toolset", "instanceId": "inst-1", "displayName": "Jira", "name": "jira",
                 "problem": "not_configured", "authMode": None, "sharedCredential": False, "userCanConnect": True,
+                "scope": "org",
             }],
             "servers": [],
         }
@@ -445,6 +446,7 @@ class TestChatStreamMcpServers:
         assert details.pop("items") == [{
             "kind": "mcp", "instanceId": "inst-m", "displayName": "GitHub", "name": "github",
             "problem": "not_authenticated", "authMode": "oauth", "sharedCredential": False, "userCanConnect": True,
+            "scope": "org",
         }]
         assert details == {
             "agentId": "private",

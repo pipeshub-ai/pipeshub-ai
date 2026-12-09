@@ -70,9 +70,32 @@ class NotConnectedTool(Tool):
     def short_description(self) -> str:
         return self.description
 
+    def _who_and_fix(self) -> tuple[str, str]:
+        """Who can connect it, for the description, and what a call tells the model to relay: the two agree."""
+        if self._by_user:
+            return (
+                "the user can connect it",
+                "Tell the user it needs connecting: a Connect button shows under your answer for them.",
+            )
+        scope = self._item.get("scope")
+        if scope == "personal":
+            # Someone else's personal action: neither the user nor an admin can connect it for them.
+            return (
+                "another user's personal action; only its owner can connect it",
+                "Tell the user it is another person's personal action: ask the agent's owner to switch it "
+                "to an organization action.",
+            )
+        if scope == "unknown":
+            # Its owner could not be read: it may be someone else's, so neither the user nor an admin is named.
+            return (
+                "who can connect it couldn't be checked; try again in a moment",
+                "Tell the user it couldn't be checked just now: try again in a moment.",
+            )
+        return ("an admin must set it up", "Tell the user an admin must set it up.")
+
     @property
     def description(self) -> str:
-        who = "the user can connect it" if self._by_user else "an admin must set it up"
+        who, _ = self._who_and_fix()
         return f"{self._label}: not connected ({who}).{_about(self._item)} Call only if the request needs it."
 
     @property
@@ -93,10 +116,7 @@ class NotConnectedTool(Tool):
         if all((i.get("kind"), i.get("instanceId")) != key for i in self._needed):
             # The mark tells this answer's list from one saved before the stubs, which named every tool left out.
             self._needed.append({**self._item, "needed": True})
-        fix = (
-            "Tell the user it needs connecting: a Connect button shows under your answer for them."
-            if self._by_user else "Tell the user an admin must set it up."
-        )
+        _, fix = self._who_and_fix()
         return ToolOutput(
             success=True,
             data=f"{self._label} isn't connected, so nothing ran. {fix} Don't invent its results.",

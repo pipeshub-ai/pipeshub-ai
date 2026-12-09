@@ -284,6 +284,10 @@
       "smtp": {
         "title": "SMTP",
         "description": "E-Mail für Einladungen und Passwort-Resets einrichten"
+      },
+      "aiMode": {
+        "title": "KI-Modus",
+        "description": "Festlegen, wo KI-Aufrufe laufen"
       }
     },
     "systemConfig": "Systemkonfiguration",
@@ -363,6 +367,10 @@
     "tour": {
       "dismiss": "Tour schließen",
       "completedDescription": "Die Einrichtung ist abgeschlossen. Weitere Informationen finden Sie in der <docs>Dokumentation</docs>."
+    },
+    "stepAiMode": {
+      "title": "Wo sollen KI-Aufrufe laufen?",
+      "intro": "Cloud-Modelle bleiben in Gebrauch, sofern diese Bereitstellung keinen privaten Modus vorgibt und Sie nicht zu einem wechseln. Sie können das später unter Einstellungen → KI-Modelle ändern."
     }
   },
   "nav": {
@@ -848,6 +856,7 @@
       "fileTypeNotSupported": "Dateityp nicht unterstützt",
       "notStarted": "Nicht gestartet",
       "queued": "In der Warteschlange",
+      "waitingForParsingCapacity": "Warten auf Parsing-Kapazität. Die Indexierung wird automatisch fortgesetzt.",
       "manualIndexing": "Manuelle Indizierung",
       "empty": "Leer",
       "paused": "Pausiert",
@@ -1107,8 +1116,15 @@
     "forkOriginUnavailable": "der ursprüngliche Chat ist nicht mehr verfügbar",
     "regenerate": "Neu generieren",
     "answerHidden": {
-      "lost": "Diese Antwort verwendete Inhalte, auf die Sie nicht mehr zugreifen können.",
-      "unconfirmed": "Wir konnten Ihren Zugriff nicht bestätigen. Versuchen Sie es erneut.",
+      "lost": "Diese Antwort ist ausgeblendet, weil sie eine Quelle verwendet hat, auf die Sie keinen Zugriff mehr haben, zum Beispiel einen Konnektor oder eine Datei, deren Freigabe geändert wurde. Bitten Sie Ihren Administrator darum, wenn Sie sie brauchen, oder fragen Sie erneut, um eine Antwort aus dem zu erhalten, was Sie jetzt öffnen können.",
+      "lostReader": "Diese Antwort ist ausgeblendet, weil sie eine Quelle verwendet hat, auf die Sie keinen Zugriff haben, zum Beispiel einen Konnektor oder eine Datei, deren Freigabe geändert wurde. Bitten Sie Ihren Administrator darum, wenn Sie sie brauchen.",
+      "notTheirs": {
+        "personal": "Diese Antwort ist ausgeblendet, weil sie mit dem Zugriff der fragenden Person erstellt wurde, den Sie nicht haben.",
+        "agent": "Diese Antwort ist ausgeblendet, weil sie einen Agenten verwendet hat, den Sie nicht nutzen können.",
+        "deleted": "Diese Antwort ist ausgeblendet, weil eine von ihr verwendete Quelle gelöscht wurde.",
+        "stopped": "Die fragende Person hat diese Antwort angehalten."
+      },
+      "unconfirmed": "Wir konnten Ihren Zugriff auf die Quellen dieser Antwort nicht prüfen, daher ist sie vorerst ausgeblendet. Versuchen Sie es gleich noch einmal.",
       "askAgain": "Erneut fragen"
     },
     "readAloud": "Vorlesen",
@@ -1617,6 +1633,9 @@
       "uploadFailedNamedRetry": "{{name}} konnte nicht angehängt werden. Bitte versuchen Sie es erneut.",
       "unsupportedType": "Nicht unterstützter Dateityp: {{names}}. Unterstützte Typen: {{types}}.",
       "fileTooLarge": "Datei zu groß: {{names}}. Die maximale Größe beträgt {{maxMb}} MB pro Datei.",
+      "filesTooLarge": "Dateien zu groß: {{groups}}.",
+      "filesTooLargeGroup": "{{names}} (maximal {{maxMb}} MB)",
+      "filesTooLargeSeparator": "; ",
       "tooManyFiles": "Höchstens {{max}} Anhänge pro Nachricht.",
       "pasteTruncated": "\n\n[Inhalt gekürzt: der eingefügte Text überschreitet die maximale Anhangsgröße.]",
       "uploading": "Wird hochgeladen…",
@@ -1946,6 +1965,8 @@
       "kindAction": "Aktion",
       "showMore": "{{count}} weitere anzeigen",
       "askAdmin": "Bitten Sie einen Admin, es zu verbinden",
+      "askOwner": "Persönliche Aktion. Bitten Sie den Eigentümer des Agenten, sie umzustellen.",
+      "ownerUnchecked": "Konnte nicht prüfen, wer dies verbinden kann. Versuchen Sie es gleich noch einmal.",
       "serviceAccount": "Dieser Agent nutzt eigene Verbindungen. Bitten Sie einen Admin, {{tools}} im Agent Builder zu verbinden.",
       "toolsetUnavailable": "Die Anmeldung konnte hier nicht gestartet werden. Verbinden Sie es unter Workspace → Aktionen.",
       "connectedAskAgain": "Verbunden. Fragen Sie erneut, um es zu nutzen.",
@@ -2097,6 +2118,12 @@
         "done": "Fertig",
         "error": "Fehlgeschlagen"
       }
+    },
+    "webSearchOff": {
+      "title": "Die Websuche ist ausgeschaltet",
+      "adminBody": "Ein Admin hat die Websuche für Ihre Organisation ausgeschaltet. Schalten Sie sie unter Workspace → Websuche wieder ein.",
+      "memberBody": "Die Websuche ist für Ihre Organisation ausgeschaltet, daher können Antworten das Web nicht nutzen.",
+      "openSettings": "Einstellungen der Websuche öffnen"
     },
     "webSearchSetup": {
       "title": "Die Websuche ist noch nicht eingerichtet",
@@ -2464,7 +2491,11 @@
         "deleteSuccess": "Gruppe gelöscht",
         "deleteError": "Gruppe konnte nicht gelöscht werden",
         "managePermissions": "Berechtigungen verwalten",
-        "deleteSystemTooltip": "Nur benutzerdefinierte Gruppen können gelöscht werden"
+        "deleteSystemTooltip": "Nur benutzerdefinierte Gruppen können gelöscht werden",
+        "deleteConfirmTitle": "Gruppe löschen?",
+        "deleteConfirmMessage": "„{{name}}“ wird gelöscht und ihre Mitglieder verlieren die Berechtigungen, die sie ihnen gibt. Das kann nicht rückgängig gemacht werden.",
+        "deleteConfirmButton": "Gruppe löschen",
+        "deleting": "Wird gelöscht…"
       },
       "create": {
         "title": "Gruppe erstellen",
@@ -2936,6 +2967,7 @@
         "serviceAccountLoading": "Dienstkonten werden geladen…",
         "serviceAccountNone": "Es gibt noch keine Dienstkonten. Erstellen Sie eines unter Arbeitsbereich → Dienstkonten und kehren Sie dann hierher zurück.",
         "serviceAccountLoadError": "Dienstkonten konnten nicht geladen werden. Versuchen Sie es gleich noch einmal.",
+        "clientCredentialsAdminOnly": "Nur ein Administrator kann eine Anwendung erstellen, die Client-Anmeldedaten verwendet.",
         "serviceAccountRetry": "Erneut versuchen",
         "errorServiceAccountRequired": "Wählen Sie das Dienstkonto aus, in dessen Namen diese Anwendung handelt.",
         "successTitle": "Anwendung erstellt",
@@ -2943,7 +2975,9 @@
         "errorCreateTitle": "Anwendung konnte nicht erstellt werden",
         "errorNameRequired": "App-Name ist erforderlich.",
         "errorRedirectRequired": "Mindestens eine Redirect-URI ist erforderlich.",
-        "errorRedirectInvalid": "Jede Redirect-URI muss eine gültige http(s)-URL sein.",
+        "errorRedirectInvalid": "Jede Redirect-URI muss eine gültige URL sein.",
+        "errorRedirectInsecure": "Redirect-URIs müssen https verwenden, außer bei localhost oder 127.0.0.1.",
+        "errorRedirectFragment": "Redirect-URIs dürfen kein Fragment (#) enthalten.",
         "errorGrantRequired": "Wählen Sie mindestens einen Grant-Typ.",
         "errorScopeRequired": "Wählen Sie mindestens einen Berechtigungs-Scope.",
         "errorOptionalUrlInvalid": "Optionale URLs müssen, sofern angegeben, gültige http(s)-Adressen sein.",
@@ -3086,6 +3120,14 @@
       },
       "fetchingModels": "Modelle werden geladen…",
       "savedLeaveBlank": "Gespeichert — leer lassen, um den Wert zu behalten",
+      "rateLimitTitle": "Ratenlimit des Anbieters",
+      "rateLimitHelp": "Geben Sie die Limits ein, die Ihr Anbieter für diesen Schlüssel anzeigt. PipesHub taktet die Indexierung so, dass sie darunter bleibt, und rechnet Suchen darauf an, verzögert eine Suche aber nie. Beide Felder leer lassen für kein Limit.",
+      "rateLimitRpmLabel": "Anfragen pro Minute (RPM)",
+      "rateLimitTpmLabel": "Token pro Minute (TPM)",
+      "rateLimitPlaceholder": "Kein Limit",
+      "rateLimitInvalid": "Geben Sie eine ganze Zahl von 1 bis {{max}} ein oder lassen Sie das Feld leer für kein Limit.",
+      "rateLimitLowRpm": "Unter {{floor}} Anfragen pro Minute wird die Indexierung sehr langsam.",
+      "rateLimitLowTpm": "Unter {{floor}} Token pro Minute sind große Abschnitte langsam, und ein Text, der mehr als 60 Sekunden dieser Rate braucht, wird abgelehnt. Bei diesem Limit liegt der größte Abschnitt innerhalb des Limits bei etwa {{chunk}} Token. Sie können trotzdem speichern.",
       "modelPickerEmpty": "Keine Modelle entsprechen Ihrer Suche.",
       "modelPickerDefault": "Standard",
       "modelPickerFriendlyName": "Anzeigename für {{model}}",
@@ -3183,7 +3225,206 @@
       "checkingHint": "Jedes Modell erhält einen kurzen Testaufruf. Das dauert meist weniger als eine Minute.",
       "checkFailedOne": "{{model}} hat die Prüfung nicht bestanden",
       "checkFailedMany": "{{failed}} von {{total}} Modellen haben die Prüfung nicht bestanden",
-      "checkFailedHint": "Öffnen Sie das Panel, um den Grund zu sehen und es erneut zu versuchen."
+      "checkFailedHint": "Öffnen Sie das Panel, um den Grund zu sehen und es erneut zu versuchen.",
+      "aiMode": {
+        "title": "KI-Modus",
+        "loading": "KI-Modus wird geladen…",
+        "loadFailed": "Der KI-Modus konnte nicht geladen werden.",
+        "retry": "Erneut versuchen",
+        "effective": "Aktueller Modus: {{mode}}",
+        "degraded": "Der gespeicherte KI-Modus kann von dieser Version nicht gelesen werden. Wählen Sie einen Modus, der ihn ersetzt.",
+        "degradedBadge": "Eingeschränkt",
+        "clampedFrom": "Gespeichert als {{mode}}; stattdessen gilt die Einstellung der Bereitstellung.",
+        "floor": "Diese Bereitstellung erfordert mindestens {{mode}}.",
+        "custom": "Angepasst",
+        "advanced": "Erweitert",
+        "use": "Diesen Modus verwenden",
+        "propagation": "Gilt innerhalb von 30 Sekunden für neue Anfragen.",
+        "privateGuarantee": "Jeder KI-Aufruf bleibt bei Modellen, die Sie als lokal markieren.",
+        "modes": {
+          "cloud": {
+            "name": "Cloud-Modelle",
+            "description": "Jedes konfigurierte Modell verwenden, gehostet oder lokal."
+          },
+          "cpu": {
+            "name": "Privat · CPU",
+            "description": "Für Server ohne GPU ausgelegt."
+          },
+          "gpu_small": {
+            "name": "Privat · kleine GPU",
+            "description": "Für eine kleine GPU ausgelegt."
+          },
+          "gpu_large": {
+            "name": "Privat · große GPU",
+            "description": "Für eine oder mehrere große GPUs ausgelegt."
+          },
+          "unrecognised": "Unbekannter Modus ({{mode}})"
+        },
+        "states": {
+          "hidden": "Ausgeblendet",
+          "unknown": "Noch nicht geprüft",
+          "locked": "Schreibgeschützt",
+          "blocked": "Blockiert",
+          "available": "Verfügbar",
+          "current": "Aktuell"
+        },
+        "sources": {
+          "stored": "Von einem Admin gewählt",
+          "env": "Von der Bereitstellung festgelegt",
+          "default": "Standard",
+          "lkg": "Zuletzt bekannte Einstellung"
+        },
+        "reasons": {
+          "NO_LOCAL_LLM": "Fügen Sie ein LLM hinzu, das als in diesem Netzwerk laufend markiert ist.",
+          "LLM_HEALTH_UNKNOWN": "Das lokale LLM wird beim Anwenden dieses Modus einer Integritätsprüfung unterzogen.",
+          "EMBEDDING_NOT_LOCAL": "Ändern Sie zuerst das Embedding-Modell in den Embedding-Einstellungen; dadurch wird neu indexiert.",
+          "CAPS_TOO_LOW": "Die lokalen Modellserver sind für diesen Modus zu klein.",
+          "SETTINGS_LOCKED": "Die KI-Modelleinstellungen dieses Arbeitsbereichs werden an anderer Stelle verwaltet und sind hier schreibgeschützt.",
+          "PRIVATE_ENDPOINTS_BLOCKED": "Die Endpunktrichtlinie für Modelle blockiert private Netzwerkadressen.",
+          "BELOW_DEPLOYMENT_FLOOR": "Diese Bereitstellung ist auf einen privaten Modus festgelegt, daher kann dieser Modus nicht gewählt werden."
+        },
+        "liveness": {
+          "live": "Sofort",
+          "live_per_record": "Pro neuem Datensatz",
+          "restart": "Neustart",
+          "reindex": "Neu indexieren"
+        },
+        "steps": {
+          "validating": "Anfrage wird geprüft…",
+          "health_check": "Lokale Modelle werden geprüft…",
+          "saving": "Wird gespeichert…",
+          "publishing": "Dienste werden über die Änderung informiert…"
+        },
+        "errors": {
+          "AI_MODE_NOT_AVAILABLE": "Private Modi sind für diese Bereitstellung nicht aktiviert.",
+          "AI_MODE_CONTRACT_MISMATCH": "Die Moduseinstellungen des Servers haben sich geändert. Laden Sie die Seite neu und versuchen Sie es erneut.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Diese Bereitstellung erlaubt diesen Modus nicht.",
+          "AI_MODE_CARD_BLOCKED": "Dieser Modus kann noch nicht gewählt werden.",
+          "AI_MODE_SETTINGS_LOCKED": "Die KI-Modelleinstellungen dieses Arbeitsbereichs werden an anderer Stelle verwaltet und sind hier schreibgeschützt.",
+          "AI_MODE_DIFF_CHANGED": "Die KI-Modelleinstellungen haben sich seit dieser Vorschau geändert. Prüfen Sie die aktualisierten Änderungen und bestätigen Sie erneut.",
+          "HEALTH_CHECK_FAILED": "Ein lokales Modell hat seine Integritätsprüfung nicht bestanden. Es wurde nichts geändert.",
+          "HEALTH_CHECK_FAILED_model": "{{model}} hat seine Integritätsprüfung nicht bestanden. Es wurde nichts geändert.",
+          "LOCALITY_NOT_PRIVATE": "Ein als lokal markiertes Modell verwendet eine öffentliche Adresse.",
+          "unavailable": "Der KI-Modus konnte nicht geändert werden. Bitte versuchen Sie es erneut.",
+          "AI_MODE_SAVE_FAILED": "Ob der KI-Modus gespeichert wurde, ist nicht bekannt; möglicherweise ja. Prüfen Sie den aktuellen Modus, bevor Sie es erneut versuchen.",
+          "AI_MODE_PUBLISH_FAILED": "Der KI-Modus wurde gespeichert, aber die Dienste wurden noch nicht benachrichtigt. Wenden Sie denselben Modus erneut an, um den Vorgang abzuschließen."
+        },
+        "values": {
+          "on": "An",
+          "off": "Aus",
+          "none": "Keine",
+          "default": "Standard",
+          "locality": {
+            "any": "Beliebiges Modell",
+            "local_only": "Nur lokale Modelle"
+          },
+          "agentChatMode": {
+            "agent": "Agent",
+            "quick": "Schnelle Antworten"
+          },
+          "sideCalls": {
+            "compaction": "Verdichtung",
+            "concept": "Konzepte",
+            "critics": "Prüfer",
+            "expansion": "Abfrageerweiterung",
+            "grep": "Textsuche",
+            "intent": "Absicht",
+            "planner": "Planer",
+            "rewrite": "Abfrage umformulieren",
+            "verifier": "Verifizierer"
+          },
+          "promptProfile": {
+            "standard": "Standard",
+            "compact_plus": "Kompakt plus",
+            "compact": "Kompakt"
+          },
+          "rerankerClass": {
+            "admin": "Wahl des Admins",
+            "none": "Keiner",
+            "cpu_small": "Klein (CPU)",
+            "gpu_base": "Basis (GPU)",
+            "gpu_large": "Groß (GPU)"
+          },
+          "ocrClass": {
+            "admin": "Wahl des Admins",
+            "cpu": "CPU",
+            "gpu_local": "Lokale GPU"
+          },
+          "reasoning": {
+            "admin": "Wahl des Admins",
+            "off": "Aus",
+            "low": "Niedrig",
+            "on": "An"
+          }
+        },
+        "dialog": {
+          "title": "Zu {{mode}} wechseln",
+          "loading": "Änderungen werden ermittelt…",
+          "roles": "Auf lokale Modelle verschobene Rollen",
+          "defaults": "Auf lokale Modelle verschobene Standards",
+          "blocked": "Modelle, die in diesem Modus nicht verwendet werden",
+          "policy": "Einstellungen, die sich mit dem Modus ändern",
+          "unresolved": "Rollen ohne lokales Modell (stattdessen wird das Standardmodell verwendet)",
+          "unresolvedDefaults": "Modelle ohne lokalen Ersatz (Aufrufe, die sie brauchen, werden in diesem Modus abgelehnt)",
+          "noChanges": "Sonst ändert sich nichts.",
+          "change": "{{name}}: {{from}} → {{to}}",
+          "confirm": "Anwenden",
+          "cancel": "Abbrechen",
+          "close": "Schließen",
+          "applying": "Wird angewendet…",
+          "done": "{{mode}} ist jetzt der KI-Modus.",
+          "doneUnchanged": "Bereits in diesem Modus. Es wurde nichts geändert.",
+          "interrupted": "Das Ergebnis ist noch nicht bekannt: Die Änderung kann auf dem Server noch abgeschlossen werden. Prüfen Sie es gleich noch einmal.",
+          "checking": "Verbindung verloren. Das Ergebnis ist noch nicht bekannt; es wird geprüft, ob die Änderung gespeichert wurde…",
+          "checkAgain": "Erneut prüfen",
+          "notSaved": "Ihre Änderung ist nicht wirksam: Eine andere Speicherung hat die KI-Modelleinstellungen zuerst geändert. Der aktuelle Modus ist {{mode}}. Prüfen Sie ihn und versuchen Sie es erneut.",
+          "unresolvedRow": "{{name}}: {{model}}"
+        },
+        "drawer": {
+          "title": "Erweiterte Moduseinstellungen",
+          "intro": "Diese gelten zusätzlich zu {{mode}}. Jede Änderung macht den Modus zu „Angepasst“.",
+          "review": "Änderungen prüfen",
+          "reset": "Standard verwenden",
+          "default": "Standard",
+          "empty": "Für diesen Modus lassen sich keine Einstellungen ändern.",
+          "range": "Von {{min}} bis {{max}}"
+        },
+        "unavailable": "Nicht verfügbar",
+        "settings": {
+          "webSearch": "Websuche",
+          "webSearchDefault": "Websuche standardmäßig",
+          "agentChatMode": "Agenten-Chat",
+          "rerankTopN": "Zu bewertende Ergebnisse",
+          "keepMax": "Behaltene Ergebnisse",
+          "promptProfile": "Prompt-Größe",
+          "reasoning": "Schlussfolgern",
+          "locality": "Erlaubte Modelle",
+          "builtAgents": "Erstellte Agenten",
+          "sideCalls": "Hilfsaufrufe an Modelle",
+          "rerankerClass": "Reranker",
+          "ocrClass": "Texterkennung (OCR)",
+          "indexing": {
+            "classify": "Datensätze beim Indexieren klassifizieren",
+            "imageDescription": "Bilder beim Indexieren beschreiben",
+            "knowledge": "Wissen beim Indexieren extrahieren",
+            "ner": "Namen und Entitäten beim Indexieren finden",
+            "relations": "Beziehungen beim Indexieren finden",
+            "tableLlm": "Tabellen beim Indexieren mit dem Modell lesen"
+          },
+          "retrieval": {
+            "rerankTopN": "Zu bewertende Ergebnisse",
+            "keepMax": "Behaltene Ergebnisse",
+            "sparseList": "Stichwort-Suchlisten"
+          }
+        }
+      },
+      "locality": {
+        "label": "Läuft in diesem Netzwerk (lokal)",
+        "hint": "Private KI-Modi verwenden nur als lokal markierte Modelle. Der Endpunkt muss eine Loopback-, private oder interne Adresse sein.",
+        "notPrivate": "Dieser Endpunkt hat eine öffentliche Adresse, daher kann das Modell nicht als lokal markiert werden. Verwenden Sie einen Loopback-, privaten oder internen Hostnamen.",
+        "chip": "Lokal",
+        "removed": "Der Endpunkt dieses Modells hat keine lokale Adresse, daher ist es nicht mehr als lokal markiert."
+      }
     },
     "common": {
       "loadingUsers": "Benutzer werden geladen...",
@@ -3271,7 +3512,8 @@
         "schedules": "Zeitpläne",
         "memories": "Erinnerungen",
         "aiSettings": "KI-Einstellungen",
-        "agentActivity": "Agentenaktivität"
+        "agentActivity": "Agentenaktivität",
+        "license": "Lizenz"
       }
     },
     "actions": {
@@ -3831,11 +4073,16 @@
       "panels": {
         "google": "Google-Authentifizierung konfigurieren",
         "microsoft": "Microsoft-Authentifizierung konfigurieren",
+        "samlSso": "SAML-SSO konfigurieren",
         "github": "GitHub-Authentifizierung konfigurieren"
       },
       "jit": {
         "title": "Just-In-Time-(JIT)-Bereitstellung aktivieren",
         "description": "Erstellt automatisch Benutzerkonten, wenn sich diese zum ersten Mal mit {{providerName}} anmelden"
+      },
+      "xmlUpload": {
+        "parseError": "SAML-Metadaten konnten aus dieser Datei nicht gelesen werden. Prüfen Sie, ob es sich um eine gültige IdP-Metadaten-XML handelt.",
+        "readError": "Datei konnte nicht gelesen werden."
       },
       "riskDialog": {
         "title": "Authentifizierungsänderungen bestätigen",
@@ -4256,7 +4503,9 @@
           "queuedTooltip": "Wartet auf einen freien Synchronisierungsplatz. Die Synchronisierung startet automatisch, sobald einer frei wird.",
           "removing": "Entfernen",
           "removingTooltip": "Diese Instanz wird gelöscht."
-        }
+        },
+        "limited": "Eingeschränkt",
+        "limitedTooltip": "Der Zugriff auf diesen Konnektor ist eingeschränkt. Nur Personen, die seine Beschränkung zulässt, können ihn sehen oder seine Inhalte öffnen. Als Administrator sehen Sie ihn hier, damit Sie ihn verwalten können."
       },
       "localFsDesktop": {
         "offlineToast": "Öffnen Sie die PipesHub-Desktop-App auf dem Rechner, dem dieser Ordner gehört, um zu synchronisieren.",
@@ -5367,6 +5616,8 @@
       "verifyingConnection": "Verbindung wird überprüft...",
       "sendImages": "Bilder an LLM senden",
       "sendImagesDescription": "Steuern Sie, ob Bilder während der Websuche an das LLM gesendet werden",
+      "enabledTitle": "Websuche aktivieren",
+      "enabledDescription": "Schalten Sie die Websuche aus, ohne die konfigurierten Anbieter zu löschen. Schalten Sie sie wieder ein, um sie zu nutzen.",
       "imageSettingsTitle": "Bilder",
       "imageSettingsDescription": "Was ein Assistent von den Bildern auf gelesenen Webseiten sieht",
       "maxImages": "Höchstzahl Bilder pro Seite",
@@ -5382,6 +5633,8 @@
         "saveSuccessDescription": "Ihre Änderungen wurden erfolgreich übernommen.",
         "saveError": "Websuche-Einstellungen konnten nicht gespeichert werden",
         "imagesEnabled": "Bilder werden an das LLM gesendet",
+        "enabled": "Websuche aktiviert",
+        "disabled": "Websuche deaktiviert",
         "imagesDisabled": "Bilder werden nicht an das LLM gesendet",
         "maxImagesUpdated": "Bis zu {{count}} Bilder pro Seite werden gesendet",
         "updateError": "Einstellung konnte nicht aktualisiert werden",
@@ -5420,6 +5673,10 @@
         "deleteConfiguration": "Konfiguration löschen"
       },
       "duckduckgoWarning": "Kann auf gemeinsam genutzten Servern blockiert oder gedrosselt werden. Für Teams nicht empfohlen.",
+      "disabledNotice": {
+        "title": "Die Websuche ist aus.",
+        "description": "Ihre Anbieter sind gespeichert, werden aber nicht verwendet. Aktivieren Sie die Websuche, um sie wieder zu nutzen."
+      },
       "notSetUp": {
         "title": "Die Websuche ist noch nicht eingerichtet.",
         "description": "Wählen Sie unten einen Anbieter, um sie zu aktivieren. Bis dahin kann in Ihrer Organisation niemand im Chat im Web suchen."
@@ -6432,6 +6689,134 @@
         "write": "fragt zuerst den Benutzer",
         "destructive": "blockiert, sofern die Aktionsregeln des Agenten es nicht erlauben"
       }
+    },
+    "license": {
+      "title": "Lizenz",
+      "subtitle": "Installieren Sie den Lizenzschlüssel für diese Installation und sehen Sie, was er abdeckt.",
+      "loadFailed": "Der Lizenzstatus konnte nicht geladen werden. Laden Sie die Seite neu, um es erneut zu versuchen.",
+      "upgradeGrace": "Diese Installation übernimmt Zugriffsrechte aus ihren Quellen, wofür ein Lizenzschlüssel nötig ist. Die Berechtigungssynchronisierung bleibt bis {{date}} aktiv. Damit sie aktiv bleibt, installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, der an diesem Datum noch gilt.",
+      "permissionSyncOff": "Die Berechtigungssynchronisierung ist aus. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat.",
+      "statusTitle": "Status",
+      "status": {
+        "active": "Aktiv",
+        "expiring": "Endet bald",
+        "grace": "In der Kulanzzeit",
+        "expired": "Abgelaufen",
+        "pending": "Beginnt später",
+        "none": "Kein Lizenzschlüssel"
+      },
+      "type": {
+        "trial": "Testversion",
+        "pro": "Pro",
+        "development": "Entwicklung"
+      },
+      "notForProduction": "Nicht für den Produktivbetrieb",
+      "unlimitedSeats": "Unbegrenzt",
+      "fields": {
+        "type": "Typ",
+        "licensee": "Lizenziert für",
+        "seats": "Benutzer",
+        "endDate": "Endet am",
+        "graceEndsAt": "Kulanzzeit endet",
+        "upcoming": "Nächster Schlüssel beginnt",
+        "permissionSync": "Berechtigungssynchronisierung"
+      },
+      "on": "Ein",
+      "off": "Aus",
+      "notEnforced": "Diese Version verlangt noch keinen Lizenzschlüssel, daher bleiben alle Funktionen aktiv.",
+      "installTitle": "Lizenzschlüssel installieren",
+      "installDescription": "Fügen Sie den Inhalt Ihrer Lizenzschlüsseldatei ein oder laden Sie die Datei hoch. Welcher Schlüssel gerade verwendet wird, zeigt der Status auf dieser Seite.",
+      "keyLabel": "Lizenzschlüssel",
+      "keyPlaceholder": "Lizenzschlüsseldatei hier einfügen",
+      "upload": "Datei hochladen",
+      "install": "Schlüssel installieren",
+      "toasts": {
+        "installed": "Lizenzschlüssel installiert",
+        "alreadyInstalled": "Dieser Lizenzschlüssel ist bereits installiert"
+      },
+      "errors": {
+        "badSignature": "Die Signatur dieses Schlüssels stimmt nicht. Die Datei wurde nach der Ausstellung womöglich geändert oder nicht von PipesHub ausgestellt. Fügen Sie die Datei genau so ein, wie Sie sie erhalten haben.",
+        "wrongAddress": "Dieser Schlüssel gilt für eine andere Webadresse. Ein Schlüssel funktioniert nur unter der Adresse, die Ihre Benutzer öffnen (festgelegt als FRONTEND_PUBLIC_URL). Fordern Sie einen Schlüssel für die Adresse dieser Installation an.",
+        "wrongInstall": "Dieser Schlüssel wurde für eine andere Installation ausgestellt. Ein Schlüssel funktioniert nur auf der Installation, die ihn erhalten hat.",
+        "expired": "Dieser Schlüssel ist bereits abgelaufen. Fordern Sie einen neuen Schlüssel an und installieren Sie ihn.",
+        "malformed": "Das ist keine Lizenzschlüsseldatei. Fügen Sie die ganze Datei ein, einschließlich der öffnenden und schließenden geschweiften Klammern.",
+        "generic": "Der Lizenzschlüssel konnte nicht installiert werden. Versuchen Sie es erneut.",
+        "fileRead": "Die Datei konnte nicht gelesen werden. Versuchen Sie es erneut oder fügen Sie den Schlüssel ein."
+      },
+      "startsOn": "Dieser Schlüssel gilt ab {{date}}.",
+      "keyLacksPermissionSync": "Dieser Schlüssel umfasst keine Berechtigungssynchronisierung. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat.",
+      "needMoreTime": "Sie brauchen mehr Zeit? Schreiben Sie an <mail>{{email}}</mail>.",
+      "procurement": {
+        "trialTitle": "Kostenlose 14-Tage-Testversion",
+        "trialDescription": "Testen Sie alle Funktionen, einschließlich der Berechtigungssynchronisierung, für bis zu 100 Benutzer. Keine Karte nötig. Wir senden Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen.",
+        "startTrial": "14-Tage-Test starten",
+        "emailLabel": "Geschäftliche E-Mail-Adresse",
+        "sendCode": "Code senden",
+        "codeSent": "Wir haben einen 6-stelligen Code an {{email}} gesendet. Er ist 10 Minuten lang gültig.",
+        "codeLabel": "6-stelliger Code",
+        "verify": "Bestätigen und installieren",
+        "cancel": "Abbrechen",
+        "trialInstalled": "Testschlüssel installiert",
+        "buyTitle": "Lizenz kaufen",
+        "buyDescription": "Monatlich oder jährlich per Karte über Stripe abgerechnet. Zuerst senden wir Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen. Der Schlüssel wird hier installiert, wenn Sie vom Bezahlen zurückkommen, und automatisch erneuert, solange das Abonnement läuft.",
+        "buy": "Kaufen",
+        "seatsLabel": "Anzahl der Benutzer",
+        "billingEmailLabel": "E-Mail-Adresse für Beleg und Schlüssel",
+        "continueToPayment": "Weiter zur Zahlung",
+        "claiming": "Der gekaufte Schlüssel wird installiert…",
+        "pending": "Warten auf die Zahlung. Der Schlüssel kommt auch per E-Mail, und Sie können ihn dann unten einfügen.",
+        "checkAgain": "Erneut prüfen",
+        "purchaseInstalled": "Lizenzschlüssel installiert. Vielen Dank für Ihren Kauf.",
+        "cancelled": "Zahlung abgebrochen. Es wurde nichts berechnet.",
+        "planLabel": "Abrechnung",
+        "planAnnual": "Jährlich",
+        "planMonthly": "Monatlich",
+        "continue": "Weiter",
+        "devTitle": "Kostenloser Entwicklungsschlüssel",
+        "devDescription": "Für Entwicklung und Tests: bis zu 10 Benutzer für ein Jahr, nicht für den Produktivbetrieb. Wir senden Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen. Holen Sie ihn mit derselben Adresse erneut, um ihn um ein weiteres Jahr zu verlängern.",
+        "getDevKey": "Kostenlosen Entwicklungsschlüssel holen",
+        "devInstalled": "Entwicklungsschlüssel installiert",
+        "processing": "Ihre Bankzahlung wird bearbeitet. Wir senden Ihnen den Schlüssel per E-Mail, sobald sie eingegangen ist; wählen Sie dann Erneut prüfen.",
+        "checkoutClosed": "Diese Zahlung ist nicht erfolgt oder ihr Link ist abgelaufen. Es wurde nichts berechnet. Starten Sie den Kauf erneut.",
+        "refunded": "Dieser Kauf wurde erstattet und hat daher keinen Schlüssel.",
+        "subscriptionTitle": "Abonnement",
+        "subscriptionDescription": "Diese Installation holt jeden Tag einen neuen Schlüssel, solange das Abonnement läuft.",
+        "subscriptionSeats": "{{seats}} Benutzer, Abrechnung {{plan}}",
+        "renewsOn": "Verlängert sich am {{date}}",
+        "cancelledEndsOn": "Gekündigt, endet am {{date}}",
+        "pastDue": "Die letzte Zahlung ist fehlgeschlagen. Aktualisieren Sie Ihre Karte unter Abonnement verwalten, um Ihre Lizenz zu behalten.",
+        "revoked": "Dieses Abonnement wurde widerrufen. Der Schlüssel hier funktioniert bis zu seinem Ende und danach noch 14 Tage Kulanzzeit.",
+        "changeSeats": "Plätze ändern",
+        "seatsChanged": "Plätze geändert. Der neue Schlüssel ist installiert.",
+        "manageSubscription": "Abonnement verwalten",
+        "subscriptionLoadFailed": "Das Abonnement konnte nicht gelesen werden. Der Schlüssel hier funktioniert weiter; versuchen Sie es später erneut.",
+        "errors": {
+          "domain_used": "Ihr Unternehmen hatte bereits eine Testversion. Kaufen Sie eine Lizenz oder wenden Sie sich an PipesHub, wenn Sie mehr Zeit brauchen.",
+          "email_used": "Diese E-Mail-Adresse hatte bereits eine Testversion.",
+          "install_used": "Diese Installation hatte bereits eine Testversion.",
+          "install_licensed": "Diese Installation hat bereits einen Lizenzschlüssel und kann daher keine Testversion starten.",
+          "wrong_code": "Dieser Code ist falsch. Prüfen Sie die E-Mail und versuchen Sie es erneut.",
+          "too_many_tries": "Zu viele falsche Codes. Fordern Sie einen neuen an.",
+          "unreachable": "Der Abrechnungsdienst von PipesHub ist von diesem Server aus nicht erreichbar. Holen Sie sich stattdessen einen Schlüssel von PipesHub und fügen Sie ihn unten ein.",
+          "no_address": "Setzen Sie FRONTEND_PUBLIC_URL auf die Webadresse, die Ihre Benutzer öffnen, und starten Sie neu, bevor Sie kaufen.",
+          "no_checkout": "Von dieser Installation wurde kein Kauf gestartet. Wenn Sie bezahlt haben, kommt der Schlüssel per E-Mail; fügen Sie ihn unten ein.",
+          "disposable_email": "Schlüssel werden nicht an Wegwerf-E-Mail-Adressen gesendet. Verwenden Sie Ihre geschäftliche E-Mail-Adresse.",
+          "code_expired": "Dieser Code ist abgelaufen. Fordern Sie einen neuen an.",
+          "not_found": "Diese Code-Anfrage wurde nicht gefunden. Fordern Sie einen neuen Code an.",
+          "already_licensed": "Diese Installation oder E-Mail-Adresse hat bereits eine bezahlte Lizenz.",
+          "development_used": "Ein Entwicklungsschlüssel gehört bereits zu dieser E-Mail-Adresse auf einer anderen Installation oder zu einer anderen Adresse auf dieser.",
+          "email_not_verified": "Bestätigen Sie Ihre E-Mail-Adresse erneut. Die Bestätigung gilt eine Stunde.",
+          "seats_in_use": "Mehr Personen haben bereits einen Platz. Wählen Sie eine größere Zahl oder entfernen Sie zuerst Personen.",
+          "payment_failed": "Die Karte wurde abgelehnt, daher hat sich nichts geändert. Aktualisieren Sie sie unter Abonnement verwalten.",
+          "subscription_not_active": "Das Abonnement ist nicht aktiv. Klären Sie das zuerst unter Abonnement verwalten.",
+          "license_expired": "Der Schlüssel hier ist abgelaufen. Er wird bei der nächsten täglichen Aktualisierung ersetzt, oder öffnen Sie Abonnement verwalten.",
+          "license_revoked": "Dieses Abonnement wurde widerrufen.",
+          "rate_limited": "Zu viele Anfragen. Warten Sie eine Minute und versuchen Sie es erneut.",
+          "too_many_checkouts": "Von dieser Installation wurden zu viele Käufe gestartet. Versuchen Sie es in einer Stunde erneut.",
+          "no_subscription": "Hier ist kein gekaufter Schlüssel installiert.",
+          "generic": "Etwas ist schiefgelaufen. Versuchen Sie es erneut."
+        }
+      }
     }
   },
   "filePreview": {
@@ -6455,6 +6840,7 @@
     "viewCitations": "Quellen anzeigen",
     "preview": "Vorschau",
     "fileDetails": "Dateidetails",
+    "recordDetails": "Datensatzdetails",
     "openNamedInSource": "{{name}} in der Quelle öffnen"
   },
   "agentBuilder": {
@@ -6495,6 +6881,7 @@
     "identityLoadError": "Dienstkonten konnten nicht geladen werden.",
     "identityRetry": "Erneut versuchen",
     "identityNone": "Noch keine Dienstkonten. Erstellen Sie eines unter Arbeitsbereich → Dienstkonten.",
+    "identityAdminOnly": "Nur eine Administratorin oder ein Administrator kann die Identität ändern, mit der dieser Agent sucht. Bitten Sie jemanden darum.",
     "nameRequired": "Name ist erforderlich",
     "saveAsServiceAgentFirst": "Speichern Sie den Agenten zuerst als Service-Agent, dann konfigurieren Sie die Toolset-Anmeldedaten.",
     "hidePalette": "Palette ausblenden",
@@ -7102,6 +7489,8 @@
         "SHAREPOINT_DOCUMENT_LIBRARY": "SharePoint-Dokumentbibliothek",
         "LINK": "Link",
         "PROJECT": "Projekt",
+        "RELEASE": "Release",
+        "ITERATION": "Iteration",
         "PULL_REQUEST": "Pull Request",
         "MEETING": "Besprechung",
         "PRODUCT": "Produkt",
@@ -7237,6 +7626,10 @@
       "emailVerifiedDescription": "Ihre E-Mail-Adresse wurde aktualisiert. Melden Sie sich mit Ihrer neuen E-Mail an.",
       "emailVerifyFailedTitle": "E-Mail-Verifizierung fehlgeschlagen",
       "emailVerifyFailedDescription": "Der Link ist möglicherweise ungültig oder abgelaufen.",
+      "samlErrorTitle": "Fehler bei der SAML-Anmeldung",
+      "samlSignInFailedTitle": "Anmeldung fehlgeschlagen",
+      "samlSignInFailedDescription": "SAML SSO konnte nicht abgeschlossen werden. Bitte versuchen Sie es erneut.",
+      "samlAccountChangedDescription": "Sie haben sich mit einem anderen Konto angemeldet als mit der eingegebenen E-Mail-Adresse. Melden Sie sich mit dem passenden Konto an, oder gehen Sie zurück und geben Sie die E-Mail-Adresse dieses Kontos ein.",
       "orgEmailVerifiedTitle": "Organisation verifiziert",
       "orgEmailVerifiedDescription": "Ihre Organisation ist jetzt aktiv. Melden Sie sich an, um fortzufahren.",
       "orgEmailVerifyFailedTitle": "Verifizierung fehlgeschlagen",
@@ -7695,38 +8088,6 @@
     "description": "Wählen Sie aus, was für „{{name}}“ indexiert werden soll.",
     "thisItemOnly": "Nur dieses Element",
     "withChildren": "Dieses Element und alle untergeordneten Elemente"
-  },
-  "apiError": {
-    "cancelled": "Die Anfrage wurde abgebrochen.",
-    "timedOut": "Zeitüberschreitung der Anfrage. Bitte versuchen Sie es erneut.",
-    "network": "Netzwerkfehler. Bitte prüfen Sie Ihre Verbindung.",
-    "sessionExpired": "Ihre Sitzung ist abgelaufen. Bitte melden Sie sich erneut an.",
-    "forbidden": "Sie haben keine Berechtigung für diese Aktion.",
-    "notFound": "Die angeforderte Ressource wurde nicht gefunden.",
-    "invalidRequest": "Ungültige Anfrage. Bitte prüfen Sie Ihre Eingabe.",
-    "uploadTooLarge": "Der Upload ist zu groß. Versuchen Sie es mit einer kleineren Datei oder mit weniger Dateien.",
-    "conflict": "Es ist ein Konflikt aufgetreten. Bitte versuchen Sie es erneut.",
-    "busy": "PipesHub ist gerade ausgelastet. Bitte versuchen Sie es in ein paar Sekunden erneut.",
-    "busyIn_one": "PipesHub ist gerade ausgelastet. Bitte versuchen Sie es in {{count}} Sekunde erneut.",
-    "busyIn_other": "PipesHub ist gerade ausgelastet. Bitte versuchen Sie es in {{count}} Sekunden erneut.",
-    "serverError": "Serverfehler. Bitte versuchen Sie es später erneut.",
-    "unexpected": "Ein unerwarteter Fehler ist aufgetreten.",
-    "paymentRequired": "Dafür ist eine Änderung an Ihrem Tarif oder an der Abrechnung nötig. Wenden Sie sich an Ihren Workspace-Admin.",
-    "gone": "Dies ist nicht mehr verfügbar.",
-    "preconditionFailed": "Dies wurde geändert, seit Sie es geöffnet haben. Aktualisieren Sie die Seite und versuchen Sie es erneut.",
-    "unsupportedMediaType": "Dieser Datei- oder Inhaltstyp wird nicht unterstützt.",
-    "notImplemented": "Der Server unterstützt dies noch nicht.",
-    "uploadFailed": "Der Upload hat nicht geklappt. Bitte versuchen Sie es erneut; wenn es weiterhin fehlschlägt, wenden Sie sich an Ihren Administrator.",
-    "stream": {
-      "sessionExpired": "Ihre Sitzung ist abgelaufen. Melden Sie sich erneut an, um fortzufahren.",
-      "forbidden": "Sie haben keinen Zugriff darauf. Wenden Sie sich an einen Workspace-Administrator, wenn Sie ihn benötigen.",
-      "offline": "PipesHub ist nicht erreichbar. Prüfen Sie Ihre Internetverbindung und versuchen Sie es dann erneut.",
-      "interrupted": "Die Verbindung zu PipesHub ist abgebrochen, bevor der Vorgang abgeschlossen war. Bitte versuchen Sie es erneut.",
-      "unavailable": "PipesHub hat gerade Probleme. Bitte versuchen Sie es in einer Minute erneut.",
-      "chatInterrupted": "Die Antwort wurde unterbrochen, bevor sie fertig war. Klicken Sie auf „Neu generieren“ oder senden Sie Ihre Nachricht erneut.",
-      "chatUnavailable": "PipesHub konnte gerade nicht antworten. Bitte versuchen Sie es in einer Minute erneut.",
-      "uploadStalled": "PipesHub hat nicht mehr geantwortet, bevor dieser Upload abgeschlossen war. Bitte laden Sie diese Dateien erneut hoch."
-    }
   },
   "errorToast": {
     "reconnecting": "Verbindung wird wiederhergestellt …",
@@ -10893,6 +11254,73 @@
     "deniedLine": "Der Link ist storniert. Du kannst diese Seite schließen.",
     "otherOrg": "Dieser Link gehört zu einer anderen Organisation. Melden Sie sich mit dem PipesHub-Konto der Organisation an, deren Slack-Bot ihn gesendet hat."
   },
+  "licenseNotices": {
+    "dismiss": "Schließen",
+    "developmentKey": "Diese Installation läuft mit einem Entwicklungs-Lizenzschlüssel. Sie ist nicht für den Produktivbetrieb bestimmt.",
+    "grace_one": "Unternehmensweite Connectors, die Zugriffsrechte aus ihren Quellen übernehmen, brauchen einen Lizenzschlüssel. Ohne ihn werden sie in {{count}} Tag, am {{date}}, auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
+    "grace_other": "Unternehmensweite Connectors, die Zugriffsrechte aus ihren Quellen übernehmen, brauchen einen Lizenzschlüssel. Ohne ihn werden sie in {{count}} Tagen, am {{date}}, auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
+    "installKey": "Lizenzschlüssel installieren",
+    "limited_one": "{{count}} unternehmensweiter Connector ist auf die Person beschränkt, die ihn erstellt hat, weil kein Lizenzschlüssel die Berechtigungssynchronisierung erlaubt. Es wurde nichts gelöscht.",
+    "limited_other": "{{count}} unternehmensweite Connectors sind auf die Personen beschränkt, die sie erstellt haben, weil kein Lizenzschlüssel die Berechtigungssynchronisierung erlaubt. Es wurde nichts gelöscht.",
+    "restoring": {
+      "admin_one": "Zugriff wird wiederhergestellt: {{count}} Connector führt die vollständige Synchronisierung aus, die seinen Zugriff zurückbringt.",
+      "admin_other": "Zugriff wird wiederhergestellt: {{count}} Connectors führen die vollständigen Synchronisierungen aus, die ihren Zugriff zurückbringen.",
+      "member": "Der Zugriff auf einige Unternehmensquellen wird wiederhergestellt. Bis dahin sind Ihre Ergebnisse womöglich unvollständig.",
+      "queued": "wartet auf Synchronisierung",
+      "syncing": "wird synchronisiert",
+      "waiting": "wartet"
+    },
+    "memberLimited": "Einige Unternehmensquellen sind gerade nicht in Ihren Ergebnissen enthalten. Wenden Sie sich an Ihre Administration, wenn Sie sie brauchen.",
+    "memberRestoring": "Der Zugriff auf einige Unternehmensquellen wird wiederhergestellt, daher sind Ihre Ergebnisse vorerst womöglich unvollständig.",
+    "connector": {
+      "affected": "Wird beschränkt",
+      "affectedTooltip": "Dieser Connector übernimmt Zugriffsrechte aus seiner Quelle, wofür ein Lizenzschlüssel nötig ist. Ohne ihn kann ab {{date}} nur die Person, die ihn erstellt hat, seine Inhalte sehen. Es wird nichts gelöscht.",
+      "affectedTooltipKeyLater": "Ihr Lizenzschlüssel gilt ab {{start}}, also erst nach dem Ende der Kulanzzeit nach dem Upgrade am {{date}}. Dazwischen kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Es wird nichts gelöscht.",
+      "affectedTooltipKeyWithoutSync": "Ihr Lizenzschlüssel gilt ab {{start}}, umfasst aber nicht das Übernehmen von Zugriffsrechten aus Quellen. Ab {{date}}, wenn die Kulanzzeit nach dem Upgrade endet, kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Es wird nichts gelöscht.",
+      "limited": "Beschränkt",
+      "limitedTooltip": "Kein Lizenzschlüssel erlaubt die Berechtigungssynchronisierung, daher kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Installieren Sie einen Schlüssel, um den Zugriff wiederherzustellen. Es wurde nichts gelöscht.",
+      "restoring": "Zugriff wird wiederhergestellt",
+      "restoringTooltip": "Ein Lizenzschlüssel ist vorhanden. Der Zugriff kehrt zurück, sobald die vollständige Synchronisierung dieses Connectors abgeschlossen ist."
+    },
+    "graceKeyStartsLater": "Ihr Lizenzschlüssel gilt ab {{start}}. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Endet die Kulanzzeit früher, können bis zum Start des Schlüssels nur die Personen, die sie erstellt haben, ihre Inhalte sehen.",
+    "graceKeyWithoutSync": "Ihr Lizenzschlüssel gilt ab {{start}}, umfasst aber nicht das Übernehmen von Zugriffsrechten aus Quellen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie auf die Personen beschränkt, die sie erstellt haben, auch nach dem Start des Schlüssels. Es wird nichts gelöscht.",
+    "graceKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
+    "openLicensePage": "Lizenzeinstellungen öffnen",
+    "seatsOver": "Ihre Installation hat {{used}} aktive Benutzer; Ihre Lizenz deckt {{seats}} ab. Neue Benutzer können bis zum {{date}} hinzugefügt werden.",
+    "seatsRefusing": "Ihre Installation hat mehr Benutzer, als die Lizenz abdeckt. Neue Benutzer können erst hinzugefügt werden, wenn Sie Benutzer entfernen oder einen Schlüssel für mehr Benutzer installieren."
+  },
+  "apiError": {
+    "cancelled": "Die Anfrage wurde abgebrochen.",
+    "timedOut": "Zeitüberschreitung der Anfrage. Bitte versuchen Sie es erneut.",
+    "network": "Netzwerkfehler. Bitte prüfen Sie Ihre Verbindung.",
+    "sessionExpired": "Ihre Sitzung ist abgelaufen. Bitte melden Sie sich erneut an.",
+    "forbidden": "Sie haben keine Berechtigung für diese Aktion.",
+    "notFound": "Die angeforderte Ressource wurde nicht gefunden.",
+    "invalidRequest": "Ungültige Anfrage. Bitte prüfen Sie Ihre Eingabe.",
+    "uploadTooLarge": "Der Upload ist zu groß. Versuchen Sie es mit einer kleineren Datei oder mit weniger Dateien.",
+    "conflict": "Es ist ein Konflikt aufgetreten. Bitte versuchen Sie es erneut.",
+    "busy": "PipesHub ist gerade ausgelastet. Bitte versuchen Sie es in ein paar Sekunden erneut.",
+    "busyIn_one": "PipesHub ist gerade ausgelastet. Bitte versuchen Sie es in {{count}} Sekunde erneut.",
+    "busyIn_other": "PipesHub ist gerade ausgelastet. Bitte versuchen Sie es in {{count}} Sekunden erneut.",
+    "serverError": "Serverfehler. Bitte versuchen Sie es später erneut.",
+    "unexpected": "Ein unerwarteter Fehler ist aufgetreten.",
+    "paymentRequired": "Dafür ist eine Änderung an Ihrem Tarif oder an der Abrechnung nötig. Wenden Sie sich an Ihren Workspace-Admin.",
+    "gone": "Dies ist nicht mehr verfügbar.",
+    "preconditionFailed": "Dies wurde geändert, seit Sie es geöffnet haben. Aktualisieren Sie die Seite und versuchen Sie es erneut.",
+    "unsupportedMediaType": "Dieser Datei- oder Inhaltstyp wird nicht unterstützt.",
+    "notImplemented": "Der Server unterstützt dies noch nicht.",
+    "uploadFailed": "Der Upload hat nicht geklappt. Bitte versuchen Sie es erneut; wenn es weiterhin fehlschlägt, wenden Sie sich an Ihren Administrator.",
+    "stream": {
+      "sessionExpired": "Ihre Sitzung ist abgelaufen. Melden Sie sich erneut an, um fortzufahren.",
+      "forbidden": "Sie haben keinen Zugriff darauf. Wenden Sie sich an einen Workspace-Administrator, wenn Sie ihn benötigen.",
+      "offline": "PipesHub ist nicht erreichbar. Prüfen Sie Ihre Internetverbindung und versuchen Sie es dann erneut.",
+      "interrupted": "Die Verbindung zu PipesHub ist abgebrochen, bevor der Vorgang abgeschlossen war. Bitte versuchen Sie es erneut.",
+      "unavailable": "PipesHub hat gerade Probleme. Bitte versuchen Sie es in einer Minute erneut.",
+      "chatInterrupted": "Die Antwort wurde unterbrochen, bevor sie fertig war. Klicken Sie auf „Neu generieren“ oder senden Sie Ihre Nachricht erneut.",
+      "chatUnavailable": "PipesHub konnte gerade nicht antworten. Bitte versuchen Sie es in einer Minute erneut.",
+      "uploadStalled": "PipesHub hat nicht mehr geantwortet, bevor dieser Upload abgeschlossen war. Bitte laden Sie diese Dateien erneut hoch."
+    }
+  },
   "dataExplorer": {
     "title": "Daten-Explorer",
     "readOnly": "Nur Lesen",
@@ -11030,6 +11458,7 @@
       "keys": {
         "title": "Tastenkürzel",
         "expand": "erweitern",
+        "toggle": "erweitern oder einklappen",
         "hide": "ausblenden",
         "fit": "an Bildschirm anpassen",
         "clear": "Auswahl aufheben",

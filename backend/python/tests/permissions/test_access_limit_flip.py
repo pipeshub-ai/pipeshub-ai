@@ -18,6 +18,7 @@ import aiohttp
 import pytest
 from neo4j import AsyncGraphDatabase
 
+from app.core.org_context import for_org
 from app.services.cache.accessible_records_cache import AccessibleRecordsCache
 from tests.unit.services.cache.test_accessible_records_cache import FakeRedis
 
@@ -64,9 +65,11 @@ async def _set_arango(settings: dict, app: str, limit: str | None, model: str | 
             assert resp.status in (200, 201, 202), await resp.text()
 
 
-async def step_findings(provider, world, graph, ns, team=None) -> list[str]:
-    """The access check, the search access list, entity search and the team list of every viewer against the oracle."""
-    with world_org(ns):  # every read runs under the world's org, as a request of one of its viewers binds it
+async def step_findings(provider, world, graph, ns, team=None, *, bound_org: str | None = None) -> list[str]:
+    """The access check, the search access list, entity search and the team list of every viewer against the oracle.
+    Every read runs under one bound org, as a request of one of the world's viewers binds it: the world's own, or ``bound_org`` for
+    a store that keeps the world under another id (PostgreSQL hexes it). A provider must not bind a second org inside it."""
+    with for_org(bound_org, job="permission-conformance") if bound_org else world_org(ns):
         return await _step_findings(provider, world, graph, ns, team)
 
 

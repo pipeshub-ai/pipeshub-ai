@@ -1,6 +1,7 @@
 'use client';
 
-import { indexingReasonFor } from '../utils/indexing-reason';
+import { indexingReasonFor, type IndexingReasonReader } from '../utils/indexing-reason';
+import { useIndexingReasonReader } from '../hooks/use-indexing-reason-reader';
 import React, { useState, useRef, useEffect, type ReactNode } from 'react';
 import { Flex, Box, Text, Checkbox, Button, DropdownMenu, IconButton, Tooltip, VisuallyHidden } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -30,6 +31,7 @@ import { ProgressiveBlur } from '@/app/components/ui/progressive-blur';
 import { rowRevealDelay, rowRevealEndMs } from '../utils/row-reveal';
 import { getIndexStatusIcon } from '@/lib/utils/index-status-icon';
 import { isRateLimitPause } from '@/lib/utils/rate-limit-pause';
+import { isWaitReasonShown, isWaitReasonText } from '@/lib/utils/wait-reason';
 import { LapTimerIcon } from '@/app/components/ui/lap-timer-icon';
 import {
   canDeleteKbTableItem,
@@ -87,14 +89,26 @@ function embedProgressOf(item: KnowledgeHubNode): { done: number; total: number 
   return { done: Math.min(Math.floor(embedDone), Math.floor(embedTotal)), total: Math.floor(embedTotal) };
 }
 
-/** Indexing status in words, with the reason when it explains something (failures, pauses). Empty when there is none to show. */
-export function getKbItemStatusLabel(item: TableItem, t: TFunction, withReason = true): string {
+/**
+ * Indexing status in words, with the reason when it explains something (failures, pauses). Empty when there is none to
+ * show. `reader` says who reads a reason written for the uploader; without it, the reason reads for anyone.
+ */
+export function getKbItemStatusLabel(
+  item: TableItem,
+  t: TFunction,
+  withReason = true,
+  reader?: IndexingReasonReader,
+): string {
   if (shouldHideIndexingStatusForHubRecord(item)) {
     return '';
   }
-  // List rows don't say who uploaded a file, so a reason written for the uploader reads for anyone.
+  // The wait text says the record is waiting, so it is never shown for a record that is not (a stale one is not a promise).
+  const stale = (reason?: string | null): boolean =>
+    isWaitReasonText(reason) && !(isKnowledgeHubNode(item) && isWaitReasonShown(item.indexingStatus, reason));
   const appendReason = (base: string, reason?: string | null, showReason = true): string =>
-    withReason && showReason && reason?.trim() ? `${base} - ${indexingReasonFor(reason, t).trim()}` : base;
+    withReason && showReason && reason?.trim() && !stale(reason)
+      ? `${base} - ${indexingReasonFor(reason, t, reader).trim()}`
+      : base;
 
   if (isKnowledgeHubNode(item)) {
     // No status from API — do not imply "Queued"
@@ -110,13 +124,14 @@ export function getKbItemStatusLabel(item: TableItem, t: TFunction, withReason =
         baseLabel = progress
           ? t('kb.indexingStatus.embeddingProgress', { count: progress.total, done: progress.done, total: progress.total })
           : t('kb.indexingStatus.inProgress');
-        showReason = false;
+        // Embedding progress is the better answer; the wait reason only fills in when there is none.
+        showReason = !progress && isWaitReasonShown(item.indexingStatus, item.reason);
         break;
       }
       case 'FAILED': baseLabel = t('kb.indexingStatus.failed'); break;
       case 'FILE_TYPE_NOT_SUPPORTED': baseLabel = t('kb.indexingStatus.fileTypeNotSupported'); break;
       case 'NOT_STARTED': baseLabel = t('kb.indexingStatus.notStarted'); break;
-      case 'QUEUED': baseLabel = t('kb.indexingStatus.queued'); showReason = isRateLimitPause(item.indexingStatus, item.reason); break;
+      case 'QUEUED': baseLabel = t('kb.indexingStatus.queued'); showReason = isRateLimitPause(item.indexingStatus, item.reason) || isWaitReasonShown(item.indexingStatus, item.reason); break;
       case 'AUTO_INDEX_OFF': baseLabel = t('kb.indexingStatus.manualIndexing'); break;
       case 'EMPTY':
         // The bare word "Empty" did not say why nothing was indexed.
@@ -463,6 +478,9 @@ function TableRow({
   revealIndex = 0,
 }: TableRowProps) {
   const { t } = useTranslation();
+  const hubItem = isKnowledgeHubNode(item) ? item : null;
+  const reasonReader = useIndexingReasonReader(hubItem?.uploadedBy, hubItem?.reason);
+  const reader = hubItem ? reasonReader : undefined;
   const canHover = useCanHover();
   const [isHovered, setIsHovered] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
@@ -581,7 +599,7 @@ function TableRow({
   // Phones show the status and source as text under the name instead of in their own columns.
   const mobileSubtitle = isMobile
     ? [
-        getKbItemStatusLabel(item, t),
+        getKbItemStatusLabel(item, t, true, reader),
         showSourceColumn && isAllRecordDisplayRow(item) ? item.sourceName : '',
       ]
         .filter(Boolean)
@@ -772,7 +790,7 @@ function TableRow({
             );
           }
           const statusIcon = getKbItemStatusIcon(item, isFolder);
-          const statusLabel = getKbItemStatusLabel(item, t);
+          const statusLabel = getKbItemStatusLabel(item, t, true, reader);
           if (!statusIcon) {
             return <Box style={{ display: 'inline-flex', minHeight: '20px' }} />;
           }

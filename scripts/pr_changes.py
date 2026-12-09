@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import posixpath
 import re
 import sys
 from collections.abc import Iterable
@@ -34,6 +35,7 @@ INTEGRATION = f"{PYTHON}/tests/integration"
 # A change here runs every check.
 EVERYTHING = (
     "scripts/pr_changes.py",
+    "scripts/extra-connector-roots.txt",
     ".github/actions/pr-changes/**",
 )
 
@@ -83,14 +85,20 @@ COMPOSE = "deployment/docker-compose"
 # Checks decided by path alone.
 CHECKS: dict[str, tuple[str, ...]] = {
     # unit-test.yml
-    "node_unit": NODE_APP + (".github/workflows/unit-test.yml",),
+    # backend/db/versions: the Node epoch tests (doc-store-epochs.test.ts) read the migration files, and two Node tests read the surface snapshot.
+    "node_unit": NODE_APP + ("backend/db/versions/**", "backend/db/surface.snapshot.txt", ".github/workflows/unit-test.yml"),
     "python_unit": PYTHON_APP
     + (
         # A frontend file a Python unit test checks against the API
         # (test_knowledge_hub_sort_matches_spec.py): changed alone, it must still run.
         "frontend/app/(main)/knowledge-base/sort-fields.json",
+        # test_wait_reason_writers.py reads the markers the UI matches reasons on.
+        "frontend/lib/utils/wait-reason.ts",
+        "frontend/lib/utils/rate-limit-pause.ts",
         "scripts/unit_shards.py",
         "scripts/unit_shard_durations.json",
+        # The core shard runs the key-value access map test (backend/db/tests/test_kv_access_map.py): changed alone, it must still run.
+        "backend/db/tests/test_kv_access_map.py",
         # The engine image and licence tooling whose tests the Python unit job runs.
         "scripts/engines/**",
         # test_knob_passthrough.py reads these; capacity_blank_env_test.sh runs in the services shard.
@@ -168,6 +176,8 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/connectors/sources/test_connector_workflow_integration.py",
     f"{PYTHON}/tests/unit/modules/entity_resolution/conftest.py",
     f"{PYTHON}/tests/unit/modules/indexing/test_entity_index_rebuild.py",
+    f"{PYTHON}/tests/unit/modules/indexing/sweep_world.py",
+    f"{PYTHON}/tests/unit/modules/record_metadata/projection_world.py",
     f"{PYTHON}/tests/unit/agent_loop_lib/sandbox/live_fakes.py",
     f"{PYTHON}/tests/unit/modules/pipeline/fakes.py",
     f"{PYTHON}/tests/unit/modules/transformers/test_entity_vectorstore_delete.py",
@@ -190,10 +200,15 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/permissions/rewrite_kit.py",
     f"{PYTHON}/tests/permissions/kh_layer.py",
     f"{PYTHON}/tests/permissions/kh_worlds.py",
+    f"{PYTHON}/tests/permissions/linked_readers.py",
     f"{PYTHON}/tests/permissions/kh_stub_worlds.py",
     f"{PYTHON}/tests/permissions/limit_reach.py",
     f"{PYTHON}/tests/permissions/test_access_limit_flip.py",
     f"{PYTHON}/tests/permissions/test_access_limit_reach.py",
+    # The connector gate cost test (tests/integration/connector_gate_cost) reuses the permission suite's stores and worlds.
+    f"{PYTHON}/tests/permissions/conftest.py",
+    f"{PYTHON}/tests/permissions/layers.py",
+    f"{PYTHON}/tests/permissions/test_connector_gate_by_org.py",
     f"{PYTHON}/tests/unit/services/cache/test_accessible_records_cache.py",
     f"{PYTHON}/tests/cleanup_contract/**",
     f"{PYTHON}/tests/permissions/scenarios/**",
@@ -302,12 +317,12 @@ CODEQL_LANGUAGES = {
 
 IT_WORKFLOW = ".github/workflows/integration-tests.yml"
 
-# The connector shards' markers, as CONN_SHARD_1 .. CONN_SHARD_5 in
+# The connector shards' markers, as CONN_SHARD_1 .. CONN_SHARD_6 in
 # integration-tests.yml list them (test_pr_changes.py checks the two agree).
 CONNECTOR_SHARDS = {
     "connectors-1": (
         "nextcloud", "bookstack", "bookstack_sim", "mariadb", "minio", "web", "local_fs", "local_fs_sim", "github",
-        "sharepoint",
+        "sharepoint", "gitlab_sim",
     ),
     "connectors-2": (
         "jira", "azure_files", "smb", "zendesk", "outlook", "gmail_workspace", "gmail_individual", "servicenow",
@@ -315,7 +330,8 @@ CONNECTOR_SHARDS = {
     ),
     "connectors-3": ("notion", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres", "salesforce"),
     "connectors-4": ("google_drive_individual", "gitlab", "azure_blob", "rss", "github_teams", "linear", "servicenow_sim"),
-    "connectors-5": ("google_drive_workspace", "s3"),
+    "connectors-5": ("google_drive_workspace", "s3", "github_teams_sim"),
+    "connectors-6": ("linear_sim", "drupal_wiki_sim", "zoom_sim", "zendesk_sim"),
 }
 # The shards a pull request can run, in the workflow's order. Each one waits for
 # an approval and then takes about three hours, so these rules save the most.
@@ -365,12 +381,60 @@ IT_LOCAL_SYNC = (
     "frontend/package-lock.json",
 )
 
+
+def extra_connector_paths(path: str) -> dict[str, tuple[str, ...]]:
+    """Optional extra connector roots for downstream builds, read from ``path`` when it exists: one
+    ``root <path>`` (connector code, like app/connectors/sources) or ``core <path>`` (connector framework
+    code, like app/connectors/core) per line, repository-relative; blank lines and ``#`` comments skipped.
+    Only the paths' shape is checked here: the checks jobs run with only scripts/ checked out, so the folders
+    are not on disk (test_pr_changes.py checks that they exist)."""
+    out: dict[str, list[str]] = {"root": [], "core": []}
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as f:
+            for n, line in enumerate(f, 1):
+                words = line.split("#", 1)[0].split()
+                if not words:
+                    continue
+                if len(words) != 2 or words[0] not in out:
+                    raise SystemExit(f"{path}:{n}: expected 'root <path>' or 'core <path>', got {line.strip()!r}")
+                folder = words[1]
+                if folder.startswith("/") or ".." in folder.split("/"):
+                    raise SystemExit(f"{path}:{n}: {folder!r} must be a repository-relative path without '..'")
+                folder = posixpath.normpath(folder)  # ./a/b/ and a//b are a/b
+                if folder == ".":
+                    raise SystemExit(f"{path}:{n}: {words[1]!r} names no folder")
+                out[words[0]].append(folder)
+    return {kind: tuple(paths) for kind, paths in out.items()}
+
+
+_EXTRA = extra_connector_paths(os.path.join(os.path.dirname(os.path.abspath(__file__)), "extra-connector-roots.txt"))
+
 # Connector code: a folder under one of these is that connector's.
 CONNECTOR_ROOTS = (
     f"{PYTHON}/app/connectors/sources",
     f"{PYTHON}/app/sources/client",
     f"{PYTHON}/app/sources/external",
+    *_EXTRA["root"],
 )
+# Connector framework code, which starts every connector, so it may import any connector folder. The permission
+# readers in ee/ belong to many connectors and import their folders, so they count as framework code too, unless a
+# downstream roots file already lists a folder that holds them or lies inside them: that listing decides instead.
+_EE_PERMISSION_SYNC = f"{PYTHON}/app/ee/permission_sync"
+_EE_LISTED = any(
+    f"{_EE_PERMISSION_SYNC}/".startswith(f"{p}/") or f"{p}/".startswith(f"{_EE_PERMISSION_SYNC}/")
+    for p in (*_EXTRA["root"], *_EXTRA["core"])
+)
+CONNECTOR_CORE = (
+    f"{PYTHON}/app/connectors/core", *(() if _EE_LISTED else (_EE_PERMISSION_SYNC,)), *_EXTRA["core"]
+)
+# A folder inside a connector root (a framework folder or another root) would read as a connector named after it.
+_LISTED = [("root", r) for r in CONNECTOR_ROOTS] + [("core", c) for c in CONNECTOR_CORE]
+for _i, (_kind, _folder) in enumerate(_LISTED):
+    for _other_kind, _other in _LISTED[_i + 1:]:
+        if f"{_folder}/".startswith(f"{_other}/") or f"{_other}/".startswith(f"{_folder}/"):
+            raise SystemExit(
+                f"extra-connector-roots.txt: {_kind} {_folder} and {_other_kind} {_other} overlap; list folders that do not nest"
+            )
 # The markers whose tests exercise each connector folder's code, under any of
 # the roots. A change there runs those markers' shards and core, which starts
 # every connector and holds the agent tests that call the clients. A folder
@@ -385,9 +449,8 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
         name: ()
         for name in (
             "airtable", "asana", "bitbucket", "box", "clickhouse", "clickup", "cloudflare_r2", "databricks", "discord",
-            "dropbox_individual", "drupal_wiki", "evernote", "freshdesk", "hackernews", "lattice", "linkedin",
+            "dropbox_individual", "evernote", "freshdesk", "hackernews", "lattice", "linkedin",
             "lumos", "monday", "pagerduty", "posthog", "redshift", "trello", "workday",
-            "zoom",
         )
     },
     "azure": ("azure_blob", "azure_files"),
@@ -398,32 +461,41 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     "demo": ("demo",),
     # external/bookstack imports external/dropbox.
     "dropbox": ("bookstack", "bookstack_sim"),
+    "drupal_wiki": ("drupal_wiki_sim",),
     "gcs": ("gcs",),
     "google_cloud_storage": ("gcs",),
-    "github": ("github", "github_teams"),
-    "github_teams": ("github", "github_teams"),
-    "gitlab": ("gitlab",),
-    "gitlab_personal": ("gitlab",),
+    "github": ("github", "github_teams", "github_teams_sim"),
+    "github_teams": ("github", "github_teams", "github_teams_sim"),
+    "gitlab": ("gitlab", "gitlab_sim"),
+    "gitlab_personal": ("gitlab", "gitlab_sim"),
     "google": ("google_drive_workspace", "google_drive_individual", "gmail_workspace", "gmail_individual"),
-    "linear": ("linear",),
+    # demo/fields.py maps work fields with the Linear, Salesforce and Zendesk connectors' own tables.
+    "linear": ("linear", "linear_sim", "demo"),
     "minio": ("minio",),
     "s3": ("s3", "minio"),
     "network_share": ("smb",),
     "nextcloud": ("nextcloud",),
     "rss": ("rss",),
-    "salesforce": ("salesforce",),
+    "salesforce": ("salesforce", "demo"),
     "servicenow": ("servicenow", "servicenow_sim"),
     "smb": ("smb",),
     "zammad": ("zammad", "zammad_sim"),
-    "zendesk": ("zendesk",),
+    "zendesk": ("zendesk", "zendesk_sim", "demo"),
+    "zoom": ("zoom_sim",),
 }
 CONNECTOR_TESTS = "integration-tests/connectors"
 # A connector test folder's markers, where they differ from its name.
 # test_pr_changes.py checks that every test file in a folder carries one of them.
 CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "bookstack": ("bookstack", "bookstack_sim"),
+    "drupal_wiki": ("drupal_wiki_sim",),
     "servicenow": ("servicenow", "servicenow_sim"),
     "zammad": ("zammad", "zammad_sim"),
+    "github_teams": ("github_teams", "github_teams_sim"),
+    "gitlab": ("gitlab", "gitlab_sim"),
+    "linear": ("linear", "linear_sim"),
+    "zendesk": ("zendesk", "zendesk_sim"),
+    "zoom": ("zoom_sim",),
     "github_personal": ("github",),
     "gmail": ("gmail_workspace", "gmail_individual"),
     "local_fs": ("local_fs", "local_fs_sim"),
@@ -449,6 +521,8 @@ CONNECTOR_TESTS_ALSO_RUN: dict[str, tuple[str, ...]] = {
     "s3": ("connectors-1", "core"),
 }
 
+# Markdown under these follows its folder's rule, as it does in the runtime trees.
+_CONNECTOR_TREES = tuple(f"{tree}/" for tree in (*CONNECTOR_ROOTS, *CONNECTOR_CORE))
 _CONNECTOR_CODE = re.compile("(?:" + "|".join(map(re.escape, CONNECTOR_ROOTS)) + r")/([^/]+)/")
 _CONNECTOR_TEST = re.compile(re.escape(CONNECTOR_TESTS) + r"/([^/]+)/")
 
@@ -460,7 +534,7 @@ def _shards_of(markers: Iterable[str]) -> set[str]:
 def _integration_shards_for(path: str) -> set[str]:
     # Markdown in these trees can be what the code or the tests read (the skill
     # loader's files, the parser fixtures), so it follows its folder's rule.
-    if matches(path, DOCS) and (not path.startswith(IT_RUNTIME_TREES) or matches(path, IT_SUITE_DOCS)):
+    if matches(path, DOCS) and (not path.startswith(IT_RUNTIME_TREES + _CONNECTOR_TREES) or matches(path, IT_SUITE_DOCS)):
         return set()
     if matches(path, IT_DEMO):
         return {"demo"}

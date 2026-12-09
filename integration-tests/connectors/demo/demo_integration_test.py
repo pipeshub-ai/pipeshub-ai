@@ -36,6 +36,7 @@ existing persona accounts; otherwise a throwaway password is generated.
 from __future__ import annotations
 
 import os
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -55,6 +56,11 @@ from app.connectors.sources.demo.harness.kb_harness import (  # type: ignore[imp
     score,
 )
 from helper.pipeshub_client import PipeshubClient  # type: ignore[import-not-found]
+
+_RV_HELPER = Path(__file__).resolve().parents[2] / "response-validation" / "helper"
+if str(_RV_HELPER) not in sys.path:
+    sys.path.insert(0, str(_RV_HELPER))
+from openapi_schema_validator import assert_response_matches_openapi_operation  # type: ignore[import-not-found]  # noqa: E402
 
 if TYPE_CHECKING:
     from app.connectors.sources.demo.harness.answer_judge import (  # type: ignore[import-not-found]
@@ -297,6 +303,44 @@ def test_restricted_document_never_leaks_to_alice(
     names = _search_names(pipeshub_client.base_url, personas["alice"], "enterprise pricing strategy 2026 platform fee tiers")
     leaked = restricted_titles & set(names)
     assert not leaked, f"restricted records visible to Alice: {leaked}"
+
+
+def test_a_ticket_s_details_match_the_published_schema(
+    pipeshub_client: PipeshubClient, demo_connector: str, personas: dict[str, str]
+) -> None:
+    """A ticket has no size; the generated SDKs reject a record-details answer that leaves out a field
+    the schema requires (sizeInBytes, mimeType, webUrl, ...) even when its value is null."""
+    ticket = next(r for r in _fixture()["records"] if r["id"] == "jira-inc-2031")
+    # The ticket is indexed in the same batch as the readiness records but may become searchable later.
+    record_id = None
+    deadline = time.time() + INDEX_TIMEOUT_S
+    while record_id is None and time.time() < deadline:
+        resp = requests.post(
+            f"{pipeshub_client.base_url}/api/v1/search",
+            headers={"Authorization": f"Bearer {personas['alice']}", "Content-Type": "application/json"},
+            json={"query": ticket["title"], "limit": 5},
+            timeout=120,
+        )
+        assert resp.status_code == 200, resp.text[:200]
+        hits = (resp.json().get("searchResponse") or {}).get("searchResults") or []
+        record_id = next(
+            (h["metadata"]["recordId"] for h in hits if (h.get("metadata") or {}).get("recordName") == ticket["title"]),
+            None,
+        )
+        if record_id is None:
+            time.sleep(10)
+    assert record_id, f"{ticket['title']!r} not found by search within {INDEX_TIMEOUT_S}s"
+
+    resp = requests.get(
+        f"{pipeshub_client.base_url}/api/v1/knowledgeBase/record/{record_id}",
+        headers={"Authorization": f"Bearer {personas['alice']}"},
+        timeout=30,
+    )
+    assert resp.status_code == 200, resp.text[:200]
+    body = resp.json()
+    assert body["record"]["recordType"] == "TICKET"
+    assert body["record"]["sizeInBytes"] is None
+    assert_response_matches_openapi_operation(body, "getRecordById")
 
 
 def _pack_cases() -> list[Any]:

@@ -187,6 +187,48 @@ async def test_a_json_file_in_a_repository_is_indexed_as_its_own_lines(harness: 
     harness.json.parse.assert_not_awaited()
     assert not harness.parsed_as_markdown()
     assert [b.data for b in _Pipeline.applied[0].record.block_containers.blocks] == ['{\n  "zeta": 1,\n  "name": "x"\n}']
+    # Marked as code text, the vector store packs its lines; as prose each line was a point of its own.
+    assert [b.format for b in _Pipeline.applied[0].record.block_containers.blocks] == [DataFormat.CODE]
+
+
+async def test_a_large_repository_data_file_parsed_in_a_worker_is_still_marked_code(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple] = []
+
+    async def submit(fn, *args, **_kw):  # noqa: ANN202
+        seen.append(args)
+        return fn(*args)
+
+    monkeypatch.setattr(processor_module.parse_pool, "should_offload", lambda _size: True)
+    monkeypatch.setattr(processor_module.parse_pool, "submit", submit)
+    await harness.run("fixtures.json", b'{\n  "name": "x"\n}\n')
+
+    assert [args[1:] for args in seen] == [(DataFormat.CODE,)]
+    assert [b.format for b in _Pipeline.applied[0].record.block_containers.blocks] == [DataFormat.CODE]
+
+
+async def test_a_plain_text_document_not_from_a_repository_stays_prose(harness: Harness) -> None:
+    """A log, a configuration file or a rejected file read as text keeps its sentence points: only source lines are packed."""
+    with patch.object(processor_module, "IndexingPipeline", _Pipeline):
+        events = [e.event async for e in harness.processor.process_plain_text_document("a.log", "rec-1", "one\ntwo\n", "vr-1")]
+    assert events == DONE
+    assert [b.format for b in _Pipeline.applied[0].record.block_containers.blocks] == [DataFormat.TXT]
+
+
+async def test_a_file_its_reader_rejected_is_read_as_prose_not_as_source_lines(harness: Harness) -> None:
+    """The text fallback of a rejected document (JSON, HTML, MSG) is not a repository's lines."""
+    async def plain(*_a: object, **_kw: object):  # noqa: ANN202
+        for event in DONE:
+            yield MagicMock(event=event)
+
+    harness.processor.process_plain_text_document = MagicMock(side_effect=plain)
+    async for _ in harness.processor._read_as_text(
+        "a.json", "rec-1", "{ not json", "vr-1", "json", None, None, ValueError("bad json"),
+    ):
+        pass
+    harness.processor.process_plain_text_document.assert_called_once()
+    assert not harness.processor.process_plain_text_document.call_args.kwargs.get("source_lines")
 
 
 async def test_an_uploaded_json_file_is_still_read_by_the_json_parser(harness: Harness) -> None:
@@ -207,6 +249,7 @@ async def test_a_yaml_file_in_a_repository_is_indexed_as_its_own_lines(
     harness.yaml.parse.assert_not_awaited()
     assert not harness.parsed_as_markdown()
     assert [b.data for b in _Pipeline.applied[0].record.block_containers.blocks] == ["name: x\n# kept"]
+    assert [b.format for b in _Pipeline.applied[0].record.block_containers.blocks] == [DataFormat.CODE]
 
 
 async def test_a_repository_csv_gets_the_csv_parsers_own_limits_not_the_code_limit(
@@ -355,6 +398,19 @@ async def test_a_small_text_file_with_no_grammar_in_a_repository_keeps_its_lines
     assert [b.data for b in _Pipeline.applied[0].record.block_containers.blocks] == ["#!/bin/sh\n * a star line\necho deploying"]
     assert harness.status_writes() == []
     assert len(_Pipeline.applied) == 1
+
+
+@pytest.mark.parametrize(("name", "content", "data_format"), [
+    ("deploy.sh", b"#!/bin/sh\necho deploying\n", DataFormat.TXT),
+    ("LICENSE", b"MIT License\n\nCopyright (c) 2024\n", DataFormat.TXT),
+    ("globals.css", b"body {\n  margin: 0;\n}\n", DataFormat.CODE),
+])
+async def test_only_a_repository_data_file_read_as_lines_is_marked_code(
+    harness: Harness, name: str, content: bytes, data_format: DataFormat,
+) -> None:
+    """Scripts and licence text keep a sentence point per line (exact lookups); CSS, like JSON and YAML, is packed."""
+    assert await harness.run(name, content) == DONE
+    assert {b.format for b in _Pipeline.applied[0].record.block_containers.blocks} == {data_format}
 
 
 async def test_a_markdown_file_in_a_repository_keeps_the_markdown_reader(harness: Harness) -> None:

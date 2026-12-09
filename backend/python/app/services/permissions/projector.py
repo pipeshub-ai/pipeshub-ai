@@ -48,6 +48,25 @@ class Projection:
     reason: str = ""
     #: Not a record the index holds a point for (deleted, placeholder, unknown): nothing to stamp, nothing refused.
     skipped: bool = False
+    #: For a container stamp, the record groups (BELONGS_TO) it was decided on: the container arm admits through the
+    #: groups a payload carries, so a writer that read them separately checks they are these.
+    groups: tuple[str, ...] = ()
+    #: For a container stamp, the tops of those groups' chains it was decided on: the container arm also admits through
+    #: the root a payload carries, so a writer that read the root separately checks it is one of these.
+    roots: tuple[str, ...] = ()
+
+
+def _chain_tops(nodes: Mapping[str, StampNode], rid: str) -> tuple[set[str], set[str]]:
+    """The record groups above ``rid`` (its own and their parent groups) and the tops of those chains."""
+    chain: set[str] = set()
+    stack = [g for g in nodes[rid].groups if g in nodes]
+    while stack:
+        g = stack.pop()
+        if g in chain:
+            continue
+        chain.add(g)
+        stack += [u for u in nodes[g].groups if u in nodes]
+    return chain, {g for g in chain if not any(u in nodes for u in nodes[g].groups)}
 
 
 def _bad_rule(n: StampNode) -> bool:
@@ -151,7 +170,8 @@ class ScopeProjector:
                 return Projection(rid, ScopeFields.legacy())
             if equals:
                 assert_may_stamp(Rule.CONTAINER, app.connector_type, equals_record_group=True)
-                return Projection(rid, ScopeFields.container())
+                return Projection(rid, ScopeFields.container(), groups=tuple(nodes[rid].groups),
+                                  roots=tuple(sorted(_chain_tops(nodes, rid)[1])))
             fields = self._exception(app, app_id, nodes, node, rule, path, seeds, chains)
             if not all(plain_id(i) for i in (*fields.path_ids, *fields.acl_scope)):
                 raise RuleNotAllowed(f"{app.connector_type!r}: an id on the path has a comma or whitespace, which a store may not hold exactly")
@@ -265,15 +285,7 @@ class ScopeProjector:
             # above it; any other record is read through its hierarchy to the app (nothing deleted on the way, no
             # record-group-level group skipped), and then it is read by the same people
             return nodes[rid].belongs_app or (_reaches(nodes, rid, app_id, self._max_depth) and not any(nodes[i].deleted for i in path))
-        chain: set[str] = set()
-        stack = [g for g in nodes[rid].groups if g in nodes]
-        while stack:
-            g = stack.pop()
-            if g in chain:
-                continue
-            chain.add(g)
-            stack += [u for u in nodes[g].groups if u in nodes]
-        tops = {g for g in chain if not any(u in nodes for u in nodes[g].groups)}
+        chain, tops = _chain_tops(nodes, rid)
         if nodes[rid].groups and not (set(nodes[rid].groups) | tops) <= path.keys():
             # its access comes down its own hierarchy; a group it is filed under (or the top of one's chain) that the hierarchy
             # never passes through says nothing about who reads it, yet the container filter admits through every one of them

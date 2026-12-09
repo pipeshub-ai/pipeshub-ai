@@ -15,7 +15,7 @@ import { ToolsetsApi, type BuilderSidebarToolset } from '@/app/(main)/toolsets/a
 import { UserToolsetConfigDialog } from '@/app/(main)/agents/agent-builder/components/user-toolset-config-dialog';
 import { streamMessageForSlot } from '../../streaming';
 import { buildStreamChatRequestForSlot } from '../../runtime';
-import { connectableHere, type UnavailableTool } from '../../unavailable-tools';
+import { connectableHere, ownerUnchecked, someoneElsesPersonalAction, type UnavailableTool } from '../../unavailable-tools';
 import { answerSlotIdNow, useScopedSlotId } from './answer-slot-scope';
 import { ToolLogo } from './tool-logo';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
@@ -190,6 +190,8 @@ export function ConnectToolsCard({ items, agentId, serviceAccount, question, blo
   const statusText = (item: UnavailableTool): string => {
     if (item.problem === 'not_found') return t('chat.mcpConnect.removed');
     if (item.sharedCredential && !serviceAccount) return t('chat.mcpConnect.waitingForAdmin');
+    if (!serviceAccount && someoneElsesPersonalAction(item)) return t('chat.connectTools.askOwner');
+    if (!serviceAccount && ownerUnchecked(item)) return t('chat.connectTools.ownerUnchecked');
     return t('chat.connectTools.askAdmin');
   };
 

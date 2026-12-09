@@ -466,10 +466,11 @@ class KnowledgeHubService:
                 secret,
             )
 
-        # A scan that stopped at a bound before it had a page says where it got to: the page may have no rows and still has somewhere to go.
+        # A scan that stopped at a bound before it had a page says where it got to: the page may have no rows and still has somewhere to go, both ways
+        # (every row between the cursor and ``resume`` was looked at and is not listed, so the way back starts at ``resume`` too).
         resume = part.get("resume")
-        next_edge = (rows[-1] if rows else None) if direction == "prev" else (resume or (rows[-1] if rows else None))
-        prev_edge = (resume or (rows[0] if rows else None)) if direction == "prev" else (rows[0] if rows else None)
+        next_edge = (rows[-1] if rows else resume) if direction == "prev" else (resume or (rows[-1] if rows else None))
+        prev_edge = (resume or (rows[0] if rows else None)) if direction == "prev" else (rows[0] if rows else resume)
         next_cursor = issue(next_edge, "next", seen_before + len(rows)) if next_edge and has_next else None
         prev_cursor = issue(prev_edge, "prev", seen_before) if prev_edge and has_prev else None
         return SearchPage(
@@ -705,6 +706,8 @@ class KnowledgeHubService:
             {"limit": 20, "sort_by": "updatedAt", "sort_order": "desc", "include": ["counts"]},
         ]
         for parent_type, key in (("app", "appId"), ("recordGroup", "groupId"), ("record", "recordId")):
+            if sample.get(key) is None:  # a collection's sample has no record group
+                continue
             parent = {"parent_id": sample[key], "parent_type": parent_type}
             requests.append({**main, **parent})
             if parent_type != "record":
@@ -748,14 +751,6 @@ class KnowledgeHubService:
 
         # A lookup that failed is not a missing user: the error reaches get_nodes, which answers busy or failed.
         return await get_caller_user(self.graph_provider, user_id, raise_on_error=True, **user_lookup_scope(org_id))
-
-    async def _get_user_app_ids(
-        self, user_key: str, org_id: str
-    ) -> list[str]:
-        """Return app IDs accessible to this user. EE overrides for org-scoped lookup."""
-        owned_app_ids = await self.graph_provider.get_user_app_ids(user_key, org_id=org_id)
-        shared_app_ids = await self.graph_provider.get_user_permission_app_ids(user_key, org_id)
-        return list(dict.fromkeys([*owned_app_ids, *shared_app_ids]))
 
     def _has_flattening_filters(self, q: str | None, node_types: list[str] | None,
                                  record_types: list[str] | None, origins: list[str] | None,
@@ -1337,6 +1332,8 @@ class KnowledgeHubService:
                 "recordType": doc.get("recordType"),
                 "recordGroupType": doc.get("groupType"),
                 "indexingStatus": doc.get("indexingStatus"),
+                "reason": doc.get("reason"),
+                "uploadedBy": doc.get("uploadedBy"),
                 "embedDone": doc.get("embedDone"),
                 "embedTotal": doc.get("embedTotal"),
                 "createdAt": node.created_at or 0,
@@ -1418,6 +1415,7 @@ class KnowledgeHubService:
             recordGroupType=doc.get('recordGroupType'),
             indexingStatus=doc.get('indexingStatus'),
             reason=doc.get('reason'),
+            uploadedBy=doc.get('uploadedBy'),
             **_embed_progress(doc),
             createdAt=doc.get('createdAt', 0),
             updatedAt=doc.get('updatedAt', 0),

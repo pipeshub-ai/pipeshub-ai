@@ -239,7 +239,7 @@ const getAllUsersQueryParams = z.object({
   page: z
     .string()
     .optional()
-    .refine((val) => val === undefined || /^\d+$/.test(val), {
+    .refine((val) => val === undefined || /^[1-9]\d*$/.test(val), {
       message: 'page must be a positive integer',
     }),
   limit: z
@@ -247,7 +247,8 @@ const getAllUsersQueryParams = z.object({
     .optional()
     .refine(
       (val) =>
-        val === undefined || (/^\d+$/.test(val) && parseInt(val, 10) <= 100),
+        val === undefined ||
+        (/^[1-9]\d*$/.test(val) && parseInt(val, 10) <= 100),
       {
         message: 'limit must be a positive integer no greater than 100',
       },
@@ -292,7 +293,7 @@ const listUsersGraphQueryParams = z.object({
   page: z
     .string()
     .optional()
-    .refine((val) => val === undefined || /^\d+$/.test(val), {
+    .refine((val) => val === undefined || /^[1-9]\d*$/.test(val), {
       message: 'page must be a positive integer',
     }),
   limit: z
@@ -300,7 +301,8 @@ const listUsersGraphQueryParams = z.object({
     .optional()
     .refine(
       (val) =>
-        val === undefined || (/^\d+$/.test(val) && parseInt(val, 10) <= 100),
+        val === undefined ||
+        (/^[1-9]\d*$/.test(val) && parseInt(val, 10) <= 100),
       {
         message: 'limit must be a positive integer no greater than 100',
       },

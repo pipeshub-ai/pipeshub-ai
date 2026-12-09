@@ -45,7 +45,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from app.core.db.errors import TooManyConnections
 from app.services.llm_gateway.limiter import CrossLoopSemaphore
 from app.services.resource_governor.feedback import get_default_downstream_feedback
-from app.services.vector_db.models import SearchFailureKind
+from app.services.vector_db.models import SearchFailureKind, VectorWriteNotCompleted
 from app.telemetry.modules.vector_traffic_metrics import (
     VECTOR_LANE_IN_USE,
     VECTOR_LANE_LIMIT,
@@ -82,7 +82,8 @@ SLOW_CALL_ENV = "VECTOR_SLOW_CALL_SECONDS"
 DEFAULT_SLOW_CALL_SECONDS = 10.0
 
 # Lifecycle and health probes: a probe must still answer while the lane is full, and its latency is not load.
-_UNGOVERNED_OPS = frozenset({"connect", "disconnect", "close", "health_check", "memory_report"})
+# ``prepare_points`` builds a write's wire payload before the flush asks for its permit, so it takes none and is no store latency.
+_UNGOVERNED_OPS = frozenset({"connect", "disconnect", "close", "health_check", "memory_report", "prepare_points"})
 # Calls that build or rebuild an index: their failures still count, their duration says nothing about the store.
 _NO_SLOW_SIGNAL_OPS = frozenset({
     "create_collection", "delete_collection", "create_index", "reconcile_storage_layout",
@@ -179,6 +180,9 @@ def transient_failure_kind(service: IVectorDBService, error: BaseException) -> S
         return SearchFailureKind.TIMEOUT
     if isinstance(error, ConnectionError):
         return SearchFailureKind.UNAVAILABLE
+    if isinstance(error, VectorWriteNotCompleted):
+        # The server stopped waiting for the shard: a slow store, which the governor must slow down for. Other statuses say nothing about load.
+        return SearchFailureKind.TIMEOUT if error.status == "wait_timeout" else None
     kind = service.transient_search_error(error)
     # A mocked service answers with a mock; only a real verdict counts.
     return kind if isinstance(kind, SearchFailureKind) else None

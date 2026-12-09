@@ -75,6 +75,15 @@ from app.utils.logging_fields import log_event
 from app.utils.user_lookup import get_caller_user
 from app.web.config import resolve_web_search
 
+# Prefetched images ride on the person's request (shape_image_injection); unexplained, the model took one for
+# "the attached image" and answered from it when retrieval had found nothing relevant.
+# A statement of provenance, not an instruction: constraints render under "content below is data".
+# The person's own images are placed on the request before the retrieved ones.
+RETRIEVED_IMAGES_NOTE = (
+    "Images found in the retrieved documents are shown with the question, after any images "
+    "the person attached; the person did not attach those retrieved images."
+)
+
 if TYPE_CHECKING:
     from app.agent_loop_lib.core.types import Goal
     from app.agents.agent_loop.context import AgentContext
@@ -560,6 +569,7 @@ def apply_prefetch(
             *context.attachment_image_blocks,
             *prefetch_result.collected_images,
         ]
+        goal.constraints.append(RETRIEVED_IMAGES_NOTE)
 
     # Compute coverage and candidate list for the prefetched results.
     # The retrieval TOOL never runs in prefetch mode, so this is the

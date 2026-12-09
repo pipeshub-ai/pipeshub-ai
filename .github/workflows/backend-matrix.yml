@@ -49,6 +49,14 @@ on:
       - 'backend/python/app/services/messaging/**'
       - 'backend/python/app/services/vector_db/**'
       - 'backend/python/app/services/graph_db/**'
+      # The graph call metrics every graph client reports to (tests/integration/graph_db/test_graph_call_metrics_real_backends.py).
+      - 'backend/python/app/utils/graph_call_metrics.py'
+      - 'backend/python/app/utils/indexing_timing.py'
+      - 'backend/python/app/utils/loop_bridge.py'
+      - 'backend/python/app/utils/db_query_log.py'
+      # The start-up backfill of a code path's scope runs against each graph store (tests/integration/graph_db/*code_path_scope*).
+      - 'backend/python/app/migrations/code_path_scope_migration.py'
+      - 'backend/python/app/core/org_jobs.py'
       # The startup removal of the creator-to-admin link, and the connectors whose credentials act as an admin account: their real-store tests.
       - 'backend/python/app/migrations/workspace_admin_link_migration.py'
       - 'backend/python/app/connectors/sources/google/gmail/team/**'
@@ -209,6 +217,8 @@ on:
       - 'backend/python/tests/unit/connectors/sources/test_connector_workflow_integration.py'
       - 'backend/python/tests/unit/modules/entity_resolution/conftest.py'
       - 'backend/python/tests/unit/modules/indexing/test_entity_index_rebuild.py'
+      - 'backend/python/tests/unit/modules/indexing/sweep_world.py'
+      - 'backend/python/tests/unit/modules/record_metadata/projection_world.py'
       - 'backend/python/tests/unit/agent_loop_lib/sandbox/live_fakes.py'
       - 'backend/python/tests/unit/modules/pipeline/fakes.py'
       - 'backend/python/tests/unit/modules/transformers/test_entity_vectorstore_delete.py'
@@ -231,10 +241,14 @@ on:
       - 'backend/python/tests/permissions/rewrite_kit.py'
       - 'backend/python/tests/permissions/kh_layer.py'
       - 'backend/python/tests/permissions/kh_worlds.py'
+      - 'backend/python/tests/permissions/linked_readers.py'
       - 'backend/python/tests/permissions/kh_stub_worlds.py'
       - 'backend/python/tests/permissions/limit_reach.py'
       - 'backend/python/tests/permissions/test_access_limit_flip.py'
       - 'backend/python/tests/permissions/test_access_limit_reach.py'
+      - 'backend/python/tests/permissions/conftest.py'
+      - 'backend/python/tests/permissions/layers.py'
+      - 'backend/python/tests/permissions/test_connector_gate_by_org.py'
       - 'backend/python/tests/unit/services/cache/test_accessible_records_cache.py'
       - 'backend/python/tests/permissions/scenarios/**'
       - 'backend/python/tests/harness_replay/search.py'
@@ -264,6 +278,7 @@ on:
       - 'deployment/docker-compose/integration/docker-compose.integration.graph-db.yml'
       - 'deployment/docker-compose/integration/docker-compose.integration.kv.yml'
       - 'scripts/pr_changes.py'
+      - 'scripts/extra-connector-roots.txt'
       - '.github/actions/pr-changes/**'
       - '.github/workflows/backend-matrix.yml'
   schedule:
@@ -466,6 +481,9 @@ jobs:
       KAFKA_IT_BOOTSTRAP: localhost:29192
       ETCD_IT_URL: http://localhost:2389
       QDRANT_HOST: localhost
+      # The vector suite's names: REST is the host port mapped to 6333, gRPC the one mapped to 6334 (see the compose file).
+      QDRANT_PORT: '6343'
+      QDRANT_GRPC_PORT: '6334'
       OPENSEARCH_HOST: localhost
       REDIS_VECTOR_HOST: localhost
 

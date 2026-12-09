@@ -212,7 +212,7 @@ def get_data_entities_processor_cls():
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
 
-    from fastapi import FastAPI
+    from fastapi import FastAPI, Request
     from langchain_core.embeddings import Embeddings
     from langchain_core.language_models.chat_models import BaseChatModel
 
@@ -306,6 +306,27 @@ async def startup_embedding_configs(config_service: "ConfigurationService") -> l
 
     ai_models = await config_service.get_config(config_node_constants.AI_MODELS.value, use_cache=False)
     return (ai_models or {}).get("embedding") or []
+
+
+async def read_effective_ai_models(
+    config_service: "ConfigurationService", org_id: str, *, max_age_seconds: float
+) -> dict | None:
+    """The AI models document that applies to ``org_id``, as the AI-mode resolver reads it: through the config
+    cache, no older than ``max_age_seconds``, and raising when the store cannot be read (an outage is never read as
+    "nothing saved"). ``None`` when nothing is saved; a stored value that is not an object raises too.
+
+    OSS: the deployment's one document. An edition may answer another document for the org; it must be the one
+    Node's ``readStoredAiModelsConfig`` answers for that org, so both sides see the same mode.
+    """
+    from app.config.constants.service import config_node_constants
+
+    document = await config_service.get_config(
+        config_node_constants.AI_MODELS.value, use_cache=True, max_age_seconds=max_age_seconds, raise_on_error=True
+    )
+    if document is None or isinstance(document, dict):
+        return document
+    # A document that is not an object holds no readable mode: a failed read, never "nothing saved" (cloud).
+    raise ValueError("the stored AI model settings are not a JSON object")
 
 
 def get_group_membership_resolver(container: Any) -> "GroupMembershipResolver":  # noqa: ANN401 - an untyped dependency-injection object
@@ -433,3 +454,10 @@ def org_purge_extension(app_container: Any) -> "OrgPurgeExtension":  # noqa: ANN
     from app.services.principal_lifecycle.org_purge import OrgPurgeExtension
 
     return OrgPurgeExtension()
+
+
+async def admit_reindex(
+    request: "Request", *, connector_id: str | None = None, record_id: str | None = None, depth: int = 0,
+) -> None:
+    """Called once a reindex has passed the caller's access checks, before it is queued. Raises
+    ``HTTPException`` to refuse it. OSS: admits every one."""

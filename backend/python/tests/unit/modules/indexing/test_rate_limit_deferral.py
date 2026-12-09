@@ -109,6 +109,7 @@ class TestPlan:
             "parsingStatus": "NOT_STARTED",
             RETRY_NOT_BEFORE_FIELD: NOW + 1800 * 1000,
             RATE_LIMITED_SINCE_FIELD: NOW,
+            "deferralPending": True,            # the key of the sweep's seek of waits that are pending
             # a record that is in no run starts one
             "firstQueuedAt": NOW,
             "indexingAttempts": 0,

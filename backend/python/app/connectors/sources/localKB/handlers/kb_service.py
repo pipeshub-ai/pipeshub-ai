@@ -77,7 +77,7 @@ from app.services.graph_db.common.cascade_retry import CASCADE_ATTEMPTS
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.common.record_visibility import RecordVisibility, is_live_record
-from app.services.graph_db.common.utils import KB_MAX_FOLDER_DEPTH, RESTORED_AT_FIELD
+from app.services.graph_db.common.utils import KB_MAX_FOLDER_DEPTH, RESTORED_AT_FIELD, STRAND_REPUBLISH_FIELD
 from app.services.storage_documents import KB_UPLOADS_PREFIX, StorageDocuments, StorageUploadError
 from app.services.messaging.lanes.lifecycle import (
     assign_lane_to_new_connector,
@@ -159,6 +159,13 @@ FOLDER_DEPTH_LIMIT_REASON = (
     f"Folders can be nested at most {KB_MAX_FOLDER_DEPTH} levels deep. "
     "Move this content higher up, or flatten some of the folders."
 )
+UPLOAD_PATH_SEGMENT_REASON = (
+    'An upload path cannot have a folder named ".", ".." or only whitespace, or an empty '
+    "segment: each would create a folder with that literal name. Remove those segments "
+    "from the path and retry."
+)
+# Same wording as the gateway's FOLDER_NAME_DOT_MESSAGE, so both layers refuse alike.
+FOLDER_NAME_DOT_REASON = 'Folder names cannot be ".", ".." or only whitespace.'
 MOVE_INTO_ACTION = "move items into it"
 
 KB_BEING_DELETED_REASON = "This knowledge base is being deleted, so it can't be changed."
@@ -261,6 +268,37 @@ def folder_levels_in_path(file_path: str) -> int:
     """Folder levels a relative upload path adds: 'a/b/c.txt' -> 2."""
     parts = [part for part in (file_path or "").split("/") if part]
     return max(len(parts) - 1, 0)
+
+
+def is_dot_folder_name(name: str) -> bool:
+    """Whether a folder name is really a path component: "." or ".." once trimmed.
+
+    The gateway refuses these (and blank names) for folder create and rename; this
+    is the same rule for callers that reach the connector directly. Any other name
+    with dots (".env", "..keep", "...", "a.b") is a real name.
+    """
+    return name.strip() in (".", "..")
+
+
+def upload_path_has_invalid_segment(file_path: str) -> bool:
+    """Whether a relative upload path has a segment that would mint a bogus folder.
+
+    Each "/"-joined segment of an upload path becomes a folder (the last becomes
+    the file), and those folder names are stored as sent. So a folder segment
+    that is ".", ".." or blank once trimmed (the gateway refuses the same names
+    for folder create and rename), or an empty segment anywhere ("a//b.txt",
+    "/a.txt", "a/"), would create a real folder with that literal name. The
+    file segment is held to "."/".." and empty only: the file's own name comes
+    from the record, not the path. Names like "..txt", ".env" or "..." are left
+    alone. An empty path (a file uploaded to the root) has no folder segments
+    and is fine.
+    """
+    if not file_path:
+        return False
+    *folders, leaf = file_path.split("/")
+    if any(not folder.strip() or is_dot_folder_name(folder) for folder in folders):
+        return True
+    return leaf.strip() in ("", ".", "..")
 
 
 def restored_name(name: str, attempt: int, *, is_file: bool) -> str:
@@ -1705,6 +1743,8 @@ class KnowledgeBaseService:
             if not name or not name.strip():
                 return {"success": False, "code": 400, "reason": "Folder name is required"}
             name = name.strip()
+            if is_dot_folder_name(name):
+                return {"success": False, "code": 400, "reason": FOLDER_NAME_DOT_REASON}
 
             # Validate user and permissions
             validation_result = await self.graph_provider._validate_folder_creation(kb_id, user_id, org_id=org_id)
@@ -1768,6 +1808,8 @@ class KnowledgeBaseService:
             if not name or not name.strip():
                 return {"success": False, "code": 400, "reason": "Folder name is required"}
             name = name.strip()
+            if is_dot_folder_name(name):
+                return {"success": False, "code": 400, "reason": FOLDER_NAME_DOT_REASON}
 
             # Validate user and permissions
             validation_result = await self.graph_provider._validate_folder_creation(kb_id, user_id, org_id=org_id)
@@ -1847,6 +1889,8 @@ class KnowledgeBaseService:
             if not name or not name.strip():
                 return {"success": False, "code": 400, "reason": "Folder name is required"}
             name = name.strip()
+            if is_dot_folder_name(name):
+                return {"success": False, "code": 400, "reason": FOLDER_NAME_DOT_REASON}
 
             # Validate that folder exists and belongs to the KB
             folder_exists = await self.graph_provider.validate_folder_in_kb(
@@ -2400,6 +2444,8 @@ class KnowledgeBaseService:
                 "indexingStatus": ProgressStatus.NOT_STARTED.value,
                 "queuedAtTimestamp": now,
                 RESTORED_AT_FIELD: now,
+                # The upload the stranded sweep may re-send: its seek is keyed on this.
+                STRAND_REPUBLISH_FIELD: True,
             }
             items = [
                 {
@@ -3773,6 +3819,7 @@ class KnowledgeBaseService:
                 if conflict:
                     skipped_files.append({
                         "filePath": file_data.get("filePath", ""),
+                        "recordKey": record.get("_key"),
                         "name": file_name,
                         "reason": "DUPLICATE_NAME",
                     })
@@ -3825,6 +3872,7 @@ class KnowledgeBaseService:
                     f"Upload to KB {kb_id} refused: {len(ungranted)} file(s) are not named by the upload grant"
                 )
                 return {"success": False, "code": 403, "reason": "Upload is not authorised"}
+            requested_keys = [(f.get("record") or {}).get("_key") for f in files]
             # A file with no usable name fails on its own; the rest of the batch goes ahead.
             unusable: list[str] = []
             usable: list[dict] = []
@@ -3845,6 +3893,9 @@ class KnowledgeBaseService:
                 return self._validation_failure(validation, "upload these files")
             if (deleting := await self._refuse_if_deleting(kb_id)):
                 return deleting
+
+            if any(upload_path_has_invalid_segment(f.get("filePath", "")) for f in files):
+                return {"success": False, "code": 400, "reason": UPLOAD_PATH_SEGMENT_REASON}
 
             added_levels = max((folder_levels_in_path(f.get("filePath", "")) for f in files), default=0)
             if await self._exceeds_folder_depth(parent_folder_id, added_levels):
@@ -3872,6 +3923,9 @@ class KnowledgeBaseService:
                     processor = await self.processor_for_kb(kb_id)
                     await processor.on_new_records(entities)
 
+            # Two files in one upload can share a path, so the gateway matches outcomes by record key.
+            answered = {fr.id for fr in file_records} | {entry.get("recordKey") for entry in skipped_files}
+            failed_record_keys = [k for k in requested_keys if k not in answered]
             result = {
                 "total_created": len(file_records),
                 "folders_created": len(new_folder_records),
@@ -3885,6 +3939,7 @@ class KnowledgeBaseService:
                 "foldersCreated": len(new_folder_records),
                 "createdFolders": [{"id": fr.id} for fr in new_folder_records],
                 "failedFiles": [*unusable, *failed_files],
+                "failedRecordKeys": failed_record_keys,
                 "skippedFiles": skipped_files,
                 "kbId": kb_id,
                 "parentFolderId": parent_folder_id,

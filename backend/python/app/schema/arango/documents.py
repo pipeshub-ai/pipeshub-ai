@@ -289,6 +289,12 @@ app_schema = {
             "entityIndexExhausted": {"type": ["boolean", "null"]},
             "entityIndexTarget": {"type": ["string", "null"]},
             "entityIndexErrors": {"type": ["integer", "null"]},
+            # app.modules.indexing.entity_facets: the payload-only facet backfill
+            "entityFacetsState": {"type": ["string", "null"]},
+            "entityFacetsPhase": {"type": ["string", "null"]},
+            "entityFacetsAfterKey": {"type": ["string", "null"]},
+            "entityFacetsErrors": {"type": ["integer", "null"]},
+            "entityFacetsExhausted": {"type": ["boolean", "null"]},
             # app.modules.indexing.record_label_repair
             "recordLabelRepairState": {"type": ["string", "null"]},
             "recordLabelRepairAfterKey": {"type": ["string", "null"]},
@@ -308,6 +314,8 @@ app_schema = {
             "storedContentHealFailures": {"type": ["integer", "null"]},
             "storedContentHealAttempts": {"type": ["integer", "null"]},
             "storedContentHealExhausted": {"type": ["boolean", "null"]},
+            "propSweepEpoch": {"type": ["integer", "null"]},
+            "propSweep": {"type": ["string", "null"]},
             "rootMembershipRequested": {"type": ["boolean", "null"]},
             "createdBy": {"type": ["string", "null"]},
             "updatedBy": {"type": ["string", "null"]},
@@ -360,7 +368,7 @@ app_schema = {
 
 # Raised by one with every change to ``app_schema``; applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 5
+APP_SCHEMA_GENERATION = 7
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB
@@ -448,6 +456,13 @@ record_schema = {
             # be sent again, and when this run of waits began (see
             # app/modules/indexing/rate_limit_deferral.py).
             "retryNotBefore": {"type": ["number", "null"]},
+            # True while a rate-limit wait is pending (set with retryNotBefore, removed when it is acted on), and on an upload the sweep may re-send
+            # (restored or pushed): the keys of the sweep's two seeks.
+            "deferralPending": {"type": ["boolean", "null"]},
+            # True while a record waits (QUEUED, NOT_STARTED), null once it has left: derived by the provider from the status on every write that
+            # carries one; a field of the sweep's due index.
+            "waitingMarker": {"type": ["boolean", "null"]},
+            "strandRepublish": {"type": ["boolean", "null"]},
             "rateLimitedSince": {"type": ["number", "null"]},
             # A record handed back to the broker for a model provider's rate-limit wait: when its delayed message
             # fires. The recovery scans skip it until then (``processingStartedAt`` stays the real start).
@@ -498,6 +513,9 @@ record_schema = {
             # Names the life of the vertex: minted at insert, changed only by a restore from the trash.
             "incarnationId": {"type": ["string", "null"]},
             "previewRenderable": {"type": ["boolean", "null"], "default": True},
+            # Record.source_attributes: the source's own fields, as JSON text keyed by attribute catalog key. Accepted by
+            # this release; written only with entities.SOURCE_ATTRIBUTES_WRITE, which is off.
+            "sourceAttributes": {"type": ["string", "null"]},
             "isShared": {"type": ["boolean", "null"], "default": False},
             "isDependentNode": {"type": "boolean", "default": False},
             "parentNodeId": {"type": ["string", "null"], "default": None},
@@ -590,7 +608,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 10
+RECORD_SCHEMA_GENERATION = 15
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 
@@ -856,6 +874,14 @@ ticket_record_schema = {
             },
             "reporter_source_id":{"type": ["string", "null"]},
             "is_email_hidden": {"type": "boolean", "default": False},
+            # app.models.work_state.StateCategory values; null when no rule maps the status.
+            "stateCategory": {"type": ["string", "null"]},
+            "fixVersions": {"type": ["array", "null"], "items": {"type": "string"}, "default": []},
+            "components": {"type": ["array", "null"], "items": {"type": "string"}, "default": []},
+            "iterations": {"type": ["array", "null"], "items": {"type": "string"}, "default": []},
+            # External record ids of the iterations' ITERATION records, in the order of iterations.
+            "iterationIds": {"type": ["array", "null"], "items": {"type": "string"}, "default": []},
+            "storyPoints": {"type": ["number", "null"]},
         },
     },
 }
@@ -870,6 +896,12 @@ project_record_schema = {
             "leadId": {"type": ["string", "null"]},
             "leadName": {"type": ["string", "null"]},
             "leadEmail": {"type": ["string", "null"]},
+            "health": {"type": ["string", "null"]},
+            "progress": {"type": ["number", "null"]},
+            "startDateTimestamp": {"type": ["number", "null"]},
+            "targetDateTimestamp": {"type": ["number", "null"]},
+            "completedAtTimestamp": {"type": ["number", "null"]},
+            "stateCategory": {"type": ["string", "null"]},
         },
     },
 }
@@ -957,6 +989,8 @@ pull_request_record_schema = {
             "lastCommitSha": {"type": ["string", "null"]},
             "mergedAtTimestamp": {"type": ["number", "null"]},
             "closedAtTimestamp": {"type": ["number", "null"]},
+            # app.models.work_state.StateCategory values; null when nothing maps.
+            "stateCategory": {"type": ["string", "null"]},
         },
     },
 }
@@ -1863,6 +1897,30 @@ people_schema = {
     },
     "level": "strict",
     "message": "Document does not match the people schema.",
+}
+
+# One account of a source directory (see CollectionNames.SOURCE_ACCOUNTS). The id is derived from (orgId, connectorId, sourceUserId).
+source_account_schema = {
+    "rule": {
+        "type": "object",
+        "properties": {
+            "_key": {"type": "string"},
+            "orgId": {"type": "string", "minLength": 1},
+            "connectorId": {"type": "string", "minLength": 1},
+            "sourceUserId": {"type": "string", "minLength": 1},
+            "email": {"type": ["string", "null"]},
+            "previousEmails": {"type": "array", "items": {"type": "string"}},
+            "fullName": {"type": ["string", "null"]},
+            "isGuest": {"type": "boolean"},
+            "state": {"type": "string", "enum": ["listed", "withdrawn", "unlisted"]},
+            "createdAtTimestamp": {"type": "number"},
+            "updatedAtTimestamp": {"type": "number"},
+        },
+        "required": ["orgId", "connectorId", "sourceUserId", "state", "createdAtTimestamp", "updatedAtTimestamp"],
+        "additionalProperties": False,
+    },
+    "level": "strict",
+    "message": "Document does not match the source account schema.",
 }
 
 # Knowledge Node Schema

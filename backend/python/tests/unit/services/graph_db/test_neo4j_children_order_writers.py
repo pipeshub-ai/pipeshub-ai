@@ -15,9 +15,14 @@ from __future__ import annotations
 import ast
 import inspect
 import re
+from typing import TYPE_CHECKING
 
 from app.services.graph_db.neo4j import neo4j_provider
+from tests.support.function_sources import functions_of_source, segment, split_lines
 from tests.unit.schema.test_writer_payload_audit import _AUDITED_CYPHER_WRITERS
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 # What a statement that keeps the stamps is built with: the state rewrites, the stamps themselves, or a refusal of the inputs.
 KEEPS = ("_cypher_kh_node_state", "_cypher_kh_state_for", "_cypher_kh_tree_refresh", "_cypher_kh_tree_state", "_cypher_kh_edge_order",
@@ -33,6 +38,7 @@ KEPT_BY_CALLER = {
 
 # Writers that cannot change a stamp's inputs, and why.
 UNTOUCHED = {
+    "_backfill_parked_flag": "sets the parkedWhileOff flag of parked records: no name, stub flag or hierarchy edge",
     "_move_stub_edges_query": "a user stub's edges, to the user that replaces it",
     "_record_group_link_cypher": "the builder of link_record_to_group, whose statement keeps the tree state",
     "_replace_edges_to_cypher": "the builder of replace_edges_to, which refuses hierarchy and inherit edges",
@@ -42,6 +48,9 @@ UNTOUCHED = {
     "backfill_app_org_ids": "an App's org",
     "backfill_block_name_folded": "Block nodes",
     "backfill_code_path_scope": "a code file's connector and group copy, and a record group's repoKey (no name, stub flag or edge)",
+    "_stamp_repo_keys_of": "a record group's repoKey (no name, stub flag or edge)",
+    "cypher_scope_fill": "a code file's connector and group copy (no name, stub flag or edge)",
+    "_mark_skipped_orgs_due": "a sync point's retryAt (no record, name, stub flag or edge)",
     "_cypher_code_file_scope": "a code file's connector and group copy",
     "backfill_role_carriers": "an App's role carriers and their cursor",
     "backfill_indexed_copy_flags": "a record's indexed-copy flag",
@@ -74,6 +83,7 @@ UNTOUCHED = {
     "replace_record_entity_relations": "entity relation edges",
     "reset_indexing_status_for_connector": "records' indexing status and run fields",
     "retag_push_record": "a record's external revision",
+    "set_directory_link": "AUTHENTICATED_AS edges",
     "stage_state_compare_and_set": "StageState nodes",
     "stage_state_create": "StageState nodes",
     "stage_states_delete_unheld_revisions": "StageState nodes",
@@ -81,6 +91,7 @@ UNTOUCHED = {
     "store_page_token": "PageToken nodes",
     "take_back_kept_record_group": "a group's deleted-at-source flags",
     "transition_unsupported": "a record's indexing status and reason",
+    "mark_waiting_records": "a record's waiting label and queue time (the backfill)",
     "update_agent_permission": "permission edges' roles",
     "update_drive_sync_state": "a drive edge's sync state",
     "update_kb_permission": "permission edges' roles",
@@ -94,13 +105,11 @@ UNTOUCHED = {
 }
 
 
-def _sources() -> dict[str, str]:
-    tree = ast.parse(inspect.getsource(neo4j_provider))
-    source = inspect.getsource(neo4j_provider)
-    return {n.name: ast.get_source_segment(source, n) or "" for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+def _sources() -> Mapping[str, str]:
+    return functions_of_source(inspect.getsource(neo4j_provider))       # parsed once per process (tests/support/function_sources.py)
 
 
-def _keeping(sources: dict[str, str]) -> set[str]:
+def _keeping(sources: Mapping[str, str]) -> set[str]:
     return {w for w in _AUDITED_CYPHER_WRITERS if any(k in sources.get(w, "") for k in KEEPS)}
 
 
@@ -179,7 +188,7 @@ MAPS_OF_ITS_OWN = {
 }
 
 
-def _map_writers(sources: dict[str, str]) -> set[str]:
+def _map_writers(sources: Mapping[str, str]) -> set[str]:
     out = set()
     for name, source in sources.items():
         for _var, op, rhs in _MAP_SET.findall(source):
@@ -225,7 +234,6 @@ NO_DOCUMENT_HANDED_OUT = {
     "soft_delete_records": "returns the marked records' ids and counts",
     "stage_state_get": "StageState nodes",
     "stage_states_for_revision": "StageState nodes",
-    "stage_states_stale": "StageState nodes",
     "stage_states_delete_unheld_revisions": "StageState nodes",
     "migrate_person_to_user": "a migration of a person's edges: returns its mode and counts",
     "reap_stale_external_app_relations": "user-app edges: returns counts",
@@ -248,12 +256,13 @@ NO_DOCUMENT_HANDED_OUT = {
 def _readers_handing_out_documents() -> set[str]:
     source = inspect.getsource(neo4j_provider)
     tree = ast.parse(source)
+    lines = split_lines(source)
     provider = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Neo4jProvider")
     out = set()
     for fn in provider.body:
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or fn.name.startswith("_"):
             continue
-        seg = ast.get_source_segment(source, fn) or ""
+        seg = segment(lines, fn)
         for v in {a or b for a, b in _BOUND.findall(seg)}:
             if re.search(rf"properties\({v}\)|\b{v}\s*\{{\s*\.\*|collect\(\s*(?:DISTINCT\s+)?{v}\s*\)"
                          rf"|RETURN\s+(?:DISTINCT\s+)?{v}\s*(?:,|AS\b|\n|$|LIMIT)|,\s*{v}\s*(?:AS\b|\n)", seg):

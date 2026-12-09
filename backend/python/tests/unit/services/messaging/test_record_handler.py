@@ -6,7 +6,7 @@ import logging
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import aiohttp
 import pytest
@@ -25,6 +25,7 @@ from app.exceptions.indexing_exceptions import (
     DocumentProcessingError,
     IndexingError,
 )
+from app.models.entities import FIELDS_ONLY_RECORD_TYPES
 from app.modules.indexing.connector_off_events import SameBytesSkipPending
 from app.services.graph_db.interface.graph_db_provider import (
     promoted_duplicate_extraction_status,
@@ -4625,8 +4626,9 @@ class TestProcessEventErrors:
         )
 
     @pytest.mark.asyncio
-    async def test_finally_block_enable_multimodal_triggers_next_duplicate(self):
-        """When status is ENABLE_MULTIMODAL_MODELS, trigger next queued duplicate."""
+    @pytest.mark.parametrize("status", [ProgressStatus.ENABLE_MULTIMODAL_MODELS, ProgressStatus.FAILED])
+    async def test_finally_block_enable_multimodal_triggers_next_duplicate(self, status):
+        """When the copy ended unindexed (multimodal needed, or a settled refusal), the next queued duplicate gets its own turn."""
         handler = _make_handler()
         gp = handler.event_processor.graph_provider
         record_initial = {
@@ -4638,11 +4640,12 @@ class TestProcessEventErrors:
         record_final = {
             "_key": "r1",
             "virtualRecordId": "vr1",
-            "indexingStatus": ProgressStatus.ENABLE_MULTIMODAL_MODELS.value,
+            "indexingStatus": status.value,
             "mimeType": "application/pdf",
         }
         gp.get_document = AsyncMock(side_effect=[record_initial, record_final])
         gp.find_next_queued_duplicate = AsyncMock(return_value=None)
+        gp.update_queued_duplicates_status = AsyncMock(return_value=0)
 
         ep = handler.event_processor
         ep.on_event = MagicMock(return_value=_async_gen_events([
@@ -4663,6 +4666,37 @@ class TestProcessEventErrors:
             await _collect_events(handler, EventTypes.NEW_RECORD.value, payload)
 
         gp.find_next_queued_duplicate.assert_awaited_once_with("r1", raise_on_error=True)
+        gp.update_queued_duplicates_status.assert_not_awaited()  # the copies are not failed with it
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("broken", ["find_next_queued_duplicate", "publish"])
+    @pytest.mark.parametrize("sweep_after_s", [3600.0, 0.0])
+    async def test_a_refused_primary_whose_handoff_fails_leaves_its_copies_queued(
+        self, broken: str, sweep_after_s: float,
+    ) -> None:
+        """Behind a refused (FAILED) primary, a failed handoff fails no copy: they stay QUEUED for the stranded sweep.
+        With the sweep off (0) nothing would send them, so they are failed, as for any other failed handoff."""
+        handler = _make_handler()
+        gp = handler.event_processor.graph_provider
+        gp.get_document = AsyncMock(return_value={
+            "_key": "r1", "virtualRecordId": "vr1", "indexingStatus": ProgressStatus.FAILED.value,
+            "recordType": "MAIL",
+        })
+        gp.find_next_queued_duplicate = AsyncMock(return_value={"_key": "r2", "recordType": "MAIL"})
+        gp._create_reindex_event_payload = AsyncMock(return_value={"recordId": "r2"})
+        gp.update_queued_duplicates_status = AsyncMock(return_value=0)
+        if broken == "find_next_queued_duplicate":
+            gp.find_next_queued_duplicate.side_effect = RuntimeError("store down")
+        with patch.object(handler, "_publish_reindex_event", new_callable=AsyncMock) as publish, \
+             patch.object(type(record_module.messaging_env), "stranded_record_republish_after_seconds",
+                          new_callable=PropertyMock, return_value=sweep_after_s):
+            if broken == "publish":
+                publish.side_effect = RuntimeError("broker down")
+            await handler._release_queued_copies("r1")  # nothing to retry: the delivery is acked
+        if sweep_after_s:
+            gp.update_queued_duplicates_status.assert_not_awaited()
+        else:
+            gp.update_queued_duplicates_status.assert_awaited_once_with("r1", ProgressStatus.FAILED.value, "vr1")
 
     @pytest.mark.asyncio
     async def test_finally_block_record_none_in_db_logs_warning(self):
@@ -5674,6 +5708,46 @@ class TestFullHappyPath:
 # Folder record skip
 # ===================================================================
 
+class TestFieldsOnlyRecordSkip:
+    """A release or iteration is its fields: every event that would index it marks it done and never reaches
+    parsing, classification or embedding, whatever started it."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("record_type", sorted(FIELDS_ONLY_RECORD_TYPES))
+    @pytest.mark.parametrize("event_type", [
+        EventTypes.NEW_RECORD.value, EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value,
+    ])
+    async def test_it_is_marked_done_without_running_the_pipeline(self, record_type: str, event_type: str) -> None:
+        handler = _make_handler()
+        gp = handler.event_processor.graph_provider
+        record = {
+            "_key": "r1",
+            "virtualRecordId": "vr1",
+            "indexingStatus": ProgressStatus.NOT_STARTED.value,
+            "recordType": record_type,
+            "mimeType": MimeTypes.BLOCKS.value,
+        }
+        gp.get_document = AsyncMock(return_value=record)
+        gp.update_node = AsyncMock(return_value=True)
+        gp.write_attempt_start = attempt_start_via(gp)
+        gp.update_queued_duplicates_status = AsyncMock(return_value=0)
+        handler.event_processor.on_event = MagicMock(side_effect=AssertionError("the pipeline ran"))
+
+        payload = {"recordId": "r1", "mimeType": MimeTypes.BLOCKS.value, "extension": "unknown",
+                   **({"forceReindex": True} if event_type == EventTypes.REINDEX_RECORD.value else {})}
+        events = await _collect_events(handler, event_type, payload)
+
+        assert [e.event for e in events] == ["parsing_complete", "indexing_complete"]
+        handler.event_processor.on_event.assert_not_called()
+        updates = gp.update_node.call_args.args[2]
+        assert updates["indexingStatus"] == ProgressStatus.COMPLETED.value
+        assert updates["extractionStatus"] == ProgressStatus.COMPLETED.value
+        assert updates["reason"] == user_errors.FIELDS_ONLY_NOTHING_TO_INDEX
+
+    def test_only_releases_and_iterations_are_fields_only(self) -> None:
+        assert FIELDS_ONLY_RECORD_TYPES == frozenset({"RELEASE", "ITERATION"})
+
+
 class TestFolderRecordSkip:
     """Folder / tree-node records are marked COMPLETED without indexing."""
 
@@ -6534,6 +6608,31 @@ class TestOnMessageAbandoned:
         assert updates["processingStartedAt"] is None
         # The broker's own account ("4 transient failures") is logged, not shown.
         assert updates["reason"] == user_errors.RETRIES_EXHAUSTED
+
+    @pytest.mark.asyncio
+    async def test_a_reason_written_for_people_is_the_one_the_record_keeps(self) -> None:
+        """A consumer that refused the record for a known cause (its memory need) gives that text; the record shows it
+        instead of the generic retries-exhausted one, which would send the user to Reindex a file that cannot fit."""
+        handler = _make_handler()
+        gp = handler.event_processor.graph_provider
+        gp.get_document = AsyncMock(
+            return_value={
+                "_key": "r1",
+                "indexingStatus": ProgressStatus.QUEUED.value,
+                "parsingStatus": ProgressStatus.NOT_STARTED.value,
+            }
+        )
+        gp.update_node = AsyncMock(return_value=True)
+        gp.write_attempt_start = attempt_start_via(gp)
+        gp.compare_and_set_indexing_status = AsyncMock(return_value=["r1"])
+
+        await handler.on_message_abandoned(
+            self._message(), reason="needs_more_memory", attempts=1, user_reason="This 190 MiB file needs about 9 GiB."
+        )
+
+        updates = gp.update_node.await_args.args[2]
+        assert updates["indexingStatus"] == ProgressStatus.FAILED.value
+        assert updates["reason"] == "This 190 MiB file needs about 9 GiB."
 
     @pytest.mark.parametrize(
         "settled_status",

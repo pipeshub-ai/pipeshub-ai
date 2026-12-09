@@ -76,8 +76,10 @@ export const ANSWER_UNCONFIRMED = {
   redacted: true,
   reason: 'access_check_unavailable',
 } as const;
-const ANSWER_LOST_TEXT = 'This answer used content you can no longer access.';
-const ANSWER_UNCONFIRMED_TEXT = "We couldn't confirm your access. Try again.";
+const ANSWER_LOST_TEXT =
+  "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.";
+const ANSWER_UNCONFIRMED_TEXT =
+  "We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.";
 // One request asks for every record id of a read, up to this many: the query service resolves the
 // reader and their grants once and splits the ids itself.
 export const ACCESS_CHECK_BATCH = 10_000;
@@ -137,6 +139,29 @@ const inParallel = async <T, R>(
 };
 
 /**
+ * Calls `fire` once `Date.now()` has reached `deadline` (epoch ms); returns what cancels it. A timer can fire a
+ * millisecond before `Date.now()` reaches its mark (the two read different clocks), and a read that gave up then
+ * would let the next read of the same deadline ask once more: it is armed again for what is left.
+ */
+const whenPassed = (deadline: number, fire: () => void): (() => void) => {
+  let timer: NodeJS.Timeout | undefined;
+  const arm = (): void => {
+    timer = setTimeout(
+      () => {
+        if (Date.now() >= deadline) fire();
+        else arm();
+      },
+      // Node runs a delay past 2^31 - 1 ms after 1 ms: a far deadline would re-arm every millisecond.
+      Math.min(2 ** 31 - 1, Math.max(0, deadline - Date.now())),
+    );
+  };
+  arm();
+  return () => {
+    clearTimeout(timer);
+  };
+};
+
+/**
  * `work`, or `AccessCheckDeadline` once `deadline` (epoch ms) has passed, whichever comes first. A store read is held
  * to it too: one that is not connected holds a read until its own timeout (Mongoose's, 10 s), far past any read's.
  */
@@ -144,19 +169,16 @@ export const beforeDeadline = async <T>(
   deadline: number,
   work: Promise<T>,
 ): Promise<T> => {
-  let timer: NodeJS.Timeout | undefined;
+  let cancel = (): void => {};
   const expired = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(
-      () => {
-        reject(new AccessCheckDeadline());
-      },
-      Math.max(0, deadline - Date.now()),
-    );
+    cancel = whenPassed(deadline, () => {
+      reject(new AccessCheckDeadline());
+    });
   });
   try {
     return await Promise.race([work, expired]);
   } finally {
-    clearTimeout(timer);
+    cancel();
   }
 };
 
@@ -361,17 +383,16 @@ const settledBy = async (
   deadline: number,
 ): Promise<boolean> => {
   if (!Number.isFinite(deadline)) return work.then(() => true);
-  let timer: NodeJS.Timeout | undefined;
+  let cancel = (): void => {};
   const late = new Promise<false>((resolve) => {
-    timer = setTimeout(
-      () => resolve(false),
-      Math.max(0, deadline - Date.now()),
-    );
+    cancel = whenPassed(deadline, () => {
+      resolve(false);
+    });
   });
   try {
     return await Promise.race([work.then(() => true as const), late]);
   } finally {
-    clearTimeout(timer);
+    cancel();
   }
 };
 

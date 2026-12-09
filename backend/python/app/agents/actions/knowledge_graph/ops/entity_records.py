@@ -453,7 +453,7 @@ async def resolve_entity_virtual_ids(
     silently widens to an unscoped query."""
     context = await load_entity_access_context(state)
     graph_provider = state["graph_provider"]
-    allowed_types = knowledge_graph_policy_in(state).entity_types
+    allowed_types = knowledge_graph_policy_in(state).scope_types
     seen: set[str] = set()
     virtual_ids: list[str] = []
     unique = [entity for entity in dict.fromkeys(entities) if entity[1] in allowed_types]

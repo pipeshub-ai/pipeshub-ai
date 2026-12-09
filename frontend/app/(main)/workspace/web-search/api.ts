@@ -79,6 +79,7 @@ export const WebSearchApi = {
         providers,
         // An older server sends no flag: the default provider is what made web search work.
         configured: typeof data.configured === 'boolean' ? data.configured : providers.some((p) => p.isDefault),
+        enabled: data.enabled !== false,
         settings: normalizeWebSearchSettings(data.settings),
         inherited: !!data?.inherited || false,
       };
@@ -93,6 +94,12 @@ export const WebSearchApi = {
     }
     // No English fallback: the page shows a translated description when the server gives none.
     throw new Error(data.message || '');
+  },
+
+  /** Switches web search on or off. Only the flag is sent, so the stored providers and image settings are kept. */
+  async setEnabled(enabled: boolean): Promise<void> {
+    const { data } = await apiClient.put(`${BASE_URL}/settings`, { enabled });
+    if (data.status !== 'success') throw new Error(data.message || '');
   },
 
   async addProvider(providerData: WebSearchProviderData): Promise<unknown> {

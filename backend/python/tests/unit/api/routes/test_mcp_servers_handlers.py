@@ -942,7 +942,10 @@ class TestDiscoveryHandlers:
         ):
             result = await get_my_mcp_servers(request, include_tools=True)
 
-        assert result["instances"][0]["toolsError"] == "refused"
+        # No administrator is found here, and an org server's own error text is for administrators only.
+        assert result["instances"][0]["toolsError"] == (
+            "The MCP server couldn't be reached. An administrator can see the details."
+        )
 
     @pytest.mark.asyncio
     async def test_get_instance_tools_requires_auth(self) -> None:
@@ -957,7 +960,10 @@ class TestDiscoveryHandlers:
 
     @pytest.mark.asyncio
     async def test_get_instance_tools_ok(self) -> None:
-        request = _admin_request()
+        # A Refresh that works clears the token's refused mark.
+        config = MagicMock()
+        config.delete_config = AsyncMock(return_value=True)
+        request = _admin_request(config)
         tool = MCPToolInfo(name="search", namespaced_name="mcp_brave_search_search", description="Search")
         with (
             patch("app.api.routes.mcp_servers._get_org_instance", new=AsyncMock(return_value=_api_token_instance())),

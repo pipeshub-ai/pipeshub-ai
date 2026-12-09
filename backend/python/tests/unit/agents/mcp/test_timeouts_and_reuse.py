@@ -415,6 +415,8 @@ class TestSessionDiscovery:
         (only,) = managers.built
         assert only.headers["Authorization"] == "Bearer new"
         assert (only.listings, only.calls) == (2, ["search"])
+        # A call still running may have sent the old token; its errors are masked with it too.
+        assert server.replaced_auth == [{"isAuthenticated": True, "oauthTokens": {"accessToken": "old"}}]
 
     async def test_a_non_oauth_401_is_not_refreshed(
         self, managers: type[_Manager], monkeypatch: pytest.MonkeyPatch,

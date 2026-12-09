@@ -53,7 +53,7 @@ async def test_flag_on_an_unlabelled_old_copy_is_rebuilt_once_then_skipped(
     await world.run(_event(world, connector))
     assert world.parses == 1, "the old rendering was kept"
     world.processor.process_plain_text_document.assert_called_once()
-    assert world.state[pi.IDENTITY_FIELD] == "inproc:source_text@1"
+    assert world.state[pi.IDENTITY_FIELD] == "inproc:source_text_packed@1"  # a JSON file's lines are packed
 
     if record_type == "FILE":  # a CODE_FILE is never skipped on same bytes, with or without a label
         await world.run(_event(world, connector))
@@ -129,7 +129,8 @@ def _twin(identity: str | None, *, record_type: str = "FILE") -> dict[str, Any]:
     (None, False),                       # a copy nobody labelled is the old rendering (and, flag off, none is ever labelled)
     ("inproc:json@1", False),            # built by the structured reader
     ("inproc:txt@1", False),
-    ("inproc:source_text@1", True),      # built as the file's lines (a label written while the flag was on)
+    ("inproc:source_text@1", False),     # its lines, but a sentence point each: not the packed copy a JSON file now has
+    ("inproc:source_text_packed@1", True),  # built as the file's packed lines (a label written while the flag was on)
 ])
 async def test_a_repository_file_takes_only_a_twin_copy_built_as_its_lines(
     monkeypatch: pytest.MonkeyPatch, flag: str, identity: str | None, shares: bool,
@@ -164,6 +165,50 @@ async def test_a_repository_file_takes_only_a_twin_copy_built_as_its_lines(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("flag", FLAGS)
+@pytest.mark.parametrize(("mine", "theirs", "shares"), [
+    (("text/plain", "txt", "config.txt"), ("application/yaml", "yaml", "config.yaml"), False),  # packed lines are not prose lines
+    (("application/yaml", "yaml", "config.yaml"), ("text/plain", "txt", "config.txt"), False),
+    (("text/plain", "txt", "config.txt"), ("text/html", "html", "index.html"), True),           # both a sentence point per line
+    (("application/yaml", "yaml", "config.yaml"), ("application/json", "json", "b.json"), True),  # both packed
+])
+async def test_a_repository_twin_is_shared_only_when_its_lines_were_embedded_the_same_way(
+    monkeypatch: pytest.MonkeyPatch, flag: str, mine: tuple[str, str, str], theirs: tuple[str, str, str], shares: bool,
+) -> None:
+    """A YAML file's copy is packed by line; a byte-identical .txt taking it would get packed points instead of a point per line."""
+    monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", flag)
+    mime, ext, name = mine
+    world = _repo_world("GITHUB", "FILE", mime=mime, ext=ext, name=name)
+    twin_mime, twin_ext, twin_name = theirs
+    # The label the twin's own run wrote (while the flag was on).
+    label = pi.parser_identity(twin_mime, twin_ext, twin_name, "FILE", pipeline=pi.PIPELINE_IN_PROCESS, connector_name="GITHUB")
+    twin = {**_twin(label), "mimeType": twin_mime, "recordName": twin_name}
+    real = world.graph.get_document.side_effect
+
+    async def get(key: str, collection: str, **kw: object) -> dict[str, Any] | None:
+        if collection == "files" and key == "rec-9":
+            return {"_key": "rec-9", "extension": twin_ext}
+        return await real(key, collection, **kw)
+
+    world.graph.get_document = AsyncMock(side_effect=get)
+    assert await world.ep._twin_shares_parser(world.state, twin) is shares
+
+
+@pytest.mark.parametrize(("connector", "record_type"), CONNECTORS)
+def test_a_queued_txt_twin_is_not_promoted_with_a_packed_yaml_copy(
+    monkeypatch: pytest.MonkeyPatch, connector: str, record_type: str,
+) -> None:
+    monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", "true")
+    label = pi.parser_identity("application/yaml", "yaml", "config.yaml", record_type, pipeline=pi.PIPELINE_IN_PROCESS,
+                               connector_name=connector)
+    source = {**_twin(label), "connectorName": connector, "recordType": record_type, "recordName": "config.yaml"}
+    queued = {"connectorName": connector, "recordType": record_type, "mimeType": "text/plain", "recordName": "config.txt"}
+    assert pi.promotion_fields(source, queued, {"extension": "txt"}, at=T0 + 9, vrid=TWIN_VRID) is None
+    same = {**queued, "mimeType": "application/json", "recordName": "b.json"}
+    assert pi.promotion_fields(source, same, {"extension": "json"}, at=T0 + 9, vrid=TWIN_VRID)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", FLAGS)
 async def test_another_connectors_json_twin_is_shared_as_before(monkeypatch: pytest.MonkeyPatch, flag: str) -> None:
     monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", flag)
     world = World(node={"connectorName": "DRIVE", "origin": "CONNECTOR"})
@@ -187,16 +232,17 @@ async def test_another_connectors_file_never_takes_a_repository_copy_built_as_li
 
 
 @pytest.mark.parametrize(("connector", "record_type"), CONNECTORS)
-@pytest.mark.parametrize(("mime", "ext", "name"), [
-    ("application/json", "json", "a.json"), ("text/html", "html", "a.html"), ("application/yaml", "yaml", "a.yaml"),
-    ("text/plain", "txt", "notes.txt"),
+@pytest.mark.parametrize(("mime", "ext", "name", "label"), [
+    ("application/json", "json", "a.json", "source_text_packed@1"), ("application/yaml", "yaml", "a.yaml", "source_text_packed@1"),
+    ("text/plain", "css", "globals.css", "source_text_packed@1"),
+    ("text/html", "html", "a.html", "source_text@1"), ("text/plain", "txt", "notes.txt", "source_text@1"),
 ])
 def test_every_repository_connector_labels_its_text_and_data_files_source_text(
-    connector: str, record_type: str, mime: str, ext: str, name: str,
+    connector: str, record_type: str, mime: str, ext: str, name: str, label: str,
 ) -> None:
     for service in (False, True):
-        assert pi.parser_key(mime, ext, name, record_type, service=service, connector_name=connector) == "source_text@1"
-        assert pi.parser_key(mime, ext, name, record_type, service=service, connector_name="DRIVE") != "source_text@1"
+        assert pi.parser_key(mime, ext, name, record_type, service=service, connector_name=connector) == label
+        assert not pi.is_source_text_key(pi.parser_key(mime, ext, name, record_type, service=service, connector_name="DRIVE"))
 
 
 @pytest.mark.parametrize(("connector", "record_type"), CONNECTORS)
@@ -205,12 +251,15 @@ def test_every_repository_connector_labels_its_text_and_data_files_source_text(
     ("text/x-c++src", "cc", "a.cc"),
 ])
 def test_documents_and_code_with_a_grammar_keep_their_labels(connector: str, record_type: str, mime: str, ext: str, name: str) -> None:
-    assert pi.parser_key(mime, ext, name, record_type, service=False, connector_name=connector) != "source_text@1"
+    assert not pi.is_source_text_key(pi.parser_key(mime, ext, name, record_type, service=False, connector_name=connector))
 
 
 def test_a_revision_bump_of_the_lines_route_changes_no_other_label(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(pi.PARSER_ROUTE_REV, "source_text", 2)
-    assert pi.parser_key("application/json", "json", "a.json", "FILE", service=False, connector_name="GITHUB") == "source_text@2"
+    assert pi.parser_key("text/plain", "txt", "a.txt", "FILE", service=False, connector_name="GITHUB") == "source_text@2"
+    assert pi.parser_key("application/json", "json", "a.json", "FILE", service=False, connector_name="GITHUB") == "source_text_packed@1"
+    monkeypatch.setitem(pi.PARSER_ROUTE_REV, "source_text_packed", 3)
+    assert pi.parser_key("application/json", "json", "a.json", "FILE", service=False, connector_name="GITHUB") == "source_text_packed@3"
     assert pi.parser_key("application/json", "json", "a.json", "FILE", service=False, connector_name="DRIVE") == "json@1"
     assert pi.parser_key("text/plain", "txt", "a.txt", "FILE", service=False, connector_name="DRIVE") == "txt@1"
 
@@ -224,7 +273,7 @@ def test_a_revision_bump_of_the_lines_route_changes_no_other_label(monkeypatch: 
 def test_binary_readers_keep_their_own_keys_in_a_repository(mime: str, ext: str, name: str, record_type: str) -> None:
     for connector in ("LOCAL REPOSITORY", "GITHUB", "GITLAB"):
         for service in (False, True):
-            assert pi.parser_key(mime, ext, name, record_type, service=service, connector_name=connector) != "source_text@1"
+            assert not pi.is_source_text_key(pi.parser_key(mime, ext, name, record_type, service=service, connector_name=connector))
 
 
 @pytest.mark.parametrize("record_type", ["FILE", "CODE_FILE"])
@@ -232,7 +281,7 @@ def test_binary_readers_keep_their_own_keys_in_a_repository(mime: str, ext: str,
 def test_a_dot_markdown_file_keeps_the_markdown_reader(record_type: str, mime: str) -> None:
     for connector in ("LOCAL REPOSITORY", "GITHUB"):
         key = pi.parser_key(mime, "markdown", "README.markdown", record_type, service=False, connector_name=connector)
-        assert key != "source_text@1"
+        assert not pi.is_source_text_key(key)
 
 
 @pytest.mark.parametrize("connector", ["GITHUB", "GITLAB", "LOCAL REPOSITORY"])
@@ -240,7 +289,7 @@ def test_a_dot_markdown_file_keeps_the_markdown_reader(record_type: str, mime: s
 def test_a_file_skipped_by_name_is_not_labelled_as_read_by_the_lines_reader(connector: str, name: str) -> None:
     ext = name.rsplit(".", 1)[-1]
     for record_type in ("FILE", "CODE_FILE"):
-        assert pi.parser_key("text/plain", ext, name, record_type, service=False, connector_name=connector) != "source_text@1"
+        assert not pi.is_source_text_key(pi.parser_key("text/plain", ext, name, record_type, service=False, connector_name=connector))
 
 
 @pytest.mark.parametrize("ext", ["log", "cfg"])
@@ -249,6 +298,60 @@ def test_a_repository_log_or_cfg_is_labelled_as_read_by_the_lines_reader(connect
     for service in (False, True):
         assert pi.parser_key("text/plain", ext, f"build.{ext}", record_type, service=service, connector_name=connector) == "source_text@1"
     assert pi.parser_key("text/plain", ext, f"build.{ext}", "FILE", service=False, connector_name="DRIVE") != "source_text@1"
+
+
+@pytest.mark.parametrize(("connector", "record_type"), CONNECTORS)
+@pytest.mark.parametrize("name", ["a.py", "a.js", "a.json", "a.txt", "a.yaml", "a.idl", "a.log", "a.md", "a.csv", "a.pdf", "a.png",
+                                  "package-lock.json", "Cargo.lock", "events.ndjson", "app.min.js"])
+@pytest.mark.parametrize("mime", ["text/plain", "application/json", "text/html", "text/markdown"])
+def test_the_label_is_source_text_exactly_when_the_lines_reader_runs(connector: str, record_type: str, name: str, mime: str) -> None:
+    """Every label names the reader that ran: the events path and the label rule answer the same question."""
+    from app.config import file_types
+    from app.events.events import EventProcessor
+    from app.modules.parsers.code_parser.routing import name_skip
+
+    ext = name.rsplit(".", 1)[-1]
+    code_ext = file_types.code_extension(ext, None, name)
+    as_code = pi.reads_as_code_file(record_type, mime, code_ext, name)
+    dispatch = file_types.legacy_route(mime, ext, code_ext=code_ext, reads_as_code_file=as_code,
+                                       is_code_file_record=record_type == "CODE_FILE")
+    route = dispatch.route if dispatch else None
+    lines_reader_runs = EventProcessor._reads_as_lines(connector, route, name, code_ext, ext, {}, b"x\n", record_type) and name_skip(name) is None
+    label = pi.parser_key(mime, ext, name, record_type, service=False, connector_name=connector)
+    assert pi.is_source_text_key(label) is lines_reader_runs, (route, label)
+    if lines_reader_runs:
+        assert label == pi.source_text_key(name), (route, label)  # packed JSON, YAML and CSS carry their own label
+
+
+@pytest.mark.parametrize("connector", ["GITHUB", "GITLAB", "LOCAL REPOSITORY"])
+@pytest.mark.parametrize("name", ["package-lock.json", "yarn.lock", "events.ndjson", "app.min.js"])
+def test_a_repository_file_skipped_by_name_carries_no_reader_label(connector: str, name: str) -> None:
+    ext = name.rsplit(".", 1)[-1]
+    for record_type in ("FILE", "CODE_FILE"):
+        for service in (False, True):
+            assert pi.parser_key("application/json", ext, name, record_type, service=service, connector_name=connector) is None
+    assert pi.parser_key("application/json", "json", "package-lock.json", "FILE", service=False, connector_name="DRIVE") == "json@1"
+
+
+def test_the_grammar_rule_does_not_depend_on_which_languages_exist(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A language the registry knows without a grammar (a build file, an interface definition) is lines, whether or not
+    ``detect_language`` calls it a language; a source file with a tree-sitter grammar is code."""
+    from app.events.events import EventProcessor
+    from app.modules.parsers.code_parser import lang_config
+    from app.modules.parsers.code_parser.routing import has_grammar
+
+    monkeypatch.setattr(lang_config, "detect_language", lambda name: "claimed-language" if "." in (name or "") else None)
+    for connector, record_type, route in [("LOCAL REPOSITORY", "FILE", __import__("app.config.file_types", fromlist=["Route"]).Route.TXT)]:
+        for name in ("BUILD.gn", "a.idl", "a.mojom", "a.mm", "a.webidl", "a.pdl"):
+            ext = name.rsplit(".", 1)[-1]
+            assert not has_grammar(name, ext), name
+            assert EventProcessor._reads_as_lines(connector, route, name, ext, ext, {}, b"x\n"), name
+            assert pi.parser_key("text/plain", ext, name, record_type, service=False, connector_name=connector) == "source_text@1", name
+        for name in ("a.py", "a.cc", "a.ts", "a.go", "a.rs", "a.java"):
+            ext = name.rsplit(".", 1)[-1]
+            assert has_grammar(name, ext), name
+            assert not EventProcessor._reads_as_lines(connector, route, name, ext, ext, {}, b"x\n"), name
+            assert pi.parser_key("text/plain", ext, name, record_type, service=False, connector_name=connector) != "source_text@1", name
 
 
 @pytest.mark.asyncio
@@ -266,3 +369,93 @@ async def test_same_bytes_code_files_of_two_repository_connectors_still_share_a_
     twin = {**_twin(None, record_type="FILE" if theirs == "LOCAL REPOSITORY" else "CODE_FILE"),
             "connectorName": theirs, "mimeType": "text/plain", "recordName": name}
     assert await world.ep._twin_shares_parser(world.state, twin) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", FLAGS)
+@pytest.mark.parametrize("content", [
+    b"version https://git-lfs.github.com/spec/v1\noid sha256:" + b"a" * 64 + b"\nsize 123\n",
+    b"// Code generated by protoc. DO NOT EDIT.\n" + b"{}\n" * 3,
+    b"\x00\x01\x02binary\n",
+], ids=["lfs-pointer", "generated-header", "binary"])
+async def test_a_same_bytes_update_of_a_repository_file_the_lines_route_refuses_is_not_kept_as_indexed(
+    monkeypatch: pytest.MonkeyPatch, flag: str, content: bytes,
+) -> None:
+    """A copy labelled as the file's lines whose bytes the lines route would now refuse is not skipped as unchanged: the update
+    reaches the route's own skip, so the label never claims a reader that cannot run."""
+    from app.modules.pipeline.fingerprint import content_revision
+
+    monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", flag)
+    world = _repo_world("LOCAL REPOSITORY", "FILE", mime="text/plain", ext="txt", name="a.txt")
+    world.state["contentRev"] = content_revision(content)
+    world.identified("inproc:source_text@1")
+    skipped: list[str] = []
+
+    async def skip(*args: Any, **_kwargs: Any) -> Any:  # noqa: ANN401
+        skipped.append(args[0])
+        for _ in ():
+            yield _
+
+    world.processor._skip_code_file = skip
+    await world.run(_event(world, "LOCAL REPOSITORY", mime="text/plain", ext="txt", name="a.txt", buffer=content))
+    assert skipped == ["a.txt"], "the same-bytes gate kept a copy the lines route refuses"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", FLAGS)
+@pytest.mark.parametrize("event_type", ["newRecord", "updateRecord"])
+@pytest.mark.parametrize("content", [
+    b"version https://git-lfs.github.com/spec/v1\noid sha256:" + b"a" * 64 + b"\nsize 123\n",
+    b"// Code generated by protoc. DO NOT EDIT.\n" + b"{}\n" * 3,
+], ids=["lfs-pointer", "generated-header"])
+async def test_a_refused_repository_file_is_refused_before_a_finished_twin_can_be_attached(
+    monkeypatch: pytest.MonkeyPatch, flag: str, event_type: str, content: bytes,
+) -> None:
+    """The md5 dedup attaches a finished twin labelled as the file's lines: a file the lines route refuses must reach its skip first."""
+    from app.events.dedup import DedupDecision
+
+    monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", flag)
+    world = _repo_world("LOCAL REPOSITORY", "FILE", mime="text/plain", ext="txt", name="a.txt")
+    world.state.update({"contentRev": "older", "indexingStatus": "NOT_STARTED" if event_type == "newRecord" else "COMPLETED"})
+    world.ep._check_duplicate_by_md5 = AsyncMock(return_value=DedupDecision(virtual_record_id=TWIN_VRID, skip_indexing=True))
+    skipped: list[str] = []
+
+    async def skip(*args: Any, **_kwargs: Any) -> Any:  # noqa: ANN401
+        skipped.append(args[0])
+        for _ in ():
+            yield _
+
+    world.processor._skip_code_file = skip
+    await world.run(_event(world, "LOCAL REPOSITORY", mime="text/plain", ext="txt", name="a.txt", buffer=content, event_type=event_type))
+    assert skipped == ["a.txt"], "the file was attached to a twin instead of being refused"
+    world.ep._check_duplicate_by_md5.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_pre_dedup_refusal_judges_the_bytes_the_lines_route_will_judge_after_redaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A code repository's file is redacted of its credentials before the lines route judges it, so a file over the size limit only
+    by its credentials is not refused, and reaches the dedup like any other."""
+    from app.events.dedup import DedupDecision
+    from app.modules.parsers.code_parser import engine
+
+    monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", "true")
+    monkeypatch.setattr(engine, "MAX_FILE_SIZE_BYTES", 200)
+    key = b"-----BEGIN RSA PRIVATE KEY-----\\n" + b"A" * 300 + b"\\n-----END RSA PRIVATE KEY-----"
+    content = b'{"k": "' + key + b'"}\n'
+    assert len(content) > 200
+    world = _repo_world("GITHUB", "CODE_FILE")
+    world.state.update({"contentRev": "older", "indexingStatus": "NOT_STARTED"})
+    world.ep._check_duplicate_by_md5 = AsyncMock(return_value=DedupDecision(virtual_record_id=TWIN_VRID, skip_indexing=True))
+    skipped: list[str] = []
+
+    async def skip(*args: Any, **_kwargs: Any) -> Any:  # noqa: ANN401
+        skipped.append(args[0])
+        for _ in ():
+            yield _
+
+    world.processor._skip_code_file = skip
+    await world.run(_event(world, "GITHUB", buffer=content, event_type="newRecord"))
+    assert skipped == [], "judged before its credentials were redacted, so refused for a size it does not have"
+    world.ep._check_duplicate_by_md5.assert_awaited()

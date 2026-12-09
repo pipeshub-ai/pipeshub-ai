@@ -314,6 +314,10 @@ class TestAbstractMethodInventory:
         "reset_indexing_status_for_connector",
         "compare_and_set_indexing_status",
         "list_unsupported_page",
+        "get_waiting_record_page",
+        "get_waiting_split_page",
+        "mark_waiting_records",
+        "get_virtual_record_mappings_page",
         "transition_unsupported",
         "claim_push_record",
         "retag_push_record",
@@ -557,6 +561,7 @@ class TestAbstractMethodInventory:
         # Authenticated-as (creator -> source account)
         "upsert_authenticated_as",
         "remove_authenticated_as",
+        "set_directory_link",
         # User operations
         "get_organization_users",
         # Agent permission operations
@@ -607,8 +612,6 @@ class TestAbstractMethodInventory:
         "_get_kb_context_for_record",
         "_fetch_existing_file_names_in_parent",
         "_validate_upload_context",
-        "get_user_app_ids",
-        "get_user_permission_app_ids",
         "_create_reindex_event_payload",
         "delete_inherit_permissions_relation_record_group",
         "get_user_apps",

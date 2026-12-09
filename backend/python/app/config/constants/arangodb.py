@@ -1,3 +1,4 @@
+import re
 from enum import Enum
 
 from app.config import file_types
@@ -264,6 +265,8 @@ class CollectionNames(Enum):
     # Users and groups
     PEOPLE = "person"
     USERS = "users"
+    # One account of a source directory, per (org, connector, source user id); a user reads its grants through authenticatedAs
+    SOURCE_ACCOUNTS = "sourceAccounts"
     GROUPS = "groups"
     ROLES = "roles"
     ORGS = "organizations"
@@ -297,7 +300,7 @@ class CollectionNames(Enum):
     APPS = "apps"
     ORG_APP_RELATION = "orgAppRelation"
     USER_APP_RELATION = "userAppRelation"
-    AUTHENTICATED_AS = "authenticatedAs"  # User -> User: connector creator -> source account it authenticated as, per connectorId
+    AUTHENTICATED_AS = "authenticatedAs"  # User -> User or SourceAccount: a user -> a source account whose grants they read inside connectorId
     ORG_DEPARTMENT_RELATION = "orgDepartmentRelation"
     PROSPECT = "prospect"  # Org -> Org: prospect/account relationship
     CUSTOMER = "customer"  # Org -> Org: customer relationship
@@ -551,19 +554,102 @@ def normalize_file_extension(extension: str | None) -> str:
     return extension.lower().lstrip(".")
 
 
+# RFC 9110 token characters: a type and a subtype are each one token.
+_TOKEN = r"[A-Za-z0-9!#$%&'*+\-.^_`|~]+"
+_MEDIA_TYPE = re.compile(rf"{_TOKEN}/{_TOKEN}")
+_CHARSET = re.compile(_TOKEN)
+
+
+def normalize_media_type(value: object) -> str | None:
+    """The bare ``type/subtype`` of a MIME type a source reported, or None.
+
+    Sources hand back what an email client wrote, such as
+    ``'text/plain;\\r\\n name=a.lic; charset=utf-8'``: a folded header whose line break
+    makes it an illegal HTTP header value, so a response carrying it is dropped
+    after it has started. A value that is not one whole ``type/subtype`` before its
+    parameters is None, never a truncated type. Case is kept: stored types are
+    compared exactly (``macroEnabled.12``).
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    match = _MEDIA_TYPE.fullmatch(value.split(";", 1)[0].strip())
+    return match.group(0) if match else None
+
+
+def sanitize_content_type(value: object) -> str | None:
+    """A MIME type safe to store and send as ``Content-Type``: its bare type plus its
+    ``charset``, if that is a valid token; every other parameter is dropped.
+
+    The charset is kept because the bytes are served as they are: without it the
+    server declares ``text/*`` as UTF-8, which misreads an ISO-8859-1 file.
+    """
+    media_type = normalize_media_type(value)
+    if media_type is None:
+        return None
+    params = _media_type_parameters(str(value).split(";", 1)[1] if ";" in str(value) else "")
+    charset = params.get("charset")
+    if charset is not None and _CHARSET.fullmatch(charset):
+        return f"{media_type}; charset={charset}"
+    return media_type
+
+
+def _media_type_parameters(text: str) -> dict[str, str]:
+    """``name=value`` pairs after a media type, lower-cased names, first one wins.
+
+    A quoted value is one value (RFC 9110): its ``;`` and ``\\"`` do not end it, so a
+    filename such as ``"a; charset=utf-8.lic"`` is never read as a parameter.
+    """
+    params: dict[str, str] = {}
+    i, n = 0, len(text)
+    while i < n:
+        end = i
+        while end < n and text[end] not in ";=":
+            end += 1
+        name = text[i:end].strip().lower()
+        i = end
+        value = ""
+        if i < n and text[i] == "=":
+            i += 1
+            while i < n and text[i] in " \t\r\n":
+                i += 1
+            if i < n and text[i] == '"':
+                i += 1
+                chars: list[str] = []
+                while i < n and text[i] != '"':
+                    if text[i] == "\\" and i + 1 < n:
+                        i += 1
+                    chars.append(text[i])
+                    i += 1
+                i += 1
+                value = "".join(chars)
+                while i < n and text[i] != ";":
+                    i += 1
+            else:
+                start = i
+                while i < n and text[i] != ";":
+                    i += 1
+                value = text[start:i].strip()
+        if name and name not in params:
+            params[name] = value
+        i += 1
+    return params
+
+
 def get_mime_type_for_extension(
     extension: str | None,
     *,
     fallback: str | None = None,
 ) -> str | None:
-    """Resolve a MIME type string from a file extension using ``FILE_MIME_TYPES``."""
+    """Resolve a MIME type string from a file extension using ``FILE_MIME_TYPES``.
+
+    The ``fallback`` is usually the source's own MIME type, so it is normalized
+    (see ``normalize_media_type``); a value that is not one at all is returned as given.
+    """
     normalized = normalize_file_extension(extension)
-    if not normalized:
-        return fallback
-    mapped = FILE_MIME_TYPES.get(f".{normalized}")
-    if mapped is None:
-        return fallback
-    return mapped.value
+    mapped = FILE_MIME_TYPES.get(f".{normalized}") if normalized else None
+    if mapped is not None:
+        return mapped.value
+    return sanitize_content_type(fallback) or fallback
 
 
 RECONCILIATION_ENABLED_MIME_TYPES = file_types.RECONCILED_MIMES
@@ -779,6 +865,8 @@ RECORD_TYPE_COLLECTION_MAPPING = {
     "INLINE_COMMENT": CollectionNames.COMMENTS.value,
     "LINK": CollectionNames.LINKS.value,
     "PROJECT": CollectionNames.PROJECTS.value,
+    "RELEASE": CollectionNames.PROJECTS.value,
+    "ITERATION": CollectionNames.PROJECTS.value,
     "PRODUCT": CollectionNames.PRODUCTS.value,
     "DEAL": CollectionNames.DEALS.value,
     "DATABASE": CollectionNames.WEBPAGES.value,

@@ -94,6 +94,7 @@ from app.api.routes.chatbot import (
     load_entity_vector_store,
     load_system_prompts,
     resolved_turn_or_401,
+    send_user_info_param,
 )
 from app.api.routes.control_plane_directory import directory_events, owner_team_from
 from app.config.ai_models.display import model_display_name
@@ -128,9 +129,13 @@ from app.modules.agents.capability_summary import (
 from app.modules.agents.knowledge_scope import (
     NO_KB_SELECTED_FILTER,
     admit_caller_project_collections,
+    hide_limited_names,
+    hide_names_the_viewer_cannot_open,
+    keep_hidden_titles,
     project_files_knowledge,
     resolve_agent_filters,
     service_account_knowledge,
+    with_current_limits,
 )
 from app.modules.agents.qna.router import (
     RouteDecision,  # noqa: F401 - re-exported for backward-compat imports (see below)
@@ -205,7 +210,7 @@ from app.utils.user_lookup import (
     get_user_or_503,
 )
 from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
-from app.web.config import resolve_web_search
+from app.web.config import resolve_web_search, web_search_switched_off
 
 if TYPE_CHECKING:
     pass
@@ -505,7 +510,7 @@ def _get_user_context(request: Request) -> dict[str, Any]:
         "isServiceAccount": bool(user.get("isServiceAccount", False)),
         "isScopedToken": is_service_token(user),
         "principalKind": user.get("principalKind"),
-        "sendUserInfo": request.query_params.get("sendUserInfo", True),
+        "sendUserInfo": send_user_info_param(request),
     }
 
 
@@ -1618,7 +1623,16 @@ def _write_hooks(
     async def document_fields(org_key: str, agent_key: str, stored: dict[str, Any] | None) -> dict[str, Any]:
         return await _agent_document_fields(request, services, org_key, agent_key, body, stored, user_key)
 
-    return AgentWriteHooks(check_mcp_tools=check_mcp_tools, document_fields=document_fields)
+    async def keep_titles(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
+        # A source the limit refuses this editor came to them without its saved titles: keep the stored ones.
+        await keep_hidden_titles(
+            services["graph_provider"], incoming, stored_knowledge, _get_user_context(request)["userId"],
+            current_org_id(), is_admin=is_request_admin(request),
+        )
+
+    return AgentWriteHooks(
+        check_mcp_tools=check_mcp_tools, document_fields=document_fields, keep_hidden_titles=keep_titles,
+    )
 
 
 async def _agent_document_fields(
@@ -1794,6 +1808,10 @@ async def get_agent(request: Request, agent_id: str) -> JSONResponse:
             versioning = None
 
         agent.update(perm)
+        await hide_names_the_viewer_cannot_open(
+            services["graph_provider"], [agent.get("knowledge") or []], user_context["userId"], org_key,
+            is_admin=is_request_admin(request),
+        )
         agent["skills"] = await _skills_as_the_caller_may_see_them(
             agent.get("skills") or [], user_doc["_key"], services["graph_provider"],
         )
@@ -1919,6 +1937,7 @@ async def get_agent_version(request: Request, agent_id: str, version: int) -> JS
                 [s for s in wire["definition"]["skills"] if isinstance(s, dict)],
                 user_doc["_key"], graph,
             )
+        await _hide_frozen_names(request, services["graph_provider"], wire["definition"], user_context["userId"])
         return JSONResponse(status_code=200, content={"version": wire})
     except HTTPException:
         raise
@@ -2054,6 +2073,15 @@ def _first_problem(error: ValidationError) -> str:
     return f"{where}: {first.get('msg', 'not valid')}"
 
 
+async def _hide_frozen_names(request: Request, graph: IGraphDBProvider, definition: dict[str, Any], user_id: str) -> None:
+    """A frozen definition's sources, named only where their connector's limit, as it is now, admits the reader."""
+    knowledge = definition.get("knowledge") or []
+    await with_current_limits(graph, knowledge)
+    await hide_names_the_viewer_cannot_open(
+        graph, [knowledge], user_id, current_org_id(), is_admin=is_request_admin(request),
+    )
+
+
 async def _exported_definition(
     store: AgentVersionStore, org_key: str, agent_id: str, draft: dict[str, Any], version: str | None,
 ) -> tuple[dict[str, Any], int | None, str | None]:
@@ -2085,6 +2113,9 @@ async def export_agent(request: Request, agent_id: str, version: str | None = No
         definition, number, digest = await _exported_definition(
             AgentVersionStore(graph), org_key, agent_id, draft, version,
         )
+        # A source hidden from the reader is named by its id, which the portable form leaves out as a gone source.
+        definition = copy.deepcopy(definition)
+        await _hide_frozen_names(request, graph, definition, user_context["userId"])
         llm_entries = await configured_llm_entries(services["config_service"], fresh=True)
         try:
             agent = portable_agent(definition, llm_entries)
@@ -2105,7 +2136,9 @@ async def export_agent(request: Request, agent_id: str, version: str | None = No
         raise HTTPException(status_code=500, detail=action_failed("export this agent")) from e
 
 
-async def _import_catalog(services: dict[str, Any], org_key: str, user_id: str) -> ImportCatalog:
+async def _import_catalog(
+    services: dict[str, Any], org_key: str, user_id: str, *, is_admin: bool = False,
+) -> ImportCatalog:
     """What the importer can bind to: the configured models, and the actions, MCP servers and sources they see.
     A store that cannot be read fails the import rather than reading as 'nothing here'."""
     from app.agents.mcp.service import load_visible_instances
@@ -2121,6 +2154,8 @@ async def _import_catalog(services: dict[str, Any], org_key: str, user_id: str) 
         services["graph_provider"].get_user_connector_instances(
             collection=CollectionNames.APPS.value, user_id=user_id, org_id=org_key,
             team_scope=ConnectorScope.TEAM.value, personal_scope=ConnectorScope.PERSONAL.value,
+            # A member binds, and is told of, only the connectors their limit admits; an admin sees every one.
+            apply_access_limit=not is_admin,
         ),
     )
     return ImportCatalog(
@@ -2207,7 +2242,9 @@ async def import_agent(request: Request) -> JSONResponse:
             raise InvalidRequestError("the body is {'agent': <portable agent>, 'bind'?: 'named' | 'sole_instance'}")
         services = await get_services(request)
         user_context = _get_user_context(request)
-        catalog = await _import_catalog(services, current_org_id(), user_context["userId"])
+        catalog = await _import_catalog(
+            services, current_org_id(), user_context["userId"], is_admin=is_request_admin(request),
+        )
         try:
             plan = plan_import(body["agent"], catalog, sole_instance=body.get("bind") == "sole_instance")
         except ValueError as e:
@@ -2532,7 +2569,8 @@ async def _live_mcp_listing(
     return listed
 
 
-@router.get("/", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ))])
+# Node also lists deleted agents here to filter archived-chat search (conversation:read).
+@router.get("/", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ, OAuthScopes.CONVERSATION_READ))])
 async def get_agents(
     request: Request,
     page: int = Query(1, ge=1, description="Page number (1-based)"),
@@ -2571,6 +2609,14 @@ async def get_agents(
         else:
             agents = result.get("agents", [])
             total_items = int(result.get("totalItems", len(agents)))
+
+        await hide_names_the_viewer_cannot_open(
+            services["graph_provider"],
+            [agent.get("knowledge") or [] for agent in agents if isinstance(agent, dict)],
+            user_context["userId"],
+            org_key,
+            is_admin=is_request_admin(request),
+        )
 
         creator_keys = {
             str(agent["createdBy"])
@@ -3551,6 +3597,12 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 timer.mark("mcp_cfg")
 
                 agent_knowledge = agent.get("knowledge", [])
+                # The names reach the prompt and the answer: a limited connector a member cannot open is named by its id.
+                # Weighed by its limit as it is now: with the org harness on, agent_for_chat served a published version.
+                hidden_connector_ids = await hide_limited_names(
+                    graph_provider, agent_knowledge, user_context.get("userId", ""), org_key, logger,
+                    is_admin=is_request_admin(request),
+                )
                 # Anyone the agent is shared with may use a service agent, so it keeps only the sources
                 # shared with the org, and a collection (the caller's project collection included) only
                 # when it is bound. Both flags are the agent record's own, never the request's.
@@ -3647,9 +3699,11 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                         ),
                     ]
 
+                # A connector hidden above gets no config: its sync filters' labels (projects, folders, channels)
+                # would name it in the prompt. The configs only describe a source; they never set what is searched.
                 _stream_conn_ids = [
                     k["connectorId"] for k in agent_knowledge
-                    if isinstance(k, dict) and k.get("connectorId")
+                    if isinstance(k, dict) and k.get("connectorId") and k["connectorId"] not in hidden_connector_ids
                 ]
                 web_search_provider = _parse_web_search(agent.get("webSearch"))
                 if web_search_provider:
@@ -3671,7 +3725,12 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 timer.mark("connector_cfg")
                 # Capabilities can only narrow, never expand beyond what the agent is configured with.
                 if web_search_tool_config is None:
-                    web_search_off = "not_configured"
+                    # Off by an admin is not "never set up": the prompt must not tell the user to set it up.
+                    web_search_off = (
+                        "switched_off"
+                        if web_search_coro is not None and await web_search_switched_off(config_service)
+                        else "not_configured"
+                    )
                 elif not _is_web_search_enabled(
                     chat_query.tools, is_universal_agent=agent_id == UNIVERSAL_AGENT_ID,
                 ):
