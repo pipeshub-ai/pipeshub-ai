@@ -108,8 +108,8 @@ class LocalVlmProvider:
 
         # A page the strategy says it could not read whole (an error or a cut-off answer), or that the model refused,
         # keeps any text it gave but is listed as not read, so the record says partial.
-        unread = {n: "not_read" for n in originals("unreadable_pages")}
-        unread.update({n: "failed" for n in originals("refused_pages")})
+        unread = dict.fromkeys(originals("unreadable_pages"), "not_read")
+        unread.update(dict.fromkeys(originals("refused_pages"), "failed"))
         pages = []
         read: set[int] = set()
         for page in analysis.get("pages", []):
