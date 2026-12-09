@@ -140,6 +140,7 @@ from app.harness.labels import (
     inherited_label,
 )
 from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
+from app.harness.memory_asks import memory_asks
 from app.harness.presentation import PipesHubPresenter
 from app.harness.quarantine import bind_summarizer
 from app.harness.reconcile import build_reconcile_hooks
@@ -153,7 +154,7 @@ from app.harness.schedules import (
     schedule_reader,
 )
 from app.harness.schedules import schedule_tools as schedule_toolset
-from app.harness.tool_provenance import platform_rule
+from app.harness.tool_provenance import added_rules, platform_rule
 from app.harness.web_addresses import run_addresses
 from app.harness.worker.claimer import RUN_JOB_SOURCE
 from app.harness.write_identity.ports import write_identity_port
@@ -201,11 +202,15 @@ from harness_core.kernel.durable.effects import UNKNOWN_TOOL, classify_tool_effe
 from harness_core.kernel.task_ledger import TaskLedger
 from harness_core.logs import HarnessLog
 from harness_core.memories import (
+    FORGET_MEMORY_TOOL,
     MEMORY_SCOPES,
+    RECALL_MEMORIES_TOOL,
     REMEMBER_TOOL,
+    ForgetMemoryTool,
     MemoryContextHost,
     MemoryContextShaper,
     MemoryRecallStep,
+    RecallMemoriesTool,
     RememberTool,
 )
 from harness_core.provenance.ledger import (
@@ -226,7 +231,7 @@ from harness_core.tools.registry import ToolRegistry
 from harness_core.tools.tags import TAG_EFFECT_READ
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Iterable, Mapping, MutableMapping, Sequence
 
     from pydantic import JsonValue
 
@@ -339,6 +344,10 @@ class Catalog:
             for name, children in delegates.items()
         )
         return dataclasses.replace(self, tools=self.tools + added, delegates=dict(delegates))
+
+    def offered_names(self) -> list[str]:
+        """The tools the model is offered: every catalog tool but the retired names that stay callable."""
+        return [tool.name for tool in self.tools if not tool.hidden]
 
     def effects(self) -> dict[str, ToolEffect]:
         effects: dict[str, ToolEffect] = {}
@@ -780,6 +789,11 @@ class PipesHubRuntimeAssembler:
         rules = schedule_asks(
             rules, offered=tools.registry.has(SCHEDULE_CREATE_TOOL), read=schedule_reader(tools.registry),
         )
+        rules = memory_asks(
+            rules,
+            tool_id=FORGET_MEMORY_TOOL_ID,
+            source=memory.source if memory is not None and tools.registry.has(FORGET_MEMORY_TOOL) else None,
+        )
         return AssembledRuntime(
             model=model_port,
             model_policy=model_policy,
@@ -835,8 +849,10 @@ class PipesHubRuntimeAssembler:
             inputs=PipesHubInputRenderer(
                 env, built.presenter, log, counted=claim.journal_accepts(ATTACHMENT_COUNT)
             ),
-            history=LegacyHistory(env, log),
+            history=LegacyHistory(env, log, answers_only=run.history_answers_only),
             audience=run.history_audience,
+            # A chat others read: earlier turns as their questions and answers' text only (``x.pipeshub.history``).
+            answers_only_history=run.history_answers_only,
             delegation=None
             if command
             else with_code_task(
@@ -850,7 +866,7 @@ class PipesHubRuntimeAssembler:
                 deliverable=pinned_deliverable(claim.spec, run.query).name,
                 budget=RunBudget.of_claim(claim),
                 sources=ConnectedSources.of(
-                    tools.registry, (t.name for t in built.catalog.tools),
+                    tools.registry, built.catalog.offered_names(),
                     essential=env.context.essential_toolset_names, state=env.context.tool_state,
                     known=lazy.sources() if (lazy := lazy_servers(tools.sources)) is not None else (),
                 ),
@@ -1017,6 +1033,7 @@ class PipesHubRuntimeAssembler:
             hooks=sandbox.hooks.registry,
             provider=_transport_provider(),
             context_window=env.context.configured_context_window,
+            context=env.context,
         )
         # ADR-MEM-02: the lasting facts the person said in passing, proposed as their memories before settlement.
         post_run = [
@@ -1160,6 +1177,7 @@ async def load_run_tools(
     log: HarnessLog | None = None,
     check_skills: bool = True,
     plan: bool = True,
+    forget: bool = True,
     lazy_mcp: bool = False,
 ) -> RunTools:
     """Sources, then the catalog the pin allows, then the pinned items at their pinned digests (CPD-7).
@@ -1212,6 +1230,15 @@ async def load_run_tools(
     if remember is not None:
         sourced.append(remember)
         by_source["memory"] = 1
+    recall = recall_memories_tool(memory, registry, env.context.tool_state)
+    if recall is not None:
+        sourced.append(recall)
+        by_source["memory"] = by_source.get("memory", 0) + 1
+    # ADR-MEM-04 D4: an engine passes forget=False; a forget is asked for in chat, of the chat's own model.
+    forgetting = forget_memory_tool(memory, registry, run, claim) if forget else None
+    if forgetting is not None:
+        sourced.append(forgetting)
+        by_source["memory"] = by_source.get("memory", 0) + 1
     scheduling = await schedule_tools(services, run, claim, registry)
     if scheduling:
         sourced.extend(scheduling)
@@ -1327,10 +1354,10 @@ def _compose(
         registry,
         transports,
         hooks=hooks.registry,
-        allowed={t.name for t in catalog.tools},
+        allowed=set(catalog.offered_names()),
         skills=skill_manager is not None,
     )
-    flat_names = [t.name for t in catalog.tools]
+    flat_names = catalog.offered_names()
     pre_run: list[PreRunStep] = []
     if memory is not None and memory.recalled:
         pre_run.append(MemoryRecallStep(memory.source, log=log))
@@ -1412,7 +1439,7 @@ def _shape(
         granted=sum(1 for t in catalog.tools if t.grant is not None),
         platform=sum(1 for t in catalog.tools if t.grant is None),
         delegates=len(catalog.delegates),
-        withheld=len(tools.sourced) - len(composed.flat_names),
+        withheld=sum(1 for t in tools.sourced if not t.hidden) - len(composed.flat_names),
         **{f"from_{name}": count for name, count in sorted(tools.by_source.items())},
     )
     citations = CitationJournal(env.context, registry=registry, log=log)
@@ -1453,6 +1480,7 @@ def _shape(
         sub_agent=sub_agent,
         deep=run.deep,
         plan=plan_ledger,
+        content=tools.content_store,
         log=log,
     )
     routes = disclosure.routes()
@@ -1471,7 +1499,7 @@ def _shape(
     stamp = ProvenanceStamp.for_tools(
         [*effects, *deferred_ids], catalog.provenance(), journal=claim.journal_accepts(PROVENANCE_RECORDS),
         sources_of=call_provenance,
-        late_rule=lambda name: MCP_RULE if lazy is not None and lazy.owns(name) else None,
+        late_rule=lambda name: late_rule(registry, name, lazy),
         log=log, review=review,
     )
     port = RegistryToolPort(
@@ -1665,6 +1693,45 @@ def remember_tool(memory: _RunMemory | None, registry: ToolRegistry) -> SourcedT
     return SourcedTool(REMEMBER_TOOL, f"{PLATFORM}@memory/{REMEMBER_TOOL}", None, provenance=NO_CONTENT_RULE)
 
 
+def recall_memories_tool(
+    memory: _RunMemory | None, registry: ToolRegistry, tool_state: MutableMapping[str, Any]
+) -> SourcedTool | None:
+    """Registers ``recall_memories`` (ADR-MEM-03 D3) for a run with a memory pin, offered to the loop and an engine
+    alike through the run's tool gateway. Its results' labels go where the run journals the labels of earlier-written
+    content (``SKILL_LABELS_STATE``, journaled as the call's ``skillLabels``), so where the journal cannot record them
+    the tool is not offered. Its own output names no record: what it found joins the turn's label through them."""
+    from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
+
+    labels = tool_state.get(SKILL_LABELS_STATE)
+    if memory is None or not isinstance(labels, list):
+        return None
+    registry.register_tool(RecallMemoriesTool(memory.source, labels))
+    return SourcedTool(
+        RECALL_MEMORIES_TOOL, f"{PLATFORM}@memory/{RECALL_MEMORIES_TOOL}", None, provenance=NO_CONTENT_RULE
+    )
+
+
+FORGET_MEMORY_TOOL_ID: Final = f"{PLATFORM}@memory/{FORGET_MEMORY_TOOL}"
+
+
+def forget_memory_tool(
+    memory: _RunMemory | None, registry: ToolRegistry, run: RunContext, claim: NodeClaim
+) -> SourcedTool | None:
+    """Registers ``forget_memory`` (ADR-MEM-04) for a run a person is in, whose pin grants their own scopes: not a
+    child run (a sub-agent, or a ``code_task`` engine child) nor a run a schedule or trigger fired, where nobody is
+    there to decide and the input may be an outside payload. Every call asks its person (``memory_asks``)."""
+    child = claim.spec.run_kind == "child" or run.sub_agent is not None
+    if (
+        memory is None
+        or child
+        or getattr(claim, "trigger_context", None) is not None
+        or not set(memory.write_scopes) & {"user", "session"}
+    ):
+        return None
+    registry.register_tool(ForgetMemoryTool(memory.source, tool_id=FORGET_MEMORY_TOOL_ID))
+    return SourcedTool(FORGET_MEMORY_TOOL, FORGET_MEMORY_TOOL_ID, None, provenance=NO_CONTENT_RULE)
+
+
 async def schedule_tools(
     services: RunServices, run: RunContext, claim: NodeClaim, registry: ToolRegistry
 ) -> list[SourcedTool]:
@@ -1775,8 +1842,11 @@ def _sub_agent_spec(
             loop=ReActLoop(),
         )
     from app.agents.agent_loop.factory import session_tool_grant
+    from app.harness.assembly.deep import without_coordinator_memory_tools
 
-    names = [n for n in spec.tool_names if TAG_UI_ONLY not in registry.tags_for_name(n)]
+    names = without_coordinator_memory_tools(
+        [n for n in spec.tool_names if TAG_UI_ONLY not in registry.tags_for_name(n)]
+    )
     # The child's session list is fixed at its first request (R4): what the loop granted it mid-run is in it now.
     names = session_tool_grant(names, env.context, registry) if names else names
     return spec.model_copy(update={"tool_names": names, "max_turns": claim.spec.budgets.max_turns}), domain
@@ -1890,6 +1960,16 @@ def late_effect(
     return dataclasses.replace(effect, tool_id=f"{PLATFORM}@dynamic/{name}")
 
 
+def late_rule(registry: ToolRegistry, name: str, lazy: LazyMcpServers | None = None) -> ProvenanceRule | None:
+    """The provenance rule of a tool registered mid-run, from the effect ``late_effect`` gives it: an MCP server's tool
+    built at first use ``MCP_RULE``, a ``LATE_TOOLS`` tool by what it returns (``added_rules``); ``None`` for any other.
+    A deferred tool is not looked up here: its rule is its catalog declaration."""
+    if lazy is not None and lazy.owns(name):
+        return MCP_RULE
+    effect = late_effect(registry, name, None, lazy)
+    return None if effect is None else added_rules({name: effect}, {})[name]
+
+
 def first_use_preparer(
     sources: Iterable[ToolSource], registry: ToolRegistry
 ) -> Callable[[Sequence[str]], Awaitable[Mapping[str, str] | None]] | None:
@@ -1986,4 +2066,4 @@ def _transport_provider() -> str:
     return provider()
 
 
-__all__ = ["Catalog", "PipesHubRuntimeAssembler", "RunContainer", "build_catalog", "late_effect", "run_org_context"]
+__all__ = ["Catalog", "PipesHubRuntimeAssembler", "RunContainer", "build_catalog", "late_effect", "late_rule", "run_org_context"]

@@ -5,20 +5,23 @@ Responsibilities:
 - Resolve the sync scope (which groups/projects to walk for members).
 - Walk group and project member listings (scoped and unscoped paths).
 - Enrich ``GroupMember`` objects with full ``User`` objects to retrieve ``public_email``.
-- Inject the connector creator into the member set.
+- Add the connector creator's user (a stub under the token account's id) when they get the token's view.
 - Persist ``AppUser`` rows and migrate pseudo-group permissions.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from gitlab.v4.objects import GroupMember
 
+from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.registry.filters import FilterOperator, SyncFilterKey
 from app.models.entities import AppUser
+from app.utils.logging_fields import log_event
 
 from .constants import _GITLAB_USER_ENRICHMENT_CONCURRENCY
 
@@ -32,12 +35,29 @@ def _filter_op_val(f: Any) -> str:
     return (op.value if hasattr(op, "value") else str(op)).lower()
 
 
+def _note_member(dict_member: dict, member: object) -> None:
+    """Keep one row per user, but never let a membership awaiting approval replace an active one: the user can
+    use GitLab through the active membership, and the row decides whether they are linked."""
+    kept = dict_member.get(member.id)
+    if kept is None or getattr(kept, "membership_state", "active") != "active" \
+            or getattr(member, "membership_state", "active") == "active":
+        dict_member[member.id] = member
+
+
+def _shown_emails(field: str, *members: object) -> list[str]:
+    """The addresses GitLab shows in this field of these objects of one user."""
+    values = [getattr(member, field, None) for member in members]
+    return list(dict.fromkeys(v.strip() for v in values if isinstance(v, str) and v.strip()))
+
+
 class UsersSync:
     """Handles all GitLab user-synchronisation steps for ``GitLabConnector``."""
 
     def __init__(self, connector: "GitLabConnector") -> None:
         self.c = connector
         self.logger = connector.logger
+        # Built anew by each sync_users; GitLab member listings name blocked and deactivated users too.
+        self._listing = SourceUserListing(includes_inactive=True)
 
     # ------------------------------------------------------------------
     # Entry point
@@ -52,6 +72,8 @@ class UsersSync:
         top-level groups on a large EE deployment would scan every group the
         bot account is Guest+ on.
         """
+        c = self.c
+        self._listing = c._user_listing = SourceUserListing(includes_inactive=True)
         scope = await self._resolve_user_sync_scope()
         if scope is not None:
             group_paths, project_paths = scope
@@ -61,8 +83,12 @@ class UsersSync:
                 len(project_paths),
             )
             await self._sync_users_scoped(group_paths, project_paths)
-            return
-        await self._sync_users_unscoped()
+        else:
+            await self._sync_users_unscoped()
+
+    def _cut(self) -> None:
+        """A group or project member read was skipped or failed: what was read is partial."""
+        self._listing.cut("a GitLab group or project member read was skipped or failed")
 
     # ------------------------------------------------------------------
     # Scope resolution
@@ -114,6 +140,7 @@ class UsersSync:
                 progress_label="list_groups NOT_IN user-sync scope",
             )
             if not groups_res.success:
+                self._cut()
                 self.logger.error(
                     "Could not list groups for NOT_IN user-sync scope: %s", groups_res.error
                 )
@@ -149,6 +176,7 @@ class UsersSync:
                 progress_label="list_projects NOT_IN user-sync scope",
             )
             if not proj_res.success:
+                self._cut()
                 self.logger.error(
                     "Could not list projects for NOT_IN user-sync scope: %s", proj_res.error
                 )
@@ -187,8 +215,9 @@ class UsersSync:
         This method expands each group via ``list_group_projects(include_subgroups=True)``
         to close that gap.
 
-        Falls back to creator-only access when every configured target fails,
-        mirroring the Jira ``_fallback_permissions_for_forbidden_scheme`` pattern.
+        When every configured target fails, the creator is the only user listed and the
+        listing is incomplete; whether they get creator-only access is then decided by
+        ``GitLabConnector._decide_creator_token_view``.
         """
         c = self.c
         dict_member: dict[int, GroupMember] = {}
@@ -209,13 +238,15 @@ class UsersSync:
                     get_all=True,
                 )
                 if not pres.success:
+                    self._cut()
                     self.logger.error("Error fetching members for %s: %s", label, pres.error)
                     return False, 0
                 rows = list(pres.data or [])
                 for member in rows:
-                    dict_member[member.id] = member
+                    _note_member(dict_member, member)
                 return bool(rows), len(rows)
             except Exception as e:
+                self._cut()
                 self.logger.error("Error in syncing users for %s: %s", label, e, exc_info=True)
                 return False, 0
 
@@ -231,6 +262,7 @@ class UsersSync:
                     get_all=True,
                 )
                 if not members_res.success:
+                    self._cut()
                     self.logger.error(
                         "Error fetching members for configured group %s: %s",
                         group_path, members_res.error,
@@ -239,11 +271,12 @@ class UsersSync:
                 else:
                     rows = list(members_res.data or [])
                     for member in rows:
-                        dict_member[member.id] = member
+                        _note_member(dict_member, member)
                     if rows:
                         any_success = True
                     total_groups_synced += 1
             except Exception as e:
+                self._cut()
                 self.logger.error(
                     "Error in syncing users for group %s: %s", group_path, e, exc_info=True
                 )
@@ -256,9 +289,11 @@ class UsersSync:
                     progress_label=f"list_group_projects user-sync({group_path})",
                 )
             except Exception as e:
+                self._cut()
                 self.logger.error("Error expanding subgroup projects for %s: %s", group_path, e, exc_info=True)
                 continue
             if not gres.success:
+                self._cut()
                 self.logger.error(
                     "Could not fully list subgroup projects for user sync of "
                     "group %s: %s. Walking partial list (%s project(s)).",
@@ -311,7 +346,7 @@ class UsersSync:
 
         # A walk cut short by dead credentials is not the membership.
         c.run_state.raise_if_rejected()
-        creator_added = self._inject_creator_member_into(dict_member)
+        creator_added = self._build_creator_member_stub() is not None
         all_failed = bool(group_paths or project_paths) and not any_success
         if all_failed and not creator_added:
             raise RuntimeError(
@@ -321,8 +356,8 @@ class UsersSync:
         if all_failed:
             self.logger.warning(
                 "GitLab user sync: every configured group/project failed to enumerate members; "
-                "relying on creator-only access (%s) for this run.",
-                c.creator_email,
+                "the creator is the only user listed this run, so they get the token's view unless an "
+                "earlier sync listed them."
             )
 
         avg_rows_per_project = (
@@ -333,8 +368,8 @@ class UsersSync:
             "project(s) (avg %.2f rows/project)",
             len(dict_member), total_member_rows_seen, total_projects_synced, avg_rows_per_project,
         )
-        dict_member = await self._enrich_members_with_full_user(dict_member)
-        await self._sync_users_from_projects_groups(dict_member)
+        enriched = await self._enrich_members_with_full_user(dict_member)
+        await self._sync_users_from_projects_groups(enriched, dict_member)
         self.logger.info("Users sync and migration of pseudo groups complete")
 
     # ------------------------------------------------------------------
@@ -359,6 +394,7 @@ class UsersSync:
         dict_member: dict[int, Any] = {}
         groups_failed = not groups_res.success
         if groups_failed:
+            self._cut()
             self.logger.error(
                 "Error in fetching groups: %s, continuing with projects members", groups_res.error
             )
@@ -369,6 +405,7 @@ class UsersSync:
                 try:
                     group_id = getattr(group, "id", None)
                     if group_id is None:
+                        self._cut()
                         self.logger.warning("Group missing ID, skipping")
                         total_groups_skipped += 1
                         continue
@@ -381,13 +418,15 @@ class UsersSync:
                         get_all=True,
                     )
                     if not members_res.success:
+                        self._cut()
                         self.logger.info("Error in fetching members for group %s", group_id)
                         total_groups_skipped += 1
                         continue
                     for member in members_res.data:
-                        dict_member[member.id] = member
+                        _note_member(dict_member, member)
                     total_groups_synced += 1
                 except Exception as e:
+                    self._cut()
                     self.logger.error(
                         "Error in syncing users for group %s: %s", group_id, e, exc_info=True
                     )
@@ -402,11 +441,12 @@ class UsersSync:
         )
         projects_failed = not projects_res.success
         if projects_failed:
+            self._cut()
             self.logger.error("Error in fetching projects: %s", projects_res.error)
 
         # A walk cut short by dead credentials is not the membership.
         c.run_state.raise_if_rejected()
-        creator_added = self._inject_creator_member_into(dict_member)
+        creator_added = self._build_creator_member_stub() is not None
         if groups_failed and projects_failed and not creator_added:
             raise RuntimeError(
                 "GitLab user sync aborted: both list_groups and list_projects "
@@ -416,8 +456,9 @@ class UsersSync:
         if groups_failed and projects_failed:
             self.logger.warning(
                 "GitLab user sync (unscoped): both list_groups (%s) and list_projects (%s) "
-                "failed; relying on creator-only access (%s) for this run.",
-                groups_res.error, projects_res.error, c.creator_email,
+                "failed; the creator is the only user listed this run, so they get the token's view unless "
+                "an earlier sync listed them.",
+                groups_res.error, projects_res.error,
             )
 
         if projects_res.data:
@@ -429,6 +470,7 @@ class UsersSync:
                 try:
                     project_id = getattr(project, "id", None)
                     if project_id is None:
+                        self._cut()
                         self.logger.warning("Project missing ID, skipping")
                         total_projects_skipped += 1
                         continue
@@ -441,13 +483,15 @@ class UsersSync:
                         get_all=True,
                     )
                     if not members_res.success:
+                        self._cut()
                         self.logger.error("Error in fetching members for project %s", project_id)
                         total_projects_skipped += 1
                         continue
                     for member in members_res.data:
-                        dict_member[member.id] = member
+                        _note_member(dict_member, member)
                     total_projects_synced += 1
                 except Exception as e:
+                    self._cut()
                     self.logger.error("Error in syncing users for project: %s", e, exc_info=True)
 
         self.logger.info(
@@ -458,8 +502,8 @@ class UsersSync:
             "Total projects synced: %s, Total projects skipped: %s",
             total_projects_synced, total_projects_skipped,
         )
-        dict_member = await self._enrich_members_with_full_user(dict_member)
-        await self._sync_users_from_projects_groups(dict_member)
+        enriched = await self._enrich_members_with_full_user(dict_member)
+        await self._sync_users_from_projects_groups(enriched, dict_member)
         self.logger.info("Users sync and migration of pseudo groups complete")
 
     # ------------------------------------------------------------------
@@ -487,9 +531,9 @@ class UsersSync:
         async def fetch_full_user(member_id: int, member: Any) -> tuple[int, Any]:
             attributes = getattr(member, "attributes", None)
             listed = attributes.get("public_email") if isinstance(attributes, dict) else None
-            if isinstance(listed, str) and listed.strip():
-                # GitLab 16+ members payloads carry public_email. When it is empty the
-                # profile is still read: with an admin token it holds the private email.
+            if isinstance(listed, str) and listed.strip() and not c._is_admin:
+                # GitLab 16+ members payloads carry public_email. The profile is still read when
+                # it is empty, and with an admin token, which is shown the account's own email there.
                 return member_id, member
             async with sem:
                 if c.run_state.rejected is not None:
@@ -501,7 +545,14 @@ class UsersSync:
                         _gitlab_timeout=120.0,
                     )
                     if user_res.success and user_res.data is not None:
+                        # The profile has no membership: keep the member row's state, or an awaiting membership
+                        # ("one of awaiting or active", https://docs.gitlab.com/api/members/) would read as active.
+                        full = getattr(user_res.data, "attributes", None)
+                        if isinstance(full, dict):
+                            membership = attributes.get("membership_state") if isinstance(attributes, dict) else None
+                            return member_id, SimpleNamespace(**full, membership_state=membership)
                         return member_id, user_res.data
+                    self._cut()
                     self.logger.warning(
                         "Could not fetch full GitLab user id=%s (%s); using member payload.",
                         member_id,
@@ -509,6 +560,7 @@ class UsersSync:
                     )
                     return member_id, member
                 except Exception as e:
+                    self._cut()
                     self.logger.warning(
                         "Exception fetching GitLab user id=%s; using member payload: %s",
                         member_id, e, exc_info=True,
@@ -572,36 +624,74 @@ class UsersSync:
     # ------------------------------------------------------------------
 
     async def _sync_users_from_projects_groups(
-        self, dict_member: dict[int, Any]
+        self, dict_member: dict[int, Any], listed: dict[int, Any] | None = None
     ) -> None:
-        """Create ``AppUser`` rows from the enriched member dict.
+        """Create ``AppUser`` rows from the enriched member dict. ``listed`` holds the rows as the
+        member listings gave them, before a profile replaced some.
 
-        Special case: the row whose ``id`` matches the connector creator's
-        GitLab numeric id always becomes an ``AppUser`` using
-        ``creator_email``, even when ``public_email`` is empty.  Without this
-        bypass the creator becomes a pseudo-group keyed by a numeric id their
-        PipesHub identity never matches.
+        Special case: the token account's own row becomes an ``AppUser`` using
+        ``creator_email`` when GitLab shows it no email, but only when the
+        creator is the token holder (``GET /user`` returned the creator's
+        email). Without this bypass the creator becomes a pseudo-group keyed
+        by a numeric id their PipesHub identity never matches. Anyone else's
+        token account row stays a member whose identity is unknown.
+
+        Every row GitLab listed goes into this sync's user listing, under every
+        address GitLab shows for it; the listing is then finished. Only the
+        account's own ``email``, which GitLab shows to an admin token, identifies
+        a row: a public one is an address the user chose to show. Only after that
+        is the creator stub added (an ``AppUser`` under the token account's GitLab
+        id, for an Admin or Auditor persona GitLab lists no row for): it is never a
+        row, and only a creator who gets the token's view has it, since its user
+        takes over the token account's pseudo-group grants.
         """
         # A later read may have found the sign-in dead; what it missed must not be saved as the members.
         self.c.run_state.raise_if_rejected()
         c = self.c
+        listing = self._listing
+        creator = (c.creator_email or "").strip().lower()
+        creator_holds_token = bool(creator) and c._token_account_email == creator
         total_users_synced = total_users_skipped = 0
         app_users: list[AppUser] = []
+        blocked: set[str] = set()
         for member_id, member in dict_member.items():
+            seen_as = (member, (listed or {}).get(member_id))
+            # Member and user rows carry the account `state` ("active" in the docs' examples), members also a
+            # membership state, "one of awaiting or active" (https://docs.gitlab.com/api/members/). Anything else
+            # cannot use GitLab: "A banned user: Cannot sign in or access any repositories", a deactivated one
+            # "Cannot access repositories or the API", one pending approval "Is functionally identical to a
+            # blocked user" (https://docs.gitlab.com/administration/moderate_users/). Linked, such an account
+            # sharing an active user's address would read as that address changing hands. A row without the
+            # field (the creator stand-in) is not judged by it. An account so listed and linked before is withdrawn
+            # below; a membership awaiting approval is not, as the user may be an active member elsewhere.
+            account_unusable = isinstance(state := getattr(member, "state", None), str) and state != "active"
+            if account_unusable:
+                blocked.add(str(member_id))
+            if account_unusable or (
+                isinstance(membership := getattr(member, "membership_state", None), str) and membership != "active"
+            ):
+                # Not linked, but still a row GitLab listed: the listing names an account whatever its state.
+                own = _shown_emails("email", *seen_as)
+                for email in (*own, *_shown_emails("public_email", *seen_as)):
+                    listing.add_row(email, str(member_id))
+                if not own:
+                    listing.add_row(None, str(member_id))
+                total_users_skipped += 1
+                continue
             raw_email = getattr(member, "public_email", None)
             if isinstance(raw_email, str) and raw_email.strip():
                 user_email = raw_email.strip()
             else:
-                fallback = getattr(member, "email", None)
-                user_email = fallback.strip() if isinstance(fallback, str) else ""
+                # The profile that replaced the listed row has no ``email`` for a non-admin token, but the
+                # listed row has one for an enterprise user when the token is an Owner of the top-level group.
+                own_emails = _shown_emails("email", *seen_as)
+                user_email = own_emails[0] if own_emails else ""
 
-            # Creator bypass: if this is the configuring user and GitLab
-            # did not surface an email for them, use the PipesHub email.
             if (
                 not user_email
+                and creator_holds_token
                 and c._gitlab_user_id is not None
                 and member_id == c._gitlab_user_id
-                and c.creator_email
             ):
                 user_email = c.creator_email
                 self.logger.info(
@@ -610,6 +700,15 @@ class UsersSync:
                     user_email, member_id,
                 )
 
+            own = _shown_emails("email", *seen_as)
+            public = _shown_emails("public_email", *seen_as)
+            if user_email and user_email not in (*own, *public):
+                own.append(user_email)  # the creator's, on the row of the token account they hold
+            for email in (*own, *public):
+                listing.add_row(email, str(member_id))
+            if not own:
+                # This member may be the authenticator under an address GitLab does not show.
+                listing.add_row(None, str(member_id))
             if not user_email:
                 total_users_skipped += 1
                 self.logger.debug(
@@ -629,6 +728,31 @@ class UsersSync:
                     )
                 )
 
+        # The walk ended; a member read it skipped or lost has cut the listing.
+        listing.finish()
+        # Before the creator stub: it is no row, and its email is the creator's, not the account's.
+        c._stored_member_emails = {u.source_user_id: u.email.strip().lower() for u in app_users}
+        await c._decide_creator_token_view()
+        stub = self._build_creator_member_stub() if c._creator_token_view else None
+        # Also when the token account is a listed row that showed no email and GET /user gave none either: it
+        # became no user and there is no account to link the creator to, so its grants sit on its pseudo-group,
+        # and the creator, who gets its view, takes them over through the stub.
+        unlinkable_token_row = not c._token_account_email and str(stub.id if stub else "") not in {
+            u.source_user_id for u in app_users
+        }
+        if stub is not None and (stub.id not in dict_member or unlinkable_token_row):
+            app_users.append(
+                AppUser(
+                    app_name=c.connector_name,
+                    org_id=c.data_entities_processor.org_id,
+                    connector_id=c.connector_id,
+                    source_user_id=str(stub.id),
+                    is_active=True,
+                    email=stub.email,
+                    full_name=stub.name,
+                )
+            )
+
         if app_users:
             await c.data_entities_processor.on_new_app_users(app_users)
             total_users_synced += len(app_users)
@@ -645,7 +769,26 @@ class UsersSync:
                         user.email, e, exc_info=True,
                     )
 
+        # The row states the account itself, so a walk that missed other groups still decides it.
+        if blocked:
+            # A failed withdrawal must not stop the membership rewrites after it, which leave these accounts out.
+            try:
+                gone = [
+                    u for u in await c.data_entities_processor.get_app_user_links(c.connector_id)
+                    if u.source_user_id in blocked
+                ]
+                if gone:
+                    await c.data_entities_processor.withdraw_app_user_access(c.connector_id, gone)
+            except Exception as e:
+                self.logger.error("Withdrawing blocked accounts failed; tried again next sync: %s", e, exc_info=True)
+
         self.logger.info(
             "Total users synced: %s, Total users skipped: %s",
             total_users_synced, total_users_skipped,
         )
+        if total_users_skipped:
+            # A skipped member's grants sit on a pseudo-group no PipesHub user is in, so they see nothing.
+            log_event(
+                self.logger, "gitlab.users.skipped_without_email", level=logging.WARNING,
+                skipped=total_users_skipped, members=len(dict_member), admin_token=bool(c._is_admin),
+            )

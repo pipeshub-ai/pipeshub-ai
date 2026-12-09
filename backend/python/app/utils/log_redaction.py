@@ -13,13 +13,21 @@ linear, only sees URLs up to a bounded size. A pass whose trigger substring is
 absent is skipped, so an ordinary line costs a few substring checks.
 """
 
+import json
 import os
 import re
-from collections.abc import Iterable, Mapping
-from typing import Any
+from collections.abc import Iterable, Iterator, Mapping
+from itertools import accumulate
+from typing import Any, NamedTuple
 
 from app.utils.sensitive_names import is_credential_name, name_words
-from app.utils.url_redaction import redact_sensitive_query_params, redact_url
+from app.utils.url_redaction import (
+    REDACTED_URL,
+    is_ambiguous_url,
+    redact_sensitive_query_params,
+    redact_url,
+    url_spans,
+)
 
 REDACTED = "[REDACTED]"
 _REDACTED_KEY = "[REDACTED PRIVATE KEY]"
@@ -154,9 +162,6 @@ _QUOTED = re.compile(r"(b?)(['\"])")
 # any past this much URL text in one line, loses its whole query instead.
 _MAX_URL_LENGTH = 1024
 _URL_BUDGET = 4096
-_SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
-_URL_TRAILER = "'\",;)]}>"
-_MAX_SCHEME_LENGTH = 32
 
 
 def _redact_private_keys(text: str) -> str:
@@ -264,28 +269,27 @@ def _redact_pairs_in(text: str, *, literals_only: bool = False) -> str:
 
 def _redact_urls(text: str) -> str:
     budget = _URL_BUDGET
-    words = re.split(r"(\s+)", text)
-    changed = False
-    for i, word in enumerate(words):
-        sep = word.find("://")
-        if sep < 0:
-            continue
-        start = sep
-        while start > sep - _MAX_SCHEME_LENGTH and start and word[start - 1] in _SCHEME_CHARS:
-            start -= 1
-        end = len(word.rstrip(_URL_TRAILER))
-        if end <= sep:
-            continue
-        url = word[start:end]
-        if len(url) <= _MAX_URL_LENGTH and len(url) <= budget:
+    out: list[str] = []
+    last = 0
+    for start, end in url_spans(text):
+        url = text[start:end]
+        if is_ambiguous_url(url):
+            # The parsers disagree about where its host is (a `/`, `?`, `#` or port in the user
+            # info), so the query pass cannot tell what is a password: show nothing of it.
+            redacted = REDACTED_URL
+        elif len(url) <= _MAX_URL_LENGTH and len(url) <= budget:
             budget -= len(url)
             redacted = redact_sensitive_query_params(url)
         else:
             redacted = redact_url(url)
         if redacted != url:
-            words[i] = f"{word[:start]}{redacted}{word[end:]}"
-            changed = True
-    return "".join(words) if changed else text
+            out.append(text[last:start])
+            out.append(redacted)
+            last = end
+    if not out:
+        return text
+    out.append(text[last:])
+    return "".join(out)
 
 
 def redact_secrets_in_text(text: str) -> str:
@@ -329,6 +333,323 @@ def redact_secrets_in_text(text: str) -> str:
     if "://" in text:
         text = _redact_urls(text)
     return text
+
+
+# A value shorter than this is masked only where it stands alone: inside words it would cut letters
+# all through the text. A text that has one inside a word is withheld whole (`WITHHELD`) when the value
+# could still be a secret there (`_could_be_a_secret`); `1` in `401` or `id` in `invalid` is not.
+_MIN_UNBOUNDED_VALUE_CHARS = 4
+_PERCENT_ESCAPE = re.compile(r"%[0-9A-Fa-f]{2}")
+# `%2541` and `%252541` are escapes too: the `%` of a value's own `%41`, encoded once or more. A server
+# can encode each escape of a value a different number of times, so every depth decodes to one byte.
+_TEXT_ESCAPE = re.compile(r"%(?:25(?=[0-9A-Fa-f]{2}))*[0-9A-Fa-f]{2}")
+# A text is decoded again at most this many times, so a long one stays linear. One that still has an
+# escape after them is withheld whole (`WITHHELD`): only an echo built to hide a value nests that deep.
+_MAX_DECODE_PASSES = 8
+WITHHELD = "[withheld: the text repeats a credential that cannot be masked in it]"
+
+
+class _TooDeep(Exception):
+    """A text still has an escape after `_MAX_DECODE_PASSES` more decodings."""
+
+
+def _covered_by(value: str, text: str) -> list[tuple[int, int]]:
+    """The stretches of ``text`` that occurrences of ``value`` cover, overlapping ones merged, in
+    linear time. The C search finds the first occurrence of each stretch; a KMP walk then follows
+    only while further occurrences overlap it. A lookahead regex would compare the whole value
+    again at every position, which a repetitive value makes quadratic."""
+    failure = [0] * len(value)
+    k = 0
+    for i in range(1, len(value)):
+        while k and value[i] != value[k]:
+            k = failure[k - 1]
+        if value[i] == value[k]:
+            k += 1
+        failure[i] = k
+    stretches: list[tuple[int, int]] = []
+    for found in re.finditer(re.escape(value), text):
+        start, end = found.span()
+        if stretches and start < stretches[-1][1]:
+            continue  # inside a stretch the walk already followed
+        state, pos = failure[-1], end
+        # Only a value whose start is also its end (a border) can recur overlapping itself.
+        while state and pos < len(text):
+            char = text[pos]
+            while state and char != value[state]:
+                state = failure[state - 1]
+            if char == value[state]:
+                state += 1
+            pos += 1
+            if pos - state >= end:
+                break  # the next occurrence, if any, starts after this stretch
+            if state == len(value):
+                end, state = pos, failure[-1]
+        stretches.append((start, end))
+    return stretches
+
+
+class _View(NamedTuple):
+    """A text as `_url_decoded` decodes it, one character per byte: where in the text each byte
+    starts and ends, and how many of the bytes before each came from an escape."""
+
+    text: str
+    starts: list[int]
+    ends: list[int]
+    escapes_before: list[int]
+
+
+def _url_decoded(text: str, *, plus_is_space: bool, one_level: bool = False) -> _View:
+    """``text`` as a URL (or, with ``plus_is_space``, a form) decodes it, reading `%2541` as one
+    escape, or with ``one_level`` as a `%` then `41`. Every encoder keeps a different set of
+    characters raw and writes hex in either case, so a value is looked for here, not as each
+    encoder would write it."""
+    chars: list[str] = []
+    starts: list[int] = []
+    ends: list[int] = []
+    escaped: list[int] = []
+
+    def plain(stretch: str, at: int) -> None:
+        if plus_is_space:
+            stretch = stretch.replace("+", " ")
+        if stretch.isascii():
+            chars.append(stretch)
+            starts.extend(range(at, at + len(stretch)))
+            ends.extend(range(at + 1, at + len(stretch) + 1))
+            escaped.extend([0] * len(stretch))
+            return
+        for offset, char in enumerate(stretch):
+            encoded = char.encode("utf-8", "surrogatepass")
+            chars.append(encoded.decode("latin-1"))
+            starts.extend([at + offset] * len(encoded))
+            ends.extend([at + offset + 1] * len(encoded))
+            escaped.extend([0] * len(encoded))
+
+    copied_to = 0
+    for escape in (_PERCENT_ESCAPE if one_level else _TEXT_ESCAPE).finditer(text):
+        plain(text[copied_to:escape.start()], copied_to)
+        chars.append(chr(int(escape.group()[-2:], 16)))
+        starts.append(escape.start())
+        ends.append(escape.end())
+        escaped.append(1)
+        copied_to = escape.end()
+    plain(text[copied_to:], copied_to)
+    return _View("".join(chars), starts, ends, [0, *accumulate(escaped)])
+
+
+def _decodings(text: str) -> list[dict[str, bool]]:
+    """How ``text`` can be decoded, as arguments for `_url_decoded`: as a URL always (a text with no
+    escape decodes to itself, where a value a server decoded before it echoed it still shows), as
+    a form if it has a `+`, and each also one level only if it has a `%25`, which is the encoded `%`
+    of a value's own escape or a `%` a server encoded after it decoded the value."""
+    return [
+        {"plus_is_space": plus_is_space, "one_level": one_level}
+        for plus_is_space in ((False, True) if "+" in text else (False,))
+        for one_level in ((False, True) if "%25" in text else (False,))
+    ]
+
+
+def _fully_decoded(view: _View) -> _View | None:
+    """``view`` decoded again until nothing changes, mapped to the text it came from, or None if it
+    has no escape left. A server can encode the characters of an escape themselves: `%25%32%35%34%31`
+    decodes to `%2541`, and that to `A`. Raises `_TooDeep` if it still has one after
+    `_MAX_DECODE_PASSES`."""
+    text, starts, ends = view.text, view.starts, view.ends
+    escaped = [after - before for before, after in zip(view.escapes_before, view.escapes_before[1:])]
+    changed = False
+    for _ in range(_MAX_DECODE_PASSES):
+        chars: list[str] = []
+        new_starts: list[int] = []
+        new_ends: list[int] = []
+        new_escaped: list[int] = []
+        copied_to = 0
+        for escape in _TEXT_ESCAPE.finditer(text):
+            start, end = escape.span()
+            chars.append(text[copied_to:start])
+            new_starts += starts[copied_to:start]
+            new_ends += ends[copied_to:start]
+            new_escaped += escaped[copied_to:start]
+            chars.append(chr(int(escape.group()[-2:], 16)))
+            new_starts.append(starts[start])
+            new_ends.append(ends[end - 1])
+            new_escaped.append(1)
+            copied_to = end
+        if not copied_to:
+            break
+        chars.append(text[copied_to:])
+        text = "".join(chars)
+        starts = new_starts + starts[copied_to:]
+        ends = new_ends + ends[copied_to:]
+        escaped = new_escaped + escaped[copied_to:]
+        changed = True
+    else:
+        if _TEXT_ESCAPE.search(text):
+            raise _TooDeep
+    return _View(text, starts, ends, [0, *accumulate(escaped)]) if changed else None
+
+
+def _views(text: str) -> Iterator[_View]:
+    """``text`` as each of `_decodings` decodes it, and each of those decoded until nothing changes."""
+    for decoding in _decodings(text):
+        view = _url_decoded(text, **decoding)
+        yield view
+        if "%" in view.text and (fully := _fully_decoded(view)):
+            yield fully
+
+
+def _as_bytes(value: str) -> str:
+    return value.encode("utf-8", "surrogatepass").decode("latin-1")
+
+
+# An escape such as `\n` in JSON text ends the word before it, though a letter is next.
+_STANDS_ALONE = r"(?=(?:(?<![A-Za-z0-9])|(?<=\\[a-z]))({})(?![A-Za-z0-9]))"
+
+
+def _is_short(value: str) -> bool:
+    return len(value) < _MIN_UNBOUNDED_VALUE_CHARS
+
+
+def _decoded_forms(value: str) -> set[str]:
+    """``value`` as a decoded view of a text can hold it. Decoded by the same `_url_decoded`, each
+    escape it holds itself (`%41`, `%2541`) is the byte the text's copy decodes to, whether the text
+    left that `%` raw or encoded it, or a server decoded the value first. Decoded one level (each
+    `%XX` once), it is what the view of a text that encoded the whole value (`quote`) holds. Decoded
+    until nothing changes, it is what a server that decoded it, then encoded each byte any number of
+    times, leaves in the view (`%9%61` decodes to `%9a`, then to one byte). Each also as a form decodes
+    it, since a server can read a `+` of the value as a space."""
+    forms = set()
+    for plus_is_space in (False, True):
+        forms |= {
+            _url_decoded(value, plus_is_space=plus_is_space, one_level=one_level).text for one_level in (False, True)
+        }
+        fully = _url_decoded(value, plus_is_space=plus_is_space).text
+        # Each pass makes the form shorter, and a value is one this process sends, so no cap is needed.
+        while (decoded := _TEXT_ESCAPE.sub(lambda escape: chr(int(escape.group()[-2:], 16)), fully)) != fully:
+            fully = decoded
+        forms.add(fully)
+    return forms
+
+
+def _spans_in_view(form: str, view: _View, *, short: bool, plain_alone: bool = False) -> list[tuple[int, int]]:
+    """Where a decoded ``view`` holds ``form``, as stretches of the text it came from. A form of 4
+    or more characters of a long value counts anywhere. A shorter form, or a short value's, counts
+    only where the text spelled part of it with an escape, since the text as written is searched
+    already and a plain `ab` in `table` is not `a%62`; a short value's also only where it stands
+    alone. With ``plain_alone``, a shorter form of a long value also counts with no escape where it
+    stands alone, as a server that decoded `%6B9z` echoes `k9z`."""
+    if not short and len(form) >= _MIN_UNBOUNDED_VALUE_CHARS:
+        return [(view.starts[start], view.ends[end - 1]) for start, end in _covered_by(form, view.text)]
+    if short:
+        found = [m.span(1) for m in re.finditer(_STANDS_ALONE.format(re.escape(form)), view.text)]
+    else:
+        # Every occurrence, overlapping ones too, since one the check drops can hide the next. A form
+        # this short has few characters to compare at each.
+        found, at = [], view.text.find(form)
+        while at != -1:
+            found.append((at, at + len(form)))
+            at = view.text.find(form, at + 1)
+    alone = (
+        {m.span(1) for m in re.finditer(_STANDS_ALONE.format(re.escape(form)), view.text)}
+        if plain_alone and not short else set()
+    )
+    return [
+        (view.starts[start], view.ends[end - 1]) for start, end in found
+        if view.escapes_before[end] > view.escapes_before[start] or (start, end) in alone
+    ]
+
+
+def _spans_in(forms: Iterable[tuple[str, bool]], text: str) -> list[tuple[int, int]]:
+    """Where ``text`` holds one of ``forms``, each a form of a value and whether that value is short:
+    a long value's form anywhere, in linear time, and a short value's only where it stands alone."""
+    return [
+        *(span for form, short in forms if not short for span in _covered_by(form, text)),
+        *(
+            m.span(1)
+            for form, short in forms if short
+            for m in re.finditer(_STANDS_ALONE.format(re.escape(form)), text)
+        ),
+    ]
+
+
+def _value_spans(values: set[str], text: str) -> list[tuple[int, int]]:
+    """Where ``text`` holds one of ``values``: as written (or as its UTF-8 bytes, which a server can
+    echo as Latin-1), and as a URL or a form decodes it. A value is long or short as it was sent,
+    whatever length a form of it has (`%6B9z` decodes to `k9z`)."""
+    spans = [
+        span
+        for v in values
+        for form in {v, _as_bytes(v)}
+        for span in _spans_in({(form, _is_short(v))}, text)
+    ]
+    # A server that decodes a value once can leave a `%` the views below would read as an escape
+    # (`abc%9%41def` becomes `abc%9Adef`), so a long value's decoded forms are looked for as written too,
+    # as bytes and as the UTF-8 text they spell.
+    spans += _spans_in(
+        {
+            (text_form, False)
+            for v in values if not _is_short(v)
+            for form in _decoded_forms(v)
+            for text_form in (form, form.encode("latin-1").decode("utf-8", "replace"))
+            if len(text_form) >= _MIN_UNBOUNDED_VALUE_CHARS
+        },
+        text,
+    )
+    for view in _views(text):
+        for v in values:
+            for form in _decoded_forms(v):
+                spans += _spans_in_view(form, view, short=_is_short(v), plain_alone=True)
+    return spans
+
+
+def _withholds(masked: str, short_secrets: list[str]) -> bool:
+    """Whether a short value that could be a secret is still in ``masked``, inside a word, in any form."""
+    unmasked = masked.replace(REDACTED, "\0")  # so a short value can't match inside the mask itself
+    if any(form in unmasked for v in short_secrets for form in {v, _as_bytes(v)}):
+        return True
+    for view in _views(unmasked):
+        if any(_spans_in_view(form, view, short=False) for v in short_secrets for form in _decoded_forms(v)):
+            return True
+    return False
+
+
+def _could_be_a_secret(short_value: str) -> bool:
+    """Whether a value under 4 characters still means something inside a word: 3 characters with a
+    digit (`k9z`). Shorter ones and plain words (`1`, `us`, `key`) are in ordinary text everywhere,
+    and withholding every text that has them would hide the error the model has to correct."""
+    return len(short_value) >= 3 and any(c.isdigit() for c in short_value)
+
+
+def redact_values(text: str, values: Iterable[object]) -> str:
+    """``text`` with each of ``values`` masked, at any length: credentials this process sent, which
+    a server can echo with no shape ``redact_secrets_in_text`` knows. A value with spaces
+    (``Bearer <key>``) is masked whole and by its last word, which may be echoed alone. A value is
+    also found as a JSON string holds it (quotes and backslashes escaped) and as a URL or a form
+    holds it (any of its characters percent-encoded, in either case of hex), and overlapping matches
+    are masked as one, so no part of either survives. A value under 4 characters is masked where it
+    stands alone, encoded or not; if one that could still be a secret is also inside a word, the
+    whole text is ``WITHHELD``, as is a text that still has an escape after `_MAX_DECODE_PASSES`
+    decodings."""
+    found = {part for v in values if isinstance(v, str) for part in (v.strip(), *v.split()[-1:]) if part}
+    found |= {json.dumps(v, ensure_ascii=ascii_only)[1:-1] for v in found for ascii_only in (False, True)}
+    if not text or not found:
+        return text
+    try:
+        spans = sorted(_value_spans(found, text))
+    except _TooDeep:
+        return WITHHELD
+    merged: list[list[int]] = []
+    for start, end in spans:
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    pieces, copied_to = [], 0
+    for start, end in merged:
+        pieces += [text[copied_to:start], REDACTED]
+        copied_to = end
+    masked = "".join(pieces) + text[copied_to:]
+    if _withholds(masked, [v for v in found if _is_short(v) and _could_be_a_secret(v)]):
+        return WITHHELD
+    return masked
 
 
 

@@ -622,6 +622,40 @@ export const POLICY_DIMENSIONS = deepFreeze<PolicyDimensions>({
       "description": "Seconds the run may be active; its deadline and an engine profile's limits.maxWallS narrow it; null is unbounded."
     },
     {
+      "path": "aiMode.locality",
+      "kind": "ceiling",
+      "order": {
+        "kind": "rank-raise",
+        "ranks": [
+          [
+            "any"
+          ],
+          [
+            "local_only"
+          ]
+        ]
+      },
+      "exposure": [
+        "deployment",
+        "org",
+        "live"
+      ],
+      "description": "Where the run's model calls may go: any, or local_only (endpoints declared local) when the org's AI mode is Private. Folded from the stored AI mode, never stored in a layer; an org that stores no mode has no row, so its pins keep their bytes. The live layer carries the org's current mode, so a run admitted under cloud is narrowed to local_only when its org turns Private, and one admitted Private never widens."
+    },
+    {
+      "path": "aiMode.builtAgents",
+      "kind": "ceiling",
+      "order": {
+        "kind": "bool-and"
+      },
+      "exposure": [
+        "deployment",
+        "org",
+        "live"
+      ],
+      "description": "Whether the run may use built agents under the org's AI mode: only if both the pinned mode and the org's current mode allow them. Folded from the stored AI mode like aiMode.locality."
+    },
+    {
       "path": "rollout.ENABLE_AGENT_HARNESS",
       "kind": "ceiling",
       "order": {
@@ -774,6 +808,45 @@ export const POLICY_DIMENSIONS = deepFreeze<PolicyDimensions>({
       ],
       "flag": "ENABLE_NAMED_ENTITY_EXTRACTION",
       "description": "Typed named entities and the tools that read them."
+    },
+    {
+      "path": "rollout.KNOWLEDGE_GRAPH_TOOLS",
+      "kind": "ceiling",
+      "order": {
+        "kind": "bool-and"
+      },
+      "exposure": [
+        "deployment",
+        "org"
+      ],
+      "flag": "KNOWLEDGE_GRAPH_TOOLS",
+      "description": "The knowledge-graph entity tools and their guidance in the prompt."
+    },
+    {
+      "path": "rollout.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES",
+      "kind": "ceiling",
+      "order": {
+        "kind": "bool-and"
+      },
+      "exposure": [
+        "deployment",
+        "org"
+      ],
+      "flag": "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES",
+      "description": "People and companies in the knowledge-graph tools."
+    },
+    {
+      "path": "rollout.KNOWLEDGE_GRAPH_RECORD_QUERY",
+      "kind": "ceiling",
+      "order": {
+        "kind": "bool-and"
+      },
+      "exposure": [
+        "deployment",
+        "org"
+      ],
+      "flag": "KNOWLEDGE_GRAPH_RECORD_QUERY",
+      "description": "The exact record query tool (find_records) in place of the listing tools."
     },
     {
       "path": "rollout.CONTROL_PLANE_CAPABILITIES",
@@ -1541,6 +1614,10 @@ export const RELEASE_ENGINE_NAMES = deepFreeze<Readonly<Record<string, string>>>
 });
 
 export const RELEASE_ENGINE_SUCCESSORS = deepFreeze<Readonly<Record<string, string>>>({});
+
+export const RELEASE_ADMIN_SUPPLIED = deepFreeze<ReadonlyArray<string>>([
+  "claude_code"
+]);
 
 export const PIPESHUB_CONTRACT = deepFreeze<Readonly<{ version: number }>>({
   "version": 1

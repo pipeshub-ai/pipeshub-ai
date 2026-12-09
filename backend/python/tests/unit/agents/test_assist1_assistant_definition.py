@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 from fastapi.routing import APIRoute
+from starlette.datastructures import QueryParams
 
 from app.agents.run_definition import ASSISTANT_AGENT_KEY, assistant_mcp_servers
 from app.api.middlewares.auth import AUTH_POLICY_ATTR
@@ -147,7 +148,7 @@ class TestAssistantMcpServers:
 def _request(user: dict[str, Any]) -> MagicMock:
     request = MagicMock()
     request.state.user = dict(user)
-    request.query_params = {}
+    request.query_params = QueryParams()
     request.app.state.toolset_registry = "registry"
     return request
 
@@ -261,7 +262,6 @@ class TestLiveMcpTools:
             assert listed == (live, frozenset({"mcp-1"}))
 
         assert resolve.await_args.kwargs["credential_lookup_id"] == "u1"
-        assert resolve.await_args.kwargs["is_service_account"] is False
         assert seen["context"].credential_owner == "u1"
         # WP-79: admission's discovery is a harness run's, so the hub (where it governs them) admits what it lists.
         assert seen["context"].harness_run is True

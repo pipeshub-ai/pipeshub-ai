@@ -113,6 +113,7 @@ def _consumer(row: _Row, failures: list[BaseException]) -> tuple[PgMessagingCons
     consumer._handbacks = {}
     consumer._handback_log = {}
     consumer._opened = {}
+    consumer._refunding = set()
     consumer._drive_indexing = AsyncMock(side_effect=handler)
     return consumer, runs
 

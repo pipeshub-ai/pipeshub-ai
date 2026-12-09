@@ -25,6 +25,8 @@ describe('PostgreSQL session list statements', () => {
     'shared with me, agent chats included': base({ owned: false, sharedIncludesAgentChats: true }),
     'shared with me and a project': base({ owned: false, accessibleProjectIds: [P] }),
     'own and shared and a project': base({ accessibleProjectIds: [P] }),
+    // neither the owned nor the member way: the caller's id is not a parameter at all
+    'a project, by the project way only': { ...base({ owned: false, accessibleProjectIds: [P] }), memberRows: false } as SessionListQuery,
     'search with content matches': base({ search: 'a\\.b', contentMatchIds: [P] }),
     'dates and share flag and project filter': base({ startDate: new Date(0), endDate: new Date(), isSharedFilter: true, projectFilter: { kind: 'project', id: P } }),
     'unassigned': base({ projectFilter: { kind: 'unassigned' } }),
@@ -52,11 +54,35 @@ describe('PostgreSQL session list statements', () => {
     })
   }
 
+  it('excludes temporary chats from every list statement', () => {
+    const text = (pageStatement(base(), true) as { text: string }).text
+    expect(text).to.include('NOT s.is_temporary')
+    expect(countStatement(base()).text).to.include('NOT s.is_temporary')
+  })
+
+  it('reaches a temporary chat only when looking up that one id', () => {
+    const byId = (pageStatement(base({ id: P, includeTemporary: true }), true) as { text: string }).text
+    expect(byId).to.not.include('NOT s.is_temporary')
+    expect((pageStatement(base({ includeTemporary: true }), true) as { text: string }).text).to.include(
+      'NOT s.is_temporary',
+    )
+    expect((pageStatement(base({ id: P }), true) as { text: string }).text).to.include('NOT s.is_temporary')
+  })
+
   it('reaches agent chats only for a shared-with-me list that asks for them', () => {
     const sql = (q: SessionListQuery) => (pageStatement(q, true) as { text: string }).text
     expect(sql(base({ owned: false, sharedIncludesAgentChats: true }))).to.include("s.session_type IN ('chat', 'agent')")
     expect(sql(base({ owned: false }))).to.not.include("'agent'")
     expect(sql(base({ sharedIncludesAgentChats: true }))).to.not.include("'agent'")
+  })
+
+  it('a capped count stops reading at the cap and names every parameter it sends', () => {
+    const q = base({ accessibleProjectIds: [P] })
+    const capped = countStatement(q, 2)
+    parametersMatch(capped.text, capped.values)
+    expect(capped.text).to.match(/LIMIT \$\d+\) u$/)
+    expect(capped.values.at(-1)).to.equal(2)
+    expect(countStatement(q).text).to.not.include('LIMIT')
   })
 
   it('reaches no session by an owner-less, member-less, project-less query', () => {
@@ -154,7 +180,7 @@ describe('PostgreSQL conversation row shapes', () => {
   const msg = (over: Record<string, unknown> = {}) => ({
     id: P, session_id: O, seq: 1, message_type: 'bot_response' as const, content: 'c', content_format: 'MARKDOWN', status: null, confidence: null,
     citations: [], follow_up_questions: [], feedback: [], metadata: null, model_info: {}, applied_filters: {}, attachments: [], reference_data: [], tools: [],
-    reasoning: [], parts: [], created_at: new Date(), updated_at: new Date(), ...over,
+    reasoning: [], parts: [], label_ver: null, unavailable_tools: [], created_at: new Date(), updated_at: new Date(), ...over,
   })
 
   it('a message row maps to the document shape, details included', () => {

@@ -72,7 +72,7 @@ async def test_the_cleanup_releases_the_pins_of_what_it_dropped_and_refreshes_th
 
     monkeypatch.setattr(record_module, "mark_cleanup_phase", mark)
 
-    async def rebuild(_size):  # noqa: ANN202
+    async def rebuild(_size, **_k):  # noqa: ANN202
         db.points.clear()
         await pins.release_collection("records")  # the drop of a collection releases its pin, as the registry's does
         return ["records"]

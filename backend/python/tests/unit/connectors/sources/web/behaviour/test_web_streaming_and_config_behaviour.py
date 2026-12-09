@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from web_behaviour_fakes import START_URL, FakeRecordsDb, FakeWeb, MakeConnector, Page
 
 from app.config.constants.arangodb import MimeTypes
+from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.models.entities import FileRecord, RecordType
 
 GUIDE = "http://site.test/guide"
@@ -153,7 +154,8 @@ async def test_a_personal_connector_shares_pages_only_with_its_creator(
 async def test_a_connector_without_a_website_url_does_not_start(
     site: FakeWeb, make_connector: MakeConnector
 ) -> None:
-    await make_connector("", expect_init=False)
+    with pytest.raises(ConnectorInitError, match="no URL configured"):
+        await make_connector("")
 
 
 async def test_out_of_range_limits_are_clamped_to_what_the_form_allows(

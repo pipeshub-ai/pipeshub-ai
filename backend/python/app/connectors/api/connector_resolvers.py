@@ -69,7 +69,7 @@ async def authorize_connector_stats(
                 status_code=404,
                 detail=f"User not found for user_id: {user_id}",
             )
-        user_role = await graph_provider.get_user_kb_permission(connector_id, user.get("_key"))
+        user_role = await graph_provider.get_user_kb_permission(connector_id, user.get("_key"), org_id=org_id)
         # No role at all means the caller cannot see the collection; the KB reads answer 404 there too.
         if not user_role:
             raise HTTPException(

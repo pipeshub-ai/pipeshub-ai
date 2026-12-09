@@ -295,3 +295,38 @@ async def test_the_search_verifier_knows_no_stranger(access_graph, provider) -> 
     assert (await provider.check_access(
         "no-such-user", ORG, virtual_record_ids=["vr-shared"], indexed_only=True,
     )).records_by_vrid == {}
+
+
+async def test_a_source_account_that_shares_the_viewers_id_gives_the_viewer_nothing(access_graph, provider) -> None:
+    """Ids are unique per label only, so a SourceAccount may share the viewer's id. Its grant is that account's: the one-record check
+    (which names the holders it counts) never takes it for the viewer's own."""
+    from app.config.constants.arangodb import CollectionNames
+
+    records = [n for n in access_graph["nodes"] if n["kind"] == "Record" and not n["props"].get("isDeleted")]
+    check = await provider.check_access(USER_U, ORG, node_ids=[n["id"] for n in records])
+    target = next(n for n in records if n["id"] not in check.node_ids and n["id"] not in check.placeholder_ids)
+    assert await provider.check_record_access_with_details(USER_U_ID, ORG, target["id"]) is None
+    await provider.batch_upsert_nodes([{"_key": USER_U, "orgId": ORG, "connectorId": target["props"]["connectorId"], "sourceUserId": "namesake",
+                                        "email": "namesake@acme.com", "state": "listed", "createdAtTimestamp": 1, "updatedAtTimestamp": 1}],
+                                      CollectionNames.SOURCE_ACCOUNTS.value)
+    try:
+        await provider.batch_create_edges([{"from_id": USER_U, "from_collection": CollectionNames.SOURCE_ACCOUNTS.value, "to_id": target["id"],
+                                            "to_collection": CollectionNames.RECORDS.value, "type": "USER", "role": "OWNER",
+                                            "createdAtTimestamp": 1, "updatedAtTimestamp": 1}], collection=CollectionNames.PERMISSION.value)
+        assert await provider.check_record_access_with_details(USER_U_ID, ORG, target["id"]) is None, "the namesake's grant is not the viewer's"
+    finally:
+        await provider.delete_nodes_and_edges([USER_U], CollectionNames.SOURCE_ACCOUNTS.value)
+
+
+async def test_one_batch_names_exactly_what_the_hub_opens_one_by_one(access_graph, provider) -> None:
+    """A shared chat names its sources from one ``check_access``. For every node of the graph (every route the
+    fixture holds, denials included) it must answer what the hub's own open of that node answers, name and all."""
+    ids = _node_ids(access_graph)
+    batch = (await provider.check_access(USER_U, ORG, node_ids=ids)).names
+    one_by_one: dict[str, str] = {}
+    for node_id in ids:
+        opened = await provider.get_knowledge_hub_node_access(node_id, USER_U, ORG, [])
+        if opened is not None:
+            one_by_one[node_id] = opened["name"] or ""
+    assert one_by_one and set(ids) - set(one_by_one)
+    assert batch == one_by_one

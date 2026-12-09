@@ -10,8 +10,13 @@ import { HarnessLogger } from '../../../src/modules/agent-harness/application/ha
 import { MemoryService, MemoryViewer } from '../../../src/modules/agent-harness/application/memory-service';
 import { RunAdmissionService } from '../../../src/modules/agent-harness/application/run-admission-service';
 import { SharedCitationService } from '../../../src/modules/agent-harness/application/shared-citations';
-import { HarnessMemoryRefusedError } from '../../../src/modules/agent-harness/domain/errors';
+import {
+  HarnessMemoryRefusedError,
+  HarnessNotFoundError,
+  HarnessUnavailableError,
+} from '../../../src/modules/agent-harness/domain/errors';
 import { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
+import { tombstoneIdOf } from '../../../src/modules/agent-harness/domain/memory-tombstones';
 import {
   MemoryEntry,
   PERSONAL_MEMORY,
@@ -274,6 +279,223 @@ describe('P7.3 memory service (SV)', () => {
     expect(asked).to.equal(1);
   });
 
+  describe('ADR-MEM-03 D4: a deleted fact stays deleted unless the person keeps it again', () => {
+    const RUN = { orgId: ORG, runId: 'run-tomb', actorId: 'alice', sessionId: 'ses-tomb' } as HarnessRun;
+    const proposeAgain = (content: string, scope = 'user') =>
+      service.propose(ORG, RUN.runId, { content, kind: 'fact', scope });
+    beforeEach(() => {
+      policy = { mode: 'agent', review: 'auto' };
+      subject = {
+        run: RUN,
+        agentDefinition: null,
+        via: 'session',
+        pinned: { spec: { extensions: { 'x.pipeshub': { memory: { recalled: [], writeScopes: ['user', 'session', 'agent'] } } } } },
+      } as unknown as typeof subject;
+    });
+
+    it('deleted, the same fact said again in other case or punctuation waits for the person; kept, it is kept as before', async () => {
+      const cto = await seed({ ownerId: 'alice', content: 'Is the CTO of PipesHub.' });
+      await service.deleteOwn(viewerOf('alice'), cto.memoryId);
+      const again = await proposeAgain('is the cto of pipeshub');
+      const other = await proposeAgain('Lives in Pune.');
+      await service.settleRun(RUN, cleanOf());
+      expect((await store.get(ORG, again.memoryId))?.status).to.equal('proposed');
+      expect((await store.get(ORG, other.memoryId))?.status).to.equal('accepted');
+      expect(logged.find((l) => l.event === 'memory.settled')?.meta).to.deep.include({ accepted: 1, proposed: 1, buried: 1 });
+      // The person keeps it on review: the tombstone is lifted, so a later restatement is kept at once again.
+      const id = tombstoneIdOf({ ownerId: 'alice', scope: 'user', sessionId: null, content: 'Is the CTO of PipesHub.' })!;
+      expect(await store.buried(ORG, [id])).to.deep.equal(new Set([id]));
+      await service.reviewOwn(viewerOf('alice'), again.memoryId, 'accepted');
+      expect(await store.buried(ORG, [id])).to.deep.equal(new Set());
+    });
+
+    it('a delete that buries the fact while the turn settles sends the proposal back to the person', async () => {
+      const cto = await seed({ ownerId: 'alice', content: 'Is the CTO of PipesHub.' });
+      const again = await proposeAgain('is the cto of pipeshub');
+      const real = store.update.bind(store);
+      store.update = async (orgId, memoryId, change, expected) => {
+        // Settlement has read the tombstones and found none; the person deletes the fact before it writes.
+        if (memoryId === again.memoryId && change.status === 'accepted') {
+          await service.deleteOwn(viewerOf('alice'), cto.memoryId);
+        }
+        return real(orgId, memoryId, change, expected);
+      };
+      await service.settleRun(RUN, cleanOf());
+      store.update = real;
+      expect((await store.get(ORG, again.memoryId))?.status).to.equal('proposed');
+      expect(logged.find((l) => l.event === 'memory.settled')?.meta).to.deep.include({ accepted: 0, proposed: 1, buried: 1 });
+    });
+
+    describe('accepting on review while the person deletes it: whichever finishes last leaves it buried', () => {
+      const id = () => tombstoneIdOf({ ownerId: 'alice', scope: 'user', sessionId: null, content: 'Prefers tables.' })!;
+      const waiting = async (): Promise<MemoryEntry> => {
+        policy = { mode: 'agent', review: 'always' };
+        const proposed = await proposeAgain('Prefers tables.');
+        await service.settleRun(RUN, cleanOf());
+        // An earlier delete of the same fact: accepting lifts this one.
+        await store.bury({ orgId: ORG, tombstoneId: id(), ownerId: 'alice', scope: 'user', sessionId: null, buriedAt: 1, memoryIds: [] });
+        return (await store.get(ORG, proposed.memoryId))!;
+      };
+
+      it('the delete runs between the accept and the lift', async () => {
+        const memory = await waiting();
+        const real = store.unbury.bind(store);
+        store.unbury = async (orgId, tombstoneId) => {
+          store.unbury = real;
+          await service.deleteOwn(viewerOf('alice'), memory.memoryId);
+          return real(orgId, tombstoneId);
+        };
+        await service.reviewOwn(viewerOf('alice'), memory.memoryId, 'accepted');
+        expect(await store.get(ORG, memory.memoryId)).to.equal(null);
+        expect(await store.buried(ORG, [id()])).to.deep.equal(new Set([id()]));
+      });
+
+      it("a rejection racing an acceptance: the acceptance's lift lands between the rejection's delete and its last bury", async () => {
+        const memory = await waiting();
+        const real = store.delete.bind(store);
+        store.delete = async (orgId, memoryId) => {
+          store.delete = real;
+          const gone = await real(orgId, memoryId);
+          await store.unbury(orgId, id());
+          return gone;
+        };
+        await service.reviewOwn(viewerOf('alice'), memory.memoryId, 'rejected');
+        expect(await store.get(ORG, memory.memoryId)).to.equal(null);
+        expect(await store.buried(ORG, [id()])).to.deep.equal(new Set([id()]));
+      });
+
+      it('the lift lands between the delete and its last bury', async () => {
+        const memory = await waiting();
+        await service.reviewOwn(viewerOf('alice'), memory.memoryId, 'accepted');
+        expect(await store.buried(ORG, [id()])).to.deep.equal(new Set());
+        const real = store.delete.bind(store);
+        store.delete = async (orgId, memoryId) => {
+          store.delete = real;
+          const gone = await real(orgId, memoryId);
+          await store.unbury(orgId, id());
+          return gone;
+        };
+        await service.deleteOwn(viewerOf('alice'), memory.memoryId);
+        expect(await store.buried(ORG, [id()])).to.deep.equal(new Set([id()]));
+      });
+    });
+
+    it('a failed bury or delete leaves what a retry needs: the retry deletes it and buries it', async () => {
+      const id = tombstoneIdOf({ ownerId: 'alice', scope: 'user', sessionId: null, content: 'Is the CTO of PipesHub.' })!;
+      for (const failing of ['bury', 'delete'] as const) {
+        const cto = await seed({ ownerId: 'alice', content: 'Is the CTO of PipesHub.' });
+        const real = store[failing].bind(store) as (...args: unknown[]) => Promise<unknown>;
+        let failed = false;
+        (store as unknown as Record<string, unknown>)[failing] = async (...args: unknown[]) => {
+          if (!failed) {
+            failed = true;
+            throw new Error(`${failing} down`);
+          }
+          return real(...args);
+        };
+        expect(await refusal(service.deleteOwn(viewerOf('alice'), cto.memoryId))).to.equal(`Error: ${failing} down`);
+        expect(await store.get(ORG, cto.memoryId), failing).to.not.equal(null);
+        await service.deleteOwn(viewerOf('alice'), cto.memoryId);
+        expect(await store.get(ORG, cto.memoryId), failing).to.equal(null);
+        expect(await store.buried(ORG, [id]), failing).to.deep.equal(new Set([id]));
+        (store as unknown as Record<string, unknown>)[failing] = real;
+        await store.unbury(ORG, id);
+      }
+    });
+
+    it('a rejected proposal is buried too; an agent memory never is', async () => {
+      policy = { mode: 'agent', review: 'always' };
+      const proposed = await proposeAgain('Prefers tables.');
+      await service.settleRun(RUN, cleanOf());
+      await service.reviewOwn(viewerOf('alice'), proposed.memoryId, 'rejected');
+      expect(await store.get(ORG, proposed.memoryId)).to.equal(null);
+      const ids = [tombstoneIdOf({ ownerId: 'alice', scope: 'user', sessionId: null, content: 'Prefers tables.' })!];
+      expect(await store.buried(ORG, ids)).to.deep.equal(new Set(ids));
+      expect(tombstoneIdOf({ ownerId: 'alice', scope: 'agent', sessionId: null, content: 'Answer in French.' })).to.equal(null);
+    });
+  });
+
+  describe('ADR-MEM-03 D3: a run looks a memory up', () => {
+    const RUN = { orgId: ORG, runId: 'run-find', actorId: 'alice', sessionId: 'ses-find' } as HarnessRun;
+    let authorized: string[];
+    let refuse: boolean;
+    const searching = (): MemoryService =>
+      new MemoryService({
+        store,
+        settings,
+        access: new SharedCitationService(records, logger),
+        runs: { readClaimSubject: async () => subject, readEnding: async () => null },
+        actors: {
+          authorize: async (orgId, actorId) => {
+            authorized.push(`${orgId}/${actorId}`);
+            return refuse ? { refused: 'actor_disabled' } : { authorization: `Bearer ${actorId}` };
+          },
+        },
+        logger,
+        now: () => 5_000,
+      });
+    const pinnedRun = (run: HarnessRun = RUN): void => {
+      subject = {
+        run,
+        agentDefinition: null,
+        via: 'session',
+        pinned: { spec: { extensions: { 'x.pipeshub': { memory: { recalled: [], writeScopes: ['user'] } } } } },
+      } as unknown as typeof subject;
+    };
+    beforeEach(() => {
+      authorized = [];
+      refuse = false;
+      records.grant('Bearer alice', 'r1');
+      pinnedRun();
+    });
+
+    it('finds what the words match, best first, with the label passing for the run\'s person now', async () => {
+      const role = await seed({ ownerId: 'alice', kind: 'fact', content: 'Is CTO and co-founder of PipesHub.', label: labelOf('r1') });
+      const both = await seed({ ownerId: 'alice', kind: 'fact', content: 'Reports to the PipesHub board as CTO.', label: labelOf() });
+      await seed({ ownerId: 'alice', kind: 'fact', content: 'Lives in Pune.', label: labelOf() });
+      await seed({ ownerId: 'bob', kind: 'fact', content: 'Is CTO of PipesHub.', label: labelOf() });
+      const found = await searching().searchForRun(ORG, RUN.runId, 'CTO PipesHub board');
+      expect(found.map((m) => m.memoryId)).to.deep.equal([both.memoryId, role.memoryId]);
+      expect(found[1]).to.deep.include({ content: role.content, label: role.label });
+      expect(authorized).to.deep.equal([`${ORG}/alice`]);
+      // Access revoked since: what was learned from that record is not found any more.
+      records.revoke('Bearer alice', 'r1');
+      expect((await searching().searchForRun(ORG, RUN.runId, 'CTO')).map((m) => m.memoryId)).to.deep.equal([
+        both.memoryId,
+      ]);
+      expect(logged.some((l) => l.event === 'memory.search_served')).to.equal(true);
+      expect(JSON.stringify(logged)).to.not.include('co-founder');
+    });
+
+    it('finds nothing it may not give: no match, no pin, memory off, a person who cannot act, a shared conversation', async () => {
+      await seed({ ownerId: 'alice', kind: 'fact', content: 'Is CTO of PipesHub.', label: labelOf() });
+      const note = await seed({ ownerId: 'alice', scope: 'session', sessionId: 'ses-find', kind: 'fact', content: 'CTO notes go here.', label: labelOf() });
+      expect(await searching().searchForRun(ORG, RUN.runId, 'kafka lag')).to.deep.equal([]);
+      expect(authorized).to.deep.equal([]);
+      refuse = true;
+      expect(await searching().searchForRun(ORG, RUN.runId, 'CTO')).to.deep.equal([]);
+      refuse = false;
+      pinnedRun({ ...RUN, sessionRole: 'collaborator' } as HarnessRun);
+      expect((await searching().searchForRun(ORG, RUN.runId, 'CTO')).map((m) => m.memoryId)).to.deep.equal([note.memoryId]);
+      subject = { run: RUN, agentDefinition: null, via: 'session', pinned: { spec: {} } } as unknown as typeof subject;
+      expect(await searching().searchForRun(ORG, RUN.runId, 'CTO')).to.deep.equal([]);
+      pinnedRun();
+      policy = { mode: 'off', review: 'auto' };
+      expect(await searching().searchForRun(ORG, RUN.runId, 'CTO')).to.deep.equal([]);
+      subject = null;
+      const missing = await searching().searchForRun(ORG, RUN.runId, 'CTO').catch((error: unknown) => error);
+      expect(missing).to.be.instanceOf(HarnessNotFoundError);
+    });
+
+    it('a deployment that cannot act as a run\'s person says so instead of searching', async () => {
+      await seed({ ownerId: 'alice', kind: 'fact', content: 'Is CTO of PipesHub.', label: labelOf() });
+      expect(service.searchable).to.equal(false);
+      expect(searching().searchable).to.equal(true);
+      const failed = await service.searchForRun(ORG, RUN.runId, 'CTO').catch((error: unknown) => error);
+      expect(failed).to.be.instanceOf(HarnessUnavailableError);
+    });
+  });
+
   describe('FIX-R2 C2: a correction replaces the memory it corrects', () => {
     const RUN = { orgId: ORG, runId: 'run-fix', actorId: 'alice', sessionId: 'ses-fix' } as HarnessRun;
     const pinning = (recalled: string[], writeScopes = ['user', 'session']): void => {
@@ -440,6 +662,20 @@ describe('P7.3 memory service (SV)', () => {
       // The turn's own pending proposal may be corrected from any run of the turn: it is withdrawn.
       await turns.propose(ORG, ROOT.runId, { content: 'Office: Lisbon.', kind: 'fact', scope: 'user', replaces: own.memoryId });
       expect(await store.get(ORG, own.memoryId)).to.equal(null);
+    });
+
+    it('ADR-MEM-03 D2: what a turn kept is counted from any of its runs, kept, waiting and not yet settled apart', async () => {
+      expect(await turns.savedInTurn(ROOT)).to.deep.equal({ saved: 0, waiting: 0, settling: 0 });
+      await turns.propose(ORG, CHILD.runId, { content: 'Is the CTO of PipesHub.', kind: 'fact', scope: 'user' });
+      await turns.propose(ORG, ROOT.runId, { content: 'Prefers tables.', kind: 'preference', scope: 'user' });
+      await turns.propose(ORG, ROOT.runId, { content: 'Keep replies brief.', kind: 'preference', scope: 'session' });
+      expect(await turns.savedInTurn(CHILD)).to.deep.equal({ saved: 0, waiting: 0, settling: 3 });
+      await turns.settleRun(ROOT, { ...cleanOf(), integrity: 'external' });
+      // Outside content reached the turn: the person's memories wait for review; a session note is kept.
+      const counted = await turns.savedInTurn(ROOT);
+      expect(counted.settling).to.equal(0);
+      expect(counted.saved + counted.waiting).to.equal(3);
+      expect(await turns.savedInTurn(GRAND)).to.deep.equal(counted);
     });
 
     it('ADR-MEM-02: the turn\'s proposals, its engine child\'s included, are listed to any run of the turn', async () => {

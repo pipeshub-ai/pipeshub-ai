@@ -10,6 +10,7 @@ the route layer and that package.
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from starlette.datastructures import QueryParams
 
 from app.agents.chat_modes.policy import AGENT_POLICY, WEB_SEARCH_POLICY
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
@@ -20,7 +21,7 @@ class TestGenerateChatStreamViaAgentLoop:
     def _mock_request(body: dict) -> MagicMock:
         request = MagicMock()
         request.state.user = {"orgId": "org-1", "userId": "user-1", "email": "u@corp.com"}
-        request.query_params = {"sendUserInfo": True}
+        request.query_params = QueryParams("sendUserInfo=true")
         request.app.container.logger.return_value = MagicMock()
         return request
 
@@ -290,7 +291,7 @@ class TestAskAIStreamDefaultDispatch:
     def _mock_request(body: dict) -> MagicMock:
         request = MagicMock()
         request.state.user = {"orgId": "org-1", "userId": "user-1", "email": "u@corp.com"}
-        request.query_params = {"sendUserInfo": True}
+        request.query_params = QueryParams("sendUserInfo=true")
         request.json = AsyncMock(return_value=body)
         request.app.container.logger.return_value = MagicMock()
         return request

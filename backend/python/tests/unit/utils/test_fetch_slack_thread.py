@@ -533,22 +533,22 @@ class TestResolveThreadRecordGroup:
 class TestResolveUserKey:
     async def test_none_without_user_id(self):
         graph = AsyncMock()
-        assert await fst.resolve_user_key(graph, None) is None
+        assert await fst.resolve_user_key(graph, None, "org-1") is None
         graph.get_user_by_user_id.assert_not_awaited()
 
     async def test_prefers_key_then_id(self):
         graph = AsyncMock()
         graph.get_user_by_user_id = AsyncMock(return_value={"_key": "k1", "id": "i1"})
-        assert await fst.resolve_user_key(graph, "u") == "k1"
+        assert await fst.resolve_user_key(graph, "u", "org-1") == "k1"
         graph.get_user_by_user_id = AsyncMock(return_value={"id": "i1"})
-        assert await fst.resolve_user_key(graph, "u") == "i1"
+        assert await fst.resolve_user_key(graph, "u", "org-1") == "i1"
 
     async def test_unknown_user_or_error_is_none(self):
         graph = AsyncMock()
         graph.get_user_by_user_id = AsyncMock(return_value=None)
-        assert await fst.resolve_user_key(graph, "u") is None
+        assert await fst.resolve_user_key(graph, "u", "org-1") is None
         graph.get_user_by_user_id = AsyncMock(side_effect=RuntimeError("db"))
-        assert await fst.resolve_user_key(graph, "u") is None
+        assert await fst.resolve_user_key(graph, "u", "org-1") is None
 
 
 @pytest.mark.asyncio

@@ -26,6 +26,9 @@ METADATA_FILE_SIGNATURES: dict[str, bytes] = {
     "VimSwap": b"b0VIM",
 }
 
+#: How much of a file's start ``match_metadata_file_signature`` looks at.
+SIGNATURE_BYTES = max(len(magic) for magic in METADATA_FILE_SIGNATURES.values())
+
 
 def match_metadata_file_signature(file_content: bytes) -> str | None:
     """Name of the matched signature if *file_content* is OS/filesystem

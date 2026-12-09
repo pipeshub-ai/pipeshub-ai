@@ -1,0 +1,103 @@
+"""What an answer's tools read: the records they returned to the model, cited or not.
+
+An answer can state a fact its own search returned without citing it, so Node
+shows another person's answer to a reader only when every record its run read
+is readable to that reader now. The answer carries the list as `sourcesRead`
+(`{"recordIds": [...], "complete": bool}`), built from the request's tool state
+as the citation journal reads it (``app.harness.citations``): the records and
+blocks the tools put there, and the record ids navigation surfaced. Public web
+results name no record and are left out. An item that names no record, or a
+list past `MAX_SOURCES_READ`, makes it incomplete, which Node treats as unknown.
+
+It only describes what was read; nothing here reaches the model.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+# Ids kept at most; past it the list is incomplete.
+MAX_SOURCES_READ = 2000
+
+_ID_KEYS = ("recordId", "record_id", "id", "_key")
+
+
+def _record_id(item: Mapping[str, Any]) -> str | None:
+    for key in _ID_KEYS:
+        value = item.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _is_web(item: Mapping[str, Any]) -> bool:
+    return item.get("sourceKind") == "web" or item.get("origin") == "WEB_SEARCH"
+
+
+def sources_read(
+    *,
+    records: Mapping[str, Any] | None = None,
+    final_results: Iterable[Any] | None = None,
+    tool_records: Iterable[Any] | None = None,
+    known_record_ids: Iterable[Any] | None = None,
+) -> dict[str, Any] | None:
+    """The `sourcesRead` an answer carries; None when its tools read no record."""
+    ids: set[str] = set()
+    complete = True
+    items: list[Any] = []
+    if records:
+        items.extend(records.values())
+    items.extend(final_results or ())
+    items.extend(tool_records or ())
+    for item in items:
+        # A record the search could not fetch is held as None: nothing of it reached the model.
+        if item is None:
+            continue
+        if not isinstance(item, Mapping):
+            complete = False
+            continue
+        metadata = item.get("metadata")
+        entry = metadata if isinstance(metadata, Mapping) else item
+        if _is_web(entry):
+            continue
+        record_id = _record_id(entry)
+        if record_id is None:
+            complete = False
+        else:
+            ids.add(record_id)
+    for known in known_record_ids or ():
+        if isinstance(known, str) and known:
+            ids.add(known)
+        else:
+            complete = False
+    if not ids and complete:
+        return None
+    ordered = sorted(ids)
+    if len(ordered) > MAX_SOURCES_READ:
+        return {"recordIds": ordered[:MAX_SOURCES_READ], "complete": False}
+    return {"recordIds": ordered, "complete": complete}
+
+
+def sources_read_of_state(state: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """`sources_read` of a request's tool state (``context.tool_state``); never raises."""
+    if not state:
+        return None
+    try:
+        records = state.get("virtual_record_id_to_result")
+        known = state.get("known_record_ids")
+        return sources_read(
+            records=records if isinstance(records, Mapping) else None,
+            final_results=_list(state.get("final_results")),
+            tool_records=_list(state.get("tool_records")),
+            known_record_ids=known if isinstance(known, (set, frozenset, list, tuple)) else None,
+        )
+    except Exception:
+        return {"recordIds": [], "complete": False}
+
+
+def _list(value: object) -> list[Any] | None:
+    return value if isinstance(value, list) else None
+
+
+__all__ = ["MAX_SOURCES_READ", "sources_read", "sources_read_of_state"]

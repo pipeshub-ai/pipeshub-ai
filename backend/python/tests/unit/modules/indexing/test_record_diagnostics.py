@@ -97,7 +97,7 @@ class TestTheRule:
         assert reference(stored, WriteKind.ATTEMPT_START, 100) == {"firstQueuedAt": 100, "indexingAttempts": 1}
 
     def test_status_var_picks_the_rule_from_the_status_written(self) -> None:
-        assert reference({"indexingStatus": FAIL}, WriteKind.STATUS_VAR, 9, status=NS) == {"firstQueuedAt": 9, "indexingAttempts": 0}
+        assert reference({"indexingStatus": FAIL}, WriteKind.STATUS_VAR, 9, status=NS) == {"firstQueuedAt": 9, "indexingAttempts": 0, "queuedAtTimestamp": 9}
         assert reference({}, WriteKind.STATUS_VAR, 9, status=FAIL) == {"failedAt": 9}
         assert reference({}, WriteKind.STATUS_VAR, 9, status=OK) == {}
         assert reference({}, WriteKind.STATUS_VAR, 9, status=IP) == {}
@@ -595,6 +595,7 @@ class TestTheCountRuleOfEveryRevisionWriter:
             ("modules/artifacts/retention.py", "_held_revs"): (1, "a read"),
             ("modules/indexing/duplicate_reconcile.py", "DuplicateReconciler.reconcile"): (1, "a match condition"),
             ("modules/indexing/embed_resume.py", "<module>"): (1, "a point field name"),
+            ("modules/retrieval/record_query/engine.py", "<module>"): (1, "a field list the record query reads"),
             ("modules/indexing/page_limit.py", "apply_keep"): (1, "a match condition"),
             ("modules/indexing/page_limit.py", "apply_refuse"): (1, "a tombstone revision, written through the record handler's revision rule with the count cleared"),
             ("modules/indexing/pdf_page_limit_audit.py", "_note"): (1, "a match condition"),
@@ -602,6 +603,7 @@ class TestTheCountRuleOfEveryRevisionWriter:
             ("modules/indexing/record_diagnostics.py", "<module>"): (1, "a field list"),
             ("modules/indexing/record_diagnostics.py", "write_with_revision_rule"): (2, "the rule itself"),
             ("modules/pipeline/parse_now.py", "parse_now_event"): (1, "an event payload"),
+            ("modules/indexing/property_projection_sweep.py", "ArtifactPropertiesReader.__call__"): (1, "a read of the revision the record is on"),
             ("modules/record_metadata/projection.py", "project_properties"): (1, "a read"),
             ("schema/arango/documents.py", "<module>"): (1, "the schema"),
         }
@@ -693,3 +695,24 @@ def _revision_sites(source: str) -> tuple[dict[str, int], set[str]]:
         ):
             rule_users.add(owner(node))
     return {name: len(found) for name, found in sites.items()}, rule_users
+
+
+class TestAStatusWrittenFromAVariableThatQueuesTheRecordSetsTheClockOnEveryStore:
+    """The provider writers that put records in line by a status variable (a Force reindex's clear, a connector's reset, the move out of AUTO_INDEX_OFF,
+    the CAS to QUEUED) take their patch from the rule, so the rule sets the clock the stranded sweep ages a waiting record from."""
+
+    def test_the_four_builders_set_it_for_a_queue_status_and_only_there(self) -> None:
+        from app.modules.indexing.record_diagnostics import (
+            aql_parts,
+            cypher_parts,
+            sql_patch,
+        )
+
+        assert "queuedAtTimestamp" in cypher_parts("n", WriteKind.STATUS_VAR)[1]
+        assert "queuedAtTimestamp" in aql_parts("doc", WriteKind.STATUS_VAR)[1]
+        assert "queuedAtTimestamp" in sql_patch("doc", WriteKind.STATUS_VAR)
+        for kind in (WriteKind.ATTEMPT_START, WriteKind.FAILED):
+            assert "queuedAtTimestamp" not in cypher_parts("n", kind)[1]
+        assert reference({}, WriteKind.STATUS_VAR, 9, status=Q)["queuedAtTimestamp"] == 9
+        assert reference({}, WriteKind.STATUS_VAR, 9, status=NS)["queuedAtTimestamp"] == 9
+        assert "queuedAtTimestamp" not in reference({}, WriteKind.STATUS_VAR, 9, status=IP)

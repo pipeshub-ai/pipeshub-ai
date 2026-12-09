@@ -34,11 +34,13 @@ from app.connectors.sources.localKB.push.service import KbPushService, push_reco
 from app.connectors.sources.localKB.push.spool import Spool
 from app.services.graph_db.push_claim import PushClaim
 from app.services.storage_documents import StorageUploadError
+from tests.integration.kb_org import bound_to_org
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -118,6 +120,13 @@ class FakeConfig:
 
     async def set_config(self, key, value, **_ttl) -> bool:
         self.data[key] = value
+        return True
+
+    async def compare_and_set_config(self, key, expected, new) -> bool:
+        # The connector processor keeps per-connector state by compare-and-set (SourceAccounts).
+        if await self.get_config(key) != expected:
+            return False
+        await self.set_config(key, new)
         return True
 
     async def delete_config(self, key) -> bool:
@@ -204,7 +213,7 @@ async def env(request, monkeypatch, tmp_path) -> AsyncIterator[Env]:
         assert await graph.batch_upsert_nodes(
             [{"_key": user_key, "userId": user_id, "orgId": org_id, "email": f"{user_id}@example.com", "isActive": True}],
             CollectionNames.USERS.value)
-        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
         processor.org_id = org_id
         processor.messaging_producer = MagicMock()
         events: list = []
@@ -218,7 +227,7 @@ async def env(request, monkeypatch, tmp_path) -> AsyncIterator[Env]:
         async def pfk(_kb) -> DataSourceEntitiesProcessor:
             return processor
 
-        kb_service = KnowledgeBaseService(logger, graph, MagicMock(), processor_for_kb=pfk)
+        kb_service = bound_to_org(KnowledgeBaseService(logger, graph, MagicMock(), processor_for_kb=pfk), org_id)
         created = await kb_service.create_knowledge_base(user_id=user_id, org_id=org_id, name=f"push {run}")
         assert created and created.get("success") is not False, created
         kb_id = created["id"]

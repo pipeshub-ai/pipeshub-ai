@@ -66,7 +66,7 @@ export class IdentityWorld {
 
   /** Every organisation row and what hangs off it, gone (the single-organisation lookups are install-wide). */
   async clearOrgs(): Promise<void> {
-    await this.stack.admin((c) => c.query('TRUNCATE identity.orgs, identity.org_auth_config'));
+    await this.stack.admin((c) => c.query('TRUNCATE identity.orgs, identity.org_auth_config CASCADE'));
     this.admins.clear();
   }
 
@@ -115,6 +115,8 @@ export const IDENTITY_SPEC: Spec = {
   loginCandidates: { pre: true },
   oldestOrgId: { pre: true },
   orgCount: { pre: true },
+  nextOrgId: { pre: true },
+  orgsForSessionEnds: { pre: true },
   recordPreOrgActivity: { pre: true },
   find: { org: 1, as: self },
   clearBlock: { org: 1, as: self },
@@ -137,9 +139,9 @@ export const USER_SPEC: Spec = {
   ...first([
     'getLive', 'getForEdit', 'getEmail', 'getAny', 'getAuthSnapshot', 'getRoleSnapshot', 'getLiveFields', 'getByIdOrEmail', 'getOldestId', 'getLiveByEmail',
     'listLiveByIds', 'listNamesByIds', 'listAllLive', 'listSummariesByIds', 'listWithGroups', 'listByEmails', 'listAdminIds', 'listServiceAccounts',
-    'getServiceAccount', 'serviceAccountIdsAmong', 'countActiveAdmins', 'emailTakenByOther', 'hasRemovedAccount', 'create', 'createMany', 'updateProfile', 'markDeleted',
+    'getServiceAccount', 'serviceAccountIdsAmong', 'countActiveAdmins', 'countLive', 'emailTakenByOther', 'hasRemovedAccount', 'create', 'createMany', 'updateProfile', 'markDeleted',
     'restoreByEmails', 'promoteToAdmin', 'setRole', 'lockOrgAdminChanges', 'withAdminLease', 'deleteRemoved', 'listRemovedIdsByEmail', 'setDisabledByEmailDomain',
-    'restoreServiceAccount', 'enableServiceAccount', 'updateServiceAccount',
+    'restoreServiceAccount', 'enableServiceAccount', 'updateServiceAccount', 'listRemovedSincePage',
   ]),
   listDirectory: { org: 0, as: 'anyone' },
   changeEmail: { as: self },
@@ -154,6 +156,7 @@ export const ACTIVITY_SPEC: Spec = {
   recordMany: { maybePre: true },
   latestSessionEnding: { org: 1 },
   latestPasswordChange: { org: 1 },
+  listSessionEndingPage: { org: 0 },
 };
 export const AUTH_CONFIG_SPEC: Spec = {
   ...first(['get', 'getLive', 'allowsPassword', 'removedSignInMethods', 'createDefault', 'replaceSteps']),

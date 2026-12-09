@@ -201,7 +201,7 @@ class TestIndexingCompletionSite:
         orchestrator.logger = MagicMock()
         orchestrator.config_service = None
         orchestrator.graph_provider = MagicMock()
-        orchestrator.graph_provider.batch_update_nodes = AsyncMock(return_value=True)
+        orchestrator.graph_provider.update_node_fields_if = AsyncMock(return_value=True)
 
         record = MagicMock()
         record.id = "rec-1"
@@ -223,7 +223,7 @@ class TestIndexingCompletionSite:
         ):
             await orchestrator._update_indexing_status(ctx)
 
-        orchestrator.graph_provider.batch_update_nodes.assert_awaited_once()
+        orchestrator.graph_provider.update_node_fields_if.assert_awaited_once()
         notify.assert_awaited_once_with(
             connector_name=Connectors.KNOWLEDGE_BASE,
             connector_id="kb-1",

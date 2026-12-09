@@ -4,6 +4,7 @@
  */
 import { expect } from 'chai';
 import { MemoryEntry } from '../../../../src/modules/agent-harness/domain/memory';
+import { tombstoneFor } from '../../../../src/modules/agent-harness/domain/memory-tombstones';
 import {
   MemoryEraser,
   MemoryStore,
@@ -150,6 +151,70 @@ export function describeMemoryStoreContract(
       expect(await store.delete(entry.orgId, entry.memoryId)).to.equal(true);
       expect(await store.get(entry.orgId, entry.memoryId)).to.equal(null);
       expect(await store.delete(entry.orgId, entry.memoryId)).to.equal(false);
+    });
+
+    it('ADR-MEM-03 D4: a tombstone is kept once, read by id within its org, lifted, and never listed', async () => {
+      const deleted = memoryFixture({ scope: 'user', content: 'Is the CTO of PipesHub.' });
+      const tombstone = tombstoneFor(deleted, 5_000)!;
+      await store.bury(tombstone);
+      await store.bury({ ...tombstone, buriedAt: 9_000 });
+      expect(await store.buried(MEMORY_ORG, [tombstone.tombstoneId, 'not-buried'])).to.deep.equal(
+        new Set([tombstone.tombstoneId]),
+      );
+      expect(await store.buried(MEMORY_OTHER_ORG, [tombstone.tombstoneId])).to.deep.equal(new Set());
+      expect(await store.buried(MEMORY_ORG, [])).to.deep.equal(new Set());
+      expect(await store.list(MEMORY_ORG, { limit: 10 })).to.deep.equal([]);
+      await store.unbury(MEMORY_ORG, tombstone.tombstoneId);
+      expect(await store.buried(MEMORY_ORG, [tombstone.tombstoneId])).to.deep.equal(new Set());
+    });
+
+    it('ADR-MEM-04: a tombstone names every memory whose delete buried it; a lift that keeps one of them leaves it', async () => {
+      const first = memoryFixture({ memoryId: 'mem-first', scope: 'user', content: 'Works at Acme.' });
+      const tombstone = tombstoneFor(first, 5_000)!;
+      expect(tombstone.memoryIds).to.deep.equal(['mem-first']);
+      await store.bury(tombstone);
+      // The same fact deleted from another memory too: one tombstone, naming both.
+      await store.bury({ ...tombstone, memoryIds: ['mem-later'], buriedAt: 9_000 });
+      await store.bury({ ...tombstone, memoryIds: ['mem-later'], buriedAt: 9_500 });
+      for (const kept of ['mem-first', 'mem-later']) {
+        await store.unbury(MEMORY_ORG, tombstone.tombstoneId, { buriedBy: kept });
+        expect(await store.buried(MEMORY_ORG, [tombstone.tombstoneId]), kept).to.deep.equal(new Set([tombstone.tombstoneId]));
+      }
+      // Accepting a memory none of those deletes was about lifts it, as a lift with no keep does.
+      await store.unbury(MEMORY_ORG, tombstone.tombstoneId, { buriedBy: 'mem-restated' });
+      expect(await store.buried(MEMORY_ORG, [tombstone.tombstoneId])).to.deep.equal(new Set());
+      // One from before the memories were recorded (none) is lifted by any acceptance.
+      await store.bury({ ...tombstone, memoryIds: [] });
+      await store.unbury(MEMORY_ORG, tombstone.tombstoneId, { buriedBy: 'mem-first' });
+      expect(await store.buried(MEMORY_ORG, [tombstone.tombstoneId])).to.deep.equal(new Set());
+    });
+
+    it('ADR-MEM-03 D4: a tombstone goes with its person, its conversation and its org', async () => {
+      const bury = async (overrides: Partial<MemoryEntry>, orgId = MEMORY_ORG): Promise<string> => {
+        const tombstone = tombstoneFor(memoryFixture({ orgId, content: `fact ${Math.random()}`, ...overrides }), 1)!;
+        await store.bury(tombstone);
+        return tombstone.tombstoneId;
+      };
+      const bobs = await bury({ ownerId: 'bob', scope: 'user' });
+      const inSession = await bury({ ownerId: 'alice', scope: 'session', sessionId: 'ses-erased' });
+      const alices = await bury({ ownerId: 'alice', scope: 'user' });
+      const elsewhere = await bury({ ownerId: 'bob', scope: 'user' }, MEMORY_OTHER_ORG);
+      await store.eraseUser(MEMORY_ORG, 'bob');
+      await store.eraseSession(MEMORY_ORG, 'ses-erased');
+      expect(await store.buried(MEMORY_ORG, [bobs, inSession, alices])).to.deep.equal(new Set([alices]));
+      await store.eraseOrg(MEMORY_ORG);
+      expect(await store.buried(MEMORY_ORG, [alices])).to.deep.equal(new Set());
+      expect(await store.buried(MEMORY_OTHER_ORG, [elsewhere])).to.deep.equal(new Set([elsewhere]));
+    });
+
+    it('MS-5b (ADR-MEM-04): a delete that names the content it read removes it only while it still holds that content', async () => {
+      const entry = memoryFixture({ content: 'Works at Acme.' });
+      await store.propose(entry);
+      expect(await store.delete(entry.orgId, entry.memoryId, { content: 'Works at Beta.' })).to.equal(false);
+      expect(await store.get(entry.orgId, entry.memoryId)).to.not.equal(null);
+      expect(await store.delete(entry.orgId, entry.memoryId, { content: 'Works at Acme.' })).to.equal(true);
+      expect(await store.get(entry.orgId, entry.memoryId)).to.equal(null);
+      expect(await store.delete(entry.orgId, entry.memoryId, { content: 'Works at Acme.' })).to.equal(false);
     });
 
     it('MS-6: session, user and org erasure remove exactly theirs', async () => {

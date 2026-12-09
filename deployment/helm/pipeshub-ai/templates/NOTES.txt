@@ -30,6 +30,18 @@ sha256:<digest of this release, from its image-digests.txt> (and
 config.sandboxDockerImage=pipeshubai/pipeshub-sandbox:<tag>@sha256:<digest>),
 and check the signature first: cosign verify (see the release notes; SEC-D-04).
 {{- end }}
+{{- $appLiveCap := eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "live-probes")) "true" }}
+{{- $appLivePath := include "pipeshub-ai.appLivenessPath" . }}
+{{- if and (hasPrefix "/api/v1/health/live" $appLivePath) (not $appLiveCap) }}
+
+The app liveness probe asks {{ $appLivePath }}, but image.capabilities does not list live-probes: an image
+without that route answers 404 and the pod restarts in a loop. Add live-probes to image.capabilities if the
+image has it, or set healthCheck.livenessProbe.path to /api/v1/health.
+{{- else if and (eq $appLivePath "/api/v1/health") (not $appLiveCap) (not (.Values.healthCheck.livenessProbe.path | default "" | toString | trim)) }}
+
+The app liveness probe asks the deep /api/v1/health, because image.capabilities does not list live-probes.
+Add live-probes to image.capabilities for an image that has it to probe /api/v1/health/live instead.
+{{- end }}
 {{- if not (include "pipeshub-ai.networkPolicyEnabled" .) }}
 
 ⚠️  NETWORK ISOLATION IS OFF (networkPolicy.enabled=false, or unset without hardened). Every pod can reach
@@ -89,6 +101,9 @@ Redis:
 Neo4j:
   Username: {{ .Values.neo4j.auth.username }}
   Password: *** (set via --set neo4j.auth.password)
+  Memory:   the heap, page cache and transaction memory are derived from neo4j.resources.limits.memory
+            ({{ dig "limits" "memory" "unset" (.Values.neo4j.resources | default dict) }}) when the pod starts. The limit is required and must be
+            at least 3977Mi; a smaller one stops the pod with the reason, and a release with no limit is refused.
 
 {{- end }}
 
@@ -257,6 +272,14 @@ pods can run). Set sandbox.capacity.maxTotal to override.
   --set sandbox.dind.enabled=false, or point run_code at it by clearing
   config.dockerHost and setting config.sandboxMode=broker.
 {{- end }}
+{{- end }}
+{{- $delayOverridden := false }}
+{{- range .Values.parsing.extraEnv }}{{- if and (eq .name "PARSING_DRAIN_DELAY_SECONDS") (hasKey . "value") (ne (toString .value) "") }}{{- $delayOverridden = true }}{{- end }}{{- end }}
+{{- if and .Values.parsing.enabled (not $delayOverridden) (eq (toString ((.Values.parsing.drain | default dict).delaySeconds) | replace "<nil>" "") "") (lt (int .Values.parsing.terminationGracePeriodSeconds) 55) }}
+
+  NOTE: parsing.terminationGracePeriodSeconds ({{ .Values.parsing.terminationGracePeriodSeconds }}) is too short for the 10 s stop delay that lets
+  the Service stop routing to a parsing pod before it stops accepting, so the delay was shortened to
+  {{ max 0 (sub (int .Values.parsing.terminationGracePeriodSeconds) 45) }} s. Raise the grace period to 55 s or more for the full delay.
 {{- end }}
 
 For more information, visit: https://pipeshub.com

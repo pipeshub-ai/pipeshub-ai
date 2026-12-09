@@ -23,7 +23,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.api.middlewares.auth import require_scopes
+from app.api.connection_limit import connection_apps
+from app.api.middlewares.auth import connection_limit, require_scopes
 from app.config.constants.service import OAuthScopes
 from app.connectors.api.router import (
     create_connector_instance,
@@ -33,8 +34,9 @@ from app.connectors.api.router import (
     update_connector_instance_name,
 )
 from app.connectors.core.constants import ConnectorRequestKeys as K
-from app.config.constants.arangodb import CollectionNames, ProgressStatus  # noqa: F401
+from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.modules.code_graph.enabled import CODE_GRAPH_ENABLED
+from app.services.graph_db.conditions import NOT_TRUE, Cond
 from app.connectors.core.sync.sync_dispatcher import SyncSpec, get_dispatcher
 from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_repo import store
@@ -44,6 +46,7 @@ from app.connectors.sources.local_repo.connector import (
 )
 from app.core.org_context import MissingOrgContext, SystemContextNotAllowed, current_org_id
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.user_lookup import read_or_503
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -117,6 +120,8 @@ READ = Depends(require_scopes(OAuthScopes.CODE_READ, OAuthScopes.CODE_WRITE))
 REKICK_AFTER_MS = 20_000
 # A commit that is still not synced this long after it was made, with no sync running, is reported as stuck instead of syncing for ever.
 STUCK_AFTER_MS = 120_000
+# At most this many failed files are named in a status; ``indexing.failed`` still counts them all.
+FAILED_FILES_SHOWN = 50
 # shortcut: these locks, and the store's thread locks, serialise work inside one process. They hold because the connectors service runs one
 # worker (app.edition_services.max_connector_workers() == 1); with more, two processes could write one mirror at once, so move the locks
 # to the database (or a file lock on the repository directory) before raising that number.
@@ -294,10 +299,10 @@ def _kick_when_published(org_id: str, repo: store.Repo, loop: asyncio.AbstractEv
     return kick
 
 
-async def _status(request: Request, repo: store.Repo, *, with_limits: bool = False) -> dict[str, Any]:
+async def _status(request: Request, repo: store.Repo, *, with_limits: bool = False, failed_files: bool = False) -> dict[str, Any]:
     """The repository's status. ``commit`` is the state of the build that publishes the pushed files; while one is pending or has failed the
     legacy ``state`` says so (``syncing``, ``failed``), never ``ready`` or ``stuck``, so a client that polls ``state`` keeps polling."""
-    out = await _status_of_sync(request, repo, with_limits=with_limits)
+    out = await _status_of_sync(request, repo, with_limits=with_limits, failed_files=failed_files)
     commit = await asyncio.to_thread(repo.commit_status)
     out["commit"] = commit
     if commit["epoch"] > commit["committedEpoch"]:
@@ -309,7 +314,7 @@ async def _status(request: Request, repo: store.Repo, *, with_limits: bool = Fal
     return out
 
 
-async def _status_of_sync(request: Request, repo: store.Repo, *, with_limits: bool = False) -> dict[str, Any]:
+async def _status_of_sync(request: Request, repo: store.Repo, *, with_limits: bool = False, failed_files: bool = False) -> dict[str, Any]:
     org_id, user_id = _caller(request)
     meta = await asyncio.to_thread(repo.meta)
     file_count = await asyncio.to_thread(repo.file_count)
@@ -351,7 +356,8 @@ async def _status_of_sync(request: Request, repo: store.Repo, *, with_limits: bo
         # Files the sync left out on purpose (a generator's header, say) never get a record: they are not "pushed and not yet visible".
         left_out = meta.get("excludedFiles") or {}
         awaiting = await asyncio.to_thread(lambda: sum(1 for path in repo.iter_paths() if scan.safe_name(path) not in left_out))
-        out.update(await _indexing(request, org_id, user_id, meta["connectorId"], int(meta.get("codeChangedAt", 0)), awaiting))
+        out.update(await _indexing(request, org_id, user_id, meta["connectorId"], int(meta.get("codeChangedAt", 0)), awaiting,
+                                   failed_files=failed_files))
         excluded: dict[str, int] = dict(meta.get("clientExcluded") or {})
         for why in (meta.get("excludedFiles") or {}).values():
             excluded[why] = excluded.get(why, 0) + 1
@@ -360,7 +366,8 @@ async def _status_of_sync(request: Request, repo: store.Repo, *, with_limits: bo
     return out
 
 
-async def _indexing(request: Request, org_id: str, user_id: str, connector_id: str, code_changed_at: int = 0, files_pushed: int = 0) -> dict[str, Any]:
+async def _indexing(request: Request, org_id: str, user_id: str, connector_id: str, code_changed_at: int = 0, files_pushed: int = 0,
+                    *, failed_files: bool = False) -> dict[str, Any]:
     graph = request.app.state.graph_provider
     stats = (await graph.get_connector_stats(org_id, connector_id)).get("data") or {}
     by = (stats.get("stats") or {}).get("indexingStatus") or {}
@@ -390,8 +397,31 @@ async def _indexing(request: Request, org_id: str, user_id: str, connector_id: s
         # Searchable, but never "ready" while a record is FAILED: it is missing from the index.
         state = "partial"
         out["note"] = f"{counts['failed']} file(s) failed to index and cannot be searched; the rest is ready."
+    if failed_files and counts["failed"]:
+        # Only on the one repo's GET: the read is not served by an index on every store, so the list and the PUT answers,
+        # which clients poll, do not pay for it. raise_on_error and read_or_503: an unreadable graph is a 503, never "no
+        # failed files". ``reason`` is the record's stored reason, which some stages fill with the error's own text.
+        rows = await read_or_503(graph.get_documents_paginated(
+            CollectionNames.RECORDS.value, limit=FAILED_FILES_SHOWN, sort_field="externalRecordId", raise_on_error=True,
+            filters={"orgId": org_id, "connectorId": connector_id, "indexingStatus": ProgressStatus.FAILED.value},
+            conditions=[Cond("isDeleted", NOT_TRUE)],  # as indexing.failed: a soft-deleted failure is not counted, so not listed
+            return_fields=["externalRecordId", "reason"]))
+        out["failedFiles"] = [{"path": _repo_path(r.get("externalRecordId")), "reason": r.get("reason")} for r in rows]
     out["state"] = state
     return out
+
+
+def _repo_path(external_id: str | None) -> str | None:
+    """The file's path as the client pushed it: a stored id is ``scan.safe_name``-encoded (``%`` is ``%25``). A name that
+    is not valid UTF-8 cannot come back as JSON text, so it keeps its stored form."""
+    if external_id is None:
+        return None
+    path = scan.decode_name(external_id)
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        return external_id
+    return path
 
 
 async def _graph_status(graph: Any, org_id: str, user_id: str, connector_id: str) -> tuple[str, int | None]:  # noqa: ANN401
@@ -498,9 +528,27 @@ async def commit(request: Request, repo_key: str, body: CommitBody | None = None
     return JSONResponse(status_code=202, content=await _status(request, repo))
 
 
+async def _connectors_in_limit(request: Request) -> frozenset[str] | None:
+    """The connectors a connected app's limit names whole, or None without a limit."""
+    if connection_limit(request.state.user) is None:
+        return None
+    org_id, user_id = _caller(request)
+    whole, _ = await connection_apps(request, request.app.state.graph_provider, org_id, user_id)
+    return whole
+
+
+async def _outside_limit(repo: store.Repo, visible: frozenset[str] | None) -> bool:
+    """Whether a limit hides the repository. Its status counts its whole connector, so only a limit that names that
+    connector whole shows it."""
+    return visible is not None and (await asyncio.to_thread(repo.meta)).get("connectorId") not in visible
+
+
 @router.get("/{repo_key}", dependencies=[READ])
 async def status(request: Request, repo_key: str) -> dict[str, Any]:
-    return await _status(request, _existing(request, repo_key))
+    repo = _existing(request, repo_key)
+    if await _outside_limit(repo, await _connectors_in_limit(request)):
+        raise HTTPException(status_code=404, detail="Repository not found")
+    return await _status(request, repo, failed_files=True)
 
 
 @router.get("", dependencies=[READ])
@@ -513,6 +561,8 @@ async def list_repos(request: Request) -> dict[str, Any]:
             key = (await asyncio.to_thread(lambda d=d: json.loads((d / "repo.json").read_text("utf-8")) if (d / "repo.json").is_file() else {})).get("repoKey")
             if key:
                 keys.append(key)
+    visible = await _connectors_in_limit(request)
+    keys = [k for k in keys if not await _outside_limit(store.Repo(org_id, user_id, k), visible)]
     return {"repos": [await _status(request, store.Repo(org_id, user_id, k)) for k in keys]}
 
 

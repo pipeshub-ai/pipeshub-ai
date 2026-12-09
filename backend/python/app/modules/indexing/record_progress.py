@@ -37,7 +37,7 @@ from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +145,9 @@ class RecordProgress:
         self.finished = False
         self.restarted = False
         self.total = 0
+        # Text blocks packed rather than split one point a sentence or line, by kind ("code", "sentences");
+        # None until the text is chunked.
+        self.packed_blocks: dict[str, int] | None = None
         self.done = 0
         self.new_units = 0
         self._planned_at = 0.0
@@ -250,10 +253,25 @@ class RecordProgress:
         # The live budget, which already carries every admission wait.
         self._cap = when
         self._arm()
-        logger.info(
-            "Record %s: embed plan: %d of %d points exist, %d to embed (stall limit %.0fs)",
-            self.record_id, done, total, max(0, total - done), self.stall_seconds(),
-        )
+        if self.packed_blocks is None:
+            logger.info(
+                "Record %s: embed plan: %d of %d points exist, %d to embed (stall limit %.0fs)",
+                self.record_id, done, total, max(0, total - done), self.stall_seconds(),
+            )
+        else:
+            logger.info(
+                "Record %s: embed plan: %d of %d points exist, %d to embed (stall limit %.0fs, blocks packed: %s)",
+                self.record_id, done, total, max(0, total - done), self.stall_seconds(), self._packed_text(),
+            )
+
+    def note_packed(self, packed: Mapping[str, int]) -> None:
+        """The text was chunked: this many blocks were packed, by kind. Logged now if the plan was logged before."""
+        self.packed_blocks = dict(packed)
+        if self.planned:
+            logger.info("Record %s: embed plan: blocks packed: %s", self.record_id, self._packed_text())
+
+    def _packed_text(self) -> str:
+        return ", ".join(f"{kind} {n}" for kind, n in sorted((self.packed_blocks or {}).items()) if n) or "none"
 
     def beat(self, points: int = 0) -> None:
         """A batch became durable."""

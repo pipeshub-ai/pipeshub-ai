@@ -1,4 +1,5 @@
 import { MemoryEntry } from '../../../../modules/agent-harness/domain/memory';
+import type { MemoryTombstone } from '../../../../modules/agent-harness/domain/memory-tombstones';
 import {
   MemoryChange,
   MemoryEraser,
@@ -140,14 +141,27 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
     );
   }
 
-  delete(orgId: string, memoryId: string): Promise<boolean> {
+  delete(
+    orgId: string,
+    memoryId: string,
+    expected?: { content: string },
+  ): Promise<boolean> {
     return orgOrJobsUnit(
       undefined,
       orgId,
       REASON,
       { write: true },
       async (k) => {
-        const gone = await this.erase(k, orgId, 'memory_id = $2', memoryId);
+        const gone =
+          expected === undefined
+            ? await this.erase(k, orgId, 'memory_id = $2', memoryId)
+            : await this.erase(
+                k,
+                orgId,
+                "memory_id = $2 AND doc->>'content' = $3",
+                memoryId,
+                expected.content,
+              );
         if (gone.length !== 1) return false;
         await this.eraseSuperseded(k, orgId, gone);
         return true;
@@ -155,12 +169,88 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
     );
   }
 
+  bury(tombstone: MemoryTombstone): Promise<void> {
+    return orgOrJobsUnit(
+      undefined,
+      tombstone.orgId,
+      REASON,
+      { write: true },
+      async (k) => {
+        await k.query(
+          `/* pipeshub:harness.memory_tombstones_bury */ INSERT INTO harness.memory_tombstones
+            (org_id, tombstone_id, owner_id, scope, session_id, buried_at, region, memory_ids)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text[])
+          ON CONFLICT (org_id, tombstone_id) DO UPDATE SET memory_ids = ARRAY(
+            SELECT DISTINCT unnest(harness.memory_tombstones.memory_ids || EXCLUDED.memory_ids))`,
+          [
+            tombstone.orgId,
+            tombstone.tombstoneId,
+            tombstone.ownerId,
+            tombstone.scope,
+            tombstone.sessionId,
+            tombstone.buriedAt,
+            rowRegion(),
+            tombstone.memoryIds,
+          ],
+        );
+      },
+    );
+  }
+
+  buried(orgId: string, tombstoneIds: readonly string[]): Promise<Set<string>> {
+    if (tombstoneIds.length === 0) return Promise.resolve(new Set());
+    return orgOrJobsUnit(
+      undefined,
+      orgId,
+      REASON,
+      { write: false },
+      async (k) => {
+        const { rows } = await k.query<{ tombstone_id: string }>(
+          `/* pipeshub:harness.memory_tombstones_buried */ SELECT tombstone_id FROM harness.memory_tombstones
+            WHERE org_id = $1 AND tombstone_id = ANY($2::text[])`,
+          [orgId, [...tombstoneIds]],
+        );
+        return new Set(rows.map((row) => row.tombstone_id));
+      },
+    );
+  }
+
+  unbury(
+    orgId: string,
+    tombstoneId: string,
+    keep?: { buriedBy: string },
+  ): Promise<void> {
+    return orgOrJobsUnit(
+      undefined,
+      orgId,
+      REASON,
+      { write: true },
+      async (k) => {
+        await k.query(
+          `/* pipeshub:harness.memory_tombstones_unbury */ DELETE FROM harness.memory_tombstones
+            WHERE org_id = $1 AND tombstone_id = $2 AND ($3::text IS NULL OR NOT ($3::text = ANY (memory_ids)))`,
+          [orgId, tombstoneId, keep?.buriedBy ?? null],
+        );
+      },
+    );
+  }
+
   eraseSession(orgId: string, sessionId: string): Promise<number> {
-    return this.eraseWithHistory(orgId, 'session_id = $2', sessionId);
+    return this.eraseWithHistory(
+      orgId,
+      'session_id = $2',
+      sessionId,
+      'session_id = $2',
+    );
   }
 
   eraseUser(orgId: string, userId: string): Promise<number> {
-    return this.eraseWithHistory(orgId, 'owner_id = $2', userId);
+    return this.eraseWithHistory(
+      orgId,
+      'owner_id = $2',
+      userId,
+      'owner_id = $2',
+    );
   }
 
   pendingRuns(before: number, limit: number): Promise<PendingRun[]> {
@@ -182,6 +272,10 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
       REASON,
       { write: true },
       async (k) => {
+        await k.query(
+          `/* pipeshub:harness.memory_tombstones_erase_org */ DELETE FROM harness.memory_tombstones WHERE org_id = $1`,
+          [orgId],
+        );
         const { rowCount } = await k.query(
           `/* pipeshub:harness.memories_erase_org */ DELETE FROM harness.memories WHERE org_id = $1`,
           [orgId],
@@ -208,10 +302,12 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
     );
   }
 
+  /** `tombstones`: the same predicate over `harness.memory_tombstones`, erased in the same unit (ADR-MEM-03 D4). */
   private eraseWithHistory(
     orgId: string,
     predicate: string,
     value: string,
+    tombstones: string,
   ): Promise<number> {
     return orgOrJobsUnit(
       undefined,
@@ -219,6 +315,11 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
       REASON,
       { write: true },
       async (k) => {
+        await k.query(
+          `/* pipeshub:harness.memory_tombstones_erase */ DELETE FROM harness.memory_tombstones
+            WHERE org_id = $1 AND ${tombstones}`,
+          [orgId, value],
+        );
         const gone = await this.erase(k, orgId, predicate, value);
         if (gone.length === 0) return 0;
         return gone.length + (await this.eraseSuperseded(k, orgId, gone));
@@ -231,12 +332,12 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
     k: PgKernelTx,
     orgId: string,
     predicate: string,
-    value: string,
+    ...values: string[]
   ): Promise<string[]> {
     const { rows } = await k.query<{ memory_id: string }>(
       `/* pipeshub:harness.memories_erase */ DELETE FROM harness.memories WHERE org_id = $1 AND ${predicate}
         RETURNING memory_id`,
-      [orgId, value],
+      [orgId, ...values],
     );
     return rows.map((row) => row.memory_id);
   }

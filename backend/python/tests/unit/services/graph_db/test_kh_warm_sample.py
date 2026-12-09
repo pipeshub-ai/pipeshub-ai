@@ -82,7 +82,7 @@ async def test_the_candidates_are_real_users_and_places_a_browse_lists() -> None
     # A source's synced accounts are org members marked inactive, and never sign in.
     assert "coalesce(u.isActive, true)" in query and "(u)-[:BELONGS_TO]->(:Organization {id: a.orgId})" in query
     # Only hierarchy edges make a browse place; a group that carries access only is never one.
-    assert query.count("relationshipType = 'PARENT_CHILD'") == 2 and "NOT coalesce(g.accessOnly, false)" in query
+    assert query.count("relationshipType = 'PARENT_CHILD'") == 3 and "NOT coalesce(g.accessOnly, false)" in query
     # The browse's navigation rule, as the browse spells it: no hiding group holds either node or lies above it.
     for node, tag in (("g", "g"), ("r", "r")):
         assert Neo4jProvider._kh_v3_hidden_above(node, tag) in query
@@ -91,6 +91,30 @@ async def test_the_candidates_are_real_users_and_places_a_browse_lists() -> None
     assert query.index("size(users) > 0 AND size(places) > 0") < query.index("LIMIT $apps")
     assert params == {"apps": Neo4jProvider._KH_WARM_APPS, "users": Neo4jProvider._KH_WARM_USERS,
                       "places": Neo4jProvider._KH_WARM_PLACES}
+
+
+@pytest.mark.asyncio
+async def test_a_collection_is_sampled_by_a_record_under_the_app() -> None:
+    """A collection has no record groups: its places are records directly under the App, so a stack that holds only
+    collections still gets its browses warmed (else every first click plans its statements, seconds each)."""
+    p, asked = _provider([_row("kb", ["u1"], [(None, "f1"), (None, "f2")])], {"u1": {"f2"}})
+    assert await p.get_knowledge_hub_warm_samples() == [
+        {"userId": "uid-u1", "orgId": "org-1", "appId": "kb", "groupId": None, "recordId": "f2"}]
+    assert asked == [("u1", {"f1", "f2"})]                  # no group to ask about
+
+
+@pytest.mark.asyncio
+async def test_collections_are_candidates_after_connector_apps() -> None:
+    p, _ = _provider([], {})
+    await p.get_knowledge_hub_warm_samples()
+    (query, _params), = p._statements  # type: ignore[attr-defined]
+    assert "<> 'KB'" not in query.split("CALL", 1)[0]       # collections are no longer left out
+    # A collection's place is a record under the App, with the same navigation rule as any record.
+    assert "(a)-[e0:NODE_RELATION]->(r:Record)" in query and "e0.relationshipType = 'PARENT_CHILD'" in query
+    assert Neo4jProvider._kh_v3_hidden_above("r", "c") in query
+    assert Neo4jProvider._kh_v3_in_hidden_group("r", "cm") in query
+    # A connector App's sample warms the group browse too, so it comes first.
+    assert "ORDER BY coalesce(a.type, '') = 'KB', appId" in query
 
 
 @pytest.mark.asyncio

@@ -129,6 +129,8 @@ citationSchema.index({ content: 'text' });
 // Create index on common metadata fields for efficient querying
 citationSchema.index({ 'metadata.recordId': 1 });
 citationSchema.index({ 'metadata.recordName': 1 });
+// The org erase removes an organisation's citations by it.
+citationSchema.index({ 'metadata.orgId': 1 });
 
 citationSchema.statics.createFromAIResponse = async function (
   aiCitation,

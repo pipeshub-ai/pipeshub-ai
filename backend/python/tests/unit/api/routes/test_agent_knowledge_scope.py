@@ -52,7 +52,7 @@ def _services(
     graph.get_selection_nodes = AsyncMock(return_value=selection_nodes or {"groups": [], "records": []})
     graph.check_agent_permission = AsyncMock(return_value={"can_edit": False, "role": "viewer"})
 
-    async def _get_document(key: str, collection: str) -> dict | None:
+    async def _get_document(key: str, collection: str, *_a: object, **_k: object) -> dict | None:
         if collection == "users":
             return {"_key": "creator-key", "userId": "creator", "orgId": ORG, "email": "c@x.com"}
         return None
@@ -69,7 +69,7 @@ def _services(
     graph.get_user_by_user_id = AsyncMock(side_effect=lambda user_id, **_: users.get(user_id))
     graph.get_user_connector_instances = AsyncMock(return_value=[{"_key": "jira-1", "scope": "team"}])
 
-    async def _role(kb_id: str, user: str) -> str | None:
+    async def _role(kb_id: str, user: str, **_: object) -> str | None:
         return (roles or {}).get((kb_id, user))
 
     graph.get_user_kb_permission = AsyncMock(side_effect=_role)
@@ -135,6 +135,7 @@ def _agent(*, service_account: bool) -> dict:
         "toolsets": [],
         "models": [],
         "createdBy": "creator-key",
+        "orgId": ORG,
         "isServiceAccount": service_account,
         **({"serviceAccountUserId": "svc"} if service_account else {}),
     }
@@ -251,7 +252,7 @@ class TestSourceLimitedToSomeNodes:
         assert filters["strictScope"] is True and filters["selectionApps"] == ["jira-1"]
         # The source stays enabled for the tools that work per app.
         assert [k["connectorId"] for k in query_info["knowledge"]] == ["jira-1", "kb-1"]
-        # Resolved as the identity the search runs as.
+        # Resolved as the identity knowledge is read as: a service agent's bound account, else the person.
         searcher = "svc-key" if service_account else "caller-key"
         assert graphs[0].check_access.await_args.args[0] == searcher
 

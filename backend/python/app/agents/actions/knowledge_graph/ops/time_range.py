@@ -21,6 +21,7 @@ import re
 from datetime import MINYEAR, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
+from app.agents.actions.knowledge_graph.ops import INVALID_CALL
 from app.utils.time_conversion import resolve_zone
 
 if TYPE_CHECKING:
@@ -60,7 +61,7 @@ _TIME_RANGE_KEYS = {
 
 
 def _error(message: str) -> str:
-    return json.dumps({"status": "error", "message": message})
+    return json.dumps({"status": "error", "message": message, "error_code": INVALID_CALL})
 
 
 def _calendar_date(value: str, *, is_upper_bound: bool) -> datetime | None:

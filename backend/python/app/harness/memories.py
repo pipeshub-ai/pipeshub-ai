@@ -10,6 +10,7 @@ its attempt token. Content never reaches a log line.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, cast
+from urllib.parse import quote
 
 from app.harness.contracts.generated.pipeshub.event_catalog import EVENT_MODELS
 from app.harness.journal_node.client import error_code
@@ -19,6 +20,7 @@ from harness_core.memories.recall import MEMORY_SLOT
 from harness_core.memories.types import (
     MEMORY_KINDS,
     MEMORY_SCOPES,
+    ForgetApproval,
     MemoryProposal,
     MemoryRefused,
     MemoryUnavailable,
@@ -33,10 +35,16 @@ if TYPE_CHECKING:
     from pydantic import BaseModel, JsonValue
 
     from app.harness.journal_node.client import AttemptRoute
+    from harness_core.memories.types import MemoryScope
 
 LOGGER = "app.harness.memories"
 RECALLED_EVENT = "x.pipeshub.memory.recalled"
 _PATH = "/memories"
+
+
+def _segment(memory_id: str) -> str:
+    """The model names the id: one path segment, every character encoded, so no id reaches another route."""
+    return quote(memory_id, safe="")
 
 
 def _proposed(item: Mapping[str, JsonValue]) -> RecalledMemory:
@@ -79,6 +87,21 @@ class NodeMemorySource:
             self._log.warning("memory.unavailable", reason=MemoryUnavailable.reason_code, operation="memory.recall")
             raise MemoryUnavailable("invalid recall answer from Node") from exc
 
+    async def search(self, query: str) -> Sequence[RecalledMemory]:
+        response = await self._call(
+            lambda: self._route.get(f"{_PATH}/search", params={"q": query}, operation="memory.search")
+        )
+        if response.status_code == 503:
+            raise MemoryUnavailable("memory search is not available here")
+        if response.status_code != 200:
+            raise self._refusal(response, "memory.search")
+        try:
+            items = cast("list[dict[str, JsonValue]]", response.json()["memories"])
+            return [_recalled(item) for item in items]
+        except (KeyError, TypeError, ValueError) as exc:
+            self._log.warning("memory.unavailable", reason=MemoryUnavailable.reason_code, operation="memory.search")
+            raise MemoryUnavailable("invalid search answer from Node") from exc
+
     async def turn_proposals(self) -> Sequence[RecalledMemory]:
         response = await self._call(lambda: self._route.get(_PATH, operation="memory.turn_proposals"))
         if response.status_code != 200:
@@ -111,6 +134,42 @@ class NodeMemorySource:
             replaces=proposal.replaces,
         )
         return proposed
+
+    async def forgettable(self, memory_id: str) -> MemoryScope:
+        response = await self._call(
+            lambda: self._route.get(f"{_PATH}/{_segment(memory_id)}/forgettable", operation="memory.forgettable")
+        )
+        if response.status_code == 503:
+            raise MemoryUnavailable("forgetting is not available here")
+        if response.status_code != 200:
+            raise self._refusal(response, "memory.forgettable")
+        try:
+            scope = response.json()["scope"]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise MemoryUnavailable("invalid forgettable answer from Node") from exc
+        if scope not in ("user", "session"):
+            raise MemoryUnavailable("invalid forgettable answer from Node")
+        return cast("MemoryScope", scope)
+
+    async def forget_approved(self, memory_id: str, approval: ForgetApproval) -> bool:
+        body: dict[str, JsonValue] = {
+            "interactionId": approval.interaction_id,
+            "callArgsDigest": approval.call_args_digest,
+            **({"calledAs": approval.called_as} if approval.called_as else {}),
+        }
+        response = await self._call(
+            lambda: self._route.post(f"{_PATH}/{_segment(memory_id)}/forget", body=body, operation="memory.forget")
+        )
+        if response.status_code == 503:
+            raise MemoryUnavailable("forgetting is not available here")
+        if response.status_code != 200:
+            raise self._refusal(response, "memory.forget")
+        try:
+            forgotten = bool(response.json()["forgotten"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise MemoryUnavailable("invalid forget answer from Node") from exc
+        self._log.info("memory.forgotten", memoryId=memory_id, forgotten=forgotten)
+        return forgotten
 
     async def _call(self, send: Callable[[], Awaitable[httpx.Response]]) -> httpx.Response:
         try:

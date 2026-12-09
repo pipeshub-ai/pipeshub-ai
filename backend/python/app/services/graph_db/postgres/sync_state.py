@@ -200,7 +200,8 @@ class SyncStateMixin(PgBase):
         updated; -1 on a failure; 0 when the reference record has no md5 or org, or its enrichment has not ended."""
         org = current_org_id()
         try:
-            ref = await self._one("/* pipeshub:graph.queued_duplicates_ref */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = $2", org, record_id, transaction=transaction)
+            ref = await self._one("/* pipeshub:graph.queued_duplicates_ref */ SELECT doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = $2"
+                                  " AND coalesce(n.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb", org, record_id, transaction=transaction)
             if not ref or not ref.get("md5Checksum") or not ref.get(_ORG_FIELD):
                 return 0      # a record without a checksum has nothing waiting on it; one without an org matches no one (fails closed, as dedup does)
             extraction_status = promoted_duplicate_extraction_status(new_indexing_status, _arango(ref, "records"))
@@ -210,7 +211,7 @@ class SyncStateMixin(PgBase):
                   n.doc->>'recordName' AS record_name, n.doc->>'recordType' AS record_type, f.doc->>'extension' AS extension
                 FROM graph.nodes n LEFT JOIN graph.nodes f ON f.org_id = n.org_id AND f.coll = 'files' AND f.id = n.id
                 WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'md5Checksum' = $2 AND n.id <> $3 AND n.doc->>'indexingStatus' = 'QUEUED'
-                  AND n.doc->>'orgId' = $4 AND coalesce((n.doc->>'isDeleted')::boolean, false) = false
+                  AND n.doc->>'orgId' = $4 AND coalesce(n.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb
                   AND n.doc->>'refreshIntentId' IS NULL
                   AND ($5::jsonb IS NULL OR n.doc->'sizeInBytes' = $5::jsonb) ORDER BY n.id""",
                                                   org, ref["md5Checksum"], record_id, ref[_ORG_FIELD],

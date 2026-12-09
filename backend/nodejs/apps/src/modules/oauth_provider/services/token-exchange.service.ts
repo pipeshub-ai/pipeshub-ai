@@ -1,6 +1,11 @@
 import { injectable, inject } from 'inversify';
 import { Logger } from '../../../libs/services/logger.service';
 import { TokenExchangeError } from '../../../libs/errors/oauth.errors';
+import { getOrgRepository } from '../../../libs/repositories/org';
+import {
+  makeOrgContext,
+  runWithOrgContext,
+} from '../../../libs/context/orgContext';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { getOAuthAppRepository } from '../../../libs/repositories/oauth-app';
 import { isValidId } from '../../../libs/repositories/ids';
@@ -13,6 +18,7 @@ import {
 } from '../constants/constants';
 import { TokenResponse } from '../types/oauth.types';
 import { withoutRetiredScopes } from '../config/scopes.config';
+import { oauthPrincipalKind } from '../utils/principal-kind';
 
 /**
  * How long a delegated token lives.
@@ -253,24 +259,23 @@ export class TokenExchangeService {
       );
     }
 
-    // Only a service token may be exchanged. A personal access token must not
-    // be, because a PAT already speaks as its owner and exchanging one would
-    // let any employee act as a colleague.
-    if (!payload.client_id.startsWith(SERVICE_TOKEN_APP_CLIENT_ID_PREFIX)) {
+    // Only a service account's own token may be exchanged, read the same way
+    // every service reads who is behind a token (principal-kind.ts).
+    //
+    // Not a personal access token, because a PAT already speaks as its owner
+    // and exchanging one would let any employee act as a colleague. And not a
+    // token that is itself delegated: it is minted against this same client,
+    // and without this a service account allowed to act as one person could
+    // hop from there to anyone that person's own delegations reached.
+    if (oauthPrincipalKind(payload) !== 'service_account') {
+      const delegated =
+        payload.act !== undefined &&
+        payload.client_id.startsWith(SERVICE_TOKEN_APP_CLIENT_ID_PREFIX);
       throw new TokenExchangeError(
         'invalid_grant',
-        'Only a service token can be exchanged.',
-      );
-    }
-
-    // And not a token that is itself delegated. A delegated token is minted
-    // against this same client, so the check above does not separate them;
-    // without this, a service account allowed to act as one person could hop
-    // from there to anyone that person's own delegations reached.
-    if (payload.act !== undefined) {
-      throw new TokenExchangeError(
-        'invalid_grant',
-        'A delegated token cannot be exchanged again.',
+        delegated
+          ? 'A delegated token cannot be exchanged again.'
+          : 'Only a service token can be exchanged.',
       );
     }
 
@@ -288,6 +293,24 @@ export class TokenExchangeService {
       throw new TokenExchangeError(
         'invalid_grant',
         'Only a service token can be exchanged.',
+      );
+    }
+
+    // The subject token must name an organisation that still exists: a removed organisation's service account would
+    // otherwise be handed a delegated token (any use of it is refused, but it should not be minted).
+    const orgLive = await runWithOrgContext(
+      makeOrgContext({
+        orgId: payload.orgId,
+        userId: null,
+        kind: 'service',
+        source: 'oauth',
+      }),
+      () => getOrgRepository().isActive(payload.orgId),
+    );
+    if (!orgLive) {
+      throw new TokenExchangeError(
+        'invalid_grant',
+        'The subject token is not valid.',
       );
     }
 

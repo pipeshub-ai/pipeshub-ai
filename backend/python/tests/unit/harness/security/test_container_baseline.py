@@ -33,6 +33,8 @@ SHIPPED = ("docker-compose.yml", "docker-compose.monitoring.yml", "docker-compos
            "docker-compose.egress-tunnels.yml", "docker-compose.secret-key-file.yml",
            # Main's opt-in PostgreSQL document store (#5274): install.sh runs it from PIPESHUB_COMPOSE_OVERRIDES.
            "docker-compose.postgres-docstore.yml",
+           # The graph on PostgreSQL, layered after the document store: install.sh runs it from PIPESHUB_COMPOSE_OVERRIDES.
+           "docker-compose.postgres-graph.yml",
            # Main's parsing split (PIPESHUB_ROLE=parsing): an operator layers it on an install, as the indexing docs say.
            "docker-compose.parsing.yml",
            # Main's PostgreSQL-only install (#5769) and its backups (#5837): install.sh runs them from
@@ -145,6 +147,14 @@ def _cap_set(svc: dict[str, Any]) -> set[str]:
     return {str(c).upper().removeprefix("CAP_") for c in svc.get("cap_add") or []}
 
 
+def _entrypoint_is_init(svc: dict[str, Any]) -> bool:
+    """The service names an init itself as its entrypoint (``["tini", "-g", "--", wrapper, ...]``): PID 1 is that init, as
+    the image's own entrypoint would have made it, and it runs as the service's user."""
+    entrypoint = svc.get("entrypoint")
+    words = entrypoint.split() if isinstance(entrypoint, str) else list(entrypoint or [])
+    return bool(words) and Path(str(words[0])).name in INIT_BINARIES
+
+
 def stop_signal_gaps(svc: dict[str, Any]) -> list[str]:
     """Whether ``docker stop`` reaches the server (R43SOCK-FU-3, ADR-OPS-02 Amendment R44-STOP).
 
@@ -154,7 +164,8 @@ def stop_signal_gaps(svc: dict[str, Any]) -> list[str]:
     with no drain and no clean shutdown. KILL is held for nothing else."""
     caps = _cap_set(svc)
     entrypoint_kept = "entrypoint" not in svc
-    init = svc.get("init") is True or (entrypoint_kept and _image_repo(_image_ref(svc)) in IMAGE_INITS)
+    init = (svc.get("init") is True or (entrypoint_kept and _image_repo(_image_ref(svc)) in IMAGE_INITS)
+            or _entrypoint_is_init(svc))
     root_init = init and is_root(svc.get("user"))
     if root_init and "SETUID" in caps and "KILL" not in caps:
         return ["its init stays root and cannot signal the user the service drops to (add KILL)"]
@@ -480,6 +491,12 @@ INTEGRATION_FILES = ("integration/docker-compose.integration.arango.yml", "integ
                      "integration/docker-compose.integration.sharepoint-sim.yml",
                      "integration/docker-compose.integration.vector-db.yml",
                      "integration/docker-compose.integration.zammad-sim.yml",
+                     "integration/docker-compose.integration.drupal-wiki-sim.yml",
+                     "integration/docker-compose.integration.github-teams-sim.yml",
+                     "integration/docker-compose.integration.gitlab-sim.yml",
+                     "integration/docker-compose.integration.linear-sim.yml",
+                     "integration/docker-compose.integration.zoom-sim.yml",
+                     "integration/docker-compose.integration.zendesk-sim.yml",
                      # Main's cost-class benchmark stack, started only by integration-tests/perf.
                      "integration/docker-compose.bench.yml")
 # Compose files one directory down: the beta and hot-reload layouts, the test-only overlays the shell suites
@@ -705,6 +722,19 @@ def test_the_stop_signal_rule_sees_each_shape() -> None:
     neo4j = {"image": "neo4j:5.26.0@sha256:ab", "cap_add": ["SETUID", "SETGID"]}
     assert "add KILL" in stop_signal_gaps(neo4j)[0]
     assert stop_signal_gaps({**neo4j, "entrypoint": ["/startup/docker-entrypoint.sh"]}) == []
+    # A service that names the init itself (the Neo4j memory wrapper runs under `tini -g`, as the image's entrypoint does) is
+    # judged as one that has an init: it needs KILL, and may hold it.
+    wrapped = ["tini", "-g", "--", "/pipeshub/memory-entrypoint.sh"]
+    killer = {**neo4j, "cap_add": ["SETUID", "SETGID", "KILL"]}
+    assert stop_signal_gaps({**killer, "entrypoint": wrapped}) == []
+    assert stop_signal_gaps({**killer, "entrypoint": "/usr/bin/tini -g -- /w.sh"}) == []
+    assert "add KILL" in stop_signal_gaps({**neo4j, "entrypoint": wrapped})[0]
+    assert "KILL without" in stop_signal_gaps({**killer, "entrypoint": wrapped, "user": "1000:1000"})[0]
+    assert "KILL without" in stop_signal_gaps({**killer, "entrypoint": ["/pipeshub/memory-entrypoint.sh"]})[0]  # no init at all
+    # An empty entrypoint (`entrypoint: ""` / `[]` / null) names no init and must not crash the checker (it raised IndexError).
+    for empty in ("", "   ", [], None):
+        assert "add KILL" not in " ".join(stop_signal_gaps({**neo4j, "entrypoint": empty, "cap_add": ["SETUID", "SETGID"]}))
+        assert "KILL without" in stop_signal_gaps({**killer, "entrypoint": empty, "image": "redis:7"})[0]
     # No hop to another user: same uid as the init (or no SETUID, so no drop), and no KILL is needed or allowed.
     assert stop_signal_gaps({**app, "user": "1000:1000", "cap_add": []}) == []
     assert stop_signal_gaps({"image": "redis:7", "cap_add": ["SETUID", "SETGID"]}) == []
@@ -713,10 +743,20 @@ def test_the_stop_signal_rule_sees_each_shape() -> None:
     assert "KILL without" in stop_signal_gaps({**app, "init": False})[0]
 
 
+_WRAPPER_LAST_LINE = re.compile(r'(\[ "\$\$#" -eq 0 \] \|\| )?exec "\$\$@"')
+
+
 def _runs_under_a_wrapper_that_execs(given: object, command: list[str]) -> bool:
-    """A ``bash -c SCRIPT NAME CMD...`` whose script ends by exec'ing its arguments runs CMD as the same process."""
-    return (isinstance(given, list) and given[:2] == ["bash", "-c"] and given[4:] == command
-            and given[2].rstrip().endswith('exec "$$@"'))
+    """A ``bash -c SCRIPT NAME CMD...`` whose script ends by exec'ing its arguments runs CMD as the same process.
+
+    The last line must be that exec and nothing else, so a commented one (``# exec "$$@"``) or one after a comment
+    on the same line does not pass for it.
+    """
+    if not (isinstance(given, list) and given[:2] == ["bash", "-c"] and given[4:] == command
+            and isinstance(given[2], str)):
+        return False
+    lines = [line.strip() for line in given[2].splitlines() if line.strip()]
+    return bool(lines) and _WRAPPER_LAST_LINE.fullmatch(lines[-1]) is not None
 
 
 def _early_exit_gaps(services: dict[str, dict[str, Any]]) -> dict[str, str]:
@@ -736,6 +776,10 @@ def test_no_shipped_service_runs_a_command_that_exits_before_its_server() -> Non
     assert _early_exit_gaps({"qdrant": {"image": "qdrant/qdrant:v1.20.2", "init": True, "command": wrapped}}) == {}
     assert _early_exit_gaps({"qdrant": {"image": "qdrant/qdrant:v1.20.2", "init": True,
                                         "command": [*wrapped[:4], "./entrypoint.sh"]}}) != {}
+    for script in ['check\n# exec "$$@"\n', 'check\n./entrypoint.sh # exec "$$@"\n', 'exec "$$@"\ncheck\n', ""]:
+        not_wrapped = ["bash", "-c", script, "guard", "./qdrant"]
+        assert _early_exit_gaps({"qdrant": {"image": "qdrant/qdrant:v1.20.2", "init": True,
+                                            "command": not_wrapped}}) != {}, script
 
 
 def _local_image(ref: str) -> dict[str, Any] | None:
@@ -807,3 +851,41 @@ def test_the_base_files_capabilities_let_the_init_stop_the_service(service: str)
     assert (code, "forwarding signal" in logs) == (0, False), logs
     code, logs = _stop_exit(caps - {"KILL"})
     assert code == 1 and "Unexpected error when forwarding signal" in logs, logs
+
+
+MODEL_SERVER = REPO / "deployment" / "model-server" / "docker-compose.yml"
+
+
+def _llama_services() -> dict[str, dict[str, Any]]:
+    services = {f"model-server/{name}": svc for name, svc in _services(MODEL_SERVER).items()}
+    services["local-llm"] = _services(COMPOSE_DIR / "docker-compose.yml")["local-llm"]
+    return services
+
+
+@pytest.mark.parametrize("name", ["local-llm", "model-server/llama-cpu", "model-server/llama-gpu"])
+def test_the_model_server_adds_back_no_capability_and_asks_for_no_priority(name: str) -> None:
+    """The server runs as its own non-root user, which holds no capability: every one stays dropped, and it asks for
+    no process priority it could not raise."""
+    svc = _llama_services()[name]
+    assert [str(c).upper() for c in svc.get("cap_drop") or []] == ["ALL"]
+    assert _cap_set(svc) == set()
+    command = " ".join(str(arg) for arg in svc.get("command") or [])
+    assert "--prio" not in command
+
+
+@pytest.mark.parametrize("name", ["local-llm", "model-server/llama-cpu", "model-server/llama-gpu"])
+def test_the_model_servers_weights_stay_in_memory(name: str) -> None:
+    """Every token reads all the weights, so one page of them on swap stalls the answer (0.2 tokens/s). They load
+    into anonymous memory (-lm none), and the server gets no swap: memory + swap equals its memory limit."""
+    svc = _llama_services()[name]
+    command = " ".join(str(arg) for arg in svc.get("command") or [])
+    assert "-lm none" in command
+    assert svc.get("memswap_limit") is not None
+    assert str(svc["memswap_limit"]) == str(_limits(svc)["memory"])
+
+
+def test_on_one_box_the_local_model_server_outweighs_the_other_services() -> None:
+    """The same-host server keeps chat ahead with a CPU weight; the standalone package, alone on its machine, has none."""
+    services = _llama_services()
+    assert services["local-llm"].get("cpu_shares") == 4096
+    assert all("cpu_shares" not in svc for name, svc in services.items() if name.startswith("model-server/"))

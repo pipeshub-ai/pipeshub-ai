@@ -84,3 +84,128 @@ def test_rn6_every_executor_names_an_engine_and_a_wire_the_scripted_model_serves
     assert set(mcp_rows.EXECUTORS) == {"loop", "opencode", "codex", "claude_code"}
     assert mcp_rows.EXECUTORS["loop"][0] == "none"
     assert set(mcp_rows.ENGINE_IMAGES) == set(mcp_rows.EXECUTORS) - {"loop"}
+
+
+
+class _Answer:
+    def __init__(self, status: int, body: object) -> None:
+        self.status, self.body = status, body
+
+
+class _ToolsApi:
+    """The routes ``McpAdmin.usable`` reads, as a build with or without an edition's MCP tool approval answers them."""
+
+    def __init__(self, *, approves: bool, tools: list[dict[str, str]], cold: list[int] | None = None) -> None:
+        self.approves = approves
+        self.tools = tools
+        self.cold = list(cold or [])
+        self.manifest_status: int | None = None
+        self.calls: list[tuple[str, str]] = []
+
+    def request(self, method: str, path: str, body: object = None) -> _Answer:
+        self.calls.append((method, path))
+        if path.startswith("/api/v1/mcp-servers/my-mcp-servers"):
+            return _Answer(200, {"instances": [], "mcpHub": True, "mcpToolApproval": self.approves})
+        if path.endswith("/manifest") and method == "GET" and self.cold:
+            return _Answer(self.cold.pop(0), "<html>502 Bad Gateway</html>")
+        if path.endswith("/manifest"):
+            if not self.approves:
+                # What the server answers for an unknown GET under /api since #7471 (the route is absent here).
+                return _Answer(404, {"error": {"code": "NOT_FOUND", "message": f"Cannot GET {path}"}})
+            if method == "GET" and self.manifest_status:
+                return _Answer(self.manifest_status, {"error": {"code": "NOT_FOUND", "message": "instance not found"}})
+            if method == "GET":
+                listed = [{"name": t["name"], "digest": "d", "exportedName": t["namespacedName"]} for t in self.tools]
+                return _Answer(200, {"tools": listed, "approved": None})
+            return _Answer(200, {"approved": {"approvedBy": "admin-1"}})
+        if path.endswith("/tools"):
+            return _Answer(200, {"tools": self.tools})
+        return _Answer(404, {})
+
+
+def _admin(api: _ToolsApi) -> Any:  # noqa: ANN401
+    admin = mcp_stack.McpAdmin.__new__(mcp_stack.McpAdmin)
+    admin.api = api
+    return admin
+
+
+TOOLS = [{"name": "env_digest", "namespacedName": "mcp_hubx_env_digest"}, {"name": "echo", "namespacedName": "mcp_hubx_echo"}]
+
+
+def test_a_build_without_tool_approval_uses_the_listed_tools() -> None:
+    """OSS: no approval (and no manifest route: #7471 answers a JSON 404), so the tools are taken as listed and nothing is approved."""
+    api = _ToolsApi(approves=False, tools=TOOLS)
+    server = mcp_stack.Server("hubx", "inst-1", None, [])
+    assert _admin(api).usable(server, ["env_digest"]) is None
+    assert server.tools == {"env_digest": "mcp_hubx_env_digest"}
+    assert ("PUT", "/api/v1/mcp-servers/instances/inst-1/manifest") not in api.calls
+
+
+def test_a_build_with_tool_approval_still_has_the_admin_approve() -> None:
+    api = _ToolsApi(approves=True, tools=TOOLS)
+    server = mcp_stack.Server("hubx", "inst-1", None, [])
+    approved = _admin(api).usable(server, ["env_digest"])
+    assert approved == {"approved": {"approvedBy": "admin-1"}}
+    assert server.tools == {"env_digest": "mcp_hubx_env_digest"}
+    assert ("PUT", "/api/v1/mcp-servers/instances/inst-1/manifest") in api.calls
+
+
+def test_a_tool_the_server_does_not_list_is_an_error_not_a_guess() -> None:
+    api = _ToolsApi(approves=False, tools=TOOLS[1:])
+    with pytest.raises(mcp_stack.StackError, match="lists no"):
+        _admin(api).usable(mcp_stack.Server("hubx", "inst-1", None, []), ["env_digest"])
+
+
+def test_a_manifest_page_instead_of_json_is_named_not_a_type_error() -> None:
+    """The listing that read a page as JSON raised `string indices must be integers`; it now says what answered."""
+    class Page(_ToolsApi):
+        def request(self, method: str, path: str, body: object = None) -> _Answer:
+            if path.endswith("/manifest"):
+                return _Answer(200, "<!DOCTYPE html><html>the web app</html>")
+            return super().request(method, path, body)
+
+    with pytest.raises(mcp_stack.StackError, match="the manifest of hubx -> 200"):
+        _admin(Page(approves=True, tools=TOOLS)).listed_manifest(mcp_stack.Server("hubx", "inst-1", None, []), attempts=1)
+
+
+def test_a_build_without_approval_is_not_asked_for_a_manifest() -> None:
+    """The capability gates the manifest GET: a build that says ``mcpToolApproval`` false never gets it."""
+    api = _ToolsApi(approves=False, tools=TOOLS)
+    assert _admin(api).approves_tools(mcp_stack.Server("hubx", "inst-1", None, [])) is False
+    assert not any(path.endswith("/manifest") for _m, path in api.calls)
+
+
+def test_a_missing_manifest_on_an_approving_build_is_an_error_not_no_approval() -> None:
+    """A 404 on a build that does approve (a lost instance) is raised, not read as a build without approval."""
+    api = _ToolsApi(approves=True, tools=TOOLS)
+    api.manifest_status = 404
+    with pytest.raises(mcp_stack.StackError, match="the manifest of hubx -> 404"):
+        _admin(api).usable(mcp_stack.Server("hubx", "inst-1", None, []), ["env_digest"])
+    assert not any(path.endswith("/tools") for _m, path in api.calls)
+
+
+def test_a_cold_runner_on_an_approving_build_is_waited_for_not_read_as_no_approval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 502/504 page while the STDIO runner starts is not the web app's page: the build is classified once it answers."""
+    monkeypatch.setattr(mcp_stack.time, "sleep", lambda _s: None)
+    api = _ToolsApi(approves=True, tools=TOOLS, cold=[502, 504])
+    server = mcp_stack.Server("hubx", "inst-1", None, [])
+    assert _admin(api).usable(server, ["env_digest"]) == {"approved": {"approvedBy": "admin-1"}}
+    assert ("PUT", "/api/v1/mcp-servers/instances/inst-1/manifest") in api.calls
+
+
+def test_a_manifest_that_keeps_failing_is_an_error_not_a_build_without_approval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mcp_stack.time, "sleep", lambda _s: None)
+    api = _ToolsApi(approves=True, tools=TOOLS, cold=[502, 502, 502, 502])
+    with pytest.raises(mcp_stack.StackError, match="the manifest of hubx -> 502"):
+        _admin(api).approves_tools(mcp_stack.Server("hubx", "inst-1", None, []))
+    assert not any(path.endswith("/tools") for _m, path in api.calls)
+
+
+def test_another_manifest_error_is_named_not_guessed(monkeypatch: pytest.MonkeyPatch) -> None:
+    api = _ToolsApi(approves=True, tools=TOOLS, cold=[403])
+    with pytest.raises(mcp_stack.StackError, match="-> 403"):
+        _admin(api).approves_tools(mcp_stack.Server("hubx", "inst-1", None, []))

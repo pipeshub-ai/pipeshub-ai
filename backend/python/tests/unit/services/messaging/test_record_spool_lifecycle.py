@@ -5,69 +5,30 @@ import asyncio
 import contextlib
 import json
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.events.events import DedupDecision, EventProcessor
 from app.services.messaging.config import (
     IndexingEvent,
     PipelineEvent,
     PipelineEventData,
 )
 from app.utils import spool as sp
-from tests.unit.modules.parsers.real_files.new_type_harness import (
-    LOGGER,
-    _record,
-    _Store,
-    processor,
-)
+from tests.unit.services.messaging.record_spool_support import BODY, build
 from tests.unit.services.messaging.spool_support import serve, spool, spool_files  # noqa: F401
-from tests.unit.services.messaging.test_record_handler import _make_handler
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-BODY = b"q" * (300 * 1024)
 
 
-def build(spool_: sp.RecordSpool, on_event: object) -> tuple:
-    """The real handler with a download that answers a spool handle, and ``on_event`` standing for the pipeline."""
-    store = _Store(_record("pdf", "application/pdf", "Sample.pdf"))
-    ep = EventProcessor(LOGGER, processor(store, [], []), store.provider, MagicMock())
-    ep.sink_orchestrator = None
-    ep.stage_ingress = None
-    handler = _make_handler(logger=LOGGER, event_processor=ep)
-    handler.event_processor.graph_provider = store.provider
-    handles: list[sp.SpoolHandle] = []
-
-    async def download(**_kwargs: object) -> sp.SpoolHandle:
-        handle = spool_.open_handle(len(BODY))
-        handle.write(BODY)
-        handle.close_writer()
-        handles.append(handle)
-        return handle
-
-    payload = {
-        "recordId": "r1", "orgId": "org-1", "virtualRecordId": "vr1", "connectorId": "conn-1",
-        "recordName": "Sample.pdf", "extension": "pdf", "mimeType": "application/pdf", "version": 1,
-        "signedUrl": "https://example.invalid/f", "is_final_failure": False,
-    }
-    patches = [
-        patch.object(handler, "_download_from_signed_url", side_effect=download),
-        patch.object(ep, "on_event", side_effect=on_event),
-        patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
-                     return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)),
-    ]
-    return handler, payload, handles, patches
-
-
-async def hang_after_one_event(_data: dict) -> AsyncIterator[PipelineEvent]:
+async def hang_after_one_event(_data: dict, spool_handle: sp.SpoolHandle | None = None) -> AsyncIterator[PipelineEvent]:
     yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id="r1"))
     await asyncio.Event().wait()
 
 
-async def hang(data: dict) -> AsyncIterator[PipelineEvent]:
+async def hang(data: dict, spool_handle: sp.SpoolHandle | None = None) -> AsyncIterator[PipelineEvent]:
     entered.set()
     await asyncio.Event().wait()
     yield  # pragma: no cover
@@ -77,8 +38,10 @@ entered = asyncio.Event()
 
 
 async def test_success_releases_the_file_and_the_reservation(spool) -> None:  # noqa: F811
-    async def finish(data: dict) -> AsyncIterator[PipelineEvent]:
-        assert data["payload"]["buffer"] == BODY  # the parse still gets the bytes
+    async def finish(data: dict, spool_handle: sp.SpoolHandle | None = None) -> AsyncIterator[PipelineEvent]:
+        # The parse gets the file, not its bytes: the handle is an argument of its own and the payload holds no buffer.
+        assert spool_handle is not None and spool_handle.read_bytes() == BODY
+        assert "buffer" not in data["payload"]
         yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id="r1"))
         yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id="r1"))
 
@@ -93,7 +56,7 @@ async def test_success_releases_the_file_and_the_reservation(spool) -> None:  # 
 
 
 async def test_a_failing_pipeline_releases_the_file(spool) -> None:  # noqa: F811
-    async def boom(_data: dict) -> AsyncIterator[PipelineEvent]:
+    async def boom(_data: dict, spool_handle: sp.SpoolHandle | None = None) -> AsyncIterator[PipelineEvent]:
         raise RuntimeError("parse failed")
         yield  # pragma: no cover
 
@@ -156,8 +119,10 @@ async def test_the_handle_is_never_in_the_payload(spool) -> None:  # noqa: F811
     """The handle rides as the handler's own variable: the payload (and so any republish of it) never holds it."""
     seen_payloads: list[dict] = []
 
-    async def look(data: dict) -> AsyncIterator[PipelineEvent]:
+    async def look(data: dict, spool_handle: sp.SpoolHandle | None = None) -> AsyncIterator[PipelineEvent]:
+        assert spool_handle is not None  # it reaches the parse, as an argument
         seen_payloads.append(dict(data["payload"]))
+        assert not any(isinstance(v, sp.SpoolHandle) for v in data.values())  # nor in the event around it
         yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id="r1"))
         yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id="r1"))
 
@@ -171,7 +136,8 @@ async def test_the_handle_is_never_in_the_payload(spool) -> None:  # noqa: F811
     assert json.dumps(payload, sort_keys=True) == before
     for seen_payload in seen_payloads:
         assert not any(isinstance(v, sp.SpoolHandle) for v in seen_payload.values())
-        json.dumps({k: v for k, v in seen_payload.items() if k != "buffer"})
+        assert "buffer" not in seen_payload
+        json.dumps(seen_payload)  # as the consumer republishes it
 
 
 def connector_stream(handler, payload: dict, patches: list, result: object) -> None:
@@ -187,8 +153,8 @@ def connector_stream(handler, payload: dict, patches: list, result: object) -> N
 
 
 async def test_the_connector_stream_download_is_released_like_the_signed_url_one(spool) -> None:  # noqa: F811
-    async def finish(data: dict) -> AsyncIterator[PipelineEvent]:
-        assert data["payload"]["buffer"] == BODY
+    async def finish(data: dict, spool_handle: sp.SpoolHandle | None = None) -> AsyncIterator[PipelineEvent]:
+        assert spool_handle is not None and spool_handle.read_bytes() == BODY
         yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id="r1"))
         yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id="r1"))
 

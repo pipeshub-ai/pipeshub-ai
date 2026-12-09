@@ -5,6 +5,9 @@ import { Theme } from '@radix-ui/themes';
 
 import '@/lib/__tests__/test-i18n';
 
+// jsdom has no ResizeObserver; Radix measures with it.
+globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as never;
+
 // Bots and Prompts read admin-only settings. Bots loaded them on mount, before
 // knowing who the user was, so a member who opened it by URL got a 403 from the
 // server. Prompts (fixed on main in #4808) is held to the same contract here.
@@ -38,6 +41,8 @@ vi.mock('../bots/components', () => ({
 }));
 
 vi.mock('../prompts/api', () => ({ PromptsApi: { getSystemPrompts } }));
+
+vi.mock('@/lib/hooks/use-is-mobile', async (importOriginal) => ({ ...(await importOriginal<object>()), useIsMobile: () => false }));
 
 vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => <div>loading</div> }));
 

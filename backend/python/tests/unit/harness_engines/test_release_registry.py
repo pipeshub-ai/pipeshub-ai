@@ -392,3 +392,74 @@ def test_r23perf_fu2_qwen_sandboxes_get_at_least_3_gib_and_the_other_engines_the
                  "minMemoryMb": bad}
         with pytest.raises(ValueError, match="minMemoryMb"):
             release_allowlist(json.dumps({"engines": [entry]}))
+
+
+def _claude_code_range() -> str:
+    """The packaged Claude Code entry, then an older tested version with its own digest and images (CC-VERSIONS)."""
+    packaged = next(
+        e
+        for e in json.loads((Path(__file__).resolve().parents[3] / "harness_engines" / "allowlist.json").read_text())["engines"]
+        if e["kind"] == "claude_code"
+    )
+    older = {
+        **packaged,
+        "version": "2.1.300",
+        "binaryDigest": "sha256:" + "d" * 64,
+        "image": "pxh-claude-code-tools:2.1.300-ph7",
+        "variants": {"engine": "pxh-claude-code:2.1.300", "tools": "pxh-claude-code-tools:2.1.300-ph7"},
+    }
+    return json.dumps({"engines": [packaged, older]})
+
+
+def test_ccv1_claude_code_accepts_each_tested_version_by_its_own_digest_and_image() -> None:
+    """CC-VERSIONS: an admin-supplied engine lists every tested version it accepts; each is its own entry, so every
+    accepted binary stays pinned by its digest, the broker allows and checks each version's images, and the first
+    entry is the version a server with none built is asked for."""
+    releases = release_allowlist(_claude_code_range())
+    newer, older = (r.version for r in releases)
+    assert {r.supply for r in releases} == {"admin"}
+    registry = release_registry(releases=releases)
+    assert registry.adapter_for(older).kind == "claude_code"
+    with pytest.raises(EngineVersionNotAllowed) as refused:
+        registry.adapter_for(dataclasses.replace(older, binary_digest=newer.binary_digest))
+    assert refused.value.reason_code == "digest_mismatch"
+    assert release_images(releases) == frozenset(
+        {"pxh-claude-code-tools:2.1.319-ph7", "pxh-claude-code-tools:2.1.300-ph7"}
+    )
+    pins = release_binary_pins(releases)
+    assert [p.engine for p in pins["pxh-claude-code-tools:2.1.300-ph7"]] == [older]
+    assert [p.engine for p in pins["pxh-claude-code:2.1.300"]] == [older]
+    assert [p.engine for p in pins["pxh-claude-code-tools:2.1.319-ph7"]] == [newer]
+    assert default_versions(releases) == {"claude_code": newer}
+
+
+@pytest.mark.parametrize("shared", ["image", "variant"])
+def test_ccv1_two_versions_of_one_engine_never_share_an_image(shared: str) -> None:
+    """A shared tag would read as both versions built once either is, and run one version on the other's binary."""
+    from harness_engines.release import SharedEngineImage
+
+    first = {"kind": "claude_code", "version": "2", "binaryDigest": "sha256:" + "b" * 64, "image": "cc:2",
+             "variants": {"engine": "cc-engine:2", "tools": "cc:2"}, "supply": "admin"}
+    second = {**first, "version": "1", "binaryDigest": "sha256:" + "c" * 64, "image": "cc:1",
+              "variants": {"engine": "cc-engine:1", "tools": "cc:1"}}
+    if shared == "image":
+        second = {**second, "image": "cc:2", "variants": {"engine": "cc-engine:1", "tools": "cc:2"}}
+    else:
+        second = {**second, "variants": {"engine": "cc-engine:2", "tools": "cc:1"}}
+    with pytest.raises(SharedEngineImage, match="claude_code@1 and claude_code@2 both name"):
+        release_allowlist(json.dumps({"engines": [first, second]}))
+
+
+def test_ccv1_an_engine_shared_image_across_kinds_is_still_allowed() -> None:
+    """ACP-opencode runs on the native opencode image: one image, two kinds."""
+    releases = release_allowlist()
+    opencode = next(r for r in releases if r.version.kind == "opencode")
+    acp = next(r for r in releases if r.version.kind == "acp-opencode")
+    assert opencode.image == acp.image
+
+
+def test_ccv1_every_version_of_an_engine_has_one_supply() -> None:
+    entry = {"kind": "claude_code", "version": "2", "binaryDigest": "sha256:" + "b" * 64, "image": "cc:2", "supply": "admin"}
+    other = {**entry, "version": "1", "binaryDigest": "sha256:" + "c" * 64, "image": "cc:1", "supply": "release"}
+    with pytest.raises(ValueError, match="every version of claude_code has one supply"):
+        release_allowlist(json.dumps({"engines": [entry, other]}))

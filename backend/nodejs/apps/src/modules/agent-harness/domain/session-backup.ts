@@ -22,6 +22,10 @@ export const SESSION_BACKUP_COVERAGE: Readonly<
 > = {
   chatSessions: { copy: 'session' },
   chatSessionMessages: { copy: 'session' },
+  chatAnswerClosures: {
+    excluded:
+      "the reader check's closures of the chat's answer versions, made from their labels: a restored chat's reads make them again, and hide what they cannot make (PostgreSQL keeps none)",
+  },
   citations: { copy: 'session' },
   conversations: { copy: 'session' },
   agentconversations: { copy: 'session' },
@@ -100,6 +104,10 @@ export const SESSION_BACKUP_COVERAGE: Readonly<
   agentMemories: {
     excluded:
       "a user's or agent's memories are principal data (P7.3); restoring a session never brings back a memory erased since",
+  },
+  agentMemoryTombstones: {
+    excluded:
+      'what a person deleted from their memories (ADR-MEM-03 D4) is principal data, as their memories are',
   },
   agentErasures: {
     excluded:

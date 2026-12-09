@@ -167,6 +167,42 @@ echo "== Root wrapper: standalone mode downloads the files the release's compose
   check_exact "before the installer runs" "$(grep -c INNER_RAN <<<"$out" || true)" "0"
 )
 
+echo "== Root wrapper: standalone mode downloads every file the compose file bind-mounts from its own directory =="
+(
+  work="$TMP_ROOT/standalone-mounts"; mkdir -p "$work"
+  cp "$ROOT_INSTALLER" "$work/install.sh"
+  bindir="$TMP_ROOT/bin-mounts"; make_fake_curl "$bindir"
+  export FAKE_INNER="$TMP_ROOT/fake_inner.sh"; make_fake_inner "$FAKE_INNER"
+  export CURL_LOG="$TMP_ROOT/curl_mounts.log"; : >"$CURL_LOG"
+  export RELEASE_JSON='{"tag_name":"v9.9.9"}'
+  export FAKE_COMPOSE="$(cat "$REPO_ROOT/deployment/docker-compose/docker-compose.yml")"
+  export PIPESHUB_DIR="$work/pipeshub"
+  ec=0; out="$(PATH="$bindir:$PATH" bash "$work/install.sh" 2>&1)" || ec=$?
+  check_exact "the install reaches the inner installer (exit status)" "$ec" "0"
+  check "and the inner installer ran" "$out" "INNER_RAN"
+  # A missing bind-mount source is created by Compose as a root-owned directory, and Neo4j's entrypoint (the memory wrapper)
+  # then fails with "is a directory" and restarts for ever.
+  [[ -f "$PIPESHUB_DIR/neo4j/memory-entrypoint.sh" ]] && pass "Neo4j's memory wrapper is downloaded beside the compose file" \
+    || fail "Neo4j's memory wrapper is downloaded beside the compose file"
+  check "from the same release" "$(cat "$CURL_LOG")" "/v9.9.9/deployment/docker-compose/neo4j/memory-entrypoint.sh"
+  [[ -x "$PIPESHUB_DIR/neo4j/memory-entrypoint.sh" ]] && pass "and it is executable (the container runs it as its entrypoint)" \
+    || fail "and it is executable (the container runs it as its entrypoint)"
+  # And the tree itself: the mount source is inside the compose directory and exists there, so a clone and a download agree.
+  src="$(grep -oE '^[[:space:]]*-[[:space:]]+\./neo4j/[A-Za-z0-9_./-]+:' "$REPO_ROOT/deployment/docker-compose/docker-compose.yml" | sed -E 's|^[[:space:]]*-[[:space:]]+\./||; s|:$||')"
+  [[ -n "$src" && -f "$REPO_ROOT/deployment/docker-compose/$src" ]] && pass "the mounted wrapper exists in the repository beside the compose file" \
+    || fail "the mounted wrapper exists in the repository beside the compose file"
+  bad="$(grep -nE '^[[:space:]]*-[[:space:]]+\.\./' "$REPO_ROOT/deployment/docker-compose/docker-compose.yml" || true)"
+  check_exact "no bind-mount source leaves the compose directory" "$bad" ""
+
+  export PIPESHUB_DIR="$work/missing"; : >"$CURL_LOG"
+  ec=0; out="$(FAIL_URL=neo4j/memory-entrypoint.sh PATH="$bindir:$PATH" bash "$work/install.sh" 2>&1)" || ec=$?
+  [[ "$ec" -ne 0 ]] && pass "a wrapper the compose file names but the release lacks stops the install" \
+    || fail "a wrapper the compose file names but the release lacks stops the install"
+  check "the refusal names the wrapper" "$out" "Failed to download neo4j/memory-entrypoint.sh, which docker-compose.yml needs"
+  check "the wrapper was the file requested" "$(cat "$CURL_LOG")" "neo4j/memory-entrypoint.sh"
+  check_exact "and the installer did not run" "$(grep -c INNER_RAN <<<"$out" || true)" "0"
+)
+
 echo "== Root wrapper: PIPESHUB_REF override wins =="
 (
   work="$TMP_ROOT/ref"; mkdir -p "$work"
@@ -297,7 +333,7 @@ check "sandbox image is profile-gated" "$compose" 'profiles: ["sandbox"]'
 check "eval skip slackbot env is wired" "$compose" "PIPESHUB_SKIP_SLACKBOT"
 echo "== Installer: standalone MongoDB converts before the stack starts =="
 # The conversion itself runs against Docker in mongodb_replset_test.sh.
-_migrate_line="$(grep -n '^migrate_mongo_to_replset$' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+_migrate_line="$(grep -n '^ *migrate_mongo_to_replset$' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
 _start_line="$(grep -n 'compose_up_with_mongo_heal "up"' "$INNER_INSTALLER" | tail -1 | cut -d: -f1)"
 if [[ -n "$_migrate_line" && -n "$_start_line" && "$_migrate_line" -lt "$_start_line" ]]; then
   pass "installer converts MongoDB before compose up"
@@ -452,7 +488,9 @@ eval "$(extract_fn crash_looping_containers "$INNER_INSTALLER")"
       "ps -aq") echo c1; echo c2; return 0 ;;
     esac
     case "$*" in
+      *c1*RestartCount*Running*) echo 7 true T0 ;; *c1*RestartCount*StartedAt*) echo "7 ${C1_STARTED:-T1}" ;;
       *c1*RestartCount*) echo 7 ;; *c1*Name*) echo /mongodb ;; *c1*ExitCode*) echo 139 ;;
+      *c2*RestartCount*Running*) echo 1 true T0 ;; *c2*RestartCount*StartedAt*) echo 1 T1 ;;
       *c2*RestartCount*) echo 1 ;; *c2*Name*) echo /redis ;; *c2*ExitCode*) echo 0 ;;
     esac
   }
@@ -460,12 +498,127 @@ eval "$(extract_fn crash_looping_containers "$INNER_INSTALLER")"
   check "reports container above restart threshold" "$out" "mongodb (7 restarts"
   check "report includes last exit code" "$out" "last exit 139"
   if [[ "$out" == *redis* ]]; then fail "must ignore containers under threshold"; else pass "ignores containers under threshold"; fi
+  # Restarts from before this run started anything are not a crash loop now.
+  eval "$(extract_fn snapshot_restarts "$INNER_INSTALLER")"
+  snapshot_restarts
+  out="$(crash_looping_containers)"
+  if [[ -z "$out" ]]; then pass "restarts from before this run are not a crash loop"; else fail "restarts from before this run are not a crash loop ($out)"; fi
+  _RESTART_BASELINE="c1 3 true T0"
+  out="$(crash_looping_containers)"
+  check "restarts since the baseline still count" "$out" "mongodb (4 restarts"
+  _RESTART_BASELINE="c9 50 true T0"
+  out="$(crash_looping_containers)"
+  check "a container the run created counts all its restarts" "$out" "mongodb (7 restarts"
+  # Docker resets the count when it starts a stopped container: what it shows since is all this run's.
+  _RESTART_BASELINE="c1 100 false T0"
+  out="$(crash_looping_containers)"
+  check "a stopped container the run started counts from zero" "$out" "mongodb (7 restarts"
+  # Not started during the run (same start time): its count is history, even when it was stopped.
+  _RESTART_BASELINE="c1 7 false T1"
+  out="$(C1_STARTED=T1 crash_looping_containers)"
+  if [[ -z "$out" ]]; then pass "a container the run did not start is not a crash loop"; else fail "a container the run did not start is not a crash loop ($out)"; fi
+)
+# The checks above eval the functions on their own; the script runs top to bottom, so the order matters too.
+snap_def="$(grep -n '^snapshot_restarts()' "$INNER_INSTALLER" | cut -d: -f1)"
+first_call="$(grep -n '^  prepare_mongo_for_launch$' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+if [[ -n "$snap_def" && -n "$first_call" && "$snap_def" -lt "$first_call" ]]; then pass "snapshot_restarts is defined before the launch uses it"; else fail "snapshot_restarts is defined before the launch uses it ($snap_def vs $first_call)"; fi
+resets="$(grep -c '^_RESTART_BASELINE=""' "$INNER_INSTALLER")"
+check_exact "the baseline is reset once, before the snapshot, not after the stack starts" "$resets" "1"
+
+echo "== In-tree installer: damaged Redis append-only log (real function) =="
+eval "$(extract_fn repair_redis_aof "$INNER_INSTALLER")"
+eval "$(extract_fn redis_volume_unused "$INNER_INSTALLER")"
+redis_aof_case() { # args: logs flag_yes reply -> prints "rc=N" then the docker calls, one per line
+  (
+    PROJECT_NAME="pipeshub-ai" REDIS_AOF_HEAL_TRIED=false FLAG_YES="$2" BOLD="" RESET=""
+    REDIS_AOF_MANIFEST=/data/appendonlydir/appendonly.aof.manifest MONGO_BACKUP_DIR="$TMP_ROOT/redis-backups"
+    REDIS_LOGS="$1" CALLS="$TMP_ROOT/redis-calls"; : >"$CALLS"
+    warn() { :; }; success() { :; }; info() { :; }
+    docker() {
+      echo "$*" >>"$CALLS"
+      case "$1" in
+        ps)
+          if [[ "$2" == -aq ]]; then echo r1; return 0; fi
+          # A container that starts on the volume while the operator answers shows up only after the copy.
+          if [[ -n "${HOLDER_AFTER_COPY:-}" ]] && grep -q 'entrypoint tar' "$CALLS"; then echo r2; return 0; fi
+          [[ -z "${PS_FAIL:-}" ]] ;;
+        logs) printf '%s\n' "$REDIS_LOGS"; return 0 ;;
+        inspect)
+          case "$*" in
+            *StartedAt*) echo 2026-12-02T12:00:00Z ;; *Mounts*) echo pipeshub-ai_redis_data ;; *) echo redis:7.4.12-bookworm ;;
+          esac
+          return 0 ;;
+        stop) return 0 ;;
+        run)
+          if [[ "$*" == *--fix* ]]; then echo "fix-stdin=$(cat)" >>"$CALLS"; return 0; fi
+          if [[ "$*" == *tar* ]]; then echo backup-bytes; return 0; fi
+          echo "AOF analyzed: filename=appendonly.aof.100.incr.aof, size=40497152, ok_up_to=40495624, ok_up_to_line=3582685, diff=1528"
+          return 1 ;;
+      esac
+    }
+    # "<closed>" stands for no terminal: stdin at end of file, so read fails.
+    rc=0
+    if [[ "$3" == "<closed>" ]]; then repair_redis_aof </dev/null >/dev/null || rc=$?
+    else repair_redis_aof <<<"$3" >/dev/null || rc=$?; fi
+    echo "rc=$rc"; cat "$CALLS"
+  )
+}
+damaged="Bad file format reading the append only file appendonly.aof.100.incr.aof: make a backup of your AOF file"
+out="$(redis_aof_case "Ready to accept connections tcp" false "")"
+check "a healthy Redis log is left alone" "$out" "rc=1"
+if [[ "$out" == *stop* || "$out" == *run* ]]; then fail "a healthy Redis is neither stopped nor checked"; else pass "a healthy Redis is neither stopped nor checked"; fi
+out="$(redis_aof_case "$damaged" true "")"
+check "only the log since Redis last started is read" "$out" "logs --since 2026-12-02T12:00:00Z r1"
+check "--yes does not cut the log" "$out" "rc=1"
+if [[ "$out" == *--fix* ]]; then fail "--yes never runs --fix"; else pass "--yes never runs --fix"; fi
+out="$(redis_aof_case "$damaged" false "n")"
+if [[ "$out" == rc=1* && "$out" != *--fix* ]]; then pass "declining leaves the log as it is"; else fail "declining leaves the log as it is"; fi
+out="$(redis_aof_case "$damaged" false "<closed>")"
+if [[ "$out" == rc=1* && "$out" != *--fix* ]]; then pass "no terminal to answer leaves the log as it is"; else fail "no terminal to answer leaves the log as it is"; fi
+out="$(redis_aof_case "$damaged" false "maybe")"
+if [[ "$out" == rc=1* && "$out" != *--fix* ]]; then pass "an answer that is not yes leaves the log as it is"; else fail "an answer that is not yes leaves the log as it is"; fi
+out="$(PS_FAIL=1 redis_aof_case "$damaged" false "")"
+if [[ "$out" == rc=1* && "$out" != *--fix* ]]; then pass "a failed check for other users of the volume leaves the log as it is"; else fail "a failed check for other users of the volume leaves the log as it is"; fi
+out="$(HOLDER_AFTER_COPY=1 redis_aof_case "$damaged" false "")"
+if [[ "$out" == rc=1* && "$out" != *--fix* ]]; then pass "a container that starts during the prompt stops the cut"; else fail "a container that starts during the prompt stops the cut"; fi
+out="$(redis_aof_case "$damaged" false "yes")"
+check "an explicit yes repairs the log" "$out" "rc=0"
+out="$(redis_aof_case "$damaged" false "")"
+check "accepting repairs the log" "$out" "rc=0"
+check "the log is copied before it is cut" "$(grep -n 'entrypoint tar\|--fix' <<<"$out" | head -1)" "--entrypoint tar"
+check "the copy mounts the volume read-only" "$out" "pipeshub-ai_redis_data:/data:ro"
+check "--fix is answered yes" "$out" "fix-stdin=y"
+backups=("$TMP_ROOT"/redis-backups/redis-aof-pipeshub-ai-*.tar)
+check "the copy is kept in the backups folder" "$(cat "${backups[0]}" 2>/dev/null)" "backup-bytes"
+
+eval "$(extract_fn compose_up_with_mongo_heal "$INNER_INSTALLER")"
+(
+  # MongoDB's tunable is applied and the stack still fails: Redis's repair is offered before giving up.
+  UPS=0
+  compose_up() { UPS=$(( UPS + 1 )); echo "up#${UPS}:$*"; (( UPS >= 3 )); }
+  apply_mongo_rseq_tunable() { return 0; }
+  repair_redis_aof() { echo "redis-repair-offered"; return 0; }
+  compose_logs_tail() { :; }; error() { :; }; warn() { :; }; success() { :; }
+  rc=0; out="$(compose_up_with_mongo_heal "up --build" --build)" || rc=$?
+  check "after MongoDB's tunable, a damaged Redis is still repaired" "$out" "redis-repair-offered"
+  check_exact "and the stack starts on the retry" "$rc" "0"
+  check "the retry after MongoDB's tunable still builds" "$out" "up#2:--build"
+  check "the retry after Redis's repair still builds" "$out" "up#3:--build"
 )
 
 # --stop must tear down ALL profile-gated containers (not just the active
 # profile) so leftover graph/broker containers do not block network removal.
 stop_block="$(awk '/if \$FLAG_STOP; then/{g=1} g{print} g&&/^fi/{exit}' "$INNER_INSTALLER")"
-check "stop enables all profiles" "$stop_block" 'COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,postgres,postgres-migrate,postgres-metrics"'
+check "stop enables all profiles" "$stop_block" 'COMPOSE_PROFILES="$ALL_COMPOSE_PROFILES"'
+uninstall_profiles_block="$(awk '/if \$FLAG_UNINSTALL; then/{g=1} g{print} g&&/^fi/{exit}' "$INNER_INSTALLER")"
+check "uninstall enables all profiles" "$uninstall_profiles_block" 'COMPOSE_PROFILES="$ALL_COMPOSE_PROFILES"'
+# The list is every profile a Compose file the installer runs names (build files are for development only).
+_all_profiles="$(sed -n 's/^ALL_COMPOSE_PROFILES="\(.*\)"$/\1/p' "$INNER_INSTALLER" | tr ',' '\n' | sort -u)"
+_compose_profiles="$(for f in "$COMPOSE_DIR"/docker-compose*.yml; do
+    [[ "$(basename "$f")" == docker-compose.build.* ]] && continue
+    sed -n 's/^ *profiles: *\[\(.*\)\].*/\1/p' "$f"
+  done | tr ',' '\n' | tr -d ' "' | sed '/^$/d' | sort -u)"
+check_exact "stop and uninstall enable every profile of the Compose files" "$_all_profiles" "$_compose_profiles"
 check "stop removes orphans" "$stop_block" "down --remove-orphans"
 check "stop uses COMPOSE_PROJECT_NAME from .env" "$stop_block" 'PROJECT_NAME="$(resolve_project_name)"'
 check "stop validates project name from .env" "$stop_block" 'require_valid_project_name "$PROJECT_NAME"'
@@ -582,12 +735,19 @@ echo "== In-tree installer: the opt-in postgres profiles =="
 check "keeps postgres in COMPOSE_PROFILES" "$(COMPOSE_PROFILES=graph-neo4j,postgres,postgres-migrate AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-migrate"
 check_exact "does not invent postgres" "$(AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox"
 check_exact "does not match a longer profile name" "$(COMPOSE_PROFILES=postgres-extra AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox"
-check_exact "keeps exactly the two opt-in profiles and nothing else" "$(COMPOSE_PROFILES=graph-neo4j,postgres,postgres-migrate AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-migrate"
+check_exact "keeps exactly the two opt-in profiles, plus metrics" "$(COMPOSE_PROFILES=graph-neo4j,postgres,postgres-migrate AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-migrate,postgres-metrics"
 # the exact check does fail on a wrongly appended profile (the substring check did not)
 [[ "graph-neo4j,sandbox,postgres" != "graph-neo4j,sandbox" ]] && pass "an appended postgres is caught by the exact comparison" || fail "an appended postgres is caught by the exact comparison"
-check "uninstall also covers the postgres profiles" "$(awk '/if \$FLAG_UNINSTALL; then/{g=1} g{print} g&&/^fi/{exit}' "$INNER_INSTALLER")" 'sandbox,postgres,postgres-migrate,postgres-metrics"'
+check "uninstall also covers the postgres profiles" "$(grep '^ALL_COMPOSE_PROFILES=' "$INNER_INSTALLER")" 'postgres,postgres-migrate,postgres-metrics,'
 check_exact "keeps the metrics profile when it is set" "$(COMPOSE_PROFILES=graph-neo4j,postgres,postgres-metrics AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-metrics"
-check_exact "the document-store override does not add the metrics profile" "$(PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-migrate"
+# Monitoring is on by default wherever PostgreSQL runs; PIPESHUB_PG_METRICS=off is the opt-out.
+check_exact "the document-store override adds the metrics profile" "$(PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-migrate,postgres-metrics"
+check_exact "the PostgreSQL-only override adds the metrics profile" "$(PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres-metrics"
+check_exact "the postgres profile adds the metrics profile" "$(COMPOSE_PROFILES=graph-neo4j,postgres AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-metrics"
+check_exact "no PostgreSQL, no metrics profile" "$(PIPESHUB_COMPOSE_OVERRIDES=docker-compose.secret-key-file.yml AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox"
+check_exact "PIPESHUB_PG_METRICS=off drops a saved metrics profile" "$(PG_METRICS_CHOICE=off COMPOSE_PROFILES=graph-neo4j,postgres,postgres-metrics AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres"
+check_exact "PIPESHUB_PG_METRICS=off with an override" "$(PG_METRICS_CHOICE=off PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox"
+check "the sudo re-exec keeps PIPESHUB_PG_METRICS" "$(awk '/for _v in PIPESHUB_DEPLOY_TYPE/{g=1} g{print} g&&/; do$/{exit}' "$INNER_INSTALLER")" "PIPESHUB_PG_METRICS"
 check "uninstall asks before deleting the PostgreSQL volume" "$(awk '/if \$FLAG_UNINSTALL; then/{g=1} g{print} g&&/^fi/{exit}' "$INNER_INSTALLER")" "Also delete the PostgreSQL data volume?"
 # The .env the wizard writes carries one random password per login; an existing value is kept across --reconfigure.
 wizard="$(awk '/PostgreSQL profile \(opt-in\): kept across/{g=1} g{print} g&&/^  done/{exit}' "$INNER_INSTALLER")"
@@ -596,10 +756,19 @@ wizard="$(awk '/PostgreSQL profile \(opt-in\): kept across/{g=1} g{print} g&&/^ 
   gen_secret() { printf 'x%.0s' $(seq 1 "${1:-32}"); }
   eval "$wizard"
   check "wizard keeps an existing PG password" "$PG_NODE_PASSWORD" "kept"
-  check "wizard generates the others" "$PG_BACKUP_PASSWORD:$PG_ADMIN_PASSWORD" "xxxxxxxxxxxxxxxx:xxxxxxxxxxxxxxxx"
+  check "wizard generates the others" "$PG_BACKUP_PASSWORD:$PG_ADMIN_PASSWORD:$PG_MONITOR_PASSWORD" "xxxxxxxxxxxxxxxx:xxxxxxxxxxxxxxxx:xxxxxxxxxxxxxxxx"
   check "wizard pins the major" "$PG_MAJOR" "18"
 )
-check ".env writer lists all nine PG passwords" "$(grep -c '^PG_[A-Z]*_PASSWORD=\${PG_' "$INNER_INSTALLER")" "9"
+# The metrics login was set by hand before the installer wrote it, so an exported value is the one its role may hold already.
+(
+  get_existing_val() { echo "${2:-}"; }
+  gen_secret() { printf 'x%.0s' $(seq 1 "${1:-32}"); }
+  PG_MONITOR_EXPORTED=exportedmonitor PG_NODE_PASSWORD=exportednode
+  eval "$wizard"
+  check_exact "wizard takes an exported monitoring password" "$PG_MONITOR_PASSWORD" "exportedmonitor"
+  check_exact "wizard still generates the other PG passwords" "$PG_NODE_PASSWORD" "xxxxxxxxxxxxxxxx"
+)
+check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD='?\\\$\{PG_" "$INNER_INSTALLER")" "10"
 
 # --reconfigure rebuilds COMPOSE_PROFILES from the wizard's choices; the saved override needs the PostgreSQL profiles, so they must
 # survive it, and the project must still render afterwards.
@@ -627,6 +796,136 @@ check ".env writer lists all nine PG passwords" "$(grep -c '^PG_[A-Z]*_PASSWORD=
   check "the override alone brings both profiles" ",$(grep '^COMPOSE_PROFILES=' "$work/.env" | cut -d= -f2-)," ",postgres,postgres-migrate,"
 )
 
+# --reconfigure rewrites .env in full; keys the operator added by hand (SEARXNG_SECRET, CRAWL4AI_API_TOKEN, ...) must
+# come back, written so that the installer can source them, and keys the installer leaves out on purpose must not.
+(
+  work="$TMP_ROOT/reconfigure-carry"; mkdir -p "$work"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n' >"$work/.env"
+  printf '%s\n' 'SEARXNG_SECRET=old' 'CRAWL4AI_API_TOKEN=tok' 'SEARXNG_SECRET=s3cret' 'HAND_SPACED=two words' \
+    'HAND_DOLLAR=se$cret' 'HAND_TICK=se`cret`' 'HAND_LEADING=   padded' 'HAND_EMPTY=' '# HAND_COMMENTED=1' '' \
+    'HAND_EQ=c2VjcmV0==' 'HAND_HASH=pa#ss' 'HAND_DQ="dq words"' 'HAND_TRAILING=val # note' \
+    'PIPESHUB_APP_PINNED=pipeshubai/pipeshub-ai@sha256:abc' 'ARANGO_MEMORY_LIMIT=4G' \
+    'HAND_BS=C:\cache\' 'HAND_BS2=C:\cache\\' 'HAND_PATH=C:\cache' 'EXTRA_KEY=fromold' \
+    $'HAND_TAB=val\t# note' 'UID=1000' "HAND_ML='first" 'HAND_INSIDE=inside-text' "last'" 'EXPORTED_KEY=fromold' \
+    'PATH=/nonexistent' 'FLAG_PRINT_ENV_ONLY=false' 'export HAND_EXPORTED=kept' 'HAND_TOKEN=tok' >>"$work/.env"
+  printf "EXTRA_KEY=fromextra\nexport EXPORTED_KEY=fromextra\nEXTRA_ML='first\nHAND_TOKEN=inside-text\nlast'\n" >"$work/extra.env"
+  status=0
+  out="$(cd "$work" && PIPESHUB_ENV_EXTRA="$work/extra.env" bash ./install.sh --reconfigure --yes --print-env-only 2>&1)" || status=$?
+  check_exact "--reconfigure with hand-added keys exits 0" "$status" "0"
+  env_now="$(cat "$work/.env")"
+  check "a hand-added key survives --reconfigure" "$env_now" $'\nCRAWL4AI_API_TOKEN=tok\n'
+  check_exact "the last value of a repeated key wins, once" "$(grep '^SEARXNG_SECRET=' "$work/.env")" "SEARXNG_SECRET=s3cret"
+  check "a value with a space comes back quoted" "$env_now" $'\nHAND_SPACED=\'two words\'\n'
+  check_exact "the quoted value sources back as typed" "$(set -e; set -a; . "$work/.env"; printf '%s' "$HAND_SPACED")" "two words"
+  check_exact "a base64 secret, a # inside and a double-quoted value source back as typed" \
+    "$(set -e; set -a; . "$work/.env"; printf '%s|%s|%s' "$HAND_EQ" "$HAND_HASH" "$HAND_DQ")" "c2VjcmV0==|pa#ss|dq words"
+  check_exact "a value with a trailing comment is left out" "$(grep -c '^HAND_TRAILING=' "$work/.env")" "0"
+  check_exact "leading blanks are trimmed" "$(grep "^HAND_LEADING=" "$work/.env")" "HAND_LEADING=padded"
+  check_exact "a value with \$ or a backtick is left out" "$(grep -cE '^HAND_(DOLLAR|TICK)=' "$work/.env")" "0"
+  check "the warning names the key and the backup" "$out" "HAND_DOLLAR was not carried over"
+  check "the warning names the backup file" "$(grep 'HAND_TICK was not carried over' <<<"$out")" ".env.bak."
+  [[ "$out" != *se\$cret* && "$out" != *'se`cret`'* ]] && pass "the refused values are not printed" || fail "the refused values are not printed"
+  check_exact "empty values and comments are not carried" "$(grep -cE '^(# )?HAND_(EMPTY|COMMENTED)=' "$work/.env")" "0"
+  check_exact "installer-owned keys left out are not resurrected" "$(grep -cE '^(PIPESHUB_APP_PINNED|ARANGO_MEMORY_LIMIT)=' "$work/.env")" "0"
+  check_exact "a key from PIPESHUB_ENV_EXTRA wins, once" "$(grep '^EXTRA_KEY=' "$work/.env")" "EXTRA_KEY=fromextra"
+  # Compose reads a ' after an odd run of backslashes as escaped and refuses the whole file: such a value is left out.
+  check_exact "a value with a trailing backslash is left out" "$(grep -c '^HAND_BS=' "$work/.env")" "0"
+  check "and named in the warning" "$out" "HAND_BS was not carried over"
+  [[ "$out" != *'C:\cache\'* ]] && pass "and its value is not printed" || fail "and its value is not printed"
+  check_exact "a path with backslashes, or an even run at the end, sources back as typed" \
+    "$(set -e; set -a; . "$work/.env"; printf '%s|%s' "$HAND_PATH" "$HAND_BS2")" 'C:\cache|C:\cache\\'
+  check_exact "and comes back quoted" "$(grep '^HAND_PATH=' "$work/.env")" "HAND_PATH='C:\\cache'"
+  check_exact "a comment after a tab is left out like one after a space" "$(grep -c '^HAND_TAB=' "$work/.env")" "0"
+  check_exact "a variable bash will not let a file set is left out" "$(grep -c '^UID=' "$work/.env")" "0"
+  check "and named in the warning" "$out" "UID was not carried over"
+  check_exact "a line inside a value that spans lines is not read as a key" "$(grep -cE '^HAND_(INSIDE|ML)=' "$work/.env")" "0"
+  check_exact "an export line from PIPESHUB_ENV_EXTRA wins over the old value" "$(grep -E '^(export )?EXPORTED_KEY=' "$work/.env")" "export EXPORTED_KEY=fromextra"
+  check_exact "a name the installer uses itself is not carried" "$(grep -cE '^(PATH|FLAG_PRINT_ENV_ONLY)=' "$work/.env")" "0"
+  check "and named in the warning" "$out" "PATH was not carried over"
+  check_exact "a KEY= line inside a multi-line value of PIPESHUB_ENV_EXTRA does not hide the old key" "$(grep '^HAND_TOKEN=' "$work/.env" | tail -1)" "HAND_TOKEN=tok"
+  check_exact "an old export line is carried as a plain assignment" "$(grep -E '^(export )?HAND_EXPORTED=' "$work/.env")" "HAND_EXPORTED=kept"
+  # The project is the installer's: a PROJECT_NAME line in the old .env neither comes back nor changes -p.
+  check_exact "PROJECT_NAME is not carried over" "$(grep -c '^PROJECT_NAME=' "$work/.env")" "0"
+  _proj="$(grep '^COMPOSE_PROJECT_NAME=' "$work/.env" | cut -d= -f2-)"
+  check "the printed command uses the project .env records" "$out" "-p ${_proj} up -d"
+  [[ -n "$_proj" && "$out" != *"-p testproj"* ]] && pass "the stale PROJECT_NAME is not used for -p" || fail "the stale PROJECT_NAME is not used for -p"
+  (cd "$work" && bash ./install.sh --reconfigure --yes --print-env-only >/dev/null 2>&1)
+  check_exact "a second --reconfigure keeps one line per carried key" "$(grep -c '^SEARXNG_SECRET=' "$work/.env"):$(grep -c '^HAND_SPACED=' "$work/.env")" "1:1"
+  check_exact "a second --reconfigure keeps the EXTRA_KEY from the first" "$(grep '^EXTRA_KEY=' "$work/.env")" "EXTRA_KEY=fromextra"
+  check_exact "and the key the first got from an export line" "$(grep -E '^(export )?EXPORTED_KEY=' "$work/.env")" "EXPORTED_KEY=fromextra"
+)
+
+# A PostgreSQL install gets the metrics exporters with no setting; off is refused unless on/off, saved, and survives --reconfigure.
+(
+  work="$TMP_ROOT/pg-metrics-default"; mkdir -p "$work/postgres"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.postgres-only.yml" "$COMPOSE_DIR/env.template" "$work/"
+  base='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\nPIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml\n'
+  profiles() { printf ',%s,' "$(grep '^COMPOSE_PROFILES=' "$work/.env" | cut -d= -f2-)"; }
+  for mode in "" --reconfigure; do
+    printf "$base" >"$work/.env"
+    (cd "$work" && bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1) && pass "a PostgreSQL install exits 0 ${mode:-on reuse}" || fail "a PostgreSQL install exits 0 ${mode:-on reuse}"
+    check "a PostgreSQL install turns the exporters on ${mode:-on reuse}" "$(profiles)" ",postgres-metrics,"
+    check_exact "a monitoring password goes with them ${mode:-on reuse}" "$(grep -cE '^PG_MONITOR_PASSWORD=.+' "$work/.env")" "1"
+    (cd "$work" && PIPESHUB_PG_METRICS=off bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1)
+    [[ "$(profiles)" != *",postgres-metrics,"* ]] && pass "PIPESHUB_PG_METRICS=off turns them off ${mode:-on reuse}" || fail "PIPESHUB_PG_METRICS=off turns them off ${mode:-on reuse}"
+    check_exact "off is saved once ${mode:-on reuse}" "$(grep -c '^PIPESHUB_PG_METRICS=off$' "$work/.env")" "1"
+    (cd "$work" && bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1)
+    [[ "$(profiles)" != *",postgres-metrics,"* ]] && pass "the next run keeps them off ${mode:-on reuse}" || fail "the next run keeps them off ${mode:-on reuse}"
+    (cd "$work" && PIPESHUB_PG_METRICS=on bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1)
+    check "PIPESHUB_PG_METRICS=on turns them back on ${mode:-on reuse}" "$(profiles)" ",postgres-metrics,"
+  done
+  # What Compose starts from that .env: both exporters, published on this machine only.
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+    rendered="$(cd "$work" && docker compose --env-file .env -f docker-compose.yml -f docker-compose.postgres-only.yml config --format json 2>&1)"
+    check_exact "the pooler restarts with the server, so it reads a new metrics login" "$(printf '%s' "$rendered" | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["pgbouncer"]["depends_on"]["postgres"].get("restart"))' 2>&1)" "True"
+    check_exact "Compose starts both exporters, bound to 127.0.0.1" "$(printf '%s' "$rendered" | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]; print(" ".join(n+"="+p["host_ip"] for n in ("postgres-exporter","pgbouncer-exporter") for p in s[n]["ports"]))' 2>&1)" "postgres-exporter=127.0.0.1 pgbouncer-exporter=127.0.0.1"
+  else
+    pass "Compose starts both exporters, bound to 127.0.0.1 (skipped: no docker compose here)"
+  fi
+  status=0; out="$(cd "$work" && PIPESHUB_PG_METRICS=maybe bash ./install.sh --yes --print-env-only 2>&1)" || status=$?
+  [[ $status -ne 0 ]] && pass "a value other than on or off is refused" || fail "a value other than on or off is refused"
+  check "the refusal names the variable" "$out" "PIPESHUB_PG_METRICS must be on or off"
+)
+
+# The exporters' host ports: a port another program holds moves to the next free one (saved); a saved or own port is kept.
+port_block="$(awk '/^if \[\[ ",\$\{COMPOSE_PROFILES:-\}," == \*",postgres-metrics,"\* \]\]/{g=1} g{print} g&&/^fi$/{exit}' "$INNER_INSTALLER")"
+check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBOUNCER_EXPORTER_PORT:9127"
+# Every port in the window held by another program: stop, and save none (a saved busy port would fail every later run).
+(
+  ENV_FILE="$TMP_ROOT/env_ports_full"; printf 'COMPOSE_PROFILES=postgres,postgres-metrics\n' >"$ENV_FILE"
+  eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+  warn() { :; }; FLAG_PRINT_ENV_ONLY=false; COMPOSE_PROFILES=postgres,postgres-metrics; unset PG_EXPORTER_PORT PGBOUNCER_EXPORTER_PORT
+  persist_env_var() { printf '%s=%s\n' "$1" "$2" >>"$ENV_FILE"; }
+  port_in_use() { true; }; port_owned_by_project() { false; }
+  out="$( (die() { printf 'DIE %s' "$*"; exit 3; }; eval "$port_block") 2>&1)"; status=$?
+  check_exact "a full exporter port window stops the install" "$status" "3"
+  check "the stop names the range and the opt-out" "$out" "9187–9207"
+  check_exact "a full exporter port window saves no port" "$(grep -c '^PG_EXPORTER_PORT=' "$ENV_FILE")" "0"
+)
+(
+  ENV_FILE="$TMP_ROOT/env_ports"; printf 'COMPOSE_PROFILES=postgres,postgres-metrics\n' >"$ENV_FILE"
+  eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"; eval "$(extract_fn _unquote "$INNER_INSTALLER")"; eval "$(extract_fn env_unquoted "$INNER_INSTALLER")"
+  warn() { :; }; FLAG_PRINT_ENV_ONLY=false; COMPOSE_PROFILES=postgres,postgres-metrics; unset PG_EXPORTER_PORT PGBOUNCER_EXPORTER_PORT PG_BACKUP_EXPORTER_PORT
+  port_in_use() { [[ "$1" == 9187 || "$1" == 9189 ]]; }; port_owned_by_project() { [[ "$1" == 9189 ]]; }
+  eval "$port_block"
+  check_exact "a taken exporter port moves to the next one free or ours, past pg-backup's 9188" "$(grep '^PG_EXPORTER_PORT=' "$ENV_FILE")" "PG_EXPORTER_PORT=9189"
+  check_exact "a free exporter port writes nothing" "$(grep -c '^PGBOUNCER_EXPORTER_PORT=' "$ENV_FILE")" "0"
+  port_in_use() { [[ "$1" == 9187 || "$1" == 9188 ]]; }; port_owned_by_project() { false; }
+  printf 'PG_BACKUP_EXPORTER_PORT="9189"\n' >"$ENV_FILE"; eval "$port_block"
+  check_exact "the search skips the pg-backup port saved in .env" "$(grep '^PG_EXPORTER_PORT=' "$ENV_FILE")" "PG_EXPORTER_PORT=9190"
+  port_in_use() { [[ "$1" == 9187 ]]; }
+  printf 'PG_BACKUP_EXPORTER_PORT=9189\n' >"$ENV_FILE"; PG_BACKUP_EXPORTER_PORT=9188; eval "$port_block"; unset PG_BACKUP_EXPORTER_PORT
+  check_exact "the pg-backup port set in the environment wins over .env" "$(grep '^PG_EXPORTER_PORT=' "$ENV_FILE")" "PG_EXPORTER_PORT=9189"
+  port_in_use() { true; }; port_owned_by_project() { false; }
+  printf 'PG_EXPORTER_PORT=9300\n' >"$ENV_FILE"; eval "$port_block"
+  check_exact "a saved exporter port is kept" "$(grep '^PG_EXPORTER_PORT=' "$ENV_FILE")" "PG_EXPORTER_PORT=9300"
+  : >"$ENV_FILE"; COMPOSE_PROFILES=postgres; eval "$port_block"
+  check_exact "no exporter ports without the metrics profile" "$(cat "$ENV_FILE")" ""
+)
+
 # docker-compose.postgres-only.yml as the override: the installer writes every PostgreSQL password, the project renders with no other
 # store, and the summary names PostgreSQL rather than the graph, KV and broker selections the override replaces.
 (
@@ -639,7 +938,7 @@ check ".env writer lists all nine PG passwords" "$(grep -c '^PG_[A-Z]*_PASSWORD=
   summary="$(printf '%s\n' "$out" | grep -E '^  (Graph DB|KV store|Broker):' | tr -s ' ')"
   check_exact "the summary names PostgreSQL for every store" "$summary" "$(printf ' Graph DB: postgres (docker-compose.postgres-only.yml)\n KV store: postgres (docker-compose.postgres-only.yml)\n Broker: postgres (docker-compose.postgres-only.yml)')"
   check "the printed command lists the PostgreSQL-only override" "$out" "docker-compose.postgres-only.yml"
-  check ".env has all nine PG passwords" "$(grep -cE '^PG_(ADMIN|NODE|CONNECTORS|INDEXING|QUERY|JOBS|MIGRATE|BACKUP|KV)_PASSWORD=.+' "$work/.env")" "9"
+  check ".env has all ten PG passwords" "$(grep -cE '^PG_(ADMIN|NODE|CONNECTORS|INDEXING|QUERY|JOBS|MIGRATE|BACKUP|KV|MONITOR)_PASSWORD=.+' "$work/.env")" "10"
   if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
     services="$(cd "$work" && docker compose --env-file .env -f docker-compose.yml -f docker-compose.postgres-only.yml config --services 2>&1)"
     check_exact "the project renders with no other store" "$(printf '%s\n' "$services" | grep -cE '^(mongodb|qdrant|redis|neo4j|arango|etcd|zookeeper|kafka-1)$')" "0"
@@ -648,6 +947,91 @@ check ".env writer lists all nine PG passwords" "$(grep -c '^PG_[A-Z]*_PASSWORD=
     pass "the project renders with no other store (skipped: no docker compose here)"
   fi
 )
+
+# A reused .env from before the metrics login gets PG_MONITOR_PASSWORD once (the exporters cannot log in without it); later runs and
+# a value set by hand keep theirs.
+(
+  work="$TMP_ROOT/monitor-backfill"; mkdir -p "$work"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  base='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n'
+  # The value as the installer reads it back (it sources .env with bash) and as Compose reads it; both must be the password.
+  bash_reads() { (unset PG_MONITOR_PASSWORD; set -a; . "$work/.env"; printf '%s' "${PG_MONITOR_PASSWORD-}"); }
+  printf 'services:\n  x:\n    image: busybox\n    environment:\n      - P=${PG_MONITOR_PASSWORD}\n' >"$work/reads.yml"
+  compose_reads() {
+    (cd "$work" && env -u PG_MONITOR_PASSWORD docker compose -f reads.yml --env-file .env config 2>/dev/null) \
+      | sed -n 's/^ *P: //p' | sed -E 's/^"(.*)"$/\1/'
+  }
+  have_compose=false; command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 && have_compose=true
+  printf "$base" >"$work/.env"
+  (cd "$work" && bash ./install.sh --yes --print-env-only >/dev/null 2>&1) && pass "reusing an old .env exits 0" || fail "reusing an old .env exits 0"
+  first="$(grep '^PG_MONITOR_PASSWORD=' "$work/.env")"
+  check_exact "a reused .env gets one monitoring password line" "$(grep -c '^PG_MONITOR_PASSWORD=' "$work/.env")" "1"
+  [[ "$(bash_reads)" =~ ^[0-9a-f]{32}$ ]] && pass "a reused .env gets a 32-character monitoring password" || fail "a reused .env gets a 32-character monitoring password"
+  (cd "$work" && bash ./install.sh --yes --print-env-only >/dev/null 2>&1)
+  check_exact "the next run keeps it" "$(grep '^PG_MONITOR_PASSWORD=' "$work/.env")" "$first"
+  printf "${base}PG_MONITOR_PASSWORD=mine\n" >"$work/.env"
+  (cd "$work" && bash ./install.sh --yes --print-env-only >/dev/null 2>&1)
+  check_exact "a value set by hand is kept" "$(bash_reads)" "mine"
+  (cd "$work" && PG_MONITOR_PASSWORD=exportedmonitor bash ./install.sh --yes --print-env-only >/dev/null 2>&1)
+  check_exact "a value in .env wins over an exported one" "$(bash_reads)" "mine"
+  printf "$base" >"$work/.env"
+  (cd "$work" && PG_MONITOR_PASSWORD=exportedmonitor bash ./install.sh --yes --print-env-only >/dev/null 2>&1)
+  check_exact "a reused .env takes the exported monitoring password" "$(bash_reads)" "exportedmonitor"
+  printf "$base" >"$work/.env"
+  (cd "$work" && PG_MONITOR_PASSWORD=exportedmonitor bash ./install.sh --reconfigure --yes --print-env-only >/dev/null 2>&1)
+  check_exact "--reconfigure takes the exported monitoring password" "$(bash_reads)" "exportedmonitor"
+  # An empty PG_MONITOR_PASSWORD= line is no saved value: sourcing .env must not drop the exported one.
+  for mode in "" --upgrade; do
+    printf "${base}PG_MONITOR_PASSWORD=\n" >"$work/.env"
+    (cd "$work" && PG_MONITOR_PASSWORD=exportedmonitor bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1)
+    check_exact "an empty saved line takes the exported password ${mode:-on reuse}" "$(bash_reads)" "exportedmonitor"
+    check_exact "an empty saved line leaves one password line ${mode:-on reuse}" "$(grep -c '^PG_MONITOR_PASSWORD=' "$work/.env")" "1"
+  done
+  # A saved '' or "" is no password either: the quotes must not make it count as set.
+  for q in "''" '""'; do
+    for mode in "" --upgrade --reconfigure; do
+      printf '%bPG_MONITOR_PASSWORD=%s\n' "$base" "$q" >"$work/.env"
+      (cd "$work" && PG_MONITOR_PASSWORD=exportedmonitor bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1)
+      check_exact "a saved $q takes the exported password ${mode:-on reuse}" "$(bash_reads)" "exportedmonitor"
+      printf '%bPG_MONITOR_PASSWORD=%s\n' "$base" "$q" >"$work/.env"
+      (cd "$work" && env -u PG_MONITOR_PASSWORD bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1)
+      [[ "$(bash_reads)" =~ ^[0-9a-f]{32}$ ]] && pass "a saved $q gets a new password ${mode:-on reuse}" || fail "a saved $q gets a new password ${mode:-on reuse}"
+      check_exact "a saved $q leaves one password line ${mode:-on reuse}" "$(grep -c '^PG_MONITOR_PASSWORD=' "$work/.env")" "1"
+    done
+  done
+  # A leading ~ is allowed by the server rule; an unquoted ~ in .env would be read by bash as the home directory.
+  for mode in "" --upgrade --reconfigure; do
+    printf "$base" >"$work/.env"
+    (cd "$work" && PG_MONITOR_PASSWORD='~' bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1)
+    check_exact "an exported ~ password is read back as ~ ${mode:-on reuse}" "$(bash_reads)" "~"
+    if $have_compose; then
+      check_exact "Compose reads the same ~ password ${mode:-on reuse}" "$(compose_reads)" "~"
+    else
+      pass "Compose reads the same ~ password ${mode:-on reuse} (skipped: no docker compose here)"
+    fi
+  done
+  (cd "$work" && bash ./install.sh --reconfigure --yes --print-env-only >/dev/null 2>&1)
+  check_exact "a saved quoted password survives --reconfigure" "$(bash_reads)" "~"
+  check_exact "a saved quoted password is not quoted twice" "$(grep -c "^PG_MONITOR_PASSWORD='~'$" "$work/.env")" "1"
+  # A value the server would refuse at start is refused here first, before .env changes, and never echoed.
+  for mode in "" --reconfigure; do
+    printf "$base" >"$work/.env"; cp "$work/.env" "$work/env.before"
+    status=0
+    out="$(cd "$work" && PG_MONITOR_PASSWORD='bad@pw:/x' bash ./install.sh $mode --yes --print-env-only 2>&1)" || status=$?
+    [[ $status -ne 0 ]] && pass "a bad exported monitoring password is refused ${mode:-on reuse}" || fail "a bad exported monitoring password is refused ${mode:-on reuse}"
+    check "the refusal names the variable and the rule ${mode:-on reuse}" "$out" "PG_MONITOR_PASSWORD may contain only letters, digits and . _ ~ -"
+    [[ "$out" != *'bad@pw'* ]] && pass "the refusal does not print the value ${mode:-on reuse}" || fail "the refusal does not print the value ${mode:-on reuse}"
+    cmp -s "$work/.env" "$work/env.before" && pass ".env is unchanged after the refusal ${mode:-on reuse}" || fail ".env is unchanged after the refusal ${mode:-on reuse}"
+  done
+  printf "$base" >"$work/.env"
+  (cd "$work" && PG_MONITOR_PASSWORD='a.b_c~d-E9' bash ./install.sh --yes --print-env-only >/dev/null 2>&1)
+  check_exact "an exported password using every allowed character is kept" "$(bash_reads)" "a.b_c~d-E9"
+)
+# The installer checks exported PostgreSQL passwords with the server's own rule: both files must hold the same character class.
+_rule_installer="$(extract_fn pg_password_ok "$INNER_INSTALLER" | grep -oE '\*\[![^]]*\]\*')"
+_rule_server="$(extract_fn check_password <(sed 's/^  //' "$COMPOSE_DIR/postgres/pg-entrypoint.sh") | grep -oE '\*\[![^]]*\]\*')"
+check_exact "the installer and the PostgreSQL entrypoint use one password rule" "$_rule_installer|$_rule_server" '*[!A-Za-z0-9._~-]*|*[!A-Za-z0-9._~-]*'
 
 # When docker needs root the installer runs itself again through sudo, which resets the environment: every setting the installer
 # reads must be named in --preserve-env, or a fresh install falls back to the default stores. The recording sudo acts like one with
@@ -688,15 +1072,18 @@ STUB
 # Every variable the installer reads before it first sets it (so a value from the caller's environment counts) is in the list it keeps
 # across sudo. Not inputs: bash's own variables, internal flags read inside functions defined before they are set (the platform
 # probes, IMAGE_SOURCE, SANDBOX_PLAN), and the secrets the installer reads from .env or generates (SECRET_KEY, SECRET_KEY_PREVIOUS,
-# the PostgreSQL passwords set with printf -v), never from the environment.
+# the PostgreSQL passwords set with printf -v), never from the environment. PG_MONITOR_PASSWORD is the one exception (kept: checked below).
+# The local model's download script runs as the installer's child, so what it reads from the environment counts too.
 _read="$(awk '
+  FNR == 1 { delete set }
   { a=""; rest=$0
     if (match($0, /^[[:space:]]*(export |local |readonly )?[A-Z][A-Z0-9_]*=/)) { a=substr($0, RSTART, RLENGTH); sub(/^[[:space:]]*(export |local |readonly )?/, "", a); sub(/=$/, "", a); rest=substr($0, RSTART+RLENGTH) }
     s=rest; while (match(s, /\$\{?[A-Z][A-Z0-9_]*/)) { n=substr(s, RSTART, RLENGTH); gsub(/[${]/, "", n); if (!(n in set)) print n; s=substr(s, RSTART+RLENGTH) }
-    if (a != "") set[a]=1 }' "$INNER_INSTALLER" | grep -vE '^(BASH_[A-Z_]+|EUID|SECONDS|USER|IS_MACOS|IS_WINDOWS|IS_LINUX|IS_WSL|ARCH|IMAGE_SOURCE|SANDBOX_PLAN|SECRET_KEY|SECRET_KEY_PREVIOUS|TOTAL_RAM_MB|PG_[A-Z]+_PASSWORD)$' | sort -u)"
+    if (a != "") set[a]=1 }' "$INNER_INSTALLER" "$COMPOSE_DIR/scripts/local-ai-model.sh" | grep -vE '^(BASH_[A-Z_]+|EUID|SECONDS|USER|IS_MACOS|IS_WINDOWS|IS_LINUX|IS_WSL|ARCH|IMAGE_SOURCE|SANDBOX_PLAN|SECRET_KEY|SECRET_KEY_PREVIOUS|TOTAL_RAM_MB|PG_[A-Z]+_PASSWORD)$' | sort -u)"
 _kept="$(awk '/^    _keep=""/{g=1} g&&/; do$/{print; exit} g{print}' "$INNER_INSTALLER" | grep -oE '\b[A-Z][A-Z0-9_]*\b' | sort -u)"
 check_exact "the sudo re-exec list covers every setting the installer reads" "$(comm -23 <(printf '%s\n' "$_read") <(printf '%s\n' "$_kept"))" ""
 check "the guard finds settings without the PIPESHUB_ prefix" "$_read" "HEALTH_WAIT_SECS"
+check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONITOR_PASSWORD"
 
 # --uninstall keeps the PostgreSQL volume unless --delete-postgres is given, also with --yes (checked with a recording docker).
 (
@@ -999,6 +1386,11 @@ echo "== In-tree installer: --upgrade honours --version / PIPESHUB_VERSION =="
   work="$TMP_ROOT/upgrade-version"; mkdir -p "$work"
   cp "$INNER_INSTALLER" "$work/install.sh"
   [[ -f "$COMPOSE_DIR/docker-compose.yml" ]] && cp "$COMPOSE_DIR/docker-compose.yml" "$work/"
+  # A stub docker: the host's real one may run a PipesHub stack, which stops the installer at its "existing deployment"
+  # prompt (and hangs it when stdin is open). The stub has no image labels, so this release's capabilities are given.
+  nodocker="$work/nodocker"; mkdir -p "$nodocker"
+  printf '#!/bin/sh\n[ "$1" = volume ] && exit 1\nexit 0\n' >"$nodocker/docker"; chmod +x "$nodocker/docker"
+  export PIPESHUB_IMAGE_CAPABILITIES="sandbox-broker,secret-key-file,agent-harness"
 
   seed_env() {
     printf 'IMAGE_TAG=%s\nSECRET_KEY=do-not-touch\nMONGO_PASSWORD=keep-me\nAPP_PORT=3000\nPROJECT_NAME=testproj\n' \
@@ -1021,7 +1413,7 @@ echo "== In-tree installer: --upgrade honours --version / PIPESHUB_VERSION =="
       envs+=("$1"); shift
     done
     local status=0
-    out="$(cd "$work" && env "${envs[@]}" bash ./install.sh "${args[@]}" --print-env-only 2>&1)" || status=$?
+    out="$(cd "$work" && env "${envs[@]}" PATH="$nodocker:$PATH" bash ./install.sh "${args[@]}" --print-env-only </dev/null 2>&1)" || status=$?
     if [[ $status -eq 0 ]]; then pass "$desc exits 0"; else fail "$desc exits 0 (got $status)"; fi
   }
 
@@ -1065,6 +1457,8 @@ echo "== In-tree installer: --upgrade honours --version / PIPESHUB_VERSION =="
   run_installer "a fresh install with no mirror" PIPESHUB_DEPLOY_TYPE=slim PIPESHUB_IMAGE_SOURCE=prebuilt \
     PIPESHUB_VERSION=0.7.0-slim PIPESHUB_PROJECT=installer-test-mirror PIPESHUB_GVISOR=skip -- --yes
   check "with no mirror the sandbox image follows the tag" "$(cat "$work/.env")" $'\nSANDBOX_DOCKER_IMAGE=\n'
+  # unset, the postgres entrypoint derives effective_cache_size from the memory limit, so the installer writes only the hint
+  check "a fresh install leaves PG_EFFECTIVE_CACHE_SIZE to the server" "$(cat "$work/.env")" $'\n# PG_EFFECTIVE_CACHE_SIZE=3GB\n'
 
   seed_env "0.6.0-slim"
   run_installer "plain --upgrade" -- --upgrade
@@ -1079,7 +1473,8 @@ echo "== In-tree installer: --upgrade honours --version / PIPESHUB_VERSION =="
   # must survive it, or a small machine silently goes back to the defaults.
   sizing=(NEO4J_HEAP_INITIAL=256M NEO4J_HEAP_MAX=1536M NEO4J_PAGECACHE=256M
           NEO4J_MEMORY_LIMIT=2688M NEO4J_MEMORY_RESERVATION=1G
-          MONGO_MEMORY_RESERVATION=256M QDRANT_MEMORY_RESERVATION=512M)
+          MONGO_MEMORY_RESERVATION=256M QDRANT_MEMORY_RESERVATION=512M
+          PG_MEMORY_LIMIT=16G PG_SHARED_BUFFERS=4GB PG_EFFECTIVE_CACHE_SIZE=12GB PG_SHM=2g)
   seed_env "0.6.0-slim"
   printf '%s\n' "${sizing[@]}" >>"$work/.env"
   run_installer "--reconfigure with datastore sizing" -- --reconfigure --yes
@@ -1087,10 +1482,35 @@ echo "== In-tree installer: --upgrade honours --version / PIPESHUB_VERSION =="
     check "--reconfigure keeps ${kv%%=*}" "$(cat "$work/.env")" $'\n'"$kv"$'\n'
   done
 
+  # Datastore tuning exported for a scripted fresh install is written to .env;
+  # a value already saved in .env still wins over the environment.
+  tuning=("${sizing[@]}" MONGO_MEMORY_LIMIT=3G MONGO_CACHE_GB=2 MONGO_IMAGE_TAG=8.0.99
+             MONGO_GLIBC_TUNABLES=glibc.pthread.rseq=0)
+  env_tuning=(NEO4J_HEAP_INITIAL=128M NEO4J_HEAP_MAX=512M NEO4J_PAGECACHE=128M
+              NEO4J_MEMORY_LIMIT=1G NEO4J_MEMORY_RESERVATION=512M
+              MONGO_MEMORY_RESERVATION=128M QDRANT_MEMORY_RESERVATION=256M
+              PG_MEMORY_LIMIT=2G PG_SHARED_BUFFERS=512MB PG_EFFECTIVE_CACHE_SIZE=1536MB PG_SHM=256m
+              MONGO_MEMORY_LIMIT=1G MONGO_CACHE_GB=1 MONGO_IMAGE_TAG=8.0.1
+              MONGO_GLIBC_TUNABLES=glibc.pthread.rseq=1)
+  rm -f "$work/.env"
+  run_installer "a fresh install with datastore tuning exported" PIPESHUB_DEPLOY_TYPE=slim \
+    PIPESHUB_IMAGE_SOURCE=prebuilt PIPESHUB_VERSION=0.7.0-slim PIPESHUB_PROJECT=installer-test-tuning \
+    PIPESHUB_GVISOR=skip "${tuning[@]}" -- --yes
+  for kv in "${tuning[@]}"; do
+    check "a fresh install writes the exported ${kv%%=*}" "$(cat "$work/.env")" $'\n'"$kv"$'\n'
+  done
+  seed_env "0.6.0-slim"
+  printf '%s\n' "${tuning[@]}" >>"$work/.env"
+  run_installer "--reconfigure with datastore tuning in .env and the environment" \
+    "${env_tuning[@]}" -- --reconfigure --yes
+  for kv in "${tuning[@]}"; do
+    check "the saved ${kv%%=*} wins over the environment" "$(cat "$work/.env")" $'\n'"$kv"$'\n'
+  done
+
   seed_env "0.6.0-slim"
   printf 'DATA_STORE=neo4j\nNEO4J_HEAP_INITIAL=2G\nNEO4J_HEAP_MAX=1G\n' >>"$work/.env"
   status=0
-  out="$(cd "$work" && bash ./install.sh --reconfigure --yes --print-env-only 2>&1)" || status=$?
+  out="$(cd "$work" && PATH="$nodocker:$PATH" bash ./install.sh --reconfigure --yes --print-env-only </dev/null 2>&1)" || status=$?
   if [[ $status -ne 0 ]]; then pass "initial heap above the maximum is refused"; else fail "initial heap above the maximum is refused"; fi
   check "the refusal names both heap settings" "$out" "NEO4J_HEAP_INITIAL (2G) must be <= NEO4J_HEAP_MAX (1G)"
 
@@ -1099,12 +1519,29 @@ echo "== In-tree installer: --upgrade honours --version / PIPESHUB_VERSION =="
     seed_env "0.6.0-slim"
     printf 'DATA_STORE=neo4j\nNEO4J_HEAP_INITIAL=%s\nNEO4J_HEAP_MAX=%s\n' ${pair} >>"$work/.env"
     status=0
-    out="$(cd "$work" && bash ./install.sh --reconfigure --yes --print-env-only </dev/null 2>&1)" || status=$?
+    out="$(cd "$work" && PATH="$nodocker:$PATH" bash ./install.sh --reconfigure --yes --print-env-only </dev/null 2>&1)" || status=$?
     if [[ $status -ne 0 ]]; then pass "initial heap above the maximum is refused (${pair})"; else fail "initial heap above the maximum is refused (${pair})"; fi
   done
   seed_env "0.6.0-slim"
   printf 'DATA_STORE=neo4j\nNEO4J_HEAP_INITIAL=1GiB\nNEO4J_HEAP_MAX=1024m\n' >>"$work/.env"
   run_installer "an initial heap equal to the maximum in other units" -- --reconfigure --yes
+
+  # An initial heap alone (or a maximum alone) is valid: the wrapper derives the other from the container's limit, so there is nothing to
+  # compare it with and the installer must not substitute a default.
+  for only in "NEO4J_HEAP_INITIAL=3G" "NEO4J_HEAP_MAX=1G"; do
+    seed_env "0.6.0-slim"
+    printf 'DATA_STORE=neo4j\n%s\nNEO4J_MEMORY_LIMIT=16G\n' "$only" >>"$work/.env"
+    run_installer "a lone ${only%%=*} is not compared with a default" -- --reconfigure --yes
+  done
+
+  # ARANGO_MEMORY_LIMIT is no longer read: an .env that sets it hears so, and does not fail.
+  seed_env "0.6.0-slim"
+  printf 'DATA_STORE=neo4j\nARANGO_MEMORY_LIMIT=6G\n' >>"$work/.env"
+  out="$(cd "$work" && PATH="$nodocker:$PATH" bash ./install.sh --reconfigure --yes --print-env-only </dev/null 2>&1)" || true
+  check "an .env with ARANGO_MEMORY_LIMIT is told it is no longer read" "$out" "ARANGO_MEMORY_LIMIT in .env is no longer read"
+  seed_env "0.6.0-slim"
+  out="$(cd "$work" && PATH="$nodocker:$PATH" bash ./install.sh --reconfigure --yes --print-env-only </dev/null 2>&1)" || true
+  check_exact "and one without it is not" "$(grep -c 'ARANGO_MEMORY_LIMIT' <<<"$out" || true)" "0"
 
   # ArangoDB does not read the Neo4j heap settings, so they must not block it.
   # A docker stub with no volumes keeps the host's own stacks from steering the
@@ -1406,6 +1843,81 @@ print(a["ports"][0]["host_ip"], a["environment"]["PIPESHUB_HARDENED"], a["enviro
   sk="$(val SECRET_KEY)"; [[ ${#sk} -ge 32 ]] && pass "a random SECRET_KEY" || fail "a random SECRET_KEY"
 )
 
+echo "== A reused .env honours --build and PIPESHUB_IMAGE_SOURCE (--print-env-only) =="
+(
+  export PIPESHUB_IMAGE_CAPABILITIES="sandbox-broker,secret-key-file,agent-harness"
+  repo="$TMP_ROOT/image-source"; work="$repo/deployment/docker-compose"; mkdir -p "$work"
+  cp "$INNER_INSTALLER" "$work/install.sh"; cp "$COMPOSE_DIR/docker-compose.yml" "$work/"; : >"$repo/Dockerfile"
+  nodocker="$work/nodocker"; mkdir -p "$nodocker"
+  printf '#!/bin/sh\n[ "$1" = volume ] && exit 1\nexit 0\n' >"$nodocker/docker"; chmod +x "$nodocker/docker"
+  val() { grep -E "^$1=" "$work/.env" | tail -1 | cut -d= -f2-; }
+  printf '%s\n' "DEPLOY_TYPE=slim" "IMAGE_TAG=0.9.0" "IMAGE_SOURCE=prebuilt" "COMPOSE_PROJECT_NAME=pxh-image-source" \
+    "COMPOSE_PROFILES=graph-neo4j,sandbox" "SECRET_KEY=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
+    "APP_PORT=3000" "DATA_STORE=neo4j" "KV_STORE_TYPE=redis" "MESSAGE_BROKER=redis" \
+    "PIPESHUB_APP_PINNED=pipeshubai/pipeshub-ai@sha256:0a0a" "PIPESHUB_SANDBOX_PINNED=pipeshubai/pipeshub-sandbox@sha256:0b0b" >"$work/.env"
+
+  rc=0; out="$(cd "$work" && PATH="$nodocker:$PATH" bash ./install.sh --build --enable-engines --yes </dev/null 2>&1)" || rc=$?
+  check "--build with only an engine change is refused" "$out" "Add --upgrade to this command"
+  if [[ "$rc" -ne 0 ]]; then pass "and exits non-zero"; else fail "and exits non-zero"; fi
+  check "and leaves the source and pins as they were" "$(val IMAGE_SOURCE) $(val PIPESHUB_APP_PINNED)" "prebuilt pipeshubai/pipeshub-ai@sha256:0a0a"
+
+  out="$(cd "$work" && PATH="$nodocker:$PATH" bash ./install.sh --upgrade --build --print-env-only </dev/null 2>&1)"
+  check "--upgrade --build builds" "$out" "up -d --build"
+  check "and says the source changed" "$out" "Image source: prebuilt -> local"
+  check "and saves it" "$(val IMAGE_SOURCE)" "local"
+  check "and drops the release's pins, which the printed build would read" "[$(val PIPESHUB_APP_PINNED)][$(val PIPESHUB_SANDBOX_PINNED)]" "[][]"
+  check "and tags the build local, not over the pulled release" "$(val IMAGE_TAG)" "local"
+  out="$(cd "$work" && PATH="$nodocker:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)"
+  check "a later plain --upgrade keeps building" "$out" "up -d --build"
+  out="$(cd "$work" && PIPESHUB_IMAGE_SOURCE=prebuilt PATH="$nodocker:$PATH" bash ./install.sh --upgrade --version 0.9.0 --print-env-only </dev/null 2>&1)"
+  if [[ "$out" == *"up -d --build"* ]]; then fail "PIPESHUB_IMAGE_SOURCE=prebuilt goes back to pulling"; else pass "PIPESHUB_IMAGE_SOURCE=prebuilt goes back to pulling"; fi
+  check "and saves that" "$(val IMAGE_SOURCE)" "prebuilt"
+  out="$(cd "$work" && PATH="$nodocker:$PATH" bash ./install.sh --build --print-env-only </dev/null 2>&1)"
+  check "a plain reuse with --build builds too" "$out" "up -d --build"
+  # A launch run checks the host port, which a real stack on this machine may hold.
+  sed -i -e 's/^IMAGE_SOURCE=.*/IMAGE_SOURCE=prebuilt/' -e 's/^APP_PORT=.*/APP_PORT=47391/' "$work/.env"; before="$(cat "$work/.env")"
+  out="$(cd "$work" && printf 'n\n' | PATH="$nodocker:$PATH" bash ./install.sh --build 2>&1)" || true
+  check "a declined launch says so" "$out" "Aborted"
+  if [[ "$(cat "$work/.env")" == "$before" ]]; then pass "and saves nothing of the switch"; else fail "and saves nothing of the switch"; fi
+  sed -i 's/^IMAGE_SOURCE=.*/IMAGE_SOURCE=prebuilt/' "$work/.env"; rm -f "$repo/Dockerfile"
+  rc=0; out="$(cd "$work" && PATH="$nodocker:$PATH" bash ./install.sh --upgrade --build --print-env-only </dev/null 2>&1)" || rc=$?
+  check "--build outside the repository is refused" "$out" "Dockerfile not found"
+  if [[ "$rc" -ne 0 ]]; then pass "and exits non-zero"; else fail "and exits non-zero"; fi
+  check "and leaves the source as it was" "$(val IMAGE_SOURCE)" "prebuilt"
+
+  # Back from a local build, whose tag no registry has.
+  : >"$repo/Dockerfile"
+  sed -i -e 's/^IMAGE_SOURCE=.*/IMAGE_SOURCE=local/' -e 's/^IMAGE_TAG=.*/IMAGE_TAG=local/' "$work/.env"
+  rc=0; out="$(cd "$work" && PIPESHUB_IMAGE_SOURCE=prebuilt PATH="$nodocker:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)" || rc=$?
+  check "pulling a local build's tag is refused" "$out" "Pass --upgrade --version with the release to pull"
+  if [[ "$rc" -ne 0 ]]; then pass "and exits non-zero"; else fail "and exits non-zero"; fi
+  check "and leaves the source as it was" "$(val IMAGE_SOURCE)" "local"
+  # Without --upgrade, --version is not applied to a reused .env, so it cannot stand in for the saved tag.
+  rc=0; out="$(cd "$work" && PIPESHUB_IMAGE_SOURCE=prebuilt PATH="$nodocker:$PATH" bash ./install.sh --version latest --print-env-only </dev/null 2>&1)" || rc=$?
+  check "--version without --upgrade is refused too" "$out" "Pass --upgrade --version"
+  if [[ "$rc" -ne 0 ]]; then pass "and exits non-zero"; else fail "and exits non-zero"; fi
+  check "and leaves the source and tag as they were" "$(val IMAGE_SOURCE) $(val IMAGE_TAG)" "local local"
+  out="$(cd "$work" && PIPESHUB_IMAGE_SOURCE=prebuilt PATH="$nodocker:$PATH" bash ./install.sh --upgrade --version 0.9.0 --print-env-only </dev/null 2>&1)"
+  check "with --version it pulls that release" "$(val IMAGE_SOURCE) $(val IMAGE_TAG)" "prebuilt 0.9.0"
+)
+
+# Order, which the --print-env-only runs above cannot reach.
+upgrade_block="$(awk '/^if \$FLAG_UPGRADE; then$/{p=1} p{print} p&&/^elif /{exit}' "$INNER_INSTALLER")"
+src_at="$(grep -n 'apply_requested_image_source' <<<"$upgrade_block" | head -1 | cut -d: -f1)"
+eng_at="$(grep -n 'engines_check_upgrade' <<<"$upgrade_block" | head -1 | cut -d: -f1)"
+if [[ -n "$src_at" && -n "$eng_at" && "$src_at" -lt "$eng_at" ]]; then pass "--upgrade --build --enable-engines checks the build it asked for"
+else fail "--upgrade --build --enable-engines checks the build it asked for ($src_at $eng_at)"; fi
+# Each launch branch saves the switch only after Qdrant's backup prompt and MongoDB's checks, which can still stop the run.
+saves="$(awk '/^  upgrade_qdrant_storage$/{q=NR} /^  prepare_mongo_for_launch$/{m=NR} /^  persist_requested_image_source$/ && q {print ((q<m && m<NR) ? "after" : "before"); q=m=0}' "$INNER_INSTALLER" | sort | uniq -c | tr -s ' ')"
+check_exact "both launch branches save the source after the refusals" "$saves" " 2 after"
+calls="$(grep -c '^ *persist_requested_image_source$' "$INNER_INSTALLER")"
+check_exact "and only there and in --print-env-only" "$calls" "3"
+check "the switch survives the summary's re-read of .env" \
+  "$(grep -A2 '^# Source .env so all variables are available for display' "$INNER_INSTALLER" | tail -1)" "export_requested_image_source"
+pin_at="$(grep -n 'export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+build_at="$(grep -n 'build pipeshub-ai' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+if [[ -n "$pin_at" && -n "$build_at" && "$pin_at" -lt "$build_at" ]]; then pass "the app pin is cleared before any build"; else fail "the app pin is cleared before any build ($pin_at vs $build_at)"; fi
+
 echo "== App image capabilities: an image without the label is set up as upstream did (published before the broker) =="
 (
   for fn in app_image_capabilities image_can sandbox_plan; do eval "$(extract_fn "$fn" "$INNER_INSTALLER")"; done
@@ -1495,16 +2007,36 @@ echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root 
   : >"$calls"; printf 'MONGO_PASSWORD=set\n' >"$ENV_FILE"
   ensure_mongo_root_user >/dev/null 2>&1
   [[ ! -s "$calls" ]] && pass "a set MONGO_PASSWORD touches nothing" || fail "a set MONGO_PASSWORD touches nothing"
-  grep -n '^ensure_mongo_root_user$' "$INNER_INSTALLER" >/dev/null && pass "the launch runs it" || fail "the launch runs it"
-  heal="$(grep -n '^ensure_mongo_root_user$' "$INNER_INSTALLER" | cut -d: -f1)"
-  conv="$(grep -n '^migrate_mongo_to_replset$' "$INNER_INSTALLER" | cut -d: -f1)"
+  grep -n '^ *ensure_mongo_root_user$' "$INNER_INSTALLER" >/dev/null && pass "the launch runs it" || fail "the launch runs it"
+  heal="$(grep -n '^ *ensure_mongo_root_user$' "$INNER_INSTALLER" | cut -d: -f1)"
+  conv="$(grep -n '^ *migrate_mongo_to_replset$' "$INNER_INSTALLER" | cut -d: -f1)"
   [[ -n "$heal" && -n "$conv" && "$heal" -lt "$conv" ]] && pass "before MongoDB restarts with a key" || fail "before MongoDB restarts with a key"
+)
+
+echo "== In-tree installer: record_qdrant_storage_version (real function, stubbed Docker) =="
+(
+  eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+  eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
+  eval "$(extract_fn record_qdrant_storage_version "$INNER_INSTALLER")"
+  info() { :; }; success() { :; }; warn() { echo "WARN $*"; }; sleep() { :; }
+  ENV_FILE="$TMP_ROOT/rec.env"; PROJECT_NAME=rec; COMPOSE_FILES=(-f x.yml)
+  QDRANT_MARKER=/qdrant/storage/.v; QDRANT_OPENED=/qdrant/storage/.o
+  # MARKER_HOLDS / OPENED_HOLDS: what each record of the running Qdrant's volume holds.
+  docker() { case "${*: -1}" in "$QDRANT_MARKER") echo "${MARKER_HOLDS:-}" ;; "$QDRANT_OPENED") echo "${OPENED_HOLDS:-}" ;; esac; }
+  rec() { echo "QDRANT_STORAGE_VERSION=1.19.2" >"$ENV_FILE"; record_qdrant_storage_version; }
+  out="$(QDRANT_TARGET_VERSION=1.20.2; MARKER_HOLDS=1.20.2; OPENED_HOLDS=1.19.2; rec)"
+  check_exact "a start that wrote the marker but never finished opening leaves .env as it was" "$(cat "$ENV_FILE")" "QDRANT_STORAGE_VERSION=1.19.2"
+  check "and says so" "$out" "WARN Qdrant 1.20.2 has not recorded a finished open"
+  out="$(QDRANT_TARGET_VERSION=1.20.2; MARKER_HOLDS=1.20.2; OPENED_HOLDS=1.20.2; rec)"
+  check_exact "a finished open is recorded in .env" "$(grep -c '^QDRANT_STORAGE_VERSION=1.20.2$' "$ENV_FILE") $(grep -c . <<<"$out" || true)" "1 0"
 )
 
 echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docker) =="
 (
   eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
   eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
+  eval "$(extract_fn _unquote "$INNER_INSTALLER")"
+  eval "$(extract_fn env_unquoted "$INNER_INSTALLER")"
   eval "$(awk '/^# Qdrant converts its storage one minor/{g=1} g&&/^record_qdrant_storage_version\(\) \{/{exit} g{print}' "$INNER_INSTALLER")"
   info() { :; }; success() { echo "OK $*"; }; warn() { echo "WARN $*"; }; error() { echo "ERR $*"; }
   die() { echo "DIE $*"; exit 1; }
@@ -1538,10 +2070,13 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
       "ps -aq "*) [[ -z "${CONTAINER_IMAGE:-}" ]] || echo c0ffee ;;
       "ps -q --filter volume="*) [[ -z "${PROBE_RUNNING:-}" ]] || echo deadbeef ;;
       *"service=qdrant"*) [[ -z "${QDRANT_RUNNING:-}" ]] || echo feedface ;;
-      *"service=pipeshub-ai"*) [[ -z "${APP_RUNNING:-}" ]] || echo cafe ;;
+      *"service=pipeshub-ai"*) [[ -z "${PS_FAILS:-}" ]] || return 1; [[ -z "${APP_RUNNING:-}" ]] || echo cafe ;;
       *" stop pipeshub-ai qdrant"*)
+        echo stop >>"$TMP_ROOT/qdrant.stopped"
         # CHANGE_ON_STOP: another install.sh run walks the volume while this one stops its stack and waits.
         [[ -z "${CHANGE_ON_STOP:-}" ]] || echo "$CHANGE_ON_STOP" >"$RECORD"
+        # OPENED_ON_STOP: the Qdrant still running while this run waited finishes opening the volume (its watcher's write).
+        [[ -z "${OPENED_ON_STOP:-}" ]] || echo "$OPENED_ON_STOP" >"$FINISHED"
         [[ -z "${STOP_FAILS:-}" ]]; return ;;
       *"{{.State.Status}}"*) echo "${CONTAINER_STATE:-exited} ${CONTAINER_EXIT:-0} ${CONTAINER_RESTARTS:-0} ${CONTAINER_RESTARTING:-false}" ;;
       *"{{json .Config.Entrypoint}} {{json .Config.Cmd}}"*) echo "null ${CONTAINER_CMD:-$GUARDED}" ;;
@@ -1562,7 +2097,11 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   }
   stop_qdrant_probe() { echo stop >>"$ORDER"; }
   # Counts per opened release: COUNTS_<minor> overrides the default.
-  qdrant_probe_counts() { local v; v="$(tail -1 "$OPENED")"; v="COUNTS_$(qdrant_minor "$v")"; echo "${!v:-docs 3200}"; }
+  # COUNT_FAILS_<minor>=1: that release's count request fails.
+  qdrant_probe_counts() {
+    local v f; v="$(tail -1 "$OPENED")"; f="COUNT_FAILS_$(qdrant_minor "$v")"; [[ -z "${!f:-}" ]] || return 1
+    v="COUNTS_$(qdrant_minor "$v")"; echo "${!v:-docs 3200}"
+  }
   # run RECORD ENV_VERSION [FINISHED]: the volume's record (empty: none), .env's QDRANT_STORAGE_VERSION, and the
   # release that finished opening it (the record by default; "none": no such record). KEEP_BASELINE keeps the last
   # run's count record, as a rerun finds it.
@@ -1686,6 +2225,13 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   check_exact "without writing its older release over it or opening the volume" "$(cat "$RECORD") $(grep -c '^open' "$ORDER" || true)" "1.20.2 0"
   out="$(CHANGE_ON_STOP=1.17.1; run 1.17.1 "")"
   check "an unchanged record lets the walk go on" "$out" "OK Qdrant storage opened by"
+  # Started 1.16.3, last finished 1.15.5: the running 1.16.3 finishes during the prompts and records itself as opened.
+  out="$(OPENED_ON_STOP=1.16.3; run 1.16.3 "" 1.15.5)"
+  check "the running Qdrant finishing its own open during the wait does not stop the walk" "$out" "OK Qdrant storage opened by"
+  out="$(OPENED_ON_STOP=1.17.1; run 1.16.3 "" 1.15.5)"
+  check "an opened record naming another release still stops it" "$out" "DIE qa_qdrant_storage's Qdrant record changed while this run waited"
+  out="$(OPENED_ON_STOP=1.16.3; CHANGE_ON_STOP=1.17.1; run 1.16.3 "" 1.15.5)"
+  check "and so does a started release that changed" "$out" "DIE qa_qdrant_storage's Qdrant record changed while this run waited"
 
   # The upgrade lock: one walk of a project's volume at a time, released however the walk ends.
   out="$(run 1.17.1 "")"
@@ -1725,12 +2271,17 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   check_exact "before the volume is copied or opened" "$(grep -c '^open' "$ORDER" || true)" "0"
   out="$(APP_RUNNING=1; run 1.17.1 "")"
   check "and so does the app" "$out" "DIE Containers still running on qa_qdrant_storage"
+  out="$(PS_FAILS=1; run 1.17.1 "")"
+  check "a container lookup that fails stops the install, not read as nothing running" "$out" "DIE Could not list the containers running on qa_qdrant_storage"
+  check_exact "before the volume is copied or opened (lookup failed)" "$(grep -c '^open' "$ORDER" || true)" "0"
 
   out="$(run "" "")"
   check_exact "an unmarked volume is given the release it starts from before it is copied or opened" "$(sed -n 2,3p "$ORDER" | tr '\n' '|')" "write .pipeshub-qdrant-version 1.15.5|open 1.15.5|"
 
+  rm -f "$TMP_ROOT/qdrant.stopped"
   out="$(FLAG_YES=false; run "" "" <<<"n")"
   check "declining the upgrade without a backup stops it" "$out" "DIE Stopped; nothing was changed"
+  check_exact "before PipesHub and Qdrant are stopped, so they keep running" "$([[ -e "$TMP_ROOT/qdrant.stopped" ]] && echo stopped || echo running)" "running"
   check_exact "and writes neither record" "$([[ -e "$RECORD" || -e "$FINISHED" ]] && echo written || echo none)" "none"
 
   # A walk that stops on its counts, its pre-walk copy restored (the copy holds what the volume held before the first
@@ -1743,6 +2294,33 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   echo "QDRANT_STORAGE_VERSION=1.20.2" >"$ENV_FILE"
   out="$(KEEP_ENV=true; run 1.15.5 "" none)"
   check_exact "even when .env names the pinned release" "$(tr '\n' ' ' <"$OPENED")" "1.15.5 1.16.3 1.17.1 1.18.3 1.19.2 1.20.2 "
+
+  # A count that fails, before or after a step, stops the probe and says so, under set -e as install.sh runs.
+  out="$(COUNT_FAILS_15=1; set -e; run 1.15.5 "")"
+  check "a failed count before the walk is reported" "$out" "DIE Qdrant 1.15.5 opened"
+  check_exact "and stops the probe first" "$(tail -1 "$ORDER")" "stop"
+  out="$(COUNT_FAILS_17=1; set -e; run 1.15.5 "")"
+  check "a failed count after a step is reported, naming the step to resume from" "$out" "The volume records 1.17"
+  check_exact "and stops that probe too" "$(tail -1 "$ORDER")" "stop"
+
+  # A guessed source (the shipped 1.15.5, nothing else to tell) is opened before the next minor is let in.
+  out="$(PINNED=qdrant/qdrant:v1.16.3; run "" "")"
+  check_exact "a guessed 1.15.5 is opened by the walk, not just written down, before 1.16" "$(tr '\n' ' ' <"$OPENED")" "1.15.5 1.16.3 "
+  out="$(PINNED=qdrant/qdrant:v1.16.3; OVERRIDE=1.15.5; run "" "")"
+  check_exact "while a release the operator states keeps the one-minor shortcut" "$(cat "$OPENED") $(cat "$RECORD")" " 1.15.5"
+
+  # The release settings as Compose reads them: quoted values name the release inside the quotes.
+  printf 'QDRANT_STORAGE_VERSION="1.19.2"\n' >"$ENV_FILE"
+  out="$(KEEP_ENV=true; run "" "" none)"
+  check_exact "a quoted QDRANT_STORAGE_VERSION names the release inside the quotes" "$(cat "$RECORD")" "1.19.2"
+  check_exact "and is taken, not refused as no release" "$(grep -c '^DIE' <<<"$out" || true)" "0"
+  printf "PIPESHUB_QDRANT_STORAGE_VERSION='1.18.3'\n" >"$ENV_FILE"
+  out="$(KEEP_ENV=true; run "" "" none)"
+  check_exact "and so does a quoted PIPESHUB_QDRANT_STORAGE_VERSION" "$(head -1 "$OPENED")" "1.18.3"
+  # Under set -e, as install.sh runs: an invalid release reaches its own message instead of ending the run silently.
+  printf 'QDRANT_STORAGE_VERSION=bogus\n' >"$ENV_FILE"
+  out="$(KEEP_ENV=true; set -e; run "" "" none)"
+  check "an invalid saved release is reported, under set -e" "$out" "DIE QDRANT_STORAGE_VERSION in ${ENV_FILE} names bogus, which is not a Qdrant release"
 
   out="$(OVERRIDE=1.18.3; run "" "")"
   check_exact "an unmarked volume walks from the release PIPESHUB_QDRANT_STORAGE_VERSION names" "$(tr '\n' ' ' <"$OPENED")" "1.18.3 1.19.2 1.20.2 "
@@ -1768,17 +2346,23 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
 echo "== In-tree installer: run_qdrant_step finishes 1.16 only after RocksDB is checked empty (stubbed Docker) =="
 (
   eval "$(grep -E '^(qdrant_minor|qdrant_probe_name)\(\) \{.*\}$' "$INNER_INSTALLER")"
+  eval "$(awk '/^QDRANT_ROCKSDB_STATE="\$\(cat <</{g=1} g{print} g&&/^\)"$/{exit}' "$INNER_INSTALLER")"
   eval "$(extract_fn qdrant_probe_rocksdb_state "$INNER_INSTALLER")"
+  eval "$(extract_fn qdrant_probe_request_secs "$INNER_INSTALLER")"
+  eval "$(extract_fn qdrant_step_secs_left "$INNER_INSTALLER")"
   eval "$(extract_fn run_qdrant_step "$INNER_INSTALLER")"
+  QDRANT_STEP_DEADLINE=""; QDRANT_PROBE_REQUEST_SECS=30
   info() { :; }; die() { echo "DIE $*"; exit 1; }; sleep() { :; }
-  PROJECT_NAME=qr; QDRANT_STEP_READY_SECS=15; QDRANT_MARKER=/qdrant/storage/.v; QDRANT_OPENED=/qdrant/storage/.o
-  WROTE="$TMP_ROOT/rocks.wrote"; TREE="$TMP_ROOT/rocks-tree"
+  # A wall-clock deadline: short, since sleep is a no-op here and a step that never finishes spins until it.
+  PROJECT_NAME=qr; QDRANT_STEP_READY_SECS=2; QDRANT_MARKER=/qdrant/storage/.v; QDRANT_OPENED=/qdrant/storage/.o; QDRANT_DRAINED=/qdrant/storage/.d
+  WROTE="$TMP_ROOT/rocks.wrote"; TREE="$TMP_ROOT/rocks tree"  # a space: the fixture must quote it as the probe would
   qdrant_volume_write() { echo "$(basename "$3") $4" >>"$WROTE"; }
   stop_qdrant_probe() { :; }
   qdrant_probe_get() { echo "HTTP/1.0 200 OK"; }
   qdrant_probe_counts() { echo "docs 1"; }
   # EXEC: fail (the exec itself fails, printing nothing), fail-once (then the real check), or real: the probe's
-  # script run with sh on $TREE in place of /qdrant/storage.
+  # script run with sh on $TREE in place of /qdrant/storage, passed as an argument so a space in it stays one word, and
+  # its own status returned, as docker exec returns it.
   docker() {
     case "$1" in
       inspect) echo true ;;
@@ -1786,7 +2370,11 @@ echo "== In-tree installer: run_qdrant_step finishes 1.16 only after RocksDB is 
         if [[ "${EXEC:-real}" == fail ]] || { [[ "${EXEC:-real}" == fail-once ]] && [[ ! -e "$TMP_ROOT/rocks.failed" ]] && : >"$TMP_ROOT/rocks.failed"; }; then
           return 1
         fi
-        sh -ec "${5//\/qdrant\/storage/$TREE}" ;;
+        # docker exec <probe> timeout <secs> sh -c <script>: the time the scan was given, then the script itself.
+        [[ "$3" == timeout ]] && echo "$4" >>"$TMP_ROOT/rocks.timeouts"
+        local script="${*: -1}"
+        sh -c "${script//\/qdrant\/storage/\"\$1\"}" sh "$TREE"
+        return ;;
     esac
     return 0
   }
@@ -1795,16 +2383,1051 @@ echo "== In-tree installer: run_qdrant_step finishes 1.16 only after RocksDB is 
   segment() { mkdir -p "$TREE/collections/$1/0/segments/s1"; printf '%s' "${3-}" >"$TREE/collections/$1/0/segments/s1/$2"; }
 
   rm -rf "$TREE"; mkdir -p "$TREE"
-  check_exact "a 1.16 step on storage with no collections finishes" "$(step 1.16.3)" "rc=0 .v 1.16.3 .o 1.16.3 "
+  check_exact "a 1.16 step on storage with no collections finishes, recording the drain the guard's probe reads" "$(step 1.16.3)" "rc=0 .v 1.16.3 .d 1.16.3 .o 1.16.3 "
   check_exact "an inspection that fails is not taken as drained" "$(EXEC=fail step 1.16.3)" "rc=1 .v 1.16.3 "
-  check_exact "one that fails once is tried again" "$(EXEC=fail-once step 1.16.3)" "rc=0 .v 1.16.3 .o 1.16.3 "
+  check_exact "one that fails once is tried again" "$(EXEC=fail-once step 1.16.3)" "rc=0 .v 1.16.3 .d 1.16.3 .o 1.16.3 "
   check_exact "a step past 1.16 does not inspect at all" "$(EXEC=fail step 1.17.1)" "rc=0 .v 1.17.1 .o 1.17.1 "
   segment "docs one" 000001.sst data
   check_exact "an .sst file (in a collection whose name has a space) keeps 1.16 waiting" "$(step 1.16.3)" "rc=1 .v 1.16.3 "
   rm -rf "$TREE"; segment docs MANIFEST-000001 x; segment docs 000003.log entry
   check_exact "so does a non-empty RocksDB log" "$(step 1.16.3)" "rc=1 .v 1.16.3 "
   rm -rf "$TREE"; segment docs MANIFEST-000001 x; segment docs 000003.log ""
-  check_exact "an empty RocksDB directory is drained" "$(step 1.16.3)" "rc=0 .v 1.16.3 .o 1.16.3 "
+  check_exact "an empty RocksDB directory is drained" "$(step 1.16.3)" "rc=0 .v 1.16.3 .d 1.16.3 .o 1.16.3 "
+  # A scan of one segment's logs that fails prints nothing: that is not "no data" (find -exec would have hidden it).
+  failbin="$TMP_ROOT/rocks-failbin"; mkdir -p "$failbin"
+  printf '#!/bin/sh\ncase "$*" in *-maxdepth*) exit 2 ;; esac\nexec %s "$@"\n' "$(command -v find)" >"$failbin/find"; chmod +x "$failbin/find"
+  check_exact "a RocksDB log scan that fails is not taken as drained" "$(PATH="$failbin:$PATH" step 1.16.3)" "rc=1 .v 1.16.3 "
+  # The scan is bounded by what is left of the step, as the HTTP probes are, and does not run once none is left.
+  rm -rf "$TREE"; mkdir -p "$TREE"; : >"$TMP_ROOT/rocks.timeouts"
+  step 1.16.3 >/dev/null
+  given="$(head -1 "$TMP_ROOT/rocks.timeouts")"
+  [[ "$given" =~ ^[0-9]+$ ]] && (( given >= 1 && given <= QDRANT_STEP_READY_SECS )) \
+    && pass "the RocksDB scan runs under timeout, within the step's time left" \
+    || fail "the RocksDB scan runs under timeout, within the step's time left (got '${given}')"
+  : >"$TMP_ROOT/rocks.timeouts"
+  spent="$(QDRANT_STEP_DEADLINE=$(( SECONDS - 1 )); qdrant_probe_rocksdb_state; echo "rc=$?")"
+  check_exact "with no time left it reports not inspected, without scanning" "$spent $(wc -l <"$TMP_ROOT/rocks.timeouts" | tr -d ' ')" "rc=2 0"
+  # A whole-volume scan is not held to the HTTP probes' per-request cap: with 1000 s left it gets them, not 30.
+  : >"$TMP_ROOT/rocks.timeouts"
+  (QDRANT_STEP_DEADLINE=$(( SECONDS + 1000 )); QDRANT_PROBE_REQUEST_SECS=30; qdrant_probe_rocksdb_state) >/dev/null 2>&1 || true
+  given="$(head -1 "$TMP_ROOT/rocks.timeouts")"
+  [[ "$given" =~ ^[0-9]+$ ]] && (( given > 30 && given <= 1000 )) \
+    && pass "a whole-volume scan gets the step's time left, not the per-request cap" \
+    || fail "a whole-volume scan gets the step's time left, not the per-request cap (got '${given}')"
+)
+
+echo "== The installer and the storage guard finish 1.16 by the same rule (one rocksdb_state) =="
+(
+  GUARD_FILE="$SCRIPT_DIR/../../helm/pipeshub-ai/files/qdrant-storage-guard.sh"
+  guard_fn="$(awk '/^rocksdb_state\(\) \{/{g=1} g{print} g&&/^\}/{exit}' "$GUARD_FILE")"
+  inst_fn="$(awk '/^QDRANT_ROCKSDB_STATE="\$\(cat <</{g=1; next} g&&/^ROCKSDB$/{exit} g{print}' "$INNER_INSTALLER")"
+  [[ -n "$guard_fn" && "$guard_fn" == "$inst_fn" ]] && pass "install.sh carries the guard's rocksdb_state word for word" \
+    || fail "install.sh carries the guard's rocksdb_state word for word"
+)
+
+echo "== In-tree installer: probe requests are bounded by the step's deadline (stubbed Docker) =="
+(
+  eval "$(grep -E '^(qdrant_minor|qdrant_probe_name)\(\) \{.*\}$' "$INNER_INSTALLER")"
+  eval "$(awk '/^# When run_qdrant_step must give up/{g=1} g&&/^qdrant_probe_get\(\)/{print; exit} g{print}' "$INNER_INSTALLER")"
+  eval "$(extract_fn qdrant_json_names "$INNER_INSTALLER")"
+  eval "$(extract_fn qdrant_utf8_percent "$INNER_INSTALLER")"
+  eval "$(extract_fn qdrant_url_segment "$INNER_INSTALLER")"
+  eval "$(extract_fn qdrant_probe_counts "$INNER_INSTALLER")"
+  eval "$(extract_fn run_qdrant_step "$INNER_INSTALLER")"
+  # The waits between tries, recorded: a step must never wait past its deadline.
+  SLEEPS="$TMP_ROOT/probe.sleeps"
+  info() { :; }; die() { echo "DIE $*"; exit 1; }; sleep() { echo "$1 $(( QDRANT_STEP_DEADLINE - SECONDS ))" >>"$SLEEPS"; }
+  PROJECT_NAME=qp; QDRANT_MARKER=/qdrant/storage/.v; QDRANT_OPENED=/qdrant/storage/.o; QDRANT_DRAINED=/qdrant/storage/.d
+  ARGS="$TMP_ROOT/probe.args"
+  qdrant_volume_write() { :; }; stop_qdrant_probe() { :; }; qdrant_probe_rocksdb_state() { return 1; }
+  # HANG: a Qdrant that accepts the connection and never answers (each request only ends at its timeout, here a
+  # second); otherwise /collections answers with a name holding a space, and each collection by its encoded name.
+  docker() {
+    case "$1" in
+      inspect) echo true ;;
+      exec)
+        # One line per request (its bash script spans several), with the time left when it was made.
+        printf '%s left=%s\n' "$(tr '\n' ' ' <<<"$*")" "$(( ${QDRANT_STEP_DEADLINE:-0} - SECONDS ))" >>"$ARGS"
+        [[ -z "${HANG:-}" ]] || { command sleep 1; return 124; }
+        # PARTIAL_COUNT: a count reply that is cut off by the request's timeout after its number.
+        if [[ -n "${PARTIAL_COUNT:-}" && "$*" == *"/points/count "* ]]; then printf '%s' '{"result":{"count":7'; return 124; fi
+        if [[ -n "${PARTIAL_STATUS:-}" && "$*" == *"GET /collections/"*" "* ]]; then printf '%s' '{"result":{"status":"green"'; return 124; fi
+        case "$*" in
+          *"GET /collections "*)
+            if [[ -n "${ODD_NAMES:-}" ]]; then
+              printf '%s' '{"result":{"collections":[{"name":"tab\tname"},{"name":"say \"hi\""},{"name":"back\\slash"},{"name":"caf\u00e9"},{"name":"smile\ud83d\ude00"}]},"status":"ok","time":1}'
+            else
+              printf '%s' '{"result":{"collections":[{"name":"docs one"},{"name":"plain"}]},"status":"ok"}'
+            fi ;;
+          *"GET /collections/"*" "*) [[ -z "${ODD_NAMES:-}" ]] || { printf '%s' '{"result":{"status":"green"}}'; return 0; }
+            case "$*" in *"GET /collections/docs%20one "*|*"GET /collections/plain "*) printf '%s' '{"result":{"status":"green"}}' ;; esac ;;
+          *"/points/count "*) [[ -z "${ODD_NAMES:-}" ]] || { printf '%s' '{"result":{"count":1}}'; return 0; }
+            case "$*" in *"POST /collections/docs%20one/points/count "*) printf '%s' '{"result":{"count":7}}' ;;
+                         *"POST /collections/plain/points/count "*) printf '%s' '{"result":{"count":3}}' ;; esac ;;
+          *"GET /readyz "*) echo "HTTP/1.0 200 OK" ;;
+        esac ;;
+    esac
+    return 0
+  }
+  : >"$ARGS"
+  check_exact "a collection whose name has a space is counted under its whole name" "$(qdrant_probe_counts | tr '\n' '|')" "docs one 7|plain 3|"
+  # A reply cut off by its request's timeout is no count, even when the number came before the cut.
+  counted="$(PARTIAL_COUNT=1 qdrant_probe_counts; echo "rc=$?")"
+  check_exact "a count request that timed out after its number fails the probe" "${counted##*$'\n'}" "rc=1"
+  counted="$(PARTIAL_STATUS=1 qdrant_probe_counts; echo "rc=$?")"
+  check_exact "so does a status request that timed out" "${counted##*$'\n'}" "rc=1"
+  check "and asked for as one path segment" "$(cat "$ARGS")" "GET /collections/docs%20one"
+  check_exact "a name that needs no encoding is sent as it is" "$(qdrant_url_segment docs_one-2.x~)" "docs_one-2.x~"
+  # Names JSON escapes: a tab, quotes, a backslash, a \u escape and a surrogate pair, each read whole and sent decoded.
+  : >"$ARGS"
+  counted="$(ODD_NAMES=1 qdrant_probe_counts | tr '\n' '|')"
+  check_exact "names with JSON escapes are counted under their JSON spelling" "$counted" \
+    'back\\slash 1|caf\u00e9 1|say \"hi\" 1|smile\ud83d\ude00 1|tab\tname 1|'
+  for _seg in tab%09name say%20%22hi%22 back%5Cslash caf%C3%A9 smile%F0%9F%98%80; do
+    check "and asked for decoded, as one path segment ($_seg)" "$(cat "$ARGS")" "GET /collections/${_seg} "
+  done
+  qdrant_url_segment 'bad\xescape' >/dev/null && fail "an escape JSON has not is refused" || pass "an escape JSON has not is refused"
+  qdrant_url_segment 'lone\ud83d' >/dev/null && fail "and so is a lone surrogate" || pass "and so is a lone surrogate"
+  qdrant_url_segment 'lone\udc00' >/dev/null && fail "and a lone low surrogate" || pass "and a lone low surrogate"
+  qdrant_url_segment 'swapped\ude00\ud83d' >/dev/null && fail "and a pair in the wrong order" || pass "and a pair in the wrong order"
+  : >"$ARGS"
+  QDRANT_STEP_READY_SECS=3; QDRANT_PROBE_REQUEST_SECS=30
+  start=$SECONDS; : >"$SLEEPS"
+  out="$( (set -e; HANG=1; run_qdrant_step vol 1.17.1 img) >/dev/null 2>&1; echo "rc=$?")"
+  check_exact "a Qdrant that never answers still ends the step at its deadline" "$out" "rc=1"
+  (( SECONDS - start <= 4 )) && pass "within the deadline, not the requests' own time" || fail "within the deadline, not the requests' own time"
+  past="$(awk '$1 > $2 || $1 <= 0' "$SLEEPS" | head -1)"
+  [[ -z "$past" ]] && pass "no wait between tries runs past the deadline" || fail "no wait between tries runs past the deadline ($past)"
+  # Every request, checked against the time left when it was made: each must carry a timeout, of at most that (one
+  # second of slack: the two readings of SECONDS can fall either side of a second boundary).
+  requests="$(grep -c . "$ARGS")"
+  bad="$(awk '{ t = ""; for (i = 1; i < NF; i++) if ($i == "timeout") t = $(i + 1); left = $NF; sub(/^left=/, "", left)
+                if (t == "" || t + 0 <= 0 || t + 0 > left + 1) print }' "$ARGS" | head -1)"
+  (( requests > 1 )) && [[ -z "$bad" ]] && pass "each request is cut off at what is left of the step" \
+    || fail "each request is cut off at what is left of the step (${requests} requests; ${bad:-none bad})"
+  QDRANT_STEP_DEADLINE=""
+  : >"$ARGS"; qdrant_probe_get /readyz >/dev/null
+  check "outside a step a request still has a timeout" "$(cat "$ARGS")" "timeout 30 bash"
+)
+
+echo "== The Qdrant walk runs after image verification and before anything starts =="
+(
+  pull_pin="$(grep -n 'pin_release_images "\$_DO_PULL"' "$INNER_INSTALLER" | cut -d: -f1)"
+  pull_up="$(grep -n 'compose_up_with_mongo_heal "up"' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+  build_up="$(grep -n 'compose_up_with_mongo_heal "up --build"' "$INNER_INSTALLER" | cut -d: -f1)"
+  walks="$(grep -n '^ *upgrade_qdrant_storage$' "$INNER_INSTALLER" | cut -d: -f1 | tr '\n' ' ')"
+  set -- $walks
+  check_exact "the walk runs once in each launch path" "$#" "2"
+  [[ -n "$build_up" && "$1" -lt "$build_up" ]] && pass "before a source build starts the stack" || fail "before a source build starts the stack"
+  [[ -n "$pull_pin" && "$2" -gt "$pull_pin" && "$2" -lt "$pull_up" ]] \
+    && pass "after the pulled images are verified, before they start" || fail "after the pulled images are verified, before they start"
+  # MongoDB's fixes (they can stop the app and convert its data) also wait for the verified images: a refused image must
+  # leave a running deployment and its data as they were, as refuse_image says.
+  mongos="$(grep -n '^ *prepare_mongo_for_launch$' "$INNER_INSTALLER" | cut -d: -f1 | tr '\n' ' ')"
+  set -- $mongos
+  check_exact "MongoDB's fixes run once in each launch path" "$#" "2"
+  [[ -n "$build_up" && "$1" -lt "$build_up" ]] && pass "before a source build starts the stack (MongoDB)" || fail "before a source build starts the stack (MongoDB)"
+  [[ -n "$pull_pin" && "$2" -gt "$pull_pin" && "$2" -lt "$pull_up" ]] \
+    && pass "after the pulled images are verified, before they start (MongoDB)" || fail "after the pulled images are verified, before they start (MongoDB)"
+  # Every call of a repair, not just the first, lies inside the helper's body.
+  helper="$(grep -n '^prepare_mongo_for_launch() {' "$INNER_INSTALLER" | cut -d: -f1)"
+  helper_end="$(awk -v s="$helper" 'NR > s && /^}/ { print NR; exit }' "$INNER_INSTALLER")"
+  calls="$(grep -n '^ *\(ensure_mongo_root_user\|migrate_mongo_to_replset\)$' "$INNER_INSTALLER" | cut -d: -f1)"
+  outside="$(for c in $calls; do (( c > helper && c < helper_end )) || echo "$c"; done)"
+  [[ -n "$helper" && -n "$calls" && -z "$outside" ]] \
+    && pass "and nothing runs them outside that helper" || fail "and nothing runs them outside that helper (lines ${outside:-?})"
+  # The walk can be declined at its backup prompt ("nothing was changed"); MongoDB's conversion cannot be undone, so it
+  # runs only once the walk has gone ahead, in each path.
+  set -- $walks; w1="$1" w2="$2"; set -- $mongos
+  [[ "$w1" -lt "$1" && "$w2" -lt "$2" ]] && pass "the walk runs before MongoDB's fixes in each launch path" \
+    || fail "the walk runs before MongoDB's fixes in each launch path (walks $walks, mongo $mongos)"
+)
+
+# A getent stand-in for the key-group check, in DIR/bin: group GID is NAME with MEMBERS (comma separated), and the
+# accounts are this user (primary group: the installer's) plus OTHERS (passwd lines). Anything else goes to getent.
+group_shim() { # dir name members [others]
+  local real; real="$(command -v getent 2>/dev/null || echo /usr/bin/getent)"
+  mkdir -p "$1/bin"
+  cat >"$1/bin/getent" <<EOF
+#!/bin/sh
+case "\$1" in
+  group) echo "$2:x:\$2:$3" ;;
+  passwd) echo "$(id -un):x:$(id -u):$(id -g)::/home/me:/bin/sh"; [ -z "${4:-}" ] || echo "${4:-}" ;;
+  *) exec "$real" "\$@" ;;
+esac
+EOF
+  chmod +x "$1/bin/getent"
+}
+
+# The real docker, if any, for the checks that render the Compose file; the installer runs below get docker_shim.
+REAL_DOCKER="$(command -v docker 2>/dev/null || true)"
+# A docker stand-in in DIR/bin, so the installer runs below need no Docker daemon (or Docker at all): it answers the
+# version, Compose and daemon checks, reads the app image's capability label as this release's list, and refuses to
+# pull, run or start anything.
+docker_shim() { # dir
+  local caps; caps="$(sed -n 's/^APP_IMAGE_CAPABILITIES_ALL="\(.*\)"$/\1/p' "$INNER_INSTALLER")"
+  mkdir -p "$1/bin"
+  {
+    printf '#!/bin/sh\n'
+    printf 'case "$1 $2" in\n'
+    printf '  "--version "*) echo "Docker version 27.0.0"; exit 0 ;;\n'
+    printf '  "compose version") echo "2.29.0"; exit 0 ;;\n'
+    printf '  "info "*) exit 0 ;;\n'
+    printf 'esac\n'
+    printf 'case " $* " in\n'
+    printf '  *" image inspect "*ai.pipeshub.capabilities*) echo "${DOCKER_SHIM_CAPABILITIES-%s}"; exit 0 ;;\n' "$caps"
+    printf '  *" image inspect "*|*" run "*|*" up "*|*" pull "*|*" start "*) exit 1 ;;\n'
+    printf 'esac\nexit 0\n'
+  } >"$1/bin/docker"
+  chmod +x "$1/bin/docker"
+}
+
+echo "== Root wrapper: a standalone install has the helper scripts --ai-mode cpu runs =="
+(
+  work="$TMP_ROOT/standalone-ai"; mkdir -p "$work" "$TMP_ROOT/bin-tree"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
+  cp "$ROOT_INSTALLER" "$work/install.sh"
+  # A curl that serves this tree's deployment files, as the release's raw files are served; the release is v9.9.9.
+  cat >"$TMP_ROOT/bin-tree/curl" <<EOF
+#!/usr/bin/env bash
+out=""; url=""; args=("\$@")
+for ((i=0; i<\${#args[@]}; i++)); do
+  case "\${args[\$i]}" in -o) out="\${args[\$((i+1))]}" ;; http://*|https://*) url="\${args[\$i]}" ;; esac
+done
+echo "\$url" >>"$TMP_ROOT/curl_tree.log"
+[[ -n "\$out" ]] || { echo '{"tag_name":"v9.9.9"}'; exit 0; }
+[[ -n "\${MISSING:-}" && "\$url" == *"/\$MISSING" ]] && exit 22
+src="$COMPOSE_DIR/\${url#*/deployment/docker-compose/}"
+[[ -f "\$src" ]] || exit 22
+cat "\$src" >"\$out"
+[[ -n "\${TAMPER:-}" && "\$url" == *"/\$TAMPER" ]] && echo 'echo tampered' >>"\$out"
+exit 0
+EOF
+  chmod +x "$TMP_ROOT/bin-tree/curl"
+  dest="$work/pipeshub"; mkdir -p "$dest"
+  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' >"$dest/.env"
+  group_shim "$work" "$(id -un)" ""
+  out="$(PATH="$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$dest" bash "$work/install.sh" --ai-mode cpu --yes --print-env-only </dev/null 2>&1)" \
+    && pass "a standalone --ai-mode cpu install runs" || fail "a standalone --ai-mode cpu install runs: $(tail -3 <<<"$out")"
+  [[ -x "$dest/scripts/local-ai-model.sh" ]] && pass "the local model's download script is downloaded, executable" \
+    || fail "the local model's download script is downloaded, executable"
+  cmp -s "$dest/scripts/local-ai-model.sh" "$COMPOSE_DIR/scripts/local-ai-model.sh" && pass "it is the release's own script" \
+    || fail "it is the release's own script"
+  check "from the same release as the installer" "$(cat "$TMP_ROOT/curl_tree.log")" "/v9.9.9/deployment/docker-compose/scripts/local-ai-model.sh"
+  check "the install is held to cpu" "$(cat "$dest/.env")" "PIPESHUB_AI_MODE=cpu"
+  # The install itself, past --print-env-only: the downloaded installer runs the downloaded script on the model
+  # directory in .env. The model is already there (as on an air-gapped host) and a stand-in sha256sum answers the
+  # pinned checksum, so no 5 GB file is needed. A docker stand-in answers the checks and refuses to pull, run or start
+  # anything, so the start that follows the model step is refused and nothing runs.
+  pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$dest/scripts/local-ai-model.sh" | head -1)"
+  models="$work/models"; mkdir -p "$models" "$work/run"; : >"$models/gemma-4-E4B_q4_0-it.gguf"
+  real_sha="$(command -v sha256sum 2>/dev/null || true)"
+  printf '#!/bin/sh\ncase "$1" in *.gguf) echo "%s  $1" ;; *) [ -n "%s" ] && exec "%s" "$1"; exec shasum -a 256 "$1" ;; esac\n' \
+    "$pinned" "$real_sha" "$real_sha" >"$work/run/sha256sum"
+  {
+    printf '#!/bin/sh\necho "docker $*" >>"%s/docker.log"\n' "$work"
+    printf 'case "$1 $2" in\n  "--version "*) echo "Docker version 27.0.0"; exit 0 ;;\n'
+    printf '  "compose version") echo "2.29.0"; exit 0 ;;\n  "info "*) exit 0 ;;\n  "volume "*) exit 1 ;;\nesac\n'
+    printf 'case " $* " in *" image inspect "*) exec "%s/docker/bin/docker" "$@" ;; esac\n' "$work"
+    printf 'case " $* " in *" run "*|*" up "*|*" pull "*|*" start "*) exit 1 ;; esac\nexit 0\n'
+  } >"$work/run/docker"
+  chmod +x "$work/run/sha256sum" "$work/run/docker"
+  grep -v '^APP_PORT=' "$dest/.env" >"$dest/.env.tmp" && mv "$dest/.env.tmp" "$dest/.env"
+  printf 'APP_PORT=39977\nLOCAL_LLM_MODELS_DIR=%s\n' "$models" >>"$dest/.env"
+  out="$(PATH="$work/run:$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$dest" bash "$work/install.sh" --ai-mode cpu --yes </dev/null 2>&1)"
+  check "the installer runs the downloaded model script on the model directory in .env" "$out" \
+    "local-ai: gemma-4-E4B_q4_0-it.gguf is present and verified"
+  check "and passes that step" "$out" "AI mode: cpu, with a local chat model"
+  check "then goes on to the start, which the stand-in refuses" "$out" "docker compose up failed"
+  model_at="$(grep -n 'is present and verified' <<<"$out" | head -1 | cut -d: -f1)"
+  start_at="$(grep -n 'Starting containers' <<<"$out" | head -1 | cut -d: -f1)"
+  [[ -n "$model_at" && -n "$start_at" && "$model_at" -lt "$start_at" ]] \
+    && pass "the model is in place before anything starts" || fail "the model is in place before anything starts"
+  # A helper the release lacks stops the install: the downloaded installer is never run without it.
+  out="$(PATH="$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$work/nohelper" MISSING=local-ai-model.sh \
+    bash "$work/install.sh" --ai-mode cpu --yes --print-env-only </dev/null 2>&1)" \
+    && fail "a helper that cannot be downloaded stops the install" || pass "a helper that cannot be downloaded stops the install"
+  check "with an error that names the file" "$out" "Error: Failed to download scripts/local-ai-model.sh"
+  # A helper that is not a copy the wrapper knows (its sha256) is never made executable or run, nor is the installer.
+  out="$(PATH="$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$work/tampered" TAMPER=local-ai-model.sh \
+    bash "$work/install.sh" --ai-mode cpu --yes --print-env-only </dev/null 2>&1)" \
+    && fail "a helper that is not a known copy stops the install" || pass "a helper that is not a known copy stops the install"
+  check "with an error that names the file" "$out" "scripts/local-ai-model.sh from v9.9.9 is not a copy this script knows"
+  [[ ! -x "$work/tampered/scripts/local-ai-model.sh" && ! -f "$work/tampered/.env" ]] \
+    && pass "it is not made executable, and the installer never ran" || fail "it is not made executable, and the installer never ran"
+  # Every helper the installer names has a pinned copy in the wrapper, and this tree's copy is one of them.
+  eval "$(extract_fn installer_download_files "$ROOT_INSTALLER")"
+  for f in $(installer_download_files "$INNER_INSTALLER"); do
+    sum="$(sha256sum "$COMPOSE_DIR/$f" 2>/dev/null | cut -d' ' -f1 || shasum -a 256 "$COMPOSE_DIR/$f" | cut -d' ' -f1)"
+    check "the wrapper pins this tree's $f" "$(sed -n '/^HELPER_SHA256S="/,/^"/p' "$ROOT_INSTALLER")" "$f $sum"
+  done
+  [[ ! -f "$work/nohelper/.env" ]] && pass "and the downloaded installer never ran" || fail "and the downloaded installer never ran"
+  # A release whose installer runs no helper script downloads none.
+  (
+    mkdir -p "$TMP_ROOT/old"; cp "$ROOT_INSTALLER" "$TMP_ROOT/old/install.sh"; bindir="$TMP_ROOT/bin-old"; make_fake_curl "$bindir"
+    export FAKE_INNER="$TMP_ROOT/fake_inner.sh" CURL_LOG="$TMP_ROOT/curl_old.log" RELEASE_JSON='{"tag_name":"v9.9.9"}'
+    make_fake_inner "$FAKE_INNER"; : >"$CURL_LOG"
+    PATH="$bindir:$PATH" PIPESHUB_DIR="$TMP_ROOT/old/pipeshub" bash "$TMP_ROOT/old/install.sh" >/dev/null 2>&1
+    check_exact "a release whose installer names no helper script downloads none" "$(grep -c '/scripts/' "$CURL_LOG" || true)" "0"
+  )
+)
+
+# A curl install downloads every /scripts/*.sh the installer names, and stops when one is missing: each must exist.
+(
+  eval "$(extract_fn installer_download_files "$ROOT_INSTALLER")"
+  named="$(installer_download_files "$INNER_INSTALLER")"
+  missing=""
+  while IFS= read -r f; do [[ -z "$f" || -f "$COMPOSE_DIR/$f" ]] || missing="$missing $f"; done <<<"$named"
+  [[ -n "$named" && -z "$missing" ]] && pass "every helper script the installer names exists (${named//$'\n'/ })" \
+    || fail "every helper script the installer names exists: missing${missing:- (none named)}"
+)
+
+# --ai-mode cpu: the install is held to cpu, starts the bundled local model server (profile local-ai) with a key of
+# its own, and the server's command keeps the flags that keep conversations' cached prompts apart. Another --ai-mode
+# run keeps the key; cloud takes the floor off and the server's profile with it.
+(
+  work="$TMP_ROOT/ai-mode"; mkdir -p "$work/scripts"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\necho "model script ran $1" >> "$(dirname "$0")/../model.log"\n' >"$work/scripts/local-ai-model.sh"
+  chmod +x "$work/scripts/local-ai-model.sh"
+  # The installer's group is its own here (as on most Linux hosts), so the key may be group-readable.
+  group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
+  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' >"$work/.env"
+  (cd "$work" && bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1) \
+    && pass "--ai-mode cpu exits 0" || fail "--ai-mode cpu exits 0"
+  env_text="$(cat "$work/.env")"
+  check "--ai-mode cpu holds the install to cpu" "$env_text" "PIPESHUB_AI_MODE=cpu"
+  check "--ai-mode cpu turns Private modes on" "$env_text" "PIPESHUB_PRIVATE_AI_MODES=true"
+  check "--ai-mode cpu points the app at the bundled server" "$env_text" "PIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1"
+  check "--ai-mode cpu starts the local-ai profile" ",$(grep '^COMPOSE_PROFILES=' "$work/.env" | tail -1 | cut -d= -f2-)," ",local-ai,"
+  key="$(grep '^LOCAL_LLM_API_KEY=' "$work/.env" | tail -1 | cut -d= -f2-)"
+  [[ ${#key} -ge 32 ]] && pass "--ai-mode cpu writes a server key" || fail "--ai-mode cpu writes a server key"
+  [[ ! -f "$work/model.log" ]] && pass "--print-env-only downloads no model" || fail "--print-env-only downloads no model"
+  (cd "$work" && bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1)
+  check_exact "a second run keeps the server key" "$(grep '^LOCAL_LLM_API_KEY=' "$work/.env" | tail -1 | cut -d= -f2-)" "$key"
+  check_exact "the server reads the same key from its file" "$(cat "$work/local-ai/api-key")" "$key"
+  key_mode="$(stat -c %a "$work/local-ai/api-key" 2>/dev/null || stat -f %Lp "$work/local-ai/api-key")"
+  # Not as root only: as root the key goes to the server's user, 0600 (tested with a stand-in root identity below).
+  if [[ "$(id -u)" == 0 ]]; then
+    pass "the key file's mode and group when not installed as root (skipped: these tests run as root)"
+  else
+    check_exact "the key file is the installer's, readable by its group (0640) when not installed as root" "$key_mode" "640"
+    check "the server reads it with the installer's group" "$(cat "$work/.env")" "LOCAL_LLM_GID=$(id -g)"
+  fi
+  [[ "$(cat "$work/.env")" != *"LOCAL_LLM_UID="* ]] && pass "the server's user is not the installer's" \
+    || fail "the server's user is not the installer's"
+  check "the local model server runs as its own user" "$(cat "$work/docker-compose.yml")" 'user: "10001:${LOCAL_LLM_GID:-10001}"'
+  if [[ -n "$REAL_DOCKER" ]] && "$REAL_DOCKER" compose version >/dev/null 2>&1; then
+    cmd="$(cd "$work" && "$REAL_DOCKER" compose --env-file .env -f docker-compose.yml config --format json 2>/dev/null \
+      | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]["local-llm"]; print(" ".join(s["command"]), "|", s.get("ports"), "|", s["image"])')"
+    for flag in "--no-kv-unified" "--cache-reuse 0" "--cache-ram 0" "--no-cache-idle-slots" "--no-slots" \
+                "--api-key-file /run/secrets/local_llm_api_key" "-lm none" "-np 2"; do
+      check "the local model server runs with $flag" "$cmd" "$flag"
+    done
+    for flag in "--slot-save-path" "--props" " -lv" "--swa-full" "--cache-type-k"; do
+      [[ "$cmd" != *"$flag"* ]] && pass "the local model server runs without $flag" \
+        || fail "the local model server runs without $flag"
+    done
+    check "the local model server publishes no port" "$cmd" "| None |"
+    swap="$(cd "$work" && "$REAL_DOCKER" compose --env-file .env -f docker-compose.yml config --format json 2>/dev/null \
+      | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]["local-llm"]; print(s.get("memswap_limit"), s["deploy"]["resources"]["limits"]["memory"])')"
+    read -r memswap memory <<<"$swap"
+    [[ "$memswap" != None && "$memswap" == "$memory" ]] && pass "the local model server gets no swap (memswap_limit equals its memory limit)" \
+      || fail "the local model server gets no swap (memswap_limit equals its memory limit; got $swap)"
+    secret="$(cd "$work" && "$REAL_DOCKER" compose --env-file .env -f docker-compose.yml config --format json 2>/dev/null \
+      | python3 -c 'import json,sys; print(json.load(sys.stdin)["secrets"]["local_llm_api_key"])')"
+    check "the server's key is a file secret (a read-only service takes no other kind)" "$secret" "'file':"
+    check "the file secret is the key install.sh wrote" "$secret" "local-ai/api-key"
+    check "the local model server's image is pinned by digest" "$cmd" "llama.cpp@sha256:"
+  else
+    pass "the local model server's flags (skipped: no docker compose here)"
+  fi
+  (cd "$work" && bash ./install.sh --ai-mode cloud --yes --print-env-only >/dev/null 2>&1)
+  check "--ai-mode cloud takes the floor off" "$(cat "$work/.env")" "PIPESHUB_AI_MODE="
+  [[ "$(grep '^PIPESHUB_AI_MODE=' "$work/.env" | tail -1)" == "PIPESHUB_AI_MODE=" ]] \
+    && pass "--ai-mode cloud leaves no floor" || fail "--ai-mode cloud leaves no floor"
+  [[ ",$(grep '^COMPOSE_PROFILES=' "$work/.env" | tail -1 | cut -d= -f2-)," != *",local-ai,"* ]] \
+    && pass "--ai-mode cloud stops the local-ai profile" || fail "--ai-mode cloud stops the local-ai profile"
+  out="$(cd "$work" && bash ./install.sh --ai-mode turbo --yes --print-env-only 2>&1)"
+  check "an unknown --ai-mode is refused" "$out" "--ai-mode must be cpu, gpu_small, gpu_large or cloud"
+  # A variable that expanded to nothing (--ai-mode "$MODE") is refused, not taken as no --ai-mode.
+  out="$(cd "$work" && bash ./install.sh --ai-mode "" --yes --print-env-only 2>&1)" \
+    && fail "an empty --ai-mode is refused" || check "an empty --ai-mode is refused" "$out" "--ai-mode requires a mode"
+  # An app image without the ai-mode capability (from before the Private AI modes, such as a cached one under
+  # --no-pull) would not hold model calls to local models: a Private mode is refused on it before it is written.
+  # Cloud needs nothing of the image.
+  out="$(cd "$work" && DOCKER_SHIM_CAPABILITIES=sandbox-broker,secret-key-file bash ./install.sh --ai-mode cpu --yes \
+    --print-env-only 2>&1)" && fail "a Private mode on an image without the ai-mode capability is refused" \
+    || check "a Private mode on an image without the ai-mode capability is refused" "$out" "predates the Private AI modes"
+  [[ "$(grep '^PIPESHUB_AI_MODE=' "$work/.env" | tail -1)" == "PIPESHUB_AI_MODE=" ]] \
+    && pass "and is not applied" || fail "and is not applied"
+  (cd "$work" && DOCKER_SHIM_CAPABILITIES=sandbox-broker,secret-key-file bash ./install.sh --ai-mode cloud --yes \
+    --print-env-only >/dev/null 2>&1) && pass "cloud on such an image still installs" || fail "cloud on such an image still installs"
+)
+
+# The bundled model server gets no swap, so --ai-mode cpu refuses a memory limit below what the model holds, or one
+# the machine does not have, before it writes the mode.
+(
+  work="$TMP_ROOT/ai-mode-memory"; mkdir -p "$work/scripts"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"; chmod +x "$work/scripts/local-ai-model.sh"
+  group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
+  # Each run starts from an install with no limit saved: an accepted limit is saved, and the saved .env is read over
+  # the shell's variables.
+  fresh() { printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' >"$work/.env"; }
+  fresh; out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=4G bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+    && fail "a model memory limit below what the model holds is refused" || pass "a model memory limit below what the model holds is refused"
+  check "the refusal names the setting and the need" "$out" "LOCAL_LLM_MEMORY_LIMIT (4G) is below the"
+  [[ "$(cat "$work/.env")" != *"PIPESHUB_AI_MODE=cpu"* ]] && pass "a refused limit writes no AI mode" \
+    || fail "a refused limit writes no AI mode"
+  fresh; out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=100000G bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+    && fail "a model memory limit larger than the machine is refused" || pass "a model memory limit larger than the machine is refused"
+  check "the refusal says the machine is too small" "$out" "less than the local model's LOCAL_LLM_MEMORY_LIMIT (100000G)"
+  fresh; (cd "$work" && LOCAL_LLM_MEMORY_LIMIT=9G bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1) \
+    && pass "a model memory limit that holds the model is accepted" || fail "a model memory limit that holds the model is accepted"
+  check "the accepted limit is saved" "$(cat "$work/.env")" "LOCAL_LLM_MEMORY_LIMIT=9G"
+  (cd "$work" && bash ./install.sh --yes --print-env-only >/dev/null 2>&1) \
+    && pass "a re-run without the limit in the shell exits 0" || fail "a re-run without the limit in the shell exits 0"
+  check_exact "and keeps the saved limit" "$(grep '^LOCAL_LLM_MEMORY_LIMIT=' "$work/.env" | tail -1)" "LOCAL_LLM_MEMORY_LIMIT=9G"
+  # Every unit Compose reads gets the floor: a size written another way must not slip under it.
+  for v in 4gb 4096mb 4000000000 5.5g 4194304k 5.9GB; do
+    fresh; out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT="$v" bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+      && fail "LOCAL_LLM_MEMORY_LIMIT=$v is below the floor" \
+      || check "LOCAL_LLM_MEMORY_LIMIT=$v is below the floor" "$out" "LOCAL_LLM_MEMORY_LIMIT ($v) is below the"
+  done
+  for v in 6g 6.5G 8192m 12G 12gb 8589934592 12GiB "12 G" 1e10 6.g 0.006t; do
+    fresh; (cd "$work" && LOCAL_LLM_MEMORY_LIMIT="$v" bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1) \
+      && pass "LOCAL_LLM_MEMORY_LIMIT=$v is accepted" || fail "LOCAL_LLM_MEMORY_LIMIT=$v is accepted"
+  done
+  # Saved without the space Compose allows before the unit: the installer sources .env, where "12 G" would run "G".
+  fresh; (cd "$work" && LOCAL_LLM_MEMORY_LIMIT="12 G" bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1)
+  check_exact "a limit written \"12 G\" is saved as 12G" "$(grep '^LOCAL_LLM_MEMORY_LIMIT=' "$work/.env" | tail -1)" "LOCAL_LLM_MEMORY_LIMIT=12G"
+  out="$(cd "$work" && bash ./install.sh --yes --print-env-only 2>&1)" && pass "and the next run reads it" \
+    || fail "and the next run reads it: $(tail -3 <<<"$out")"
+  # Only what Compose refuses too: no number, a negative one, another unit, a stray space, past 64 bits (no crash).
+  for v in lots -1 "12G " 12gibb 0x10g 99999999999999999999g; do
+    fresh; out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT="$v" bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+      && fail "LOCAL_LLM_MEMORY_LIMIT=$v is refused as not a size" \
+      || check "LOCAL_LLM_MEMORY_LIMIT=$v is refused as not a size" "$out" "LOCAL_LLM_MEMORY_LIMIT ($v) is not a size Compose reads"
+    [[ "$out" != *"syntax error"* ]] && pass "LOCAL_LLM_MEMORY_LIMIT=$v is refused without a shell error" \
+      || fail "LOCAL_LLM_MEMORY_LIMIT=$v is refused without a shell error"
+  done
+  # The floor is the selected model's: the 26B weights alone (14,439,363,584 bytes) are more than the 12G default.
+  fresh; printf 'LOCAL_LLM_MODEL_FILE=gemma-4-26B_q4_0-it.gguf\n' >>"$work/.env"
+  out="$(cd "$work" && bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+    && fail "the 26B model under the default limit is refused" \
+    || check "the 26B model under the default limit is refused" "$out" "below the 16384 MB gemma-4-26B_q4_0-it.gguf holds"
+  fresh; printf 'LOCAL_LLM_MODEL_FILE=gemma-4-26B_q4_0-it.gguf\n' >>"$work/.env"
+  out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=16G bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)"
+  [[ "$out" != *"is below the"* ]] && pass "the 26B model with a 16G limit passes the floor" \
+    || fail "the 26B model with a 16G limit passes the floor"
+  # 0 is no limit to Compose: accepted, with a warning that the model may then be swapped out.
+  fresh; out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=0 bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+    && pass "LOCAL_LLM_MEMORY_LIMIT=0 (no limit) is accepted" || fail "LOCAL_LLM_MEMORY_LIMIT=0 (no limit) is accepted"
+  check "with a warning that the model may be swapped out" "$out" "sets no memory limit on the local model"
+)
+
+# APP_MEMSWAP_LIMIT=0 is Docker's "not set": it stays valid whatever APP_MEMORY_LIMIT is. A positive swap limit below
+# the memory limit is still refused, before launch.
+(
+  work="$TMP_ROOT/app-memswap"; mkdir -p "$work"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  base='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\nAPP_MEMORY_LIMIT=10G\n'
+  printf "${base}APP_MEMSWAP_LIMIT=0\n" >"$work/.env"
+  out="$(cd "$work" && bash ./install.sh --yes --print-env-only </dev/null 2>&1)" \
+    && pass "APP_MEMSWAP_LIMIT=0 with APP_MEMORY_LIMIT=10G is accepted" \
+    || fail "APP_MEMSWAP_LIMIT=0 with APP_MEMORY_LIMIT=10G is accepted: $(tail -2 <<<"$out")"
+  printf "${base}APP_MEMSWAP_LIMIT=4G\n" >"$work/.env"
+  out="$(cd "$work" && bash ./install.sh --yes --print-env-only </dev/null 2>&1)" \
+    && fail "APP_MEMSWAP_LIMIT below APP_MEMORY_LIMIT is refused" \
+    || check "APP_MEMSWAP_LIMIT below APP_MEMORY_LIMIT is refused" "$out" "APP_MEMSWAP_LIMIT (4G) must be >= APP_MEMORY_LIMIT (10G)"
+)
+
+# _parse_mem_mb reads a size as Compose does (go-units RAMInBytes): whole MiB, 0 for no limit, at least 1 for any
+# other size, and status 1 exactly where `docker compose config` refuses the value.
+(
+  eval "$(extract_fn _parse_mem_mb "$INNER_INSTALLER")"
+  bad=""
+  while IFS='|' read -r v want; do
+    if got="$(_parse_mem_mb "$v")"; then :; else got=refused; fi
+    [[ "$got" == "$want" ]] || bad="${bad} [${v}: ${got}, expected ${want}]"
+  done <<'ROWS'
+12G|12288
+12gb|12288
+12GiB|12288
+12gib|12288
+12 G|12288
+12288MB|12288
+12582912K|12288
+12582912KiB|12288
+12582912kib|12288
+12288MiB|12288
+6GiB|6144
+1TiB|1048576
+12884901888|12288
+12884901888b|12288
+1t|1048576
+1p|1073741824
+.5g|512
+6.g|6144
++6g|6144
+1e10|9536
+6144.9999m|6144
+12.|1
+0|0
+0g|0
+12G |refused
+-1|refused
+-12G|refused
+abc|refused
+|refused
+12.5.5g|refused
+0x10g|refused
+12kibb|refused
+12ki|refused
+99999999999999999999g|refused
+18446744073709551616|refused
+9223372036854775807|8796093022208
+ROWS
+  [[ -z "$bad" ]] && pass "_parse_mem_mb reads every size as Compose does" || fail "_parse_mem_mb reads every size as Compose does:$bad"
+)
+
+# --ai-mode cpu as root: the key file goes to the model server's own user (10001), 0600, and the server runs with
+# that user's group. Shims stand in for `id` (root) and `chown` (recorded, not run).
+(
+  work="$TMP_ROOT/ai-mode-root"; mkdir -p "$work/scripts" "$work/bin"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"
+  printf '#!/bin/sh\ncase "$1" in -u|-g) echo 0 ;; *) exec /usr/bin/id "$@" ;; esac\n' >"$work/bin/id"
+  printf '#!/bin/sh\necho "chown $*" >> "%s/chown.log"\n' "$work" >"$work/bin/chown"
+  chmod +x "$work/scripts/local-ai-model.sh" "$work/bin/id" "$work/bin/chown"
+  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' >"$work/.env"
+  (cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1)
+  check "as root the key file goes to the server's own user" "$(cat "$work/chown.log" 2>/dev/null)" "chown 10001:10001 "
+  key_mode="$(stat -c %a "$work/local-ai/api-key" 2>/dev/null || stat -f %Lp "$work/local-ai/api-key")"
+  check_exact "as root the key file is 0600" "$key_mode" "600"
+  check "as root the server runs with its own group" "$(cat "$work/.env")" "LOCAL_LLM_GID=10001"
+)
+
+# The model server on another machine (--model-url): only a private address is accepted, before anything is
+# written; the key comes from its file and is never printed; this host then starts no model server of its own.
+(
+  fns="$(extract_fn private_model_address "$INNER_INSTALLER"; extract_fn model_url_refusal "$INNER_INSTALLER")"
+  eval "$fns"
+  resolve_model_host() { case "$1" in model.internal) echo 10.2.3.4 ;; mixed.example) printf '10.2.3.4\n34.1.2.3\n' ;; public.example) echo 34.1.2.3 ;; esac; }
+  for url in http://10.1.2.3:8080/v1 http://172.20.0.9:8080/v1 http://192.168.7.7/v1 https://100.70.0.1:8443/v1 \
+             "http://[fd12::9]:8080/v1" "http://[fc00::1]/v1" "http://[fdff:ffff::1]/v1" "http://[::ffff:10.0.0.1]/v1" \
+             http://model.internal:8080/v1 HTTP://10.0.0.1/v1 http://10.0.0.1./v1; do
+    model_url_refusal "$url" >/dev/null && pass "--model-url $url is accepted" || fail "--model-url $url is accepted"
+  done
+  # The text a URL parser reads differently (user info, fragment, backslash), octal or leading-zero numbers, and
+  # IPv6 outside fc00::/7 that merely starts with fc or fd.
+  for url in http://8.8.8.8:8080/v1 https://public.example/v1 http://mixed.example:8080/v1 http://unresolved.example/v1 \
+             http://127.0.0.1:8080/v1 http://localhost:8080/v1 http://169.254.169.254/v1 "http://[2001:db8::1]/v1" \
+             ftp://10.1.2.3/v1 http://user@8.8.8.8/v1 "http://8.8.8.8#@10.0.0.1/v1" "http://8.8.8.8?@10.0.0.1/v1" \
+             'http://8.8.8.8\@10.0.0.1/v1' http://10.0.0.1@8.8.8.8/v1 http://10.0.0.1:80@evil.example/v1 \
+             http://10.0.0.1%2f@8.8.8.8/ http://010.0.0.1:8080/v1 http://0172.016.0.1/v1 http://10.0.0.01/v1 \
+             "http://[fc::1]:8080/v1" "http://[fd::]:8080/v1" "http://[fc0::1]/v1" "http://[fe80::1]/v1" \
+             "http://[::1]/v1" "http://[::a00:1]/v1" "http://[::ffff:8.8.8.8]/v1" "http://[fd00:ec2::254]/v1" \
+             http://100.100.100.200/v1 "http://[fd12::1%25eth0]/v1" http://10.0.0.1:99999/v1 "http://10.0.0.1 /v1"; do
+    model_url_refusal "$url" >/dev/null && fail "--model-url $url is refused" || pass "--model-url $url is refused"
+  done
+)
+# Against every row of the app's locality cases: the installer never accepts a URL the app would not call local.
+# It accepts every one the app does, except those it is stricter on by design: loopback (the app container itself,
+# not another machine), numbers not written as four plain decimals, user info, and a URL without its scheme.
+# Names are resolved here (the app reads the text only): the stand-in resolves them as the real world would.
+(
+  eval "$(extract_fn private_model_address "$INNER_INSTALLER"; extract_fn model_url_refusal "$INNER_INSTALLER")"
+  resolve_model_host() {
+    case "$1" in
+      localhost|*.localhost) echo 127.0.0.1 ;;
+      *metadata*|*instance-data*) echo 169.254.169.254 ;;
+      *.com) echo 8.8.8.8 ;;
+      *) echo 10.0.0.5 ;;
+    esac
+  }
+  stricter=$'localhost:11434\nhttp://localhost:11434\nhttp://LOCALHOST.\nhttp://127.0.0.1:8080/v1\nhttp://127.0.0.1.\nhttp://127.1\nhttp://2130706433\nhttp://0x7f000001\nhttp://0x7f.1\nhttp://0177.0.0.1\nhttp://012.01.02.03/v1\nhttp://0144.0100.00.01/v1\nhttp://0300.0250.01.01\nhttp://0254.037.0377.0377\nHTTP://0177.0.0.1:65535\nhttp://user@0177.00.00.01:8080/\nhttp://[::1]:8000\nhttp://[::ffff:127.0.0.1]\nhttp://10.1.1\nhttp://app.localhost\nhttp://user@10.0.0.1'
+  rows="$(python3 -I -c 'import json,sys
+for r in json.load(open(sys.argv[1], encoding="utf-8"))["cases"]: print(("1" if r["local"] else "0") + "\t" + r["input"])' \
+    "$REPO_ROOT/contracts/ai-mode/locality-cases.json")"
+  n=0 bad=""
+  while IFS=$'\t' read -r local input; do
+    n=$((n + 1))
+    if model_url_refusal "$input" >/dev/null 2>&1; then got=1; else got=0; fi
+    want="$local"
+    if grep -qxF -- "$input" <<<"$stricter"; then
+      [[ "$local" == 1 ]] || bad="${bad} [listed as stricter but the app refuses it too: ${input}]"
+      want=0
+    fi
+    [[ "$got" == "$want" ]] || bad="${bad} [${input}: installer $got, expected $want]"
+  done <<<"$rows"
+  (( n > 100 )) && pass "the locality cases are read ($n rows)" || fail "the locality cases are read ($n rows)"
+  [[ -z "$bad" ]] && pass "--model-url agrees with the app's locality cases" || fail "--model-url agrees with the app's locality cases:$bad"
+)
+(
+  work="$TMP_ROOT/model-url"; mkdir -p "$work/scripts"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
+  # A recording curl that answers nothing, on PATH before the first remote setup: the installer probes the model
+  # server's /health even with --print-env-only, and no request may leave the test.
+  mkdir -p "$work/bin"; printf '#!/bin/sh\necho "curl $*" >>"%s/curl.log"\nexit 7\n' "$work" >"$work/bin/curl"; chmod +x "$work/bin/curl"
+  PATH="$work/bin:$PATH"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\necho ran >> "$(dirname "$0")/../model.log"\n' >"$work/scripts/local-ai-model.sh"
+  chmod +x "$work/scripts/local-ai-model.sh"
+  base_env='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n'
+  printf "$base_env" >"$work/.env"
+  secret="remote-key-$(printf '%s' "$RANDOM$RANDOM")"
+  printf '%s\n' "$secret" >"$work/model.key"
+  out="$(cd "$work" && bash ./install.sh --ai-mode cpu --model-url http://10.1.2.3:18080/v1 --model-key-file model.key \
+    --yes --print-env-only 2>&1)" && pass "--ai-mode cpu --model-url exits 0" || fail "--ai-mode cpu --model-url exits 0"
+  check "its health probe goes to the curl stand-in, not the network" "$(cat "$work/curl.log" 2>/dev/null)" "http://10.1.2.3:18080/health"
+  env_text="$(cat "$work/.env")"
+  check "--model-url points the app at the remote server" "$env_text" "PIPESHUB_LOCAL_LLM_URL=http://10.1.2.3:18080/v1"
+  check "--model-key-file's key is what the app sends" "$env_text" "LOCAL_LLM_API_KEY=${secret}"
+  # The key validated is the key saved: the file is read once. A head that fails any second read of it stands in for a
+  # file moved while the installer waits.
+  real_head="$(command -v head)"; mkdir -p "$work/once"
+  printf '#!/bin/sh
+for a; do case "$a" in */model.key) [ -e "%s/once/read" ] && exit 1; : >"%s/once/read" ;; esac; done
+exec "%s" "$@"
+' \
+    "$work" "$work" "$real_head" >"$work/once/head"; chmod +x "$work/once/head"
+  printf "$base_env" >"$work/.env"
+  (cd "$work" && PATH="$work/once:$PATH" bash ./install.sh --ai-mode cpu --model-url http://10.1.2.3:18080/v1 \
+    --model-key-file model.key --yes --print-env-only </dev/null >/dev/null 2>&1)
+  check_exact "the validated key is saved without reading the file again" \
+    "$(grep '^LOCAL_LLM_API_KEY=' "$work/.env" | tail -1)" "LOCAL_LLM_API_KEY=${secret}"
+  check "the floor is still cpu" "$env_text" "PIPESHUB_AI_MODE=cpu"
+  [[ ",$(grep '^COMPOSE_PROFILES=' "$work/.env" | tail -1 | cut -d= -f2-)," != *",local-ai,"* ]] \
+    && pass "a remote model server starts no local one" || fail "a remote model server starts no local one"
+  [[ ! -f "$work/model.log" ]] && pass "a remote model server downloads no model here" || fail "a remote model server downloads no model here"
+  [[ "$out" != *"$secret"* ]] && pass "the key is never printed" || fail "the key is never printed"
+  printf "$base_env" >"$work/.env"
+  out="$(cd "$work" && bash ./install.sh --ai-mode cpu --model-url http://8.8.8.8:8080/v1 --model-key-file model.key --yes --print-env-only 2>&1)" \
+    && fail "a public --model-url is refused" || check "a public --model-url is refused" "$out" "refusing --model-url http://8.8.8.8:8080/v1"
+  [[ "$(cat "$work/.env")" != *"8.8.8.8"* ]] && pass "a refused --model-url writes nothing" || fail "a refused --model-url writes nothing"
+  # A re-run without --ai-mode applies the saved URL again: a hand edit to a public address is refused before any
+  # request goes to it.
+  printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://8.8.8.8:8080/v1\nLOCAL_LLM_API_KEY=k\n" >"$work/.env"
+  out="$(cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --yes --print-env-only 2>&1)" \
+    && fail "a saved public model URL is refused on a re-run" \
+    || check "a saved public model URL is refused on a re-run" "$out" "refusing the saved PIPESHUB_LOCAL_LLM_URL http://8.8.8.8:8080/v1"
+  [[ "$(cat "$work/curl.log" 2>/dev/null)" != *"8.8.8.8"* ]] && pass "a refused saved URL is never requested" \
+    || fail "a refused saved URL is never requested"
+  printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://10.1.2.3:18080/v1\nLOCAL_LLM_API_KEY=k\n" >"$work/.env"
+  (cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --yes --print-env-only >/dev/null 2>&1) \
+    && pass "a saved private model URL is kept on a re-run" || fail "a saved private model URL is kept on a re-run"
+  check "the kept URL is still the one saved" "$(cat "$work/.env")" "PIPESHUB_LOCAL_LLM_URL=http://10.1.2.3:18080/v1"
+  # Cloud uses no model server: a stale saved URL is blanked, as before, and never checked or requested.
+  printf "${base_env}PIPESHUB_AI_MODE=cloud\nPIPESHUB_LOCAL_LLM_URL=http://8.8.8.8:8080/v1\n" >"$work/.env"; : >"$work/curl.log"
+  (cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --yes --print-env-only >/dev/null 2>&1) \
+    && pass "cloud mode with a stale saved model URL still installs" || fail "cloud mode with a stale saved model URL still installs"
+  [[ "$(grep '^PIPESHUB_LOCAL_LLM_URL=' "$work/.env" | tail -1)" == "PIPESHUB_LOCAL_LLM_URL=" ]] \
+    && pass "and blanks the stale URL" || fail "and blanks the stale URL"
+  [[ ! -s "$work/curl.log" ]] && pass "and never requests it" || fail "and never requests it"
+  # The bundled server's URL with a trailing slash is still the bundled server, not a remote one to check.
+  group_shim "$work" "$(id -un)" ""
+  printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1/\nLOCAL_LLM_API_KEY=k\n" >"$work/.env"
+  (cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --yes --print-env-only >/dev/null 2>&1) \
+    && pass "a saved bundled URL with a trailing slash is the bundled server" \
+    || fail "a saved bundled URL with a trailing slash is the bundled server"
+  printf "$base_env" >"$work/.env"
+  out="$(cd "$work" && bash ./install.sh --ai-mode cpu --model-url http://10.1.2.3:8080/v1 --yes --print-env-only 2>&1)"
+  check "--model-url needs a key file" "$out" "--model-url needs --model-key-file"
+  out="$(cd "$work" && bash ./install.sh --model-url http://10.1.2.3:8080/v1 --model-key-file model.key --yes --print-env-only 2>&1)"
+  check "--model-url needs a Private --ai-mode" "$out" "--model-url needs --ai-mode cpu, gpu_small or gpu_large"
+  # .env is sourced by the installer and read by Compose: a value either reads differently (& $ ' and the like) is
+  # refused before anything is written, never saved for the next run to misread.
+  printf "$base_env" >"$work/.env"
+  out="$(cd "$work" && bash ./install.sh --ai-mode cpu --model-url 'http://10.1.2.3:18080/v1?a=1&b=2' --model-key-file model.key \
+    --yes --print-env-only 2>&1)" && fail "a --model-url with & is refused" \
+    || check "a --model-url with & is refused" "$out" "cannot be saved in .env as written"
+  printf 'k$HOME;x\n' >"$work/odd.key"
+  out="$(cd "$work" && bash ./install.sh --ai-mode cpu --model-url http://10.1.2.3:18080/v1 --model-key-file odd.key \
+    --yes --print-env-only 2>&1)" && fail "a key with shell characters is refused" \
+    || check "a key with shell characters is refused" "$out" "cannot be saved in .env as written"
+  [[ "$out" != *'k$HOME'* ]] && pass "and the refusal does not print the key" || fail "and the refusal does not print the key"
+  # The app sends the key file's first line: a blank one would save an empty key, which the server refuses.
+  printf '\nremote-key\n' >"$work/blank.key"
+  out="$(cd "$work" && bash ./install.sh --ai-mode cpu --model-url http://10.1.2.3:18080/v1 --model-key-file blank.key \
+    --yes --print-env-only 2>&1)" && fail "a key file whose first line is blank is refused" \
+    || check "a key file whose first line is blank is refused" "$out" "holds no key on its first line"
+  check_exact "a refused value writes nothing" "$(cat "$work/.env")" "$(printf "$base_env")"
+  printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://10.1.2.3:18080/v1?a=1&b=2\nLOCAL_LLM_API_KEY=k\n" >"$work/.env"
+  out="$(cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --yes --print-env-only 2>&1)" \
+    && fail "a saved model URL with & is refused on a re-run" \
+    || check "a saved model URL with & is refused on a re-run" "$out" "cannot be saved in .env as written"
+)
+
+# A re-run without --ai-mode keeps every Private AI mode setting, --reconfigure included (it rewrites .env): the mode,
+# the switch, the server's URL, key, key file and group, its tuned size, and the local-ai profile. The saved mode is applied again: a lost key file is
+# written again with the same key.
+ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOCAL_LLM_[A-Z_]+)='
+(
+  work="$TMP_ROOT/ai-mode-keep"; mkdir -p "$work/scripts"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"
+  chmod +x "$work/scripts/local-ai-model.sh"
+  group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
+  (cd "$work" && bash ./install.sh --ai-mode cpu --yes --print-env-only </dev/null >/dev/null 2>&1) \
+    && pass "a new --ai-mode cpu install exits 0" || fail "a new --ai-mode cpu install exits 0"
+  # The admin's own edits: a bigger server and the key file's place.
+  sed -i.orig 's/^LOCAL_LLM_SLOTS=.*/LOCAL_LLM_SLOTS=3/' "$work/.env" && rm -f "$work/.env.orig"
+  printf 'LOCAL_LLM_API_KEY_FILE=./local-ai/api-key\n' >>"$work/.env"
+  before="$(grep -E "$ai_keys" "$work/.env" | sort)"
+  key="$(grep '^LOCAL_LLM_API_KEY=' "$work/.env" | cut -d= -f2-)"
+  for run in --reconfigure "" --reconfigure; do
+    label="a re-run${run:+ with $run}"
+    rm -f "$work/local-ai/api-key"
+    out="$(cd "$work" && bash ./install.sh $run --yes --print-env-only </dev/null 2>&1)" \
+      && pass "$label exits 0" || fail "$label exits 0"
+    check_exact "$label keeps every Private AI mode setting" "$(grep -E "$ai_keys" "$work/.env" | sort)" "$before"
+    check "$label keeps the local-ai profile" ",$(grep '^COMPOSE_PROFILES=' "$work/.env" | tail -1 | cut -d= -f2-)," ",local-ai,"
+    [[ "$out" != *"$key"* ]] && pass "$label never prints the key" || fail "$label never prints the key"
+  done
+  check_exact "a re-run writes a lost key file again, with the same key" "$(cat "$work/local-ai/api-key" 2>/dev/null)" "$key"
+)
+(
+  work="$TMP_ROOT/model-url-keep"; mkdir -p "$work/scripts"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
+  # A recording curl that answers nothing, on PATH before the first remote setup: the installer probes the model
+  # server's /health even with --print-env-only, and no request may leave the test.
+  mkdir -p "$work/bin"; printf '#!/bin/sh\necho "curl $*" >>"%s/curl.log"\nexit 7\n' "$work" >"$work/bin/curl"; chmod +x "$work/bin/curl"
+  PATH="$work/bin:$PATH"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\necho ran >> "$(dirname "$0")/../model.log"\n' >"$work/scripts/local-ai-model.sh"
+  chmod +x "$work/scripts/local-ai-model.sh"
+  secret="remote-key-$(printf '%s' "$RANDOM$RANDOM")"
+  printf '%s\n' "$secret" >"$work/model.key"
+  (cd "$work" && bash ./install.sh --ai-mode cpu --model-url http://10.1.2.3:18080/v1 --model-key-file model.key \
+    --yes --print-env-only </dev/null >/dev/null 2>&1) && pass "a new remote-server install exits 0" || fail "a new remote-server install exits 0"
+  check "its health probe goes to the curl stand-in, not the network" "$(cat "$work/curl.log" 2>/dev/null)" "http://10.1.2.3:18080/health"
+  before="$(grep -E "$ai_keys" "$work/.env" | sort)"
+  check "the remote-server install has its URL" "$before" "PIPESHUB_LOCAL_LLM_URL=http://10.1.2.3:18080/v1"
+  out="$(cd "$work" && bash ./install.sh --reconfigure --yes --print-env-only </dev/null 2>&1)" \
+    && pass "--reconfigure of a remote-server install exits 0" || fail "--reconfigure of a remote-server install exits 0"
+  check_exact "--reconfigure keeps the remote server's URL, key and mode" "$(grep -E "$ai_keys" "$work/.env" | sort)" "$before"
+  [[ ",$(grep '^COMPOSE_PROFILES=' "$work/.env" | tail -1 | cut -d= -f2-)," != *",local-ai,"* ]] \
+    && pass "--reconfigure of a remote-server install starts no local one" || fail "--reconfigure of a remote-server install starts no local one"
+  [[ ! -e "$work/local-ai/api-key" && ! -f "$work/model.log" ]] \
+    && pass "--reconfigure of a remote-server install writes no local key and downloads no model" \
+    || fail "--reconfigure of a remote-server install writes no local key and downloads no model"
+  [[ "$out" != *"$secret"* ]] && pass "--reconfigure never prints the remote key" || fail "--reconfigure never prints the remote key"
+)
+
+# LOCAL_LLM_API_KEY_FILE names the file Compose mounts as the server's key: that file is the one written, kept and
+# written again, not the default one.
+(
+  work="$TMP_ROOT/ai-mode-key-file"; mkdir -p "$work/scripts"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"; chmod +x "$work/scripts/local-ai-model.sh"
+  group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
+  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\nLOCAL_LLM_API_KEY_FILE=./keys/llm-key\n' >"$work/.env"
+  (cd "$work" && bash ./install.sh --ai-mode cpu --yes --print-env-only </dev/null >/dev/null 2>&1) \
+    && pass "--ai-mode cpu with LOCAL_LLM_API_KEY_FILE exits 0" || fail "--ai-mode cpu with LOCAL_LLM_API_KEY_FILE exits 0"
+  key="$(grep '^LOCAL_LLM_API_KEY=' "$work/.env" | tail -1 | cut -d= -f2-)"
+  check_exact "the key goes to the file LOCAL_LLM_API_KEY_FILE names" "$(cat "$work/keys/llm-key" 2>/dev/null)" "$key"
+  [[ ! -e "$work/local-ai/api-key" ]] && pass "and to no other file" || fail "and to no other file"
+  want=640; [[ "$(id -u)" == 0 ]] && want=600
+  check_exact "that file gets the key file's mode" "$(stat -c %a "$work/keys/llm-key" 2>/dev/null || stat -f %Lp "$work/keys/llm-key")" "$want"
+  rm -f "$work/keys/llm-key"
+  (cd "$work" && bash ./install.sh --yes --print-env-only </dev/null >/dev/null 2>&1)
+  check_exact "a re-run writes that file again, with the same key" "$(cat "$work/keys/llm-key" 2>/dev/null)" "$key"
+  printf 'LOCAL_LLM_API_KEY_FILE=%s/abs-key\n' "$work" >>"$work/.env"
+  (cd "$work" && bash ./install.sh --yes --print-env-only </dev/null >/dev/null 2>&1)
+  check_exact "an absolute LOCAL_LLM_API_KEY_FILE is used as it is" "$(cat "$work/abs-key" 2>/dev/null)" "$key"
+  # A key file written by hand with a character .env cannot hold as written is refused before anything changes.
+  printf 'k$y\n' >"$work/abs-key"; before="$(cat "$work/.env")"
+  out="$(cd "$work" && bash ./install.sh --yes --print-env-only </dev/null 2>&1)" && fail "a key file with shell characters is refused" \
+    || check "a key file with shell characters is refused" "$out" "cannot be saved in .env as written"
+  check_exact "and .env is left as it was" "$(cat "$work/.env")" "$before"
+)
+
+# A re-run keeps the model file .env names (a pinned one other than the default), and names it to the download. No
+# memory limit (0) here: the 26B model's floor is more than the default limit, and this is not what is tested.
+(
+  work="$TMP_ROOT/ai-mode-model-file"; mkdir -p "$work/scripts"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"; chmod +x "$work/scripts/local-ai-model.sh"
+  group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
+  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\nPIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=k\nLOCAL_LLM_MODEL_FILE=gemma-4-26B_q4_0-it.gguf\nLOCAL_LLM_MEMORY_LIMIT=0\n' >"$work/.env"
+  out="$(cd "$work" && bash ./install.sh --yes --print-env-only </dev/null 2>&1)" \
+    && pass "a re-run with a saved model file exits 0" || fail "a re-run with a saved model file exits 0"
+  check_exact "a re-run keeps the saved model file" "$(grep '^LOCAL_LLM_MODEL_FILE=' "$work/.env" | tail -1)" \
+    "LOCAL_LLM_MODEL_FILE=gemma-4-26B_q4_0-it.gguf"
+  check "the download it names is that file's" "$out" "local-ai-model.sh ./local-ai/models gemma-4-26B_q4_0-it.gguf"
+  # and the model directory .env names, which the helper does not read itself
+  printf 'LOCAL_LLM_MODELS_DIR=/srv/weights\n' >>"$work/.env"
+  out="$(cd "$work" && bash ./install.sh --yes --print-env-only </dev/null 2>&1)"
+  check "the printed download uses the model directory .env names" "$out" "local-ai-model.sh /srv/weights gemma-4-26B_q4_0-it.gguf"
+)
+
+# Past --print-env-only, with stand-ins for Docker (it records what `up` is started with, then refuses to start),
+# the model download and the health check. .env was sourced with `set -a` before the AI mode is applied, and Compose
+# prefers the exported values to --env-file's: what the mode changes must reach `up`, not only .env.
+(
+  work="$TMP_ROOT/ai-mode-launch"; mkdir -p "$work/scripts" "$work/run" "$work/models"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\necho "model $2 umask $(umask)" >>"%s/model.log"\n' "$work" >"$work/scripts/local-ai-model.sh"
+  {
+    printf '#!/bin/sh\n'
+    printf 'case "$1 $2" in\n  "--version "*) echo "Docker version 27.0.0"; exit 0 ;;\n'
+    printf '  "compose version") echo "2.29.0"; exit 0 ;;\n  "info "*) exit 0 ;;\n  "volume "*) exit 1 ;;\nesac\n'
+    # Docker's record of this project's local-llm: llm.up while one exists; rm.fail makes its removal fail.
+    printf 'case " $* " in *" ps "*" local-llm "*) [ ! -f "%s/llm.up" ] || echo c0ffee; exit 0 ;;\nesac\n' "$work"
+    printf 'case " $* " in *" rm "*) echo "$*" >>"%s/rm.log"; [ ! -f "%s/rm.fail" ] || exit 1; rm -f "%s/llm.up" ;;\nesac\n' "$work" "$work" "$work"
+    printf 'case " $* " in *" up "*) echo "up url=$PIPESHUB_LOCAL_LLM_URL key=$LOCAL_LLM_API_KEY private=$PIPESHUB_PRIVATE_AI_MODES model=$LOCAL_LLM_MODEL_FILE" >>"%s/up.log"; exit 1 ;;\n' "$work"
+    printf '  *" image inspect "*) exec "%s/docker/bin/docker" "$@" ;;\n' "$work"
+    printf '  *" run "*|*" pull "*|*" start "*) exit 1 ;;\nesac\nexit 0\n'
+  } >"$work/run/docker"
+  docker_shim "$work/docker"
+  printf '#!/bin/sh\nexit 7\n' >"$work/run/curl"
+  chmod +x "$work/scripts/local-ai-model.sh" "$work/run/docker" "$work/run/curl"
+  group_shim "$work" "$(id -un)" ""
+  base_env="IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=39978\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,local-ai\nLOCAL_LLM_MODELS_DIR=$work/models\n"
+  # A bundled install, its Private modes since switched off by the admin, moved to a model server on another machine.
+  printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=false\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=old-key\n" >"$work/.env"
+  printf 'remote-key\n' >"$work/model.key"; : >"$work/llm.up"
+  out="$(cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --ai-mode cpu --model-url http://10.1.2.3:18080/v1 \
+    --model-key-file model.key --yes </dev/null 2>&1)"
+  up="$(cat "$work/up.log" 2>/dev/null)"
+  check "the installer goes on to start the stack" "$up" "up url="
+  check "Compose is started with the new model server's URL" "$up" "url=http://10.1.2.3:18080/v1 "
+  check "and its key" "$up" "key=remote-key "
+  check "and Private modes on again" "$up" "private=true "
+  # Compose leaves a running service of a profile that is no longer selected: the bundled server is removed, not left
+  # holding its model in memory.
+  check "moving off the bundled server removes it before the start" "$(cat "$work/rm.log" 2>/dev/null)" \
+    "--profile local-ai rm -f -s local-llm"
+  # A re-run of a bundled install whose .env names the other pinned model (no memory limit: its floor is more than the
+  # default): that file reaches the download and Compose.
+  : >"$work/up.log"; : >"$work/rm.log"
+  printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=k\nLOCAL_LLM_MODEL_FILE=gemma-4-26B_q4_0-it.gguf\nLOCAL_LLM_MEMORY_LIMIT=0\n" >"$work/.env"
+  out="$(cd "$work" && umask 077 && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null 2>&1)"
+  check "the download is given the saved model file" "$(cat "$work/model.log" 2>/dev/null)" "model gemma-4-26B_q4_0-it.gguf "
+  check "and downloads it readable by the server's own user, whatever the caller's umask" "$(cat "$work/model.log" 2>/dev/null)" "umask 0022"
+  check "Compose is started with that model file" "$(cat "$work/up.log" 2>/dev/null)" "model=gemma-4-26B_q4_0-it.gguf"
+  # llama.cpp reads its key once, at start, and Compose does not recreate a container for a changed secret file: a
+  # server never started with this key is replaced; one that was is left alone.
+  check "a server not started with this key is replaced" "$(cat "$work/rm.log" 2>/dev/null)" "rm -f -s local-llm"
+  : >"$work/rm.log"
+  (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null >/dev/null 2>&1)
+  [[ ! -s "$work/rm.log" ]] && pass "a bundled re-run with the same key leaves its server alone" \
+    || fail "a bundled re-run with the same key leaves its server alone"
+  printf 'k2\n' >"$work/local-ai/api-key"; : >"$work/up.log"
+  (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null >/dev/null 2>&1)
+  check "a changed key file replaces the server" "$(cat "$work/rm.log" 2>/dev/null)" "rm -f -s local-llm"
+  check "and the app gets the same key" "$(cat "$work/up.log" 2>/dev/null)" "key=k2 "
+  : >"$work/rm.log"
+  # --print-env-only starts nothing, so it removes nothing either.
+  printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=k\n" >"$work/.env"
+  (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --ai-mode cloud --yes --print-env-only </dev/null >/dev/null 2>&1)
+  [[ ! -s "$work/rm.log" ]] && pass "--print-env-only removes no server" || fail "--print-env-only removes no server"
+  # The bundled server still runs after that --print-env-only run dropped local-ai from .env: the next launch asks
+  # Docker, not .env, and removes it.
+  : >"$work/llm.up"
+  (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null >/dev/null 2>&1)
+  check "a launch after a --print-env-only switch removes the server still running" "$(cat "$work/rm.log" 2>/dev/null)" \
+    "--profile local-ai rm -f -s local-llm"
+  # A removal that failed is tried again on the next launch, though .env no longer names the bundled server.
+  : >"$work/llm.up"; : >"$work/rm.fail"; : >"$work/rm.log"
+  out="$(cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null 2>&1)"
+  check "a failed removal says so" "$out" "Could not remove the bundled model server"
+  rm -f "$work/rm.fail"; : >"$work/rm.log"
+  (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null >/dev/null 2>&1)
+  check "and the next launch removes it" "$(cat "$work/rm.log" 2>/dev/null)" "--profile local-ai rm -f -s local-llm"
+  [[ ! -e "$work/llm.up" ]] && pass "leaving no local-llm container" || fail "leaving no local-llm container"
+  # --reconfigure rewrites .env, local-ai dropped, before the server is removed: the removal still finds it.
+  : >"$work/rm.log"; : >"$work/llm.up"
+  printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=k\n" >"$work/.env"
+  (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --reconfigure --ai-mode cloud --yes </dev/null >/dev/null 2>&1)
+  check "--reconfigure --ai-mode cloud on a bundled install removes its server" "$(cat "$work/rm.log" 2>/dev/null)" \
+    "--profile local-ai rm -f -s local-llm"
+  # A launch that never ran the bundled server (here a cloud install) has none to remove.
+  : >"$work/rm.log"
+  printf "${base_env}PIPESHUB_AI_MODE=\nPIPESHUB_LOCAL_LLM_URL=\n" | sed 's/,local-ai//' >"$work/.env"
+  (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null >/dev/null 2>&1)
+  [[ ! -s "$work/rm.log" ]] && pass "a cloud install that never ran the bundled server removes nothing" \
+    || fail "a cloud install that never ran the bundled server removes nothing"
+)
+
+# The model directory and key file a launch used are saved, so a later run without them in the shell uses the same
+# ones (an air-gapped host must not look for its weights elsewhere). A bare directory name is saved ./NAME, the
+# directory Compose mounts (it reads a bare name as a named volume); a path .env cannot hold as written is refused.
+(
+  work="$TMP_ROOT/ai-mode-paths"; mkdir -p "$work/scripts"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"; chmod +x "$work/scripts/local-ai-model.sh"
+  group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
+  base='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n'
+  printf "$base" >"$work/.env"
+  (cd "$work" && LOCAL_LLM_MODELS_DIR="$work/staged" LOCAL_LLM_API_KEY_FILE=./keys/k bash ./install.sh --ai-mode cpu --yes \
+    --print-env-only </dev/null >/dev/null 2>&1) && pass "--ai-mode cpu with exported paths exits 0" || fail "--ai-mode cpu with exported paths exits 0"
+  check "the exported model directory is saved" "$(cat "$work/.env")" "LOCAL_LLM_MODELS_DIR=$work/staged"
+  check "the exported key file is saved" "$(cat "$work/.env")" "LOCAL_LLM_API_KEY_FILE=./keys/k"
+  rm -f "$work/keys/k"
+  (cd "$work" && bash ./install.sh --yes --print-env-only </dev/null >/dev/null 2>&1)
+  [[ -s "$work/keys/k" ]] && pass "a re-run without them uses the saved key file" || fail "a re-run without them uses the saved key file"
+  check "and keeps the saved model directory" "$(cat "$work/.env")" "LOCAL_LLM_MODELS_DIR=$work/staged"
+  printf "$base" >"$work/.env"
+  (cd "$work" && LOCAL_LLM_MODELS_DIR=weights bash ./install.sh --ai-mode cpu --yes --print-env-only </dev/null >/dev/null 2>&1)
+  check "a bare model directory is saved as ./NAME" "$(cat "$work/.env")" "LOCAL_LLM_MODELS_DIR=./weights"
+  printf "$base" >"$work/.env"
+  out="$(cd "$work" && LOCAL_LLM_MODELS_DIR="$work/my models" bash ./install.sh --ai-mode cpu --yes --print-env-only </dev/null 2>&1)" \
+    && fail "a model directory .env cannot hold is refused" \
+    || check "a model directory .env cannot hold is refused" "$out" "LOCAL_LLM_MODELS_DIR ($work/my models): it holds a character"
+  [[ "$(grep -E "$ai_keys" "$work/.env")" == "" ]] && pass "and writes no AI mode setting" || fail "and writes no AI mode setting"
+)
+
+# scripts/local-ai-model.sh, with stand-ins for curl (it records the file it writes to) and sha256sum (it answers the
+# pinned checksum for weights it is shown, so no 5 GB file is needed).
+(
+  work="$TMP_ROOT/model-helper"; mkdir -p "$work/bin" "$work/scripts"
+  cp "$COMPOSE_DIR/scripts/local-ai-model.sh" "$work/scripts/"
+  helper="$work/scripts/local-ai-model.sh"
+  pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$helper" | head -1)"
+  printf '#!/bin/sh\ncase "$1" in *partial*|*.gguf) [ "$(head -c 7 "$1")" = weights ] && echo "%s  $1" || echo "0  $1" ;; esac\n' \
+    "$pinned" >"$work/bin/sha256sum"
+  cat >"$work/bin/curl" <<'STUB'
+#!/bin/sh
+out=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done
+echo "$out" >>"$(dirname "$0")/curl.log"
+[ -n "${CURL_FAIL:-}" ] && { echo partial >"$out"; exit 22; }
+echo weights >"$out"
+STUB
+  chmod +x "$work/bin/sha256sum" "$work/bin/curl"
+  export PATH="$work/bin:$PATH"
+  # The server runs as its own user (10001) on a read-only mount: verified weights the caller owns are made readable and
+  # the directory enterable (the weights are public); refusal when that cannot be done is model_server_test's.
+  models="$work/staged"; mkdir -p "$models"; echo weights >"$models/gemma-4-E4B_q4_0-it.gguf"
+  chmod 600 "$models/gemma-4-E4B_q4_0-it.gguf"; chmod 700 "$models"
+  out="$(bash "$helper" "$models" 2>&1)" || fail "staged weights the server could not read are made servable: $out"
+  [[ -n "$(find "$models/gemma-4-E4B_q4_0-it.gguf" -perm -004)" && -n "$(find "$models" -maxdepth 0 -perm -001)" ]] \
+    && pass "staged weights the server could not read are made servable" \
+    || fail "staged weights the server could not read are made servable"
+  out="$(bash "$helper" "$models" 2>&1)" && pass "readable verified weights are used as they are" \
+    || fail "readable verified weights are used as they are: $out"
+  [[ ! -s "$work/bin/curl.log" ]] && pass "and nothing is downloaded" || fail "and nothing is downloaded"
+  # A download goes to <model>.partial and is renamed into place once verified, so nothing half-written has the
+  # model's name; two runs on one model take turns (model_server_test covers that lock).
+  (umask 022 && bash "$helper" "$work/dl1" >/dev/null 2>&1) || fail "the download exits 0"
+  check_exact "the download goes to the model's .partial" "$(sed -n 1p "$work/bin/curl.log")" \
+    "$work/dl1/gemma-4-E4B_q4_0-it.gguf.partial"
+  check_exact "the verified download is in place, readable by the server" \
+    "$(stat -c %a "$work/dl1/gemma-4-E4B_q4_0-it.gguf" 2>/dev/null || stat -f %Lp "$work/dl1/gemma-4-E4B_q4_0-it.gguf")" "644"
+  check_exact "and nothing is left beside it" "$(ls "$work/dl1")" "gemma-4-E4B_q4_0-it.gguf"
+  # A failed download keeps its .partial for the next run to resume, never at the model's name, and frees the lock.
+  out="$(CURL_FAIL=1 bash "$helper" "$work/dl3" 2>&1)" && fail "a failed download fails" || pass "a failed download fails"
+  check_exact "and leaves only the .partial to resume" "$(ls -A "$work/dl3" 2>/dev/null)" "gemma-4-E4B_q4_0-it.gguf.partial"
+  # An unpinned model cannot be staged by hand either: the message names the files it can use.
+  out="$(bash "$helper" "$work/x" some-other.gguf 2>&1)"
+  check "an unpinned model is refused, naming the pinned ones" "$out" \
+    "use one of the pinned model files: gemma-4-E4B_q4_0-it.gguf, gemma-4-26B_q4_0-it.gguf"
+)
+
+# --reconfigure's backups of .env hold the same secrets: git ignores them as it does .env.
+if git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  git -C "$REPO_ROOT" check-ignore -q deployment/docker-compose/.env.bak.20260101000000 \
+    && pass "git ignores .env backups" || fail "git ignores .env backups"
+else
+  pass "git ignores .env backups (skipped: not a git checkout)"
+fi
+
+# The bundled server's entrypoint starts it only with a key file that loads a key. The pinned llama.cpp reads every
+# line that is not empty and does not start with # as a key, and with no key it checks none: a file of blank or
+# comment lines would serve anyone on the network. The script is read from the Compose file and run with sh here.
+(
+  work="$TMP_ROOT/entrypoint"; mkdir -p "$work"
+  script="$(python3 -I - "$COMPOSE_DIR/docker-compose.yml" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r"""entrypoint: \["/bin/sh", "-c", '((?:[^']|'')*)', "llama-server"\]""", text)
+print(m.group(1).replace("''", "'").replace("$$", "$") if m else "")
+PY
+)"
+  [[ "$script" == *"/run/secrets/local_llm_api_key"* ]] && pass "the local model server's entrypoint is read" \
+    || fail "the local model server's entrypoint is read"
+  starts() { # args: file content -> "started" or the refusal
+    printf '%b' "$1" >"$work/key"
+    sh -c "${script//\/run\/secrets\/local_llm_api_key/$work/key}" llama-server 2>&1 | head -1
+  }
+  script="${script//exec \/app\/llama-server/echo started}"
+  check_exact "a generated key starts the server" "$(starts '0123456789abcdef0123456789abcdef\n')" "started"
+  check_exact "a key without a newline starts it" "$(starts 'k3y')" "started"
+  check_exact "a key after a comment and a blank line starts it" "$(starts '# rotated\n\nk3y\n')" "started"
+  for c in 'an empty file|' 'blank lines|\n\n' 'comment lines|# one\n#two\n'; do
+    IFS='|' read -r desc content <<<"$c"
+    check "$desc start no server" "$(starts "$content")" "Run install.sh --ai-mode cpu"
+  done
+  rm -f "$work/key"
+  check "a missing key file starts no server" "$(sh -c "${script//\/run\/secrets\/local_llm_api_key/$work/key}" llama-server 2>&1)" "Run install.sh --ai-mode cpu"
+)
+
+# Not as root, the key file is readable by the server's group (the installer's). Only a group no one else is in may
+# read it: a shared or common group, one this user is not in, or one that cannot be checked is refused, before the
+# key is written, with the two ways out (sudo, or LOCAL_LLM_GID). Root is never asked about a group: skipped as root.
+(
+  [[ "$(id -u)" != 0 ]] || { pass "the key group's checks when not installed as root (skipped: these tests run as root)"; exit 0; }
+  work="$TMP_ROOT/ai-mode-group"; mkdir -p "$work/scripts"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"
+  chmod +x "$work/scripts/local-ai-model.sh"
+  base_env='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n'
+  refused() { # desc name members others [env]
+    rm -rf "$work/local-ai" "$work/bin"; printf "$base_env" >"$work/.env"
+    group_shim "$work" "$2" "$3" "${4:-}"
+    out="$(cd "$work" && env PATH="$work/bin:$PATH" ${5:-} bash ./install.sh --ai-mode cpu --yes --print-env-only </dev/null 2>&1)" \
+      && fail "$1 is refused" || check "$1 is refused" "$out" "Re-run with sudo"
+    check "$1: the refusal names LOCAL_LLM_GID" "$out" "LOCAL_LLM_GID"
+    [[ ! -e "$work/local-ai/api-key" && "$(cat "$work/.env")" != *"LOCAL_LLM_API_KEY="* ]] \
+      && pass "$1: no key is written" || fail "$1: no key is written"
+  }
+  refused "a primary group with other members" devs "$(id -un),alice"
+  refused "a primary group another account also has" devs "" "carol:x:4242:$(id -g)::/home/carol:/bin/sh"
+  refused "a common primary group (users)" users ""
+  refused "a common primary group (staff)" staff ""
+  refused "a LOCAL_LLM_GID this user is not in" "$(id -un)" "" "" "LOCAL_LLM_GID=4242"
+  rm -rf "$work/local-ai" "$work/bin"; printf "$base_env" >"$work/.env"
+  mkdir -p "$work/bin"; printf '#!/bin/sh\nexit 2\n' >"$work/bin/getent"; chmod +x "$work/bin/getent"
+  out="$(cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --ai-mode cpu --yes --print-env-only </dev/null 2>&1)" \
+    && fail "a group that cannot be checked is refused" || check "a group that cannot be checked is refused" "$out" "Re-run with sudo"
+  # The group is found and only this user is in it, but the accounts cannot be listed: whose primary group it is
+  # cannot be checked, so it is refused too.
+  mkdir -p "$work/no-passwd"; printf '#!/bin/sh\ncase "$1" in group) echo "mine:x:$2:" ;; *) exit 2 ;; esac\n' >"$work/no-passwd/getent"
+  chmod +x "$work/no-passwd/getent"
+  out="$(cd "$work" && PATH="$work/no-passwd:$PATH" bash ./install.sh --ai-mode cpu --yes --print-env-only </dev/null 2>&1)" \
+    && fail "a group whose accounts cannot be listed is refused" \
+    || check "a group whose accounts cannot be listed is refused" "$out" "Re-run with sudo"
+  [[ ! -e "$work/local-ai/api-key" ]] && pass "and no key is written" || fail "and no key is written"
+  rm -rf "$work/local-ai" "$work/bin"; printf "$base_env" >"$work/.env"
+  group_shim "$work" "$(id -un)" "$(id -un)"
+  (cd "$work" && PATH="$work/bin:$PATH" LOCAL_LLM_GID="$(id -g)" bash ./install.sh --ai-mode cpu --yes --print-env-only </dev/null >/dev/null 2>&1) \
+    && pass "a group only this user is in is accepted" || fail "a group only this user is in is accepted"
+  key_mode="$(stat -c %a "$work/local-ai/api-key" 2>/dev/null || stat -f %Lp "$work/local-ai/api-key")"
+  check_exact "a group only this user is in may read the key (0640)" "$key_mode" "640"
+  check "the server runs with that group" "$(cat "$work/.env")" "LOCAL_LLM_GID=$(id -g)"
 )
 
 PASS="$(wc -l <"$PASS_FILE" | tr -d ' ')"

@@ -11,10 +11,16 @@ export const MAX_SIGNED_URL_TTL_SECONDS = 604800;
 export const STORAGE_WRITE_FAILED_MESSAGE =
   "We couldn't save this file right now. Please try again in a moment; if it keeps failing, ask your admin to check the storage settings.";
 
+// The most one in-place write of a document's bytes (PUT /internal/:documentId/buffer) takes.
+export const BUFFER_WRITE_MAX_BYTES = 100 * 1024 * 1024;
+
 // Shared-content handover after a connector delete (relocate + list routes).
 export const RELOCATE_MAX_MOVES = 100;
 export const CONNECTOR_VRID_PAGE_DEFAULT = 500;
 export const CONNECTOR_VRID_PAGE_MAX = 1000;
+// A connector's documents with their tags (the push orphan sweep reads these).
+export const CONNECTOR_DOCUMENT_PAGE_DEFAULT = 200;
+export const CONNECTOR_DOCUMENT_PAGE_MAX = 1000;
 // Upper bound on one missing-documents lookup, so one request is one bounded $in query.
 export const MAX_MISSING_DOCUMENT_IDS = 500;
 

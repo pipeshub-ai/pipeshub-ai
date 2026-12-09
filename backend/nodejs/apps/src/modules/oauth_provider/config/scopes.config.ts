@@ -180,6 +180,20 @@ export const OAuthScopes: Record<string, ScopeDefinition> = {
     requiresUserConsent: true,
   },
 
+  // Prompt Library
+  'prompt:read': {
+    name: 'prompt:read',
+    description: 'Read saved and published prompts',
+    category: 'Prompt Library',
+    requiresUserConsent: true,
+  },
+  'prompt:write': {
+    name: 'prompt:write',
+    description: 'Create and manage saved prompts',
+    category: 'Prompt Library',
+    requiresUserConsent: true,
+  },
+
   // MCP Servers
   'mcp:read': {
     name: 'mcp:read',
@@ -281,6 +295,14 @@ export const OAuthScopes: Record<string, ScopeDefinition> = {
     requiresUserConsent: true,
   },
 
+  // Data explorer (Admin only): read the org's raw stored data, once the operator turned it on
+  'data_explorer:read': {
+    name: 'data_explorer:read',
+    description: "Read the organization's raw stored data in the data explorer",
+    category: 'Configuration',
+    requiresUserConsent: true,
+  },
+
   // Configuration (Admin only)
   'config:read': {
     name: 'config:read',
@@ -370,6 +392,7 @@ export const AdminOnlyScopes = new Set<string>([
   'team:write',
   'crawl:write',
   'crawl:delete',
+  'data_explorer:read',
 ]);
 
 export const DefaultMcpScopes = [
@@ -437,9 +460,10 @@ export const AgentMcpScopes = [
  * both in Node and in the Python service it forwards to, plus `offline_access`
  * so MCP clients get a refresh token. Clients such as Claude Code request
  * every scope in `scopes_supported`, so discovery advertises only these.
- * MCP_SCOPES stays the cap on personal access tokens, service tokens, dynamically
- * registered clients and the device login app. An app registered in Developer
- * settings is capped by its creator's role instead (`AdminOnlyScopes`).
+ * MCP_SCOPES stays the cap on service tokens, dynamically registered clients
+ * and the device login app. An app registered in Developer settings is capped by
+ * its creator's role instead (`AdminOnlyScopes`), and so is a personal access
+ * token (less any stock DefaultMcpScopes entry MCP_SCOPES leaves out).
  */
 export const McpToolScopes = [
   'offline_access',
@@ -481,6 +505,7 @@ export const ScopeCategories = [
   'MCP Servers',
   'Toolsets',
   'Projects',
+  'Prompt Library',
   'Connectors',
   'Code',
   'Configuration',

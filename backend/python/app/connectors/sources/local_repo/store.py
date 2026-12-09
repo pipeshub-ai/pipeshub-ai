@@ -45,6 +45,9 @@ from app.utils.error_class import log_failure
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
+if TYPE_CHECKING:
+    from app.modules.parsers.code_parser.gitattributes import LinguistExclusions
+
 logger = logging.getLogger(__name__)
 
 LOCAL_REPO_CONNECTOR_NAME = "Local Repository"
@@ -54,6 +57,7 @@ KEY_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")  # matched whole: `$` would also acc
 SEGMENT_RE = re.compile(r"[A-Za-z0-9_.-]{1,128}")  # org and user ids from the token; still never trusted as a path
 SHA_RE = re.compile(r"[0-9a-f]{64}")
 MAX_PATH_BYTES = 1024
+MIGRATE_LOCK_STALE_S = 6 * 3600  # far above one org's copy; refreshed after each org moved
 
 MAX_BODY_BYTES = 10 * 1024 * 1024  # what Node's JSON parser and this service's body limit both accept for one request (a test reads both)
 ENVELOPE_BYTES = 64 * 1024  # the keys and the repository's own framing around the files of one upload
@@ -98,6 +102,10 @@ class StoreError(ValueError):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+def _regular(path: Path) -> bool:
+    return path.is_file() and not path.is_symlink()
 
 
 def _same_bytes(a: Path, b: Path) -> bool:
@@ -255,9 +263,97 @@ def limits() -> dict[str, int]:
     return out
 
 
+def _legacy_base() -> Path:
+    return Path(os.path.expanduser("~")) / "pipeshub-local-repos"
+
+
 def store_base() -> Path:
     raw = os.environ.get(BASE_ENV)
-    return Path(raw) if raw else Path(os.path.expanduser("~")) / "pipeshub-local-repos"
+    return Path(raw) if raw else _legacy_base()
+
+
+def _count_entries(root: Path) -> int:
+    return sum(len(dirs) + len(files) for _, dirs, files in os.walk(root, followlinks=False))
+
+
+def _org_dirs(root: Path) -> list[Path]:
+    return sorted(p for p in root.iterdir() if p.is_dir() and not p.is_symlink() and SEGMENT_RE.fullmatch(p.name) and not p.name.startswith("."))
+
+
+def _same_device(a: Path, b: Path) -> bool:
+    return os.stat(a).st_dev == os.stat(b).st_dev
+
+
+def _move_org(src: Path, dest: Path) -> None:
+    """``src`` to ``dest``: a rename on one file system; else a copy under a hidden name, checked by entry count, renamed into place, and only
+    then the source removed. A copy that fails or does not match is deleted and the source kept."""
+    if _same_device(src, dest.parent):
+        os.replace(src, dest)
+        return
+    partial = dest.parent / f".{dest.name}.moving"
+    shutil.rmtree(partial, ignore_errors=True)
+    try:
+        shutil.copytree(src, partial, symlinks=True)
+        if _count_entries(partial) != _count_entries(src):
+            raise OSError(f"copy of {src} is incomplete")
+        os.replace(partial, dest)
+    except BaseException:
+        shutil.rmtree(partial, ignore_errors=True)
+        raise
+    shutil.rmtree(src)
+
+
+def migrate_legacy_store(log: logging.Logger = logger) -> int:
+    """Move the mirrors kept under ``~/pipeshub-local-repos`` into the configured store, once; the number of org folders moved.
+
+    For a deployment that set ``PIPESHUB_LOCAL_REPO_STORE`` after mirrors were pushed: without the move their connectors and records would
+    point at an empty store. An org folder the target already has is left in place (logged), so a second run and a run after a partial move
+    both finish the rest. A failure leaves the source as it was and is retried at the next start. Call before the connectors start."""
+    raw = os.environ.get(BASE_ENV)
+    legacy = _legacy_base()
+    if not raw or not legacy.is_dir() or legacy.is_symlink():
+        return 0
+    target = Path(raw)
+    try:
+        if target.exists() and target.resolve() == legacy.resolve():
+            return 0
+        orgs = _org_dirs(legacy)
+        if not orgs:
+            return 0
+        target.mkdir(parents=True, exist_ok=True)
+        lock = target / ".migrating"
+        if lock.exists() and time.time() - lock.stat().st_mtime > MIGRATE_LOCK_STALE_S:
+            log.warning("local repo: removing %s, left by a start that did not finish the move", lock)
+            lock.unlink(missing_ok=True)
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        except FileExistsError:
+            log.warning("local repo: %s exists, so another start is moving the mirrors from %s", lock, legacy)
+            return 0
+    except OSError as exc:
+        log.error("local repo: cannot move the mirrors from %s to %s: %s", legacy, target, exc)
+        return 0
+    moved = 0
+    try:
+        for src in orgs:
+            dest = target / src.name
+            if dest.exists():
+                log.warning("local repo: %s is already in %s; the copy in %s is left as it is", src.name, target, legacy)
+                continue
+            try:
+                _move_org(src, dest)
+            except OSError as exc:
+                log.error("local repo: cannot move %s to %s (kept where it is, retried at the next start): %s", src, dest, exc)
+                continue
+            moved += 1
+            with contextlib.suppress(OSError):
+                os.utime(lock)
+        if moved:
+            log.info("local repo: moved the mirrors of %d org(s) from %s to %s", moved, legacy, target)
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(lock)
+    return moved
 
 
 def clean_path(raw: Any) -> str:  # noqa: ANN401
@@ -302,6 +398,15 @@ def repo_dir(org_id: str, user_id: str, repo_key: str, base: Path | None = None)
     return (base or store_base()) / _segment(org_id) / _segment(user_id) / hashlib.sha256(repo_key.encode()).hexdigest()[:32]
 
 
+def remove_user_dir(org_id: str, user_id: str, base: Path | None = None) -> bool:
+    """Delete everything a user pushed in an org, once their connectors are deleted. True when something was there."""
+    user_dir = (base or store_base()) / _segment(org_id) / _segment(user_id)
+    if not user_dir.is_dir():
+        return False
+    shutil.rmtree(user_dir)
+    return True
+
+
 def find_by_connector(org_id: str, connector_id: str, base: Path | None = None) -> list[Repo]:
     """The mirrors in ``org_id`` that belong to ``connector_id``, found by the connector id each repo.json records.
 
@@ -317,6 +422,21 @@ def find_by_connector(org_id: str, connector_id: str, base: Path | None = None) 
         if meta.get("connectorId") == connector_id and isinstance(meta.get("repoKey"), str):
             found.append(Repo(org_id, meta_file.parent.parent.name, meta["repoKey"], base))
     return found
+
+
+def org_dir_bytes(org_id: str, base: Path | None = None) -> int:
+    """Bytes stored under the org's directory (mirrors of every user and repository), 0 when there is none."""
+    org_dir = (base or store_base()) / _segment(org_id)
+    return sum(f.stat().st_size for f in org_dir.rglob("*") if f.is_file() and not f.is_symlink()) if org_dir.is_dir() else 0
+
+
+def remove_org_dir(org_id: str, base: Path | None = None) -> bool:
+    """Remove the org's whole directory, mirrors whose connector is already gone included; False when there was none."""
+    org_dir = (base or store_base()) / _segment(org_id)
+    if not org_dir.is_dir():
+        return False
+    shutil.rmtree(org_dir)
+    return True
 
 
 GENERATION_RE = re.compile(r"g\d{6,12}")
@@ -973,18 +1093,35 @@ class Repo:
 
         Only files that become code records count (``code_rule.is_code_record``, the rule the sync itself applies): a change to a file the sync
         leaves out (``dist/``, ``third_party/``, a minified or generated file) moves nothing the code graph holds. A file that becomes a code
-        record, stops being one, is added or removed, or has other bytes, is a change."""
-        def code(path: Path, rel: str) -> bool:
-            return code_rule.is_code_record(rel, lambda: code_rule.read_head(path))
+        record, stops being one, is added or removed, or has other bytes, is a change. Each tree is judged by its own root ``.gitattributes``, so a
+        commit that only changes that file's linguist rules changes the code when it turns a code file in or out."""
+        def code(path: Path, rel: str, rules: LinguistExclusions) -> bool:
+            return code_rule.is_code_record(rel, lambda: code_rule.read_head(path), rules)
 
-        for path, sha in (built if built is not None else self._staged_rows(db)):
-            staged = self._object(sha)
-            if not staged.is_file() or staged.is_symlink():
+        old_rules = code_rule.read_linguist(current)
+        attrs = code_rule.GITATTRIBUTES
+        def rejudged(rel: str) -> bool:
+            return (old_rules.excludes(rel), old_rules.forces_in(rel)) != (new_rules.excludes(rel), new_rules.forces_in(rel))
+
+        staged_rows = dict(built if built is not None else self._staged_rows(db))  # path -> sha of what this commit places
+        with db.read() as conn:
+            published = paths if paths is not None else {r[0] for r in conn.execute("SELECT path FROM files")}
+        new_rules = code_rule.linguist_at(self._published_source(attrs, current, staged_rows) if attrs in published else None)
+        rules_moved = old_rules != new_rules
+        # The staged rows are what changes; when the linguist rules moved, every published path is judged again by them.
+        for path in sorted(published if rules_moved else staged_rows):
+            sha = staged_rows.get(path)
+            staged = self._object(sha) if sha is not None else None
+            is_staged = staged is not None and staged.is_file() and not staged.is_symlink()
+            if sha is not None and not is_staged:
                 continue  # not held: the build fails for it, nothing to compare
+            if not is_staged and not (rules_moved and rejudged(path)):
+                continue  # not staged and judged the same: it carries over from the current generation as it is
             old = (current / path) if current else None
-            had = old is not None and old.is_file() and not old.is_symlink() and code(old, path)
-            now = code(staged, path)
-            if had != now or (now and not _same_bytes(staged, old)):
+            held = old is not None and _regular(old)
+            had = held and code(old, path, old_rules)
+            now = code(staged, path, new_rules) if is_staged else held and code(old, path, new_rules)
+            if had != now or (now and is_staged and not _same_bytes(staged, old)):
                 return True
         with db.read() as conn:
             for dirpath, _dirs, files in os.walk(current, followlinks=False) if current else ():
@@ -992,9 +1129,18 @@ class Repo:
                 for name in files:
                     rel = name if rel_dir == "." else f"{rel_dir}/{name}"
                     gone = (rel not in paths) if paths is not None else ManifestDB.row(conn, rel) is None
-                    if gone and code(Path(dirpath, name), rel):
+                    if gone and code(Path(dirpath, name), rel, old_rules):
                         return True
         return False
+
+    def _published_source(self, path: str, current: Path | None, staged_rows: dict[str, str]) -> Path | None:
+        """The file a commit publishes for ``path``: the staged object of its row, else the current generation's; None when neither is held."""
+        sha = staged_rows.get(path)
+        staged = self._object(sha) if sha is not None else None
+        if staged is not None and staged.is_file() and not staged.is_symlink():
+            return staged
+        committed = (current / path) if current else None
+        return committed if committed is not None and _regular(committed) else None
 
     def _place(self, src: Path | str, dest: Path | str, *, own_inode: bool) -> bool:
         """Put the bytes of ``src`` at ``dest`` in the new generation, as an inode no other path of any generation shares.

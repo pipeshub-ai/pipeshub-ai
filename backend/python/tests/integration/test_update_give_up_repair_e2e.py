@@ -38,6 +38,7 @@ from app.models.entities import FileRecord, RecordType
 from app.modules.indexing import run as run_module
 from app.modules.indexing.connector_off_events import SameBytesSkipPending
 from app.modules.indexing.run import IndexingPipeline
+from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.modules.pipeline.coordinator import Coordinator
 from app.modules.pipeline.fingerprint import content_revision
 from app.modules.pipeline.ingress import StageIngress
@@ -111,7 +112,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         w.graph = graph
         w.collection = await registry.ensure_collection(RecordContext(org_id=w.org), embedding_size=DIM)
         pipeline = IndexingPipeline(logger=logger, config_service=make_config_service(), graph_provider=graph,
-                                    collection_registry=registry, vector_db_service=qdrant)
+                                    collection_registry=registry, vector_db_service=qdrant, stored_content=StoredContentCleanup(logger, graph, AsyncMock()))
         now = get_epoch_timestamp_in_ms()
         await graph.batch_upsert_nodes([
             {"id": k, "userId": u, "orgId": w.org, "email": f"{u}@example.com", "fullName": "QA", "isActive": True,
@@ -176,7 +177,6 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         processor.process_delimited_document = MagicMock(side_effect=parse)
         w.ep = EventProcessor(logger, processor, graph, make_config_service(), stage_ingress=StageIngress(coordinator, graph=graph, logger=logger))
         w.ep._check_duplicate_by_md5 = AsyncMock(return_value=DedupDecision())
-        w.ep._spawn_abandoned_vrid_cleanup = MagicMock()
         w.payload = {"recordId": w.rec, "orgId": w.org, "virtualRecordId": w.vrid, "connectorId": w.conn, "version": 2,
                      "connectorName": "DRIVE", "mimeType": "text/csv", "extension": "csv", "recordName": "data.csv", "buffer": BYTES}
 

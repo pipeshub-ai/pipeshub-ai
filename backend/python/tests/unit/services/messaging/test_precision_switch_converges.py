@@ -130,6 +130,7 @@ def world(monkeypatch):  # noqa: ANN201
 
     served = {"precision": FP32}
     store = object.__new__(EntityVectorStore)
+    store._index_ensures, store._drops, store._pending_placement = {}, 0, {}
     store.config_service = config
     store.logger = log
     store.vector_db_service = vdb

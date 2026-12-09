@@ -23,6 +23,9 @@ services:
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, SETPCAP, KILL]
     image: pipeshub-ai:latest
     restart: always
+    # Indexing and durable agent runs drain on stop: the process monitor waits up
+    # to 40 s for them, then Node has up to 20 s (see docker-compose.yml).
+    stop_grace_period: 60s
     build:
       context: ../../../
       dockerfile: Dockerfile
@@ -202,6 +205,8 @@ services:
       # Most characters one agent turn may stream before it is stopped as a
       # runaway. Blank keeps the built-in 1000000; 0 removes the limit.
       - PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS=${PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS:-}
+      - PIPESHUB_AGENT_MAX_TURNS=${PIPESHUB_AGENT_MAX_TURNS:-}
+      - PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH=${PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH:-}
       # true: features that trade some compute or tokens per question for
       # better answers (keyword hits merged by rank fusion, search results
       # with the most relevant record first, answer composition and
@@ -264,6 +269,11 @@ services:
       # host as the app user, with its network access. Off unless "true"; catalog
       # and remote (HTTP) MCP servers are unaffected.
       - MCP_ALLOW_CUSTOM_STDIO=${MCP_ALLOW_CUSTOM_STDIO:-false}
+      # Admin-added remote MCP servers (first) and API toolsets (second) may use private
+      # (RFC1918, ULA, CGNAT) addresses only while the value is "true" (the default); any
+      # other value blocks them. Loopback, link-local and cloud metadata stay blocked either way.
+      - MCP_ALLOW_PRIVATE_NETWORK_URLS=${MCP_ALLOW_PRIVATE_NETWORK_URLS:-true}
+      - API_TOOLSETS_ALLOW_PRIVATE_NETWORK_URLS=${API_TOOLSETS_ALLOW_PRIVATE_NETWORK_URLS:-true}
 
       # Sandbox execution mode (local = subprocess, docker = ephemeral containers).
       # Defaults to "docker" -- the sandbox-image service below builds the required

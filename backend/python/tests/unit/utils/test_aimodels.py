@@ -11,6 +11,7 @@ from app.utils.aimodels import (
     MAX_OUTPUT_TOKENS_CLAUDE_MODERN,
     EmbeddingProvider,
     LLMProvider,
+    ModelSettingsError,
     _get_anthropic_max_tokens,
     _is_openai_gpt5_model,
     _is_qwen_38_or_later,
@@ -715,6 +716,14 @@ class TestGetDefaultEmbeddingModel:
 # ---------------------------------------------------------------------------
 # get_embedding_model - provider branches
 # ---------------------------------------------------------------------------
+
+def _beneath_limiter(client):  # noqa: ANN202
+    """The client a remote embedding model was built from: every remote client sits under the rate-limit wrapper."""
+    from app.services.llm_gateway.embed_rate import unwrap_embeddings
+
+    return unwrap_embeddings(client)
+
+
 class TestGetEmbeddingModel:
     """Tests for get_embedding_model(provider, config) covering all provider branches."""
 
@@ -736,7 +745,7 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.AZURE_AI.value, config)
         mock_cls.assert_called_once()
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     @patch("langchain_openai.embeddings.AzureOpenAIEmbeddings")
     def test_azure_openai(self, mock_cls):
@@ -744,7 +753,7 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.AZURE_OPENAI.value, config)
         mock_cls.assert_called_once()
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     @patch("langchain_cohere.CohereEmbeddings")
     def test_cohere(self, mock_cls):
@@ -752,7 +761,7 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.COHERE.value, config)
         mock_cls.assert_called_once()
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     @patch("app.utils.aimodels.get_embedding_server_embeddings")
     def test_default(self, mock_fn):
@@ -763,7 +772,7 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.DEFAULT.value, config)
         mock_fn.assert_called_once()
-        assert result is mock_fn.return_value
+        assert _beneath_limiter(result) is mock_fn.return_value
 
     @patch("langchain_fireworks.FireworksEmbeddings")
     def test_fireworks(self, mock_cls):
@@ -771,7 +780,7 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.FIREWORKS.value, config)
         mock_cls.assert_called_once()
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     @patch("langchain_google_genai.GoogleGenerativeAIEmbeddings")
     def test_gemini(self, mock_cls):
@@ -782,7 +791,7 @@ class TestGetEmbeddingModel:
         # Model name should be prefixed with "models/"
         call_kwargs = mock_cls.call_args
         assert call_kwargs.kwargs["model"] == "models/text-embedding-004"
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     @patch("langchain_google_genai.GoogleGenerativeAIEmbeddings")
     def test_gemini_already_prefixed(self, mock_cls):
@@ -799,7 +808,7 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.HUGGING_FACE.value, config)
         mock_fn.assert_called_once_with("test-model", trust_remote_code=False)
-        assert result is mock_fn.return_value
+        assert _beneath_limiter(result) is mock_fn.return_value
 
     @patch("app.utils.custom_embeddings._build_jina_embeddings")
     def test_jina_ai(self, mock_build):
@@ -809,7 +818,7 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.JINA_AI.value, config)
         mock_cls.assert_called_once_with(model_name="test-model", jina_api_key="test-key")
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     @patch("langchain_mistralai.MistralAIEmbeddings")
     def test_mistral(self, mock_cls):
@@ -817,7 +826,7 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.MISTRAL.value, config)
         mock_cls.assert_called_once()
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     @patch("langchain_ollama.OllamaEmbeddings")
     def test_ollama(self, mock_cls):
@@ -825,7 +834,7 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.OLLAMA.value, config)
         mock_cls.assert_called_once()
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     @patch("langchain_openai.embeddings.OpenAIEmbeddings")
     def test_openai(self, mock_cls):
@@ -833,7 +842,7 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.OPENAI.value, config)
         mock_cls.assert_called_once()
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     @patch("langchain_openai.embeddings.OpenAIEmbeddings")
     def test_openai_bounds_attempt_and_disables_sdk_retries(self, mock_cls):
@@ -858,7 +867,7 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.AWS_BEDROCK.value, config)
         mock_cls.assert_called_once()
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     @patch("app.utils.aimodels.get_embedding_server_embeddings")
     def test_sentence_transformers(self, mock_fn):
@@ -866,7 +875,7 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.SENTENCE_TRANSFOMERS.value, config)
         mock_fn.assert_called_once_with("test-model", trust_remote_code=False)
-        assert result is mock_fn.return_value
+        assert _beneath_limiter(result) is mock_fn.return_value
 
     @patch("langchain_openai.embeddings.OpenAIEmbeddings")
     def test_openai_compatible(self, mock_cls):
@@ -874,7 +883,7 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.OPENAI_COMPATIBLE.value, config)
         mock_cls.assert_called_once()
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     @patch("langchain_openai.embeddings.OpenAIEmbeddings")
     def test_openai_compatible_router_proxying_gemini_disables_ctx_length_check(self, mock_cls):
@@ -932,7 +941,7 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.TOGETHER.value, config)
         mock_cls.assert_called_once()
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     @patch("app.utils.custom_embeddings.VoyageEmbeddings")
     def test_voyage(self, mock_cls):
@@ -940,11 +949,11 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.VOYAGE.value, config)
         mock_cls.assert_called_once()
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     def test_unknown_provider_raises(self):
         config = self._base_config()
-        with pytest.raises(ValueError, match="Unsupported embedding config type"):
+        with pytest.raises(ModelSettingsError, match="support this embedding provider"):
             get_embedding_model("nonexistent_provider", config)
 
     def test_model_name_override(self):

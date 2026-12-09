@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from app.core.envelope import DuplicateEnvelope, EnvelopeRejected, Inbox, decode_message, open_configured, record_processed
 from app.core.org_context import spawn_detached
+from app.exceptions.non_retryable import NonRetryableError
 from app.services.messaging import message_log
 from app.services.messaging.config import MessageHandler, StreamMessage, messaging_env
 from app.services.messaging.error_classifier import MessageErrorClassifier, MessageErrorType
@@ -227,12 +228,12 @@ class KafkaMessagingConsumer(IMessagingConsumer):
                 message_log.note(reason="unparseable", size_bytes=size_bytes)
                 return False, e
 
-            if not (self.message_handler and parsed_message):
-                message_log.note(reason="no_handler" if parsed_message else "unparseable", size_bytes=size_bytes)
+            if not self.message_handler:
+                message_log.note(reason="no_handler", size_bytes=size_bytes)
                 return False, ValueError("No message handler available")
             if not isinstance(parsed_message, dict):
                 message_log.note(reason="unparseable", size_bytes=size_bytes)
-                return False, TypeError("message is not an envelope")
+                return False, NonRetryableError("message is not an envelope")
 
             # Carry the producer's trace id into consumer-side logs.
             message_log.bind_envelope(parsed_message)

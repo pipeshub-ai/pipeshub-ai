@@ -19,6 +19,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     ReindexSuperseded,
     unless_synced_since,
 )
+from app.connectors.core.sync.run_context import held_permission_skips
 from app.connectors.core.sync.sync_runner import _run_sync_alone
 from app.connectors.services.event_service import EventService
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -185,6 +186,23 @@ async def test_what_a_superseded_batch_left_unpublished_is_reindexed_as_stored()
     processor.reindex_existing_records.assert_awaited_once_with([left])
 
 
+async def test_each_batch_runs_in_a_permission_skip_scope_of_its_own() -> None:
+    graph = AsyncMock(get_document=AsyncMock(return_value=IDLE))
+    graph.get_records_by_status = AsyncMock(side_effect=[[_record(f"r{i}") for i in range(100)], [_record("r100")]])
+    scopes: list[set[str] | None] = []
+
+    async def reindex_records(records: list) -> None:
+        scopes.append(held_permission_skips())
+
+    service = SimpleNamespace(graph_provider=graph, logger=MagicMock())
+    await EventService._reindex_batches(
+        service, SimpleNamespace(reindex_records=reindex_records, data_entities_processor=_processor(unchanged=True)[0]),
+        "drive", "c6", "o1", None, None, 0, None, ["FAILED"],
+    )
+    assert len(scopes) == 2 and None not in scopes and scopes[0] is not scopes[1]
+    assert held_permission_skips() is None
+
+
 async def test_an_error_that_is_not_a_superseded_write_still_ends_the_reindex() -> None:
     graph = AsyncMock(get_document=AsyncMock(return_value=IDLE))
     graph.get_records_by_status = AsyncMock(return_value=[_record("r1")])
@@ -194,3 +212,43 @@ async def test_an_error_that_is_not_a_superseded_write_still_ends_the_reindex() 
             service, SimpleNamespace(reindex_records=AsyncMock(side_effect=RuntimeError("source down"))),
             "drive", "c5", "o1", None, None, 0, None, ["FAILED"],
         )
+
+
+@pytest.mark.parametrize("soft_delete", [False, True])
+async def test_a_delete_during_a_reindex_rolls_back_once_a_sync_started_since(soft_delete: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sync may have moved the record back into scope: its delete is refused as the batch's writes are."""
+    stored = {"_key": "r1", "connectorId": "c11", "orgId": "o1", "isDeleted": False}
+    tx = MagicMock(
+        lock_app_if_unchanged=AsyncMock(return_value=False),
+        get_record_by_key=AsyncMock(return_value=stored),
+        delete_single_record=AsyncMock(return_value={"success": True}),
+        soft_delete_records=AsyncMock(return_value={"soft_deleted_records": ["r1"]}),
+    )
+    rolled_back: list[bool] = []
+
+    @contextlib.asynccontextmanager
+    async def transaction(**_: object) -> AsyncIterator[MagicMock]:
+        try:
+            yield tx
+        except BaseException:
+            rolled_back.append(True)
+            raise
+        rolled_back.append(False)
+
+    processor = DataSourceEntitiesProcessor(MagicMock(), MagicMock(transaction=transaction), AsyncMock())
+    processor.org_id = "o1"
+    monkeypatch.setattr(
+        "app.connectors.core.base.data_processor.data_source_entities_processor.is_soft_delete_enabled",
+        AsyncMock(return_value=soft_delete),
+    )
+    for name in ("_remember_deleted_code_files", "_reparent_orphans", "_publish_delete_events", "_publish_record_titles"):
+        monkeypatch.setattr(processor, name, AsyncMock())
+    monkeypatch.setattr(processor, "_collect_orphans", AsyncMock(return_value=[]))
+    monkeypatch.setattr(processor, "_publish_with_commit", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "_finish_soft_delete", AsyncMock(return_value=[]))
+
+    async with unless_synced_since(AsyncMock(get_document=AsyncMock(return_value=IDLE)), "c11") as stamp:
+        with pytest.raises(ReindexSuperseded):
+            await processor.on_record_deleted("r1")
+    tx.lock_app_if_unchanged.assert_awaited_once_with("c11", STAMP)
+    assert stamp.tripped and rolled_back[-1] is True

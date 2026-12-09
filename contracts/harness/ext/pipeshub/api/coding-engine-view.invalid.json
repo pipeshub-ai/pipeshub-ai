@@ -1,5 +1,9 @@
 [
   {"description": "no choice", "instance": {"engines": [], "orgDefault": null}},
   {"description": "an engine without availability", "instance": {"engines": [{"kind": "codex"}], "orgDefault": null, "choice": "none"}},
-  {"description": "a reason that is not a catalogue code", "instance": {"engines": [{"kind": "codex", "available": false, "reason": {"code": "needs an anthropic model"}}], "orgDefault": null, "choice": "none"}}
+  {"description": "a reason that is not a catalogue code", "instance": {"engines": [{"kind": "codex", "available": false, "reason": {"code": "needs an anthropic model"}}], "orgDefault": null, "choice": "none"}},
+  {"description": "a setup check state outside ok, action_needed and unknown", "instance": {"engines": [], "orgDefault": null, "choice": "none", "setup": {"ready": false, "readyEngines": [], "checks": [{"id": "images", "state": "not_installed"}]}}},
+  {"description": "a setup fix of a kind the page cannot show", "instance": {"engines": [], "orgDefault": null, "choice": "none", "setup": {"ready": false, "readyEngines": [], "checks": [{"id": "engine_runs", "state": "action_needed", "fix": {"kind": "shell", "value": "open a terminal"}}]}}},
+  {"description": "a setup without its ready answer", "instance": {"engines": [], "orgDefault": null, "choice": "none", "setup": {"readyEngines": [], "checks": []}}},
+  {"description": "a setup reasonCode outside the catalogue", "instance": {"engines": [], "orgDefault": null, "choice": "none", "setup": {"ready": false, "readyEngines": [], "checks": [{"id": "engine_sandbox", "state": "unknown", "reasonCode": "dns_failed"}]}}}
 ]

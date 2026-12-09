@@ -1,7 +1,9 @@
 """Comprehensive unit tests for app.indexing_main module."""
 
 import asyncio
+import contextlib
 import os
+import threading
 import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -19,6 +21,7 @@ from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.messaging.config import MessageBrokerType
 from app.services.messaging.worker_loop import WorkerLoop
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support.settle import settle
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -56,6 +59,13 @@ def _no_fleet_redis(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_heap_freeze() -> "Iterator[MagicMock]":
+    """The lifespan freezes the process's heap for good; a test worker's heap stays collectable."""
+    with patch("app.indexing_main.freeze_startup_heap") as freeze:
+        yield freeze
+
+
+@pytest.fixture(autouse=True)
 def disable_distributed_concurrency_by_default(monkeypatch):
     monkeypatch.setenv("DISTRIBUTED_INDEXING_CONCURRENCY", "false")
 
@@ -64,7 +74,7 @@ def disable_distributed_concurrency_by_default(monkeypatch):
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _make_container():
+def _make_container():  # noqa: ANN202
     """Build a mock IndexingAppContainer with common providers.
 
     Includes a default kafka_consumers entry with a mock retry producer so
@@ -946,7 +956,10 @@ class TestRecoverInProgressRecords:
         # get_document is called once for the unconditional status recheck,
         # but the connector-existence check is skipped since origin is
         # UPLOAD, not CONNECTOR.
-        gp.get_document.assert_awaited_once()
+        # Points repair, later in the pass, also reads the org node: only the record reads count here.
+        assert [c.args for c in gp.get_document.await_args_list if c.args[1] == CollectionNames.RECORDS.value] == [
+            ("r1", CollectionNames.RECORDS.value)
+        ]
         producer = mock_container.kafka_consumers[0][2]
         producer.send_event.assert_awaited_once()
 
@@ -971,7 +984,10 @@ class TestRecoverInProgressRecords:
         # get_document is called once for the unconditional status recheck,
         # but the connector-existence check is skipped since connectorId is
         # missing.
-        gp.get_document.assert_awaited_once()
+        # Points repair, later in the pass, also reads the org node: only the record reads count here.
+        assert [c.args for c in gp.get_document.await_args_list if c.args[1] == CollectionNames.RECORDS.value] == [
+            ("r1", CollectionNames.RECORDS.value)
+        ]
         producer = mock_container.kafka_consumers[0][2]
         producer.send_event.assert_awaited_once()
 
@@ -1066,14 +1082,15 @@ class TestRecoverCutShortEnrichment:
 
         assert {o for _, o in seen} == {"org-1"} and {"scan", "update"} <= {k for k, _ in seen}
 
-    async def test_a_stuck_record_of_an_inactive_external_org_is_still_recovered(self) -> None:
+    async def test_a_stuck_record_of_an_inactive_org_is_still_recovered(self) -> None:
         from app.indexing_main import recover_in_progress_records
 
         container = _make_container()
         gp, rows = self._graph([self._twin(0)])
 
         async def orgs(*, active: bool = True, is_external: bool = False, **_: object) -> list[dict]:
-            return [{"_key": "org-1"}] if (active, is_external) == (False, True) else []
+            # Listed only when inactive orgs are asked for; an external organization is never an org to recover.
+            return [{"_key": "org-1"}] if (active, is_external) == (False, False) else []
 
         gp.get_all_orgs = AsyncMock(side_effect=orgs)
 
@@ -1699,7 +1716,7 @@ class TestStopKafkaConsumers:
 class TestLifespan:
     """Tests for lifespan() context manager."""
 
-    async def test_startup_and_shutdown(self):
+    async def test_startup_and_shutdown(self, _no_heap_freeze: MagicMock):
         """Full lifespan cycle."""
         from app.indexing_main import lifespan
         from app.modules.parsers import parse_pool
@@ -1721,6 +1738,8 @@ class TestLifespan:
                 assert mock_app.container is mock_container
                 assert mock_app.state.graph_provider is mock_gp
                 assert parse_pool._State.governor is not None
+                # Started up: the heap built so far is left out of every later gen-2 collection.
+                _no_heap_freeze.assert_called_once()
 
             mock_stop.assert_awaited_once()
             mock_container.config_service().close.assert_awaited()
@@ -2157,6 +2176,27 @@ class TestIndexingHealthCheck:
         assert body["status"] == "healthy"
         assert body["timestamp"] == 1234567890
 
+    async def test_health_check_reports_graph_call_aggregates(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """``graph_calls``: per statement count, percentiles and the server/pool/client split."""
+        import json
+
+        from app.indexing_main import health_check
+        from app.utils import graph_call_metrics
+
+        monkeypatch.setenv("GRAPH_CALL_METRICS", "on")      # whatever the developer's environment says
+        graph_call_metrics.reset()
+        with graph_call_metrics.graph_call("neo4j", "probe", name="health_probe") as call:
+            call.note_server(3.0, 1.0)
+        try:
+            with patch("app.indexing_main.get_epoch_timestamp_in_ms", return_value=1234567890):
+                result = await health_check(_make_health_request())
+        finally:
+            graph_call_metrics.reset()
+
+        (row,) = json.loads(result.body)["graph_calls"]["statements"]
+        assert row["statement"].endswith("#health_probe") and row["server_ms"] == 3.0 and row["pool_ms"] == 1.0
+        assert {"p50_ms", "p95_ms", "p99_ms", "client_ms", "count"} <= set(row)
+
     async def test_health_check_includes_governor_stats(self):
         """When a governor is present on app.state, its stats are surfaced
         (see Phase 1/6 of the adaptive-concurrency plan)."""
@@ -2277,6 +2317,7 @@ class TestIndexingHealthCheck:
         assert all(isinstance(v, (int, float)) for v in body.pop("indexing_llm").values())
         assert set(body.pop("llm_gateway")) == {"limit", "in_use", "waiting", "providers"}
         assert set(body.pop("llm_wire_hooks")) == {"unhooked", "warning"}
+        assert set(body.pop("graph_calls")) >= {"enabled", "calls", "statements", "background"}
         assert "SENTINEL" not in json.dumps(body.pop("spool"))
         assert body == {
             "status": "healthy",
@@ -2359,6 +2400,147 @@ class TestIndexingHealthCheck:
             "timestamp": 9999999,
         }
         mock_container.logger.return_value.exception.assert_called_once_with("Health check failed")
+
+
+# ---------------------------------------------------------------------------
+# lag monitor on the main loop; /health reports both loops
+# ---------------------------------------------------------------------------
+class TestMainLoopLagMonitor:
+    """The governor, /health, broker I/O and (off Neo4j) the background loops run on the main loop, so it is watched
+    like the worker loop, and /health reports both."""
+
+    @staticmethod
+    def _lifespan_patches(mock_container: MagicMock) -> "contextlib.ExitStack":
+        stack = contextlib.ExitStack()
+        stack.enter_context(patch("app.indexing_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container))
+        stack.enter_context(patch("app.indexing_main.recover_in_progress_records", new_callable=AsyncMock))
+        stack.enter_context(patch("app.indexing_main.start_kafka_consumers", new_callable=AsyncMock, return_value=[]))
+        stack.enter_context(patch("app.indexing_main.stop_kafka_consumers", new_callable=AsyncMock))
+        return stack
+
+    @pytest.mark.parametrize("exit_with", [None, RuntimeError("serving failed"), asyncio.CancelledError()])
+    async def test_the_lifespan_watches_the_main_loop_while_serving_and_always_stops(
+        self, exit_with: BaseException | None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Registered for the running loop (so a vector call it held is excused), stopped however the lifespan exits."""
+        from app.indexing_main import lifespan
+        from app.modules.parsers import parse_pool
+        from app.utils import loop_lag_monitor
+
+        monkeypatch.delenv("INDEXING_LOOP_LAG_WARN_SECONDS", raising=False)
+        # An exceptional exit skips the lifespan's shutdown, which is what clears the parse pool's governor.
+        monkeypatch.setattr(parse_pool._State, "governor", parse_pool._State.governor)
+        mock_container = _make_container()
+        mock_container._graph_provider = _make_graph_provider()
+        mock_app = MagicMock()
+        mock_app.state = SimpleNamespace()
+        seen: list[loop_lag_monitor.LoopLagMonitor] = []
+
+        with self._lifespan_patches(mock_container), contextlib.suppress(RuntimeError, asyncio.CancelledError):
+            async with lifespan(mock_app):
+                monitor = loop_lag_monitor._monitors.get(threading.get_ident())
+                assert isinstance(monitor, loop_lag_monitor.LoopLagMonitor)
+                assert monitor.name == "indexing-main"
+                assert monitor._loop is asyncio.get_running_loop()
+                assert mock_app.state.main_loop_lag_monitor is monitor
+                seen.append(monitor)
+                task = monitor._task
+                assert task is not None and not task.done()
+                if exit_with is not None:
+                    raise exit_with
+
+        assert seen, "the lifespan never served"
+        assert threading.get_ident() not in loop_lag_monitor._monitors
+        assert seen[0]._stop.is_set()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        assert task.done()
+
+    async def test_no_main_loop_monitor_when_the_lag_monitor_is_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Guard: INDEXING_LOOP_LAG_WARN_SECONDS=0 turns off both loops' monitors, and /health has no key for it."""
+        import json
+
+        from app.indexing_main import health_check, lifespan
+        from app.utils import loop_lag_monitor
+
+        monkeypatch.setenv("INDEXING_LOOP_LAG_WARN_SECONDS", "0")
+        mock_container = _make_container()
+        mock_container._graph_provider = _make_graph_provider()
+        mock_app = MagicMock()
+        mock_app.state = SimpleNamespace()
+
+        with self._lifespan_patches(mock_container):
+            async with lifespan(mock_app):
+                assert threading.get_ident() not in loop_lag_monitor._monitors
+                assert getattr(mock_app.state, "main_loop_lag_monitor", None) is None
+                request = _make_health_request()
+                request.app.state.main_loop_lag_monitor = getattr(mock_app.state, "main_loop_lag_monitor", None)
+                with patch("app.indexing_main.container") as health_container:
+                    health_container.kafka_consumers = []
+                    body = json.loads((await health_check(request)).body)
+
+        assert "main_loop_lag" not in body
+        assert "worker_loop_lag" not in body
+
+    async def test_health_reports_the_main_loop_lag(self) -> None:
+        import json
+
+        from app.indexing_main import health_check
+        from app.utils.loop_lag_monitor import LoopLagMonitor
+
+        monitor = LoopLagMonitor(MagicMock(), "indexing-main", clock=lambda: 100.0)
+        monitor.observe(1.5)
+        monitor.observe(0.2)
+        request = _make_health_request()
+        request.app.state.main_loop_lag_monitor = monitor
+        with patch("app.indexing_main.container") as mock_container:
+            mock_container.kafka_consumers = []
+            body = json.loads((await health_check(request)).body)
+
+        assert body["main_loop_lag"] == monitor.stats()
+        assert body["main_loop_lag"]["max_lag_s"] == 1.5
+        assert body["main_loop_lag"]["late_wakeups"] == 1
+
+    async def test_health_reports_the_worker_loop_lag_on_the_postgres_broker(self) -> None:
+        """PgMessagingConsumer exposes no monitor of its own; the shared worker loop has one, reported as the other
+        brokers report it."""
+        import json
+
+        from app.indexing_main import health_check
+        from app.services.messaging.postgres.consumer import PgMessagingConsumer
+        from app.utils.loop_lag_monitor import LoopLagMonitor
+
+        worker = WorkerLoop(MagicMock())
+        worker.lag_monitor = LoopLagMonitor(MagicMock(), "indexing-worker", clock=lambda: 100.0)
+        worker.lag_monitor.observe(2.0)
+        consumer = MagicMock(spec=PgMessagingConsumer)
+        assert not hasattr(consumer, "loop_lag_monitor")
+        with patch("app.indexing_main.container") as mock_container:
+            mock_container.kafka_consumers = [("record", consumer, None)]
+            mock_container.worker_loop = worker
+            body = json.loads((await health_check(_make_health_request())).body)
+
+        assert body["worker_loop_lag"] == {"record": worker.lag_monitor.stats()}
+        assert body["worker_loop_lag"]["record"]["max_lag_s"] == 2.0
+
+    async def test_a_consumers_own_monitor_is_reported_under_its_name(self) -> None:
+        """Guard: Kafka and Redis Streams consumers expose the loop's monitor themselves; the shape is unchanged."""
+        import json
+
+        from app.indexing_main import health_check
+        from app.utils.loop_lag_monitor import LoopLagMonitor
+
+        own = LoopLagMonitor(MagicMock(), "indexing-worker", clock=lambda: 100.0)
+        own.observe(3.0)
+        consumer = SimpleNamespace(loop_lag_monitor=own)
+        worker = WorkerLoop(MagicMock())
+        worker.lag_monitor = LoopLagMonitor(MagicMock(), "other", clock=lambda: 100.0)
+        with patch("app.indexing_main.container") as mock_container:
+            mock_container.kafka_consumers = [("record", consumer, None)]
+            mock_container.worker_loop = worker
+            body = json.loads((await health_check(_make_health_request())).body)
+
+        assert body["worker_loop_lag"] == {"record": own.stats()}
 
 
 # ---------------------------------------------------------------------------
@@ -2650,16 +2832,44 @@ def _sweep_graph(pages, active_ids):
         sort_field=None,
         transaction=None,
         raise_on_error=False,
+        after_key=None,
+        return_fields=None,
     ):
         if skip:
             return []
-        return pages.get((filters or {}).get("indexingStatus"), [])
+        rows = pages.get((filters or {}).get("indexingStatus"), [])
+        connector = (filters or {}).get("connectorId")
+        rows = [r for r in rows if connector is None or r.get("connectorId") == connector]
+        return sorted((r for r in rows if not after_key or r["_key"] > after_key), key=lambda r: r["_key"])[:limit]
 
     graph.get_documents_paginated = AsyncMock(side_effect=_paged)
+
+    # The stranded sweep's keyset read: the org's waiting records of one connector in key order after the cursor. The signature is spelled out so a
+    # caller that pages by offset, or without the connector, fails here.
+    async def _waiting(org_id, connector_id, status, after_key, limit, count_foreign=True) -> list[dict]:
+        rows = [r for r in pages.get(status, []) if r.get("connectorId") == connector_id and (not after_key or r["_key"] > after_key)]
+        return sorted(rows, key=lambda r: r["_key"])[:limit]
+
+    graph.get_waiting_record_page = AsyncMock(side_effect=_waiting)
+
+    async def _split(org_id, kind, status, connector_id, bound, after, limit):
+        from tests.support.waiting_split_reference import split_page
+
+        return split_page([{**r, "orgId": r.get("orgId", org_id)} for r in pages.get(status, [])], org_id, kind, status, connector_id, bound, after, limit)
+
+    graph.get_waiting_split_page = AsyncMock(side_effect=_split)
+    connectors = sorted({r["connectorId"] for rows in pages.values() for r in rows if r.get("connectorId")} | set(active_ids))
+    graph.get_org_apps = AsyncMock(return_value=[{"_key": c} for c in connectors])
     graph.get_document = AsyncMock(
         side_effect=lambda key, collection, **_kwargs: {"isActive": key in active_ids}
     )
     graph.update_node = AsyncMock()
+    # The claim is a compare-and-set on the row the scan read; tests that look at the claim look at ``update_node`` (its fields).
+
+    async def _claim(key, collection, updates, expected, *_a, **_k) -> bool:
+        return await graph.update_node(key, collection, updates)
+
+    graph.update_node_fields_if_match = AsyncMock(side_effect=_claim)
     return graph
 
 
@@ -2916,6 +3126,14 @@ def _orphan_graph(mappings, records_by_vrid, trashed_by_vrid=None):
 
     graph.get_documents_paginated = AsyncMock(side_effect=_paged)
 
+    # The keyset read of the mapping walks: rows after the cursor key, in the order given (the rows' own order stands for key order).
+    async def _mappings_page(org_id, after_key, limit) -> list[dict]:
+        keys = [row["_key"] for row in state["rows"]]
+        start = keys.index(after_key) + 1 if after_key in keys else 0
+        return state["rows"][start : start + limit]
+
+    graph.get_virtual_record_mappings_page = AsyncMock(side_effect=_mappings_page)
+
     async def _in_use(vrids, *, visibility=RecordVisibility.LIVE, transaction=None):
         # As the providers answer: LIVE and DELETED are separate sets, and a
         # failure raises rather than answering empty.
@@ -3099,7 +3317,7 @@ class TestSweepOrphanedVirtualRecordMappings:
         scanned = m.ORPHAN_SCAN_MAX_PAGES_PER_TICK * 5
         assert _scanned_vrids(graph) == [f"vr{i}" for i in range(scanned)]
         assert graph.get_virtual_record_ids_in_use.await_count == m.ORPHAN_SCAN_MAX_PAGES_PER_TICK
-        assert m._orphan_sweep_cursor == {"org-1": scanned}
+        assert m._orphan_sweep_cursor == {"org-1": f"vr{scanned - 1}"}      # the key the walk stopped after, not a count
 
         graph.get_virtual_record_ids_in_use.reset_mock()
         await m._sweep_orphaned_virtual_record_mappings(
@@ -3170,7 +3388,7 @@ class TestSweepOrphanedVirtualRecordMappings:
             org_id="org-1",
         )
 
-        assert m._orphan_sweep_cursor == {"org-1": 0}
+        assert m._orphan_sweep_cursor == {"org-1": ""}
 
 
 class TestOrphanSweepWhileAnotherOrgHoldsTheVrid:
@@ -3210,12 +3428,11 @@ class TestOrphanSweepWhileAnotherOrgHoldsTheVrid:
         graph = _orphan_graph([], records_by_vrid={})
         rows = [{"_key": "vr-shared", "orgId": "o1"}]
 
-        async def _paged(collection, skip=0, limit=50, filters=None, sort_field=None, transaction=None,
-                         raise_on_error=False) -> list[dict]:
+        async def _page(org_id, after_key, limit) -> list[dict]:
             # Each org reads only its own mapping rows, as on PostgreSQL where every org has its own row.
-            return [r for r in rows if r["orgId"] == (filters or {}).get("orgId")][skip : skip + limit]
+            return [r for r in rows if r["orgId"] == org_id and r["_key"] > (after_key or "")][:limit]
 
-        graph.get_documents_paginated = AsyncMock(side_effect=_paged)
+        graph.get_virtual_record_mappings_page = AsyncMock(side_effect=_page)
         graph.get_records_by_virtual_record_id = AsyncMock(return_value=[])
         released: list[str] = []
 
@@ -4360,7 +4577,8 @@ class TestRateLimitedRecordsAreSentWhenTheirWaitEnds:
 
         assert producer.send_event.await_args.kwargs["payload"]["recordId"] == "r1"
         claim = graph.update_node.await_args_list[0].args[2]
-        assert set(claim) == {"lastRepublishedAt"}, "a rate-limit wait earns no stranded back-off"
+        # No stranded back-off; the pending-wait flag goes with the claim; retryNotBefore is the handler's own state and is never written here.
+        assert set(claim) == {"lastRepublishedAt", "deferralPending"} and claim["deferralPending"] is None
         assert claim["lastRepublishedAt"] >= now
 
     @pytest.mark.asyncio
@@ -4489,7 +4707,7 @@ class TestRateLimitedRecordsAreSentWhenTheirWaitEnds:
             assert await _run_stranded(graph, producer) == 0
 
         writes = [c.args[2] for c in graph.update_node.await_args_list]
-        assert writes[1] == {"lastRepublishedAt": None}
+        assert writes[1] == {"lastRepublishedAt": None, "deferralPending": None}      # put back as the row had them (the wait stays pending)
 
     @pytest.mark.asyncio
     async def test_once_sent_it_is_an_ordinary_waiting_record(self) -> None:
@@ -4568,7 +4786,7 @@ class TestRecoveryAsksTheRecordConsumerForItsBacklog:
         behind = TestRepublishStrandedRecords._old_record(queuedAtTimestamp=now - 3 * HOUR_MS)
 
         async def _paged(
-            collection, skip=0, limit=50, filters=None, sort_field=None, raise_on_error=False
+            collection, skip=0, limit=50, filters=None, sort_field=None, raise_on_error=False, after_key=None
         ) -> list[dict]:
             if collection != CollectionNames.RECORDS.value or skip:
                 return []
@@ -4576,6 +4794,12 @@ class TestRecoveryAsksTheRecordConsumerForItsBacklog:
 
         graph = AsyncMock()
         graph.get_documents_paginated = AsyncMock(side_effect=_paged)
+        graph.get_org_apps = AsyncMock(return_value=[{"_key": behind["connectorId"]}])
+        graph.get_waiting_record_page = AsyncMock(
+            side_effect=lambda org_id, connector_id, status, after_key, limit, count_foreign=True: (
+                [behind] if status == ProgressStatus.QUEUED.value and not after_key else []
+            )
+        )
         graph.get_document = AsyncMock(return_value={"isActive": True})
         graph.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1"}])
 
@@ -4703,6 +4927,53 @@ class TestSharedConsumerResourcesCloseLast:
         )
 
         shared.cleanup.assert_awaited_once()
+
+    async def test_the_consumers_drain_together_and_the_shared_resources_close_after_the_last(self) -> None:
+        """Each consumer drains for up to SHUTDOWN_TASK_TIMEOUT: one after another, four of them outlast the
+        process monitor's wait and the records still running are killed and counted as crashes."""
+        from app.indexing_main import _stop_consumers_then_shared_resources
+
+        order: list[str] = []
+        stage_draining = asyncio.Event()
+        tracker = MagicMock()
+        tracker.cleanup = AsyncMock(side_effect=lambda: order.append("tracker"))
+
+        async def record_stop() -> None:
+            await settle(stage_draining.wait())  # returns only once the stage consumer drains alongside it
+            order.append("record")
+
+        async def stage_stop() -> None:
+            stage_draining.set()
+            order.append("stage")
+
+        record = MagicMock(concurrency_manager=None, retry_manager=tracker, stop=record_stop)
+        stage = MagicMock(concurrency_manager=None, retry_manager=tracker, stop=stage_stop)
+
+        await _stop_consumers_then_shared_resources([("record", record), ("pipeline.classify", stage)], MagicMock())
+
+        assert order == ["stage", "record", "tracker"]  # "record" only once "stage" had started, while it waited
+
+    async def test_a_consumer_that_fails_to_stop_does_not_keep_the_others_running(self) -> None:
+        from app.indexing_main import _stop_consumers_then_shared_resources
+
+        logger = MagicMock()
+        broken = MagicMock(concurrency_manager=None, retry_manager=None, stop=AsyncMock(side_effect=RuntimeError("x")))
+        healthy = MagicMock(concurrency_manager=None, retry_manager=None, stop=AsyncMock())
+
+        await _stop_consumers_then_shared_resources([("record", broken), ("priority", healthy)], logger)
+
+        healthy.stop.assert_awaited_once()
+        assert logger.error.call_args.args[1] == "record"
+
+    async def test_a_cancel_from_one_consumers_stop_still_propagates_once_the_others_stopped(self) -> None:
+        from app.indexing_main import _stop_consumers_then_shared_resources
+
+        cancelled = MagicMock(concurrency_manager=None, retry_manager=None, stop=AsyncMock(side_effect=asyncio.CancelledError))
+        healthy = MagicMock(concurrency_manager=None, retry_manager=None, stop=AsyncMock())
+
+        with pytest.raises(asyncio.CancelledError):
+            await _stop_consumers_then_shared_resources([("record", cancelled), ("priority", healthy)], MagicMock())
+        healthy.stop.assert_awaited_once()
 
 
 class TestWorkerLoopClosesAfterItsClients:
@@ -4974,6 +5245,13 @@ class TestSweepsRunUnderEachOrganisation:
 
         graph.get_documents_paginated = AsyncMock(side_effect=paged)
         graph.get_document = AsyncMock(return_value={"isActive": False})
+        graph.get_org_apps = AsyncMock(return_value=[{"_key": "c"}])
+
+        async def waiting(org_id, connector_id, status, after_key, limit, count_foreign=True) -> list[dict]:
+            seen.append(("waiting", current_org_id()))
+            return [r for r in orgs[current_org_id()] if r["orgId"] == org_id and r["connectorId"] == connector_id and r.get("indexingStatus") == status]
+
+        graph.get_waiting_record_page = AsyncMock(side_effect=waiting)
 
         async def update_node(key, collection, fields, *a, **k: object) -> bool:
             seen.append(("update:" + key, current_org_id()))
@@ -5011,15 +5289,15 @@ class TestSweepsRunUnderEachOrganisation:
 
         m._orphan_sweep_cursor = {}
         mapping = lambda o, i: {"_key": f"v{o}{i}", "orgId": o}  # noqa: E731
-        calls: list[tuple[str, int]] = []
+        calls: list[tuple[str, str | None]] = []
 
-        async def paged(collection, skip=0, limit=50, filters=None, **_: object) -> list[dict]:
+        async def paged(org_id, after_key, limit) -> list[dict]:
             from app.core.org_context import current_org_id
-            calls.append((current_org_id(), skip))
-            return [mapping(filters["orgId"], i) for i in range(limit)] if skip == 0 else []
+            calls.append((current_org_id(), after_key))
+            return [mapping(org_id, i) for i in range(limit)] if not after_key else []
 
         graph = AsyncMock()
-        graph.get_documents_paginated = AsyncMock(side_effect=paged)
+        graph.get_virtual_record_mappings_page = AsyncMock(side_effect=paged)
         graph.get_virtual_record_ids_in_use = AsyncMock(side_effect=lambda v, **k: set(v))
         for org in ("o1", "o2"):
             with for_org(org, job="test"):
@@ -5122,7 +5400,7 @@ class TestMappingsThatNameNoOrganisation:
     @staticmethod
     def _graph(pages: list[list[dict]], *, in_use: set[str] | None = None, trashed: set[str] | None = None) -> AsyncMock:
         graph = AsyncMock()
-        graph.get_documents_paginated = AsyncMock(side_effect=pages)
+        graph.get_virtual_record_mappings_page = AsyncMock(side_effect=lambda org_id, after_key, limit: pages.pop(0))
 
         async def used(vrids: list[str], *, visibility: object = None) -> set[str]:
             return (trashed or set()) & set(vrids) if visibility is not None else (in_use or set()) & set(vrids)
@@ -5150,7 +5428,7 @@ class TestMappingsThatNameNoOrganisation:
     async def test_each_owning_organisations_points_are_cleaned_for_that_virtual_record_only_and_the_row_goes_with_the_last(self) -> None:
         import app.indexing_main as m
 
-        m._unscoped_mapping_cursor = 0
+        m._unscoped_mapping_cursor = ""
         page = [{"_key": "bare"}, {"_key": "scoped", "orgId": "o1"}, {"_key": "marked", "orgNotResolved": True}, {"_key": "used"}, {"_key": "trash"}, {"_key": "empty"}]
         graph = self._graph([page], in_use={"used"}, trashed={"trash"})
         pipeline, cleaned = self._pipeline({"bare": {"o2", "o1"}, "used": {"o1"}, "trash": {"o1"}})
@@ -5163,7 +5441,7 @@ class TestMappingsThatNameNoOrganisation:
     async def test_a_row_another_organisation_still_holds_points_of_is_kept(self) -> None:
         import app.indexing_main as m
 
-        m._unscoped_mapping_cursor = 0
+        m._unscoped_mapping_cursor = ""
         pipeline, cleaned = self._pipeline({"bare": {"o1", "o2"}}, {"bare": "kept"})
         swept = await m._clean_mappings_without_org(graph_provider=self._graph([[{"_key": "bare"}]]), pipeline=pipeline, logger=MagicMock(), page_size=10)
         assert cleaned == [("bare", "o1"), ("bare", "o2")] and swept == 0
@@ -5172,7 +5450,7 @@ class TestMappingsThatNameNoOrganisation:
     async def test_a_mapping_that_cannot_be_cleaned_does_not_stop_the_others(self) -> None:
         import app.indexing_main as m
 
-        m._unscoped_mapping_cursor = 0
+        m._unscoped_mapping_cursor = ""
         pipeline, cleaned = self._pipeline({"good": {"o1"}})
         pipeline.orgs_holding_points = AsyncMock(side_effect=[RuntimeError("points unreadable"), {"o1"}])
         logger = MagicMock()
@@ -5185,18 +5463,17 @@ class TestMappingsThatNameNoOrganisation:
         import app.indexing_main as m
         from app.indexing_main import recover_in_progress_records
 
-        m._unscoped_mapping_cursor = 0
+        m._unscoped_mapping_cursor = ""
         container = _make_container()
         pipeline, cleaned = self._pipeline({"bare": {"org-a"}})
         container.indexing_pipeline = MagicMock(return_value=pipeline)
         graph = _graph_with_orgs("org-a")
 
-        async def read(collection: str, *, filters: dict | None = None, **_: object) -> list[dict]:
-            if collection == CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value and not filters:
-                return [{"_key": "bare"}]
-            return []
+        async def mappings(org_id: str | None, after_key: str | None, limit: int) -> list[dict]:
+            return [{"_key": "bare"}] if org_id is None and not after_key else []
 
-        graph.get_documents_paginated = AsyncMock(side_effect=read)
+        graph.get_virtual_record_mappings_page = AsyncMock(side_effect=mappings)
+        graph.get_documents_paginated = AsyncMock(return_value=[])
         graph.get_virtual_record_ids_in_use = AsyncMock(return_value=set())
         with _stranded_env():
             await recover_in_progress_records(container, graph)
@@ -5207,9 +5484,9 @@ class TestMappingsThatNameNoOrganisation:
         import app.indexing_main as m
         from app.core.org_context import SystemContextNotAllowed
 
-        m._unscoped_mapping_cursor = 0
+        m._unscoped_mapping_cursor = ""
         graph = AsyncMock()
-        graph.get_documents_paginated = AsyncMock(side_effect=SystemContextNotAllowed("x"))
+        graph.get_virtual_record_mappings_page = AsyncMock(side_effect=SystemContextNotAllowed("x"))
         pipeline, cleaned = self._pipeline({})
         logger = MagicMock()
         assert await m._clean_mappings_without_org(graph_provider=graph, pipeline=pipeline, logger=logger, page_size=10) == 0

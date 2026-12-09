@@ -6,6 +6,7 @@ unfinished, so its redelivery runs again, instead of ``COMPLETED``, which a rede
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -35,8 +36,8 @@ def _settings():  # noqa: ANN202
 async def test_the_entity_points_are_written_before_the_record_is_marked_indexed() -> None:
     orch = _sink("NOT_STARTED")
     order: list[str] = []
-    orch._sync_record_identity_entities = AsyncMock(side_effect=lambda ctx: order.append("entities"))
-    orch._update_indexing_status = AsyncMock(side_effect=lambda ctx: order.append("status") or True)
+    orch._sync_record_identity_entities = AsyncMock(side_effect=lambda ctx, reads=None: order.append("entities"))
+    orch._update_indexing_status = AsyncMock(side_effect=lambda ctx, *_: order.append("status") or True)
     await orch.index(TransformContext(record=_record()))
     assert order == ["entities", "status"]
 
@@ -57,3 +58,77 @@ async def test_a_record_deleted_while_it_was_indexed_loses_the_entity_point_it_j
     with pytest.raises(RecordDeletedError):
         await orch.index(TransformContext(record=_record()))
     orch.entity_vector_store.delete_entity.assert_awaited_once_with("org-1", "record", "rec-1")
+
+
+async def test_the_identity_reads_start_while_the_vectors_are_written_and_are_used_after() -> None:
+    orch = _sink("NOT_STARTED")
+    orch.entity_vector_store = MagicMock(upsert_entities_batch=AsyncMock(return_value=MagicMock(failed=0)))
+    orch._sync_record_identity_entities = type(orch)._sync_record_identity_entities.__get__(orch)
+    started: list[str] = []
+
+    async def group(_id: str) -> dict:
+        started.append("group")
+        return {"groupName": "Team"}
+
+    async def people(_rid: str, _org: str) -> list:
+        started.append("people")
+        return []
+
+    orch.graph_provider.get_record_group_by_id = AsyncMock(side_effect=group)
+    orch.graph_provider.get_record_people = AsyncMock(side_effect=people)
+
+    async def apply(_ctx: TransformContext) -> bool:
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert started == ["group", "people"], "the reads were not started before the vectors finished"
+        return True
+
+    orch.vector_store.apply = AsyncMock(side_effect=apply)
+    record = _record()
+    record.record_group_id = "grp-1"
+    await orch.index(TransformContext(record=record))
+    assert orch.graph_provider.get_record_group_by_id.await_count == 1  # read once, not again after the vectors
+    assert orch.graph_provider.get_record_people.await_count == 1
+    written = orch.entity_vector_store.upsert_entities_batch.await_args.args[0]
+    assert {e.entity_type.value for e in written} == {"record", "record_group"}
+
+
+async def test_the_identity_reads_are_cancelled_when_the_vectors_fail() -> None:
+    orch = _sink("NOT_STARTED")
+    orch.entity_vector_store = MagicMock()
+    gate = asyncio.Event()  # never set: only a cancel ends the read
+
+    async def slow(*_a: object) -> None:
+        await gate.wait()
+
+    orch.graph_provider.get_record_people = AsyncMock(side_effect=slow)
+    orch.vector_store.apply = AsyncMock(side_effect=RuntimeError("embedding failed"))
+    with pytest.raises(RuntimeError):
+        await orch.index(TransformContext(record=_record()))
+    await asyncio.sleep(0)
+    assert not [t for t in asyncio.all_tasks() if "slow" in repr(t) and not t.done()]
+
+
+async def test_a_flip_in_the_entity_sync_cancels_the_prefetched_reads() -> None:
+    orch = _sink("NOT_STARTED")
+    orch.entity_vector_store = MagicMock()
+    orch._sync_record_identity_entities = AsyncMock(side_effect=PrecisionFlip("the index holds fp32"))
+    gate = asyncio.Event()  # never set
+    seen: list[asyncio.Future] = []
+
+    async def slow(*_a: object) -> None:
+        await gate.wait()
+
+    real = orch._start_identity_reads
+
+    def spy(record):  # noqa: ANN202
+        reads = real(record)
+        seen.append(reads.people)
+        return reads
+
+    orch._start_identity_reads = spy
+    orch.graph_provider.get_record_people = AsyncMock(side_effect=slow)
+    with pytest.raises(PrecisionFlip):
+        await orch.index(TransformContext(record=_record()))
+    await asyncio.sleep(0)
+    assert seen and seen[0].cancelled()

@@ -35,6 +35,7 @@ from app.api.middlewares.auth import (
 from app.config import file_types
 from app.config.constants.service import TokenScopes
 from app.exceptions.indexing_exceptions import (
+    AISettingsUnavailableError,
     MultimodalModelNotConfiguredError,
     PasswordProtectedError,
 )
@@ -60,6 +61,7 @@ from app.services.paid_cache.orphan import (
     guard_from_request,
     orphan_check_enabled,
 )
+from app.services.parsing.drain import until_drain_deadline
 from app.services.parsing.interface import (
     DOCLING_UNAVAILABLE_REASON,
     ParseError,
@@ -102,6 +104,7 @@ from app.services.resource_governor.models import ParseTier
 from app.services.resource_governor.org_share import OrgShare, max_org_share
 from app.services.resource_governor.policy import INDEX_LIGHT_WORKING_SET_GB
 from app.utils.error_class import already_logged, classify_error, level_for, log_failure
+from app.utils.llm import LLMUnavailableError
 from app.utils.logging_fields import log_event
 from app.utils.request_context import current_display_id
 from app.utils.semaphore_logger import SemaphoreLogger
@@ -350,10 +353,12 @@ async def parse_file(
         return _saturated_response(max_concurrent)
     try:
         await _offer_stored_rows(stored_rows, record_name or file.filename or "a file")
-        response = await _parse_file(
-            request, file, claims, record_name, mime_type, extension, org_id,
-            provider, skip_table_enrichment, file_path, refresh_paid_outputs, record_budget_s, refresh_token,
-            OrphanFields(orphan_guard, record_marker[:64], org_marker[:64], stop_disabled),
+        response = await until_drain_deadline(
+            _parse_file(
+                request, file, claims, record_name, mime_type, extension, org_id,
+                provider, skip_table_enrichment, file_path, refresh_paid_outputs, record_budget_s, refresh_token,
+                OrphanFields(orphan_guard, record_marker[:64], org_marker[:64], stop_disabled),
+            )
         )
     finally:
         end_previous_rows()
@@ -640,6 +645,22 @@ async def _parse_file(
                     ).to_dict(),
                 },
             )
+        except AISettingsUnavailableError:
+            # A parser (VLM OCR, CSV, Excel, table enrichment) could not read the org's AI settings to pick its model: an
+            # outage, which the indexer retries. As a 500 the client re-sent the parse and charged its breaker; a 424 is
+            # neither, as for a model outage below.
+            logger.warning("Parse deferred: provider=%s, the AI settings could not be read", provider_enum.value)
+            return JSONResponse(
+                status_code=status.HTTP_424_FAILED_DEPENDENCY,
+                content={
+                    "success": False,
+                    "error": {
+                        "code": ParseErrorCode.PARSE_BACKPRESSURE.value,
+                        "message": "The workspace's AI settings could not be read; retry later",
+                        "details": {"requestId": message_id},
+                    },
+                },
+            )
         except ParseError as exc:
             parse_ms = (time.monotonic() - parse_start) * 1000
             logger.warning(
@@ -721,6 +742,29 @@ async def _parse_file(
                         "code": ParseErrorCode.PARSE_BACKPRESSURE.value,
                         "message": "Docling is not serving; retry later",
                         "details": {"requestId": message_id, "reason": DOCLING_UNAVAILABLE_REASON},
+                    },
+                },
+            )
+        except LLMUnavailableError as exc:
+            # The model provider could not serve a call (VLM OCR): not a fault of the parsing service. As a 500 the client
+            # re-sent the whole parse and charged its breaker for it; a 424 is neither, and the indexer retries the record.
+            logger.warning(
+                "Parse deferred: provider=%s, the model provider could not serve (%s)",
+                provider_enum.value, type(exc).__name__,
+            )
+            return JSONResponse(
+                status_code=status.HTTP_424_FAILED_DEPENDENCY,
+                content={
+                    "success": False,
+                    "error": {
+                        "code": ParseErrorCode.PARSE_BACKPRESSURE.value,
+                        "message": "The model provider could not serve; retry later",
+                        # ``sent`` as the extraction service's 424 carries it: a refusal before any request left (an open
+                        # circuit) is waited for by the indexer without counting a delivery, as in process.
+                        "details": {
+                            "requestId": message_id, "error_type": type(exc).__name__,
+                            "sent": exc.sent, "retry_after": exc.retry_after,
+                        },
                     },
                 },
             )

@@ -5,6 +5,7 @@
  * Every answer is mapped field by field; every failure becomes a `CpError`.
  */
 import { apiClient } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { toAccountsError } from '../ai-accounts/api';
 import type { AccountsError } from '../ai-accounts/types';
 import { isObject, listOf, num, QUIET, strings, text, type Json } from './pick';
@@ -27,14 +28,21 @@ function problemOf(error: unknown): Json | null {
   return data && isObject(data.problem) ? data.problem : null;
 }
 
+/** A problem body's `message`, kept only when it reads as a sentence for a person. */
+function problemMessage(problem: Json | null, status: number | null): string | null {
+  const message = text(problem?.message);
+  if (status === null || message === null) return null;
+  return getUserFacingErrorMessage({ message }, '').trim() || null;
+}
+
 export function toCpError(error: unknown, write = false): CpError {
   const problem = problemOf(error);
   const remediation = problem && isObject(problem.remediation) ? problem.remediation : null;
   const base = toAccountsError(error, write);
   return {
     ...base,
-    // A 422 on a read is a request this page built wrong, never "admins only".
-    message: base.message ?? (write ? text(problem?.message) : null),
+    // The problem's own sentence when the envelope carried none (a 422 on a read is still "failed", never "admins only").
+    message: base.message ?? problemMessage(problem, base.status),
     off: remediation?.action === 'not_configured',
     code: text(problem?.code),
     dimension: text(problem?.dimension),

@@ -83,6 +83,14 @@ describe('PermissionFreshness: loading, error, empty', () => {
     expect(getStatus).toHaveBeenCalledTimes(2);
   });
 
+  it("shows the server's reason and reference when it refused the read", async () => {
+    getStatus.mockRejectedValueOnce({ type: 'AUTHORIZATION_ERROR', message: 'Only organization admins can see access details', statusCode: 403, requestId: 'req-f1' });
+    renderCard();
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('We could not load access details.');
+    expect(alert.textContent).toContain('Only organization admins can see access details. Reference: req-f1');
+  });
+
   it('healthy and empty: a labelled region, the reach line, and calm "nothing" rows', async () => {
     renderCard();
     const region = await screen.findByRole('region', { name: 'Access' });
@@ -223,7 +231,7 @@ describe('PermissionFreshness: sync now and accessibility', () => {
     getStatus.mockResolvedValue(status({ attention: ['stale_points'], lastPermissionSync: { finishedAt: null, outcome: 'failed' }, state: 'failed' }));
     renderCard({ onSyncNow: vi.fn() });
     const sync = await screen.findByRole('button', { name: 'Sync permissions now' });
-    expect(sync.style.minHeight).toBe('44px');
+    expect(sync.className).toContain('touch-hit');
     const region = screen.getByRole('region', { name: 'Access' });
     expect(region.querySelectorAll('[aria-hidden="true"]').length).toBe(2);
   });
@@ -276,6 +284,21 @@ describe('PermissionFreshness: how search checks access', () => {
     getStatus.mockResolvedValue(filtered({ mode: 'scopes', effective: 'legacy', blockers: [] }));
     renderCard();
     expect(await screen.findByText(/Faster search starts once the permissions of .* are up to date\./)).toBeTruthy();
+  });
+
+  it("adds the server's reason and reference to a refused change", async () => {
+    getStatus.mockResolvedValue(filtered({ mode: 'scopes', effective: 'scopes', blockers: [] }));
+    setFilter.mockRejectedValue({ type: 'AUTHORIZATION_ERROR', message: 'Only organization admins can change this', statusCode: 403, requestId: 'req-pf1' });
+    renderCard();
+    expect(await screen.findByText(/use the faster search/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('combobox', { name: 'How search checks access' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Classic check' }));
+    const alert = await screen.findByRole('alert');
+    await vi.waitFor(() =>
+      expect(alert.textContent).toBe(
+        'Could not change this setting. Try again.Only organization admins can change this. Reference: req-pf1'
+      )
+    );
   });
 
   it('announces a failed change and keeps the stored mode', async () => {

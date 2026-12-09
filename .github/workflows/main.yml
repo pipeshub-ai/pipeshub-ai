@@ -60,6 +60,9 @@ jobs:
 
       # Fails only on ESLint errors this pull request adds; the ruff-lint-pr job explains why.
       - name: Lint backend (changed files)
+        # Type-aware ESLint on a few hundred files peaks near 3.6 GB, past Node's default heap.
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         run: |
           MERGE_BASE=$(git merge-base origin/main HEAD)
           mapfile -d '' -t CHANGED_FILES < <(git diff --diff-filter=d --name-only -z "$MERGE_BASE" -- ':(glob)backend/nodejs/apps/src/**/*.ts' ':(glob)backend/nodejs/apps/tests/**/*.ts' || true)
@@ -184,6 +187,13 @@ jobs:
             echo "No Python files changed, skipping ruff."
           fi
 
+      # Shipped schema pins are append-only. A conflict resolved by taking the other side rewrites a ledger line and
+      # still passes the unit tests, so compare the ledger with the base branch's copy: it may only gain lines.
+      - name: Fail if a shipped schema pin was changed or removed
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 .github/scripts/check_schema_ledger_append_only.py "origin/$BASE_REF"
+
       # The log level already says what an emoji in a log line would (docs/logging.md).
       # Fails only on emoji log calls this pull request adds to backend/python/app.
       - name: Fail on new emoji in Python log calls
@@ -272,6 +282,8 @@ jobs:
           # Deletions count: a PR that deletes an installer script must fail the parse check, not skip it.
           CHANGED_FILES=$(git diff --name-only "$MERGE_BASE" -- \
             'deployment/docker-compose/**' \
+            'deployment/neo4j/**' \
+            'deployment/model-server/**' \
             'install.sh' \
             'deployment/native/lib.sh' \
             'deployment/docker-entrypoint.sh' \
@@ -314,7 +326,11 @@ jobs:
         run: |
           docker run --rm --network none -v "$PWD:/w:ro" -w /w \
             bash:3.2@sha256:2556c2da19c32c1614d318645c73a7bf64d38be21cf69e98e3ca51f053983719 \
-            bash -c 'for f in install.sh deployment/docker-compose/install.sh deployment/native/lib.sh deployment/docker-compose/tests/*.sh; do bash -n "$f" || { echo "bash 3.2 cannot parse $f" >&2; exit 1; }; done'
+            bash -c 'for f in install.sh deployment/docker-compose/install.sh deployment/native/lib.sh deployment/docker-compose/tests/*.sh deployment/model-server/*.sh deployment/docker-compose/scripts/local-ai-model.sh; do bash -n "$f" || { echo "bash 3.2 cannot parse $f" >&2; exit 1; }; done'
+
+      - name: Model server package tests
+        if: steps.changes.outputs.changed == 'true'
+        run: bash deployment/docker-compose/tests/model_server_test.sh
 
       - name: Installer sandbox-plane tests
         if: steps.changes.outputs.changed == 'true'

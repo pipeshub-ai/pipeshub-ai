@@ -1,6 +1,7 @@
 """MariaDBClient: read-only bounded queries, TLS with a CA bundle, vetted hosts."""
 
 import asyncio
+import fnmatch
 import ipaddress
 import os
 import stat
@@ -15,6 +16,7 @@ from app.sources.client.mariadb.mariadb import (
     NoResultSetError,
     QueryTimeoutError,
 )
+from app.utils.temp_sweep import MARKER_SUFFIX, SWEEP_PATTERNS
 from app.utils.url_fetcher import HostCheckError
 
 # Keywords the binary driver accepts (checked against mariadb.connect in 2.0.0rc2-c).
@@ -222,8 +224,10 @@ class TestConnect:
         path = kwargs["ssl_ca"]
         assert open(path).read().startswith("-----BEGIN CERTIFICATE-----")
         assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+        assert any(fnmatch.fnmatchcase(os.path.basename(path), p) for p in SWEEP_PATTERNS)
+        assert os.path.exists(path + MARKER_SUFFIX)  # a live client keeps its credential from the temp sweep
         await client.close()
-        assert not os.path.exists(path)
+        assert not os.path.exists(path) and not os.path.exists(path + MARKER_SUFFIX)
 
     async def test_a_wrong_password_surfaces_instead_of_hanging_in_the_pool(self) -> None:
         driver = MagicMock()

@@ -13,7 +13,10 @@ const { deleteOrg, logoutAndRedirect, toastError } = vi.hoisted(() => ({
 vi.mock('../../api', () => ({ OrgApi: { deleteOrg: (...a: unknown[]) => deleteOrg(...a) } }));
 vi.mock('@/config', () => ({ logoutAndRedirect: () => logoutAndRedirect() }));
 vi.mock('@/lib/store/toast-store', () => ({ toast: { error: (...a: unknown[]) => toastError(...a), success: vi.fn() } }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: enT, i18n: { language: 'en-US' } }) }));
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
+  useTranslation: () => ({ t: enT, i18n: { language: 'en-US' } }),
+}));
 
 import { DeleteOrgSection } from '../delete-org-section';
 

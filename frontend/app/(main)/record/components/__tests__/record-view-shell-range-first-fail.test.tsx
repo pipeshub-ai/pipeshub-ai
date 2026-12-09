@@ -127,9 +127,17 @@ describe('the first range request fails', () => {
       rangeOpen.calls += 1;
       throw new Error('Network Error');
     });
-    vi.mocked(fetchRecordContent).mockRejectedValueOnce(new Error('whole file failed'));
+    // What apiClient rejects with when the whole-file read fails too.
+    vi.mocked(fetchRecordContent).mockRejectedValueOnce({
+      type: 'SERVER_ERROR',
+      statusCode: 503,
+      message: 'File storage is not answering; try again shortly',
+      requestId: 'req-9',
+    });
     const view = mount();
-    await waitFor(() => expect(view.container.textContent ?? '').toContain('whole file failed'));
+    await waitFor(() =>
+      expect(view.container.textContent ?? '').toContain('File storage is not answering; try again shortly. Reference: req-9'),
+    );
     expect(rendered.some((r) => r.fileUrl === 'blob:r/1')).toBe(false);
   });
 });

@@ -7,6 +7,7 @@ import { useToastStore } from '@/lib/store/toast-store';
 import { ConfirmationDialog } from '../../components/confirmation-dialog';
 import { SettingsSection } from '../../components/settings-section';
 import { isAccountsError, toAccountsError } from '../api';
+import { failureText } from '../failure-text';
 import {
   EngineSignInApi,
   SIGNIN_ADDON_GUIDE,
@@ -127,12 +128,11 @@ function ClaudeRow({ view, onChange }: { view: EngineSignInView; onChange: (view
       addToast({ variant: 'success', title: t(done) });
     } catch (caught) {
       const failure = isAccountsError(caught) ? caught : toAccountsError(caught, true);
+      // 409: the sign-in add-on is not installed here, which this page explains in its own words.
       setError(
         failure.status === 409
           ? t(`${K}.unavailable.reason`)
-          : failure.kind === 'forbidden'
-            ? t(`${K}.error.notAllowed`)
-            : t('aiAccounts.common.failed'),
+          : failureText(t, failure, failure.kind === 'forbidden' ? t(`${K}.error.notAllowed`) : t('aiAccounts.common.failed')),
       );
     } finally {
       setBusy(false);

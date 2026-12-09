@@ -29,11 +29,14 @@
 #   postgres      — PostgreSQL + PgBouncer (opt-in; the app uses it only with docker-compose.postgres-docstore.yml or
 #                   docker-compose.postgres-only.yml, see ./postgres/README.md)
 #   postgres-migrate — the schema migration job (needs the `postgres` profile too)
-#   postgres-metrics — Prometheus exporters for PostgreSQL and PgBouncer (needs `postgres` and PG_MONITOR_PASSWORD, see ./postgres/README.md)
+#   postgres-metrics — Prometheus exporters for PostgreSQL and PgBouncer (needs `postgres` and PG_MONITOR_PASSWORD, see ./postgres/README.md;
+#                   install.sh adds it wherever PostgreSQL runs, PIPESHUB_PG_METRICS=off leaves it out)
 #   search-searxng — SearXNG metasearch (then add SearXNG at http://searxng:8080 under
 #                    Workspace → Web search)
 #   fetch-crawl4ai — Crawl4AI page reader for JavaScript-heavy sites (then add Crawl4AI at
 #                    http://crawl4ai:11235 with CRAWL4AI_API_TOKEN as its token)
+#   local-ai      — a local chat model on llama.cpp (install.sh --ai-mode cpu; then add it as an
+#                   OpenAI-compatible model at http://local-llm:8080/v1, declared local)
 #
 # Full stack: DATA_STORE=neo4j, KV_STORE_TYPE=redis, MESSAGE_BROKER=redis (Redis
 # Streams) and COMPOSE_PROFILES=graph-neo4j,sandbox (optionally search-searxng,
@@ -121,9 +124,15 @@ services:
     # process without it may not signal uid 1000, so `docker stop` killed the
     # container at once instead of draining durable runs (R43SOCK-FU-3).
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, SETPCAP, KILL]
-    # Durable agent runs drain on stop (finish the boundary, commit, yield):
-    # the process monitor waits up to 40 s for them before stopping Node, which
-    # then drains in-flight requests for up to 8 s before closing its stores.
+    # Durable agent runs and indexing drain on stop (finish the boundary,
+    # commit, yield; indexing: SHUTDOWN_TASK_TIMEOUT, 20 s, then a release of up
+    # to 10 s, so its attempts are finished by about 31 s, except one whose
+    # task does not unwind within the release or whose finishing write a
+    # second cancel cuts short: that one stays counted, as after a crash): the
+    # process monitor waits up to 40 s for them before stopping Node, which then has
+    # up to 20 s to drain in-flight requests and close its stores. Indexing's
+    # teardown after the release (up to about 10 s more) can use up the
+    # connector's share of the wait.
     stop_grace_period: 60s
     # build: is used only when `docker compose up --build` (or install.sh --build) is run.
     # It is ignored for the default prebuilt-image path. context is the repo root.
@@ -213,6 +222,12 @@ services:
       - WEB_CONNECTOR_ALLOWED_HOSTS=${WEB_CONNECTOR_ALLOWED_HOSTS:-}
       - CONNECTOR_EGRESS_IPS=${CONNECTOR_EGRESS_IPS:-}
       - PIPESHUB_BLOCK_PRIVATE_ADDRESSES=${PIPESHUB_BLOCK_PRIVATE_ADDRESSES:-}
+      - PIPESHUB_PRIVATE_AI_MODES=${PIPESHUB_PRIVATE_AI_MODES:-false}
+      # A Private AI mode the deployment is held to (cpu, gpu_small, gpu_large); unset: the admin's choice. install.sh
+      # --ai-mode writes it. The bundled local model server (profile local-ai) and the key the app calls it with.
+      - PIPESHUB_AI_MODE=${PIPESHUB_AI_MODE:-}
+      - PIPESHUB_LOCAL_LLM_URL=${PIPESHUB_LOCAL_LLM_URL:-}
+      - PIPESHUB_LOCAL_LLM_API_KEY=${LOCAL_LLM_API_KEY:-}
       - PIPESHUB_NEXTCLOUD_ALLOW_INSECURE_HTTP=${PIPESHUB_NEXTCLOUD_ALLOW_INSECURE_HTTP:-}
       # Browser security headers are always on (ADR-WEB-01). Origins that may frame the app, comma-separated (never the
       # sign-in pages); true to report the CSP without enforcing it while diagnosing a page; extra CSP host sources.
@@ -223,6 +238,8 @@ services:
       - CSP_FRAME_SRCS=${CSP_FRAME_SRCS:-}
       - SKIP_DOMAIN_CHECK=${SKIP_DOMAIN_CHECK:-false}
       - TELEMETRY_COLLECTION_FLAG=${TELEMETRY_COLLECTION_FLAG:-}
+      - DATA_EXPLORER_ENABLED=${DATA_EXPLORER_ENABLED:-false}
+      - DATA_EXPLORER_SESSION_MAX_MINUTES=${DATA_EXPLORER_SESSION_MAX_MINUTES:-}
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
       # The security profile (ADR-OPS-07): true adopts the hardened defaults; unset keeps the behaviour of a release
       # without them. install.sh writes it.
@@ -466,12 +483,16 @@ services:
       - PIPESHUB_CPU_OVERSUB=${PIPESHUB_CPU_OVERSUB:-}
       - RECORD_PROCESSING_TIMEOUT=${RECORD_PROCESSING_TIMEOUT:-}
       - PDF_RECORD_PROCESSING_TIMEOUT=${PDF_RECORD_PROCESSING_TIMEOUT:-}
+      # Hand-backs per record revision of a parse cut by the parsing service stopping. Empty keeps the default (3).
+      - PARSE_DRAIN_REQUEUE_LIMIT=${PARSE_DRAIN_REQUEUE_LIMIT:-}
       # The paid-result cache: stores nothing unless PAID_CACHE_WRITE is true (off by default for the release that
       # ships it); the delayed re-purge hops are published only when PAID_RESULT_REPURGE_CHAIN is true. Empty keeps defaults.
       - PAID_CACHE=${PAID_CACHE:-}
       - PAID_CACHE_WRITE=${PAID_CACHE_WRITE:-}
       - PAID_RESULT_REPURGE_CHAIN=${PAID_RESULT_REPURGE_CHAIN:-}
       - QUERY_UVICORN_WORKERS=${QUERY_UVICORN_WORKERS:-}
+      # Knowledge Hub read workers on the internal port 8089 (not published). Empty picks by the container's size.
+      - KH_READ_WORKERS=${KH_READ_WORKERS:-}
       # Query-service runtime tuning. Defaults reproduce current behaviour:
       # langchain transport, accessible-records cache on, signed-URL cache off.
       - PIPESHUB_AGENT_TRANSPORT=${PIPESHUB_AGENT_TRANSPORT:-langchain}
@@ -486,6 +507,8 @@ services:
       # Most characters one agent turn may stream before it is stopped as a
       # runaway. Blank keeps the built-in 1000000; 0 removes the limit.
       - PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS=${PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS:-}
+      - PIPESHUB_AGENT_MAX_TURNS=${PIPESHUB_AGENT_MAX_TURNS:-}
+      - PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH=${PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH:-}
       # true: features that trade some compute or tokens per question for
       # better answers (keyword hits merged by rank fusion, search results
       # with the most relevant record first, answer composition and
@@ -573,6 +596,14 @@ services:
       - INDEXING_SPOOL_DIR=${INDEXING_SPOOL_DIR:-}
       - INDEXING_SPOOL_THRESHOLD_BYTES=${INDEXING_SPOOL_THRESHOLD_BYTES:-}
       - INDEXING_SPOOL_BUDGET_BYTES=${INDEXING_SPOOL_BUDGET_BYTES:-}
+      # GitHub code sync over git smart HTTP (per-file REST is the fallback). GITHUB_FULL_SYNC_CONTENT_SOURCE: auto
+      # (default) uses git when it is cheaper and falls back to REST on any failure; api turns git off. The cache of fetched
+      # repositories and its scratch indexes live in the data volume, so they survive a restart and are shared by the
+      # replicas that mount it. PIPESHUB_CONNECTOR_CACHE_MAX_BYTES caps the cache (empty: the volume's free space).
+      - GITHUB_FULL_SYNC_CONTENT_SOURCE=${GITHUB_FULL_SYNC_CONTENT_SOURCE:-auto}
+      - PIPESHUB_CONNECTOR_CACHE_DIR=${PIPESHUB_CONNECTOR_CACHE_DIR:-/data/pipeshub/connector-cache}
+      - PIPESHUB_CONNECTOR_SCRATCH_DIR=${PIPESHUB_CONNECTOR_SCRATCH_DIR:-/data/pipeshub/connector-scratch}
+      - PIPESHUB_CONNECTOR_CACHE_MAX_BYTES=${PIPESHUB_CONNECTOR_CACHE_MAX_BYTES:-}
       - EMBEDDING_SERVER_ALLOW_REMOTE_CODE=${EMBEDDING_SERVER_ALLOW_REMOTE_CODE:-false}
       - EMBEDDING_SERVER_MAX_CONCURRENCY=${EMBEDDING_SERVER_MAX_CONCURRENCY:-}
       - EMBEDDING_SERVER_QUERY_RESERVED_SLOTS=${EMBEDDING_SERVER_QUERY_RESERVED_SLOTS:-}
@@ -586,9 +617,45 @@ services:
       # Skip per-sentence embeddings unless the block has more than this many
       # words (default 100). Set 0 to split every multi-sentence block.
       - EMBED_SENTENCE_MIN_WORDS=${EMBED_SENTENCE_MIN_WORDS:-100}
-      # Vector points per record: A (default), B (one per text block) or C (B plus
-      # 5 table rows per point). See docs/indexing-service.md.
+      # Skip sentence points with fewer letters and digits than this (default 5),
+      # such as `}` or `try {` cut from code. Set 0 to keep them all.
+      - EMBED_SENTENCE_MIN_ALNUM=${EMBED_SENTENCE_MIN_ALNUM:-}
+      # Vector points per record: A (default), B (one per text block), C (B plus
+      # 5 table rows per point) or W (A with at most EMBED_SENTENCE_POINTS_PER_BLOCK,
+      # default 32, sentence points a block; a block over 50,000 characters or longer than
+      # the embedding model's input is windowed as under A, outside the budget).
+      # See docs/indexing-service.md.
       - EMBED_POINT_POLICY=${EMBED_POINT_POLICY:-A}
+      - EMBED_SENTENCE_POINTS_PER_BLOCK=${EMBED_SENTENCE_POINTS_PER_BLOCK:-}
+      # Under A, a block with more sentences than this (default 256) has them packed
+      # into that many windows; no text is dropped.
+      - EMBED_SENTENCE_POINTS_CAP=${EMBED_SENTENCE_POINTS_CAP:-}
+      # Vector storage layout, traffic and self-correction; empty means the built-in default
+      # (docs/deployment/vector-storage-autotune.md, docs/indexing-service.md knob table).
+      - VECTOR_STORAGE_PRESET=${VECTOR_STORAGE_PRESET:-}
+      - VECTOR_QUANTIZATION=${VECTOR_QUANTIZATION:-}
+      - VECTOR_BINARY_ENCODING=${VECTOR_BINARY_ENCODING:-}
+      - VECTOR_BINARY_QUERY_ENCODING=${VECTOR_BINARY_QUERY_ENCODING:-}
+      - VECTOR_TURBO_BITS=${VECTOR_TURBO_BITS:-}
+      - VECTOR_MEMORY_ORIGINALS=${VECTOR_MEMORY_ORIGINALS:-}
+      - VECTOR_MEMORY_QUANTIZED=${VECTOR_MEMORY_QUANTIZED:-}
+      - VECTOR_MEMORY_HNSW=${VECTOR_MEMORY_HNSW:-}
+      - VECTOR_MEMORY_PAYLOAD=${VECTOR_MEMORY_PAYLOAD:-}
+      - VECTOR_MEMORY_PAYLOAD_INDEXES=${VECTOR_MEMORY_PAYLOAD_INDEXES:-}
+      - VECTOR_MEMORY_SPARSE_INDEX=${VECTOR_MEMORY_SPARSE_INDEX:-}
+      - VECTOR_STORAGE_AUTOTUNE=${VECTOR_STORAGE_AUTOTUNE:-}
+      - VECTOR_STORAGE_AUTOTUNE_ALLOW_LOSSY=${VECTOR_STORAGE_AUTOTUNE_ALLOW_LOSSY:-}
+      - VECTOR_STORAGE_AUTOTUNE_MIN_INTERVAL_S=${VECTOR_STORAGE_AUTOTUNE_MIN_INTERVAL_S:-}
+      # Moves an existing collection toward the layout above, one rebuild at a time; off by default.
+      - VECTOR_STORAGE_RECONCILE_ENABLED=${VECTOR_STORAGE_RECONCILE_ENABLED:-}
+      - VECTOR_DB_MEMORY_CHECK_INTERVAL_S=${VECTOR_DB_MEMORY_CHECK_INTERVAL_S:-}
+      - VECTOR_INDEXING_CONCURRENCY=${VECTOR_INDEXING_CONCURRENCY:-}
+      - VECTOR_SEARCH_CONCURRENCY=${VECTOR_SEARCH_CONCURRENCY:-}
+      - VECTOR_SLOW_CALL_SECONDS=${VECTOR_SLOW_CALL_SECONDS:-}
+      - QDRANT_OVERSAMPLING=${QDRANT_OVERSAMPLING:-}
+      - QDRANT_WAL_CAPACITY_MB=${QDRANT_WAL_CAPACITY_MB:-}
+      - QDRANT_MAX_SEGMENT_SIZE_KB=${QDRANT_MAX_SEGMENT_SIZE_KB:-}
+      - QDRANT_DENSE_DATATYPE=${QDRANT_DENSE_DATATYPE:-}
       - EMBED_TABLE_ROWS_PER_POINT=${EMBED_TABLE_ROWS_PER_POINT:-5}
       - EMBED_MAX_TABLE_POINTS=${EMBED_MAX_TABLE_POINTS:-200}
       # Longest input of a hosted embedding model, in tokens (default 8191); the
@@ -610,6 +677,11 @@ services:
       # host as the app user, with its network access. Off unless "true"; catalog
       # and remote (HTTP) MCP servers are unaffected.
       - MCP_ALLOW_CUSTOM_STDIO=${MCP_ALLOW_CUSTOM_STDIO:-false}
+      # Admin-added remote MCP servers (first) and API toolsets (second) may use private
+      # (RFC1918, ULA, CGNAT) addresses only while the value is "true" (the default); any
+      # other value blocks them. Loopback, link-local and cloud metadata stay blocked either way.
+      - MCP_ALLOW_PRIVATE_NETWORK_URLS=${MCP_ALLOW_PRIVATE_NETWORK_URLS:-true}
+      - API_TOOLSETS_ALLOW_PRIVATE_NETWORK_URLS=${API_TOOLSETS_ALLOW_PRIVATE_NETWORK_URLS:-true}
 
       # Code sandbox. Unset means docker, as before: the app creates sandboxes
       # through docker-socket-proxy (the sandbox profile). install.sh writes
@@ -726,6 +798,9 @@ services:
 
       - VECTOR_COLLECTION_STRATEGY=${VECTOR_COLLECTION_STRATEGY:-single}
 
+      # Pushed repository mirrors, on the data volume so a recreated container keeps them (the home folder is not a volume).
+      - PIPESHUB_LOCAL_REPO_STORE=${PIPESHUB_LOCAL_REPO_STORE:-/data/pipeshub/local-repos}
+
     depends_on:
       qdrant:
         condition: service_healthy
@@ -776,6 +851,8 @@ services:
           - harness-state
       # The optional web search and page-reading servers, through their gateway.
       web-gateway: {}
+      # The bundled local model server (profile local-ai). Internal: no route out.
+      local-ai: {}
       # The Docker API policy proxy, for SANDBOX_MODE=docker (the proxy alone is on it besides the app).
       sandbox-control: {}
 
@@ -977,7 +1054,7 @@ services:
   postgres:
     <<: *hardened
     profiles: ["postgres"]
-    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-2}
+    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-4}
     # The stock entrypoint starts as root: it owns the data directory and the verifier volume for the postgres user
     # (CHOWN, DAC_OVERRIDE, FOWNER) and drops to it with gosu (SETUID, SETGID).
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
@@ -1000,6 +1077,7 @@ services:
       - POSTGRES_DB=pipeshub
       - POSTGRES_PASSWORD=${PG_ADMIN_PASSWORD:-}
       - PG_SHARED_BUFFERS=${PG_SHARED_BUFFERS:-1GB}
+      - PG_EFFECTIVE_CACHE_SIZE=${PG_EFFECTIVE_CACHE_SIZE:-}   # empty: 3/4 of PG_MEMORY_LIMIT (postgres/pg-entrypoint.sh)
       # the most role setup waits for recovery to end after a point-in-time restore (postgres/pg-entrypoint.sh)
       - PG_ROLES_RECOVERY_WAIT_SECS=${PG_ROLES_RECOVERY_WAIT_SECS:-21600}
       # The cluster lives in the named volume on both majors. The 18 image would put it in 18/docker under its own anonymous volume
@@ -1040,7 +1118,7 @@ services:
   pgbouncer:
     <<: *hardened
     profiles: ["postgres"]
-    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-2}
+    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-4}
     user: postgres
     # One descriptor per client (max_client_conn 1000 in postgres/pgbouncer.ini) and per server connection: the runtime's
     # default soft limit of 1024 refuses clients before max_client_conn does.
@@ -1068,6 +1146,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+        # A recreated server may have rewritten the verifier file (an upgrade that adds the metrics login): read it again.
+        restart: true
     networks:
       - pipeshub
     healthcheck:
@@ -1110,7 +1190,7 @@ services:
     networks:
       - pipeshub
 
-  # PostgreSQL and PgBouncer metrics for Prometheus — profile: postgres-metrics (opt-in, together with `postgres`). Both exporters log in
+  # PostgreSQL and PgBouncer metrics for Prometheus — profile: postgres-metrics (with `postgres`; install.sh turns it on). Both exporters log in
   # as pipeshub_monitor, a member of pg_monitor and nothing else (no privilege on any table of ours), which the postgres service creates
   # when PG_MONITOR_PASSWORD is set; with it empty they cannot log in. Scrape http://<host>:9187/metrics (server: connections, locks,
   # long transactions, replication and WAL, dead rows, autovacuum, wraparound) and :9127/metrics (pooler: client waits, pool use).
@@ -1191,6 +1271,9 @@ services:
         storage="$${QDRANT__STORAGE__STORAGE_PATH:-./storage}"
         marker="$$storage/.pipeshub-qdrant-version"
         opened="$$storage/.pipeshub-qdrant-opened"
+        drained="$$storage/.pipeshub-qdrant-drained"
+        lock="$$storage/.pipeshub-qdrant-guard.flock"
+        drain_lock="$$storage/.pipeshub-qdrant-drain.flock"
         say() { echo "qdrant-storage-guard: $$*" >&2; }
         refuse() {
           say "$$1"
@@ -1202,7 +1285,7 @@ services:
         }
         is_release() {
           case "$$1" in
-            "" | *[!0-9.]* | .* | *. | *..* | *.*.*.*) return 1 ;;
+            "" | *[!0-9.]* | .* | *. | *..* | *.*.*.* | *[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*) return 1 ;;
             *.*) return 0 ;;
           esac
           return 1
@@ -1217,24 +1300,70 @@ services:
           case "$$rest" in *.*) echo "$${rest#*.}" ;; *) echo "" ;; esac
         }
         first_line() { head -n 1 "$$1" 2>/dev/null | tr -d ' \t\r'; }
+        qdrant_release() { ./qdrant --version 2>/dev/null | sed -n 's/^qdrant v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | head -n 1; }
+        rocksdb_state() {
+          [ -d "$$storage/collections" ] || { echo none; return 0; }
+          sst="$$($${scan_timeout:+timeout "$$scan_timeout"} find "$$storage/collections" -path '*/segments/*' -name '*.sst' -print)" || return 2
+          [ -z "$$sst" ] || { echo data; return 0; }
+          logs="$$($${scan_timeout:+timeout "$$scan_timeout"} find "$$storage/collections" -path '*/segments/*' -name 'MANIFEST-*' -exec sh -c '
+            for manifest do find "$${manifest%/*}" -maxdepth 1 -name "[0-9]*.log" -size +0c -print || exit 1; done' sh {} +)" || return 2
+          if [ -z "$$logs" ]; then echo none; else echo data; fi
+        }
+        record_under_lock() {
+          command -v flock >/dev/null 2>&1 || return 1
+          (
+            flock -w "$${PIPESHUB_QDRANT_RECORD_LOCK_WAIT_SECS:-3}" 8 || exit 1
+            [ "$$(first_line "$$marker")" = "$$1" ] || exit 0
+            printf '%s\n' "$$1" >"$$2.tmp" && mv -f "$$2.tmp" "$$2"
+          ) 8>>"$$lock"
+        }
+        drain_now() {
+          [ "$$(rocksdb_state || echo error)" = none ] || return 1
+          record_under_lock "$$1" "$$drained"
+        }
+        drain_in_background() {
+          command -v flock >/dev/null 2>&1 || return 1
+          (
+            flock -n 7 || exit 0
+            if command -v timeout >/dev/null 2>&1; then scan_timeout="$${PIPESHUB_QDRANT_DRAIN_SCAN_SECS:-1800}"; fi
+            drain_now "$$1"
+          ) 7>>"$$drain_lock" </dev/null >/dev/null 2>&1 &
+        }
         record_opened() {
+          release="$${1:-$$(qdrant_release)}"
+          is_release "$$release" || return 1
           command -v bash >/dev/null 2>&1 || return 1
           bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$$1" && printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' \
             _ "$${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | grep -q ' 200' || return 1
           [ -z "$${QDRANT__STORAGE__RECOVERY_MODE:-}" ] && [ "$${QDRANT_ALLOW_RECOVERY_MODE:-false}" != true ] || return 0
-          started="$$(first_line "$$marker")"
-          [ -n "$$started" ] && [ "$$(first_line "$$opened")" != "$$started" ] || return 0
-          printf '%s\n' "$$started" >"$$opened.tmp" && mv -f "$$opened.tmp" "$$opened"
+          [ "$$(first_line "$$marker")" = "$$release" ] || return 0
+          if [ "$$(major "$$release")" -eq 1 ] && [ "$$(minor "$$release")" -eq 16 ] && [ "$$(first_line "$$drained")" != "$$release" ]; then
+            if [ "$${2:-}" = background ]; then
+              drain_in_background "$$release"
+              return 1
+            fi
+            drain_now "$$release" || return 1
+          fi
+          [ "$$(first_line "$$opened")" != "$$release" ] || return 0
+          record_under_lock "$$release" "$$opened"
         }
         if [ "$${1:-}" = "--record-opened" ]; then
-          record_opened
+          record_opened "" background
           exit
         fi
         has_collections() {
-          [ -d "$$storage/collections" ] && [ -n "$$(ls -A "$$storage/collections" 2>/dev/null)" ]
+          [ -e "$$storage/collections" ] || return 1
+          entries="$$(ls -A "$$storage/collections")" || refuse "Could not read $$storage/collections, so whether this volume holds collections is unknown."
+          [ -n "$$entries" ]
         }
-        image="$$(./qdrant --version 2>/dev/null | sed -n 's/^qdrant v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | head -n 1)"
+        image="$$(qdrant_release)"
         is_release "$$image" || refuse "./qdrant --version did not name a Qdrant release."
+        mkdir -p "$$storage"
+        command -v flock >/dev/null 2>&1 || refuse "flock is missing from this image, so this start cannot lock the volume against another."
+        ( : >>"$$lock" ) 2>/dev/null || refuse "Could not open $$lock."
+        exec 9>>"$$lock"
+        flock -w "$${PIPESHUB_QDRANT_GUARD_LOCK_WAIT_SECS:-60}" 9 \
+          || refuse "Another Qdrant start is still checking this volume ($$lock). Start this one again once it has started."
         recorded=""
         finished=true
         if [ -f "$$marker" ]; then
@@ -1247,6 +1376,8 @@ services:
             is_release "$$recorded" || refuse "PIPESHUB_QDRANT_STORAGE_VERSION='$$recorded' is not a Qdrant release (for example 1.19.2)."
           elif [ "$$(major "$$image")" -ne 1 ] || [ "$$(minor "$$image")" -gt 16 ]; then
             step_hint "This volume has collections but no $$marker, so it was last opened by a release before the marker: Qdrant 1.15 as PipesHub shipped it, which Qdrant $$image cannot open. If you know a later release opened it, set PIPESHUB_QDRANT_STORAGE_VERSION to that release."
+          else
+            recorded="1.15"
           fi
         fi
         if [ -n "$$recorded" ] && has_collections; then
@@ -1265,15 +1396,22 @@ services:
           if [ "$$(minor "$$image")" -gt "$$(minor "$$recorded")" ] && ! "$$finished"; then
             refuse "Qdrant $$recorded started on this volume but never finished opening it (the last release that did: $$(first_line "$$opened" | grep . || echo none recorded)), so its migration may be incomplete and Qdrant $$image must not open it yet. Start Qdrant $$recorded again until it is ready, then upgrade."
           fi
+          if [ "$$(major "$$recorded")" -eq 1 ] && [ "$$(minor "$$recorded")" -eq 16 ] && [ "$$(minor "$$image")" -gt 16 ]; then
+            case "$$(rocksdb_state || echo error)" in
+              none) ;;
+              data) refuse "Qdrant 1.16 has not finished moving this volume off RocksDB, and Qdrant $$image cannot open storage still on it. Start Qdrant $$recorded again until it is ready (its readiness waits for the move), then upgrade." ;;
+              *) refuse "Could not inspect $$storage/collections for RocksDB data, so whether Qdrant 1.16 finished moving this volume off it is unknown." ;;
+            esac
+          fi
         fi
-        mkdir -p "$$storage"
         { printf '%s\n' "$$image" >"$$marker.tmp" && mv -f "$$marker.tmp" "$$marker"; } || refuse "Could not write $$marker."
+        exec 9>&-
         say "volume last opened by $${recorded:-no recorded release}; starting Qdrant $$image."
         [ "$$#" -gt 0 ] || exit 0
         qdrant_pid=$$$$
         (
           while kill -0 "$$qdrant_pid" 2>/dev/null; do
-            record_opened && exit 0
+            record_opened "$$image" && exit 0
             sleep "$${PIPESHUB_QDRANT_OPENED_POLL_SECS:-5}"
           done
         ) </dev/null >/dev/null 2>&1 &
@@ -1295,7 +1433,7 @@ services:
       - QDRANT__STORAGE__OPTIMIZERS__DEFAULT_SEGMENT_NUMBER=8
       - QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD=10000  # KB, not points: memory-map any segment over 10 MB
       - QDRANT__STORAGE__OPTIMIZERS__INDEXING_THRESHOLD_KB=20000
-      - QDRANT__STORAGE__WAL__WAL_CAPACITY_MB=256
+      - QDRANT__STORAGE__WAL__WAL_CAPACITY_MB=32
       - QDRANT__CLUSTER__CONSENSUS__MAX_MESSAGE_QUEUE_SIZE=1000
     volumes:
       - qdrant_storage:/qdrant/storage
@@ -1654,6 +1792,81 @@ services:
         limits:
           memory: ${CRAWL4AI_MEMORY_LIMIT:-4G}
           pids: 4096
+  # ---------------------------------------------------------------------------
+  # Local model server — profile: local-ai (install.sh --ai-mode cpu)
+  # llama.cpp, pinned by digest. Only the app reaches it, on an internal network, with a key. The flags keep one
+  # conversation's cached prompt from serving another: no host-RAM prompt cache and no idle-slot cache, no KV shifting
+  # (it would reuse text past the conversation salt), a KV buffer per slot, and no /slots endpoint (it shows prompts).
+  # Weights load into anonymous memory (-lm none): with mmap, memory pressure evicted them and stalled answers. It gets
+  # no swap either (memswap_limit equals the memory limit): every token reads all the weights, so one swapped page
+  # stalls the answer. This needs no --mlock and no memlock ulimit.
+  # Never add --slot-save-path, --props, -lv or --swa-full.
+  # ---------------------------------------------------------------------------
+  local-llm:
+    <<: [*hardened, *read-only-root]
+    profiles: ["local-ai"]
+    image: ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373
+    restart: always
+    # Its own user, not a login user's: a user's `pkill llama-server` cannot stop it. install.sh gives the key file
+    # to that user (as root, 0600) or makes it readable by LOCAL_LLM_GID, the installer's group (0640).
+    user: "10001:${LOCAL_LLM_GID:-10001}"
+    # A larger CPU weight than every other service (1024), so chat keeps ahead of indexing when the box is busy. It
+    # needs no capability, unlike a process priority the non-root server could not raise.
+    cpu_shares: 4096
+    # The key is required: without it any container on the network could call the server around the app's checks.
+    # llama.cpp takes every line that is not empty and does not start with # as a key, and checks none when it has
+    # none, so the file must hold such a line (a file of blank or comment lines would leave the server open).
+    entrypoint: ["/bin/sh", "-c", 'k=; while IFS= read -r l || [ -n "$$l" ]; do case "$$l" in ""|"#"*) ;; *) k=1 ;; esac; done < /run/secrets/local_llm_api_key; [ -n "$$k" ] || { echo "Run install.sh --ai-mode cpu: it writes the key file (LOCAL_LLM_API_KEY_FILE)" >&2; exit 1; }; exec /app/llama-server "$$@"', "llama-server"]
+    command:
+      - "-m"
+      - "/models/${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8080"
+      - "-c"
+      - "${LOCAL_LLM_CTX:-16384}"
+      - "-np"
+      - "${LOCAL_LLM_SLOTS:-2}"
+      - "-t"
+      - "${LOCAL_LLM_THREADS:-8}"
+      - "-tb"
+      - "${LOCAL_LLM_THREADS:-8}"
+      - "-fa"
+      - "on"
+      - "--jinja"
+      - "--reasoning"
+      - "off"
+      - "--no-kv-unified"
+      - "--cache-reuse"
+      - "0"
+      - "--cache-ram"
+      - "0"
+      - "--no-cache-idle-slots"
+      - "--no-slots"
+      - "-lm"
+      - "none"
+      - "--api-key-file"
+      - "/run/secrets/local_llm_api_key"
+    secrets: [local_llm_api_key]
+    volumes:
+      - ${LOCAL_LLM_MODELS_DIR:-./local-ai/models}:/models:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      # Loading the weights into memory takes a while on a cold host.
+      start_period: 300s
+    networks:
+      - local-ai
+    deploy:
+      resources:
+        limits:
+          memory: ${LOCAL_LLM_MEMORY_LIMIT:-12G}
+          pids: 4096
+    memswap_limit: ${LOCAL_LLM_MEMORY_LIMIT:-12G}
+
   arango:
     <<: *hardened
     profiles: ["graph-arango"]
@@ -1665,6 +1878,9 @@ services:
     restart: always
     environment:
       - ARANGO_ROOT_PASSWORD=${ARANGO_PASSWORD:-}
+      # ArangoDB sizes its caches and reports its memory from the HOST's RAM, whatever the container limit is; the app derives its
+      # per-statement budgets from what the server reports. Tell it the container's own limit (the one set below).
+      - ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY=4G
     volumes:
       - arango_data:/var/lib/arangodb3
     networks:
@@ -1682,7 +1898,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: ${ARANGO_MEMORY_LIMIT:-4G}
+          memory: 4G
           pids: 4096
   neo4j:
     <<: *hardened
@@ -1704,12 +1920,19 @@ services:
       - NEO4J_AUTH=neo4j/${NEO4J_PASSWORD:-}
       - NEO4J_PLUGINS=["apoc"]
       - NEO4J_dbms_security_procedures_unrestricted=apoc.*
-      - NEO4J_dbms_memory_heap_initial__size=${NEO4J_HEAP_INITIAL:-1G}
-      - NEO4J_dbms_memory_heap_max__size=${NEO4J_HEAP_MAX:-2G}
+      # Heap, page cache, direct memory and transaction memory are derived from the container's memory limit by
+      # ./neo4j/memory-entrypoint.sh. These three only pin one when set; whatever is left empty is derived from what remains.
+      - NEO4J_server_memory_heap_initial__size=${NEO4J_HEAP_INITIAL:-}
+      - NEO4J_server_memory_heap_max__size=${NEO4J_HEAP_MAX:-}
       # A cached plan outlives index-statistics drift this long: the knowledge hub statements take minutes to plan again.
       - NEO4J_dbms_cypher_min__replan__interval=${NEO4J_MIN_REPLAN_INTERVAL:-30m}
-      - NEO4J_dbms_memory_pagecache_size=${NEO4J_PAGECACHE:-1G}
+      - NEO4J_server_memory_pagecache_size=${NEO4J_PAGECACHE:-}
+      # Transaction logs are read only to recover after a crash. Pruning to two 256 MiB files happens at a checkpoint, so the disk bound is the logs written since the last checkpoint plus two files (the image's default keeps 2 days, up to 2G).
+      - NEO4J_db_tx__log_rotation_retention__policy=${NEO4J_TX_LOG_RETENTION:-2 files}
+    entrypoint: ["tini", "-g", "--", "/pipeshub/memory-entrypoint.sh"]
+    command: ["neo4j"]
     volumes:
+      - ./neo4j/memory-entrypoint.sh:/pipeshub/memory-entrypoint.sh:ro
       - neo4j_data:/data
       - neo4j_logs:/logs
     networks:
@@ -1719,7 +1942,7 @@ services:
         limits:
           pids: 4096
           cpus: '4'
-          # 2G heap + 1G page cache still needs JVM/native headroom.
+          # The heap and page cache are derived from this (at least 3977M).
           memory: ${NEO4J_MEMORY_LIMIT:-4G}
         reservations:
           cpus: '2'
@@ -2000,6 +2223,10 @@ networks:
   sandbox_plane:
     driver: bridge
     internal: true
+  # The app and the bundled local model server only (profile local-ai). Internal: no route out.
+  local-ai:
+    driver: bridge
+    internal: true
   # The sandbox broker and the Docker API policy proxy only (R38IDENT-FU-1).
   sandbox_docker:
     driver: bridge
@@ -2024,3 +2251,9 @@ networks:
   # the internet. The app is not on it.
   web-readers:
     driver: bridge
+
+secrets:
+  # The bundled local model server's key (profile local-ai): the 0600 file install.sh writes. A file, not an
+  # environment value: Compose cannot write a secret into a read-only service (local-llm is one).
+  local_llm_api_key:
+    file: ${LOCAL_LLM_API_KEY_FILE:-./local-ai/api-key}

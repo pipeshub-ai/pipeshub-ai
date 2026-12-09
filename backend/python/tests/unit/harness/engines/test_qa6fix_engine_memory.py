@@ -27,7 +27,11 @@ from harness_core.engines.registry import AllowlistEngineRegistry
 from harness_core.gateway.asking import ASK_USER, asks_person
 from harness_core.gateway.types import GatewayClaims
 from harness_core.ids import RandomIds
-from harness_core.memories import REMEMBER_TOOL
+from harness_core.memories import (
+    FORGET_MEMORY_TOOL,
+    RECALL_MEMORIES_TOOL,
+    REMEMBER_TOOL,
+)
 from harness_core.sandbox.types import RuntimeMode
 from harness_core.testing import ModelScript, Reply, Turn
 from harness_core.testing.durable import ScriptedModelPort
@@ -184,6 +188,8 @@ async def test_f7_1_an_engine_run_whose_pin_grants_write_scopes_is_offered_remem
     listed = await engine.offered(["user", "session"])
     assert REMEMBER_TOOL in listed
     assert listed[REMEMBER_TOOL].input_schema["properties"]["memories"]["items"]["properties"]["scope"]["enum"] == ["user", "session"]
+    # ADR-MEM-04 D4: a forget is asked for in chat, of the chat's own model; an engine is never offered one.
+    assert FORGET_MEMORY_TOOL not in listed
 
 
 # F7-2
@@ -193,12 +199,15 @@ async def test_f7_1_an_engine_run_whose_pin_grants_write_scopes_is_offered_remem
 async def test_f7_2_no_pin_or_no_scope_offers_nothing_and_changes_nothing_else(engine: _Engine, write_scopes: list[str] | None) -> None:
     without = await engine.offered(write_scopes)
     granted = await engine.offered(["user"])
-    assert REMEMBER_TOOL not in without
-    assert sorted(set(granted) - {REMEMBER_TOOL}) == sorted(without)
+    assert REMEMBER_TOOL not in without and RECALL_MEMORIES_TOOL not in without
+    # ADR-MEM-03 D3: a memory pin also offers the lookup.
+    assert sorted(set(granted) - {REMEMBER_TOOL, RECALL_MEMORIES_TOOL}) == sorted(without)
 
 
-async def test_f7_2_a_pin_that_only_recalls_offers_no_tool(engine: _Engine) -> None:
-    assert REMEMBER_TOOL not in await engine.offered([], recalled=["mem_pref"])
+async def test_f7_2_a_pin_that_only_recalls_offers_the_lookup_and_no_write(engine: _Engine) -> None:
+    offered = await engine.offered([], recalled=["mem_pref"])
+    assert REMEMBER_TOOL not in offered
+    assert RECALL_MEMORIES_TOOL in offered
 
 
 async def test_f7_2_an_engine_that_calls_it_anyway_keeps_nothing(engine: _Engine) -> None:

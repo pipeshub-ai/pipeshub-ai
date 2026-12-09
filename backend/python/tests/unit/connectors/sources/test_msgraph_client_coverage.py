@@ -1269,6 +1269,23 @@ class TestSearchQuery:
         assert client.client.request_adapter.send_async.call_count == 2
 
     @pytest.mark.asyncio
+    async def test_a_later_region_correction_replaces_the_first_for_the_region_asked(self) -> None:
+        """EUR is corrected to NAM; when NAM is refused later and EUR accepted, the next search asking for EUR
+        starts in EUR, not in the refused NAM."""
+        client = _make_client()
+        to_nam = _make_odata_error("BadRequest", "Requested region  not found. Only valid regions are NAM.")
+        to_eur = _make_odata_error("BadRequest", "Requested region  not found. Only valid regions are EUR.")
+        ok = MagicMock()
+        send = AsyncMock(side_effect=[to_nam, ok, to_eur, ok, ok])
+        client.client.request_adapter.send_async = send
+
+        for _ in range(3):
+            await client.search_query(["driveItem"], region="EUR")
+
+        regions = [json.loads(c.kwargs["request_info"].content)["requests"][0]["region"] for c in send.call_args_list]
+        assert regions == ["EUR", "NAM", "NAM", "EUR", "EUR"]
+
+    @pytest.mark.asyncio
     async def test_region_retry_multiple_valid_regions(self):
         """Extract first valid region from error containing multiple regions."""
         client = _make_client()

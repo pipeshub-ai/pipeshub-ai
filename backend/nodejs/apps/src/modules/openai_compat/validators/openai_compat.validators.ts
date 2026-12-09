@@ -8,6 +8,7 @@ export const chatCompletionSchema = z.object({
     model,
     messages: z.array(z.unknown()).min(1, { message: 'messages is required' }),
     stream: z.boolean().optional(),
+    store: z.boolean().optional(),
   }),
 });
 
@@ -18,6 +19,7 @@ export const responseSchema = z.object({
     instructions: z.string().nullish(),
     previous_response_id: z.string().nullish(),
     stream: z.boolean().optional(),
+    store: z.boolean().optional(),
     // Read for `file_search` vector stores; other tool types are ignored.
     tools: z.array(z.unknown()).optional(),
   }),

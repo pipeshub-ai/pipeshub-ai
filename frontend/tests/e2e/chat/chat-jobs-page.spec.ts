@@ -207,7 +207,17 @@ async function look(page: Page, l: (typeof LOOKS)[number]): Promise<void> {
 }
 
 const world = (over: Partial<World> = {}): World => ({ empty: false, cancels: [], seen: 0, feedFilters: [], ...over });
-const chatDot = (page: Page, id: string) => page.locator(`a[href*="conversationId=${id}"]`).first().getByTestId('chat-dot');
+/** The mark a chat's row wears: the `chat-dot` mark, or the running / unread dot the pin-aware rail draws for working and finished. */
+const rowMark = (page: Page, id: string) =>
+  page.locator(`a[href*="conversationId=${id}"]`).first().evaluate((row) => {
+    const dot = row.querySelector('[data-testid="chat-dot"]');
+    if (dot) return { state: dot.getAttribute('data-dot') ?? '', words: dot.textContent ?? '' };
+    const unread = row.querySelector('[data-testid="unread-dot"]');
+    if (unread) return { state: 'finished', words: unread.getAttribute('aria-label') ?? '' };
+    const live = row.querySelector('[role="img"][data-live]');
+    if (live) return { state: 'working', words: live.getAttribute('aria-label') ?? '' };
+    return null;
+  });
 /** The main sidebar keeps Recents folded until asked. */
 async function openRecents(page: Page): Promise<void> {
   const row = page.locator('a[href*="conversationId=conv-ask"]').first();
@@ -230,11 +240,11 @@ test.describe('Classic jobs — the Jobs page, Needs you and the sidebar (CJ-4, 
       await expect(page.getByTestId('needs-you-badge')).toHaveAccessibleName('3 things need you', { timeout: 30_000 });
       await expect(page.getByRole('link', { name: /^Jobs/ })).toBeVisible();
       await openRecents(page);
-      await expect(chatDot(page, 'conv-ask')).toHaveAttribute('data-dot', 'needsYou');
-      await expect(chatDot(page, 'conv-ask')).toContainText('Needs you');
-      await expect(chatDot(page, 'conv-work')).toHaveAttribute('data-dot', 'working');
-      await expect(chatDot(page, 'conv-done')).toHaveAttribute('data-dot', 'finished');
-      await expect(chatDot(page, 'conv-done')).toContainText('Finished since you last looked');
+      await expect.poll(async () => (await rowMark(page, 'conv-ask'))?.state).toBe('needsYou');
+      await expect.poll(async () => (await rowMark(page, 'conv-ask'))?.words ?? '').toContain('Needs you');
+      await expect.poll(async () => (await rowMark(page, 'conv-work'))?.state).toBe('working');
+      await expect.poll(async () => (await rowMark(page, 'conv-done'))?.state).toBe('finished');
+      await expect.poll(async () => (await rowMark(page, 'conv-done'))?.words ?? '').toContain('Finished since you last looked');
       await shoot(page, `02-sidebar-${l.name}`);
     });
 
@@ -305,8 +315,8 @@ test.describe('Classic jobs — the Jobs page, Needs you and the sidebar (CJ-4, 
     await page.goto('/chat/?conversationId=conv-done');
     await expect.poll(() => w.seen, { timeout: 30_000 }).toBe(1);
     await openRecents(page);
-    await expect(chatDot(page, 'conv-done')).toHaveCount(0);
-    await expect(chatDot(page, 'conv-ask')).toHaveAttribute('data-dot', 'needsYou');
+    await expect.poll(async () => await rowMark(page, 'conv-done'), { timeout: 30_000 }).toBeNull();
+    await expect.poll(async () => (await rowMark(page, 'conv-ask'))?.state).toBe('needsYou');
     expect(w.seen).toBe(1);
   });
 });

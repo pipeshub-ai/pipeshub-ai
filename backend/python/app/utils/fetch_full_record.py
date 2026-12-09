@@ -20,8 +20,14 @@ from app.models.entities import (
     TicketRecord,
     substitute_user_email,
 )
+from app.modules.authz.chat_content_access import is_chat_content
 from app.modules.demo_data.access import excluded_demo_connector_ids
-from app.modules.pipeline.parse_now import READY, max_per_call, parse_outcome
+from app.modules.pipeline.parse_now import (
+    CHAT_CONTENT,
+    READY,
+    max_per_call,
+    parse_outcome,
+)
 from app.modules.transformers.blob_storage import BlobStorage
 from app.services.featureflag.platform_settings import parse_now_wait_seconds
 from app.services.graph_db.common.record_visibility import (
@@ -379,7 +385,7 @@ class _RecordResolver:
         if not (self._graph_provider and self._user_id):
             return None
         try:
-            user = await self._graph_provider.get_user_by_user_id(self._user_id)
+            user = await self._graph_provider.get_user_by_user_id(self._user_id, org_id=self._org_id)
         except Exception:
             logger.warning("User unreadable for %s; mail links keep the placeholder", self._user_id, exc_info=True)
             return None
@@ -474,7 +480,9 @@ class _RecordResolver:
     ) -> tuple[str, dict[str, Any] | None, str | None]:
         status = graph_record.get("indexingStatus") or "unknown"
         if self._parse_now is None:
-            return await self._describe(record_id, graph_record, status)
+            return await self._describe(
+                record_id, graph_record, CHAT_CONTENT if is_chat_content(graph_record) else status,
+            )
         parse, status = await self._parse_now.assess(self._graph_provider, graph_record)
         if not parse:
             return await self._describe(record_id, graph_record, status)
@@ -624,9 +632,11 @@ class _RecordResolver:
         )
         record_type = record.get("record_type") or record.get("recordType")
         if record_type == "SQL_TABLE" and self._graph_provider:
-            return await _enrich_sql_table_with_fk_relations(
-                record, self._graph_provider, self._user_id or "", self._org_id or "",
-                connection_sources=self._connection_sources,
+            from app.modules.agents.sql_extension import get_sql_extension
+
+            return await get_sql_extension().enrich_sql_table(
+                record, self._graph_provider, user_id=self._user_id or "", org_id=self._org_id or "",
+                connection_sources=self._connection_sources, blob_store=self._ensure_blob_store,
             )
         return record
 

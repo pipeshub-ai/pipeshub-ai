@@ -657,9 +657,9 @@ class TestEmbeddingServerEdgeCases:
         assert response.status_code == 400
         assert "Unsupported encoding_format" in response.json()["detail"]
 
-    def test_create_embeddings_encode_failure_returns_500(self, client):
+    def test_create_embeddings_encode_failure_returns_500_without_the_exception_text(self, client):
         test_client, mock_manager = client
-        mock_manager.encode = AsyncMock(side_effect=RuntimeError("encode failed"))
+        mock_manager.encode = AsyncMock(side_effect=RuntimeError("encode failed on input text"))
 
         response = test_client.post(
             "/v1/embeddings",
@@ -667,7 +667,8 @@ class TestEmbeddingServerEdgeCases:
         )
 
         assert response.status_code == 500
-        assert "encode failed" in response.json()["detail"]
+        assert response.json()["detail"] == "Failed to generate embeddings"
+        assert "input text" not in response.text
 
     def test_lifespan_continues_when_warmup_fails(self):
         mock_manager = MagicMock(spec=ModelManager)

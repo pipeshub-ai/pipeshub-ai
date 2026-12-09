@@ -1,6 +1,7 @@
 /** Model access (A1) and the coding engine (ENGPICK) as the settings pages see them. */
 import type { EngineProfileNarrowing as Narrowing } from '@/lib/contracts/harness/generated/core/engine-profile-narrowing';
 import type { AccessAccountKind, VendorRuleStatus } from '@/lib/contracts/harness/generated/core/enums';
+import type { CodingEngineView as CodingEngineAnswer } from '@/lib/contracts/harness/generated/ext/pipeshub/api/coding-engine-view';
 import type { ModelAccessView as ModelAccessAnswer } from '@/lib/contracts/harness/generated/ext/pipeshub/api/model-access-view';
 import type { RowOutcome as AnswerOutcome } from '@/lib/contracts/harness/generated/ext/pipeshub/enums';
 
@@ -44,11 +45,16 @@ export type EngineProfileNarrowing = Narrowing;
 
 export type AccountsErrorKind = 'unavailable' | 'forbidden' | 'invalid' | 'not_found' | 'conflict' | 'failed';
 
-/** A refused or failed call, as the pages render it. `message` is the server's sentence for `invalid`. */
+/**
+ * A refused or failed call, as the pages render it. `message` is the server's
+ * own sentence when it sent one a person can read (any kind); `requestId` is
+ * the reference it logged the failure under, when it gave one.
+ */
 export interface AccountsError {
   kind: AccountsErrorKind;
   status: number | null;
   message: string | null;
+  requestId?: string;
 }
 
 /** One coding engine the org's ceiling allows (ENGPICK); `reason` is why it cannot be used now, lower case. */
@@ -75,4 +81,14 @@ export interface CodingEngineView {
   gvisorSyscallFilter: boolean | null;
   /** DEEPROUTE: chat turns hand work bigger than a reply to the engine on their own (the org's switch, on by default). */
   autoRoute: boolean;
+  /** ENGINE-SETUP: every check engines need, from `GET` only; null from a `PUT` and from a server older than it. */
+  setup: EngineSetup | null;
 }
+
+/** ENGINE-SETUP: whether coding engines can run for the org, and each check that decides it. */
+export type EngineSetup = NonNullable<CodingEngineAnswer['setup']>;
+export type SetupCheck = EngineSetup['checks'][number];
+export type SetupCheckId = SetupCheck['id'];
+export type SetupState = SetupCheck['state'];
+export type SetupFix = NonNullable<SetupCheck['fix']>;
+export type SetupReasonCode = NonNullable<SetupCheck['reasonCode']>;

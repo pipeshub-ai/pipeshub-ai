@@ -1,13 +1,13 @@
 import { injectable, inject } from 'inversify';
 import { Request, Response, NextFunction } from 'express';
 import { Logger } from '../../../libs/services/logger.service';
-import { forOrg } from '../../../libs/context/orgContext';
+import { forOrg, getCurrentOrgId } from '../../../libs/context/orgContext';
 import { getIdentityLookup } from '../../../libs/repositories/identity-lookup';
 import { docStore } from '../../../libs/repositories/store-select';
 import {
   OAuthAppService,
   APP_WORKSPACE_MISMATCH_MESSAGE,
-  getWorkspaceMismatchDetails,
+  UNKNOWN_CLIENT_MESSAGE,
   isAppUsableInOrg,
 } from '../services/oauth.app.service';
 import { OAuthTokenService } from '../services/oauth_token.service';
@@ -16,7 +16,9 @@ import { ScopeValidatorService } from '../services/scope.validator.service';
 import {
   InvalidGrantError,
   InvalidClientError,
+  InvalidRequestError,
   UnsupportedGrantTypeError,
+  UnauthorizedClientError,
   InvalidScopeError,
   AccessDeniedError,
   InvalidRedirectUriError,
@@ -26,6 +28,7 @@ import {
   BadRequestError,
   ForbiddenError,
   NotFoundError,
+  ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
 import { BaseError } from '../../../libs/errors/base.error';
 import {
@@ -44,7 +47,7 @@ import {
   oauthErrorCode,
 } from '../utils/oauth-failure';
 import { markRequestError } from '../../../libs/middlewares/access-log.middleware';
-import { NO_CONTROL_CHARACTERS } from '../validators/oauth.validators';
+import { clientCredentials } from '../utils/client-credentials';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { idOf, isValidId } from '../../../libs/repositories/ids';
 import { getOrgRepository } from '../../../libs/repositories/org';
@@ -53,7 +56,14 @@ import {
   toKnowledgeLimit,
 } from '../types/knowledge_limit';
 import { OAuthDcrService } from '../services/oauth.dcr.service';
-import { isClientIdMetadataUrl } from '../services/client_metadata_document';
+import {
+  ClientMetadataUnavailableError,
+  isClientIdMetadataUrl,
+} from '../services/client_metadata_document';
+import {
+  ClientAssertionReplayStoreError,
+  clientIdOfAssertion,
+} from '../services/client_assertion';
 import { OAuthDeviceService } from '../services/oauth.device.service';
 import { AgentRegistrationService } from '../services/agent-registration.service';
 import {
@@ -111,27 +121,48 @@ export class OAuthProviderController {
     // BEFORE redirecting any error. If invalid, show error directly.
     let app;
     let validatedRedirectUri: string | null = null;
+    // Bound from the verified session by the middleware in front of this route.
+    const callerOrgId = getCurrentOrgId() ?? '';
 
     try {
-      // Validate client first
+      // Looked up within the caller's workspace, before the redirect URI: a client of
+      // another workspace must answer exactly as an unknown one, whatever URI is sent.
       ({ app } = await this.oauthDcrService.resolveAuthorizeClient(
         query.client_id,
+        callerOrgId,
       ));
+      if (!req.user || !callerOrgId || !isAppUsableInOrg(app, callerOrgId)) {
+        throw new InvalidClientError(UNKNOWN_CLIENT_MESSAGE);
+      }
 
       // Validate redirect URI - MUST be done before any error redirect
       this.oauthAppService.validateRedirectUriForApp(app, query.redirect_uri);
       validatedRedirectUri = query.redirect_uri;
-
-      // Answered here, not by redirect, so the person reads it on the consent page.
-      if (!req.user || !isAppUsableInOrg(app, req.user.orgId)) {
-        res.status(403).json({
-          error: 'access_denied',
-          error_description: APP_WORKSPACE_MISMATCH_MESSAGE,
-          ...getWorkspaceMismatchDetails(app),
-        });
-        return;
-      }
     } catch (error) {
+      // Only someone who also belongs to the owning workspace is told to switch to it,
+      // and only when the build supplies the fields for that.
+      if (error instanceof InvalidClientError && req.user && callerOrgId) {
+        const details = await this.oauthAppService.workspaceSwitchDetails(
+          query.client_id,
+          {
+            userId: req.user.userId,
+            email: req.user.email,
+            orgId: callerOrgId,
+          },
+        );
+        if (details) {
+          this.logger.debug('oauth.request.refused', {
+            code: 'access_denied',
+          });
+          markRequestError(res, 'forbidden');
+          res.status(403).json({
+            ...details,
+            error: 'access_denied',
+            error_description: APP_WORKSPACE_MISMATCH_MESSAGE,
+          });
+          return;
+        }
+      }
       // RFC 6749 Section 4.1.2.1: If redirect_uri is invalid/missing or client_id is invalid,
       // MUST NOT redirect. Display error directly to user.
       if (
@@ -281,21 +312,19 @@ export class OAuthProviderController {
         consent, // 'granted' or 'denied'
       } = req.body;
 
-      // Validate client
-      const client =
-        await this.oauthDcrService.resolveAuthorizeClient(client_id);
+      // Within the caller's workspace, before the redirect URI, as on the GET.
+      const callerOrgId = getCurrentOrgId() ?? '';
+      const client = await this.oauthDcrService.resolveAuthorizeClient(
+        client_id,
+        callerOrgId,
+      );
       const { app } = client;
+      if (!req.user || !callerOrgId || !isAppUsableInOrg(app, callerOrgId)) {
+        throw new InvalidClientError(UNKNOWN_CLIENT_MESSAGE);
+      }
 
       // Validate redirect URI
       this.oauthAppService.validateRedirectUriForApp(app, redirect_uri);
-
-      if (!req.user || !isAppUsableInOrg(app, req.user.orgId)) {
-        res.status(403).json({
-          error: 'access_denied',
-          error_description: APP_WORKSPACE_MISMATCH_MESSAGE,
-        });
-        return;
-      }
 
       // Check consent
       if (consent !== 'granted') {
@@ -366,31 +395,9 @@ export class OAuthProviderController {
     try {
       const tokenRequest: TokenRequest = req.body;
 
-      // Extract client credentials from Authorization header or body
-      let clientId = tokenRequest.client_id;
-      let clientSecret = tokenRequest.client_secret;
-
-      const authHeader = req.headers.authorization;
-      if (authHeader?.startsWith('Basic ')) {
-        const credentials = Buffer.from(
-          authHeader.substring(6),
-          'base64',
-        ).toString('utf-8');
-        const colonIndex = credentials.indexOf(':');
-        if (colonIndex !== -1) {
-          clientId = credentials.substring(0, colonIndex);
-          clientSecret = credentials.substring(colonIndex + 1);
-          // The header is not schema-checked: refuse what the body schema refuses, before any store read.
-          if (
-            !NO_CONTROL_CHARACTERS.test(clientId) ||
-            !NO_CONTROL_CHARACTERS.test(clientSecret)
-          ) {
-            throw new InvalidClientError(
-              'Client credentials must not contain control characters',
-            );
-          }
-        }
-      }
+      const credentials = clientCredentials(req);
+      let clientId = credentials.clientId ?? '';
+      const clientSecret = credentials.clientSecret;
 
       // Token exchange is handled before the client_id requirement, and that
       // is not an oversight. Every other grant here is a registered client
@@ -434,8 +441,36 @@ export class OAuthProviderController {
         return;
       }
 
+      // A private_key_jwt client may send no client_id: its assertion names it (RFC 7521 section 4.2).
+      // `client_id` is optional in the request body, whatever TokenRequest says.
+      if (
+        ((clientId as string | undefined) ?? '') === '' &&
+        tokenRequest.client_assertion !== undefined
+      ) {
+        clientId = clientIdOfAssertion(tokenRequest.client_assertion) ?? '';
+      }
       if (!clientId) {
         throw new InvalidClientError('client_id is required');
+      }
+      if (
+        tokenRequest.client_assertion !== undefined &&
+        clientIdOfAssertion(tokenRequest.client_assertion) !== clientId
+      ) {
+        throw new InvalidClientError(
+          'client_assertion is for a different client',
+        );
+      }
+
+      // Metadata document clients authenticate with what their document declares; other clients
+      // are checked inside each grant, as before.
+      if (
+        tokenRequest.grant_type === 'authorization_code' ||
+        tokenRequest.grant_type === 'refresh_token'
+      ) {
+        await this.oauthDcrService.authenticateMetadataClient(
+          clientId,
+          tokenRequest,
+        );
       }
 
       const grant = async (): Promise<TokenResponse> => {
@@ -478,8 +513,8 @@ export class OAuthProviderController {
         }
       };
 
-      // The endpoint has no session: on PostgreSQL the grant runs as the org that granted it (the org of the authorization code or the
-      // refresh token). A device poll finds the approving org itself, after the approval is claimed.
+      // The endpoint has no session: on PostgreSQL the grant runs as the org that granted it (the org of the authorization code, the
+      // refresh token or the device authorization).
       const tokenResponse = await this.runGrantInOrg(
         tokenRequest,
         clientId,
@@ -501,6 +536,8 @@ export class OAuthProviderController {
         });
       }
     } catch (error) {
+      // RFC 6749 5.2: a client that authenticated with the Authorization header is told the scheme.
+      this.challengeBasic(req, res, error);
       this.answerFailure(res, error);
     }
   }
@@ -511,6 +548,7 @@ export class OAuthProviderController {
       grant_type: string;
       code?: string;
       refresh_token?: string;
+      device_code?: string;
     },
     clientId: string,
     grant: () => Promise<TokenResponse>,
@@ -527,6 +565,12 @@ export class OAuthProviderController {
       orgId = await lookup.resolveRefreshOrg(tokenRequest.refresh_token);
     else if (tokenRequest.grant_type === 'client_credentials')
       orgId = (await lookup.resolveClient(clientId))?.orgId ?? null;
+    else if (
+      tokenRequest.grant_type ===
+        'urn:ietf:params:oauth:grant-type:device_code' &&
+      tokenRequest.device_code
+    )
+      orgId = await lookup.resolveDeviceOrg(tokenRequest.device_code, clientId);
     return orgId ? forOrg(orgId, 'oauth.token', grant) : grant();
   }
 
@@ -540,12 +584,9 @@ export class OAuthProviderController {
     _next: NextFunction,
   ): Promise<void> {
     try {
-      const { token, token_type_hint, client_id, client_secret } = req.body as {
+      const { token, token_type_hint } = req.body as {
         token: string;
         token_type_hint?: 'refresh_token' | 'access_token';
-        client_id?: string;
-        // A JSON body can carry any type here, null included.
-        client_secret?: unknown;
       };
 
       // An agent's assertion or access token is its own credential: it has no client_id to authenticate.
@@ -553,6 +594,8 @@ export class OAuthProviderController {
         res.status(200).send();
         return;
       }
+      const { clientId: client_id, clientSecret: client_secret } =
+        clientCredentials(req);
       if (!client_id) {
         throw new InvalidClientError('client_id is required');
       }
@@ -585,7 +628,11 @@ export class OAuthProviderController {
       // RFC 7009: Always return 200 OK, even if token was invalid/already revoked
       res.status(200).send();
     } catch (error) {
-      if (error instanceof InvalidClientError) {
+      if (
+        error instanceof InvalidClientError ||
+        error instanceof InvalidRequestError
+      ) {
+        this.challengeBasic(req, res, error);
         this.answerRefusal(res, error);
         return;
       }
@@ -609,13 +656,23 @@ export class OAuthProviderController {
     _next: NextFunction,
   ): Promise<void> {
     try {
-      const { token, client_id, client_secret } = req.body;
+      const { token } = req.body;
+      const { clientId: client_id, clientSecret: client_secret } =
+        clientCredentials(req);
+      if (!client_id) {
+        throw new InvalidClientError('client_id is required');
+      }
 
-      // RFC 7662: Verify client credentials
-      await this.oauthAppService.verifyClientCredentials(
-        client_id,
-        client_secret,
-      );
+      // RFC 7662: authenticate the client. A public client (the first-party
+      // agent app) has no secret and is identified by client_id alone, as in
+      // revoke; introspectToken still answers only for its own tokens.
+      const app = await this.oauthAppService.getAppByClientId(client_id);
+      if (app.isConfidential) {
+        await this.oauthAppService.verifyClientCredentials(
+          client_id,
+          client_secret as string,
+        );
+      }
 
       // RFC 7662: Introspect token with ownership verification
       // The introspectToken method now validates the token was issued to this client
@@ -626,13 +683,20 @@ export class OAuthProviderController {
 
       res.json(result);
     } catch (error) {
-      if (error instanceof InvalidClientError) {
+      if (
+        error instanceof InvalidClientError ||
+        error instanceof InvalidRequestError
+      ) {
+        this.challengeBasic(req, res, error);
         this.answerRefusal(res, error);
         return;
       }
-      if (!isOAuthRefusal(error))
-        logOAuthServerFailure(this.logger, res, error);
-      // RFC 7662: For other errors, return inactive token to prevent information disclosure
+      // RFC 7662 2.3: an answer we could not compute is an error, never `active: false` (the caller would drop the token).
+      if (!isOAuthRefusal(error)) {
+        answerOAuthServerFailure(this.logger, res, error, 503);
+        return;
+      }
+      // RFC 7662 2.2: a refused token is inactive, told apart from nothing else.
       res.json({ active: false });
     }
   }
@@ -643,7 +707,7 @@ export class OAuthProviderController {
   async register(
     req: Request,
     res: Response,
-    next: NextFunction,
+    _next: NextFunction,
   ): Promise<void> {
     try {
       const created = await this.oauthDcrService.register(req.body);
@@ -656,18 +720,22 @@ export class OAuthProviderController {
         });
         return;
       }
+      // RFC 7591 3.2.2
       if (
         error instanceof BadRequestError ||
         error instanceof InvalidScopeError ||
         error instanceof InvalidRedirectUriError
       ) {
         res.status(400).json({
-          error: 'invalid_client_metadata',
+          error:
+            error instanceof InvalidRedirectUriError
+              ? 'invalid_redirect_uri'
+              : 'invalid_client_metadata',
           error_description: error.message,
         });
         return;
       }
-      next(error);
+      this.answerFailure(res, error);
     }
   }
 
@@ -684,6 +752,7 @@ export class OAuthProviderController {
       const frontendUrl = (req as Request & { oauthFrontendUrl?: string })
         .oauthFrontendUrl;
       if (!frontendUrl) {
+        // eslint-disable-next-line no-restricted-syntax -- our fault, not the caller's: answered as the 500 sentence
         throw new Error('frontendUrl is not configured');
       }
       const result = await this.oauthDeviceService.createAuthorization(
@@ -786,7 +855,7 @@ export class OAuthProviderController {
 
     // Verify grant type is allowed
     if (!this.oauthAppService.isGrantTypeAllowed(app, 'authorization_code')) {
-      throw new UnsupportedGrantTypeError(
+      throw new UnauthorizedClientError(
         'authorization_code grant not allowed for this app',
       );
     }
@@ -909,7 +978,7 @@ export class OAuthProviderController {
 
     // Verify grant type is allowed
     if (!this.oauthAppService.isGrantTypeAllowed(app, 'client_credentials')) {
-      throw new UnsupportedGrantTypeError(
+      throw new UnauthorizedClientError(
         'client_credentials grant not allowed for this app',
       );
     }
@@ -953,17 +1022,17 @@ export class OAuthProviderController {
       // deleted, disabled or restored — which means one issued now would
       // outlive those decisions instead of being cleaned up by them.
       if (!identity) {
-        throw new BadRequestError(
+        throw new UnauthorizedClientError(
           'The identity this application acts as no longer exists',
         );
       }
       if (identity.isDisabled === true) {
-        throw new BadRequestError(
+        throw new UnauthorizedClientError(
           'The identity this application acts as is disabled',
         );
       }
       if (identity.restoreOpId !== undefined && identity.restoreOpId !== null) {
-        throw new BadRequestError(
+        throw new ServiceUnavailableError(
           'The identity this application acts as is being restored. Try again once that has finished.',
         );
       }
@@ -1009,7 +1078,7 @@ export class OAuthProviderController {
 
     // Verify grant type is allowed
     if (!this.oauthAppService.isGrantTypeAllowed(app, 'refresh_token')) {
-      throw new UnsupportedGrantTypeError(
+      throw new UnauthorizedClientError(
         'refresh_token grant not allowed for this app',
       );
     }
@@ -1056,8 +1125,23 @@ export class OAuthProviderController {
 
   /** Answers a failed RFC 6749 endpoint: a refusal with its code, anything else as our failure. */
   private answerFailure(res: Response, error: unknown): void {
+    // The client's host, or our replay store, being down is not the client's credentials being
+    // wrong: retry, keep the tokens.
+    if (
+      error instanceof ClientMetadataUnavailableError ||
+      error instanceof ClientAssertionReplayStoreError
+    ) {
+      answerOAuthServerFailure(this.logger, res, error, 503);
+      return;
+    }
     if (isOAuthRefusal(error)) {
       this.answerRefusal(res, error);
+      return;
+    }
+    // A state that passes (an identity being restored, an instance not set up yet): the client retries, told why in
+    // the error's own sentence, which is our wording (an HttpError), as the error middleware would show it.
+    if (error instanceof ServiceUnavailableError) {
+      answerOAuthServerFailure(this.logger, res, error, 503, error.message);
       return;
     }
     answerOAuthServerFailure(this.logger, res, error);
@@ -1065,6 +1149,16 @@ export class OAuthProviderController {
 
   private logRefusal(error: BaseError): void {
     logOAuthRefusal(this.logger, oauthErrorCode(error));
+  }
+
+  /** RFC 6749 §5.2: a client that failed client_secret_basic gets a Basic challenge. Not on a 503: a metadata host that could not answer refused no credentials. */
+  private challengeBasic(req: Request, res: Response, error: unknown): void {
+    if (
+      error instanceof InvalidClientError &&
+      !(error instanceof ClientMetadataUnavailableError) &&
+      /^basic /i.test(req.headers?.authorization ?? '')
+    )
+      res.setHeader('WWW-Authenticate', 'Basic realm="pipeshub"');
   }
 
   private answerRefusal(res: Response, error: BaseError): void {

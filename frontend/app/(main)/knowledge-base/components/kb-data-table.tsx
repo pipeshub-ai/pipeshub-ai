@@ -5,6 +5,7 @@ import React, { useState } from 'react';
 import { Box, Flex, Text, Button } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { TableSkeleton } from '@/app/components/data-display/table-skeleton';
+import { KbGridSkeleton } from './kb-grid-skeleton';
 import { useKnowledgeBaseStore } from '../store';
 import { useTranslation } from 'react-i18next';
 import { DeleteConfirmationDialog } from './dialogs'; 
@@ -23,6 +24,7 @@ import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { PAGE_PADDING_X } from '@/app/components/ui/responsive';
 import { kbCol, kbColMin, useKbColumnWidths } from './kb-column-widths';
 import { KbPaginationFooter } from './kb-pagination';
+import { apiErrorStatus } from '@/lib/api/caught-api-error';
 
 // Union type for items that can be displayed
 type TableItem = KnowledgeBaseItem | KnowledgeHubNode | AllRecordItem;
@@ -69,7 +71,7 @@ interface KbDataTableProps {
   onCursorChange?: (cursor: string | null, direction?: 'next' | 'prev') => void;
   onLimitChange?: (limit: number) => void;
   onItemClick: (item: TableItem) => void;
-  onPreview?: (item: TableItem) => void;
+  onPreview?: (item: TableItem, opts?: KbPreviewOptions) => void;
   onGoToParent?: (item: KnowledgeHubNode) => void;
   onRename?: (item: TableItem, newName: string) => Promise<void>;
   onReindex?: (item: TableItem, statusFilters?: string[]) => void;
@@ -85,6 +87,8 @@ interface KbDataTableProps {
   hasCollectionContext?: boolean;
 }
 
+import type { KbPreviewOptions } from '../utils/kb-table-item-actions';
+import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
 export function KbDataTable({
   items,
   isLoading = false,
@@ -142,6 +146,8 @@ export function KbDataTable({
 
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [itemToDelete, setItemToDelete] = useState<TableItem | null>(null);
+  // Stays a moment after it clears, so the dialog closes with its animation.
+  const { value: deleteTarget, open: deleteOpen } = useLingeringValue(itemToDelete);
 
   const allSelected = items.length > 0 && items.every((item) => activeSelectedItems.has(item.id));
   const _someSelected = items.some((item) => activeSelectedItems.has(item.id));
@@ -214,13 +220,9 @@ export function KbDataTable({
       // Error toast is already handled in the store action.
       // Close the dialog on permission-denied responses so users aren't stuck
       // with an action they cannot perform.
-      const err = error as {
-        statusCode?: number;
-        response?: { status?: number; data?: { message?: string } };
-        message?: string;
-      };
-      const status = err.statusCode ?? err.response?.status;
-      const message = (err.response?.data?.message ?? err.message ?? '').toLowerCase();
+      const status = apiErrorStatus(error);
+      const rawMessage = (error as { message?: unknown } | null)?.message;
+      const message = typeof rawMessage === 'string' ? rawMessage.toLowerCase() : '';
       const isPermissionDenied = status === 403 || message.includes('permission');
       if (isPermissionDenied) {
         setDeleteDialogOpen(false);
@@ -233,14 +235,10 @@ export function KbDataTable({
   const isMobile = useIsMobile();
 
   const showSkeleton = isRefreshing || isLoading;
-  // The list keeps its header and shimmers its own body; the grid has no row skeleton.
+  // The list keeps its header and shimmers its own body; the grid shimmers placeholder cards.
   if (showSkeleton && viewMode === 'grid') {
     return (
-      <RecordsLoadingTable
-        label={isRefreshing ? t('common.refreshing') : t('common.loading', { defaultValue: 'Loading' })}
-        showSourceColumn={showSourceColumn}
-        isMobile={isMobile}
-      />
+      <KbGridSkeleton label={isRefreshing ? t('common.refreshing') : t('common.loading', { defaultValue: 'Loading' })} />
     );
   }
 
@@ -268,7 +266,11 @@ export function KbDataTable({
 
   // A source still being prepared has rows to come, not none: hold the table's place instead of an empty state.
   if (!showSkeleton && items.length === 0 && preparing) {
-    return <RecordsLoadingTable label={t('kb.sourcePreparing')} showSourceColumn={showSourceColumn} isMobile={isMobile} />;
+    return viewMode === 'grid' ? (
+      <KbGridSkeleton label={t('kb.sourcePreparing')} />
+    ) : (
+      <RecordsLoadingTable label={t('kb.sourcePreparing')} showSourceColumn={showSourceColumn} isMobile={isMobile} />
+    );
   }
 
   // Show empty state when no node selected (no breadcrumbs) - Collections mode only
@@ -286,7 +288,9 @@ export function KbDataTable({
     // so the user doesn't think they have no collections while the API is
     // still responding.
     if (isLoadingCollections) {
-      return (
+      return viewMode === 'grid' ? (
+        <KbGridSkeleton label={t('common.loading', { defaultValue: 'Loading' })} />
+      ) : (
         <RecordsLoadingTable
           label={t('common.loading', { defaultValue: 'Loading' })}
           showSourceColumn={false}
@@ -497,18 +501,18 @@ export function KbDataTable({
       )}
 
       {/* Delete Confirmation Dialog */}
-      {itemToDelete && (
+      {deleteTarget && (
         <DeleteConfirmationDialog
-          open={deleteDialogOpen}
+          open={deleteDialogOpen && deleteOpen}
           onOpenChange={setDeleteDialogOpen}
           onConfirm={handleDeleteConfirm}
-          itemName={itemToDelete.name}
+          itemName={deleteTarget.name}
           itemType={(() => {
-            const { nodeType } = resolveDeleteTarget(itemToDelete);
+            const { nodeType } = resolveDeleteTarget(deleteTarget);
             return nodeType === 'app' ? 'KB' : nodeType;
           })()}
-          warningMessage={getWarningMessage(itemToDelete)}
-          isDeleting={deletingNodeIds.has(itemToDelete.id)}
+          warningMessage={getWarningMessage(deleteTarget)}
+          isDeleting={deletingNodeIds.has(deleteTarget.id)}
         />
       )}
     </Flex>
@@ -561,13 +565,13 @@ function RecordsLoadingTable({
           actionsWidth={104}
           columns={[
             { barWidth: 0.62 },
-            { width: kbCol('status'), minWidth: kbColMin('status'), barWidth: 0.45 },
-            ...(showSourceColumn ? [{ width: kbCol('source'), minWidth: kbColMin('source'), barWidth: 0.45 }] : []),
+            { width: kbCol('status'), minWidth: kbColMin('status'), barWidth: 0.45, align: 'center' as const },
+            ...(showSourceColumn ? [{ width: kbCol('source'), minWidth: kbColMin('source'), barWidth: 0.45, align: 'center' as const }] : []),
             ...(!isMobile
               ? [
-                  { width: kbCol('size'), minWidth: kbColMin('size'), barWidth: 0.55 },
-                  { width: kbCol('created'), minWidth: kbColMin('created'), barWidth: 0.7 },
-                  { width: kbCol('updated'), minWidth: kbColMin('updated'), barWidth: 0.7 },
+                  { width: kbCol('size'), minWidth: kbColMin('size'), barWidth: 0.55, align: 'center' as const },
+                  { width: kbCol('created'), minWidth: kbColMin('created'), barWidth: 0.7, align: 'center' as const },
+                  { width: kbCol('updated'), minWidth: kbColMin('updated'), barWidth: 0.7, align: 'center' as const },
                 ]
               : []),
           ]}

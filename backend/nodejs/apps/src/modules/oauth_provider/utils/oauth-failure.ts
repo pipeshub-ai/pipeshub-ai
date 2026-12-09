@@ -123,17 +123,34 @@ export const logOAuthServerFailure = (
   logger[levelFor(errorClass)]('oauth.request.failed', { error });
 };
 
-/** Answers our own failure: 500 `server_error`, or 503 `temporarily_unavailable` where the RFC says retry. */
+/**
+ * Answers our own failure: 500 `server_error`, or 503 `temporarily_unavailable` where the RFC says retry. The
+ * description is the fixed sentence unless the caller passes wording we wrote for the client.
+ */
 export const answerOAuthServerFailure = (
   logger: Logger,
   res: Response,
   error: unknown,
   status: 500 | 503 = 500,
+  description = OAUTH_SERVER_FAILURE,
 ): void => {
   logOAuthServerFailure(logger, res, error);
   if (res.headersSent) return;
   res.status(status).json({
     error: status === 503 ? 'temporarily_unavailable' : 'server_error',
-    error_description: OAUTH_SERVER_FAILURE,
+    error_description: description,
   });
+};
+
+/**
+ * A rate-limited OAuth endpoint. RFC 6749 has no rate-limit code: `temporarily_unavailable` is its "try again
+ * later" (§4.1.2.1); the limiter has already set Retry-After. `slow_down` stays the device poll's own (RFC 8628).
+ */
+export const answerOAuthRateLimited = (
+  res: Response,
+  message: string,
+): void => {
+  res
+    .status(429)
+    .json({ error: 'temporarily_unavailable', error_description: message });
 };

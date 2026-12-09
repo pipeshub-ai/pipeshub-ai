@@ -14,10 +14,14 @@ from dropbox.files import DeletedMetadata, FileMetadata, FolderMetadata
 from dropbox.team_log import EventCategory
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.base.connector.source_user_listing import (
+    Presence,
+    SourceUserListing,
+)
 from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
-from app.connectors.sources.dropbox.connector import DropboxConnector, _reset_time
+from app.connectors.sources.dropbox.connector import DropboxConnector
 from app.connectors.sources.dropbox.errors import (
     is_auth_error,
     is_cursor_reset,
@@ -39,8 +43,10 @@ from app.connectors.sources.dropbox_individual.connector import (
     DropboxIndividualConnector,
 )
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
+from app.ee.permission_sync.dropbox_team import _reset_time
 from app.models.entities import AppUser
 from app.sources.client.dropbox.dropbox_ import DropboxResponse
+from tests.unit.connectors.sources import test_authenticated_identity_hooks as hooks
 
 LOGGER = logging.getLogger("dropbox-sync-fixes")
 RESET = "ApiError('r', ListFolderContinueError('reset', None))"
@@ -79,8 +85,10 @@ def team() -> DropboxConnector:
     conn.dropbox_cursor_sync_point.read_sync_point = AsyncMock(return_value={})
     p = conn.data_entities_processor
     p.org_id = "org-1"
+    p.skips_permission_writes = AsyncMock(return_value=False)
     for name in ("on_new_records", "on_record_metadata_update", "on_record_content_update", "on_new_app_users",
-                 "withdraw_app_user_access", "on_record_group_deleted", "batch_update_nodes"):
+                 "withdraw_app_user_access", "withdraw_reported_unusable", "on_record_group_deleted",
+                 "batch_update_nodes"):
         setattr(p, name, AsyncMock())
     p.get_record_by_external_id = AsyncMock(return_value=None)
     p.get_records_by_file_path = AsyncMock(return_value=[])
@@ -300,6 +308,15 @@ class TestTeamDirectory:
         assert members.complete and members.active_ids() == {"dbmid:a"}
 
     @pytest.mark.asyncio
+    async def test_more_to_come_without_a_cursor_is_an_incomplete_list(self) -> None:
+        source = AsyncMock()
+        source.team_members_list = AsyncMock(return_value=ok(SimpleNamespace(
+            members=[self.member("dbmid:a")], has_more=True, cursor=None)))
+        members = await read_team_members(source)
+        assert not members.complete and members.error
+        source.team_members_list_continue.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_a_failed_page_leaves_the_list_incomplete_and_withdraws_nobody(self) -> None:
         source = AsyncMock()
         source.team_members_list = AsyncMock(return_value=ok(SimpleNamespace(
@@ -456,16 +473,40 @@ class TestTeamListing:
         team._owed.load = AsyncMock(return_value=[])
         team._owed.save = AsyncMock()
         team._process_users_in_batches = AsyncMock(side_effect=RuntimeError("graph down"))
-        steps = ("_register_authenticated_identity", "_sync_members", "_initialize_event_cursor",
+        steps = ("_sync_members", "_initialize_event_cursor",
                  "_sync_user_groups", "sync_personal_record_groups")
         for name in steps:
             setattr(team, name, AsyncMock(return_value=[]))
+        team._read_authenticated_admin = AsyncMock(return_value=(None, None))
+        team.drop_authenticator_link_if_listed = AsyncMock()
+        team.register_authenticated_source_user = AsyncMock()
 
         with patch("app.connectors.sources.dropbox.connector.load_connector_filters",
                    AsyncMock(return_value=(FilterCollection(), FilterCollection()))), pytest.raises(RuntimeError):
             await team._sync_steps()
 
         team._owed.save.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("unlicensed", [True, False])
+    async def test_a_first_group_sync_takes_no_cursor_while_unlicensed(self, team, unlicensed: bool) -> None:
+        """Unlicensed, no group is read; a cursor taken anyway would make the first licensed run read only the changes
+        after it, so the groups that already exist would never be stored."""
+        team.data_entities_processor.skips_permission_writes = AsyncMock(return_value=unlicensed)
+        team._owed.load = AsyncMock(return_value=[])
+        team._owed.save = AsyncMock()
+        team._process_users_in_batches = AsyncMock(side_effect=RuntimeError("stop after the group step"))
+        for name in ("_register_authenticated_identity", "_sync_members", "_initialize_event_cursor",
+                     "_sync_user_groups", "sync_personal_record_groups"):
+            setattr(team, name, AsyncMock(return_value=[]))
+
+        with patch("app.connectors.sources.dropbox.connector.load_connector_filters",
+                   AsyncMock(return_value=(FilterCollection(), FilterCollection()))), pytest.raises(RuntimeError):
+            await team._sync_steps()
+
+        group_cursor = [c for c in team._initialize_event_cursor.await_args_list if c.args[1] == EventCategory.groups]
+        assert len(group_cursor) == (0 if unlicensed else 1)
+        assert team._sync_user_groups.await_count == (0 if unlicensed else 1)
 
     @pytest.mark.asyncio
     async def test_a_failed_page_is_recorded_and_nothing_is_reconciled(self, team) -> None:
@@ -561,6 +602,45 @@ class TestTeamMembers:
         assert withdrawn_ids == ["dbmid:s", "dbmid:gone"]
         team.data_entities_processor.on_record_group_deleted.assert_awaited_once_with(
             external_group_id="dbmid:gone", connector_id="dbx-1", trash_live_records=True)
+
+
+    @pytest.mark.asyncio
+    async def test_a_partial_list_still_withdraws_members_it_reports_suspended_or_invited(self, team) -> None:
+        """A later page fails: nobody missing from the list is taken for gone, but a member a read page reports
+        suspended or invited ("is no longer a member of the team", "has not joined the team yet") loses access."""
+        def member(member_id: str, status: str) -> SimpleNamespace:
+            return SimpleNamespace(profile=SimpleNamespace(
+                team_member_id=member_id, email=f"{member_id}@x.com", name=SimpleNamespace(display_name=member_id),
+                status=SimpleNamespace(_tag=status, is_active=lambda: status == "active")),
+                role=SimpleNamespace(_tag="member_only"))
+        team.data_source.team_members_list = AsyncMock(return_value=ok(SimpleNamespace(members=[
+            member("dbmid:a", "active"), member("dbmid:s", "suspended"), member("dbmid:i", "invited")],
+            has_more=True, cursor="c")))
+        team.data_source.team_members_list_continue = AsyncMock(return_value=fail("503"))
+
+        await team._sync_members()
+
+        team.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
+        team.data_entities_processor.withdraw_reported_unusable.assert_awaited_once_with(
+            "dbx-1", {"dbmid:s", "dbmid:i"})
+
+    @pytest.mark.asyncio
+    async def test_only_active_members_are_linked(self, team) -> None:
+        """An invited, suspended or removed member sharing an active member's address must not take it."""
+        def member(member_id: str, status: str) -> SimpleNamespace:
+            return SimpleNamespace(profile=SimpleNamespace(
+                team_member_id=member_id, email="maya@x.com", name=SimpleNamespace(display_name="Maya"),
+                status=SimpleNamespace(_tag=status, is_active=lambda: status == "active")),
+                role=SimpleNamespace(_tag="member_only"))
+        team.data_source.team_members_list = AsyncMock(return_value=ok(SimpleNamespace(members=[
+            member("dbmid:a", "active"), member("dbmid:i", "invited"), member("dbmid:s", "suspended"),
+            member("dbmid:r", "removed")], has_more=False, cursor="c")))
+        team.data_entities_processor.get_all_app_users = AsyncMock(return_value=[])
+
+        await team._sync_members()
+
+        linked = team.data_entities_processor.on_new_app_users.await_args.args[0]
+        assert [u.source_user_id for u in linked] == ["dbmid:a"]
 
 
 class TestTeamRun:
@@ -1503,3 +1583,62 @@ class TestPersonalIdentity:
         assert await personal.test_connection_and_access() is False
         personal.data_source.users_get_current_account = AsyncMock(return_value=ok(MagicMock()))
         assert await personal.test_connection_and_access() is True
+
+
+class TestMemberListingSecondaryEmails:
+    """Who the member listing shows: a member under any of their secondary emails, except the admin the team
+    token acts as, who is never shown under a secondary email of their own."""
+
+    @staticmethod
+    def _member(member_id: str, email: str, *secondary: tuple[str, bool]) -> SimpleNamespace:
+        return SimpleNamespace(
+            profile=SimpleNamespace(
+                team_member_id=member_id, email=email, name=SimpleNamespace(display_name=member_id),
+                secondary_emails=[SimpleNamespace(email=e, is_verified=v) for e, v in secondary],
+                status=SimpleNamespace(_tag="active", is_active=lambda: True),
+            ),
+            role=SimpleNamespace(_tag="member_only"),
+        )
+
+    async def _listing(self, *members: SimpleNamespace, admin_id: str | None = "dbmid:admin") -> SourceUserListing:
+        async def read(_cursor: str | None = None) -> SimpleNamespace:
+            return SimpleNamespace(success=True, error=None, data=SimpleNamespace(
+                members=list(members), has_more=False, cursor=None))
+
+        processor = MagicMock(
+            on_new_app_users=AsyncMock(), get_all_app_users=AsyncMock(return_value=[]),
+            withdraw_app_user_access=AsyncMock(),
+        )
+        conn = hooks._connector(
+            DropboxConnector, _health=MagicMock(auth_error=None), _user_listing=None, _team_emails=set(),
+            _authenticated_admin_id=admin_id, data_entities_processor=processor, connector_name="DROPBOX",
+            data_source=SimpleNamespace(team_members_list=read, team_members_list_continue=read),
+        )
+        await DropboxConnector._sync_members(conn)
+        return conn._user_listing
+
+    async def test_a_secondary_email_of_the_admin_account_does_not_show_its_holder(self) -> None:
+        listing = await self._listing(
+            self._member("dbmid:admin", "admin@corp.com", ("creator@corp.com", True)),
+            self._member("dbmid:2", "alice@corp.com"),
+        )
+
+        assert listing.presence("creator@corp.com") is not Presence.PRESENT
+        assert listing.presence("admin@corp.com") is Presence.PRESENT
+
+    async def test_a_verified_secondary_email_of_another_member_shows_its_holder(self) -> None:
+        listing = await self._listing(
+            self._member("dbmid:admin", "admin@corp.com"),
+            self._member("dbmid:2", "alice@corp.com", ("creator@corp.com", True)),
+        )
+
+        assert listing.presence("creator@corp.com") is Presence.PRESENT
+
+    async def test_an_unverified_secondary_email_of_another_member_still_shows_its_holder(self) -> None:
+        # Not counted, a member whose PipesHub email is their unverified secondary would be linked to the admin.
+        listing = await self._listing(
+            self._member("dbmid:admin", "admin@corp.com"),
+            self._member("dbmid:2", "alice@corp.com", ("creator@corp.com", False)),
+        )
+
+        assert listing.presence("creator@corp.com") is Presence.PRESENT

@@ -1,20 +1,26 @@
+import { withOwnerGrant } from '../helpers/conversation-grant'
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
-import jwt from 'jsonwebtoken'
 import { Types } from 'mongoose'
 import * as controller from '../../../../src/modules/enterprise_search/controller/es_controller'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { Org } from '../../../../src/modules/user_management/schema/org.schema'
 import { EncryptionService } from '../../../../src/libs/encryptor/encryptor'
 import { loadConfigurationManagerConfig } from '../../../../src/modules/configuration_manager/config/config'
-import { TokenScopes } from '../../../../src/libs/enums/token-scopes.enum'
 import { setSlackUserLinkRepository } from '../../../../src/libs/repositories/slack-user-link'
 import { SLACK_LINK_REQUIRED_MESSAGE } from '../../../../src/modules/enterprise_search/utils/scoped-request'
 import { InMemorySlackUserLinks } from '../../../support/slack/in-memory-slack-links'
+import { chatListScope, withCallerScope, withListScope } from '../helpers/list-scope'
 import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-harness'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
+import { Project } from '../../../../src/modules/projects/schema/project.schema'
+import { behindGuard, realGuards } from '../helpers/guarded-chat'
+import { testAcl } from '../helpers/test-extensions'
+import { useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
+
+const chatList = withListScope(controller.getAllConversations as JsonHandler, 'chat', chatListScope)
 
 const appConfig = {
   aiBackend: 'http://ai.test',
@@ -46,7 +52,7 @@ async function call<T = Record<string, unknown>>(
 ): Promise<Outcome<T>> {
   const res = new FakeSSEResponse()
   const next = sinon.stub()
-  const req = { headers: { authorization: 'Bearer token' }, params, query, body, user, context: { requestId: 'req-list' } }
+  const req = withOwnerGrant({ headers: { authorization: 'Bearer token' }, params, query, body, user, context: { requestId: 'req-list' } })
   await handler(req as never, res as never, next as never)
   await settle()
   return { status: res.statusCode, body: res.jsonBody as T, error: next.firstCall?.args[0] as Outcome<T>['error'] }
@@ -63,6 +69,8 @@ function fresh(): { store: InMemoryChatStore; ai: FakeAIBackend } {
 describe('es_controller listing and paging', () => {
   beforeEach(() => registerAppUpstreams(appConfig))
   afterEach(() => registerUpstreams({}))
+  beforeEach(() => useConversationExtensions({ acl: testAcl }))
+  afterEach(() => useConversationExtensions(undefined))
 
   afterEach(() => {
     sinon.restore()
@@ -116,12 +124,13 @@ describe('es_controller listing and paging', () => {
       store.addSession({ orgId: ORG, userId: OTHER, initiator: OTHER, title: 'someone else’s' })
       store.addSession({ orgId: ORG, userId: OWNER, initiator: OWNER, title: 'agent chat', sessionType: 'agent', agentKey: AGENT_KEY })
       store.addSession({ orgId: ORG, userId: OWNER, initiator: OWNER, title: 'archived', isArchived: true })
+      store.addSession({ orgId: ORG, userId: OWNER, initiator: OWNER, title: 'temporary', isTemporary: true })
 
       const first = await call<{ conversations: Array<{ title: string }>; pagination: Record<string, unknown> }>(
-        controller.getAllConversations as JsonHandler,
+        chatList,
         { query: { page: '1', limit: '2' } },
       )
-      const second = await call<{ conversations: Array<{ title: string }> }>(controller.getAllConversations as JsonHandler, {
+      const second = await call<{ conversations: Array<{ title: string }> }>(chatList, {
         query: { page: '2', limit: '2' },
       })
 
@@ -136,7 +145,7 @@ describe('es_controller listing and paging', () => {
       store.addSession({ orgId: ORG, userId: OTHER, initiator: OTHER, title: 'shared with someone else', isShared: true, sharedWith: [{ userId: oid(), accessLevel: 'read' }] })
       store.addSession({ orgId: ORG, userId: OWNER, initiator: OWNER, title: 'mine' })
 
-      const out = await call<{ conversations: Array<{ title: string }> }>(controller.getAllConversations as JsonHandler, {
+      const out = await call<{ conversations: Array<{ title: string }> }>(chatList, {
         query: { source: 'shared' },
       })
 
@@ -145,7 +154,7 @@ describe('es_controller listing and paging', () => {
 
     it('rejects an unknown source instead of guessing', async () => {
       fresh()
-      const out = await call(controller.getAllConversations as JsonHandler, { query: { source: 'everyone' } })
+      const out = await call(chatList, { query: { source: 'everyone' } })
       expect(out.error?.statusCode).to.equal(400)
     })
   })
@@ -160,7 +169,7 @@ describe('es_controller listing and paging', () => {
       store.addSession({ orgId: ORG, userId: OWNER, initiator: OWNER, sessionType: 'agent', agentKey: 'agent-2', title: 'other agent', isArchived: true, archivedBy: OWNER })
       store.addSession({ orgId: ORG, userId: OTHER, initiator: OTHER, sessionType: 'agent', agentKey: AGENT_KEY, title: 'not mine', isArchived: true, archivedBy: OTHER })
 
-      const handler = controller.listAllArchivesAgentConversation() as JsonHandler
+      const handler = withListScope(controller.listAllArchivesAgentConversation() as JsonHandler, 'agent', { includeShared: false })
       const page1 = await call<{ conversations: Array<{ title: string }>; pagination: Record<string, unknown>; summary: Record<string, unknown> }>(handler, {
         params: { agentKey: AGENT_KEY },
         query: { page: '1', limit: '2' },
@@ -188,13 +197,13 @@ describe('es_controller listing and paging', () => {
       const aggregate = stubAggregate([{ agentKey: AGENT_KEY, conversations: [conversation], totalCount: 7 }], 12)
 
       const out = await call<{ groups: Array<Record<string, unknown>>; agentPagination: Record<string, unknown> }>(
-        controller.listAllAgentsArchivedConversationsGrouped(appConfig) as JsonHandler,
+        withCallerScope(controller.listAllAgentsArchivedConversationsGrouped(appConfig) as JsonHandler),
         { query: { agentPage: '2', agentLimit: '5' } },
       )
 
       const match = (aggregate.firstCall.args[0] as Array<{ $match?: Record<string, unknown> }>)[0]?.$match
       expect(match?.agentKey).to.deep.equal({ $nin: ['gone-1', '7', 'gone-2'] })
-      expect(String((match?.$or as Array<{ userId: unknown }>)[0]?.userId)).to.equal(String(OWNER))
+      expect(String(match?.userId)).to.equal(String(OWNER))
       expect(String(match?.orgId)).to.equal(String(ORG))
       const dataPipeline = aggregate.secondCall.args[0] as Array<Record<string, unknown>>
       expect(dataPipeline).to.deep.include({ $skip: 5 })
@@ -211,7 +220,7 @@ describe('es_controller listing and paging', () => {
       const aggregate = stubAggregate([], 0)
 
       const out = await call<{ agentPagination: Record<string, unknown> }>(
-        controller.listAllAgentsArchivedConversationsGrouped(appConfig) as JsonHandler,
+        withCallerScope(controller.listAllAgentsArchivedConversationsGrouped(appConfig) as JsonHandler),
         { query: { agentPage: '-3', agentLimit: '1000' } },
       )
 
@@ -286,7 +295,7 @@ describe('es_controller listing and paging', () => {
       const session = store.addSession({ orgId: ORG, userId: OWNER, initiator: OWNER })
       ai.reply(/\/api\/v1\/chat\/cancel/, 200, { cancelled: true })
 
-      const out = await call(controller.cancelConversationStream(appConfig) as JsonHandler, {
+      const out = await call(behindGuard(realGuards(), 'cancel', controller.cancelConversationStream(appConfig) as JsonHandler), {
         params: { conversationId: String(session._id) },
         body: { runId: 'run-9' },
       })
@@ -302,14 +311,17 @@ describe('es_controller listing and paging', () => {
       const session = store.addSession({ orgId: ORG, userId: OWNER, initiator: OWNER })
       const params = { conversationId: String(session._id) }
 
-      const refused = await call(controller.setConversationProjectVisibility as JsonHandler, { params, body: { visibility: 'project' } })
+      const refused = await call(behindGuard(realGuards(), 'linkProject', controller.setConversationProjectVisibility as JsonHandler), { params, body: { visibility: 'project' } })
       expect(refused.error?.statusCode).to.equal(400)
       expect(refused.error?.message).to.equal('Conversation is not linked to a project')
 
       session.set('projectId', oid())
-      const changed = await call(controller.setConversationProjectVisibility as JsonHandler, { params, body: { visibility: 'project' } })
+      sinon.stub(Project, 'findOne').returns({ lean: () => Promise.resolve(null) } as never)
+      const bump = sinon.spy(testAcl, 'versionBump')
+      const changed = await call(behindGuard(realGuards(), 'linkProject', controller.setConversationProjectVisibility as JsonHandler), { params, body: { visibility: 'project' } })
       expect(changed.body).to.deep.include({ projectVisibility: 'project' })
       expect(store.session(session._id)?.projectVisibility).to.equal('project')
+      expect(bump.calledOnce).to.equal(true)
     })
   })
 
@@ -347,37 +359,21 @@ describe('es_controller listing and paging', () => {
     })
     afterEach(() => setSlackUserLinkRepository())
 
-    it('lets a Slack person without an account in only for an agent set up for Slack that is a service account', async () => {
-      const { ai } = fresh()
-      ai.reply(/internal\/service-account/, 200, { isServiceAccount: true })
-      const req = serviceRequest()
-
-      await controller.hydrateScopedRequestAsUser(req as never, appConfig, kv([AGENT_KEY]))
-
-      expect(ai.calls[0]?.url).to.equal(`http://ai.test/api/v1/agent/${AGENT_KEY}/internal/service-account`)
-      // Who they are is their Slack identity, never the profile email the token carries.
-      const subject = 'slack-t0home-u0guest@slack.invalid'
-      expect(String(req.user?.userId)).to.equal(controller.stableObjectIdHexForExternalEmail(subject))
-      expect(req.user).to.include({ isServiceAccount: true })
-      expect(req.user?.scopes).to.deep.equal([TokenScopes.CONVERSATION_CREATE])
-      const token = jwt.verify((req.headers.authorization ?? '').replace('Bearer ', ''), 'test-scoped-secret') as Record<string, unknown>
-      expect(token).to.include({ isServiceAccount: true, email: subject })
-    })
-
-    const refusals: Array<{ name: string; agents: string[]; reply?: [number, unknown] }> = [
+    const cases: Array<{ name: string; agents: string[]; reply?: [number, unknown] }> = [
+      { name: 'the agent is set up for Slack and is a service account', agents: [AGENT_KEY], reply: [200, { isServiceAccount: true }] },
       { name: 'the agent is not set up for Slack', agents: ['another-agent'] },
       { name: 'the agent is not a service account', agents: [AGENT_KEY], reply: [200, { isServiceAccount: false }] },
       { name: 'the AI service cannot confirm it', agents: [AGENT_KEY], reply: [500, { detail: 'boom' }] },
     ]
-    for (const r of refusals) {
-      it(`refuses a Slack person without an account when ${r.name}`, async () => {
+    for (const c of cases) {
+      it(`refuses a Slack person without an account, and mints no stand-in caller, when ${c.name}`, async () => {
         const { ai } = fresh()
-        if (r.reply) ai.reply(/internal\/service-account/, r.reply[0], r.reply[1])
+        if (c.reply) ai.reply(/internal\/service-account/, c.reply[0], c.reply[1])
         const req = serviceRequest()
 
         let error: (Error & { statusCode?: number }) | undefined
         try {
-          await controller.hydrateScopedRequestAsUser(req as never, appConfig, kv(r.agents))
+          await controller.hydrateScopedRequestAsUser(req as never, appConfig, kv(c.agents))
         } catch (e) {
           error = e as Error & { statusCode?: number }
         }
@@ -386,6 +382,8 @@ describe('es_controller listing and paging', () => {
         expect(error?.message).to.equal(SLACK_LINK_REQUIRED_MESSAGE)
         expect(req.user).to.equal(undefined)
         expect(req.headers.authorization).to.equal('Bearer scoped')
+        // Nothing about the agent decides this, so the AI service is not even asked.
+        expect(ai.calls).to.have.length(0)
       })
     }
   })

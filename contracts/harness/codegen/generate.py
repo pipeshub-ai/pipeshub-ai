@@ -252,6 +252,13 @@ def _release_engine_names() -> dict[str, str]:
     return {e["kind"]: e["name"] for e in engines if e.get("name")}
 
 
+def _release_admin_supplied() -> list[str]:
+    """The engine kinds the customer's admin supplies (``supply: admin``, D29): every listed version of one is a tested
+    one it accepts, so a new conversation starts on the first whose image the server has (CC-VERSIONS)."""
+    engines = json.loads(ALLOWLIST.read_text(encoding="utf-8"))["engines"]
+    return sorted({e["kind"] for e in engines if e.get("supply") == "admin"})
+
+
 def _release_engine_successors() -> dict[str, str]:
     """``kind@old`` -> ``kind@new`` for each version an allowlist entry declares it resumes (``resumes``, UP-02,
     ADR-OPS-01 D6): only for a version the release no longer lists, so a listed version always runs itself."""
@@ -316,6 +323,12 @@ def data_constants(group: Group) -> tuple[constants.DataConstant, ...]:
             constants.DataConstant(
                 "RELEASE_ENGINE_SUCCESSORS", "PinnedEngineProfile", "engine-profile", _release_engine_successors(),
                 python=False, ts_type="Readonly<Record<string, string>>",
+            )
+        )
+        out.append(
+            constants.DataConstant(
+                "RELEASE_ADMIN_SUPPLIED", "PinnedEngineProfile", "engine-profile", _release_admin_supplied(),
+                python=False, ts_type="ReadonlyArray<string>",
             )
         )
         out.append(

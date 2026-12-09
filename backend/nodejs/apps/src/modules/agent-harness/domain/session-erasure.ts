@@ -82,6 +82,12 @@ export const ERASURE_BACKOFF_MAX_MS = 5 * 60_000;
 /** A step failing this often in a row is logged as an error, and still retried. */
 export const ERASURE_ALERT_AFTER_FAILURES = 5;
 /**
+ * Attempts at the sandbox folder step before it is recorded as failed (`sandboxFoldersFailed`) and the erasure goes
+ * on: about ten minutes of backoff. A broker that never answers (one the deployment names but does not run) must not
+ * hold the conversation, its messages and its uploads for ever.
+ */
+export const SANDBOX_FOLDER_ERASE_ATTEMPTS = 8;
+/**
  * An agent erasure intent (H5) whose delete request never reported back is
  * first checked this long after the request: the query service's delete has
  * answered, or failed, by then.
@@ -126,7 +132,7 @@ export function assertErasureAdvance(
   }
 }
 
-/** Doubling from 5 s, capped at 5 min; erasure is never given up. */
+/** Doubling from 5 s, capped at 5 min; erasure is never given up (only the sandbox folder step is bounded). */
 export function erasureBackoffMs(failures: number): number {
   return Math.min(
     ERASURE_BACKOFF_BASE_MS * 2 ** Math.max(0, failures - 1),
@@ -176,6 +182,12 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
   { store: 'chatSessions', kind: 'mongo', coverage: { step: 'conversation' } },
   {
     store: 'chatSessionMessages',
+    kind: 'mongo',
+    coverage: { step: 'conversation' },
+  },
+  // The reader check's stored closures of the chat's answer versions, by chat; on PostgreSQL they go with the chat's row.
+  {
+    store: 'chatAnswerClosures',
     kind: 'mongo',
     coverage: { step: 'conversation' },
   },
@@ -429,6 +441,12 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
   },
   // Every memory derived from the session, whatever its scope (P7.3).
   { store: 'agentMemories', kind: 'mongo', coverage: { step: 'memories' } },
+  // ADR-MEM-03 D4: the memories step's eraseSession takes a conversation's tombstones with its memories.
+  {
+    store: 'agentMemoryTombstones',
+    kind: 'mongo',
+    coverage: { step: 'memories' },
+  },
   { store: 'liveBus', kind: 'redis', coverage: { step: 'live_bus' } },
   // The worker's per-run spend (Python `RedisSpendCounter`, `harness:spend:`).
   {

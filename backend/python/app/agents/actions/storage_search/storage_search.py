@@ -53,6 +53,7 @@ from app.connectors.core.registry.tool_builder import (
 from app.core.org_jobs import for_each_org
 from app.modules.agents.qna.chat_state import ChatState, remember_record_ids
 from app.utils.bounded_cache import SizeBoundedCache
+from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -2388,7 +2389,7 @@ class StoragePatternMatch:
             return fetched
 
         namespace = (
-            "storage_vrid_access", self.state.get("user_id", ""), self._org_id(),
+            "storage_vrid_access", knowledge_user_id_of(self.state), self._org_id(),
             self._scope_connector_ids(),
             self._row_limit_key(),
         )
@@ -2410,7 +2411,7 @@ class StoragePatternMatch:
         return row_limit_key(self.state.get("filters") or {})
 
     async def _fetch_accessible_vrids(self, vrids: list[str]) -> dict[str, str] | None:
-        user_id = self.state.get("user_id", "")
+        user_id = knowledge_user_id_of(self.state)
         org_id = self._org_id()
         graph_provider = self.state.get("graph_provider")
         if not user_id or not org_id or graph_provider is None:
@@ -2459,15 +2460,15 @@ class StoragePatternMatch:
         they cannot be: callers fail closed."""
         from app.modules.retrieval.selection_scope import (
             allowed_filters,
-            has_selection,
+            limits_rows,
             resolve_request_scopes,
             resolve_user_key,
         )
 
         filters = self.state.get("filters") or {}
-        if not (has_selection(filters) or allowed_filters(filters)):
+        if not (limits_rows(filters) or allowed_filters(filters)):
             return []
-        user_key = await resolve_user_key(graph_provider, user_id)
+        user_key = await resolve_user_key(graph_provider, user_id, org_id)
         if not user_key:
             return None
         return (await resolve_request_scopes(graph_provider, user_key, org_id, filters))[1]

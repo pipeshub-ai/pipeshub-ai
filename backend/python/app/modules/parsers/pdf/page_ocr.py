@@ -24,6 +24,7 @@ from app.modules.parsers.pdf.pdf_inspection import extract_pages, textless_pages
 from app.services.resource_governor.kinds import ParseKind
 from app.utils.aimodels import is_multimodal_llm
 from app.utils.env_config import env_int
+from app.utils.spool import SpoolHandle
 
 if TYPE_CHECKING:
     import logging
@@ -47,6 +48,18 @@ def _must_propagate(error: Exception) -> bool:
     from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
 
     return isinstance(error, (AISettingsUnavailableError, parse_pool.ParseAbandonedError, RequeueWithoutAttempt))
+
+
+def _textless_pages_of_file(path: str, max_pages: int) -> tuple[list[int], int]:
+    """``textless_pages`` of a file on disk, read in the worker (the job carries the path, not the file)."""
+    with open(path, "rb") as f:
+        return textless_pages(f.read(), max_pages)
+
+
+def _extract_pages_of_file(path: str, page_numbers: list[int]) -> bytes:
+    """``extract_pages`` of a file on disk, read in the worker."""
+    with open(path, "rb") as f:
+        return extract_pages(f.read(), page_numbers)
 
 
 def page_ocr_max_pages() -> int:
@@ -110,12 +123,14 @@ async def _vlm_ocr_handler(config: ConfigurationService, logger: logging.Logger)
 
 
 async def ocr_textless_pages(
-    pdf_bytes: bytes,
+    pdf_bytes: bytes | SpoolHandle,
     parsed_data: list[ParsedPageData],
     config: ConfigurationService,
     logger: logging.Logger,
 ) -> list[int]:
     """Replace the regions of the text-less pages of *parsed_data* with their OCR text; the pages changed.
+
+    *pdf_bytes* may be the record's ``SpoolHandle``: the pool jobs then carry its path and read the file in the worker.
 
     The pages stay as parsed when nothing is configured or the OCR fails. Raises only what
     ``_must_propagate`` names (the settings store did not answer, or the parse pool did not run the
@@ -124,9 +139,13 @@ async def ocr_textless_pages(
     cap = page_ocr_max_pages()
     if cap <= 0 or not pdf_bytes:
         return []
+    spooled = isinstance(pdf_bytes, SpoolHandle)
+    size = pdf_bytes.size if isinstance(pdf_bytes, SpoolHandle) else len(pdf_bytes)
     try:
         numbers, found = await parse_pool.submit(
-            textless_pages, pdf_bytes, cap, label="page-ocr-detect", size=len(pdf_bytes), kind=ParseKind.INSPECT
+            _textless_pages_of_file if spooled else textless_pages,
+            pdf_bytes.path if isinstance(pdf_bytes, SpoolHandle) else pdf_bytes,
+            cap, label="page-ocr-detect", size=size, kind=ParseKind.INSPECT,
         )
     except Exception as e:
         if _must_propagate(e):
@@ -153,7 +172,9 @@ async def ocr_textless_pages(
             )
             return []
         subset = await parse_pool.submit(
-            extract_pages, pdf_bytes, numbers, label="page-ocr-extract", size=len(pdf_bytes), kind=ParseKind.INSPECT
+            _extract_pages_of_file if spooled else extract_pages,
+            pdf_bytes.path if isinstance(pdf_bytes, SpoolHandle) else pdf_bytes,
+            numbers, label="page-ocr-extract", size=size, kind=ParseKind.INSPECT,
         )
         result = await handler.process_document(subset)
     except Exception as e:

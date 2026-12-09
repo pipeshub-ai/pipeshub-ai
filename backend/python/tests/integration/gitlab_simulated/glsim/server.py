@@ -26,7 +26,9 @@ from tests.integration.gitlab_simulated.glsim.model import (
     Call,
     Group,
     Issue,
+    Iteration,
     MergeRequest,
+    Milestone,
     Note,
     Project,
     User,
@@ -126,6 +128,20 @@ class Render:
                          full_name=g.full_path.replace("/", " / "), visibility=g.visibility,
                          parent_id=g.parent.id if g.parent else None, web_url=f"{self.base}/groups/{g.full_path}",
                          description="", created_at=iso(self.gl.clock.t), avatar_url=None)
+
+    def milestone(self, m: Milestone, owner: Project | Group) -> dict[str, Any]:
+        own = {"project_id": owner.id} if isinstance(owner, Project) else {"group_id": owner.id}
+        web = (self.web(owner, "milestones", m.iid) if isinstance(owner, Project)
+               else f"{self.base}/groups/{owner.full_path}/-/milestones/{m.iid}")
+        return spec.make("API_Entities_Milestone", id=m.id, iid=m.iid, title=m.title, description="", state=m.state,
+                         created_at=iso(m.created_at), updated_at=iso(m.updated_at), due_date=m.due_date,
+                         start_date=m.start_date, expired=False, web_url=web, **own)
+
+    def iteration(self, it: Iteration, group: Group) -> dict[str, Any]:
+        return spec.make("API_Entities_Iteration", id=it.id, iid=it.iid, sequence=it.sequence, group_id=group.id,
+                         title=it.title, description=None, state=it.state, created_at=iso(it.created_at),
+                         updated_at=iso(it.updated_at), start_date=it.start_date, due_date=it.due_date,
+                         web_url=f"{self.base}/groups/{group.full_path}/-/iterations/{it.id}")
 
     def web(self, p: Project, kind: str, iid: int) -> str:
         return f"{self.base}/{p.path_with_namespace}/-/{kind}/{iid}"
@@ -263,6 +279,8 @@ class Api:
         add("GET", rf"/api/v4/projects/{P}/issues/(?P<iid>\d+)", self.issue, set())
         add("GET", rf"/api/v4/projects/{P}/issues/(?P<iid>\d+)/notes", self.issue_notes,
             {"page", "per_page", "sort", "order_by"})
+        add("GET", rf"/api/v4/projects/{P}/milestones", self.milestones, {"include_ancestors", "state", "page", "per_page"})
+        add("GET", rf"/api/v4/projects/{P}/iterations", self.iterations, {"include_ancestors", "state", "page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/merge_requests", self.mrs,
             {"updated_after", "updated_before", "created_after", "created_before", "order_by", "sort", "state",
              "page", "per_page", "scope"})
@@ -360,7 +378,10 @@ class Api:
         u = self.gl.users.get(int(uid))
         if u is None:
             raise not_found("404 User Not Found")
-        return self.r.user_full(u, me=False)
+        out = self.r.user_full(u, me=False)
+        if me.is_admin:
+            out["email"] = u.email
+        return out
 
     # ------------------------------------------------------------ projects
 
@@ -399,6 +420,38 @@ class Api:
         rows = sorted(self.gl.project_member_rows(p).items())
         chunk, h = self.paginate(rows, q, f"/api/v4/projects/{id}/members/all")
         raise Reply(200, [self.r.member(self.gl.users[uid], m) for uid, (m, _) in chunk], h)
+
+    # ------------------------------------------------------------ milestones and iterations
+
+    @staticmethod
+    def _groups_of(p: Project, q: dict[str, str], *, ancestors_by_default: bool) -> list[Group]:
+        """The project's group and, with ``include_ancestors``, every group above it."""
+        if not isinstance(p.namespace, Group):
+            return []
+        wanted = q.get("include_ancestors", "true" if ancestors_by_default else "false").lower() in ("true", "1", "yes", "t")
+        return [p.namespace, *p.namespace.ancestors()] if wanted else [p.namespace]
+
+    def milestones(self, me: User, q: dict[str, str], id: str) -> Any:  # noqa: A002, ANN401
+        p = self.readable_project(me, id)
+        owned: list[tuple[Milestone, Project | Group]] = [(m, p) for m in p.milestones.values()]
+        if q.get("include_ancestors", "false").lower() in ("true", "1", "yes", "t"):
+            owned += [(m, g) for g in self._groups_of(p, q, ancestors_by_default=False) for m in g.milestones.values()]
+        if q.get("state") in ("active", "closed"):
+            owned = [(m, o) for m, o in owned if m.state == q["state"]]
+        owned.sort(key=lambda mo: (mo[0].due_date is None, mo[0].due_date or "", mo[0].id))  # GitLab's default: due_date_asc
+        chunk, h = self.paginate(owned, q, f"/api/v4/projects/{id}/milestones")
+        raise Reply(200, [self.r.milestone(m, o) for m, o in chunk], h)
+
+    _ITERATION_STATES = {"upcoming": {1}, "opened": {1, 2}, "current": {2}, "closed": {3}}
+
+    def iterations(self, me: User, q: dict[str, str], id: str) -> Any:  # noqa: A002, ANN401
+        p = self.readable_project(me, id)
+        rows = [(it, g) for g in self._groups_of(p, q, ancestors_by_default=True) for it in g.iterations.values()]
+        if q.get("state") in self._ITERATION_STATES:
+            rows = [(it, g) for it, g in rows if it.state in self._ITERATION_STATES[q["state"]]]
+        rows.sort(key=lambda ig: ig[0].id)
+        chunk, h = self.paginate(rows, q, f"/api/v4/projects/{id}/iterations")
+        raise Reply(200, [self.r.iteration(it, g) for it, g in chunk], h)
 
     # ------------------------------------------------------------ issues
 

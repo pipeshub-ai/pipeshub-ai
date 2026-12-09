@@ -42,7 +42,9 @@ let cached: Record<string, unknown[]> | undefined;
 /** The same documents on every call (fresh ids inside them would make a second copy look different). */
 export const conversationDocs = (): Record<string, unknown[]> => (cached ??= build());
 
-const build = (): Record<string, unknown[]> => ({
+const build = (): Record<string, unknown[]> => {
+  const q0 = msg(S1, ORG1, 0, { authorUserId: U1 });
+  return {
   chatSessions: [
     {
       _id: S1,
@@ -69,6 +71,9 @@ const build = (): Record<string, unknown[]> => ({
       metadata: { note: 'café', 'k\u0000ey': 'nul\u0000value', dec: Decimal128.fromString('1.10'), old: at('1969-07-20T20:17:00.000Z'), k: 'planted' },
       createdAt: at('2026-03-01T09:59:00.000Z'),
       updatedAt: at('2026-03-01T10:00:00.000Z'),
+      // the chat's change counter, at or past every stamp its rows carry, and who asked the run it failed on
+      rev: 4,
+      failedRunBy: U2,
       __v: 3,
     },
     {
@@ -110,10 +115,15 @@ const build = (): Record<string, unknown[]> => ({
     },
   ],
   chatSessionMessages: [
-    msg(S1, ORG1, 0, { authorUserId: U1 }),
+    q0,
     msg(S1, ORG1, 1, {
       messageType: 'bot_response',
       authorUserId: U1,
+      // who asked the run, the question it answers, its change stamp, and the tools it ran without
+      requestedBy: U2,
+      inReplyTo: q0._id,
+      changeRev: 2,
+      unavailableTools: [{ kind: 'mcp', instanceId: 'jira-1', displayName: 'Jira', problem: 'not_authenticated', sharedCredential: false, userCanConnect: true }],
       content: 'answer with citations',
       confidence: 'High',
       citations: [{ citationId: C1, relevanceScore: 0.9, excerpt: 'x' }, { citationId: C2 }],
@@ -132,6 +142,8 @@ const build = (): Record<string, unknown[]> => ({
       delete m.contentFormat;
       return m;
     })(),
+    // a removed row: kept as its emptied, stamped marker, which every read skips
+    msg(S1, ORG1, 3, { messageType: 'bot_response', content: '', removedAt: at('2026-03-01T10:02:00.000Z'), removedBy: U1, changeRev: 3 }),
     // an answer with no confidence is saved with confidence: null (R48MIGFIX-1: read as absent; the column is NULL)
     msg(S2, ORG1, 0, { authorUserId: U2, status: 'stopped', sourceRecordIds: [], confidence: null }),
     msg(S3, ORG2, 0, { authorUserId: U3 }),
@@ -163,7 +175,8 @@ const build = (): Record<string, unknown[]> => ({
     // no usable organisation: not copied
     { ...citation(C_BAD, ORG1, 'rec-3'), metadata: { recordId: 'rec-3', recordName: 'x', mimeType: 'text/plain', origin: 'UPLOAD', extension: '', webUrl: '', previewRenderable: true, orgId: 'not-an-id' } },
   ],
-});
+  };
+};
 
 function citation(id: unknown, org: unknown, record: string): Record<string, unknown> {
   return {

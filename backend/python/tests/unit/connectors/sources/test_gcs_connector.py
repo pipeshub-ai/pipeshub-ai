@@ -1769,8 +1769,8 @@ class TestGetFilterOptions95:
     async def test_list_fails(self, connector):
         connector.data_source = MagicMock()
         connector.data_source.list_buckets = AsyncMock(return_value=_make_response(False, error="err"))
-        result = await connector.get_filter_options("buckets")
-        assert result.success is False
+        with pytest.raises(RuntimeError, match="Failed to list buckets: err"):
+            await connector.get_filter_options("buckets")
 
     @pytest.mark.asyncio
     async def test_no_buckets_key(self, connector):
@@ -1803,8 +1803,8 @@ class TestGetFilterOptions95:
     async def test_exception(self, connector):
         connector.data_source = MagicMock()
         connector.data_source.list_buckets = AsyncMock(side_effect=Exception("err"))
-        result = await connector.get_filter_options("buckets")
-        assert result.success is False
+        with pytest.raises(Exception, match="err"):
+            await connector.get_filter_options("buckets")
 
 
 class TestReindexRecords95:

@@ -36,12 +36,14 @@ import threading
 import time
 import types
 from collections import defaultdict
+from concurrent.futures import CancelledError as FuturesCancelledError
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
 from app.capacity.budget_policy import Family
 from app.capacity.classes import BIG_CLASSES, CostClass
 from app.config import file_types
+from app.core.org_context import spawn_in_request
 from app.modules.parse_engine import pools as class_pools
 from app.modules.parse_engine import wiring
 from app.services.messaging.config import messaging_env
@@ -62,7 +64,10 @@ from app.services.resource_governor.kinds import (
     classify_kind,
     permit_excess_bytes,
 )
-from app.services.resource_governor.memory_budget import kind_reservation_cost
+from app.services.resource_governor.memory_budget import (
+    kind_reservation_cost,
+    shaped_cost,
+)
 from app.services.resource_governor.memory_domain import (
     reset_permit_covers,
     set_permit_covers,
@@ -70,6 +75,11 @@ from app.services.resource_governor.memory_domain import (
 from app.services.resource_governor.models import ParseTier, Pool
 from app.services.resource_governor.policy import SERVICE_POOL
 from app.services.resource_governor.probe import memory_domain_id
+from app.services.resource_governor.shape_estimate import (  # noqa: F401 - RecordNeedsMoreMemory is read by the consumers as concurrency.RecordNeedsMoreMemory
+    RecordNeedsMoreMemory,
+    RecordShape,
+)
+from app.services.resource_governor.signals import LeaseWaitMeter
 from app.utils.error_class import log_failure
 from app.utils.loop_bridge import run_on_loop
 from app.utils.request_context import reset_admitted_in, set_admitted_in
@@ -79,10 +89,12 @@ if TYPE_CHECKING:
         AsyncIterator,
         Awaitable,
         Callable,
+        Collection,
         Coroutine,
         Generator,
         Mapping,
     )
+    from concurrent.futures import Future
     from logging import Logger
 
     from app.modules.indexing.record_progress import RecordProgress
@@ -247,7 +259,7 @@ class AdmissionBacklog:
     the record that is waiting.
     """
 
-    __slots__ = ("_lock", "_totals", "_lease_waiting", "observer", "_observer_reported")
+    __slots__ = ("_lock", "_totals", "_lease_waiting", "observer", "_observer_reported", "lease_meter")
 
     def __init__(self, observer: Any = None) -> None:  # noqa: ANN401 - any object with entered/left
         self._lock = threading.Lock()
@@ -255,6 +267,8 @@ class AdmissionBacklog:
         self._lease_waiting: dict[str, int] = {}
         self.observer = observer
         self._observer_reported = False
+        # Read-only: how long records wait at the lease phase (the age of the oldest one included). Nothing here decides anything.
+        self.lease_meter = LeaseWaitMeter()
 
     def _observed(self, call: str, tier: ParseTier, phase: str, message: Any) -> None:  # noqa: ANN401
         try:
@@ -301,6 +315,7 @@ class AdmissionBacklog:
         with self._lock:
             self._totals = [0] * _SUM
             self._lease_waiting.clear()
+        self.lease_meter = LeaseWaitMeter()
 
 
 @types.coroutine
@@ -324,11 +339,16 @@ def _counted(
     try:
         yielded = next(steps)
     except StopIteration as done:
+        if token is None and phase == PHASE_LEASE:
+            backlog.lease_meter.immediate(pool)  # type: ignore[union-attr]
         return done.value
+    lease_token: int | None = None
     if token is not None:
         token.enter_gate()
     else:
         backlog.add(tier, phase, pool, message)  # type: ignore[union-attr]
+        if phase == PHASE_LEASE:
+            lease_token = backlog.lease_meter.entered(pool)  # type: ignore[union-attr]
     try:
         while True:
             try:
@@ -344,7 +364,17 @@ def _counted(
         return done.value
     finally:
         if token is None:
+            if lease_token is not None:
+                backlog.lease_meter.left(lease_token)  # type: ignore[union-attr]
             backlog.remove(tier, phase, pool, message)  # type: ignore[union-attr]
+
+
+def lease_meter_of(host: object) -> LeaseWaitMeter | None:
+    """The meter of how long this host's records wait for a cluster lease, wherever the host keeps it: on its admission backlog, or (a
+    broker with none) on the host itself. None when the host measures nothing: a missing signal, never a wait of zero."""
+    backlog = getattr(host, "admission_backlog", None)
+    meter = backlog.lease_meter if isinstance(backlog, AdmissionBacklog) else getattr(host, "lease_meter", None)
+    return meter if isinstance(meter, LeaseWaitMeter) else None
 
 
 def in_phase(
@@ -620,12 +650,12 @@ def start_lease_guard(
     return handle, asyncio.ensure_future(handle.lost.wait())
 
 
-def lease_guard_error(handle: "LeaseHandle | None") -> RuntimeError:
+def lease_guard_error(handle: "LeaseHandle | None") -> "LeaseLost":
     """The failure to raise when a lease guard fires."""
     reason = getattr(handle, "reason", None) or (
         "Distributed concurrency lease guard stopped"
     )
-    return RuntimeError(reason)
+    return LeaseLost(reason)
 
 
 async def clear_retry_tracking(host: ConcurrencyHost, message_id: str) -> None:
@@ -715,13 +745,87 @@ async def start_attempt(host: ConcurrencyHost, work_key: str) -> int:
 
 
 async def finish_attempt(host: ConcurrencyHost, work_key: str, *, settled: bool) -> None:
-    """Count the attempt ``start_attempt`` began as finished; see ``IRetryTracker.finish_attempt``."""
+    """Count the attempt ``start_attempt`` began as finished; see ``IRetryTracker.finish_attempt``.
+
+    A cancel that lands here (a stop releasing a record already on its way out) does not stop the write, and the
+    task ends only once the write has landed, so the stop that waits for the task does not leave a finished attempt
+    counted. A second cancel while it waits (the release's, after ``RELEASE_TIMEOUT_S``) does cut the write short;
+    the attempt then stays counted, as after a crash.
+    """
     if not host.retry_manager:
         return
+    write = spawn_in_request(_finish_attempt(host, host.retry_manager, work_key, settled=settled))
     try:
-        await host.retry_manager.finish_attempt(work_key, settled=settled)
+        await asyncio.shield(write)
+    except asyncio.CancelledError:
+        await write
+        raise
+
+
+async def _finish_attempt(host: ConcurrencyHost, tracker: IRetryTracker, work_key: str, *, settled: bool) -> None:
+    try:
+        await tracker.finish_attempt(work_key, settled=settled)
     except Exception as exc:
         log_distributed_error(host, "finish_attempt", exc)
+
+
+# A planned stop's cut-short records unwind within this (handler cleanup, lease release, finish_attempt). One still
+# unwinding after it stays counted, as after a crash, so a hung cleanup cannot hold the stop past the monitor's wait.
+RELEASE_TIMEOUT_S = 10.0
+
+
+class RecordTasks:
+    """The worker-loop tasks running a consumer's records, so its stop can cancel the ones the drain left running and
+    wait until each has unwound: its own ``finally`` finishes the attempt and leaves the message for redelivery, so
+    a planned stop is not counted as a crash."""
+
+    def __init__(self) -> None:
+        self._tasks: set[asyncio.Task[Any]] = set()
+
+    @contextlib.contextmanager
+    def track(self) -> Generator[None, None, None]:
+        """Hold the running task for the record's whole run."""
+        task = asyncio.current_task()
+        if task is not None:
+            self._tasks.add(task)
+        try:
+            yield
+        finally:
+            self._tasks.discard(task)  # type: ignore[arg-type]
+
+    async def _cancel_and_wait(self) -> int:
+        tasks = [task for task in self._tasks if not task.done()]
+        if not tasks:
+            return 0
+        for task in tasks:
+            task.cancel()
+        _, pending = await asyncio.wait(tasks, timeout=RELEASE_TIMEOUT_S)
+        return len(pending)
+
+    def release(
+        self, loop: asyncio.AbstractEventLoop | None, not_done: Collection[Future[Any]], logger: Logger
+    ) -> None:
+        """From the stop's thread, once its drain ran out: release the records still running on ``loop``, then
+        cancel the futures of any that had not started there."""
+        if not not_done:
+            return
+        if loop is not None and loop.is_running():
+            try:
+                pending = asyncio.run_coroutine_threadsafe(self._cancel_and_wait(), loop).result(RELEASE_TIMEOUT_S + 1)
+            except (TimeoutError, RuntimeError, FuturesCancelledError) as exc:
+                logger.warning(
+                    "Could not release the records the stop cut short (%s); their attempts stay counted",
+                    type(exc).__name__,
+                )
+            else:
+                if pending:
+                    logger.warning(
+                        "%d record(s) still unwinding %.0fs after the stop cut them short; their attempts stay counted",
+                        pending,
+                        RELEASE_TIMEOUT_S,
+                    )
+        for future in not_done:
+            future.cancel()
 
 
 # ---------------------------------------------------------------------------
@@ -1487,6 +1591,13 @@ class Admission:
     released: bool = False
 
 
+@dataclass
+class MemoryAdmission(Admission):
+    """A record's memory reservation; *exclusive* when the budget admits nothing beside it (``MemoryBudget``)."""
+
+    exclusive: bool = False
+
+
 def _priority_kwargs(host: ConcurrencyHost) -> dict[str, bool]:
     """Gate arguments of the priority lane; none for any other consumer."""
     return {"priority": True} if _lane(host) is not None else {}
@@ -1614,6 +1725,9 @@ class RequeueWithoutAttempt(Exception):
     # Whether the reason holds for the whole stage (a paused dependency), so a consumer that
     # can stop claiming does; False when only this message has to wait.
     pauses_consumer = True
+    # What a record handed back for this says it waits for, stored as its reason while it is queued
+    # (None: the generic retry text).
+    queued_reason: str | None = None
 
     def __init__(self, message: str = "", *, delay_s: float | None = None, log_level: int = logging.WARNING) -> None:
         super().__init__(message)
@@ -1704,6 +1818,19 @@ class MemoryAdmissionTimeout(ParseAdmissionTimeout):
     """
 
     counts_toward_backstop = False
+
+
+class LeaseLost(RequeueWithoutAttempt, RuntimeError):
+    """This worker could not renew the record's concurrency lease, so it stopped the record.
+
+    The record did nothing wrong: the renewal missed its window because this process was
+    stalled or Redis was slow. Counting it as an attempt dead-lettered healthy files when one
+    stall cut several of them at once. It still counts toward the delivery backstop, so a record
+    that loses its lease on every delivery is given up on.
+    """
+
+    give_up_label = "lost its concurrency lease"
+    pauses_consumer = False
 
 
 class RecordLeaseHeld(RequeueWithoutAttempt):
@@ -1817,6 +1944,7 @@ async def reserve_record_memory(
     current: "Admission | None" = None,
     kind: ParseKind | None = None,
     ctx: "wiring.ClassContext | None" = None,
+    shape: "RecordShape | None" = None,
 ) -> "Admission | None":
     """Reserve what a record too big for the governor's count limits is
     expected to hold, until it finishes; ``None`` when it needs no reservation
@@ -1830,6 +1958,11 @@ async def reserve_record_memory(
     reserved (a document's ``sizeInBytes`` can be stale). With *timeout*,
     raises ``MemoryAdmissionTimeout`` instead of waiting on.
 
+    With *shape* (a spooled record: ``shape_estimate``) the reservation also follows the measured relation of the
+    reader's parse memory to the file's size and density: a size-only figure before the download, the shaped one
+    after it (reserved before the first is given back), and ``RecordNeedsMoreMemory`` for a file no installation of
+    this size can parse. Without it nothing changes.
+
     With *kind*, the reservation is the larger of the file estimate and the part of the kind's
     parent working set that the parse permit's base does not cover, so the permit takes no
     memory of its own and nothing waits for memory while it holds one.
@@ -1839,26 +1972,131 @@ async def reserve_record_memory(
         return current
     level = tier if isinstance(tier, CostClass) else None
     tier = wiring.as_tier(tier)
-    cost = kind_reservation_cost(
-        tier if tier is not None else ParseTier.HEAVY, size_bytes, kind, governor.heavy_working_set
-    )
-    if current is not None and not current.released and current.cost >= cost:
+    resolved_tier = tier if tier is not None else ParseTier.HEAVY
+    cost = kind_reservation_cost(resolved_tier, size_bytes, kind, governor.heavy_working_set)
+    estimate = None
+    exclusive = False
+    if shape is not None:
+        working_set = governor.heavy_working_set
+        cost, estimate, exclusive = shaped_cost(
+            resolved_tier, size_bytes, cost, shape,
+            workers_charged=working_set is not None and working_set.source == "measured",
+            budget_limit=governor.memory_budget.limit,
+            refusal_memory=_refusal_memory(governor),
+        )
+    budget = governor.memory_budget
+    info = _reservation_info(shape, size_bytes, estimate, exclusive) if shape is not None else None
+    held_bytes = (size_bytes or 0) if downloaded else 0
+    if shape is not None and current is not None and not current.released:
+        return await _resize_reservation(budget, current, cost, info, timeout, exclusive=exclusive, held=held_bytes)
+    if shape is None and current is not None and not current.released and current.cost >= cost:
         return current
     release_admission(current)
     if not cost:
         return None
-    budget = governor.memory_budget
     if ctx is not None:
         level = wiring.class_of(ctx, size_bytes)
-    held_bytes = (size_bytes or 0) if downloaded else 0
+    # Passed only when set: an unshaped reservation makes exactly the call it always made.
+    only_alone = {"exclusive": True} if exclusive else {}
     if wiring.classes_enabled():
         # A small record's reservation (<= 1 GiB) is served ahead of the big ones queued for memory.
-        reserved = await budget.reserve(cost, timeout, held=held_bytes, ahead=wiring.memory_goes_ahead(level, cost))
+        reserved = await budget.reserve(
+            cost, timeout, held=held_bytes, ahead=wiring.memory_goes_ahead(level, cost), **only_alone
+        )
     else:
-        reserved = await budget.reserve(cost, timeout, held=held_bytes)
+        reserved = await budget.reserve(cost, timeout, held=held_bytes, **only_alone)
     if not reserved:
         raise MemoryAdmissionTimeout("record_memory", timeout or 0.0)
-    return Admission(tier=tier, cost=cost, _release=lambda: budget.release(cost))
+    admission = MemoryAdmission(tier=tier, cost=cost, _release=lambda: None)
+    _bind_reservation(budget, admission, cost, info, exclusive=exclusive)
+    return admission
+
+
+def _refusal_memory(governor: "ResourceGovernor") -> "tuple[int, int] | None":
+    probe = getattr(governor, "refusal_memory", None)
+    result = probe() if callable(probe) else None
+    return result if isinstance(result, tuple) else None
+
+
+def _reservation_info(
+    shape: "RecordShape | None", size_bytes: int | None, estimate: Any, exclusive: bool = False  # noqa: ANN401, FBT001, FBT002
+) -> dict[str, Any]:
+    """What ``/health`` shows of one reservation: scalars only, nothing that names the record."""
+    if estimate is None:
+        return {
+            "reader": shape.reader if shape is not None else None, "basis": "unshaped", "sizeBytes": size_bytes,
+            "estimateBytes": None, "exclusive": exclusive,
+        }
+    return {
+        "reader": estimate.reader, "basis": estimate.basis, "sizeBytes": size_bytes,
+        "estimateBytes": estimate.tree_bytes, "exclusive": exclusive,
+    }
+
+
+def _bind_reservation(
+    budget: Any, admission: "Admission", cost: int, info: dict[str, Any] | None, *, exclusive: bool = False  # noqa: ANN401
+) -> None:
+    """Make *admission* hold exactly *cost* of *budget* (alone, when *exclusive*), shown in the budget's stats until
+    released."""
+    token = id(admission)
+    if info is not None:
+        budget.track(token, {**info, "reservedBytes": cost})
+
+    def _release() -> None:
+        if info is not None:
+            budget.untrack(token)
+        if exclusive:
+            budget.release(cost, exclusive=True)
+        else:
+            budget.release(cost)
+
+    admission.cost = cost
+    if isinstance(admission, MemoryAdmission):
+        admission.exclusive = exclusive
+    admission._release = _release
+
+
+async def _resize_reservation(
+    budget: Any, current: "Admission", cost: int, info: dict[str, Any] | None, timeout: float | None,  # noqa: ANN401
+    *, exclusive: bool = False, held: int = 0,
+) -> "Admission | None":
+    """Change a held reservation to *cost* (and to *exclusive* or not) with no moment in which it holds nothing: the
+    difference is reserved before anything is given back, and a smaller figure only gives back the difference (the
+    download's size-only figure becomes the shaped one). When the difference does not fit now, the whole reservation
+    is given back and the full figure is queued for (never held while waiting), with *held*, the downloaded content,
+    counted against the budget meanwhile, as a first reservation at the parse counts it."""
+    old, was_exclusive = current.cost, isinstance(current, MemoryAdmission) and current.exclusive
+    if cost == old and exclusive == was_exclusive:
+        _bind_reservation_info(budget, current, info)
+        return current
+    if cost == 0:
+        release_admission(current)
+        return None
+    if cost > old or (exclusive and not was_exclusive):
+        if budget.try_reserve(max(0, cost - old), exclusive=exclusive, own=old, own_exclusive=was_exclusive):
+            # One atomic step: the old figure is part of the new one, so it is never given back first.
+            budget.untrack(id(current))
+            if cost < old:
+                budget.release(old - cost)
+            _bind_reservation(budget, current, cost, info, exclusive=exclusive)
+            return current
+        # Not now: holding the old figure while waiting for the rest could deadlock two records that each wait for the
+        # other's share. Give everything back and queue for the full figure through the ordinary path; nothing parses
+        # until it is held. A text reader's body was read into memory before START_PARSING, so it counts as held.
+        release_admission(current)
+        if not await budget.reserve(cost, timeout, held=held, exclusive=exclusive):
+            raise MemoryAdmissionTimeout("record_memory", timeout or 0.0)
+        admission = MemoryAdmission(tier=current.tier, cost=cost, _release=lambda: None)
+        _bind_reservation(budget, admission, cost, info, exclusive=exclusive)
+        return admission
+    budget.untrack(id(current))
+    budget.release(old - cost, exclusive=was_exclusive and not exclusive)
+    _bind_reservation(budget, current, cost, info, exclusive=exclusive)
+    return current
+
+
+def _bind_reservation_info(budget: Any, admission: "Admission", info: dict[str, Any]) -> None:  # noqa: ANN401
+    budget.track(id(admission), {**info, "reservedBytes": admission.cost})
 
 
 async def acquire_download_slot(
@@ -2214,6 +2452,19 @@ def first_admission_kwargs(error: BaseException) -> dict[str, int]:
     hand-back, so their requeue is unchanged."""
     at = getattr(error, "parse_enqueued_at_ms", None) if isinstance(error, BigAdmissionTimeout) else None
     return {"parse_enqueued_at_ms": at} if at else {}
+
+
+def record_shape(payload: "dict[str, Any] | None", data: Any, stage: str) -> RecordShape:  # noqa: ANN401 - PipelineEventData
+    """What a reservation is shaped by: the reader the event names (the handler's own dispatch), else the one the
+    record's labels select; and, after the download, whether the body is a spool file and its scanned density."""
+    reader = getattr(data, "reader", None)
+    if reader is None:
+        body = payload or {}
+        reader = file_types.parse_format(body.get("mimeType"), body.get("extension"))
+    return RecordShape(
+        reader, stage, bool(getattr(data, "spooled", False)), getattr(data, "density", None),
+        getattr(data, "scan_reason", None),
+    )
 
 
 def record_parse_kind(payload: "dict[str, Any] | None") -> ParseKind:

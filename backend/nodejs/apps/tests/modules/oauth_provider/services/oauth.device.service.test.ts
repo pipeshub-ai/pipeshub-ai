@@ -16,11 +16,14 @@ import {
   InvalidGrantError,
   InvalidClientError,
   UnsupportedGrantTypeError,
+  UnauthorizedClientError,
 } from '../../../../src/libs/errors/oauth.errors'
 import { BadRequestError, NotFoundError } from '../../../../src/libs/errors/http.errors'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { Org } from '../../../../src/modules/user_management/schema/org.schema'
 import { createMockLogger, createSnakeCaseLogKeyGuard, MockLogger } from '../../../helpers/mock-logger'
+import { setIdentityLookup, type IdentityLookup } from '../../../../src/libs/repositories/identity-lookup'
+import { setOAuthTokenRepository, type OAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token'
 
 function sha256Hex(value: string): string {
   return crypto.createHash('sha256').update(value).digest('hex')
@@ -105,6 +108,38 @@ describe('OAuthDeviceService', () => {
     sinon.restore()
     delete process.env.PIPESHUB_ENABLE_DEVICE_GRANT
   })
+
+  // The consent page and the decision run in the signed-in person's org: the login is brought there before it is looked up.
+  for (const step of ['getConsentData', 'approve'] as const) {
+    it(`${step}: asks the lookup to bring the user code's login into the caller's org before reading it`, async () => {
+      const calls: string[] = []
+      setIdentityLookup({
+        adoptDevice: async (code: string) => {
+          calls.push(`adopt ${code}`)
+        },
+      } as unknown as IdentityLookup)
+      setOAuthTokenRepository({
+        findDeviceByUserCode: async (code: string) => {
+          calls.push(`find ${code}`)
+          return null
+        },
+      } as unknown as OAuthTokenRepository)
+      try {
+        const run =
+          step === 'approve'
+            ? service.approve('abcd-efgh', 'u1', 'org-b', 'granted')
+            : service.getConsentData('abcd-efgh')
+        await run.then(
+          () => expect.fail('an unknown code is refused'),
+          (e: unknown) => expect(e).to.be.instanceOf(NotFoundError),
+        )
+      } finally {
+        setIdentityLookup()
+        setOAuthTokenRepository()
+      }
+      expect(calls).to.deep.equal(['adopt ABCDEFGH', 'find ABCDEFGH'])
+    })
+  }
 
   it('should create a device authorization', async () => {
     sinon.stub(OAuthDeviceCode, 'create').resolves({} as any)
@@ -506,6 +541,18 @@ describe('OAuthDeviceService', () => {
     }
     expect(mockOAuthAppService.getAppByClientId.called).to.be.false
   })
+
+  // RFC 6749 §5.2: the grant exists here, this client may not use it.
+  for (const [step, run] of [
+    ['create', () => service.createAuthorization('cid', 'user:read', 'http://localhost:3000')],
+    ['poll', () => service.poll('cid', undefined, 'device-code')],
+  ] as const) {
+    it(`should refuse ${step} for an app without the device_code grant as unauthorized_client`, async () => {
+      mockOAuthAppService.isGrantTypeAllowed.returns(false)
+      const err = await run().then(() => expect.fail('should have thrown'), (e: unknown) => e)
+      expect(err).to.be.instanceOf(UnauthorizedClientError)
+    })
+  }
 
   it('should store a SHA-256 of device_code and a hyphen-free userCode', async () => {
     const create = sinon.stub(OAuthDeviceCode, 'create').resolves({} as any)

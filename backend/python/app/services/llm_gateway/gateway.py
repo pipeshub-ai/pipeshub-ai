@@ -18,7 +18,7 @@ import contextlib
 import functools
 import logging
 import threading
-from collections.abc import AsyncIterator, Awaitable, Callable, Generator
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -493,6 +493,8 @@ class LLMGateway:
         self._breakers: dict[str, CircuitBreaker] = {}
         self._lock = threading.Lock()
         self._rate_limit_retries = 0
+        # Trials that outlived their caller (``_run_trial``), held until they settle: the loop keeps only weak references.
+        self._orphan_trials: set[asyncio.Task[None]] = set()
 
     @property
     def limiter(self) -> CrossLoopSemaphore:
@@ -655,7 +657,18 @@ class LLMGateway:
                     with wire.wire_scope() as seen:
                         try:
                             started = asyncio.get_running_loop().time()
-                            result = await asyncio.wait_for(make_call(), call_timeout)
+                            if trial:
+                                result = await self._run_trial(
+                                    asyncio.wait_for(make_call(), call_timeout),
+                                    functools.partial(
+                                        self._cut_off_call_outcome, seen, started=started, call_timeout=call_timeout,
+                                        caller_budget=caller_budget,
+                                    ),
+                                    functools.partial(self._settle_orphan, fleet, breaker, pk, cls, admission, provider),
+                                    lease,
+                                )
+                            else:
+                                result = await asyncio.wait_for(make_call(), call_timeout)
                         except NonRetryableError:
                             # Neither the provider's failure nor one to retry: the caller must not fall back.
                             LLM_CALLS.inc(site, "error")
@@ -671,8 +684,8 @@ class LLMGateway:
                             # whose own deadline ends a hang charges them there (``StageJobHandler``).
                             if trace is not None:
                                 trace.abandoned += seen.requests
-                            if trial and fleet is not None and admission is not None:
-                                await self._release_trial(fleet, pk, cls, admission.token)
+                            if trial:
+                                lease = None  # the trial's request runs on, and its lease ends when it settles
                             raise
                         except Exception as exc:
                             if seen.allowance_refused:
@@ -686,12 +699,7 @@ class LLMGateway:
                                 raise self._sends_used(
                                     provider, pk, cls, sent_any=sent_any, requests=requests_total, charged=charged_total
                                 ) from exc
-                            # The caller's own budget ran out only when it actually elapsed: a provider's timeout
-                            # raised with budget left is the provider's failure, not a slow call.
-                            caller_expired = (
-                                caller_budget and isinstance(exc, TimeoutError)
-                                and asyncio.get_running_loop().time() - started >= call_timeout * 0.99
-                            )
+                            caller_expired = self._caller_expired(exc, started, call_timeout, caller_budget=caller_budget)
                             policy = policy_error_from_exception(exc)
                             if policy is not None and _is_background_call():
                                 report_background_refusal(policy)
@@ -914,18 +922,23 @@ class LLMGateway:
         """Decide a half-open breaker with a synthetic request instead of a document's: it is outside the job's sends,
         and a failure leaves the document unsent. Returns the admission for the document's own request (the breaker is
         closed once the probe succeeded)."""
-        lease = self._start_lease(fleet, pk, cls, admission)
+        lease: Callable[[], None] | None = self._start_lease(fleet, pk, cls, admission)
         refused_locally = False
         try:
             with wire.unmetered(), wire.wire_scope() as seen:
                 try:
-                    await asyncio.wait_for(probe(cls), PROBE_TIMEOUT_S)
+                    await self._run_trial(
+                        asyncio.wait_for(probe(cls), PROBE_TIMEOUT_S),
+                        lambda exc: self._probe_verdict(seen, exc) or wire.NEUTRAL,
+                        functools.partial(self._settle_orphan, fleet, self.breaker(provider), pk, cls, admission, provider),
+                        lease,
+                    )
                 except asyncio.CancelledError:
-                    await self._release_trial(fleet, pk, cls, admission.token)
+                    lease = None  # the probe runs on, and its lease ends when it settles
                     raise
                 except Exception as exc:
-                    judged = self._judge(seen, exc, policy_error_from_exception(exc), caller_expired=False)
-                    if judged == wire.FAIL:
+                    verdict = self._probe_verdict(seen, exc)
+                    if verdict == wire.FAIL:
                         await fleet.settle(pk, cls, wire.FAIL, token=admission.token, was_closed=False)
                         LLM_CALLS.inc(site, "unavailable")
                         raise ProviderUnavailableError(
@@ -933,9 +946,8 @@ class LLMGateway:
                             provider=provider, retry_after=None, sent=sent_any, chargeable=charged > 0, charged=charged,
                             pk=pk, size_class=cls, requests=requests,
                         ) from exc
-                    if seen.responses > 0:
-                        # The provider answered (the probe was refused for its own reasons): the key serves.
-                        await fleet.settle(pk, cls, wire.OK_UNRATED, token=admission.token, was_closed=False)
+                    if verdict is not None:
+                        await fleet.settle(pk, cls, verdict, token=admission.token, was_closed=False)
                     else:
                         # The client refused the probe before anything was sent (a parameter it does not take, a local
                         # error): that says nothing about the provider. The trial stays held and the document's own request
@@ -950,7 +962,8 @@ class LLMGateway:
                 charged=charged, pk=pk, size_class=cls, requests=requests,
             ) from exc
         finally:
-            lease()
+            if lease is not None:
+                lease()
         if refused_locally:
             return admission
         return await self._admit(fleet, provider, pk, cls, job, site, sent_any=sent_any, requests=requests, charged=charged)
@@ -980,6 +993,91 @@ class LLMGateway:
             await asyncio.shield(fleet.settle(pk, cls, wire.NEUTRAL, token=token, was_closed=False))
         except Exception:
             self._logger.debug("could not release a cancelled trial", exc_info=True)
+
+    async def _run_trial(
+        self,
+        attempt: Coroutine[Any, Any, _R],
+        outcome: Callable[[BaseException | None], str],
+        settle: Callable[[str], Awaitable[None]],
+        lease: Callable[[], None] | None,
+    ) -> _R:
+        """A half-open trial's request, which outlives a cancel of its caller. The breaker has one trial for the whole fleet,
+        and its answer is what every process waits for; our own code cutting the caller off (a sibling call refused while
+        the trial is in flight, a deadline, a stop) is no evidence either way. The caller is cancelled at once; the request
+        runs on, and its ``outcome`` is settled and its ``lease`` ended when it ends."""
+        task = spawn_in_request(attempt)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            orphan = spawn_in_request(self._outlive_caller(task, outcome, settle, lease), name="llm_orphan_trial")
+            self._orphan_trials.add(orphan)
+            orphan.add_done_callback(self._orphan_trials.discard)
+            raise
+
+    async def _outlive_caller(
+        self,
+        task: asyncio.Task[Any],
+        outcome: Callable[[BaseException | None], str],
+        settle: Callable[[str], Awaitable[None]],
+        lease: Callable[[], None] | None,
+    ) -> None:
+        try:
+            await asyncio.wait([task])
+        finally:
+            if not task.done():
+                task.cancel()  # the process is stopping: the request is cut off and the trial released
+            try:
+                verdict = wire.NEUTRAL if task.cancelled() or not task.done() else outcome(task.exception())
+                await asyncio.shield(settle(verdict))
+            except Exception:
+                self._logger.debug("could not settle a trial whose caller was cut off", exc_info=True)
+            finally:
+                if lease is not None:
+                    lease()
+
+    async def _settle_orphan(
+        self, fleet: FleetBreaker | None, breaker: CircuitBreaker, pk: str, cls: str, admission: Admission | None,
+        provider: str, verdict: str,
+    ) -> None:
+        """Record the outcome of a trial that outlived its caller; an undecided one is released."""
+        if verdict == wire.NEUTRAL:
+            if fleet is not None and admission is not None:
+                await self._release_trial(fleet, pk, cls, admission.token)
+            return
+        await self._settle_outcome(fleet, breaker, pk, cls, admission, verdict)
+        if verdict == wire.OK:
+            LLM_BREAKER_OPEN.set(provider, value=0.0)
+
+    def _cut_off_call_outcome(
+        self, seen: wire.WireOutcome, exc: BaseException | None, *, started: float, call_timeout: float, caller_budget: bool
+    ) -> str:
+        """The breaker outcome of a trial call that outlived its caller, by the rules of a call that did not."""
+        if exc is None:
+            return wire.OK
+        if seen.allowance_refused:
+            return wire.NEUTRAL
+        if isinstance(exc, NonRetryableError):
+            return wire.OK_UNRATED if seen.sent else wire.NEUTRAL
+        caller_expired = self._caller_expired(exc, started, call_timeout, caller_budget=caller_budget)
+        return self._judge(seen, exc, policy_error_from_exception(exc), caller_expired=caller_expired)
+
+    def _probe_verdict(self, seen: wire.WireOutcome, exc: BaseException | None) -> str | None:
+        """The breaker outcome of the half-open probe; None when the client refused it before anything was sent."""
+        if exc is None:
+            return wire.OK
+        if self._judge(seen, exc, policy_error_from_exception(exc), caller_expired=False) == wire.FAIL:
+            return wire.FAIL
+        # The provider answered (the probe was refused for its own reasons): the key serves.
+        return wire.OK_UNRATED if seen.responses > 0 else None
+
+    @staticmethod
+    def _caller_expired(exc: BaseException, started: float, call_timeout: float, *, caller_budget: bool) -> bool:
+        """The caller's own budget ran out only when it actually elapsed: a provider's timeout raised with budget left is
+        the provider's failure, not a slow call."""
+        return (
+            caller_budget and isinstance(exc, TimeoutError)
+            and asyncio.get_running_loop().time() - started >= call_timeout * 0.99
+        )
 
     @staticmethod
     def _deferral_wait(

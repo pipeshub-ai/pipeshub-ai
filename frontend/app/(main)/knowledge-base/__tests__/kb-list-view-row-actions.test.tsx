@@ -1,7 +1,8 @@
 import React from 'react';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { KbListView, getKbItemStatusLabel } from '../components/kb-list-view';
+import { setReasonsSpokenToUploader } from '../utils/indexing-reason';
 import type { TFunction } from 'i18next';
 import type { KnowledgeHubNode } from '../types';
 import { hubNode, installBrowserShims, openRowMenu, renderInTheme, row } from './kb-page-harness';
@@ -180,5 +181,33 @@ describe('the status of a PDF that is over the page limit', () => {
   it('keeps the short label short', () => {
     const file = hubNode({ id: 'r1', name: 'long.pdf', indexingStatus: 'FILE_TYPE_NOT_SUPPORTED', reason });
     expect(getKbItemStatusLabel(file, t, false)).toBe('kb.indexingStatus.fileTypeNotSupported');
+  });
+});
+
+describe('the status label of a file whose reason speaks to its uploader', () => {
+  const REASON = 'You have no access to the folder this came from, so this file was not indexed. Ask an admin for access, then reindex.';
+  const node = { id: 'r1', name: 'plan.pdf', nodeType: 'record', origin: 'COLLECTION', indexingStatus: 'FAILED', reason: REASON } as never;
+  const t = ((key: string, options?: { name?: string }) => (options?.name ? `${key}(${options.name})` : key)) as unknown as TFunction;
+
+  beforeEach(() => setReasonsSpokenToUploader(new Map([[REASON, { unnamed: 'kb.reasonForOthers', named: 'kb.reasonForNamed' }]])));
+  afterEach(() => setReasonsSpokenToUploader(undefined));
+
+  it('speaks to any reader when the row does not say who is reading', () => {
+    expect(getKbItemStatusLabel(node, t)).toBe('kb.indexingStatus.failed - kb.reasonForOthers');
+  });
+
+  it('names the uploader to another reader', () => {
+    expect(getKbItemStatusLabel(node, t, true, { readerIsUploader: false, uploaderName: 'Ana' })).toBe(
+      'kb.indexingStatus.failed - kb.reasonForNamed(Ana)',
+    );
+  });
+
+  it('keeps the words written for the uploader, for the uploader', () => {
+    expect(getKbItemStatusLabel(node, t, true, { readerIsUploader: true })).toBe(`kb.indexingStatus.failed - ${REASON}`);
+  });
+
+  it('keeps the stored words when no reason is named', () => {
+    setReasonsSpokenToUploader(undefined);
+    expect(getKbItemStatusLabel(node, t)).toBe(`kb.indexingStatus.failed - ${REASON}`);
   });
 });

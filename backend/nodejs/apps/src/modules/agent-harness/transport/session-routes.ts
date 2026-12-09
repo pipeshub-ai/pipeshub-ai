@@ -6,10 +6,11 @@ import { Logger } from '../../../libs/services/logger.service';
 import multer from 'multer';
 import {
   createMulter,
+  isUploadLimit,
   requestDiskStorage,
 } from '../../../libs/utils/multer.utils';
+import { withCause } from '../../../libs/errors/base.error';
 import {
-  BadRequestError,
   ExpectedRefusalError,
   TooManyRequestsError,
 } from '../../../libs/errors/http.errors';
@@ -34,6 +35,7 @@ import { RunActivityService } from '../application/run-activity-service';
 import { AgentAccessPolicy } from '../ports/agent-access';
 import {
   AGENT_HARNESS_RUN_ACTIVITY,
+  AGENT_HARNESS_MEMORIES,
   AGENT_HARNESS_RUN_FOLLOWUPS,
   AGENT_HARNESS_RUN_ADMISSION_SERVICE,
   AGENT_HARNESS_RUN_STREAMS,
@@ -49,9 +51,12 @@ import {
 } from '../composition';
 import { RunStreamService } from '../projection/stream-service';
 import { RunStreamController } from './stream-controller';
+import { TurnMemoriesController } from './turn-memories-controller';
+import type { MemoryService } from '../application/memory-service';
 import type { RunWatchRegistry } from '../application/run-end-notices';
 import { RunActivityController } from './activity-controller';
 import { RunFollowupsController } from './followups-controller';
+import { requireIdentifiedCaller } from './request-identity';
 import { RunFollowupsService } from '../application/run-followups-service';
 import { AgentHarnessSessionController } from './session-controller';
 import {
@@ -99,8 +104,10 @@ import {
   streamChatSessionRunSchema,
   streamSessionRunSchema,
   runFollowupsSchema,
+  runMemoriesSchema,
   sessionUsageSchema,
   chatRunFollowupsSchema,
+  chatRunMemoriesSchema,
   submitChatSessionRunSchema,
   submitSessionRunSchema,
   markChatSessionSeenSchema,
@@ -162,17 +169,17 @@ const uploadBody: RequestHandler = (req, res, next) => {
     else uploadsInFlight.set(who, left);
   });
   void uploadFiles(req, res, (error: unknown) => {
-    if (error instanceof multer.MulterError) {
-      next(
-        error.code === 'LIMIT_FILE_SIZE' || error.code === 'LIMIT_FILE_COUNT'
-          ? tooLarge(
-              'A file is larger than 100 MiB, or there are too many files',
-            )
-          : new BadRequestError(error.message),
-      );
-      return;
-    }
-    next(error as Error | undefined);
+    // A limit keeps the harness code the web app reads; any other multer or busboy refusal is the error middleware's 400.
+    next(
+      error instanceof multer.MulterError && isUploadLimit(error.code)
+        ? withCause(
+            tooLarge(
+              'More than 1,000 files, a file over 100 MiB, or a form field over 1 MiB',
+            ),
+            { code: error.code },
+          )
+        : (error as Error | undefined),
+    );
   });
 };
 
@@ -308,6 +315,7 @@ function createHarnessSessionRouter(
     createPath,
     auth.authenticate,
     requireScopes(executeScope),
+    requireIdentifiedCaller,
     ValidationMiddleware.validate(
       isAgent ? createSessionRunSchema : createChatSessionRunSchema,
       {
@@ -320,6 +328,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/runs`,
     auth.authenticate,
     requireScopes(executeScope),
+    requireIdentifiedCaller,
     ValidationMiddleware.validate(
       isAgent ? submitSessionRunSchema : submitChatSessionRunSchema,
       {
@@ -384,6 +393,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/runs/:runId/resume`,
     auth.authenticate,
     requireScopes(executeScope),
+    requireIdentifiedCaller,
     ValidationMiddleware.validate(
       isAgent ? controlSessionRunSchema : controlChatSessionRunSchema,
       { stripUnknown: true },
@@ -454,6 +464,23 @@ function createHarnessSessionRouter(
       followups.read,
     );
   }
+  if (container.isBound(AGENT_HARNESS_MEMORIES)) {
+    const turnMemories = new TurnMemoriesController(
+      runs,
+      container.get<MemoryService>(AGENT_HARNESS_MEMORIES),
+      kind,
+    );
+    router.get(
+      `${sessionPath}/runs/:runId/memories`,
+      auth.authenticate,
+      requireScopes(readScope),
+      ValidationMiddleware.validate(
+        isAgent ? runMemoriesSchema : chatRunMemoriesSchema,
+        { stripUnknown: true },
+      ),
+      turnMemories.read,
+    );
+  }
   router.get(
     `${sessionPath}/usage`,
     auth.authenticate,
@@ -468,6 +495,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/compact`,
     auth.authenticate,
     requireScopes(executeScope),
+    requireIdentifiedCaller,
     ValidationMiddleware.validate(
       isAgent ? compactSessionSchema : compactChatSessionSchema,
       { stripUnknown: true },
@@ -554,6 +582,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/commands/run`,
     auth.authenticate,
     requireScopes(executeScope),
+    requireIdentifiedCaller,
     controller.requireOwner,
     ...commandRateLimit(container),
     ValidationMiddleware.validate(
@@ -645,6 +674,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/runs/:runId/interactions/:interactionId/decision`,
     auth.authenticate,
     requireScopes(executeScope),
+    requireIdentifiedCaller,
     ValidationMiddleware.validate(
       isAgent
         ? decideSessionInteractionSchema
@@ -657,6 +687,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/runs/:runId/interactions/decisions`,
     auth.authenticate,
     requireScopes(executeScope),
+    requireIdentifiedCaller,
     ValidationMiddleware.validate(
       isAgent
         ? decideSessionInteractionsSchema

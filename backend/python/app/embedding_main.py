@@ -61,9 +61,11 @@ from app.utils.embedding_precision import (
     model_cache_state_path,
 )
 from app.utils.env_utils import bind_host, bind_port, env_positive_int, hf_hub_offline
+from app.utils.gc_startup import freeze_startup_heap
 from app.utils.logger import create_logger, install_log_redaction
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from harness_core.logs import HarnessLog
 
 # Stop at load on a store setting this edition does not run.
 check_runtime_settings()
@@ -1367,6 +1369,9 @@ async def _local_model_in_use(config_service: ConfigurationService | None) -> bo
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     mark_process_non_dumpable()
     install_log_redaction()
+    # What the imports built lives as long as the process: frozen out of the cyclic collector, so no generation-2 collection
+    # walks it again (up to 700 ms each on the imported app). Frozen before anything starts, so no work in flight is kept for good.
+    _ = freeze_startup_heap(HarnessLog(logger))
     app.state.model_manager = model_manager
     configure_default_executor(asyncio.get_running_loop(), MAX_CONCURRENT_EMBEDDINGS, QUERY_RESERVED_SLOTS)
     logger.info(
@@ -1653,7 +1658,8 @@ async def create_embeddings(
         logger.exception("Embedding failed for model=%s", request.model)
         raise HTTPException(
             status_code=500,
-            detail=f"Failed to generate embeddings: {exc}",
+            # Not the exception text: it can quote the input. logger.exception above keeps it.
+            detail="Failed to generate embeddings",
         ) from exc
 
     token_estimate = sum(max(1, len(t.split()) * 4 // 3) for t in texts)

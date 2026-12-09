@@ -21,6 +21,7 @@ from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.events.events import EventProcessor
 from app.exceptions.indexing_exceptions import IndexingError
 from app.modules.transformers.sink_orchestrator import SinkOrchestrator
+from app.services.graph_db.conditions import Cond, holds
 from app.services.graph_db.interface.graph_db_provider import (
     promoted_duplicate_extraction_status,
 )
@@ -85,6 +86,16 @@ class RecordsStore:
             self.records[row["id"]].update({k: v for k, v in row.items() if k != "id"})
         return len(existing) == len(rows)
 
+    async def update_node_fields_if(
+        self, key: str, collection: str, updates: dict[str, Any], conditions: list[Cond], *_: object, **__: object
+    ) -> bool:
+        assert collection == CollectionNames.RECORDS.value
+        record = self.records.get(key)
+        if record is None or not all(holds(c, record) for c in conditions):
+            return False
+        record.update(updates)
+        return True
+
     async def copy_document_relationships(self, source: str, target: str) -> bool:
         self.copied_relationships.append((source, target))
         return True
@@ -121,6 +132,7 @@ def store() -> RecordsStore:
 def processor(store: RecordsStore) -> EventProcessor:
     pipeline_host = MagicMock()
     pipeline_host.indexing_pipeline = AsyncMock()
+    pipeline_host.indexing_pipeline.vector_db_service.count_points = AsyncMock(return_value=1)
     pipeline_host.sink_orchestrator.blob_storage.get_actual_content_path = AsyncMock(return_value="stored/path")
     return EventProcessor(MagicMock(), pipeline_host, store, MagicMock())
 

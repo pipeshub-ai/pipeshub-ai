@@ -4,7 +4,13 @@ import {
   HEADER_REQUEST_ID,
   HEADER_MCP_RELAY,
 } from "../context/request-context";
-import { checkUpstreamUrl, isUpstreamRefusal } from '../http/upstream-call';
+import {
+  checkUpstreamUrl,
+  isUpstreamRefusal,
+  networkCode,
+} from '../http/upstream-call';
+import { isSafeMethod } from '../http/retry-policy';
+import { HttpMethod } from '../enums/http-methods.enum';
 
 export interface ICommand<T> {
   execute(): Promise<T>;
@@ -30,6 +36,8 @@ export abstract class BaseCommand<T> implements ICommand<T> {
   protected uri: string;
   protected queryParams?: Record<string, string | number | boolean>;
   protected headers: Record<string, string>;
+  /** The method sent: an attempt that got no answer is resent only if it reads, or if its connection was refused. */
+  protected abstract readonly method: HttpMethod;
 
   constructor(
     uri: string,
@@ -89,6 +97,8 @@ export abstract class BaseCommand<T> implements ICommand<T> {
       'client-name',
       // Opts a record read into the stored-version checks (a deleted or disabled connector is refused).
       'x-record-content-open',
+      // The data explorer's session grant; only the query service reads it, and it is worthless without the caller's own token.
+      'x-data-explorer-session',
     ]);
     // Normalize to lowercase keys so case-variants (e.g. content-type from
     // Express + Content-Type from the caller) collapse to one entry. fetch
@@ -113,6 +123,7 @@ export abstract class BaseCommand<T> implements ICommand<T> {
    * @param fn - A function returning a promise to retry; it gets the 1-based attempt number.
    * @param retries - Number of retries (default is 3).
    * @param backoff - Initial backoff delay in milliseconds (default is 300ms).
+   * @param shouldRetry - The command's own rule; it can only narrow `mayResend`, never widen it.
    * @param signal - The caller's signal: once it aborts there is no further attempt and no wait.
    */
   protected async fetchWithRetry<T>(
@@ -137,7 +148,11 @@ export abstract class BaseCommand<T> implements ICommand<T> {
           throw error;
         }
         attempt++;
-        if (attempt >= retries || !shouldRetry(error)) {
+        if (
+          attempt >= retries ||
+          !this.mayResend(error) ||
+          !shouldRetry(error)
+        ) {
           throw error;
         }
         // Calculate exponential backoff delay.
@@ -149,6 +164,11 @@ export abstract class BaseCommand<T> implements ICommand<T> {
     }
     // Should never reach here.
     throw new InternalServerError('Unexpected error in retry logic.');
+  }
+
+  // A write may already be applied when its answer is lost; a refused connection proves nothing was sent.
+  private mayResend(error: unknown): boolean {
+    return isSafeMethod(this.method) || networkCode(error) === 'ECONNREFUSED';
   }
 
   /**

@@ -81,6 +81,7 @@ from app.services.messaging.redis_streams.retention import (
     DEFAULT_INTERVAL_SECONDS,
     LEADER_KEY,
     StreamRetention,
+    external_streams,
     retained_streams,
     run_retention_loop,
 )
@@ -351,8 +352,10 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         priority_lane: "concurrency.PriorityLane | None" = None,
         worker: "WorkerLoop | None" = None,
         fairness: IndexingFairness | None = None,
+        stream_ages: "Callable[[], Awaitable[Mapping[str, int]]] | None" = None,
     ) -> None:
         self._fairness = fairness
+        self._stream_ages = stream_ages
         self.logger = logger
         self.config = config
         if config:
@@ -419,6 +422,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         self.message_handler: IndexingMessageHandler | None = None
         self._active_futures: set[Future[bool]] = set()
         self._futures_lock = threading.Lock()
+        self._record_tasks = concurrency.RecordTasks()
         self.gate_waiters = concurrency.GateWaiters()
         # Read-only counts of records waiting at each admission stage (see consumer_concurrency).
         from app import edition_services
@@ -845,6 +849,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             await run_retention_loop(
                 StreamRetention(self.redis, self.logger, lock, no_group_maxlen=self.config.max_len),  # type: ignore[arg-type]
                 retained_streams(),
+                max_age_ms=self._stream_ages or external_streams(),
             )
         finally:
             await lock.release()
@@ -1107,9 +1112,9 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             except Exception as e:
                 self.logger.warning("Task errored during shutdown: %s", e)
 
-        for future in not_done:
+        for _ in not_done:
             self.logger.warning("Task timed out during shutdown")
-            future.cancel()
+        self._record_tasks.release(self.worker_loop, not_done, self.logger)
 
     def _get_active_task_count(self) -> int:
         with self._futures_lock:
@@ -1833,6 +1838,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         reason: str,
         attempts: int,
         ack: Callable[[], Awaitable[Any]],
+        user_reason: str | None = None,
     ) -> None:
         """Give up on a message: tell the sink, then acknowledge it.
 
@@ -1853,6 +1859,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             parsed_message,
             reason=reason,
             attempts=attempts,
+            user_reason=user_reason,
         )
         try:
             await ack()
@@ -4287,7 +4294,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
     ) -> bool:
         """Process a message with its root, org and ids bound for the whole run, so the lines
         after the handler (re-queue, dead-letter, index.end) carry them too."""
-        with log_fields(topic=stream_name, message_id=message_id):
+        with self._record_tasks.track(), log_fields(topic=stream_name, message_id=message_id):
             # Reuses the caller's parse when the read/dispatch split (or PEL
             # recovery) already did it -- avoids a second full json.loads (and,
             # above the offload threshold, a second thread hop) on the same
@@ -4435,7 +4442,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             index_tier.value,
         )
 
-        async def give_up(reason: str, attempts: int) -> None:
+        async def give_up(reason: str, attempts: int, user_reason: str | None = None) -> None:
             nonlocal acked, abandoned
             # Our own record lease reads as a live holder, which keeps the
             # sink from failing a record left IN_PROGRESS.
@@ -4449,6 +4456,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     reason=reason,
                     attempts=attempts,
                     ack=lambda: self._ack_message(stream_name, message_id),
+                    user_reason=user_reason,
                 )
             except RedisAcknowledgementError:
                 # Left pending, its count intact: the next delivery decides again (noted for index.end).
@@ -4608,6 +4616,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                                             event.data.size_bytes if event.data else None,
                                             timeout=wait.remaining(),
                                             kind=record_kind,
+                                            shape=concurrency.record_shape(parsed_message.payload, event.data, "download"),
                                             **concurrency.class_kwargs(class_ctx),
                                         )
                                 elif (
@@ -4645,6 +4654,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                                             self, parse_tier, size_bytes,
                                             timeout=wait.remaining(), downloaded=True,
                                             current=memory_admission, kind=record_kind,
+                                            shape=concurrency.record_shape(parsed_message.payload, event.data, "parse"),
                                             **concurrency.class_kwargs(class_ctx),
                                         )
                                         parsing_admission = await concurrency.in_phase(
@@ -4844,6 +4854,12 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     step = _requeue_step(requeue_error)
                     timing.note(disposition="retry", reason=step)
                     log_failure(self.logger, f"index.{step}", requeue_error, level=logging.WARNING, include_error_text=False)
+            return False
+        except concurrency.RecordNeedsMoreMemory as e:
+            # No retry could fit it: the record ends with the reason (its size and the limit), not a bare error name.
+            timing.note(reason="needs_more_memory", exc=e)
+            outcome = "failed"
+            await give_up(str(e), 1, user_reason=e.refusal.reason())
             return False
         except Exception as e:
             if acked:

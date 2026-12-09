@@ -98,6 +98,20 @@ export const scheduleToolOf = (approval: Pick<PendingApproval, 'toolName'>): Sch
 
 export const isScheduleCreate = (approval: Pick<PendingApproval, 'toolName'>): boolean => scheduleToolOf(approval) === 'create';
 
+/**
+ * `pipeshub@memory/forget_memory` (ADR-MEM-04), by its tool id or its model name. Matched whole, as the schedule
+ * tools are: another server's `forget_memory`-like tool never gets PipesHub's forget card.
+ */
+const FORGET_MEMORY_TOOLS: ReadonlySet<string> = new Set([
+  'pipeshub@memory/forget_memory',
+  'forget_memory',
+  'memory__forget_memory',
+]);
+
+/** Whether a harness approval is for PipesHub's own `forget_memory`. */
+export const isForgetMemory = (approval: Pick<PendingApproval, 'toolName'>): boolean =>
+  FORGET_MEMORY_TOOLS.has(approval.toolName);
+
 const SCHEDULE_VERBS: Readonly<Record<ScheduleTool, string>> = {
   create: 'interaction.verb.scheduleCreate',
   update: 'interaction.verb.scheduleUpdate',
@@ -171,6 +185,8 @@ export function interactionTitle(
   // ADR-SCH-03 D5: a change's card titles it with the schedule's name once it knows it (scheduleChangeWords).
   const scheduleTool = scheduleToolOf(approval);
   if (scheduleTool !== null) return scheduleTitle(t, scheduleTool);
+  // ADR-MEM-04 D2: the card's body shows the memory; its title is the app's words, never the tool's name.
+  if (isForgetMemory(approval)) return t('interaction.titleForgetMemory');
   // WP-63: a clone names its repository ("Clone github.com/o/r?", its size in the card's body); a push its branch.
   const repository = REPOSITORY_TITLES[bareTool(approval.toolName)];
   const where = masked(approval.reason?.destination);

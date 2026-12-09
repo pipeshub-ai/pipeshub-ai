@@ -9,7 +9,8 @@ together for ``match="all"``, are then searched with the query (the names when
 none is given) through ``execute_search``, which renders and cites them as any
 search does. A resolution header opens the result.
 
-Offered only when the deployment turns it on (``agent_loop/entity_search_tool``).
+Offered only where the request's ``KnowledgeGraphPolicy`` says so
+(``agent_loop/knowledge_graph_policy``).
 """
 
 from __future__ import annotations
@@ -21,7 +22,6 @@ from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     NAMED_ENTITIES_DISABLED_MSG,
-    _named_entities_enabled,
 )
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
     limited_scope_note,
@@ -30,6 +30,7 @@ from app.agents.actions.knowledge_graph.ops.entity_filters import (
 from app.agents.actions.knowledge_graph.ops.entity_records import LOOKUP_FAILED_MSG
 from app.agents.actions.knowledge_graph.ops.search import execute_search
 from app.agents.actions.knowledge_graph.views import _short, _trunc
+from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.agents.agent_loop.protocol.run_usage import (
     ENTITY_LINKING_SOURCE,
     llm_usage_reporter,
@@ -108,7 +109,7 @@ async def execute_search_by_entities(
 ) -> tuple[bool, str] | str | list[Part]:
     if not state:
         return False, LOOKUP_FAILED_MSG
-    if not await _named_entities_enabled(state):
+    if not knowledge_graph_policy_in(state).named_entities:
         return False, NAMED_ENTITIES_DISABLED_MSG
     parsed = parse_mentions(mentions)
     notes = list(parsed.notes)
@@ -153,7 +154,10 @@ async def execute_search_by_entities(
     shortener = get_record_id_shortener_if_enabled(state)
     together = _together_records(scope)
     remember_record_ids(state, together, names={key: scope.record_names.get(key, "") for key in together})
-    preamble = render_preamble(linking, scope, match_all=match_all, notes=notes, shortener=shortener)
+    preamble = render_preamble(
+        linking, scope, match_all=match_all, notes=notes, shortener=shortener,
+        record_query=knowledge_graph_policy_in(state).record_query,
+    )
     _log(linking, scope, started)
 
     if not scope.virtual_record_ids:
@@ -216,6 +220,13 @@ def accepted_caveats(result: LinkResult, names: dict[str, str]) -> str:
     if result.more_longer_names:
         line += " Many more readable names start with it; call again with the full name to include one."
     return line + _more_related(result)
+
+
+def _every_record_call(entity_id: str, *, record_query: bool) -> str:
+    # With the record query on, find_records is the listing tool the model is offered.
+    if record_query:
+        return f'knowledgegraph__find_records(where=[{{"entity": {{"type": "named_entity", "id": "{entity_id}"}}}}])'
+    return f'knowledgegraph__find_records_by_entity(entity_id="{entity_id}", entity_type="named_entity")'
 
 
 def unlinked_line(result: LinkResult, names: dict[str, str]) -> str:
@@ -281,10 +292,14 @@ def render_preamble(
     match_all: bool,
     notes: list[str],
     shortener: RecordIdShortener | None = None,
+    record_query: bool = False,
 ) -> str:
     counts = {name.mention: name.count_label for name in scope.per_name}
     lines = ["Entities:"]
-    lines.extend(_line(result, linking.names, counts.get(result.mention.name, "0")) for result in linking.results)
+    lines.extend(
+        _line(result, linking.names, counts.get(result.mention.name, "0"), record_query=record_query)
+        for result in linking.results
+    )
     if match_all and scope.virtual_record_ids:
         lines.append(_together_line(scope, shortener))
     if scope.note:
@@ -299,7 +314,7 @@ def render_preamble(
     return "\n".join(lines) + "\n\n"
 
 
-def _line(result: LinkResult, names: dict[str, str], count: str) -> str:
+def _line(result: LinkResult, names: dict[str, str], count: str, *, record_query: bool = False) -> str:
     mention = result.mention
     asked = f'"{_trunc(mention.name)}"' + (f" ({mention.kind_hint.value})" if mention.kind_hint else "")
     if result.status in (LinkStatus.MATCHED, LinkStatus.CHECKED):
@@ -308,10 +323,7 @@ def _line(result: LinkResult, names: dict[str, str], count: str) -> str:
         line = f"- {asked}: {entities}; {how}; mentioned in {count} readable record{'' if count == '1' else 's'}."
         line += accepted_caveats(result, names)
         # The passages below are a ranked sample; the listing names every readable record.
-        return line + " Every record: " + "; ".join(
-            f'knowledgegraph__find_records_by_entity(entity_id="{c.entity_id}", entity_type="named_entity")'
-            for c in result.accepted
-        ) + "."
+        return line + " Every record: " + "; ".join(_every_record_call(c.entity_id, record_query=record_query) for c in result.accepted) + "."
     if result.status is LinkStatus.AMBIGUOUS:
         if result.namesakes:
             line = (

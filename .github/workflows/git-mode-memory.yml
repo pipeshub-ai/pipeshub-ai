@@ -1,0 +1,60 @@
+name: git-mode memory limit
+
+# The GitHub connector's git mode fetches a pack larger than the container's memory (a Chromium-shaped repository is about
+# 1 GB of blobs). The pack's file-backed pages must be reclaimed under memory.max: the fetch completes, nothing is OOM-killed, and the
+# anonymous memory of git and its children stays under what the memory ledger priced.
+# backend/python/tests/perf/test_git_fetch_under_memory_max.py builds the repository, serves it over a loopback TLS host and runs
+# the production content fetch inside a cgroup (systemd-run --scope -p MemoryMax=300M). It needs cgroup v2 with systemd, as the
+# GitHub-hosted runner has; where it is missing the test fails here (PIPESHUB_REQUIRE_CGROUP=1) instead of skipping.
+on:
+  pull_request:
+    paths:
+      - 'backend/python/app/connectors/core/base/content_cache/**'
+      - 'backend/python/app/connectors/sources/github_teams/git_source.py'
+      - 'backend/python/app/connectors/sources/github_teams/git_sync.py'
+      - 'backend/python/harness_core/repos/**'
+      - 'backend/python/tests/perf/test_git_fetch_under_memory_max.py'
+      - 'backend/python/tests/perf/_git_fetch_worker.py'
+      - 'backend/python/tests/support/git_host.py'
+      - '.github/workflows/git-mode-memory.yml'
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: git-mode-memory-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  memory-max:
+    name: Fetch a pack larger than memory.max
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Install the Python dependencies
+        working-directory: backend/python
+        run: requirements/install.sh dev --project . --editable
+
+      - name: The test, in a cgroup with memory.max at 300 MB (pack of about 1.1 GB)
+        working-directory: backend/python
+        env:
+          PIPESHUB_REQUIRE_CGROUP: '1'
+          PIPESHUB_TG58_PACK_MB: '1100'
+          PIPESHUB_TG58_MEMORY_MAX_MB: '300'
+        run: |
+          # as root, so systemd-run makes the scope in the system manager; the interpreter and its packages are the job's
+          sudo -E env "PATH=$PATH" "PYTHONPATH=$PWD" python -m pytest tests/perf/test_git_fetch_under_memory_max.py \
+            -p no:cacheprovider --timeout=1800 -v -rs -m slow

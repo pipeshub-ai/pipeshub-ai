@@ -1,0 +1,440 @@
+"""The sweeper (g, i), the delete marks, the owed-ledger sweep and the RSS ledger."""
+
+from __future__ import annotations
+
+import contextlib
+import errno
+import os
+import shutil
+import signal
+import subprocess
+import threading
+from dataclasses import replace
+from typing import TYPE_CHECKING
+
+import pytest
+
+from app.connectors.core.base.content_cache import layout
+from app.connectors.core.base.content_cache.lifecycle import claim, claim_reader
+from app.connectors.core.base.content_cache.owner import (
+    HeartbeatWatcher,
+    OwnerFile,
+    index_owner_file,
+    new_owner,
+    reader_owner_file,
+    write_owner,
+)
+from app.connectors.core.base.content_cache.rss_ledger import (
+    RssLedger,
+    RssModel,
+    fit_rss_model,
+    rss_anon_of,
+)
+from app.connectors.core.base.content_cache.sweeper import (
+    OWED_ROOT,
+    STALE_TOMBSTONE_GRACE_S,
+    Sweeper,
+)
+from app.connectors.core.base.content_cache.tombstone import Tombstones
+from app.connectors.core.base.content_cache.types import RepoKey
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Iterator
+    from pathlib import Path
+
+KEY = RepoKey("o1", "c1", "r1")
+NOW = 2_000_000_000.0
+
+
+def _status(table: dict[tuple[str, str], str | None | Exception]) -> Callable[[str, str], Awaitable[str | None]]:
+    async def read(org: str, connector: str) -> str | None:
+        value = table.get((org, connector))
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    return read
+
+
+def _old(path: Path) -> None:
+    os.utime(path, (NOW - 10_000, NOW - 10_000))
+
+
+def _dead_pid() -> int:
+    proc = subprocess.Popen(["true"])
+    proc.wait()
+    return proc.pid
+
+
+def _version(cache: Path, name: str) -> Path:
+    path = layout.listing_version(cache, KEY, name)
+    path.mkdir(parents=True)
+    (path / "HEAD").write_text("ref")
+    _old(path)
+    return path
+
+
+def _point_at(cache: Path, name: str) -> None:
+    layout.listing_pointer(cache, KEY).write_text(name)
+
+
+@pytest.fixture
+def reaper() -> Iterator[list[int]]:
+    pids: list[int] = []
+    yield pids
+    for pid in pids:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pid, signal.SIGKILL)
+
+
+async def test_a_gone_or_deleting_connector_dir_is_removed_and_a_live_one_is_not(tmp_path: Path) -> None:
+    for connector in ("gone", "deleting", "live"):
+        (layout.connector_dir(tmp_path, "o1", connector) / "r1" / "content.git").mkdir(parents=True)
+    report = await Sweeper(tmp_path).run_once(
+        NOW, _status({("o1", "deleting"): "DELETING", ("o1", "live"): "ACTIVE"})
+    )
+    assert not layout.connector_dir(tmp_path, "o1", "gone").exists()
+    assert not layout.connector_dir(tmp_path, "o1", "deleting").exists()
+    assert (layout.connector_dir(tmp_path, "o1", "live") / "r1" / "content.git").is_dir()
+    assert len(report.removed) == 2
+
+
+async def test_an_unreadable_graph_removes_nothing(tmp_path: Path) -> None:
+    (layout.connector_dir(tmp_path, "o1", "c1") / "r1").mkdir(parents=True)
+    report = await Sweeper(tmp_path).run_once(NOW, _status({("o1", "c1"): RuntimeError("down")}))
+    assert layout.connector_dir(tmp_path, "o1", "c1").exists()
+    assert report.skipped_unknown == 1 and not report.removed
+
+
+async def test_a_deleted_connector_with_a_live_owner_waits_for_its_watchdog(tmp_path: Path) -> None:
+    stage = layout.staging_dir(tmp_path, KEY, "u1")
+    stage.mkdir(parents=True)
+    claim(stage)  # this process: alive
+    report = await Sweeper(tmp_path).run_once(NOW, _status({}))
+    assert stage.exists() and report.retry_later == 1
+    layout.owner_file(stage).unlink()
+    await Sweeper(tmp_path).run_once(NOW, _status({}))
+    assert not layout.connector_dir(tmp_path, "o1", "c1").exists()
+
+
+async def test_old_listing_versions_go_only_when_unreferenced_and_unread(tmp_path: Path) -> None:
+    v1, v2, v3, v4 = (_version(tmp_path, n) for n in ("1", "2", "3", "4"))
+    _point_at(tmp_path, "2")
+    claim_reader(v3)  # a live reader (this process) still copies v3
+    dead = replace(new_owner(), pid=_dead_pid(), start_ticks=1)
+    write_owner(reader_owner_file(v4, dead.pid), dead)  # a reader that died
+    report = await Sweeper(tmp_path).run_once(NOW, _status({("o1", "c1"): "ACTIVE"}))
+    assert not v1.exists() and not v4.exists()
+    assert v2.exists() and v3.exists()
+    assert layout.listing_pointer(tmp_path, KEY).read_text() == "2"
+    assert len(report.removed) == 2
+
+
+async def test_every_reader_file_is_honoured_not_just_the_last(tmp_path: Path) -> None:
+    v1 = _version(tmp_path, "1")
+    _version(tmp_path, "2")
+    _point_at(tmp_path, "2")
+    dead = replace(new_owner(), pid=_dead_pid(), start_ticks=1)
+    write_owner(reader_owner_file(v1, dead.pid), dead)
+    claim_reader(v1)
+    await Sweeper(tmp_path).run_once(NOW, _status({("o1", "c1"): "ACTIVE"}))
+    assert v1.exists(), "one dead reader file must not hide the live one"
+
+
+async def test_a_crash_between_the_pointer_swap_and_the_removal_is_cleaned_up(tmp_path: Path) -> None:
+    old, new = _version(tmp_path, "old"), _version(tmp_path, "new")
+    _point_at(tmp_path, "new")
+    tmp_pointer = layout.listing_dir(tmp_path, KEY) / "listing.current.abc.tmp"
+    tmp_pointer.write_text("x")
+    _old(tmp_pointer)
+    await Sweeper(tmp_path).run_once(NOW, _status({("o1", "c1"): "ACTIVE"}))
+    assert not old.exists() and new.exists() and not tmp_pointer.exists()
+
+
+async def test_an_unmarked_young_dir_is_left_to_its_creator(tmp_path: Path) -> None:
+    young = layout.staging_dir(tmp_path, KEY, "u1")
+    young.mkdir(parents=True)
+    os.utime(young, (NOW - 1, NOW - 1))
+    await Sweeper(tmp_path).run_once(NOW, _status({("o1", "c1"): "ACTIVE"}))
+    assert young.exists()
+    _old(young)
+    await Sweeper(tmp_path).run_once(NOW, _status({("o1", "c1"): "ACTIVE"}))
+    assert not young.exists()
+
+
+async def test_orphan_staging_of_a_dead_owner_is_removed_and_its_group_killed(tmp_path: Path, reaper: list[int]) -> None:
+    stage = layout.staging_dir(tmp_path, KEY, "u1")
+    stage.mkdir(parents=True)
+    proc = subprocess.Popen(["sleep", "600"], start_new_session=True)
+    reaper.append(proc.pid)
+    from app.connectors.core.base.content_cache.owner import start_ticks_of
+
+    owner = replace(new_owner(pgid=proc.pid), pid=_dead_pid(), start_ticks=1, group_start_ticks=start_ticks_of(proc.pid) or 0)
+    write_owner(layout.owner_file(stage), owner)
+    report = await Sweeper(tmp_path).run_once(NOW, _status({("o1", "c1"): "ACTIVE"}))
+    assert not stage.exists() and report.killed_groups == 1
+    assert proc.wait(timeout=5) == -signal.SIGKILL
+
+
+async def test_a_recycled_group_pid_is_not_killed_but_the_dir_goes(tmp_path: Path, reaper: list[int]) -> None:
+    stage = layout.staging_dir(tmp_path, KEY, "u1")
+    stage.mkdir(parents=True)
+    proc = subprocess.Popen(["sleep", "600"], start_new_session=True)
+    reaper.append(proc.pid)
+    owner = replace(new_owner(pgid=proc.pid), pid=_dead_pid(), start_ticks=1, group_start_ticks=1)
+    write_owner(layout.owner_file(stage), owner)
+    report = await Sweeper(tmp_path).run_once(NOW, _status({("o1", "c1"): "ACTIVE"}))
+    assert not stage.exists() and report.killed_groups == 0
+    assert proc.poll() is None
+
+
+async def test_a_dir_of_another_host_goes_when_its_counter_stops(tmp_path: Path) -> None:
+    stage = layout.staging_dir(tmp_path, KEY, "u1")
+    stage.mkdir(parents=True)
+    write_owner(layout.owner_file(stage), OwnerFile(7, 7, 9, "boot", "another-host", heartbeat=5, tick_s=1.0))
+    clock = [0.0]
+    sweeper = Sweeper(tmp_path, watcher=HeartbeatWatcher(lambda: clock[0]))
+    status = _status({("o1", "c1"): "ACTIVE"})
+    await sweeper.run_once(NOW, status)
+    assert stage.exists()
+    clock[0] = 3.9
+    await sweeper.run_once(NOW, status)
+    assert stage.exists()
+    write_owner(layout.owner_file(stage), OwnerFile(7, 7, 9, "boot", "another-host", heartbeat=6, tick_s=1.0))
+    clock[0] = 8.0
+    await sweeper.run_once(NOW, status)
+    assert stage.exists(), "the counter advanced, so the owner is alive"
+    clock[0] = 12.1
+    await sweeper.run_once(NOW, status)
+    assert not stage.exists()
+
+
+async def test_ebusy_on_removal_is_a_retry_not_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (layout.connector_dir(tmp_path, "o1", "gone") / "r1").mkdir(parents=True)
+
+    def busy(path: object, *a: object, **k: object) -> None:
+        raise OSError(errno.EBUSY, "device busy")
+
+    monkeypatch.setattr(shutil, "rmtree", busy)
+    report = await Sweeper(tmp_path).run_once(NOW, _status({}))
+    assert report.retry_later == 1 and not report.removed
+    monkeypatch.undo()
+    await Sweeper(tmp_path).run_once(NOW, _status({}))
+    assert not layout.connector_dir(tmp_path, "o1", "gone").exists()
+
+
+async def test_orphan_repo_index_files(tmp_path: Path) -> None:
+    cache, scratch = tmp_path / "cache", tmp_path / "scratch"
+    scratch.mkdir()
+    mine, dead, unmarked_old, unmarked_young = (scratch / f"index.{n}.sqlite" for n in ("a", "b", "c", "d"))
+    for f in (mine, dead, unmarked_old, unmarked_young):
+        f.write_text("x")
+    write_owner(index_owner_file(mine), new_owner())
+    write_owner(index_owner_file(dead), replace(new_owner(), pid=_dead_pid(), start_ticks=1))
+    _old(unmarked_old)
+    os.utime(unmarked_young, (NOW - 1, NOW - 1))
+    await Sweeper(cache, scratch=scratch).run_once(NOW, _status({}))
+    assert mine.exists() and unmarked_young.exists()
+    assert not dead.exists() and not index_owner_file(dead).exists() and not unmarked_old.exists()
+
+
+# ---- tombstones ----
+
+
+def test_tombstone_write_exists_clear_and_bad_ids(tmp_path: Path) -> None:
+    tomb = Tombstones(tmp_path)
+    assert not tomb.exists("o1", "c1")
+    assert tomb.write("o1", "c1") and tomb.exists("o1", "c1")
+    assert tomb.listed() == [("o1", "c1")]
+    assert tomb.write("../x", "c1") is False and tomb.exists("..", "c1") is False  # never joined as given
+    assert not (tmp_path.parent / "x").exists()
+
+
+async def test_clear_delete_marks_is_the_revert_seam(tmp_path: Path) -> None:
+    tomb = Tombstones(tmp_path)
+    tomb.write("o1", "c1")
+    await tomb.clear_delete_marks("o1", "c1")
+    assert not tomb.exists("o1", "c1")
+    await tomb.clear_delete_marks("o1", "c1")  # missing: nothing raised
+    await tomb.clear_delete_marks("../bad", "c1")
+
+
+async def test_tombstones_are_swept_only_when_stale_and_the_connector_lives(tmp_path: Path) -> None:
+    tomb = Tombstones(tmp_path)
+    for c in ("live_old", "live_new", "deleting", "unknown"):
+        tomb.write("o1", c)
+    for c in ("live_old", "deleting", "unknown"):
+        _old(layout.tombstone(tmp_path, "o1", c))
+    os.utime(layout.tombstone(tmp_path, "o1", "live_new"), (NOW - 1, NOW - 1))
+    status = _status({("o1", "live_old"): "ACTIVE", ("o1", "live_new"): "ACTIVE", ("o1", "deleting"): "DELETING",
+                      ("o1", "unknown"): RuntimeError("down")})  # fmt: skip
+    report = await Sweeper(tmp_path).run_once(NOW, status)
+    assert report.tombstones_removed == 1
+    assert sorted(c for _, c in tomb.listed()) == ["deleting", "live_new", "unknown"]
+    assert STALE_TOMBSTONE_GRACE_S > 0
+
+
+# ---- owed ledger of gone connectors ----
+
+
+class _KV:
+    def __init__(self, keys: list[str]) -> None:
+        self.keys = set(keys)
+        self.deleted: list[str] = []
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        return sorted(k for k in self.keys if k.startswith(directory))
+
+    async def delete_config(self, key: str) -> bool:
+        self.keys.discard(key)
+        self.deleted.append(key)
+        return True
+
+
+def _owed(account: str, org: str, connector: str, repo: str) -> str:
+    return f"{OWED_ROOT}/{account}/{org}/{connector}/{repo}"
+
+
+async def test_owed_keys_of_gone_connectors_go_and_live_ones_never(tmp_path: Path) -> None:
+    kv = _KV([_owed("acct", "o1", "gone", "r1"), _owed("acct", "o1", "gone", "r2"), _owed("b", "o1", "live", "r1"),
+              _owed("acct", "o1", "deleting", "r1"), _owed("acct", "o1", "unknown", "r1"), f"{OWED_ROOT}/malformed"])  # fmt: skip
+    status = _status({("o1", "live"): "ACTIVE", ("o1", "deleting"): "DELETING", ("o1", "unknown"): RuntimeError("down")})
+    report = await Sweeper(tmp_path, owed=kv).run_once(NOW, status)
+    assert report.owed_keys_removed == 2
+    assert sorted(kv.deleted) == [_owed("acct", "o1", "gone", "r1"), _owed("acct", "o1", "gone", "r2")]
+    assert _owed("b", "o1", "live", "r1") in kv.keys and _owed("acct", "o1", "unknown", "r1") in kv.keys
+
+
+async def test_owed_sweep_with_an_unreadable_store_deletes_nothing(tmp_path: Path) -> None:
+    class Broken(_KV):
+        async def list_keys_in_directory(self, directory: str) -> list[str]:
+            raise RuntimeError("kv down")
+
+    kv = Broken([_owed("a", "o1", "gone", "r1")])
+    report = await Sweeper(tmp_path, owed=kv).run_once(NOW, _status({}))
+    assert report.owed_keys_removed == 0 and kv.deleted == []
+
+
+# ---- RSS ledger ----
+
+
+def test_admission_respects_available_and_release(tmp_path: Path) -> None:
+    ledger = RssLedger(tmp_path / "rss-ledger")
+    a = ledger.admit(400, available=1000, reserve=100)
+    assert a is not None
+    assert ledger.admit(600, available=1000, reserve=100) is None  # 1000 - 400 < 600 + 100
+    assert ledger.admit(300, available=1000, reserve=100) is not None
+    assert ledger.committed() == 700
+    ledger.release(a)
+    assert ledger.committed() == 300
+
+
+def test_dead_and_recycled_pids_are_reaped(tmp_path: Path) -> None:
+    path = tmp_path / "rss-ledger"
+    ledger = RssLedger(path)
+    mine = os.getpid()
+    import json
+
+    from app.connectors.core.base.content_cache.owner import start_ticks_of
+
+    path.write_text(json.dumps([[_dead_pid(), 5, "t1", 900], [mine, 1, "t2", 900], [mine, start_ticks_of(mine), "t3", 50]]))
+    assert ledger.reap() == 2
+    assert ledger.committed() == 50
+    assert ledger.admit(900, available=1000) is not None  # the dead rows no longer hold memory
+
+
+def test_concurrent_admissions_never_over_commit(tmp_path: Path) -> None:
+    ledger = RssLedger(tmp_path / "rss-ledger")
+    tickets: list[str | None] = []
+    errors: list[BaseException] = []
+    barrier = threading.Barrier(16)
+
+    def go() -> None:
+        try:
+            barrier.wait()
+            tickets.append(RssLedger(ledger.path).admit(100, available=500))
+        except BaseException as exc:  # a worker that raised is a failure of the test, not a missing ticket
+            errors.append(exc)
+
+    threads = [threading.Thread(target=go) for _ in range(16)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert not errors and len(tickets) == 16, f"workers raised or did not return: {errors}"
+    assert sum(t is not None for t in tickets) == 5 and ledger.committed() == 500
+
+
+def test_the_rss_model_is_fitted_and_never_prices_below_its_fallback_on_bad_data() -> None:
+    truth = RssModel(50e6, 2000.0, 1.5)
+    samples = [(o, lg, int(truth.expected(o, lg))) for o, lg in [(100, 1e6), (5000, 2e6), (900, 9e6), (20000, 1e6), (300, 5e6), (7000, 8e6)]]
+    fit = fit_rss_model(samples, RssModel(1, 1, 1))
+    assert fit.expected(3000, 4_000_000) == pytest.approx(truth.expected(3000, 4_000_000), rel=0.01)
+    fallback = RssModel(10, 10, 10)
+    assert fit_rss_model(samples[:3], fallback) is fallback
+    assert fit_rss_model([(1, 1, 5)] * 6, fallback).expected(1, 1) >= 0
+    assert rss_anon_of(os.getpid()) > 0 and rss_anon_of(_dead_pid()) == 0
+
+
+def test_an_index_whose_removal_is_busy_keeps_its_owner_file_and_an_orphan_owner_file_is_swept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review thread: if unlinking the index returns EBUSY the owner file stays (it is the only record of who owned it, so the next
+    pass still judges it); an owner file whose index is gone is removed once old enough."""
+    import errno
+    import json
+    import os
+    from pathlib import Path
+
+    from app.connectors.core.base.content_cache import sweeper as module
+    from app.connectors.core.base.content_cache.owner import index_owner_file
+    from app.connectors.core.base.content_cache.sweeper import SweepReport
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    busy = scratch / "index.busy.sqlite"
+    busy.write_bytes(b"")
+    index_owner_file(busy).write_text(json.dumps({}))
+    sweeper = Sweeper(tmp_path / "cache", scratch=scratch)
+    report = SweepReport()
+    monkeypatch.setattr(module, "read_owner", lambda _p: None)  # no owner record: judged by age
+    old = 10**9
+    os.utime(busy, (old, old))
+    real_unlink = Path.unlink
+
+    def busy_unlink(self: Path, *a: object, **k: object) -> None:
+        if self == busy:
+            raise OSError(errno.EBUSY, "busy")
+        real_unlink(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", busy_unlink)
+    sweeper._sweep_indexes(scratch, 10**10, report)
+    assert busy.exists() and index_owner_file(busy).exists(), "the owner file went while its index stayed"
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    orphan = scratch / "index.orphan.sqlite"
+    index_owner_file(orphan).write_text("{}")
+    os.utime(index_owner_file(orphan), (old, old))
+    sweeper._sweep_indexes(scratch, 10**10, SweepReport())
+    assert not index_owner_file(orphan).exists() and not busy.exists()
+
+
+def test_a_listing_whose_pointer_cannot_be_read_loses_no_version(tmp_path: Path) -> None:
+    """Review thread: a pointer that exists but is unreadable (EIO, or bytes that are not UTF-8) must not make the sweeper judge
+    every version unreferenced."""
+    from app.connectors.core.base.content_cache import layout
+    from app.connectors.core.base.content_cache.sweeper import SweepReport
+
+    listing = tmp_path / "listing"
+    (listing / "v.old").mkdir(parents=True)
+    (listing / layout.LISTING_POINTER).write_bytes(b"\xff\xfe\xfd")
+    Sweeper(tmp_path)._sweep_listing(listing, 10**12, SweepReport())
+    assert (listing / "v.old").exists()
+
+
+async def test_a_connector_delete_on_a_host_with_no_cache_writes_no_mark_and_raises_nothing(tmp_path: Path) -> None:
+    """Every connector delete asks for a mark; where no cache exists (git mode never ran, or a read-only home) there is nothing to
+    stop and no warning to log; where it exists the mark is written."""
+    from app.connectors.core.base.content_cache.tombstone import Tombstones
+
+    marks = Tombstones(tmp_path / "cache")
+    await marks.write_delete_marks("o1", "c1")
+    assert not (tmp_path / "cache").exists(), "a delete created a cache directory"
+    (tmp_path / "cache").mkdir()
+    await marks.write_delete_marks("o1", "c1")
+    assert marks.exists("o1", "c1")

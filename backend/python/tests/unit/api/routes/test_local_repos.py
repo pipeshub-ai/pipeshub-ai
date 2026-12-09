@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from app.api.routes import local_repos
 from app.connectors.sources.local_repo import store
 from app.core.org_context import OrgContext, set_request_context
+from app.services.graph_db.conditions import NOT_TRUE, Cond
 
 KEY = "repo-key-0001"
 
@@ -47,7 +48,8 @@ def world(tmp_path, monkeypatch):
 
     stats = {"data": {"stats": {"total": 0, "indexingStatus": {}}}}
     graph = SimpleNamespace(get_connector_stats=AsyncMock(side_effect=lambda org, cid: stats),
-                            get_document=AsyncMock(side_effect=lambda cid, coll, **kw: registry.instances.get(cid)))
+                            get_document=AsyncMock(side_effect=lambda cid, coll, **kw: registry.instances.get(cid)),
+                            get_documents_paginated=AsyncMock(return_value=[]))
     submitted = []
     dispatcher = SimpleNamespace(submit=AsyncMock(side_effect=lambda spec: submitted.append(spec)), is_running=AsyncMock(return_value=False))
     monkeypatch.setattr(local_repos, "create_connector_instance", fake_create)
@@ -190,10 +192,48 @@ def test_one_failed_file_does_not_fail_the_repository_but_is_never_called_ready(
     assert st["state"] == "partial" and st["indexing"]["failed"] == 1
     assert "1 file" in st["note"]
     world.stats["data"]["stats"] = {"total": 4, "indexingStatus": {"COMPLETED": 4}}
-    assert world.c.get(f"/api/v1/local-repos/{KEY}").json()["state"] == "ready"
+    world.graph.get_documents_paginated.reset_mock()
+    st = world.c.get(f"/api/v1/local-repos/{KEY}").json()
+    assert st["state"] == "ready" and "failedFiles" not in st
+    world.graph.get_documents_paginated.assert_not_awaited()  # nothing failed: no read
     world.stats["data"]["stats"] = {"total": 4, "indexingStatus": {"COMPLETED": 3, "FAILED": 1}}
     world.stats["data"]["stats"] = {"total": 2, "indexingStatus": {"FAILED": 2}}
     assert world.c.get(f"/api/v1/local-repos/{KEY}").json()["state"] == "failed"
+
+
+def test_a_partial_repository_names_its_failed_files_with_their_stored_reasons(world) -> None:
+    world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    c = world.c.post(f"/api/v1/local-repos/{KEY}/commit").json()
+    world.registry.instances["c1"].update(lastSyncStartedAtTimestamp=c["lastCommitAt"] + 1, lastSyncFinishedAtTimestamp=c["lastCommitAt"] + 2, lastSyncOutcome="succeeded")
+    world.stats["data"]["stats"] = {"total": 4, "indexingStatus": {"COMPLETED": 2, "FAILED": 2}}
+    world.graph.get_documents_paginated.return_value = [
+        {"externalRecordId": "img/broken.png", "reason": "The file could not be read."},
+        {"externalRecordId": "doc.pdf", "reason": None},
+        {"externalRecordId": "a%25b.py", "reason": None}]
+    st = world.c.get(f"/api/v1/local-repos/{KEY}").json()
+    assert st["state"] == "partial"
+    # Paths as pushed: the stored id's safe_name encoding is undone (a%25b.py is the file a%b.py).
+    assert st["failedFiles"] == [{"path": "img/broken.png", "reason": "The file could not be read."}, {"path": "doc.pdf", "reason": None},
+                                 {"path": "a%b.py", "reason": None}]
+    args, kwargs = world.graph.get_documents_paginated.await_args
+    assert args == ("records",) and kwargs["raise_on_error"] is True and kwargs["limit"] == local_repos.FAILED_FILES_SHOWN
+    assert kwargs["filters"] == {"orgId": "org1", "connectorId": "c1", "indexingStatus": "FAILED"}
+    assert kwargs["conditions"] == [Cond("isDeleted", NOT_TRUE)]  # a soft-deleted failure is not in indexing.failed either
+    # The list and a push's answer are polled: they keep the count and leave the read to this GET.
+    world.graph.get_documents_paginated.reset_mock()
+    listed = world.c.get("/api/v1/local-repos").json()
+    assert world.graph.get_documents_paginated.await_count == 0
+    assert all("failedFiles" not in r for r in listed.get("repos", listed.get("items", [])))
+
+
+def test_failed_files_that_cannot_be_read_are_a_503_never_an_empty_list(world) -> None:
+    world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    c = world.c.post(f"/api/v1/local-repos/{KEY}/commit").json()
+    world.registry.instances["c1"].update(lastSyncStartedAtTimestamp=c["lastCommitAt"] + 1, lastSyncFinishedAtTimestamp=c["lastCommitAt"] + 2, lastSyncOutcome="succeeded")
+    world.stats["data"]["stats"] = {"total": 4, "indexingStatus": {"COMPLETED": 3, "FAILED": 1}}
+    world.graph.get_documents_paginated.side_effect = RuntimeError("bolt://db-host:7687 MATCH (r:Record) secret")
+    r = world.c.get(f"/api/v1/local-repos/{KEY}")
+    assert r.status_code == 503 and "db-host" not in r.text
 
 
 @pytest.mark.parametrize("name", ["<img src=x onerror=alert(1)>", "a>b", "<script>"])
@@ -496,6 +536,26 @@ def test_the_org_is_the_one_bound_for_the_request_not_a_claim_in_the_user_dict_a
     assert r.status_code == 201
     assert store.Repo("org1", "u1", KEY).exists() and not store.Repo("evil-org", "u1", KEY).exists()  # the bound org decided where it went
     assert world.c.get("/api/v1/local-repos", headers={"x-test-unbound": "1"}).status_code == 401
+
+
+def test_gitignored_files_are_counted_as_left_out_and_never_awaited(world) -> None:
+    from tests.unit.connectors.sources.local_folder.harness import FilterCollection, mod
+    from tests.unit.connectors.sources.local_repo.test_connector import connector
+
+    world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    # tracked files the repository's own .gitignore matches (it can match itself): pushed, never indexed
+    put_files(world, **{".gitignore": ".gitignore\n*.local\n", "a.local": "x\n"})
+    commit = world.c.post(f"/api/v1/local-repos/{KEY}/commit").json()
+    sync, records = connector(key=KEY)
+    records.org_id = "org1"
+    with patch.object(mod, "load_connector_filters", AsyncMock(return_value=(FilterCollection(), FilterCollection()))):
+        asyncio.run(sync.run_sync())
+    assert records.records == {}
+    world.registry.instances["c1"].update(lastSyncStartedAtTimestamp=commit["lastCommitAt"] + 1, lastSyncFinishedAtTimestamp=commit["lastCommitAt"] + 2, lastSyncOutcome="succeeded")
+    world.stats["data"]["stats"] = {"total": 0, "indexingStatus": {}}
+    status = world.c.get(f"/api/v1/local-repos/{KEY}").json()
+    # not "indexing" for records that will never exist, and the files are counted by reason
+    assert status["state"] == "ready" and status["indexing"]["excluded"] == {"gitignore": 2}
 
 
 def test_a_repository_that_holds_only_credential_files_is_ready_and_counts_them_as_left_out(world):

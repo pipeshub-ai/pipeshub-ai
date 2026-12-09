@@ -7,7 +7,7 @@ import type { TFunction } from 'i18next';
 import { create } from 'zustand';
 import { downloadPreviewFile } from '@/app/components/file-preview/utils';
 import { ChatApi, statusOf } from './api';
-import { useBuiltinResults, useWorkspaceHeads, type BuiltinResult, type WorkspaceSession } from './builtin-results';
+import { failedResult, useBuiltinResults, useWorkspaceHeads, type BuiltinResult, type WorkspaceSession } from './builtin-results';
 import { engineName } from '@/app/(main)/workspace/ai-accounts/access-copy';
 import { useActivityPanelStore } from './components/activity-panel/activity-panel-store';
 import { followDurableRunInSlot } from './streaming';
@@ -20,6 +20,7 @@ import {
   type SandboxCommandRequest,
   type SessionSandboxView,
 } from './types';
+import { failureReason } from './utils/failure-reason';
 import { safeFileStem } from './utils/file-name';
 
 /** Text `/open` shows inline; a longer file is cut with a note (SLASH3 §3.2). */
@@ -50,8 +51,8 @@ async function inRow(row: SandboxRow, work: () => Promise<BuiltinResult>): Promi
   let result: BuiltinResult;
   try {
     result = await work();
-  } catch {
-    result = { kind: 'failed' };
+  } catch (error) {
+    result = failedResult(error);
   }
   settle(row.rowKey, id, result);
 }
@@ -162,8 +163,8 @@ export async function endKeptSandbox(rowKey: string, rowId: string, confirmed: b
   try {
     await ChatApi.endKeptSandbox(result.session);
     set('ended');
-  } catch {
-    set('failed');
+  } catch (error) {
+    useBuiltinResults.getState().update(rowKey, rowId, { ...result, kept: 'failed', keptReason: failureReason(error) });
   }
 }
 
@@ -399,7 +400,10 @@ export function uploadRefusalKey(refused: string): string {
 
 const UPLOAD_FAILED = 'slashCommands.result.upload.failed';
 /** An upload that failed for no reason the API named: said as an upload, not as a read ("Could not load this"). */
-const uploadFailed = (): BuiltinResult => ({ kind: 'uploadRefused', key: UPLOAD_FAILED });
+const uploadFailed = (error: unknown): BuiltinResult => {
+  const reason = failureReason(error);
+  return reason ? { kind: 'uploadRefused', key: UPLOAD_FAILED, reason } : { kind: 'uploadRefused', key: UPLOAD_FAILED };
+};
 
 /**
  * `/upload [folder]` once files are picked: files that would replace ones in the workspace ask first (SD6);
@@ -421,8 +425,8 @@ export async function uploadFiles(
         return { kind: 'uploadConfirm', files, folder, replaced, baseRevision: head.revision, session };
       }
       return await send(session, files, folder, head.revision, false);
-    } catch {
-      return uploadFailed();
+    } catch (error) {
+      return uploadFailed(error);
     }
   });
 }
@@ -457,8 +461,8 @@ export async function confirmUpload(rowKey: string, rowId: string): Promise<void
   let result: BuiltinResult;
   try {
     result = await send(session, files, folder, baseRevision, true);
-  } catch {
-    result = uploadFailed();
+  } catch (error) {
+    result = uploadFailed(error);
   }
   settle(rowKey, rowId, result);
 }
@@ -533,6 +537,7 @@ export async function chooseEngine(
       current,
       myDefault: myDefaultEngine(view),
       running,
+      setupPending: view.setup?.ready === false,
     };
     const typed = name.trim();
     if (!typed) return picker;
@@ -554,11 +559,11 @@ async function saveEngine(result: Extract<BuiltinResult, { kind: 'engine' }>, en
     // Held, not saved: no chat exists yet. The first message names it, and the server checks and saves it then.
     const agentId = result.newChatAgent ?? null;
     useChatStore.getState().setPendingCodingEngine(engine === null ? null : { agentId, engine });
-    return { ...result, current: engine, saved: true, refused: undefined, unknown: undefined, makeDefault: undefined, busy: false };
+    return { ...result, current: engine, saved: true, refused: undefined, unknown: undefined, refusedReason: undefined, makeDefault: undefined, defaultReason: undefined, busy: false };
   }
   const answer = await ChatApi.setSessionCodingEngine(result.session, engine);
-  if ('refused' in answer) return { ...result, refused: answer.refused, unknown: undefined, busy: false };
-  return { ...result, current: answer.engine, saved: true, refused: undefined, unknown: undefined, makeDefault: undefined, busy: false };
+  if ('refused' in answer) return { ...result, refused: answer.refused, unknown: undefined, refusedReason: undefined, busy: false };
+  return { ...result, current: answer.engine, saved: true, refused: undefined, unknown: undefined, refusedReason: undefined, makeDefault: undefined, defaultReason: undefined, busy: false };
 }
 
 /**
@@ -575,10 +580,14 @@ export async function makeEngineMyDefault(rowKey: string, rowId: string): Promis
     const { ModelAccountsApi } = await import('@/app/(main)/workspace/ai-accounts/api');
     const view = await ModelAccountsApi.putCodingEngine(choice);
     const now = latest();
-    if (now?.kind === 'engine') useBuiltinResults.getState().update(rowKey, rowId, { ...now, makeDefault: 'saved', myDefault: myDefaultEngine(view) });
-  } catch {
+    if (now?.kind === 'engine') {
+      useBuiltinResults.getState().update(rowKey, rowId, { ...now, makeDefault: 'saved', myDefault: myDefaultEngine(view), defaultReason: undefined });
+    }
+  } catch (error) {
     const now = latest();
-    if (now?.kind === 'engine') useBuiltinResults.getState().update(rowKey, rowId, { ...now, makeDefault: 'failed' });
+    if (now?.kind === 'engine') {
+      useBuiltinResults.getState().update(rowKey, rowId, { ...now, makeDefault: 'failed', defaultReason: failureReason(error) });
+    }
   }
 }
 
@@ -590,8 +599,8 @@ export async function pickEngine(rowKey: string, rowId: string, engine: string |
   let result: BuiltinResult;
   try {
     result = await saveEngine(row.result, engine);
-  } catch {
-    result = { ...row.result, busy: false, refused: 'failed' };
+  } catch (error) {
+    result = { ...row.result, busy: false, refused: 'failed', refusedReason: failureReason(error) };
   }
   useBuiltinResults.getState().update(rowKey, rowId, result);
 }

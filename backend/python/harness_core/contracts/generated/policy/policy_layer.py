@@ -203,6 +203,15 @@ class BudgetPolicy(BaseModel):
     active_time_s: Annotated[common.PosInt | None, Field(alias='activeTimeS')] = None
 
 
+class AiModePolicy(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    locality: Literal['any', 'local_only'] | None = None
+    built_agents: Annotated[StrictBool | None, Field(alias='builtAgents')] = None
+
+
 class ToolDisclosurePolicy(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -651,6 +660,15 @@ class RolloutPolicy(BaseModel):
     enable_named_entity_extraction: Annotated[
         StrictBool | None, Field(alias='ENABLE_NAMED_ENTITY_EXTRACTION')
     ] = None
+    knowledge_graph_tools: Annotated[
+        StrictBool | None, Field(alias='KNOWLEDGE_GRAPH_TOOLS')
+    ] = None
+    knowledge_graph_people_and_companies: Annotated[
+        StrictBool | None, Field(alias='KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES')
+    ] = None
+    knowledge_graph_record_query: Annotated[
+        StrictBool | None, Field(alias='KNOWLEDGE_GRAPH_RECORD_QUERY')
+    ] = None
     control_plane_capabilities: Annotated[
         StrictBool | None, Field(alias='CONTROL_PLANE_CAPABILITIES')
     ] = None
@@ -802,6 +820,7 @@ class PolicyLayer(BaseModel):
     ] = None
     models: ModelPolicy | None = None
     budgets: BudgetPolicy | None = None
+    ai_mode: Annotated[AiModePolicy | None, Field(alias='aiMode')] = None
     rollout: RolloutPolicy | None = None
     operator: OperatorPolicy | None = None
     memory: Annotated[

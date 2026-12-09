@@ -27,12 +27,17 @@ vi.mock('../api', () => ({
   getOnboardingStatus: () => getOnboardingStatus(),
   updateOnboardingStatus: (s: string) => updateOnboardingStatus(s),
 }));
+// A deployment without private modes: no AI mode step.
+vi.mock('@/app/(main)/workspace/ai-models/hooks/use-ai-mode', () => ({
+  useAiMode: () => ({ status: { privateModesAvailable: false }, loading: false, error: null, reload: async () => null }),
+}));
 
 vi.mock('../components', () => ({
   OnboardingHeader: () => null,
   OnboardingBrandFooter: () => null,
   OnboardingSteps: () => null,
   StepAiModel: () => null,
+  StepAiMode: () => <div data-testid="step-ai-mode" />,
   StepEmbeddingModel: () => null,
   StepStorage: () => null,
 }));
@@ -94,14 +99,37 @@ describe('OnboardingPage', () => {
     const finish = await screen.findByRole('button', { name: enterLabel });
     fireEvent.click(finish);
     await waitFor(() =>
-      expect(useToastStore.getState().toasts.map((t) => t.title)).toContain(en.onboarding.nav.finishFailed),
+      expect(useToastStore.getState().toasts.map((t) => t.title)).toContain(en.onboarding.nav.finishFailedTitle),
     );
     expect(replace).not.toHaveBeenCalledWith('/chat');
+    const shown = useToastStore.getState().toasts.find((t) => t.title === en.onboarding.nav.finishFailedTitle);
+    // Not a server failure: our own error's text is not shown, the generic line is.
+    expect(shown?.description).toBe(en.onboarding.nav.finishFailed);
     // Kept clear of the bottom-right Enter button so the admin can retry.
-    expect(useToastStore.getState().toasts.find((t) => t.title === en.onboarding.nav.finishFailed)?.placement).toBe('top');
+    expect(shown?.placement).toBe('top');
 
     fireEvent.click(await screen.findByRole('button', { name: enterLabel }));
     await waitFor(() => expect(replace).toHaveBeenCalledWith('/chat'));
     expect(updateOnboardingStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it("says why finishing failed, in the server's words, when it gave them", async () => {
+    setRole(true);
+    useOnboardingStore.setState({ completedStepIds: ['ai-model'] });
+    updateOnboardingStatus.mockRejectedValueOnce({
+      type: 'VALIDATION_ERROR',
+      statusCode: 400,
+      message: 'Set up an embedding model before finishing',
+      requestId: 'req-30',
+    });
+    render(<Theme><OnboardingPage /></Theme>);
+
+    fireEvent.click(await screen.findByRole('button', { name: enterLabel }));
+    await waitFor(() =>
+      expect(
+        useToastStore.getState().toasts.find((t) => t.title === en.onboarding.nav.finishFailedTitle)?.description,
+      ).toBe('Set up an embedding model before finishing. Reference: req-30'),
+    );
+    expect(replace).not.toHaveBeenCalledWith('/chat');
   });
 });

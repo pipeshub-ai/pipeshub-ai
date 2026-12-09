@@ -6,6 +6,8 @@ import { expect } from 'chai';
 import { Types } from 'mongoose';
 import { InMemoryConversationSeenMarks } from '../../../src/modules/agent-harness/adapters/in-memory-conversation-seen';
 import { RunListService } from '../../../src/modules/agent-harness/application/run-lists';
+import { SessionRunService } from '../../../src/modules/agent-harness/application/session-run-service';
+import type { ChatSessionRepository } from '../../../src/modules/agent-harness/ports/chat-session-repository';
 import { HarnessNotFoundError } from '../../../src/modules/agent-harness/domain/errors';
 import type { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
 import {
@@ -119,7 +121,7 @@ describe('UI-B1: run lists (ADR-UI-01 D1, D2)', () => {
         sessionJobs: async () => [],
       };
     };
-    const access = { assertAccess: async () => undefined };
+    const access = { assertReader: async () => undefined };
 
     it('UIB1-U6: a page of one more than asked says where the next starts; the last page says none', async () => {
       const runs = [3, 2, 1].map((n) => run({ runId: `run-${n}`, createdAt: n * 1_000, agentKey: 'agent-1' }));
@@ -164,7 +166,7 @@ describe('UI-B1: run lists (ADR-UI-01 D1, D2)', () => {
       const refused = new RunListService({
         runs: store([]),
         seen,
-        access: { assertAccess: async () => Promise.reject(new HarnessNotFoundError()) },
+        access: { assertReader: async () => Promise.reject(new HarnessNotFoundError()) },
         now: () => 7_000,
       });
       const scope = { orgId: 'org-1', actorId: 'user-1', sessionId: 'ses-1' };
@@ -179,6 +181,23 @@ describe('UI-B1: run lists (ADR-UI-01 D1, D2)', () => {
 
       const allowed = new RunListService({ runs: store([]), seen, access, now: () => 7_000 });
       expect(await allowed.markSeen(scope)).to.deep.equal({ seenUpTo: 7_000 });
+    });
+
+    it('UIB1-U9b: a chat that has not run on the harness yet is still its reader\'s to mark; no place in it is 404', async () => {
+      // A chat from before the harness: no stream to watch, but the owner (or a person it is shared with) has a place.
+      const placed = (scope: { actorId: string }) => (scope.actorId === 'user-1' ? { inProject: false, durable: false } : null);
+      const sessions = { findStreamAccess: async () => null, placement: async (scope: { actorId: string }) => placed(scope) };
+      const seen = new InMemoryConversationSeenMarks();
+      const service = new RunListService({
+        runs: store([]),
+        seen,
+        access: new SessionRunService({} as never, sessions as unknown as ChatSessionRepository),
+        now: () => 7_000,
+      });
+      expect(await service.markSeen({ orgId: 'org-1', actorId: 'user-1', sessionId: 'ses-1' })).to.deep.equal({ seenUpTo: 7_000 });
+      const refused = await service.markSeen({ orgId: 'org-1', actorId: 'user-2', sessionId: 'ses-1' }).catch((e: unknown) => e);
+      expect(refused).to.be.instanceOf(HarnessNotFoundError);
+      expect([...(await seen.read('org-1', 'user-2', ['ses-1']))]).to.deep.equal([]);
     });
 
     it("UIB1-U10: a chat list's states are read once per conversation, at most 200, for the caller's own org and person", async () => {

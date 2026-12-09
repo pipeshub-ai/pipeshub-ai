@@ -6,7 +6,8 @@
  *
  *  - `agentEngineSignIns` -> `harness.engine_signins` (by org and subject, `PgEngineSignIns`): the subject is the MongoDB id
  *    after `<org>:` (`u:<user>` or `org`), the record without its org and person in `doc`;
- *  - `agentMemories` -> `harness.memories` (by org and memory id), `agentSchedules` -> `harness.schedules` and
+ *  - `agentMemories` -> `harness.memories` (by org and memory id), `agentMemoryTombstones` ->
+ *    `harness.memory_tombstones` (by org and tombstone id, typed columns), `agentSchedules` -> `harness.schedules` and
  *    `agentScheduleFirings` -> `harness.schedule_firings` (by org and id, the document with its `_id` in `doc` as the PostgreSQL
  *    store writes it): the document in `doc`;
  *  - `agentScheduleCounters` -> `harness.schedule_counters` (by org and key): typed columns, the TTL date as epoch milliseconds;
@@ -53,6 +54,20 @@ export const PEOPLE_TABLES: DocTableSpec[] = [
     key: [{ col: 'memory_id', path: 'memoryId', kind: 'text' }],
     doc: { omit: [] },
     newId: orgScoped('memoryId'),
+  },
+  {
+    collection: 'agentMemoryTombstones',
+    table: 'harness.memory_tombstones',
+    orgPath: 'orgId',
+    key: [{ col: 'tombstone_id', path: 'tombstoneId', kind: 'text' }],
+    columns: [
+      { col: 'owner_id', path: 'ownerId', kind: 'text' },
+      { col: 'scope', path: 'scope', kind: 'text' },
+      { col: 'session_id', path: 'sessionId', kind: 'text', absentAs: null },
+      { col: 'buried_at', path: 'buriedAt', kind: 'int' },
+      { col: 'memory_ids', path: 'memoryIds', kind: 'texts', absentAs: [] },
+    ],
+    newId: orgScoped('tombstoneId'),
   },
   {
     collection: 'agentSchedules',

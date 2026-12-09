@@ -18,6 +18,7 @@ from app.services.messaging.config import RedisStreamsConfig, StreamMessage
 from app.services.messaging.redis_streams.consumer import RedisStreamsConsumer
 from app.utils.logger import log_record_fields
 from app.utils.structured_logging import DefaultLoggingProvider
+from tests.support.log_capture import assert_not_logged
 
 LOGGER = "test.p8.redis_consumer"
 TOPIC = "entity-events"
@@ -173,9 +174,22 @@ class TestNewReads:
         assert end["size_bytes"] == len(value)
         assert all(SEEDED not in r.getMessage() for r in caplog.records)
 
-    async def test_not_an_object_is_retried_as_before(self, caplog) -> None:
-        await _deliver(_consumer(_handler()), ("1-0", {"value": "[1, 2]"}))
-        assert _row(_one_end(caplog)) == ("failure", "retry", "unparseable", 1, logging.WARNING)
+    # A list encoded twice decodes to a list too.
+    @pytest.mark.parametrize("value", ["[1, 2]", "[]", "42", "0", "true", "false", json.dumps("[1]"), json.dumps([SEEDED])])
+    async def test_json_that_is_not_an_object_is_dead_lettered_on_the_first_delivery(self, caplog, value) -> None:
+        tracker, handler = _Tracker(), _handler()
+        c = _consumer(handler, retry_manager=tracker)
+        await _deliver(c, ("1-0", {"value": value}))
+        end = _one_end(caplog)
+        assert _row(end) == ("failure", "dead_letter", "unparseable", 1, logging.ERROR)
+        assert end["size_bytes"] == len(value) and "error_class" not in end
+        c.redis.xack.assert_awaited_once_with(TOPIC, "g", "1-0")
+        assert tracker.counts == {} and handler.calls == []
+        assert_not_logged(caplog.records, SEEDED)
+
+    async def test_no_handler_is_reported_before_the_shape_of_the_value(self, caplog) -> None:
+        await _deliver(_consumer(None, _Tracker()), ("1-0", {"value": "[1, 2]"}))
+        assert _row(_one_end(caplog)) == ("failure", "dead_letter", "no_handler", 1, logging.ERROR)
 
     async def test_rejected_envelope_shows_the_claimed_org_and_its_code(self, caplog) -> None:
         body = envelope.sign(KEY, TOPIC, {"orgId": "org_a"}, CTX, event_type="orgUpdated")

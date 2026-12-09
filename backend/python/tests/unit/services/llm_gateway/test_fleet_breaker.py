@@ -12,6 +12,7 @@ from app.services.llm_gateway.fleet_breaker import (
     TRIAL_LEASE_MS,
     TRIAL_MAX_MS,
     FleetBreaker,
+    FleetBreakerUnavailable,
 )
 from app.services.llm_gateway.fleet_redis import FleetRedis
 from tests.support.spend_world import SimClock
@@ -254,6 +255,34 @@ async def test_concurrent_admissions_grant_one_trial(fleet: FleetRedis, sim_cloc
     sim_clock.advance(BASE_COOLDOWN_MS + 1000)
     grants = await asyncio.gather(*(br.admit(PK, S, f"j{i}") for i in range(20)))
     assert sum(1 for g in grants if g.code == TRIAL) == 1
+
+
+class _TimesOut:
+    """The fleet's client, whose first ``fails`` evals time out (a worker loop stalled past the op timeout)."""
+
+    def __init__(self, client: object, fails: int) -> None:
+        self._client, self.fails, self.calls = client, fails, 0
+
+    async def eval(self, *args: object) -> object:
+        self.calls += 1
+        if self.calls <= self.fails:
+            raise TimeoutError
+        return await self._client.eval(*args)
+
+
+async def test_admit_reads_again_once_when_a_read_times_out(fleet: FleetRedis) -> None:
+    flaky = _TimesOut(fleet.client(), fails=1)
+    br = FleetBreaker(FleetRedis(lambda: flaky, fleet.namespace, clock_ms=fleet.clock_ms))
+    assert (await br.admit(PK, S, "j")).code == ALLOW
+    assert flaky.calls == 2
+
+
+async def test_admit_still_pauses_when_the_second_read_fails_too(fleet: FleetRedis) -> None:
+    flaky = _TimesOut(fleet.client(), fails=2)
+    br = FleetBreaker(FleetRedis(lambda: flaky, fleet.namespace, clock_ms=fleet.clock_ms))
+    with pytest.raises(FleetBreakerUnavailable):
+        await br.admit(PK, S, "j")
+    assert flaky.calls == 2
 
 
 # ---- the key digest -----------------------------------------------------------------------------------------

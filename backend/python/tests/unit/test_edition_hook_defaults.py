@@ -43,6 +43,21 @@ def test_configure_app_and_extra_toolsets_do_nothing() -> None:
 
 
 @pytest.mark.skipif(edition_tree_present(), reason="these hooks are another edition's in this checkout")
+def test_the_skill_store_is_the_graph_store_with_the_options_passed_through() -> None:
+    from app.agents.agent_loop.skills.graph_store import (
+        GraphSkillStore,
+        SkillVisibility,
+    )
+
+    graph, visibility = MagicMock(), SkillVisibility.everyone()
+    store = edition_services.skill_store(graph, "org-1", "user-1", visibility=visibility, allow_builtin_writes=True)
+
+    assert type(store) is GraphSkillStore
+    assert (store._graph, store._org_id, store._user_id) == (graph, "org-1", "user-1")
+    assert store._visibility is visibility and store._allow_builtin_writes is True
+
+
+@pytest.mark.skipif(edition_tree_present(), reason="these hooks are another edition's in this checkout")
 @pytest.mark.parametrize("key", ["/services/aiModels", "a" * 24 + "/services/aiModels", ""])
 def test_the_key_value_store_binds_no_org_for_any_key(key: str) -> None:
     assert edition.kv_key_binds_org(key) is False
@@ -134,3 +149,34 @@ def test_sandbox_org_share_is_the_editions_default() -> None:
     from tests.support import edition_defaults
 
     assert edition.sandbox_org_share() == edition_defaults.SANDBOX_ORG_SHARE
+
+
+def _is_set(hook: str, default: object) -> bool:
+    from app import edition_config
+
+    return getattr(edition_config, hook, default) != default
+
+
+@pytest.mark.skipif(_is_set("domain_packs", None), reason="domain_packs is set")
+def test_domain_packs_default_to_none_and_none_loads() -> None:
+    from app import edition_config
+    from app.modules.record_index.packs import load_packs
+
+    assert edition_config.domain_packs is None
+    assert load_packs().packs() == []
+
+
+RECORD_QUERY_EXTENSIONS = ("app.modules.retrieval.record_query.inside:INSIDE",)
+
+
+@pytest.mark.skipif(_is_set("record_query_extensions", RECORD_QUERY_EXTENSIONS),
+                    reason="record_query_extensions is not the default")
+def test_record_query_extensions_default_to_inside() -> None:
+    from app.modules.retrieval.record_query.extensions import registry
+
+    registry.cache_clear()
+    try:
+        assert set(registry().conditions) == {"inside"}
+        assert registry().aggregates == {}
+    finally:
+        registry.cache_clear()

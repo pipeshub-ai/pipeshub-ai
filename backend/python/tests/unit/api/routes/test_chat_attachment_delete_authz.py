@@ -3,7 +3,7 @@ the id comes from the client. It must not be a way around the rule on
 `DELETE /api/v1/records/{id}`: only a chat attachment the caller owns may go.
 """
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
@@ -11,6 +11,7 @@ from fastapi import HTTPException
 import app.edition_config  # noqa: F401  (binds the edition seams before any router loads)
 from app.api.routes.chatbot import delete_chat_attachment
 from app.config.constants.arangodb import Connectors
+from app.services.chat_attachments.abandoned import CarriedLookupError
 
 ORG_A = "org-A"
 ORG_B = "org-B"
@@ -132,7 +133,10 @@ async def test_a_request_without_org_context_is_refused() -> None:
 async def test_the_owner_removes_their_own_attachment() -> None:
     provider = _provider(ATTACHMENT, permission={"role": "OWNER"})
 
-    await delete_chat_attachment(RECORD_ID, _request(), provider, MagicMock())
+    with patch("app.api.routes.chatbot.NodeCarriedLookup", return_value=AsyncMock(return_value=set())) as lookup:
+        await delete_chat_attachment(RECORD_ID, _request(), provider, MagicMock())
+
+    assert lookup.return_value.await_args.args == (ORG_A, [RECORD_ID])
 
     provider.get_edge.assert_awaited_once()
     assert provider.get_edge.await_args.kwargs["from_id"] == "user-key-a"
@@ -150,3 +154,42 @@ async def test_an_attachment_that_is_already_gone_is_not_found() -> None:
 
     assert exc.value.status_code == 404
     _assert_untouched(provider)
+
+
+@pytest.mark.asyncio
+async def test_an_attachment_a_sent_message_carries_is_kept() -> None:
+    provider = _provider(ATTACHMENT, permission={"role": "OWNER"})
+
+    with patch("app.api.routes.chatbot.NodeCarriedLookup", return_value=AsyncMock(return_value={RECORD_ID})):
+        with pytest.raises(HTTPException) as exc:
+            await delete_chat_attachment(RECORD_ID, _request(), provider, MagicMock())
+
+    assert exc.value.status_code == 409
+    _assert_untouched(provider)
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_removed_when_node_cannot_say_whether_a_message_carries_it() -> None:
+    provider = _provider(ATTACHMENT, permission={"role": "OWNER"})
+
+    with patch(
+        "app.api.routes.chatbot.NodeCarriedLookup",
+        return_value=AsyncMock(side_effect=CarriedLookupError("status 500")),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await delete_chat_attachment(RECORD_ID, _request(), provider, MagicMock())
+
+    assert exc.value.status_code == 503
+    _assert_untouched(provider)
+
+
+@pytest.mark.asyncio
+async def test_node_is_not_asked_about_an_attachment_the_caller_does_not_own() -> None:
+    provider = _provider(ATTACHMENT, permission=None)
+
+    with patch("app.api.routes.chatbot.NodeCarriedLookup") as lookup:
+        with pytest.raises(HTTPException) as exc:
+            await delete_chat_attachment(RECORD_ID, _request(), provider, MagicMock())
+
+    assert exc.value.status_code == 404
+    lookup.assert_not_called()
