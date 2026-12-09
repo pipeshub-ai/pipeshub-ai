@@ -281,14 +281,14 @@ class TestIndexRecordSummary:
 
         vs.get_embedding_model_instance = AsyncMock(return_value=False)
         vs.delete_blocks_by_ids = AsyncMock()
-        vs._process_document_chunks = AsyncMock()
+        vs._write_and_verify = AsyncMock(return_value=set())
 
         metadata = SemanticMetadata(summary="A short document summary.")
         await vs.index_record_summary("rec-1", "vrid-1", "org-1", metadata)
 
         vs.get_embedding_model_instance.assert_awaited_once()
         vs.delete_blocks_by_ids.assert_awaited_once()
-        vs._process_document_chunks.assert_awaited_once()
+        vs._write_and_verify.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_skips_init_when_embeddings_already_set(self):
@@ -298,13 +298,41 @@ class TestIndexRecordSummary:
         vs.dense_embeddings = MagicMock()
         vs.get_embedding_model_instance = AsyncMock(return_value=False)
         vs.delete_blocks_by_ids = AsyncMock()
-        vs._process_document_chunks = AsyncMock()
+        vs._write_and_verify = AsyncMock(return_value=set())
 
         metadata = SemanticMetadata(summary="Already embedded path.")
         await vs.index_record_summary("rec-1", "vrid-1", "org-1", metadata)
 
         vs.get_embedding_model_instance.assert_not_awaited()
-        vs._process_document_chunks.assert_awaited_once()
+        vs._write_and_verify.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("summary", ["\u200b", "\u2060\ufeff \u200d", " \u200b\n"])
+    async def test_a_summary_with_nothing_to_embed_leaves_the_old_summary_point_alone(self, summary):
+        from app.models.blocks import SemanticMetadata
+
+        vs = _make_vectorstore()
+        vs.dense_embeddings = MagicMock()
+        vs.delete_blocks_by_ids = AsyncMock()
+        vs._write_and_verify = AsyncMock(return_value=set())
+
+        await vs.index_record_summary("rec-1", "vrid-1", "org-1", SemanticMetadata(summary=summary))
+
+        vs.delete_blocks_by_ids.assert_not_awaited()
+        vs._write_and_verify.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_summary_point_the_write_reports_missing_is_an_error_not_an_indexed_record(self):
+        from app.models.blocks import SemanticMetadata
+        from app.exceptions.indexing_exceptions import IndexingError
+
+        vs = _make_vectorstore()
+        vs.dense_embeddings = MagicMock()
+        vs.delete_blocks_by_ids = AsyncMock()
+        vs._write_and_verify = AsyncMock(return_value={"point-1"})
+
+        with pytest.raises(IndexingError):
+            await vs.index_record_summary("rec-1", "vrid-1", "org-1", SemanticMetadata(summary="A real summary."))
 
 
 # ===================================================================
@@ -2728,7 +2756,7 @@ class TestRecordSummaryEmbeddingInit:
         vs.dense_embeddings = None
         vs._build_record_summary_document = MagicMock(return_value={"doc": 1})
         vs._bind_membership = AsyncMock(return_value=None)
-        vs._write_and_verify = AsyncMock()
+        vs._write_and_verify = AsyncMock(return_value=set())
 
         order = []
 

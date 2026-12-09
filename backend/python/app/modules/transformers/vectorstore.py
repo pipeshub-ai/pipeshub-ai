@@ -2388,7 +2388,9 @@ class VectorStore(Transformer):
         semantic_metadata: "SemanticMetadata",
     ) -> Document | None:
         summary = (semantic_metadata.summary or "").strip()
-        if not summary:
+        # Text with nothing to embed (zero-width or other invisible format characters) is no summary: the writer would drop it,
+        # after the old summary point was already deleted.
+        if not _embeddable(summary):
             return None
         metadata: dict = {
             "virtualRecordId": virtual_record_id,
@@ -2507,7 +2509,7 @@ class VectorStore(Transformer):
             own = _PointLog()
             handle = _POINTED.set(own)
             try:
-                await self._write_and_verify([summary_doc], record_id, collection_name)
+                missing = await self._write_and_verify([summary_doc], record_id, collection_name)
             finally:
                 _POINTED.reset(handle)
                 reset_membership_context(tokens)
@@ -2516,6 +2518,12 @@ class VectorStore(Transformer):
             # The membership and the stamp were read before the embedding: what changed meanwhile is applied now, as for the other points
             await self._resync_membership_after_write(virtual_record_id, record_id)
             await self._check_for_leaks(collection_name, org_id, virtual_record_id)
+            if missing:
+                # The old summary point is already deleted: report the record as without a summary rather than as indexed.
+                raise IndexingError(
+                    f"Summary point of record {record_id} was not stored",
+                    details={"record_id": record_id},
+                )
         self.logger.debug("Indexed record summary for record %s", record_id)
 
     async def _collection_with_model(self, org_id: str, record: Optional["Record"]) -> str:
