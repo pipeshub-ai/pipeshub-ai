@@ -68,68 +68,18 @@ fi
 
 load_credentials
 
-# The refresh header file and the materialized agent hold a token: remove them
-# however this script ends, including Ctrl-C.
-REFRESH_HEADER=""
+# The materialized agent holds the token: remove it however this script ends,
+# including Ctrl-C.
 TMP_AGENT=""
 cleanup() {
-  rm -f -- "${REFRESH_HEADER}"
   if [[ -n "${TMP_AGENT}" ]]; then rm -rf -- "${TMP_AGENT}"; fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
+# Personal access tokens and client_credentials tokens don't refresh: make a new one.
 if jwt_is_expired "${PIPESHUB_MCP_TOKEN}"; then
-  if [[ -n "${PIPESHUB_REFRESH_TOKEN:-}" ]]; then
-    info "Access token expired; attempting refresh ..."
-    ORIGIN="${PIPESHUB_URL}"
-    REFRESH_BODY="$(mktemp)"
-    REFRESH_HEADER="$(printf 'Authorization: Bearer %s\n' "${PIPESHUB_REFRESH_TOKEN}" | private_tmp)"
-    HTTP_CODE="$(curl -sS -o "$REFRESH_BODY" -w '%{http_code}' \
-      -X POST "${ORIGIN}/api/v1/userAccount/refresh/token" \
-      -H @"$REFRESH_HEADER" \
-      -H 'Content-Type: application/json' || true)"
-    rm -f "$REFRESH_HEADER"
-    if [[ "$HTTP_CODE" == "200" ]]; then
-      NEW_TOKEN="$(python3 - "$REFRESH_BODY" <<'PY'
-import json,sys
-try:
-  d=json.load(open(sys.argv[1]))
-except Exception:
-  raise SystemExit(1)
-if not isinstance(d, dict):
-  raise SystemExit(1)
-token=d.get("accessToken") or d.get("access_token") or ""
-print(token if isinstance(token, str) else "")
-PY
-)" || true
-      NEW_REFRESH="$(python3 - "$REFRESH_BODY" <<'PY'
-import json,sys
-try:
-  d=json.load(open(sys.argv[1]))
-except Exception:
-  raise SystemExit(1)
-if not isinstance(d, dict):
-  raise SystemExit(1)
-token=d.get("refreshToken") or d.get("refresh_token") or ""
-print(token if isinstance(token, str) else "")
-PY
-)" || true
-      rm -f "$REFRESH_BODY"
-      if [[ -n "$NEW_TOKEN" ]]; then
-        write_credentials "$ORIGIN" "$NEW_TOKEN" "${NEW_REFRESH:-$PIPESHUB_REFRESH_TOKEN}" "${PIPESHUB_AUTH_METHOD:-token}"
-        load_credentials
-        info "Token refreshed."
-      else
-        die "refresh response missing access token; run ./scripts/setup.sh"
-      fi
-    else
-      rm -f "$REFRESH_BODY"
-      die "access token expired and refresh failed (HTTP ${HTTP_CODE}); run ./scripts/setup.sh"
-    fi
-  else
-    die "access token expired; run ./scripts/setup.sh"
-  fi
+  die "access token expired; run ./scripts/setup.sh"
 fi
 
 [[ -f "${CONFIG_FILE}" ]] || die "missing ${CONFIG_FILE}; run ./scripts/setup.sh first"

@@ -53,6 +53,7 @@ EXPECTED_OAUTH_SCOPES = [
     "connector:read",
     "kb:read",
     "user:read",
+    "usergroup:read",
     "team:read",
     "agent:read",
     "code:read",
