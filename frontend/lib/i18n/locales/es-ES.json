@@ -147,7 +147,9 @@
       "imageUntrusted": "La imagen de sandbox de este agente no está firmada con una clave en la que confíe este servidor, así que no se inició nada. Consulta con tu administrador.",
       "outOfMemory": "Esta tarea se quedó sin memoria y se detuvo. Prueba con una tarea más pequeña o pregunta a tu administrador por la memoria del motor de código.",
       "outOfMemoryLimit": "Esta tarea se quedó sin memoria (límite {{limit}}) y se detuvo. Prueba con una tarea más pequeña o pregunta a tu administrador por la memoria del motor de código.",
-      "engineNotSetUp": "Los motores de código aún no están configurados. Tu administrador puede terminar la configuración en Ajustes de IA."
+      "engineNotSetUp": "Los motores de código aún no están configurados. Tu administrador puede terminar la configuración en Ajustes de IA.",
+      "aiModeAgentsOff": "Los agentes están desactivados en el modo de IA de este espacio de trabajo. Pregunta en el asistente o pide a un administrador que elija un modo que permita agentes.",
+      "aiModePlacementRefused": "El modo de IA privado de este espacio de trabajo no permite el modelo seleccionado, así que no se le envió nada. Elige un modelo que funcione en esta red o consulta a un administrador."
     },
     "toolFailure": {
       "unavailable": "No se pudo conectar con {{tool}}.",
@@ -175,7 +177,14 @@
       "deadlineExceeded": "Esta ejecución tardó demasiado y se detuvo. Vuelve a enviar tu mensaje para intentarlo otra vez.",
       "budgetExhausted": "Esta respuesta se detuvo porque alcanzó su límite de gasto. Pide a tu administrador que aumente el límite, o pide menos cada vez.",
       "budgetInsufficient": "Esta respuesta se detuvo porque a su límite de gasto le quedaba muy poco para el siguiente paso. Pide a tu administrador que aumente el límite, o pide menos cada vez.",
-      "approvalExpired": "Esta tarea esperó una aprobación que nadie dio a tiempo, así que la acción no se realizó. Vuelve a enviar tu mensaje para intentarlo otra vez."
+      "approvalExpired": "Esta tarea esperó una aprobación que nadie dio a tiempo, así que la acción no se realizó. Vuelve a enviar tu mensaje para intentarlo otra vez.",
+      "modelTimeout": "El modelo de IA tardó demasiado en empezar a responder. Vuelve a intentarlo o haz una pregunta más corta.",
+      "modelTimeoutCpu": "El modelo de IA local tardó demasiado en empezar a responder. Vuelve a intentarlo o haz una pregunta más corta. Si sigue ocurriendo, consulta a tu administrador sobre una implementación con GPU.",
+      "answerCutOff": "El modelo de IA dejó de responder a mitad de la respuesta, así que esta respuesta está incompleta. Vuelve a intentarlo o haz una pregunta más corta.",
+      "answerCutOffCpu": "El modelo de IA local dejó de responder a mitad de la respuesta, así que esta respuesta está incompleta. Vuelve a intentarlo o haz una pregunta más corta. Si sigue ocurriendo, consulta a tu administrador sobre una implementación con GPU.",
+      "modelBusy": "El modelo de IA está ocupado respondiendo otras preguntas y no pudo atender esta a tiempo. Vuelve a intentarlo en un minuto.",
+      "modelBusyCpu": "El modelo de IA local está ocupado respondiendo otras preguntas y no pudo atender esta a tiempo. Vuelve a intentarlo en un minuto. Si ocurre a menudo, consulta a tu administrador sobre una implementación con GPU.",
+      "modelUnreachable": "PipesHub no pudo conectarse con el modelo de IA. Vuelve a intentarlo en un minuto; si sigue ocurriendo, pide a tu administrador que compruebe que el servidor del modelo está en marcha."
     },
     "providerWait": "Esperando al modelo de IA (saturado o demasiadas solicitudes), se reintentará en {{seconds}} s…",
     "providerWaitNow": "Esperando al modelo de IA (saturado o demasiadas solicitudes), reintentando…",
@@ -379,7 +388,7 @@
     },
     "stepAiMode": {
       "title": "¿Dónde deben ejecutarse las llamadas de IA?",
-      "intro": "Se siguen usando los modelos en la nube salvo que esta implementación fije un modo privado o cambies a uno. Puedes cambiarlo más tarde en Configuración → Modelos de IA."
+      "intro": "Se siguen usando los modelos en la nube salvo que esta implementación fije un modo privado o cambies a uno. El modo CPU es para evaluación; usa un modo con GPU en producción. Puedes cambiarlo más tarde en Configuración → Modelos de IA."
     }
   },
   "nav": {
@@ -1779,6 +1788,8 @@
       "medium": "Medio",
       "high": "Alto",
       "max": "Máximo",
+      "off": "Desactivado",
+      "localHint": "Pensar hace que las respuestas tarden más con un modelo autoalojado, sobre todo en CPU.",
       "effortLabel": "Esfuerzo",
       "faster": "Más rápido",
       "smarter": "Más inteligente",
@@ -3333,15 +3344,15 @@
           },
           "cpu": {
             "name": "Privado · CPU",
-            "description": "Pensado para servidores sin GPU."
+            "description": "Para evaluación y pruebas de concepto en servidores sin GPU. Las respuestas son más lentas y menos personas pueden preguntar a la vez; usa un modo con GPU en producción."
           },
           "gpu_small": {
             "name": "Privado · GPU pequeña",
-            "description": "Pensado para una GPU pequeña."
+            "description": "Pensado para una GPU pequeña. Recomendado para producción."
           },
           "gpu_large": {
             "name": "Privado · GPU grande",
-            "description": "Pensado para una o varias GPU grandes."
+            "description": "Pensado para una o varias GPU grandes. Recomendado para producción con más usuarios."
           },
           "unrecognised": "Modo no reconocido ({{mode}})"
         },

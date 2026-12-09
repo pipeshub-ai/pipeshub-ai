@@ -262,7 +262,7 @@ class TestResourceGovernorController:
         governor._registry.set(Pool.HEAVY_PARSE, 100)
         while gate._rate_limiter.try_consume():
             pass
-        assert gate._try_admit(1) is False
+        assert gate._try_admit(1) is None
 
         demand = gate.drain_demand()
         assert demand.rate_limited_acquires >= 1
@@ -288,7 +288,7 @@ class TestResourceGovernorController:
             "worker_count", "ceilings", "fleet_ceilings", "limits", "in_use", "demand",
             "downstream_feedback", "lanes",
             "mem_pressure_raw",
-            "record_memory", "download_ahead", "admission",
+            "record_memory", "download_ahead", "admission", "records",
         }
         assert set(stats["limits"].keys()) == {pool.value for pool in Pool}
         assert set(stats["ceilings"].keys()) == {

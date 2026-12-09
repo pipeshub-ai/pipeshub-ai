@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
@@ -17,12 +18,8 @@ from typing import Any
 
 DEFAULT_PROTOCOL = "2024-11-05"
 REQUIRED_TOOLS = (
-    "pipeshub_chat",
     "pipeshub_search",
-    "pipeshub_sources",
-    "pipeshub_directory",
-    "pipeshub_download_record",
-    "pipeshub_agents",
+    "pipeshub_get_record_content",
 )
 
 
@@ -110,7 +107,12 @@ def _rpc_result(data: Any, *, label: str) -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", required=True, help="Full MCP URL, e.g. http://localhost:3000/mcp")
-    parser.add_argument("--token", required=True, help="Bearer access token (not logged)")
+    parser.add_argument(
+        "--token",
+        default=os.environ.get("PIPESHUB_MCP_TOKEN", ""),
+        help="Bearer access token (not logged). Defaults to $PIPESHUB_MCP_TOKEN, "
+        "which keeps it out of the process list.",
+    )
     parser.add_argument(
         "--require-tool",
         nargs="+",
@@ -125,6 +127,8 @@ def main() -> int:
 
     url = args.url.rstrip("/")
     token = args.token
+    if not token:
+        parser.error("set PIPESHUB_MCP_TOKEN (or pass --token)")
 
     init_payload = {
         "jsonrpc": "2.0",

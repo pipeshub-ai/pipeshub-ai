@@ -283,12 +283,14 @@ tags:
     description: An org admin's read-only, time-boxed view of the org's raw stored data (only when the server turns it on)
   - name: Local Repositories
     description: |
-      Push a repository from a developer's machine (`pipeshub index`) so its code is indexed into the code
+      Push a repository from a developer's machine so its code is indexed into the code
       graph. The caller sends a manifest (path and sha256 of each file), uploads only the files the server
       lacks, then commits to start indexing. The repository is identified by a key the client chooses; the
       organization and user come from the token, and the repository is visible only to the user who pushed it.
       Files are UTF-8 text; binaries, files over the size limit and the server's default ignore list
-      (`node_modules/`, `dist/`, lockfiles, images, archives) are rejected per file. The limits are returned
+      (`node_modules/`, lockfiles, minified files, raster images such as PNG and JPEG, archives) are rejected per file.
+      An SVG file is accepted and kept as an image record that is not indexed automatically.
+      Clients should send the files git tracks; the API does not check git tracking. It does not apply a pushed `.gitignore` or reject a folder by its name (`build/`, `out/`, `target/`), so build output that a client sends from a working tree is indexed. The rejections above still apply. The limits are returned
       when the repository is registered.
   - name: Semantic Search
     description: Enterprise semantic search across all indexed knowledge with relevance scoring
@@ -15653,7 +15655,14 @@ components:
         errorCode:
           type: string
           description: |
-            Present only on an `error` message whose run the AI service refused with a code. The same request gets the same refusal, so clients should not offer to try again; `content` says what to do instead.
+            Present only on an `error` message: the machine code of why the answer failed. When the AI service refused with a code (an upper-case code such as `AI_MODE_AGENTS_OFF` or `AI_MODE_PLACEMENT_REFUSED`), the same request gets the same refusal, so clients should not offer to try again; `content` says what to do instead.
+
+            A model call that failed has a lower-case code, among them:
+            - `model_timeout` / `model_timeout_cpu`: the model did not start answering in time.
+            - `answer_cut_off` / `answer_cut_off_cpu`: the model stopped mid-answer. `content` is the part it had written, not an error sentence; show it as cut off, never as a complete answer. The conversation's `failReason` holds a fixed sentence, never this text.
+            - `model_busy` / `model_busy_cpu`: every slot of the local model stayed busy past the call's time limit.
+            - `model_unreachable`: the connection to the model's server never opened.
+            The `_cpu` forms are the same failures in the Private CPU mode, which is meant for evaluation; their wording points at a GPU deployment. Trying again can help with any of these.
         answerMatchType:
           type: string
           enum: [Capability Card]
@@ -22046,7 +22055,13 @@ components:
           `duration`.
           Optional `result.meta.searchDegraded` (`true`) is present only when a search behind the answer was answered from a partial search.
         - `RUN_ERROR` — `{ type, message, code? }`. The conversation row is
-          marked FAILED before the stream closes.
+          marked FAILED before the stream closes. In a Private AI mode that
+          turns built agents off (`cpu`, `gpu_small`; `gpu_large` runs them) a
+          built agent's turn is refused with `code` `AI_MODE_AGENTS_OFF`, and a
+          model the mode does not allow with `AI_MODE_PLACEMENT_REFUSED`.
+          A model call that timed out, found the model busy or could not reach
+          it ends with an error answer instead (`RUN_FINISHED`), whose
+          `errorCode` the saved message keeps (`ConversationMessage.errorCode`).
 
         Forwarded upstream lifecycle or child-run events may contain `runId`,
         `threadId`, and `parentRunId`. Gateway-generated root terminal events
@@ -31921,7 +31936,7 @@ components:
               type: object
               additionalProperties:
                 type: integer
-              description: Files left out altogether, by reason (the client's counts, and the server's `sensitive`, `ignored_path`, `generated`, `gitattributes`, for files the root `.gitattributes` marks `linguist-generated` or `linguist-vendored`, and `gitignore`, for files that were pushed but that the repository's own `.gitignore` files match). A reason both sides use is one count, their sum; a client's `gitignore` count, for files it did not push, adds to the server's.
+              description: Files left out altogether, by reason (the client's counts, and the server's `sensitive`, `ignored_path`, `generated`, and `gitattributes`, for files the root `.gitattributes` marks `linguist-generated` or `linguist-vendored`). The server does not apply a pushed `.gitignore`, so it reports no `gitignore` reason; the `gitignore` count is the client's, for files it did not push. A reason both sides use is one count, their sum.
         codeGraph:
           type: string
           description: Status of the repository's code graph (`ready`, `building`, `no_code`, ...)
@@ -85376,6 +85391,9 @@ paths:
           `configuration.defaultReasoningEffort` (or, when that is unset, a
           top-level `defaultReasoningEffort`) holds a valid effort. It is left out
           when no default is stored.
+        - `locality: local` is included on every model of an entry the admin
+          declared local (a model server on this deployment's private network).
+          It is left out otherwise.
         - When no providers of the requested type are configured the endpoint still
           returns HTTP **200** with an empty `models` array — this is **not** an error.
 
@@ -85520,8 +85538,21 @@ paths:
                             to a top-level `defaultReasoningEffort`. Present on
                             every model expanded from the entry, and left out
                             when no default is stored. `none` is a legacy value
-                            that runs as `low`.
+                            that runs as `low` (on a `locality: local` model it
+                            runs as off).
                           example: low
+                        locality:
+                          type: string
+                          enum: [local]
+                          description: >-
+                            Present when the admin declared the model local: it
+                            runs on a model server on this deployment's private
+                            network. On such a model the model thinks only when
+                            a reasoning effort was chosen (by the user, the agent
+                            or the model's own default), or by the Private AI
+                            mode's own default when none was: `gpu_large`
+                            defaults to `high`, `cpu` and `gpu_small` to off.
+                          example: local
               examples:
                 two_llm_models:
                   summary: Two LLM models from an Azure OpenAI provider
@@ -89796,8 +89827,10 @@ paths:
             The body failed validation (`VALIDATION_ERROR`), or a model check was refused: the
             provider or gateway rejected the key, the model or the test call (`HTTP_BAD_REQUEST`).
             For a refused check `error.message` is the reason in words, `error.reason` is the same
-            reason in the provider's short form (up to 300 characters) and `error.reasonCode` is the
-            check's machine code when it has one (for example `budget_exceeded`). Nothing is stored.
+            reason in the provider's short form (up to 300 characters) when the check gives one, and
+            `error.reasonCode` is the check's machine code when it has one (for example `budget_exceeded`, or
+            `AI_MODE_MODEL_NOT_LOCAL` when the organization runs a Private AI mode and the model is not
+            marked local on a private address). Nothing is stored.
 
             Every string is trimmed before validation, so text of only whitespace counts as
             empty.

@@ -69,7 +69,8 @@ export function getReasoningEffortLabel(t: TFunction, value: ReasoningEffort): s
 /**
  * Label for the effort a chat runs with. A pick or an agent's default is sent
  * on the request; with neither, the backend applies the model's own default,
- * then `DEFAULT_REASONING_EFFORT`.
+ * then `DEFAULT_REASONING_EFFORT`, except on a self-hosted (`local`) model,
+ * which then does not think at all.
  */
 export function getAppliedReasoningEffortLabel(
   t: TFunction,
@@ -77,10 +78,12 @@ export function getAppliedReasoningEffortLabel(
     picked,
     agentDefault = null,
     modelDefault,
+    local = false,
   }: {
     picked: ReasoningEffort | null;
     agentDefault?: ReasoningEffort | null;
     modelDefault: ReasoningEffort | null;
+    local?: boolean;
   },
 ): string {
   const chosen = picked ?? agentDefault;
@@ -91,6 +94,7 @@ export function getAppliedReasoningEffortLabel(
       level: getReasoningEffortLabel(t, modelDefault),
     });
   }
+  if (local) return t('chat.reasoningEffort.off', 'Off');
   return getReasoningEffortLabel(t, DEFAULT_REASONING_EFFORT);
 }
 
@@ -297,6 +301,7 @@ export function ModelSelectorPanel({
           onSelect={handleReasoningEffortSelect}
           agentDefault={agentDefaultEffort}
           modelDefault={modelDefaultEffort}
+          local={activeModel?.locality === 'local'}
         />
       )}
 
@@ -431,6 +436,8 @@ interface ReasoningEffortSelectorProps {
   onSelect: (value: ReasoningEffort) => void;
   agentDefault: ReasoningEffort | null;
   modelDefault: ReasoningEffort | null;
+  /** A self-hosted model: with nothing chosen it does not think, so no level is highlighted. */
+  local?: boolean;
 }
 
 /**
@@ -438,11 +445,20 @@ interface ReasoningEffortSelectorProps {
  * agent's default, then the model's, then the product default) is highlighted.
  * Pressing the picked pill again goes back to the default.
  */
-export function ReasoningEffortSelector({ value, onSelect, agentDefault, modelDefault }: ReasoningEffortSelectorProps) {
+export function ReasoningEffortSelector({
+  value,
+  onSelect,
+  agentDefault,
+  modelDefault,
+  local = false,
+}: ReasoningEffortSelectorProps) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
-  const effectiveDefault = agentDefault ?? modelDefault ?? DEFAULT_REASONING_EFFORT;
-  const applied = value ?? effectiveDefault;
+  const effectiveDefault = agentDefault ?? modelDefault ?? (local ? null : DEFAULT_REASONING_EFFORT);
+  const applied = value ?? effectiveDefault ?? '';
+  const defaultLevel = effectiveDefault
+    ? getReasoningEffortLabel(t, effectiveDefault)
+    : t('chat.reasoningEffort.off', 'Off');
   const usesModelDefault = !agentDefault && Boolean(modelDefault);
   const label = t('chat.reasoningEffort.label', 'Reasoning effort');
 
@@ -498,13 +514,18 @@ export function ReasoningEffortSelector({ value, onSelect, agentDefault, modelDe
           : usesModelDefault
             ? t('chat.reasoningEffort.modelDefaultHint', {
                 defaultValue: "Defaults to {{level}}, this model's own default, when not set.",
-                level: getReasoningEffortLabel(t, effectiveDefault),
+                level: defaultLevel,
               })
             : t('chat.reasoningEffort.defaultHintWithLevel', {
                 defaultValue: 'Defaults to {{level}} when not set.',
-                level: getReasoningEffortLabel(t, effectiveDefault),
+                level: defaultLevel,
               })}
       </Text>
+      {local && (
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+          {t('chat.reasoningEffort.localHint', 'Thinking makes answers slower on a self-hosted model, most of all on CPU.')}
+        </Text>
+      )}
     </Flex>
   );
 }

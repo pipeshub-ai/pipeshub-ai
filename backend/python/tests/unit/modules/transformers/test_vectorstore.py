@@ -9,6 +9,7 @@ from harness_core.testing.virtual_time import on_virtual_time
 from tests.support.vector_db import (
     make_collection_registry as _make_collection_registry,
 )
+from tests.support.write_batch import with_write_path_defaults
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -23,7 +24,7 @@ def _make_vectorstore():
     from app.modules.transformers.vectorstore import VectorStore
     from app.services.vector_db.models import VectorDBCapabilities
 
-    mock_vdb = AsyncMock()
+    mock_vdb = with_write_path_defaults(AsyncMock())
     mock_vdb.get_capabilities = MagicMock(return_value=VectorDBCapabilities())
     mock_vdb.get_service_name = MagicMock(return_value="mock")
 
@@ -756,7 +757,7 @@ class TestProcessDocumentChunksBatching:
         vs.embedding_provider = "openai"
         batches = []
         vs._embed_and_upsert_documents = AsyncMock(
-            side_effect=lambda batch, *_: batches.append(batch)
+            side_effect=lambda batch, *_, **__: batches.append(batch)
         )
 
         chunks = [
@@ -811,7 +812,7 @@ class TestProcessDocumentChunksBatching:
         vs.embedding_provider = provider
         embedded: list[str] = []
         vs._embed_and_upsert_documents = AsyncMock(
-            side_effect=lambda batch, *_: embedded.extend(d.page_content for d in batch)
+            side_effect=lambda batch, *_, **__: embedded.extend(d.page_content for d in batch)
         )
 
         def sentence(block: str, text: str) -> Document:
@@ -2727,7 +2728,7 @@ class TestRecordSummaryEmbeddingInit:
         vs.dense_embeddings = None
         vs._build_record_summary_document = MagicMock(return_value={"doc": 1})
         vs._bind_membership = AsyncMock(return_value=None)
-        vs._process_document_chunks = AsyncMock()
+        vs._write_and_verify = AsyncMock()
 
         order = []
 
@@ -2807,7 +2808,9 @@ class TestRecordPresenceAcrossBatches:
                 self._docs(10 * _DEFAULT_DOCUMENT_BATCH_SIZE), "rec-1", "test_collection"
             )
 
-        assert vs.vector_db_service.upsert_points.await_count == 10
+        # Ten batches of fifty leave in one flush of 500 points.
+        assert vs.vector_db_service.upsert_points.await_count == 1
+        assert len(vs.vector_db_service.upsert_points.await_args.kwargs["points"]) == 10 * _DEFAULT_DOCUMENT_BATCH_SIZE
         vs.graph_provider.get_document.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -2924,7 +2927,7 @@ class TestTokenBudgetBatches:
         vs.embedding_endpoint = endpoint
         batches: list = []
         vs._embed_and_upsert_documents = AsyncMock(
-            side_effect=lambda batch, *_: batches.append(batch)
+            side_effect=lambda batch, *_, **__: batches.append(batch)
         )
         await vs._process_document_chunks(docs, "rec-1", "test_collection")
         return batches

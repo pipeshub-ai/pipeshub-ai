@@ -3,6 +3,10 @@ import FormData from 'form-data';
 import { markdownToSlackMrkdwn, markdownToText } from './utils/md_to_mrkdwn';
 import { escapeSlackText, safeLinkLabel } from './utils/slack-escape';
 import { type SlackBotConfig } from './botRegistry';
+import {
+  CUT_OFF_FAIL_REASON,
+  isCutOffAnswer,
+} from '../../../modules/enterprise_search/utils/cut-off-answer';
 
 // ---------------------------------------------------------------------------
 // Interfaces & Types
@@ -36,6 +40,8 @@ export interface BotResponse {
   budgetScope?: string;
   /** WP-89: a durable run's settled outcome; `content` is then only the prose and `closing` the English after it. */
   runOutcome?: { closing?: unknown };
+  /** An error row's code; a cut-off answer's `content` is the partial text the model wrote. */
+  errorCode?: string;
 }
 
 export interface ConversationData {
@@ -593,6 +599,17 @@ export function parseSSEEvents(buffer: string): { events: StreamEvent[]; remaind
  * The row the finished turn saved: the last answer or error row. Turns on a conversation never
  * overlap, so an earlier answer belongs to an earlier turn and must not stand in for a failed one.
  */
+/**
+ * What Slack posts for a failed turn. A cut-off answer is posted as its fixed notice only: the error post is escaped
+ * and cut to a short length with no sources, so the model's partial text would read as a bare, unsourced fragment;
+ * the partial answer stays in the conversation in the web app, under the same notice.
+ */
+export function slackFailureText(row: BotResponse): string {
+  return isCutOffAnswer(row.errorCode)
+    ? CUT_OFF_FAIL_REASON
+    : resolveSlackErrorMessage(row.content);
+}
+
 export function finalTurnRow(messages: BotResponse[]): BotResponse | null {
   return (
     [...messages]
