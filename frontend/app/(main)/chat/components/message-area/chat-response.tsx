@@ -1249,12 +1249,18 @@ export const ChatResponse = React.memo(function ChatResponse({
       : isStreaming || keptLevelPlace
         ? <ConfidenceIndicator confidence="High" marginBottom="0" placeholder />
         : null;
-  // An extension's note on the answer goes beside the level, or alone in its place.
+  // An extension's note on the answer goes beside the level, after a dot, or alone in its place: once the answer is
+  // done, the place kept for a level that never came goes, and while it streams the dot keeps its place unseen.
+  const noteBadge = isStreaming || levelShown ? levelBadge : null;
   const levelLine = ext.confidenceNote ? (
     <Flex align="center" gap="2" wrap="wrap">
-      {levelBadge}
-      {levelBadge && (
-        <Text size="1" aria-hidden="true" style={{ color: 'var(--text-secondary)' }}>
+      {noteBadge}
+      {noteBadge && (
+        <Text
+          size="1"
+          aria-hidden="true"
+          style={{ color: 'var(--text-secondary)', visibility: levelShown ? undefined : 'hidden' }}
+        >
           ·
         </Text>
       )}
