@@ -355,6 +355,15 @@ start_model_gateway() {
 spawn_parsing() {
     log "Starting Parsing service (port ${PARSING_PORT})..."
     cd /app/python
+    # The stop delay (not ready first, serve on, then stop) is for the parsing role, where Docling stays up until the
+    # parsing process has exited. In the full application one stop signal stops every service together, so a delay would
+    # only keep parsing up while Docling and the rest are gone: it is held at 0 there.
+    local drain_delay="${PARSING_DRAIN_DELAY_SECONDS:-0}"
+    if [ "${PIPESHUB_ROLE:-all}" != "parsing" ] && [ "$drain_delay" != "0" ]; then
+        log "PARSING_DRAIN_DELAY_SECONDS=${drain_delay} is ignored outside PIPESHUB_ROLE=parsing (every service stops together)"
+        drain_delay=0
+    fi
+    export PARSING_DRAIN_DELAY_SECONDS="$drain_delay"
     (use_own_pg_login kv; PIPESHUB_SERVICE=parsing PARSING_SERVICE_PORT=${PARSING_PORT} exec python -m app.parsing_main) &
     PARSING_PID=$!
     log "Parsing service started with PID: $PARSING_PID"
