@@ -317,6 +317,25 @@ export interface ChatResponseProps {
 /** The newest preview request across every reply row: the preview is one shared panel, so a request from another row is stale too. */
 let latestPreviewRequest = 0;
 
+type HiddenReason = NonNullable<ChatResponseProps['answerHidden']>['reason'];
+
+/** The hidden-answer notice for its reason: what hid it, and what the reader can do; "ask again" only beside the button. */
+function hiddenNoticeKey(reason: HiddenReason, offersAskAgain: boolean): string {
+  switch (reason) {
+    case 'access_check_unavailable':
+      return 'chat.answerHidden.unconfirmed';
+    case 'personal':
+    case 'agent':
+    case 'deleted':
+    case 'stopped':
+      return `chat.answerHidden.notTheirs.${reason}`;
+    case 'no_longer_accessible':
+      return offersAskAgain ? 'chat.answerHidden.lost' : 'chat.answerHidden.lostReader';
+    default:
+      return 'chat.answerHidden.lostReader';
+  }
+}
+
 export const ChatResponse = React.memo(function ChatResponse({
   question,
   answer,
@@ -1587,6 +1606,9 @@ export const ChatResponse = React.memo(function ChatResponse({
   const isChatOwner = useChatStore((st) =>
     answerSlotId ? st.slots[answerSlotId]?.isOwner !== false : true,
   );
+  // Ask again re-asks the owner's own question with what they can open now: only where it can run, and only for
+  // an answer hidden from its asker; someone else's answer, or a check that could not run, has nothing to re-ask.
+  const offersAskAgain = isChatOwner && !columnMode && answerHidden?.reason === 'no_longer_accessible';
   const canEditQuestion =
     (ext.allowEditQuery ?? isChatOwner) &&
     isLastMessage &&
@@ -1862,6 +1884,8 @@ export const ChatResponse = React.memo(function ChatResponse({
       {!unanswered && answerHidden && (
         <Flex
           data-testid="answer-hidden"
+          // No tabs sit above the notice, so it needs its own gap from the question and its time.
+          mt="3"
           align="center"
           justify="between"
           gap="3"
@@ -1874,9 +1898,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           }}
         >
           <Text size="2" color="gray">
-            {answerHidden.reason === 'access_check_unavailable'
-              ? t('chat.answerHidden.unconfirmed')
-              : t('chat.answerHidden.lost')}
+            {t(hiddenNoticeKey(answerHidden.reason, offersAskAgain))}
           </Text>
           {answerHidden.reason === 'access_check_unavailable'
             ? !columnMode && (
@@ -1884,8 +1906,7 @@ export const ChatResponse = React.memo(function ChatResponse({
                   {t('action.tryAgain')}
                 </Button>
               )
-            : isChatOwner &&
-              !columnMode && (
+            : offersAskAgain && (
                 <Button size="1" variant="soft" disabled={askAgainWaits} onClick={askAgain}>
                   {t('chat.answerHidden.askAgain')}
                 </Button>

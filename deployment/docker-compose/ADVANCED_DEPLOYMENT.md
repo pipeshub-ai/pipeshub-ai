@@ -809,6 +809,8 @@ not documented here.
 | `PIPESHUB_RECORD_CACHE_BYTES` | bytes per worker, capped at 512 MiB; `0` turns the cache off (`redis` too) | 512 MiB |
 | `GREP_THREADS` | threads per search, capped at half the container's CPUs | half the CPUs |
 | `PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS` | characters, `0` removes the limit | `1000000` |
+| `PIPESHUB_AGENT_MAX_TURNS` | turns, `1` to `200` | `15` |
+| `PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH` | turns, `1` to `200` | `30` |
 
 `direct` calls model providers without the LangChain layer. A provider with no direct
 transport, or with credentials it cannot use, falls back to LangChain for that turn
@@ -837,6 +839,14 @@ CPU for answering, and defaults to that cap.
 3600-second signing lifetime so a URL handed out at the end of its cached life still has
 time left to use. A value that is not a number falls back to the default rather than
 failing to start.
+
+`PIPESHUB_AGENT_MAX_TURNS` and `PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH` cap the model turns one agent chat
+takes before it must answer (deep research uses the second). Raise them for long tasks such
+as coding work; each turn is a model call. They are read on every request, a value above 200
+is lowered to 200, and a value that is not a whole number of at least 1 is ignored (logged
+once) in favour of the default. They apply to the classic chat path only: a run on the agent
+harness keeps the turn budget of its policy (`budgets.maxTurns`, 15 in the release), which
+these settings do not change.
 
 `PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS` is a safety net for a model that never stops
 writing, most often one stuck repeating itself inside a tool call on a gateway or local

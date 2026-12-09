@@ -54,6 +54,5 @@ async def test_negative_untagged_keys_are_crossslot(engine) -> None:
 
     _, provider = engine
     client = provider.get_client()
-    # The server answers CROSSSLOT; a cluster client that already knows the slot map refuses first, in its own words.
     with pytest.raises(Exception, match="CROSSSLOT|same (key )?slot"):
         await client.eval(RATE_BUCKET_LUA, 2, "plain-state-key-a", "plain-member-key-b", "MEMBERS", *["0"] * 15)

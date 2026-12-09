@@ -1203,8 +1203,15 @@
     "forkOriginUnavailable": "原始對話已無法使用",
     "regenerate": "重新產生",
     "answerHidden": {
-      "lost": "此回答使用了您已無權存取的內容。",
-      "unconfirmed": "無法確認您的存取權限，請重試。",
+      "lost": "此回答已隱藏，因為它使用了您已無法存取的來源，例如共用設定已變更的連接器或檔案。如有需要，請聯絡管理員，或重新提問，根據您現在可以開啟的內容取得回答。",
+      "lostReader": "此回答已隱藏，因為它使用了您無權存取的來源，例如共用設定已變更的連接器或檔案。如有需要，請聯絡管理員。",
+      "notTheirs": {
+        "personal": "此回答已隱藏，因為它是使用提問者的存取權限產生的，而您沒有這些權限。",
+        "agent": "此回答已隱藏，因為它使用了您無法使用的代理程式。",
+        "deleted": "此回答已隱藏，因為它使用的某個來源已被刪除。",
+        "stopped": "提問者停止了此回答。"
+      },
+      "unconfirmed": "我們無法檢查您對此回答所用來源的存取權限，因此暫時隱藏。請稍後再試。",
       "askAgain": "重新提問"
     },
     "readAloud": "朗讀",
@@ -3034,6 +3041,7 @@
         "serviceAccountLoading": "正在載入服務帳號…",
         "serviceAccountNone": "目前還沒有服務帳號。請在「工作區 → 服務帳號」中建立一個，然後返回此處。",
         "serviceAccountLoadError": "無法載入服務帳號。請稍後再試。",
+        "clientCredentialsAdminOnly": "只有管理員可以建立使用用戶端憑證的應用程式。",
         "serviceAccountRetry": "重試",
         "errorServiceAccountRequired": "請選擇此應用程式代表其行事的服務帳號。"
       }
@@ -4947,17 +4955,20 @@
       "accessCheck": {
         "open": "檢查某人的存取權限",
         "title": "檢查某人的存取權限",
-        "description": "查看某人能否讀取此連接器中的記錄，以及無法讀取的原因。",
+        "description": "查看某人能否讀取此連接器中的項目，以及無法讀取的原因。",
         "personLabel": "人員",
-        "personPlaceholder": "選擇人員",
+        "personPlaceholder": "依姓名或電子郵件搜尋",
         "peopleLoading": "正在載入人員...",
+        "peopleNoMatches": "沒有符合該姓名或電子郵件的人員。",
+        "peopleMore": "顯示 {{total}} 人中的 {{shown}} 人。繼續輸入姓名或電子郵件以縮小清單。",
+        "peopleMatches": "符合的人員",
         "peopleFailed": "無法載入人員清單。",
-        "recordLabel": "記錄",
-        "recordHint": "依名稱搜尋，或貼上記錄 ID。搜尋只會顯示您可以開啟的記錄。",
+        "recordLabel": "項目",
+        "recordHint": "依名稱搜尋，或貼上項目 ID。搜尋只會顯示您能開啟的項目。",
         "recordSearching": "正在搜尋...",
-        "recordSearchFailed": "搜尋失敗。您仍可以貼上記錄 ID。",
-        "recordNoMatches": "沒有您可以開啟的相符記錄。您仍可以貼上記錄 ID。",
-        "recordMatches": "相符的記錄",
+        "recordSearchFailed": "搜尋失敗。您仍可以貼上項目 ID。",
+        "recordNoMatches": "沒有您能開啟的項目符合。您仍可以貼上項目 ID。",
+        "recordMatches": "相符的項目",
         "check": "檢查",
         "checking": "正在檢查...",
         "close": "關閉",
@@ -4967,20 +4978,20 @@
         "pathLabel": "位置：{{path}}",
         "reference": "參考編號：{{ref}}（如果原因看起來不對，請提供給支援人員）",
         "verdict": {
-          "granted": "{{name}} 可以檢視此記錄。",
-          "denied": "{{name}} 無法檢視此記錄。"
+          "granted": "{{name}} 可以檢視此項目。",
+          "denied": "{{name}} 無法檢視此項目。"
         },
         "reason": {
           "granted": "如果它在搜尋中缺失，可能是尚未建立索引，或連接器仍在同步。",
           "not_linked": "{{name}} 沒有連結到此連接器的帳戶。",
           "no_grant": "{{container}} 中沒有任何內容授予 {{name}} 存取權限。",
           "restricted_container": "{{container}} 僅限其他人存取。",
-          "item_restricted": "此記錄有自己的限制，{{name}} 不在其中。",
-          "parent_not_readable": "{{name}} 無法開啟此記錄所需的上層項目。",
-          "pending_rewrite": "此記錄所在的資料夾正在更新。",
+          "item_restricted": "此項目有自己的限制，{{name}} 不在其中。",
+          "parent_not_readable": "{{name}} 無法開啟此項目所需的上層項目。",
+          "pending_rewrite": "此項目所在的資料夾正在更新。",
           "syncing": "連接器尚未完成此部分的同步。",
           "scheme_unreadable": "連接器無法讀取此區域的存取規則，因此對所有人隱藏。",
-          "deleted_at_source": "此記錄已在來源端刪除。",
+          "deleted_at_source": "此項目已在來源端刪除。",
           "unexplained": "我們無法顯示原因。"
         },
         "next": {
@@ -4997,11 +5008,11 @@
         },
         "errors": {
           "failed": "無法完成檢查。請再試一次。",
-          "notFound": "在此連接器中找不到該人員或記錄。",
+          "notFound": "在此連接器中找不到該人員或項目。",
           "rateLimited": "檢查次數過多。請一分鐘後再試。"
         },
         "peopleRetry": "重試",
-        "askedAbout": "關於記錄 {{record}}"
+        "askedAbout": "關於 {{record}}"
       },
       "access": {
         "title": "存取",
@@ -11353,6 +11364,7 @@
       "keys": {
         "title": "快速鍵",
         "expand": "展開",
+        "toggle": "展開或收合",
         "hide": "隱藏",
         "fit": "符合螢幕",
         "clear": "取消選取",

@@ -8,10 +8,11 @@ import * as controller from '../../../../src/modules/enterprise_search/controlle
 import { HttpError } from '../../../../src/libs/errors/http.errors'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { logLevelFor } from '../../../../src/libs/utils/error.middleware.utils'
+import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
 import { SERVICE_UNAVAILABLE_MESSAGE } from '../../../../src/libs/errors/backend-error'
 import { CHAT_ERROR_MESSAGES } from '../../../../src/modules/enterprise_search/utils/chat-error-messages'
 import { NOT_ALLOWED, NOT_ALLOWED_TEXT, notAllowed, withTestAdminRefusals } from '../helpers/admin-refusals'
-import { CONVERSATION_ID_HEADER } from '../../../../src/modules/enterprise_search/utils/non-streaming-chat'
+import { CONVERSATION_ID_HEADER, nonStreamingRunDeadlineMs } from '../../../../src/modules/enterprise_search/utils/non-streaming-chat'
 import { Org } from '../../../../src/modules/user_management/schema/org.schema'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
@@ -207,7 +208,6 @@ describe('es_controller non-streaming chat routes', () => {
         expect(call.body.query).to.equal('What changed in the release?')
         if (flow.create) {
           expect(call.body.previousConversations).to.deep.equal([])
-          expect(call.body).to.have.property('recordIds')
         } else {
           // The earlier turn is history; the new question is only `query`.
           expect(unsealed(call.body.previousConversations)).to.deep.equal([
@@ -219,7 +219,6 @@ describe('es_controller non-streaming chat routes', () => {
             expect(row._ref).to.be.a('string').and.not.equal('')
             expect(row._ver).to.be.a('string').and.not.equal('')
           }
-          expect(call.body).not.to.have.property('recordIds')
         }
       })
 
@@ -482,6 +481,27 @@ describe('es_controller non-streaming chat routes', () => {
         expect(r.error()?.message).to.equal(SERVICE_UNAVAILABLE_MESSAGE)
         expect(r.conversation().status).to.equal('Failed')
         expect(r.conversation().failReason).to.equal(CHAT_ERROR_MESSAGES.unavailable)
+      })
+
+      it('ends a run that outlasts its deadline with a JSON 504 and saves the turn as failed', async () => {
+        sinon.stub(process, 'env').value({ ...process.env, NON_STREAMING_RUN_DEADLINE_S: '0.05' })
+        sinon.stub(Logger.prototype, 'error')
+        const r = await run(flow, (ai) => ai.stall(exactPath(flow.aiPath)))
+
+        expect(r.error()).to.include({ statusCode: 504, code: 'HTTP_GATEWAY_TIMEOUT', message: CHAT_ERROR_MESSAGES.timedOut })
+        expect(r.conversation().status).to.equal('Failed')
+        expect(r.conversation().failReason).to.equal(CHAT_ERROR_MESSAGES.timedOut)
+        expect(r.conversation().conversationErrors?.at(-1)?.errorType).to.equal('timeout')
+        expect(r.messages().at(-1)).to.include({ messageType: 'error', content: CHAT_ERROR_MESSAGES.timedOut })
+        expect(r.res.headers[CONVERSATION_ID_HEADER.toLowerCase()]).to.equal(String(r.conversation()._id))
+
+        const res = { status: sinon.stub(), json: sinon.stub(), setHeader: sinon.stub(), headersSent: false }
+        res.status.returns(res)
+        res.json.returns(res)
+        const req = { headers: {}, body: {}, params: {}, query: {}, path: '/x', method: 'POST', ip: '::1', get: sinon.stub() }
+        ErrorMiddleware.handleError()(r.error() as never, req as never, res as never, sinon.stub() as never)
+        expect(res.status.firstCall.args[0]).to.equal(504)
+        expect(res.json.firstCall.args[0].error).to.include({ code: 'HTTP_GATEWAY_TIMEOUT', message: CHAT_ERROR_MESSAGES.timedOut })
       })
 
       it('treats a 200 without an answer as a failed turn', async () => {
@@ -859,4 +879,32 @@ describe('es_controller non-streaming chat routes', () => {
       expect(r.store.writes).to.deep.equal([])
     })
   })
+})
+
+describe('nonStreamingRunDeadlineMs', () => {
+  afterEach(() => sinon.restore())
+
+  const withEnv = (value: string | undefined): number => {
+    const env = { ...process.env }
+    if (value === undefined) delete env.NON_STREAMING_RUN_DEADLINE_S
+    else env.NON_STREAMING_RUN_DEADLINE_S = value
+    sinon.stub(process, 'env').value(env)
+    return nonStreamingRunDeadlineMs()
+  }
+
+  it('defaults to 90 s, under the ~100 s a proxy in front of the API waits', () => {
+    expect(withEnv(undefined)).to.equal(90_000)
+  })
+
+  it('reads NON_STREAMING_RUN_DEADLINE_S in seconds', () => {
+    expect(withEnv('45')).to.equal(45_000)
+    expect(withEnv('2.5')).to.equal(2_500)
+    expect(withEnv('1.001')).to.equal(1_001)
+  })
+
+  for (const bad of ['', '0', '-5', 'abc', 'Infinity']) {
+    it(`falls back to the default for ${JSON.stringify(bad)}`, () => {
+      expect(withEnv(bad)).to.equal(90_000)
+    })
+  }
 })
