@@ -118,6 +118,34 @@ async def test_grep_without_access_returns_no_records_and_never_reads_content() 
     retrieval.blob_store.get_record_from_storage.assert_not_called()
 
 
+@pytest.mark.parametrize("filters", [
+    {"people": [{"roles": ["author"], "self": True}]},
+    {"apps": ["c1"], "people": [{"roles": ["author"], "self": True}]},
+])
+async def test_grep_under_people_scans_nothing_and_says_it_is_incomplete(filters) -> None:
+    """Grep cannot hold its matches to people, so under a people filter it lists nothing rather than records outside
+    it, and says the answer is incomplete."""
+    retrieval = _retrieval()
+    ran = AsyncMock(side_effect=_fake_grep)
+    with patch.object(ks, "run_pattern_match_with_llm_grep", ran), \
+         patch.object(ks, "check_pattern_match_eligible", AsyncMock(return_value=True)), \
+         patch.object(ks, "resolve_frontend_url", AsyncMock(return_value="https://pipes.test")):
+        response = await ks.grep(
+            _request(), ks.GrepQuery(pattern="compute_invoice_total_v2", filters=filters), retrieval, _graph(True),
+        )
+    out = json.loads(response.body)
+    assert out["records"] == [] and out["totalRecords"] == 0
+    assert out["coverage"]["complete"] is False and out["coverage"]["note"]
+    ran.assert_not_called()
+    retrieval.blob_store.get_record_from_storage.assert_not_called()
+
+
+def test_grep_refuses_a_types_filter_as_an_unknown_key() -> None:
+    """``types`` is not a filter key: refused before anything is searched, as any unknown key is."""
+    with pytest.raises(ValueError, match="Unknown filter key"):
+        ks.GrepQuery(pattern="x", filters={"types": ["pdf"]})
+
+
 async def test_grep_path_globs_filter_after_the_access_check() -> None:
     assert (await _grep(True, paths=["*.py"]))["totalRecords"] == 1
     assert (await _grep(True, paths=["*.md"]))["totalRecords"] == 0

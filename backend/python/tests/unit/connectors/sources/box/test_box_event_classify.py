@@ -182,5 +182,5 @@ class TestMarks:
 
     def test_a_mark_round_trips_through_kv(self) -> None:
         mark = Mark("item", "f-1", "folder", "u-1", "u-2", acl=True, narrowing=True, replay=False,
-                    event_type="MOVE", shared_with=["u-3"], groups=["g-1"], name="n", attempts=2)
+                    event_type="MOVE", shared_with=["u-3"], groups=["g-1"], name="n", attempts=2, restore=True)
         assert Mark.from_value(json.loads(json.dumps(mark.as_value()))) == mark

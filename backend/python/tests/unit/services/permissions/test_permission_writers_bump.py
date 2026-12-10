@@ -214,7 +214,7 @@ NO_BUMP = {
     "migrations/nextcloud_user_app_edges_migration.py::migrate_org":
         "one-off startup repair of a connector's user edges; a scope cached before it expires with its entry TTL",
     "modules/transformers/edge_reconciler.py::reconcile": "record enrichment edges (topics, entities), not permissions",
-    "modules/transformers/graphdb.py::_reconcile_edges": "record enrichment edges (topics, entities), not permissions",
+    "modules/transformers/graphdb.py::_apply_edges": "record enrichment edges (topics, entities), not permissions",
     **permission_edge_delete_exemptions_extra(),
 }
 

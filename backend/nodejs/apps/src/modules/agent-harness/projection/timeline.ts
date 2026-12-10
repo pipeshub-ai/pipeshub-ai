@@ -904,6 +904,11 @@ export class TimelineBuilder {
   private attempt = 0;
   private readonly byCall = new Map<string, CallView>();
   private readonly denied = new Set<string>();
+  /** Each call's counted outcome, so a call the worker presents blocked (a hook refused it) counts as none. */
+  private readonly countedOutcome = new Map<
+    string,
+    { name: string; ok: boolean }
+  >();
   /** An engine's approval line names the call its interaction is about (P2.6c FB-7). */
   private readonly engineCalls = new Map<
     string,
@@ -1548,7 +1553,9 @@ export class TimelineBuilder {
     this.decidedApprovals += 1;
     const decision = data['decision'];
     view.status =
-      decision === 'approved' || decision === 'denied' ? decision : 'closed';
+      decision === 'approved' || decision === 'denied' || decision === 'expired'
+        ? decision
+        : 'closed';
     if (decision === 'denied') {
       // WP-63 part A: a clone or push the person refused is a line of the run's activity too.
       const tool = [REPOSITORY_FETCH_TOOL, REPOSITORY_PUSH_TOOL].find((name) =>
@@ -1916,7 +1923,9 @@ export class TimelineBuilder {
       view.content = '';
     }
     if (status !== 'cancelled') {
-      this.timeline.outcomes.push({ name: view.name, ok: status === 'ok' });
+      const counted = { name: view.name, ok: status === 'ok' };
+      this.countedOutcome.set(view.callId, counted);
+      this.timeline.outcomes.push(counted);
     }
   }
 
@@ -1926,6 +1935,18 @@ export class TimelineBuilder {
     const status = str(data['status']);
     if (status === 'completed' || status === 'failed' || status === 'blocked') {
       view.status = status;
+    }
+    if (status === 'blocked') {
+      // A PreToolUse hook refused the call, so nothing ran: legacy's TOOL_BLOCKED, saved with the hook's reason,
+      // no failure code (the effect runner gives every error outcome one), and never a failed tool.
+      delete view.errorCode;
+      delete view.detail;
+      const counted = this.countedOutcome.get(view.callId);
+      if (counted !== undefined) {
+        this.timeline.outcomes = this.timeline.outcomes.filter(
+          (entry) => entry !== counted,
+        );
+      }
     }
     if (view.errorCode === undefined) {
       view.content = str(data['content']) ?? view.content;

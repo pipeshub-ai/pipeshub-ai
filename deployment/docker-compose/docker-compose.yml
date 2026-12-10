@@ -222,6 +222,7 @@ services:
       - WEB_CONNECTOR_ALLOWED_HOSTS=${WEB_CONNECTOR_ALLOWED_HOSTS:-}
       - CONNECTOR_EGRESS_IPS=${CONNECTOR_EGRESS_IPS:-}
       - PIPESHUB_BLOCK_PRIVATE_ADDRESSES=${PIPESHUB_BLOCK_PRIVATE_ADDRESSES:-}
+      - PIPESHUB_WEB_FETCH_VIA_PROXY=${PIPESHUB_WEB_FETCH_VIA_PROXY:-}
       - PIPESHUB_PRIVATE_AI_MODES=${PIPESHUB_PRIVATE_AI_MODES:-false}
       # A Private AI mode the deployment is held to (cpu, gpu_small, gpu_large); unset: the admin's choice. install.sh
       # --ai-mode writes it. The bundled local model server (profile local-ai) and the key the app calls it with.
@@ -1845,8 +1846,11 @@ services:
       - "-fa"
       - "on"
       - "--jinja"
+      # Thinking only when a request asks for it, capped by the request, and returned apart from the answer.
       - "--reasoning"
       - "off"
+      - "--reasoning-format"
+      - "deepseek"
       - "--no-kv-unified"
       - "--cache-reuse"
       - "0"

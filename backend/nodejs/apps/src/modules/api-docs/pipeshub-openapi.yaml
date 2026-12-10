@@ -1072,7 +1072,7 @@ components:
     LicenseStatus:
       type: object
       additionalProperties: false
-      required: [status, license, upcoming, permissionSync, ignored, upgradeGrace, seatLimit]
+      required: [status, license, upcoming, permissionSync, ignored, hadDevelopmentKey, hadPurchasedKey, upgradeGrace, seatLimit]
       properties:
         status:
           type: string
@@ -1096,6 +1096,12 @@ components:
         ignored:
           type: integer
           description: Installed files that do not count here (signature, trusted key, installation or web address).
+        hadPurchasedKey:
+          type: boolean
+          description: Whether any installed key that runs here, ended included, was bought. The billing service gives no development key to an installation that has paid.
+        hadDevelopmentKey:
+          type: boolean
+          description: Whether any installed key that runs here, ended or not yet started included, is a development key. The billing service issues one only once per address and installation.
         upgradeGrace:
           type: object
           nullable: true
@@ -3647,8 +3653,14 @@ components:
           type: array
           maxItems: 500
           items: { type: string, maxLength: 512 }
-        filters: { type: object, additionalProperties: true }
-        appliedFilters: { type: object, additionalProperties: true }
+        filters:
+          allOf:
+            - $ref: '#/components/schemas/Filters'
+          description: >-
+            The chat turn's filters. `people` holds every knowledge search of the run, inside its
+            knowledge scope; a run that carries it waits for a server that applies it.
+        appliedFilters:
+          $ref: '#/components/schemas/AppliedFilters'
         attachments:
           type: array
           maxItems: 20
@@ -12047,13 +12059,6 @@ components:
           type: integer
           format: int64
           nullable: true
-        softDeleted:
-          type: boolean
-          description: True when the record went to the trash instead of being removed
-        batchId:
-          type: string
-          nullable: true
-          description: The delete batch; restoring any record in it restores all of it
         vectorCleanupPending:
           type: boolean
           description: The record is deleted, but removing its embeddings is still owed
@@ -13040,6 +13045,34 @@ components:
           description: |
             Sharing status (e.g. `private`, `shared`, `team`, `workspace`) when
             applicable; otherwise `null`.
+        author:
+          nullable: true
+          type: object
+          description: Who wrote the record. Record rows only; `null` or absent for apps, groups and folders, and when no author is known.
+          allOf:
+            - $ref: '#/components/schemas/KnowledgeHubPersonRef'
+        lastModifiedBy:
+          nullable: true
+          type: object
+          description: Who last changed the record. Record rows only; `null` or absent otherwise.
+          allOf:
+            - $ref: '#/components/schemas/KnowledgeHubPersonRef'
+    KnowledgeHubPersonRef:
+      type: object
+      description: A person of your organisation shown on a record. The name is never the email.
+      required:
+        - id
+        - isCurrentUser
+      properties:
+        id:
+          type: string
+          description: User or person node id.
+        name:
+          type: string
+          nullable: true
+        isCurrentUser:
+          type: boolean
+          description: True when the person is you.
     KnowledgeHubNodesResponse:
       type: object
       description: |
@@ -13264,6 +13297,12 @@ components:
                 connectorIds:
                   type: array
                   nullable: true
+                  items:
+                    type: string
+                authorIds:
+                  type: array
+                  nullable: true
+                  description: The author ids the listing used (the cursor's, when one was sent), as sent, whether or not an id names anyone. Absent or `null` when none.
                   items:
                     type: string
                 indexingStatus:
@@ -13650,9 +13689,10 @@ components:
         them. A selected node that does not exist or that the caller cannot read contributes
         nothing; when nothing valid remains the turn searches nothing. `/search` answers 404
         for that; a chat turn is not failed, its search simply finds nothing.
-        At most 200 ids may be sent in one request, counted across all keys, and every id must
-        be a valid UUID. A key this schema does not list is refused with 400; the message names
-        the key and lists the allowed ones. A value of the wrong type is refused with 400 too.
+        At most 200 ids may be sent in one request, counted across all keys (the `ids` and
+        `emails` inside `people` count too), and every id in the lists above must be a valid UUID.
+        A key this schema does not list is refused with 400; the message names the key and lists
+        the allowed ones. A value of the wrong type is refused with 400 too.
 
         A selection that covers more than the configured number of nodes (50,000 by default),
         or that touches a source still being prepared for folder-level search, is refused:
@@ -13821,10 +13861,67 @@ components:
                   type: number
                 max:
                   type: number
+        people:
+          type: array
+          minItems: 1
+          maxItems: 5
+          x-pipeshub-stability: experimental
+          items:
+            $ref: '#/components/schemas/PeopleFilterClause'
+          description: |
+            **Experimental.** Narrows results to records linked to the people named, by the role
+            each clause lists. A record must satisfy every clause (AND across clauses); inside a
+            clause it matches by any of the roles to any of the people (OR). Send 1 to 5 clauses.
+            The `ids` and `emails` of every clause count toward the 200-id limit of the request.
+            An empty array, an empty clause, an unknown role or a value over a limit is refused
+            with 400 and names the field. The server sorts and de-duplicates each clause's lists
+            and lower-cases emails.
         where:
           description: Reserved for the typed filter tree that will replace `entityFilters`; any value is refused with 400.
           not: {}
           x-speakeasy-ignore: true
+    PeopleFilterClause:
+      type: object
+      additionalProperties: false
+      required: [roles]
+      description: |
+        One clause of `filters.people`. `roles` is required, and at least one of `ids`, `emails`
+        or `self: true` must be present. A clause with none of them, or with a key not listed
+        here, is refused with 400.
+      properties:
+        roles:
+          type: array
+          minItems: 1
+          maxItems: 12
+          description: |
+            The roles the people may hold on a record, with no repeats. The server trims and
+            lower-cases each role before checking it.
+          items:
+            type: string
+            enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved]
+        ids:
+          type: array
+          minItems: 1
+          maxItems: 20
+          description: Person ids (a user id or a person id). Duplicates are removed.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
+        emails:
+          type: array
+          minItems: 1
+          maxItems: 20
+          description: Email addresses. The server trims and lower-cases them and removes duplicates.
+          items:
+            type: string
+            format: email
+            maxLength: 320
+        self:
+          type: boolean
+          description: |
+            `true` selects the caller. The server reads the caller from the access token; there is no
+            way to name another user here. `false` selects no one.
     AppliedFilterNode:
       type: object
       additionalProperties: false
@@ -13901,6 +13998,37 @@ components:
               - $ref: '#/components/schemas/AppliedFilterNode'
               - $ref: '#/components/schemas/RedactedSource'
           description: Applied record filter nodes selected alone
+        people:
+          type: array
+          maxItems: 5
+          description: |
+            The Author clauses the person picked, for display and replay. Never used for retrieval: the machine-readable
+            `filters.people` scopes the search. `labels` holds the display names the client chose, so a replayed chat shows
+            the same chips; the server does not read them to find a person.
+          items:
+            type: object
+            additionalProperties: false
+            required: [roles, ids, labels]
+            properties:
+              roles:
+                type: array
+                maxItems: 12
+                items:
+                  type: string
+                  enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved]
+              ids:
+                type: array
+                maxItems: 20
+                items:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+              labels:
+                type: array
+                maxItems: 20
+                items:
+                  type: string
+                  maxLength: 200
     ChatAttachmentRef:
       type: object
       additionalProperties: false
@@ -15655,7 +15783,14 @@ components:
         errorCode:
           type: string
           description: |
-            Present only on an `error` message whose run the AI service refused with a code. The same request gets the same refusal, so clients should not offer to try again; `content` says what to do instead.
+            Present only on an `error` message: the machine code of why the answer failed. When the AI service refused with a code (an upper-case code such as `AI_MODE_AGENTS_OFF` or `AI_MODE_PLACEMENT_REFUSED`), the same request gets the same refusal, so clients should not offer to try again; `content` says what to do instead.
+
+            A model call that failed has a lower-case code, among them:
+            - `model_timeout` / `model_timeout_cpu`: the model did not start answering in time.
+            - `answer_cut_off` / `answer_cut_off_cpu`: the model stopped mid-answer. `content` is the part it had written, not an error sentence; show it as cut off, never as a complete answer. The conversation's `failReason` holds a fixed sentence, never this text.
+            - `model_busy` / `model_busy_cpu`: every slot of the local model stayed busy past the call's time limit.
+            - `model_unreachable`: the connection to the model's server never opened.
+            The `_cpu` forms are the same failures in the Private CPU mode, which is meant for evaluation; their wording points at a GPU deployment. Trying again can help with any of these.
         answerMatchType:
           type: string
           enum: [Capability Card]
@@ -17730,6 +17865,47 @@ components:
               nullable: true
             - type: integer
             - type: number
+        sourceCreatedAtTimestamp:
+          type: integer
+          format: int64
+          nullable: true
+          description: When the source created the record (epoch ms). Null when the source gave no date; never the sync time. A Collections upload's is its upload time unless the file carried its own.
+        sourceLastModifiedTimestamp:
+          type: integer
+          format: int64
+          nullable: true
+          description: When the source last changed the record (epoch ms). Null when the source gave no date; never the sync time.
+        location:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: The names of the folders above the record that the searcher may open, root first. Null when none can be shown or the calling app's limit does not cover the record's app whole.
+        author:
+          allOf:
+            - $ref: '#/components/schemas/ResultPerson'
+          nullable: true
+          type: object
+          description: Who wrote the record (an AUTHORED_BY person). Null when none is recorded; absent when it could not be read.
+        lastModifiedBy:
+          allOf:
+            - $ref: '#/components/schemas/ResultPerson'
+          nullable: true
+          type: object
+          description: Who last changed the record (a LAST_MODIFIED_BY person). Null when none is recorded; absent when it could not be read.
+    ResultPerson:
+      type: object
+      additionalProperties: false
+      description: A person named on a result, worked out for the reader. The name is the person's display name, never an email.
+      required: [id, name, isCurrentUser]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        isCurrentUser:
+          type: boolean
+          description: True only when this is the reader's own user.
     SemanticSearchTableRowHit:
       type: object
       additionalProperties: false
@@ -18499,6 +18675,34 @@ components:
           format: date-time
           nullable: true
           description: When the cited record was last updated at its source.
+        sourceCreatedAtTimestamp:
+          type: integer
+          format: int64
+          nullable: true
+          description: When the source created the record (epoch ms). Null when the source gave no date; never the sync time. A Collections upload's is its upload time unless the file carried its own.
+        sourceLastModifiedTimestamp:
+          type: integer
+          format: int64
+          nullable: true
+          description: When the source last changed the record (epoch ms). Null when the source gave no date; never the sync time.
+        location:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: The names of the folders above the record that the viewer may open, root first. Null when none can be shown or the calling app's limit does not cover the record's app whole.
+        author:
+          allOf:
+            - $ref: '#/components/schemas/ResultPerson'
+          nullable: true
+          type: object
+          description: Added when the conversation is read, for the viewer and only for a record they can read; never stored. Who wrote the record (an AUTHORED_BY person). Null when none is recorded; absent when it could not be read.
+        lastModifiedBy:
+          allOf:
+            - $ref: '#/components/schemas/ResultPerson'
+          nullable: true
+          type: object
+          description: Who last changed the record (a LAST_MODIFIED_BY person). Null when none is recorded; absent when it could not be read.
     PersistedSemanticSearchCitation:
       type: object
       additionalProperties: false
@@ -22048,7 +22252,13 @@ components:
           `duration`.
           Optional `result.meta.searchDegraded` (`true`) is present only when a search behind the answer was answered from a partial search.
         - `RUN_ERROR` — `{ type, message, code? }`. The conversation row is
-          marked FAILED before the stream closes.
+          marked FAILED before the stream closes. In a Private AI mode that
+          turns built agents off (`cpu`, `gpu_small`; `gpu_large` runs them) a
+          built agent's turn is refused with `code` `AI_MODE_AGENTS_OFF`, and a
+          model the mode does not allow with `AI_MODE_PLACEMENT_REFUSED`.
+          A model call that timed out, found the model busy or could not reach
+          it ends with an error answer instead (`RUN_FINISHED`), whose
+          `errorCode` the saved message keeps (`ConversationMessage.errorCode`).
 
         Forwarded upstream lifecycle or child-run events may contain `runId`,
         `threadId`, and `parentRunId`. Gateway-generated root terminal events
@@ -23477,7 +23687,7 @@ components:
             - ENABLE_PROJECTS: Organize conversations, files and instructions into project workspaces (default: false)
             - ENABLE_CHAT_COMPARE: Let users send one question to two models and choose the better answer (default: false)
             - ENABLE_SKILLS: Allow users to create, import and manage Skills (SKILL.md packages) and let agents load them (default: true)
-            - ENABLE_SOFT_DELETE: Move deleted records to the trash instead of removing them at once (default: false)
+            - ENABLE_SOFT_DELETE: Move records a connector sync finds deleted at the source to the trash instead of removing them at once; deleting from a collection is always permanent (default: true)
             - ENABLE_USER_CONTEXT: Include the current user's name, email, and organization in default assistant / Universal Agent system prompts (default: true)
             - ENABLE_NAMED_ENTITY_EXTRACTION: Extract typed named entities while indexing (default: false; always on when the deployment sets HIGH_ACCURACY_MODE=true)
             - KNOWLEDGE_GRAPH_TOOLS (advanced): Agents get the knowledge-graph entity tools and the guidance for them (default: true)
@@ -31459,6 +31669,20 @@ components:
                     type: string
         moreRecords:
           type: boolean
+    PersonOption:
+      type: object
+      description: A person the caller may pick in a people filter.
+      required: [id, name, isCurrentUser]
+      properties:
+        id:
+          type: string
+          description: The person's id, to send in `filters.people[].ids`.
+        name:
+          type: string
+          description: The person's name (a member's email when they have no name).
+        isCurrentUser:
+          type: boolean
+          description: True for the caller.
     EntityCapabilities:
       type: object
       description: Which entity lookups the caller is served; see `GET /search/entities/capabilities`.
@@ -35552,6 +35776,11 @@ paths:
               `refresh_token` that another refresh presenting it at the same time rotated first
               ("Refresh token has already been used"); only one of them gets a new pair.
             - `unauthorized_client` - the app does not have the grant
+            - `unauthorized_client` - a `client_credentials` grant for an app that still stores a
+              `knowledgeLimit`, which `client_credentials` tokens do not carry ("This application has a
+              knowledge limit, which client_credentials tokens cannot carry. ..."). Remove the limit from
+              the app to get a token. Also a stored limit that names nothing or cannot be read ("This
+              application's knowledge limit could not be read. ..."), in place of a token without a limit.
             - `invalid_scope` - a requested scope is not allowed for the app, or the token would carry
               no scope at all ("A token must carry at least one scope"). A `client_credentials` grant
               drops `openid`, `profile`, `email` and `offline_access`, so it needs at least one other
@@ -36320,7 +36549,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApplicationJsonErrorResponse'
         '403':
-          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the application allows client_credentials and the caller is not an organisation administrator
+          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the application allows client_credentials and the caller is not an organisation administrator, or the application allows client_credentials and sets a `knowledgeLimit` (`An application that uses client_credentials cannot be given a knowledge limit. ...`)
           content:
             application/json:
               schema:
@@ -36533,6 +36762,15 @@ paths:
             client_credentials. ...`), or the bound one is disabled (`That service account is disabled.
             Enable it before pointing an application at it.`).
 
+            The update adds `client_credentials`, does not send `knowledgeLimit`, and the stored limit
+            cannot be read: a list that is not a list of ids, or no id in any list (a missing or
+            null list alone reads as empty) (`HTTP_BAD_REQUEST`, `This application's knowledge limit could not
+            be read. Remove the limit in the same save that allows client_credentials.`). Any other
+            update to such an app is saved. One that sends `knowledgeLimit: null` removes the stored
+            limit and revokes every token the app issued. A new non-empty limit replaces it the same
+            way on an app without `client_credentials`; on an app that allows `client_credentials`
+            after the update it is refused with `403` (below), and nothing is saved or revoked.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -36545,7 +36783,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApplicationJsonErrorResponse'
         '403':
-          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the update adds `client_credentials` and the caller is not an organisation administrator. An app the caller did not create is 404, not 403, for an org admin too.
+          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the update adds `client_credentials` and the caller is not an organisation administrator, or the app allows `client_credentials` after the update and the update sets a new or different `knowledgeLimit` or adds the grant to an app and keeps a limit on it (`An application that uses client_credentials cannot be given a knowledge limit. ...`; an app that already had the grant keeps its limit unchanged and may remove it with `null`; an update that adds the grant may also remove the limit with `null`). An app the caller did not create is 404, not 403, for an org admin too.
           content:
             application/json:
               schema:
@@ -36561,9 +36799,9 @@ paths:
                 $ref: '#/components/schemas/ApplicationJsonErrorResponse'
         '409':
           description: >-
-            The request changes `knowledgeLimit`, and the app's limit changed after this
-            request read it (another edit saved first). Nothing was saved. Reload the app
-            and save again.
+            The request sends `knowledgeLimit` or `allowedGrantTypes`, and the app's limit, or
+            whether it allows `client_credentials`, changed after this request read it (another
+            edit saved first). Nothing was saved. Reload the app and save again.
           content:
             application/json:
               schema:
@@ -44684,11 +44922,11 @@ paths:
     post:
       tags:
         - Organizations
-      summary: Get or renew the free development key
+      summary: Get the free development key
       description: |
         For the address verified in the last hour (`POST /license/email/verify`), asks the billing service for a
-        development key (10 users, a year, not for production use) and installs it as `POST /license` installs a
-        pasted key. Asked again from the same address, the key is renewed for a year from then.
+        development key (10 users, six months, not for production use) and installs it as `POST /license` installs a
+        pasted key. It is one-time: one per address and per installation, never renewed.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: getLicenseDevelopmentKey
@@ -44725,7 +44963,7 @@ paths:
         '403':
           $ref: '#/components/responses/LicenseNotAdmin'
         '409':
-          description: "`reasonCode` `development_used` (this address has a development key on another install, or this install one for another address) or `already_licensed` (a paid key is held)."
+          description: "`reasonCode` `development_used` (this address or this installation has already had a development key, including a repeat from the same address on this installation once its key has ended), `paid_install` (this installation has had a paid subscription, so it gets no development key even after it ends) or `already_licensed` (a paid key is held)."
           content:
             application/json:
               schema:
@@ -51464,15 +51702,9 @@ paths:
         - Associated storage file
         - Indexed content and embeddings
 
-        **Trash:** With "Move Deleted Records to the Trash" on in Labs, the record
-        goes to the trash instead: it disappears from search, chat and lists at once,
-        its embeddings are removed, and the record and its file stay until the scheduled
-        purge. The response then carries `softDeleted: true` and the `batchId`, and the
-        record can be brought back with `POST /knowledgeBase/record/{recordId}/restore`.
-        With the setting off, the delete is immediate and cannot be undone.
-        A folder sent to the trash this way goes alone: the records inside it stay live and
-        readable. `DELETE /knowledgeBase/{kbId}/folder/{folderId}` trashes a folder with its
-        contents.
+        The delete is immediate and cannot be undone; a collection has no trash.
+        A folder deleted this way is deleted with everything inside it, as
+        `DELETE /knowledgeBase/{kbId}/folder/{folderId}` deletes it.
       operationId: deleteRecord
       x-pipeshub-sdk: true
       security:
@@ -51552,27 +51784,11 @@ paths:
         - Knowledge Base
       summary: Restore a deleted record
       description: |
-        Bring a record back from the trash, together with everything deleted in the
-        same action: a folder comes back with its contents, a file with its
-        attachments, a multi-select delete with every item it removed.
-
-        Needs "Move Deleted Records to the Trash" on in Labs.
-
-        **Required permission:** the role the delete needed. A single file needs
-        OWNER, WRITER or FILEORGANIZER on its collection; a folder or several items
-        need OWNER or WRITER.
-
-        **Names:** an item whose name another item next to it now uses comes back
-        as "name (restored)" (a file keeps its extension: "report (restored).pdf").
-
-        **Search:** restored files are indexed again, so they return to search and
-        chat once indexing finishes. `reindexPending` lists any that could not be
-        queued; reindex those by hand. A file that is back but whose indexing never
-        started is queued again when it is restored again, and the indexing service
-        queues it on its own after about an hour.
-
-        A record that is not in the trash answers 200 with nothing restored.
-        The query string and any request body are ignored.
+        Deleting from a collection is permanent, so there is nothing to restore: this
+        always answers `403`, whatever the record. Kept so existing clients get a clear
+        answer; the `200` response below is no longer sent. A record from a connected app
+        returns at the next sync once its source has it again.
+      deprecated: true
       operationId: restoreRecord
       x-pipeshub-sdk: true
       security:
@@ -51587,7 +51803,7 @@ paths:
             type: string
       responses:
         '200':
-          description: Record restored, with everything deleted along with it
+          description: Not sent any more (see the description)
           content:
             application/json:
               schema:
@@ -51610,11 +51826,10 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Not allowed. The message says why and what to do: restoring is turned off
-            in Labs (ask an admin to turn on "Move Deleted Records to the Trash"), the
-            caller lacks edit access to the collection (ask its owner), the record comes
-            from a connected app (restore it in that app; it returns at the next sync),
-            or the OAuth token is missing the kb:delete scope.
+            Always: deleting from a collection is permanent, so deleted items can't be
+            restored. A record from a connected app returns at the next sync once its
+            source has it again. Also answered when the OAuth token is missing the
+            kb:delete scope.
           content:
             application/json:
               schema:
@@ -51629,12 +51844,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: |
-            Nothing was restored. The message says what to do: the folder the record was
-            in is still in the trash (restore that folder first), another item has taken
-            this record's place (delete that item first, then restore), or the record
-            changed while it was being restored (refresh and try again).
-
-            The knowledge base is being deleted (`error.code` is `HTTP_KB_BEING_DELETED`): it can no longer be changed. Reads still work and show `status: DELETING`; retry the delete instead.
+            Not sent any more: every restore is refused with `403`.
           content:
             application/json:
               schema:
@@ -51668,13 +51878,11 @@ paths:
         - Knowledge Base
       summary: Restore several deleted records
       description: |
-        Restore up to 100 records from the trash. Each id is restored as
-        `POST /knowledgeBase/record/{recordId}/restore` restores it, with everything
-        deleted along with it; ids from one delete are restored once. Every id gets its
-        own outcome in `results`, so one refusal does not hold the others back, and the
-        answer is 200 whatever the outcomes: with the trash turned off in Labs every id is
-        refused with `code: 403` inside a 200. An id listed twice is answered once. Body
+        Deleting from a collection is permanent, so there is nothing to restore: every id
+        in `recordIds` is refused with `code: 403` in `results`, inside a `200`. Kept so
+        existing clients get a clear answer. An id listed twice is answered once. Body
         fields other than `recordIds` are ignored.
+      deprecated: true
       operationId: restoreRecords
       x-pipeshub-sdk: true
       security:
@@ -51751,43 +51959,10 @@ paths:
         - Knowledge Base
       summary: List a collection's recently deleted items
       description: |
-        One page of what was deleted from a collection and can still be restored,
-        newest first. Each item is what one delete removed, as a restore brings it back
-        whole: a folder deleted with its contents is one item, and so is a multi-select
-        delete (`rootCount` items selected, some named in `otherRootNames`). `itemCount`
-        says how many records it holds, the folder included.
-
-        A folder deleted with `DELETE /knowledgeBase/{kbId}/folder/{folderId}` takes its
-        contents along. A folder deleted with `DELETE /knowledgeBase/record/{recordId}`
-        goes to the trash alone (`itemCount` 1): the records inside it stay live.
-        Restore an item with `POST /knowledgeBase/record/{recordId}/restore`, using its `id`.
-
-        Needs "Move Deleted Records to the Trash" on in Labs.
-
-        **Who sees what:** the list holds what the caller may restore. OWNER and
-        WRITER see every item; FILEORGANIZER sees single files only; other roles are
-        refused. The workspace and user always come from the sign-in.
-
-        **Removed for good:** the scheduled cleanup may remove an item from
-        `removableAfterTimestamp` on (at least 14 days after it was deleted by
-        default; it runs every 14 days, so an item stays 14 to 28 days). It is
-        absent when the retention settings can't be read.
-
-        An item whose folder is also in the trash (`parentInTrash`) can only be
-        restored after that folder.
-
-        **Paging:** page through the list with `cursor`, passing each page's
-        `pagination.nextCursor` until it is null. A cursor starts the page right after
-        the last item of the page it came from, so items deleted or restored meanwhile
-        do not make a page repeat or skip any. A cursor belongs to this collection and to
-        the caller's access: one from another collection, one issued before the caller's
-        role changed what they may see, or one that does not parse is refused with `400`;
-        start again from the first page. `page` numbers still work for the first 10,000
-        items: a page that starts past them is refused with `400` (`error.code`
-        `HTTP_PAGE_BEYOND_LIMIT`). The total stops counting at 10,000 (`totalCapped`).
-
-        **Request:** query parameters other than `page`, `limit` and `cursor` are ignored. A
-        page past the last one, within the first 10,000 items, is answered `200` with no items.
+        Deleting from a collection is permanent, so a collection has no deleted items
+        to list: this always answers `403`. Kept so existing clients get a clear answer;
+        the `200` response below is no longer sent.
+      deprecated: true
       operationId: listTrash
       x-pipeshub-sdk: true
       security:
@@ -51818,14 +51993,14 @@ paths:
         - name: cursor
           in: query
           required: false
-          description: The `pagination.nextCursor` of the page before; the page then starts right after it, and `page` is only sent back
+          description: Checked as shown, then unused (the list always answers `403`)
           schema:
             type: string
             minLength: 1
             maxLength: 1024
       responses:
         '200':
-          description: One page of recently deleted items
+          description: Not sent any more (see the description)
           content:
             application/json:
               schema:
@@ -51836,11 +52011,6 @@ paths:
             or any of them is sent more than once (`VALIDATION_ERROR` naming `query.page`, `query.limit` or
             `query.cursor`, for example "Page must be 1 or more." or "Limit must be between 1 and 100.").
             Ask for a page from 1 up, with 1 to 100 items per page.
-
-            Also returned when the page asked for starts past the first 10,000 items (`HTTP_PAGE_BEYOND_LIMIT`):
-            follow `nextCursor` from the page before instead. And when the cursor was not issued by this
-            list for this collection and the caller's current access, or does not parse (`HTTP_BAD_REQUEST`):
-            start again from the first page.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -51855,10 +52025,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Not allowed. The message says why and what to do: the trash is turned off
-            in Labs (ask an admin to turn on "Move Deleted Records to the Trash"), the
-            caller lacks edit access to the collection (ask its owner), or the OAuth
-            token is missing the kb:delete scope.
+            Always: deleting from a collection is permanent, so a collection has no
+            deleted items to list. Also answered when the OAuth token is missing the
+            kb:delete scope.
           content:
             application/json:
               schema:
@@ -51982,6 +52151,21 @@ paths:
           schema:
             type: integer
             minimum: 0
+        - name: textLayer
+          in: query
+          description: |
+            For viewing. `true` asks for a scanned PDF with the text layer that OCR added during
+            indexing, so its text can be selected, copied and searched; the pages look the same.
+            It is sent only when one was kept and the file the source holds now is the one it was
+            made from; otherwise, for a file over 32 MiB, and while the server is busy with other such
+            requests, the original is returned unchanged.
+            Every access check runs first, and the file is read from its source as for the original. Such an answer
+            is `application/pdf` with no `ETag` and is never answered in parts. Leave it out to get
+            the original file (downloads). With `convertTo` it is ignored: leave `convertTo` out to get the
+            layer. `true` and `false` are the only values; anything else, or sending it more than once, is refused
+            with `400`.
+          schema:
+            type: boolean
       responses:
         '200':
           description: |
@@ -51998,8 +52182,8 @@ paths:
                 format: binary
         '400':
           description: |
-            - `version` not written as digits, or `convertTo`/`version` sent more than once
-              (`VALIDATION_ERROR`)
+            - `version` not written as digits, `textLayer` other than `true` or `false`, or
+              `convertTo`/`version`/`textLayer` sent more than once (`VALIDATION_ERROR`)
             - `recordId` holds a character that cannot stand in a URL path segment (`/`, `\`,
               `?`, `#`, `%`, a control character) or is `.` or `..` (`HTTP_BAD_REQUEST`)
 
@@ -52639,11 +52823,7 @@ paths:
 
         **Cascade delete:**
 
-        All subfolders and records within are deleted for good, unless "Move Deleted Records
-        to the Trash" (Labs flag `ENABLE_SOFT_DELETE`) is on: then they all go to the trash and
-        can be brought back with `POST /knowledgeBase/record/{folderId}/restore`. The response
-        is the same in both cases. Known gap: while in the trash, the folder is still listed
-        in `folders` by `GET /knowledgeBase/{kbId}`, although its records answer `404`.
+        All subfolders and records within are deleted for good; this cannot be undone.
 
         **Request:** `kbId` and `folderId` are only checked to be non-empty; any query string
         or body is ignored.
@@ -54372,6 +54552,19 @@ paths:
           schema:
             type: string
           example: f3a4b5b6-5b6c-4e85-9097-3202cfe696fc
+        - name: authorIds
+          in: query
+          required: false
+          description: |
+            Comma-separated user or person ids, at most 20, each made of letters, digits and `.`, `_`, `:` or `-`.
+            Lists the records with an author edge to any of them (OR). It combines with the other filters as AND,
+            turns on the flattened search like the other content filters, and rides in the cursor. Apps, record
+            groups and folders have no author, so none is listed. An id of another organisation, or one that does not
+            exist, lists nothing. More ids, or an id in another format, is answered `400`. Find the people to pass
+            with `GET /search/people` (`connectorIds` keeps it to the app or collection you list).
+          schema:
+            type: string
+          example: 0b9a4f1e-2c3d-4e5f-8a9b-0c1d2e3f4a5b
         - name: indexingStatus
           in: query
           required: false
@@ -54925,6 +55118,19 @@ paths:
           schema:
             type: string
           example: "f3a4b5b6-5b6c-4e85-9097-3202cfe696fc"
+        - name: authorIds
+          in: query
+          required: false
+          description: |
+            Comma-separated user or person ids, at most 20, each made of letters, digits and `.`, `_`, `:` or `-`.
+            Lists the records with an author edge to any of them (OR). It combines with the other filters as AND,
+            turns on the flattened search like the other content filters, and rides in the cursor. Apps, record
+            groups and folders have no author, so none is listed. An id of another organisation, or one that does not
+            exist, lists nothing. More ids, or an id in another format, is answered `400`. Find the people to pass
+            with `GET /search/people` (`connectorIds` keeps it to the app or collection you list).
+          schema:
+            type: string
+          example: 0b9a4f1e-2c3d-4e5f-8a9b-0c1d2e3f4a5b
         - name: indexingStatus
           in: query
           required: false
@@ -68184,6 +68390,8 @@ paths:
             but neither an object nor null ("Auth configuration must be an object."). For an OAuth
             connector also: a non-admin sent neither an OAuth app nor its credentials, a personal app's
             credentials lack a required field, or one of its addresses is not public https.
+
+            A Jira Cloud connector that uses `API_TOKEN` or `BASIC_AUTH` is refused a `baseUrl` that is not an Atlassian Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`). The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https` whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
           content:
             application/json:
               schema:
@@ -71348,6 +71556,7 @@ paths:
             - The connector is active: disable it before updating
             - The connector ID is an unsafe path segment
             - For an OAUTH connector: a new client ID sent without its client secret; a replacement OAuth app that would lack a required field; or a client secret sent while the connector still lacks its own authorize and token URLs (ServiceNow). Nothing is stored.
+            - A Jira Cloud connector that uses `API_TOKEN` or `BASIC_AUTH` is refused a `baseUrl` that is not an Atlassian Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`). The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https` whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept
           content:
             application/json:
               schema:
@@ -71477,6 +71686,8 @@ paths:
           description: |
             Invalid auth settings, `auth` is not an object ("Auth configuration must be an object."),
             or the connector is active
+
+            A Jira Cloud connector that uses `API_TOKEN` or `BASIC_AUTH` is refused a `baseUrl` that is not an Atlassian Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`). The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https` whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
           content:
             application/json:
               schema:
@@ -74000,6 +74211,12 @@ paths:
             contain `/`, `\`, `?`, `#`, `%` or a control character, or are `.` or `..` (answered before the
             token check).
 
+            A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site
+            (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https`
+            whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -74104,6 +74321,12 @@ paths:
             toolset does not declare (`Unexpected credential fields for this toolset: ...`). The path values
             contain `/`, `\`, `?`, `#`, `%` or a control character, or are `.` or `..` (answered before the
             token check).
+
+            A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site
+            (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https`
+            whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -74631,6 +74854,12 @@ paths:
             and client secret of your own OAuth app.`), an address is not public or a URL is not http(s),
             or the toolset connects to a server by host name, which only an administrator can add.
 
+            A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site
+            (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https`
+            whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -74880,6 +75109,12 @@ paths:
             without `clientId` or `clientSecret`, or holds an address that is not public or a URL that is
             not http(s). The path id contains `/`, `\`, `?`, `#`, `%` or a control character, or is `.` or
             `..` (`HTTP_BAD_REQUEST`, answered before the token check).
+
+            A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site
+            (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https`
+            whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -75148,6 +75383,12 @@ paths:
             contains `/`, `\`, `?`, `#`, `%` or a control character, or is `.` or `..` (answered before the
             token check).
 
+            A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site
+            (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https`
+            whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -75250,6 +75491,12 @@ paths:
             reauthenticate to start a new one.`); or `auth` holds a field the toolset does not declare
             (`Unexpected credential fields for this toolset: ...`). A secret sent back as the mask `••••••••` keeps the stored value, but not when the save also changes, blanks or leaves out an address field that has a stored value (`Enter the credentials again to use this new endpoint.`). The path id contains `/`, `\`, `?`, `#`,
             `%` or a control character, or is `.` or `..` (answered before the token check).
+
+            A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site
+            (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https`
+            whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -85427,6 +85674,9 @@ paths:
           `configuration.defaultReasoningEffort` (or, when that is unset, a
           top-level `defaultReasoningEffort`) holds a valid effort. It is left out
           when no default is stored.
+        - `locality: local` is included on every model of an entry the admin
+          declared local (a model server on this deployment's private network).
+          It is left out otherwise.
         - When no providers of the requested type are configured the endpoint still
           returns HTTP **200** with an empty `models` array — this is **not** an error.
 
@@ -85571,8 +85821,21 @@ paths:
                             to a top-level `defaultReasoningEffort`. Present on
                             every model expanded from the entry, and left out
                             when no default is stored. `none` is a legacy value
-                            that runs as `low`.
+                            that runs as `low` (on a `locality: local` model it
+                            runs as off).
                           example: low
+                        locality:
+                          type: string
+                          enum: [local]
+                          description: >-
+                            Present when the admin declared the model local: it
+                            runs on a model server on this deployment's private
+                            network. On such a model the model thinks only when
+                            a reasoning effort was chosen (by the user, the agent
+                            or the model's own default), or by the Private AI
+                            mode's own default when none was: `gpu_large`
+                            defaults to `high`, `cpu` and `gpu_small` to off.
+                          example: local
               examples:
                 two_llm_models:
                   summary: Two LLM models from an Azure OpenAI provider
@@ -86438,6 +86701,11 @@ paths:
             could not be reached, or `contextLength` is outside 1,024 to 20,000,000.
             `error.message` names the setting to fix.
 
+            Also returned when a setting the provider requires is empty, such as an
+            OpenAI-compatible endpoint, an Azure OpenAI deployment name or a Vertex AI
+            project (`<Provider> models need a <setting>. Enter it in Workspace > AI Models,
+            then try again.`). The check is refused before any call to the provider.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -86525,6 +86793,11 @@ paths:
             of these settings: it rejected the API key, could not find the model, or its
             endpoint could not be reached, or `contextLength` is outside 1,024 to 20,000,000.
 
+            Also returned when a setting the provider requires is empty, such as an
+            OpenAI-compatible endpoint, an Azure OpenAI deployment name or a Vertex AI
+            project (`<Provider> models need a <setting>. Enter it in Workspace > AI Models,
+            then try again.`). The check is refused before any call to the provider.
+
             Also returned, with no `error_code`, when `provider` differs (ignoring case) from the
             saved model: a model's provider cannot be changed here.
 
@@ -86566,6 +86839,9 @@ paths:
             Another save moved the model to a different endpoint or baseUrl while this request's health
             check ran, whether or not this request sends one. Nothing is stored; reload the model and
             enter the credentials again.
+            It is also the answer when a save that changes only the embedding model's rate limit finds that another
+            save changed which embedding model is active, or this model's default mark, since the model was read.
+            Nothing is stored; reload the model and try again.
           content:
             application/json:
               schema:
@@ -88122,7 +88398,7 @@ paths:
         - ENABLE_USER_CONTEXT: Include user name, email, and organization in default assistant / Universal Agent system prompts (default: true)
         - ENABLE_PROJECTS: Enable Projects — project workspaces for conversations, files and instructions (default: false)
         - ENABLE_CHAT_COMPARE: Compare models in chat — one question answered by two models side by side (default: false)
-        - ENABLE_SOFT_DELETE: Move deleted records to the trash instead of removing them at once (default: false)
+        - ENABLE_SOFT_DELETE: Move records a connector sync finds deleted at the source to the trash instead of removing them at once; deleting from a collection is always permanent (default: true)
         - ENABLE_AGENT_HARNESS: Use the durable agent harness for new chats (default: true since DUR3)
         - ENABLE_NAMED_ENTITY_EXTRACTION: Extract typed named entities while indexing (default: false; always on when the deployment sets HIGH_ACCURACY_MODE=true)
         - KNOWLEDGE_GRAPH_TOOLS: Agents get the knowledge-graph entity tools and the guidance for them (default: true)
@@ -89838,8 +90114,10 @@ paths:
             The body failed validation (`VALIDATION_ERROR`), or a model check was refused: the
             provider or gateway rejected the key, the model or the test call (`HTTP_BAD_REQUEST`).
             For a refused check `error.message` is the reason in words, `error.reason` is the same
-            reason in the provider's short form (up to 300 characters) and `error.reasonCode` is the
-            check's machine code when it has one (for example `budget_exceeded`). Nothing is stored.
+            reason in the provider's short form (up to 300 characters) when the check gives one, and
+            `error.reasonCode` is the check's machine code when it has one (for example `budget_exceeded`, or
+            `AI_MODE_MODEL_NOT_LOCAL` when the organization runs a Private AI mode and the model is not
+            marked local on a private address). Nothing is stored.
 
             Every string is trimmed before validation, so text of only whitespace counts as
             empty.
@@ -100984,6 +101262,9 @@ paths:
         records whose name (or, for code, file path) matches a shell-style
         glob such as `*.py`. `filters.apps` or `filters.kb` ids the caller
         cannot reach are ignored; if none remain the result is empty.
+        Exact-text search does not apply `filters.people`:
+        a request with it returns no records, with `coverage.complete`
+        `false` and a `coverage.note` that says so.
 
         **Scopes:** a token with `semantic:read` or `semantic:write` may call
         this; it only reads.
@@ -101229,6 +101510,116 @@ paths:
           description: Unexpected server error.
         '503':
           description: Access could not be checked, or the AI search service could not be reached; try again.
+        '504':
+          description: The AI search service did not answer in time.
+
+  /search/people:
+    get:
+      tags:
+        - Semantic Search
+      summary: Find people to filter by
+      description: |
+        People to pick in an Author filter (or, with `role=editor`, a Last modified by
+        filter): those whose name starts with `q`, or whose email is `q`, and who are
+        linked by that role to a record the caller can read. With `agentKey`, only
+        records in that agent's knowledge count. The organisation directory is never
+        listed: a name that matches no one and a person linked only to records the
+        caller cannot read both give an empty list. With `connectorIds`, only records
+        in those apps or collections count.
+
+        An empty `q` lists only the caller, marked `isCurrentUser`. Names match by
+        prefix from 3 characters; 2 characters match a whole name only; an exact name
+        or email is preferred over a prefix. The lookup reads the people the name
+        matches, never every record the caller can read, under a time limit: a name
+        that cannot be checked in time answers 503, and more of the name narrows it.
+      operationId: searchPeople
+      security:
+        - bearerAuth: []
+        - oauth2: [semantic:read]
+      parameters:
+        - name: q
+          in: query
+          required: false
+          description: Empty, or 2 to 200 characters of a name, or a whole email.
+          schema:
+            type: string
+            maxLength: 200
+            default: ""
+        - name: agentKey
+          in: query
+          required: false
+          description: Count only records in this agent's knowledge. An agent the caller cannot use answers 404.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: '^[A-Za-z0-9_\-:.]+$'
+        - name: role
+          in: query
+          required: false
+          description: "`author` (the default) or `editor` (last modified by)."
+          schema:
+            type: string
+            enum: [author, editor]
+            default: author
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 20
+            default: 20
+        - name: connectorIds
+          in: query
+          required: false
+          description: |
+            Comma-separated ids of apps or collections (at most 100). Only records in them count. It only
+            narrows: an id the caller cannot read adds nothing.
+          schema:
+            type: string
+            maxLength: 8000
+            pattern: '^[A-Za-z0-9_\-:.,]*$'
+      responses:
+        '200':
+          description: The people, the caller first, then by name.
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 20
+                items:
+                  $ref: '#/components/schemas/PersonOption'
+        '400':
+          description: |
+            A parameter is out of range, or:
+            - `q` has 1 character: "Type at least 2 characters of a name or a whole email."
+            - the agent's knowledge is too large to search, as it is for a chat with that agent: "This agent's knowledge is too large to search."
+            - `connectorIds` names more than 100 sources: "Name at most 100 sources."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid bearer token.
+        '403':
+          description: |
+            The bearer token lacks the `semantic:read` or `semantic:write` scope, or the caller's account is removed,
+            switched off or a service account. Such a caller lists no one, not even themselves.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: The agent does not exist or the caller cannot use it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error.
+        '503':
+          description: Access could not be checked in time, or the AI search service could not be reached. This is not an empty result; try again, or type more of the name.
         '504':
           description: The AI search service did not answer in time.
 

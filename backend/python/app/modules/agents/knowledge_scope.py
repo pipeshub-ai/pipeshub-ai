@@ -24,6 +24,7 @@ filters are the caller's own selection, bounded by the caller's permissions.
 """
 from __future__ import annotations
 
+import copy
 import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -518,6 +519,129 @@ async def keep_hidden_titles(
         incoming[cid]["filters"] = {**filters, "nodes": nodes}
 
 
+async def hide_gone_nodes(
+    graph_provider: IGraphDBProvider, knowledge_lists: Iterable[list[object]], org_id: str, logger: Logger,
+) -> None:
+    """Leave out, in place, the folders and files a source is limited to that are in the trash or no longer exist, and the
+    record groups deleted at their source, with their saved titles. A source whose every node is gone is left out whole:
+    shown with an empty limit, it would read as the whole source. Only the answer changes, never the saved agent, so a node
+    restored from the trash comes back. When the nodes cannot be read, every source is shown as it is."""
+    lists = [ks for ks in knowledge_lists if ks]
+    limits = []
+    for ks in lists:
+        source_ids = {str(k.get("connectorId")).strip() for k in ks if isinstance(k, dict) and k.get("connectorId")}
+        limits += [(k, limit) for k in ks if isinstance(k, dict) and (limit := _narrowed_to(k, source_ids))]
+    record_ids = list(dict.fromkeys(i for _, limit in limits for i in limit["records"]))
+    group_ids = list(dict.fromkeys(i for _, limit in limits for i in limit["recordGroups"]))
+    if not record_ids and not group_ids:
+        return
+    try:
+        live = await graph_provider.get_records_by_record_ids(record_ids, org_id, raise_on_error=True) if record_ids else []
+        groups = await graph_provider.get_nodes_by_field_in(
+            CollectionNames.RECORD_GROUPS.value, "id", group_ids, raise_on_error=True,
+        ) if group_ids else []
+    except Exception as e:
+        error_class.log_failure(logger, "agent.route.failed", e, op="read_scope_nodes", include_error_text=False)
+        return
+    live_ids = {str(r.get("id") or r.get("_key")) for r in live or [] if isinstance(r, dict)}
+    # A record group that is not found is left in: older agents list their collection there.
+    gone = {i for i in record_ids if i not in live_ids} | {
+        str(g.get("id") or g.get("_key")) for g in groups or [] if isinstance(g, dict) and g.get("isDeletedAtSource") is True
+    }
+    if not gone:
+        return
+    changed = {id(k) for k, limit in limits if gone.intersection(limit["records"] + limit["recordGroups"])}
+    for ks in lists:
+        source_ids = {str(k.get("connectorId")).strip() for k in ks if isinstance(k, dict) and k.get("connectorId")}
+        kept: list[object] = []
+        for k in ks:
+            if isinstance(k, dict) and id(k) in changed:
+                for key in ("filters", "filtersParsed"):
+                    if key in k:
+                        k[key] = _without_ids(k[key], gone)
+                if _narrowed_to(k, source_ids) is None:
+                    continue
+            kept.append(k)
+        ks[:] = kept
+
+
+async def keep_gone_nodes(
+    graph_provider: IGraphDBProvider, incoming: dict[str, dict[str, Any]], stored_knowledge: Sequence[object], org_id: str,
+) -> None:
+    """On an agent save, put back into ``incoming`` (``_parse_knowledge_sources``' output) the saved nodes ``hide_gone_nodes``
+    left out of the answer the editor was given: a record in the trash and a record group deleted at its source. The editor
+    could not see them, so their copy does not remove them, and a node restored from the trash is still in the agent's scope.
+    A source the answer left out whole comes back as saved, even on a save that sends no source: the editor cannot tell a
+    clear from a save of an agent whose every source was hidden, and losing the scope is worse than keeping one that
+    reaches only the trash until the purge removes it; a source the editor now uses whole stays whole. A record that no
+    longer exists stays out: nothing brings it back. Nodes that cannot be read are a 503: read as gone, the save would drop them."""
+    stored = [k for k in stored_knowledge or [] if isinstance(k, dict) and k.get("connectorId")]
+    source_ids = {str(k.get("connectorId")).strip() for k in stored}
+    limits = [(k, limit) for k in stored if (limit := _narrowed_to(k, source_ids))]
+    record_ids = list(dict.fromkeys(i for _, limit in limits for i in limit["records"]))
+    group_ids = list(dict.fromkeys(i for _, limit in limits for i in limit["recordGroups"]))
+    if not record_ids and not group_ids:
+        return
+    records = await read_or_503(graph_provider.get_nodes_by_field_in(
+        CollectionNames.RECORDS.value, "id", record_ids, raise_on_error=True,
+    )) if record_ids else []
+    groups = await read_or_503(graph_provider.get_nodes_by_field_in(
+        CollectionNames.RECORD_GROUPS.value, "id", group_ids, raise_on_error=True,
+    )) if group_ids else []
+    hidden = {str(r.get("id") or r.get("_key")) for r in records or [] if isinstance(r, dict) and r.get("isDeleted") is True}
+    hidden |= {str(g.get("id") or g.get("_key")) for g in groups or [] if isinstance(g, dict) and g.get("isDeletedAtSource") is True}
+    live = {str(r.get("id") or r.get("_key")) for r in records or [] if isinstance(r, dict) and r.get("isDeleted") is not True}
+    live |= {i for i in group_ids if i not in hidden}  # a group that is not found is left in, as hide_gone_nodes does
+    for k, limit in limits:
+        kept = {key: [i for i in limit[key] if i in hidden] for key in _NARROWING_KEYS}
+        if not any(kept.values()):
+            continue
+        cid = str(k["connectorId"]).strip()
+        saved: Any = k.get("filters")
+        if not (isinstance(saved, str) and saved.strip()):
+            saved = k.get("filtersParsed", saved)
+        try:
+            saved = json.loads(saved) if isinstance(saved, str) else saved
+        except ValueError:
+            saved = None
+        saved = saved if isinstance(saved, dict) else {}
+        saved_nodes = {str(n.get("id")).strip(): n for n in saved.get("nodes") or [] if isinstance(n, dict)}
+        if cid not in incoming:
+            if any(i in live for key in _NARROWING_KEYS for i in limit[key]):
+                continue  # the editor saw this source and removed it
+            incoming[cid] = {"connectorId": cid, "filters": copy.deepcopy(saved) or {key: list(ids) for key, ids in limit.items()}}
+            continue
+        filters = dict(incoming[cid].get("filters") or {})
+        if not any(filters.get(key) for key in _NARROWING_KEYS):
+            continue  # used whole: the hidden nodes are inside it
+        for key, ids in kept.items():
+            have = {str(i).strip() for i in filters.get(key) or []}
+            filters[key] = [*(filters.get(key) or []), *(i for i in ids if i not in have)]
+        if saved_nodes:
+            present = {str(n.get("id")).strip() for n in filters.get("nodes") or [] if isinstance(n, dict)}
+            filters["nodes"] = [*(filters.get("nodes") or []),
+                                *(dict(saved_nodes[i]) for key in _NARROWING_KEYS for i in kept[key] if i in saved_nodes and i not in present)]
+        incoming[cid]["filters"] = filters
+
+
+def _without_ids(filters: object, gone: set[str]) -> object:
+    """``filters`` without the ``gone`` ids in its limit and saved nodes, as a JSON string when it came as one."""
+    parsed = filters
+    if isinstance(filters, str):
+        try:
+            parsed = json.loads(filters)
+        except ValueError:
+            return filters
+    if not isinstance(parsed, dict):
+        return filters
+    out = dict(parsed)
+    for key in (*_NARROWING_KEYS, "nodes"):
+        if isinstance(out.get(key), list):
+            # Compared as read_source_limit reads them (stripped), so a padded id goes with the plain one.
+            out[key] = [v for v in out[key] if str(v.get("id") if isinstance(v, dict) else v).strip() not in gone]
+    return json.dumps(out) if isinstance(filters, str) else out
+
+
 def _without_titles(filters: object) -> object:
     """``filters`` with the ``name`` of each saved node (``nodes[].name``) left out, as a JSON string when it came as one. A
     value that is not such an object is returned as it is: an unreadable limit must stay unreadable, never become no limit."""
@@ -541,7 +665,9 @@ __all__ = [
     "AgentScope",
     "UnreadableSourceLimitError",
     "admit_caller_project_collections",
+    "hide_gone_nodes",
     "hide_names_the_viewer_cannot_open",
+    "keep_gone_nodes",
     "keep_hidden_titles",
     "project_files_knowledge",
     "read_source_limit",

@@ -273,6 +273,7 @@ def hide_record_parents_unchecked(request: Request, payload: object) -> None:
 
 #: A file's path in its source system, which names every folder above it.
 SOURCE_PATH_FIELDS = ("path", "filePath", "localFsRelativePath")
+SOURCE_TRAIL_FIELD = "location"
 
 
 def _clear_source_paths(value: object) -> None:
@@ -280,6 +281,9 @@ def _clear_source_paths(value: object) -> None:
         for key in SOURCE_PATH_FIELDS:
             if isinstance(value.get(key), str):
                 value[key] = None
+        # A hit's displayed folder trail names the same folders a path does.
+        if isinstance(value.get(SOURCE_TRAIL_FIELD), list):
+            value[SOURCE_TRAIL_FIELD] = None
         for child in value.values():
             _clear_source_paths(child)
     elif isinstance(value, list):

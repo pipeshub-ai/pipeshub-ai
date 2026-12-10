@@ -22,7 +22,7 @@ class _Processor:
         return list(self.records)
 
     async def on_records_deleted_cascade(
-        self, ids: list[str], _connector_id: str, cascade_children: bool = True
+        self, ids: list[str], _connector_id: str, cascade_children: bool = True, include_trashed_roots: bool = False
     ) -> dict:
         self.cascades.append(cascade_children)
         self.deleted.append(list(ids))
@@ -56,7 +56,7 @@ async def test_a_failed_delete_batch_does_not_stop_the_others() -> None:
         calls = 0
 
         async def on_records_deleted_cascade(
-            self, ids: list[str], connector_id: str, cascade_children: bool = True
+            self, ids: list[str], connector_id: str, cascade_children: bool = True, include_trashed_roots: bool = False
         ) -> dict:
             self.calls += 1
             if self.calls == 1:
@@ -144,19 +144,19 @@ async def test_a_shared_drive_is_removed_once_every_record_is() -> None:
 async def test_a_shared_drive_keeps_its_group_when_records_are_left_behind() -> None:
     class PartlyFails(_DriveProcessor):
         async def on_records_deleted_cascade(
-            self, ids: list[str], connector_id: str, cascade_children: bool = True
+            self, ids: list[str], connector_id: str, cascade_children: bool = True, include_trashed_roots: bool = False
         ) -> dict:
             return {"success": True, "successfully_deleted": 0, "failed_count": 1, "failed_records": ids}
 
     class Refused(_DriveProcessor):
         async def on_records_deleted_cascade(
-            self, ids: list[str], connector_id: str, cascade_children: bool = True
+            self, ids: list[str], connector_id: str, cascade_children: bool = True, include_trashed_roots: bool = False
         ) -> dict:
             return {"success": False, "code": 409}
 
     class Raises(_DriveProcessor):
         async def on_records_deleted_cascade(
-            self, ids: list[str], connector_id: str, cascade_children: bool = True
+            self, ids: list[str], connector_id: str, cascade_children: bool = True, include_trashed_roots: bool = False
         ) -> dict:
             raise RuntimeError("graph unavailable")
 

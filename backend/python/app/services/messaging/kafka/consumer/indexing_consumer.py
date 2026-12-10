@@ -342,6 +342,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         self.stage_admission = stage_admission
         if priority_lane is not None and stage_admission is not None:
             raise ValueError("a consumer is a pipeline stage or the priority lane, not both")
+        # How long this consumer's records wait for the cluster lease, as the governor's record tick reads it; stopped in ``stop``.
+        self._unwatch_lease_wait = governor.watch_lease_wait(concurrency.HostLeaseWait(self)) if governor is not None else (lambda: None)
         # The consumer of the priority topic: reads past the backlog, on caps of its own.
         self.priority_lane = priority_lane
         # Shared by every indexing consumer in the process (see WorkerLoop); None runs a loop of
@@ -898,6 +900,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         """
         self.logger.info("Stopping Kafka consumer...")
         self.running = False
+        self._unwatch_lease_wait()
 
         # Cancel the consume loop task
         if self.consume_task:
@@ -3744,7 +3747,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 waiter_token, concurrency.acquire_index_slot(self, index_tier, **concurrency.class_kwargs(class_ctx))
             )
             indexing_held = True
-            timeline.mark(timing.ADMITTED)
+            timeline.admit(index_admission.permit)  # the record's identity at the gate, landed when it sends its first embedding batch
             if self._slot_share is not None:
                 self._slot_share.admitted(
                     (message.topic, message.partition, message.offset)

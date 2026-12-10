@@ -506,6 +506,24 @@ describe('ADR-SCH-03 managing schedules from chat', () => {
         const changed = await call(args);
         expect([changed.changed, changed.schedule?.status]).to.deep.equal([true, 'paused']);
       });
+
+      it('a call_tool wrapped in a call_tool: the approval of that call still binds the inner arguments', async () => {
+        const w = chatWorld();
+        const made = (await w.service.create(alice, CRON)).schedule;
+        const args = { id: made.id, revision: 0, action: 'pause' as const };
+        const ix = 'ix.approve.t1.0';
+        // The digest of the call the model made, as the kernel journals it: the outer wrapper's arguments.
+        const callArgsDigest = canonicalDigest({ name: 'call_tool', arguments: { name: 'schedule_update', arguments: args } });
+        journal(w, RUN, ix, bindingOf(ix, SCHEDULE_UPDATE_TOOL_ID, callArgsDigest));
+        const call = (a: Record<string, unknown>, calledAs = 'schedule_update') =>
+          w.chat.update(ORG, RUN, made.id, {
+            interactionId: ix, toolId: SCHEDULE_UPDATE_TOOL_ID, arguments: a as never, callArgsDigest, calledAs,
+          });
+        expect(await code(call({ ...args, action: 'run_now' })), 'other arguments').to.equal('SCHEDULE_NOT_APPROVED');
+        expect(await code(call(args, 'schedule_delete')), 'another wrapped name').to.equal('SCHEDULE_NOT_APPROVED');
+        const changed = await call(args);
+        expect([changed.changed, changed.schedule?.status]).to.deep.equal([true, 'paused']);
+      });
     });
 
     it('refused without the person’s own approval, for another schedule, other arguments or a mixed call', async () => {

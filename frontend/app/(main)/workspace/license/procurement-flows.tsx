@@ -221,7 +221,7 @@ export function TrialFlow({ onInstalled }: { onInstalled: Installed }) {
   );
 }
 
-/** Email, then the code, then the development key is installed; asked again later, the key is renewed. */
+/** Email, then the code, then the development key is installed: six months, once, never renewed. */
 export function DevelopmentFlow({ onInstalled }: { onInstalled: Installed }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);

@@ -58,7 +58,7 @@ export const LicenseApi = {
     await apiClient.post(`${LICENSE_URL}/email/verify`, { requestId, code }, { suppressErrorToast: true });
   },
 
-  /** POST /api/v1/license/development — gets or renews the development key and installs it. */
+  /** POST /api/v1/license/development — gets the one-time development key and installs it. */
   async developmentKey(): Promise<InstallResult> {
     const { data } = await apiClient.post<InstallResult>(`${LICENSE_URL}/development`, {}, { suppressErrorToast: true });
     return data;

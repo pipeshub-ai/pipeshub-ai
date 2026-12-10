@@ -365,7 +365,7 @@ export async function verifyTrial(
 
 // Development key
 
-/** The development key for the verified email; asked again, it is renewed for a year from then. */
+/** The one-time development key for the verified email: six months, never renewed. */
 export async function developmentKey(
   store: LicenseStore,
   update: StoreUpdate,

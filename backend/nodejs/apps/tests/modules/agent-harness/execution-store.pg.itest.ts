@@ -217,6 +217,14 @@ for (const bin of pgBins()) {
               ),
             );
           },
+          unrank: async (orgId, runId) => {
+            await stack.admin((c) =>
+              c.query(
+                `UPDATE harness.runs SET doc = doc - 'priorityClass' - 'priorityRank' WHERE org_id = $1 AND run_id = $2`,
+                [orgId, runId],
+              ),
+            );
+          },
           admissionStore: scopedStore(new PgRunAdmissionStore({
             sessions: new PgHarnessChatSessionRepository(),
             history: new PgHarnessHistorySource(),
@@ -725,6 +733,7 @@ for (const bin of pgBins()) {
             const parent = await r.claim(run, 'worker-p', 30_000);
             const spawned = await new ChildRunService({
               runs: b.executionStore,
+              inputs: b.inputs,
               children: b.childRuns!,
               journals: new JournalService(b.payloads, testCipher()),
             }).spawn(

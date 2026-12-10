@@ -844,75 +844,13 @@ describe('Knowledge base page — inside a collection', () => {
     });
   });
 
-  it('offers its Recently deleted page only while the trash is on', async () => {
+  it('offers no Recently deleted page: deleting from a collection is permanent', async () => {
+    useFeatureFlagsStore.setState({ flags: { ENABLE_SOFT_DELETE: true } });
     withCollections();
     api.hub.loadFolderData.mockResolvedValue(
       folderResponse({ id: 'kb-eng', name: 'Engineering', nodeType: 'app' }, ENGINEERING_TRAIL, [SPEC], {
         permissions: { ...OWNER_PERMISSIONS, collectionRole: 'OWNER' },
       }),
-    );
-    openAt('/knowledge-base?nodeType=app&nodeId=kb-eng');
-    await screen.findByRole('row', { name: SPEC.name });
-    expect(screen.queryByRole('button', { name: /Recently deleted/ })).toBeNull();
-
-    act(() => useFeatureFlagsStore.setState({ flags: { ENABLE_SOFT_DELETE: true } }));
-    fireEvent.click(await screen.findByRole('button', { name: /Recently deleted/ }));
-
-    expect(router.push).toHaveBeenCalledWith('/knowledge-base/recently-deleted?kbId=kb-eng');
-  });
-
-  // Knowledge Hub's context role: at the collection root it is the collection permission's
-  // role; inside a folder it ranks record permissions, which have no FILEORGANIZER, so a
-  // file organizer reads as READER there. collectionRole is the role the trash API checks.
-  for (const [where, collectionRole, contextRole, shown] of [
-    ['the collection', 'OWNER', 'OWNER', true],
-    ['the collection', 'WRITER', 'WRITER', true],
-    ['the collection', 'FILEORGANIZER', 'FILEORGANIZER', true],
-    ['the collection', 'READER', 'READER', false],
-    ['the collection', 'COMMENTER', 'COMMENTER', false],
-    ['a folder', 'FILEORGANIZER', 'READER', true],
-    ['a folder', 'WRITER', 'WRITER', true],
-    ['a folder', 'READER', 'READER', false],
-  ] as const) {
-    it(`${shown ? 'offers' : 'does not offer'} Recently deleted to a ${collectionRole.toLowerCase()} inside ${where}`, async () => {
-      useFeatureFlagsStore.setState({ flags: { ENABLE_SOFT_DELETE: true } });
-      withCollections();
-      const canDelete = contextRole === 'OWNER' || contextRole === 'WRITER';
-      const permissions = {
-        ...OWNER_PERMISSIONS,
-        role: contextRole as NodePermissions['role'],
-        canDelete,
-        canEdit: canDelete,
-        collectionRole,
-      };
-      const inFolder = where === 'a folder';
-      api.hub.loadFolderData.mockResolvedValue(
-        inFolder
-          ? folderResponse(
-              { id: 'folder-designs', name: 'Designs', nodeType: 'folder' },
-              [...ENGINEERING_TRAIL, { id: 'folder-designs', name: 'Designs', nodeType: 'folder' }],
-              [hubNode({ id: 'rec-logo', name: 'logo.png', parentId: 'folder-designs' })],
-              { permissions },
-            )
-          : folderResponse({ id: 'kb-eng', name: 'Engineering', nodeType: 'app' }, ENGINEERING_TRAIL, [SPEC], { permissions }),
-      );
-      openAt(inFolder ? '/knowledge-base?nodeType=folder&nodeId=folder-designs' : '/knowledge-base?nodeType=app&nodeId=kb-eng');
-      await screen.findByRole('row', { name: inFolder ? 'logo.png' : SPEC.name });
-
-      const button = screen.queryByRole('button', { name: /Recently deleted/ });
-      expect(Boolean(button)).toBe(shown);
-      if (button) {
-        fireEvent.click(button);
-        expect(router.push).toHaveBeenCalledWith('/knowledge-base/recently-deleted?kbId=kb-eng');
-      }
-    });
-  }
-
-  it('hides Recently deleted while the collection role is unknown', async () => {
-    useFeatureFlagsStore.setState({ flags: { ENABLE_SOFT_DELETE: true } });
-    withCollections();
-    api.hub.loadFolderData.mockResolvedValue(
-      folderResponse({ id: 'kb-eng', name: 'Engineering', nodeType: 'app' }, ENGINEERING_TRAIL, [SPEC]),
     );
     openAt('/knowledge-base?nodeType=app&nodeId=kb-eng');
     await screen.findByRole('row', { name: SPEC.name });
@@ -2111,6 +2049,17 @@ describe('Knowledge base page — All Records', () => {
 
     expect(await screen.findByRole('row', { name: 'Budget.xlsx' })).toBeTruthy();
     expect(screen.getByText('All records')).toBeTruthy();
+  });
+
+  it('F5: a listing refused with 400 (Author filter) shows the normal error state, not the server text', async () => {
+    withCollections();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    api.hub.getAllRootItems.mockRejectedValue({ type: 'VALIDATION_ERROR', message: 'Invalid author id format', statusCode: 400 });
+    openAt('/knowledge-base?view=all-records&authorIds=u-priya');
+
+    expect(await screen.findByText('Failed to load records')).toBeTruthy();
+    expect(screen.queryByText(/Invalid author id format/)).toBeNull();
+    expect(api.hub.getAllRootItems.mock.calls.at(-1)?.[0]).toMatchObject({ authorIds: 'u-priya' });
   });
 
   it('loads the next page of all records', async () => {

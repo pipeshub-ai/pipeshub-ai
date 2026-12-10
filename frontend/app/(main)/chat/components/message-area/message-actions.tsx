@@ -2,9 +2,10 @@
 
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { Flex, Box, Text, IconButton, Popover, Tooltip } from '@radix-ui/themes';
+import { Flex, Box, Text, IconButton, Popover, Tooltip, DropdownMenu } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { stripMarkdownAndCitations } from '@/lib/utils/formatters';
 import type { ModelInfo, AppliedFilters, MessagePart } from '@/chat/types';
@@ -108,6 +109,18 @@ interface MessageActionsProps {
   allowFork?: boolean;
   /** After the buttons above, before the model details. */
   leadingActions?: React.ReactNode;
+  /** A group chat's answer: its own order and a ⋯ menu (see the row). `leadingActions` is not drawn. */
+  room?: RoomToolbar;
+}
+
+/** What a group chat adds to its answer's row: Sources first, Reply after Copy, Share after Fork. */
+export interface RoomToolbar {
+  sources?: React.ReactNode;
+  /** Quotes the start of the answer into the composer; unset for someone who can't write. */
+  onReply?: () => void;
+  /** Reply's tooltip when replying says more than "Reply". */
+  replyHint?: string;
+  share?: React.ReactNode;
 }
 
 /**
@@ -198,6 +211,7 @@ export function MessageActions({
   allowFeedback,
   allowFork,
   leadingActions,
+  room,
   compact = false,
 }: MessageActionsProps) {
   const isMobile = useIsMobile();
@@ -238,6 +252,9 @@ export function MessageActions({
   const [dislikeExtra, setDislikeExtra] = useState<Record<string, unknown>>({});
 
   const switchingRef = useRef(false);
+  // A group chat's ⋯, which a Like or Dislike form picked there opens from, and that pick until the menu has closed.
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const picked = useRef<'like' | 'dislike' | null>(null);
 
   const { isSpeaking, isSupported: isTtsSupported, speak, stop: stopSpeech } = useChatSpeechSynthesis({
     lang: i18n.language,
@@ -488,35 +505,15 @@ export function MessageActions({
 
   if (isStreaming) return null;
 
-  // The right side names the model and nothing else: the answer's tabs and its
-  // trail already show which searches ran.
-  const answerLabel = chatModelOptions.answerLabel(t, modelInfo);
-  const catalogModels = Object.values(availableModels).flatMap((entry) => entry.models);
-  const modelName = answerLabel?.label || modelDisplayLabel(modelInfo, catalogModels);
-
-  return (
+  const likeControl = (
     <>
-      <Flex
-        ref={actionsRef}
-        data-testid="message-actions"
-        data-latest={isLastMessage ? 'true' : undefined}
-        className="conversation-fade-in"
-        align="center"
-        justify="between"
-        style={{
-          width: '100%',
-          marginTop: 'var(--space-5)',
-          paddingBottom: compact ? 'var(--space-1)' : 'var(--space-4)',
-          flexWrap: 'wrap',
-          rowGap: 'var(--space-1)',
-        }}
-      >
-      {/* ── Left: Action buttons ── */}
-      {/* The buttons touch, as the design's row: each 32 px box already pads its glyph. */}
-      <Flex align="center" gap="0" style={{ flexShrink: 0 }}>
         {/* ── Thumbs up with optional comment popover ── */}
         {messageId && canGiveFeedback && (
           <Popover.Root open={likeOpen} onOpenChange={(open) => { if (!open) handleLikePopoverClose(); }}>
+            {/* In a group chat it is behind ⋯ until set: the form opens from there. */}
+            {room && feedbackGiven !== 'like' ? (
+              <Popover.Anchor virtualRef={moreRef as React.RefObject<HTMLButtonElement>} />
+            ) : (
             <Tooltip content={t('chat.like')} side="top">
               <Popover.Trigger>
                 <IconButton
@@ -537,9 +534,12 @@ export function MessageActions({
                 </IconButton>
               </Popover.Trigger>
             </Tooltip>
+            )}
             <Popover.Content
               side="top"
               align="start"
+              // A group chat's form opened from ⋯ has no button of its own to hand the focus back to.
+              onCloseAutoFocus={room ? (event) => { event.preventDefault(); moreRef.current?.focus(); } : undefined}
               style={{
                 padding: '12px 14px',
                 borderRadius: '10px',
@@ -654,10 +654,17 @@ export function MessageActions({
             </Popover.Content>
           </Popover.Root>
         )}
-
+    </>
+  );
+  const dislikeControl = (
+    <>
         {/* ── Thumbs down with category chips + optional text ── */}
         {messageId && canGiveFeedback && (
           <Popover.Root open={dislikeOpen} onOpenChange={(open) => { if (!open) handleDislikePopoverClose(); }}>
+            {/* In a group chat it is behind ⋯ until set: the form opens from there. */}
+            {room && feedbackGiven !== 'dislike' ? (
+              <Popover.Anchor virtualRef={moreRef as React.RefObject<HTMLButtonElement>} />
+            ) : (
             <Tooltip content={t('chat.dislike')} side="top">
               <Popover.Trigger>
                 <IconButton
@@ -678,9 +685,12 @@ export function MessageActions({
                 </IconButton>
               </Popover.Trigger>
             </Tooltip>
+            )}
             <Popover.Content
               side="top"
               align="start"
+              // A group chat's form opened from ⋯ has no button of its own to hand the focus back to.
+              onCloseAutoFocus={room ? (event) => { event.preventDefault(); moreRef.current?.focus(); } : undefined}
               style={{
                 padding: '12px 14px',
                 borderRadius: '10px',
@@ -797,7 +807,10 @@ export function MessageActions({
             </Popover.Content>
           </Popover.Root>
         )}
-
+    </>
+  );
+  const copyControl = (
+    <>
         {/* Copy with popover & copied tooltip */}
         <Tooltip
           content={copiedTooltipOpen ? copiedMessage : t('chat.copy')}
@@ -878,7 +891,10 @@ export function MessageActions({
             </Popover.Root>
           </Box>
         </Tooltip>
-
+    </>
+  );
+  const forkControl = (
+    <>
         {messageId && canFork && (
           <Tooltip content={forkLabel} side="top">
             <IconButton
@@ -904,7 +920,10 @@ export function MessageActions({
             </IconButton>
           </Tooltip>
         )}
-
+    </>
+  );
+  const regenerateControl = (
+    <>
         {/* Regenerate - only show for the last message */}
         {isLastMessage && messageId && canRegenerate && (allowRegenerate ?? ownsChat) && (
           <Tooltip content={t('chat.regenerate')} side="top">
@@ -921,7 +940,10 @@ export function MessageActions({
             </IconButton>
           </Tooltip>
         )}
-
+    </>
+  );
+  const readControl = (
+    <>
         {/* Read aloud */}
         {isTtsSupported && (
           <Tooltip content={isSpeaking ? t('chat.stopReading') : t('chat.readAloud')} side="top">
@@ -942,7 +964,145 @@ export function MessageActions({
             </IconButton>
           </Tooltip>
         )}
-        {leadingActions}
+    </>
+  );
+
+  const canRegenerateHere = isLastMessage && Boolean(messageId) && canRegenerate && (allowRegenerate ?? ownsChat);
+  const feedbackOn = Boolean(messageId) && canGiveFeedback;
+  // A group chat's ⋯: Read aloud, Regenerate, then Like and Dislike, less the one you set (it is on the row).
+  const moreItems = room
+    ? [
+        isTtsSupported && !isSpeaking && (
+          <IconMenuItem key="read" icon="volume_up" onSelect={handleReadAloud}>
+            {t('chat.readAloud')}
+          </IconMenuItem>
+        ),
+        canRegenerateHere && (
+          <IconMenuItem key="regenerate" icon="refresh" onSelect={handleRegenerate}>
+            {t('chat.regenerate')}
+          </IconMenuItem>
+        ),
+        feedbackOn && feedbackGiven === null && <DropdownMenu.Separator key="sep" />,
+        feedbackOn && feedbackGiven !== 'like' && (
+          <IconMenuItem key="like" icon="thumb_up_off_alt" onSelect={() => { picked.current = 'like'; }}>
+            {t('chat.like')}
+          </IconMenuItem>
+        ),
+        feedbackOn && feedbackGiven !== 'dislike' && (
+          <IconMenuItem key="dislike" icon="thumb_down_off_alt" onSelect={() => { picked.current = 'dislike'; }}>
+            {t('chat.dislike')}
+          </IconMenuItem>
+        ),
+      ].filter(Boolean)
+    : [];
+
+  // The right side names the model and nothing else: the answer's tabs and its
+  // trail already show which searches ran.
+  const answerLabel = chatModelOptions.answerLabel(t, modelInfo);
+  const catalogModels = Object.values(availableModels).flatMap((entry) => entry.models);
+  const modelName = answerLabel?.label || modelDisplayLabel(modelInfo, catalogModels);
+
+  return (
+    <>
+      <Flex
+        ref={actionsRef}
+        data-testid="message-actions"
+        data-latest={isLastMessage ? 'true' : undefined}
+        className="conversation-fade-in"
+        align="center"
+        justify="between"
+        style={{
+          width: '100%',
+          // A room's row sits close under its answer, the last thing in its turn: the room's gap between turns follows.
+          marginTop: room ? 'var(--space-2)' : 'var(--space-5)',
+          paddingBottom: room ? 0 : compact ? 'var(--space-1)' : 'var(--space-4)',
+          flexWrap: 'wrap',
+          rowGap: 'var(--space-1)',
+        }}
+      >
+      {/* ── Left: Action buttons ── */}
+      {/* The buttons touch, as the design's row: each 32 px box already pads its glyph. */}
+      {/* In a room the first control's glyph lines up with the answer's text: an icon's 32 px box pads it by 8,
+          Sources by its 6 px inline padding. */}
+      <Flex
+        align="center"
+        gap="0"
+        style={{
+          flexShrink: 0,
+          marginInlineStart: room ? (room.sources ? 'calc(var(--space-1) * -1.5)' : 'calc(var(--space-2) * -1)') : undefined,
+        }}
+      >
+        {room ? (
+          // A group chat's row (the design's AnswerToolbar): Sources, then what people do with an answer (Copy, Reply,
+          // Fork, Share), then the rest behind ⋯. A like or dislike you set stays on the row, filled, as does Stop
+          // speaking while it reads aloud.
+          <>
+            {room.sources}
+            {copyControl}
+            {room.onReply && (
+              <Tooltip content={room.replyHint ?? t('chat.selectionActions.reply')} side="top">
+                <IconButton
+                  variant="ghost"
+                  color="gray"
+                  size="2"
+                  aria-label={t('chat.selectionActions.reply')}
+                  onClick={room.onReply}
+                  style={toolbarIconStyle(touch)}
+                >
+                  <MaterialIcon name="reply" size={ICON_SIZES.SECONDARY} color="var(--text-secondary)" />
+                </IconButton>
+              </Tooltip>
+            )}
+            {forkControl}
+            {room.share}
+            {likeControl}
+            {dislikeControl}
+            {isTtsSupported && isSpeaking && readControl}
+            {moreItems.length > 0 && (
+              <DropdownMenu.Root>
+                <Tooltip content={t('common.moreOptions')} side="top">
+                  <DropdownMenu.Trigger>
+                    <IconButton
+                      ref={moreRef}
+                      variant="ghost"
+                      color="gray"
+                      size="2"
+                      aria-label={t('common.moreOptions')}
+                      data-testid="answer-more"
+                      style={toolbarIconStyle(touch)}
+                    >
+                      <MaterialIcon name="more_horiz" size={ICON_SIZES.SECONDARY} color="var(--text-secondary)" />
+                    </IconButton>
+                  </DropdownMenu.Trigger>
+                </Tooltip>
+                <DropdownMenu.Content
+                  align="start"
+                  variant="soft"
+                  // A pick that opens a form keeps the focus for that form, not the ⋯.
+                  onCloseAutoFocus={(event) => {
+                    const pick = picked.current;
+                    picked.current = null;
+                    if (pick === 'like' || pick === 'dislike') event.preventDefault();
+                    if (pick === 'like') handleLikeClick();
+                    else if (pick === 'dislike') handleDislikeClick();
+                  }}
+                >
+                  {moreItems}
+                </DropdownMenu.Content>
+              </DropdownMenu.Root>
+            )}
+          </>
+        ) : (
+          <>
+            {likeControl}
+            {dislikeControl}
+            {copyControl}
+            {forkControl}
+            {regenerateControl}
+            {readControl}
+            {leadingActions}
+          </>
+        )}
       </Flex>
 
       {/* ── Right: Model info labels — pushed to the far right by the outer

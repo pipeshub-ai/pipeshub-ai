@@ -493,7 +493,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect(answer.json.reasonCode).to.equal('email_not_verified');
     });
 
-    it('installs the development key, and renews it from the same route', async () => {
+    it('installs the development key', async () => {
       await emailVerified();
       const first = signed({ type: 'development', seats: 10 });
       replies['POST /v1/installs/development'] = {
@@ -508,20 +508,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
         emailToken: EMAIL_TOKEN,
         orgName: 'Initech',
       });
-      const renewal = signed({
-        type: 'development',
-        seats: 10,
-        issuedAt: new Date().toISOString().replace(/\.\d+Z$/, 'Z'),
-      });
-      replies['POST /v1/installs/development'] = {
-        status: 200,
-        body: { license: renewal },
-      };
-      const renewed = await route('development', {});
-      expect(renewed.json.status.license.licenseId).to.equal(
-        renewal.license.licenseId,
-      );
-      expect(answer.text + renewed.text).to.not.include(EMAIL_TOKEN);
+      expect(answer.text).to.not.include(EMAIL_TOKEN);
     });
   });
 

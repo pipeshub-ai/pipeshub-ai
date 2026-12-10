@@ -188,6 +188,8 @@ export default function LicensePage() {
   const keyLacksSync = inForce && !view.license?.features.includes('permissionSync');
   // A purchased key, in force or lapsed: its subscription can still be read, changed or settled.
   const purchased = view?.license?.type === 'pro';
+  // A development key is one-time, and never for an install that has paid (a production install): billing refuses both.
+  const noDevelopmentKey = !!view?.hadDevelopmentKey || !!view?.hadPurchasedKey;
 
   return (
     <Box style={{ height: '100%', overflowY: 'auto' }}>
@@ -272,7 +274,7 @@ export default function LicensePage() {
           {/* Hidden while a bought key runs; back in its grace once the subscription is read as ended, not while it may renew. */}
           {view && !(inForce && purchased && !(view.status === 'grace' && !!view.license && endedLicenseId === view.license.licenseId)) && <BuyFlow />}
 
-          {view && !(inForce && purchased) && <DevelopmentFlow onInstalled={installed} />}
+          {view && !noDevelopmentKey && <DevelopmentFlow onInstalled={installed} />}
 
           <SettingsSection title={t('workspace.license.installTitle')} description={t('workspace.license.installDescription')}>
             <Flex direction="column" gap="3">

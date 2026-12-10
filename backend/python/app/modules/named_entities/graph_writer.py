@@ -8,12 +8,12 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
-from app.models.entities import EntityRecord, EntityType, EntityTypeCategory
+from app.models.entities import EntityRecord
 from app.modules.named_entities.domain.kinds import (
     ALIAS_KINDS,
     VALUE_KINDS,
-    VECTOR_KINDS,
     EntityKind,
+    gets_vector_point,
     spec_for,
 )
 from app.modules.named_entities.domain.models import (
@@ -237,7 +237,10 @@ class NamedEntityGraphWriter:
 
     async def write(
         self, org_id: str, record_id: str, resolved: list[ResolvedEntity], *, retry_due: int | None = None,
+        connector_id: str | None = None, record_group_id: str | None = None,
     ) -> list[EntityRecord]:
+        """Write the record's named entities to the graph; return the points to
+        embed, each carrying the record's connector and group."""
         now = get_epoch_timestamp_in_ms()
         values = [value_document(org_id, record_id, item.entity, now) for item in resolved if item.entity.kind in VALUE_KINDS]
         resolved = [item for item in resolved if item.entity.kind not in VALUE_KINDS]
@@ -265,7 +268,7 @@ class NamedEntityGraphWriter:
             await self._reconcile(org_id, record_id, resolved, values, now, claim)
 
         await self._with_retry(claim_and_link)
-        return _embeddable(org_id, resolved)
+        return _embeddable(org_id, resolved, connector_id, record_group_id)
 
     async def write_snapshot(self, org_id: str, record_id: str, snapshot: dict[str, Any]) -> None:
         """The owner's mentions written onto another record by key: the same edges, edge properties and value rows
@@ -334,40 +337,47 @@ class NamedEntityGraphWriter:
     ) -> None:
         """One transaction: the record's mention edges (``new_tos`` with their ``properties``) and value rows."""
         record_from = f"{CollectionNames.RECORDS.value}/{record_id}"
-        async with self._store.transaction() as tx:
+        # A real transaction even where NEO4J_EXPLICIT_TRANSACTIONS is false (Neo4j opens one on request unless
+        # NEO4J_CREATE_TRANSACTIONS is false too).
+        async with self._store.transaction(explicit=True) as tx:
             # First, so it holds even where a "transaction" is a series of auto-commits
             # (Neo4j without explicit transactions): a normal write drops any pending
             # retry, and a retry's write goes on only while its retry is still the one
             # it read. A claimed write that then fails is queued again by the caller.
             await claim.take(self._graph, record_id, tx.txn)
-            await EdgeReconciler(self._logger).reconcile(
-                tx,
-                record_id=record_id,
-                record_from=record_from,
-                edge_collection=_EDGE,
-                new_tos=new_tos,
-                label="named entity",
-                edge_properties=properties,
-                update_existing=True,
-            )
-            await self._graph.replace_named_entity_values(record_id, values, tx.txn)
+
+            async def link() -> None:
+                await EdgeReconciler(self._logger).reconcile(
+                    tx,
+                    record_id=record_id,
+                    record_from=record_from,
+                    edge_collection=_EDGE,
+                    new_tos=new_tos,
+                    label="named entity",
+                    edge_properties=properties,
+                    update_existing=True,
+                )
+
+            if getattr(tx, "explicit", True) is False:
+                # Each statement commits alone: read the mention edges before the values change, so a failed read leaves both
+                # as they were. shortcut: a failed edge write still leaves part of the edges with the old values, as before.
+                await link()
+                await self._graph.replace_named_entity_values(record_id, values, tx.txn)
+            else:
+                # Before the mention edges: on Neo4j a new or deleted edge locks its shared entity node until commit.
+                await self._graph.replace_named_entity_values(record_id, values, tx.txn)
+                await link()
 
 
-def _embeddable(org_id: str, resolved: list[ResolvedEntity]) -> list[EntityRecord]:
-    records = []
-    for item in resolved:
-        # A merged mention links to a node that already has its vector; embedding
-        # it here would rename that node's point to the alias.
-        if item.entity.kind not in VECTOR_KINDS or item.merged_into:
-            continue
-        records.append(
-            EntityRecord(
-                entity_id=item.graph_key,
-                entity_type=EntityType.NAMED_ENTITY,
-                name=item.entity.display_name,
-                org_id=org_id,
-                kind=item.entity.kind.value,
-                type_category=EntityTypeCategory.PREDEFINED,
-            )
+def _embeddable(
+    org_id: str, resolved: list[ResolvedEntity], connector_id: str | None, record_group_id: str | None,
+) -> list[EntityRecord]:
+    # A merged mention links to a node that already has its vector; embedding
+    # it here would rename that node's point to the alias.
+    return [
+        EntityRecord.for_named_entity(
+            item.graph_key, item.entity.display_name, org_id, item.entity.kind.value, connector_id, record_group_id,
         )
-    return records
+        for item in resolved
+        if gets_vector_point(item.entity.kind, item.merged_into)
+    ]
