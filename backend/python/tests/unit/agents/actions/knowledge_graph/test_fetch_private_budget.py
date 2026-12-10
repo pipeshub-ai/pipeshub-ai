@@ -18,25 +18,17 @@ from app.agents.agent_loop.private_turn import (
 from app.agents.chat_modes.evidence import ShownPassage
 from app.agents.chat_modes.private_mode import CLOUD_PROFILE, ChatProfile
 from app.ai_mode.budget import STARTING_BUDGETS
-from app.ai_mode.contract import load_contract
-from app.ai_mode.resolver import ResolvedMode
 from app.ai_mode.tokens import estimate_tokens
 from app.utils.chat_helpers import build_block_web_url
-from tests.unit.agents.actions.knowledge_graph.test_fetch_sizing import (
-    _context,
-    _fetch,
-    _hits,
-    _shown,
-    _text_record,
-)
+from tests.support.knowledge_fetch import fetch as _fetch
+from tests.support.knowledge_fetch import fetch_context as _context
+from tests.support.knowledge_fetch import hits as _hits
+from tests.support.knowledge_fetch import private_context as _private_context
+from tests.support.knowledge_fetch import shown as _shown
+from tests.support.knowledge_fetch import text_record as _text_record
 
 CPU = STARTING_BUDGETS["cpu"]
 _SHOWING = re.compile(r"\[showing (\d+) of (\d+) sections\]")
-
-
-def _cpu() -> ChatProfile:
-    contract = load_contract()
-    return ChatProfile(ResolvedMode("cpu", contract.policy("cpu"), "stored", False, None, contract.version, {}), CPU)
 
 
 def _with_headings(record: dict[str, Any], *indices: int) -> dict[str, Any]:
@@ -45,12 +37,6 @@ def _with_headings(record: dict[str, Any], *indices: int) -> dict[str, Any]:
             # As parsers store a heading: a text block written as a markdown heading.
             block["data"] = f"## Section {block['index']}"
     return record
-
-
-def _private_context(**overrides: object) -> Any:  # noqa: ANN401
-    context = _context(**overrides)
-    context.tool_state[PROFILE_STATE_KEY] = _cpu()
-    return context
 
 
 class TestWithinTheTurnsBudget:

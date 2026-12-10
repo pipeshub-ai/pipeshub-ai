@@ -3506,7 +3506,11 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
 
                 # Get LLM for chat. Explicit per-request effort wins; otherwise fall back
                 # to the agent's configured default (if any).
-                effective_reasoning_effort = chat_query.reasoningEffort or agent.get("defaultReasoningEffort")
+                # In a Private mode, with no effort asked for, the mode's default applies (off on cpu and gpu_small),
+                # as on the chat route.
+                effective_reasoning_effort = mode_profile.reasoning_effort(
+                    chat_query.reasoningEffort or agent.get("defaultReasoningEffort"),
+                )
                 # Independent of each other, and both sit before the first streamed byte.
                 llm_result, system_prompts_config = await asyncio.gather(
                     get_llm_for_chat(

@@ -24,17 +24,13 @@ from app.agents.chat_modes.private_mode import CLOUD_PROFILE
 from app.ai_mode.budget import STARTING_BUDGETS
 from app.utils.chat_helpers import CitationRefMapper, build_block_web_url
 from harness_core.knowledge.publications import ReadGrant
-from tests.unit.agents.actions.knowledge_graph.test_fetch_private_budget import (
-    _cpu,
-    _private_context,
-)
-from tests.unit.agents.actions.knowledge_graph.test_fetch_sizing import (
-    _context,
-    _fetch,
-    _hits,
-    _shown,
-    _text_record,
-)
+from tests.support.knowledge_fetch import cpu_profile as _cpu
+from tests.support.knowledge_fetch import fetch as _fetch
+from tests.support.knowledge_fetch import fetch_context as _context
+from tests.support.knowledge_fetch import hits as _hits
+from tests.support.knowledge_fetch import private_context as _private_context
+from tests.support.knowledge_fetch import shown as _shown
+from tests.support.knowledge_fetch import text_record as _text_record
 
 _FRONTEND = "https://app.test"
 CPU_FETCH = STARTING_BUDGETS["cpu"].fetch_tokens
@@ -487,6 +483,8 @@ class TestARepeatedWholeRead:
         spent = context.tool_state[FETCH_SPENT_STATE_KEY]
         second, structured = await self._read(context, [record], ["rec-b"], whole_record=True)
         assert _shown(first, "b") and second == REPEAT_WHOLE_READ_NOTE
+        # The first read stopped before the end (400 sections): the repeat line must not say it was read in full.
+        assert "record continues" in first and "in full" not in second
         structured.coroutine.assert_not_awaited()
         assert context.tool_state[FETCH_SPENT_STATE_KEY] == spent
 
@@ -496,7 +494,11 @@ class TestARepeatedWholeRead:
 
         context = _private_context(retrieval_service=_hits("b", [5]))
         record = _text_record("b", 400, 400)
+        from app.agents.agent_loop.private_turn import FETCH_SPENT_STATE_KEY
+
         await self._read(context, [record], ["rec-b"], whole_record=True, start_block=start_block, start_block_sent=True)
+        # What is tested is the repeat guard, not the turn's reserve the continuation spent.
+        context.tool_state.pop(FETCH_SPENT_STATE_KEY, None)
         first, structured = await self._read(context, [record], ["rec-b"], whole_record=True)
         assert first != REPEAT_WHOLE_READ_NOTE and 0 in _shown(first, "b")
         structured.coroutine.assert_awaited_once()
