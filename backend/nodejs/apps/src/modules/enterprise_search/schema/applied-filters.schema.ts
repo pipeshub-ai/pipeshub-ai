@@ -13,20 +13,23 @@ const filterItemSchema = new Schema(
   { _id: false },
 );
 
+/** A list the message did not carry stays absent: Mongoose would store a missing array as `[]`. */
+const bucket = { type: [filterItemSchema], default: undefined };
+
 /**
  * The scope a user message ran with, as the chat UI restores it.
  *
  * Used as `{ type: appliedFiltersSchema, default: undefined }`: a message sent without a scope stores
- * no `appliedFilters` at all. A nested path of arrays would default to five empty lists, which reads
- * back as "every source switched off" and turns an agent chat's later turns into searches of nothing.
+ * no `appliedFilters` at all, and a list it left out stays absent. An empty list means "none of that
+ * kind"; an absent one means "not narrowed" (in an agent chat: the agent's own sources of that kind).
  */
 export const appliedFiltersSchema = new Schema(
   {
-    apps: [filterItemSchema],
-    kb: [filterItemSchema],
-    recordGroups: [filterItemSchema],
-    records: [filterItemSchema],
-    recordsExact: [filterItemSchema],
+    apps: bucket,
+    kb: bucket,
+    recordGroups: bucket,
+    records: bucket,
+    recordsExact: bucket,
     // No default: a turn that picked no people keeps the stored shape it always had.
     people: {
       type: [

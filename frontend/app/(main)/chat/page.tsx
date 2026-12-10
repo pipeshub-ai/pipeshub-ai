@@ -703,19 +703,15 @@ function ChatContent() {
         }
 
         // For already-initialized slots loadHistory won't run again, so restore
-        // filters directly from the messages cached in the slot. Walk backwards
-        // to find the last user message that carried appliedFilters.
+        // filters directly from the messages cached in the slot. The latest question decides, even with
+        // no scope (an agent chat's own sources, elsewhere none narrowed).
         const cachedSlot = store.slots[existing.slotId];
         if (cachedSlot?.isInitialized) {
-          // In an agent chat the latest question decides, even with no scope (the agent's own sources).
           const lastWithFilters = [...cachedSlot.messages]
             .reverse()
             .find(
               (msg) =>
                 msg.role === 'user' &&
-                (Boolean(urlAgentId) ||
-                  (msg.metadata as { custom?: { appliedFilters?: AppliedFilters } } | undefined)?.custom
-                    ?.appliedFilters != null) &&
                 chatExtension.history.restoresFiltersOf(msg.metadata?.custom ?? {}, { isOwner: cachedSlot.isOwner === true })
             );
           const af = (lastWithFilters?.metadata as { custom?: { appliedFilters?: AppliedFilters } } | undefined)
@@ -880,23 +876,16 @@ function ChatContent() {
         useChatStore.getState().setFilters({ apps: [], kb: [] });
         if (projectId) useChatStore.getState().setProjectKnowledgeScope(null);
 
-        // Restore filter state from the most recent user message that carried filters.
-        // This brings back the selected connectors/collections after a hard refresh.
-        // In an agent chat the latest question decides, even when it carried no scope: it ran on the
-        // agent's own sources (an API caller that sent no filters).
+        // Restore filter state from the latest question, which brings back the selected
+        // connectors/collections after a hard refresh. It decides even when it carried no scope (an API
+        // caller that sent no filters): in an agent chat it ran on the agent's own sources, elsewhere on
+        // none narrowed, which the reset above already holds.
         const forAgentChat = Boolean(historyAndShareAgentId);
-        const lastFiltered = [...messages]
+        const latest = [...messages]
           .reverse()
-          .find(
-            (msg) =>
-              msg.messageType === 'user_query' &&
-              (forAgentChat || msg.appliedFilters) &&
-              chatExtension.history.restoresFiltersOf(msg, { isOwner })
-          );
+          .find((msg) => msg.messageType === 'user_query' && chatExtension.history.restoresFiltersOf(msg, { isOwner }));
 
-        if (lastFiltered && (forAgentChat || lastFiltered.appliedFilters)) {
-          restoreAppliedFilters(lastFiltered.appliedFilters, forAgentChat, projectId);
-        }
+        if (latest) restoreAppliedFilters(latest.appliedFilters, forAgentChat, projectId);
         replayComposerFilters(activeSlotId, messages, (msg) => chatExtension.history.restoresFiltersOf(msg, { isOwner }));
 
         const { messages: formattedMessages, unansweredAskUserQuestion } = loadHistoricalMessages(messages, {

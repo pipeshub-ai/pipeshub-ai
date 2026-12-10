@@ -1,6 +1,6 @@
 import { useChatStore } from '@/chat/store';
 import type { AppliedFilterNode, AppliedFilters, ChatKnowledgeFilters, CollectionMeta } from '@/chat/types';
-import { bucketFor, SELECTION_KEYS } from '@/chat/utils/tree-selection';
+import { BELOW_APP_KEYS, bucketFor, SELECTION_KEYS } from '@/chat/utils/tree-selection';
 import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
 
 const BUCKETS = SELECTION_KEYS;
@@ -29,6 +29,15 @@ function restorable(applied: AppliedFilters): AppliedFilters {
     kb: kept.kb ?? [],
   };
 }
+
+/**
+ * Whether a stored agent question ran on all of the agent's own apps (or collections). A list the question
+ * left out was not narrowed (an API caller that sent `filters: { kb: [...] }` alone): the agent's own sources
+ * of that kind. With a selection below app level, the selection is the whole scope and a missing list is none,
+ * as the server reads it.
+ */
+export const usesAgentOwn = (applied: Partial<AppliedFilters>, bucket: 'apps' | 'kb'): boolean =>
+  applied[bucket] == null && !BELOW_APP_KEYS.some((key) => (applied[key] ?? []).length > 0);
 
 /**
  * The selection a stored message carried, as chat filters. Collections that an
@@ -65,7 +74,8 @@ export function restoreAppliedFilters(
   const kept = restorable(applied);
   // A node the viewer cannot read (no id) still counts: the chat was narrowed, only not to anything they can see.
   const narrowed = BUCKETS.some((bucket) => (applied[bucket] ?? []).some((node) => node?.mentioned !== true));
-  if (forAgentChat && !narrowed) {
+  // Rows stored before carried both lists; a list left out is the agent's own sources of that kind (below).
+  if (forAgentChat && !narrowed && applied.apps != null && applied.kb != null) {
     // Every list empty. Questions sent through the API without filters were stored this way before
     // a missing scope was stored as none, so an agent chat reopens on the agent's own sources. The
     // cost: a chat in which someone switched every source off reopens with them on again.
@@ -74,9 +84,11 @@ export function restoreAppliedFilters(
   }
   if (forAgentChat || projectId) {
     const ids = (bucket: (typeof BUCKETS)[number]) => (kept[bucket] ?? []).map((node) => node.id);
+    const own = (bucket: 'apps' | 'kb') =>
+      forAgentChat && usesAgentOwn(applied, bucket) ? [...store.agentKnowledgeDefaults[bucket]] : ids(bucket);
     const scope: ChatKnowledgeFilters = {
-      apps: ids('apps'),
-      kb: ids('kb'),
+      apps: own('apps'),
+      kb: own('kb'),
       ...(ids('recordGroups').length ? { recordGroups: ids('recordGroups') } : {}),
       ...(ids('records').length ? { records: ids('records') } : {}),
       ...(ids('recordsExact').length ? { recordsExact: ids('recordsExact') } : {}),

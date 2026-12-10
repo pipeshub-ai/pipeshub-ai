@@ -181,6 +181,23 @@ describe('restoreAppliedFilters: an agent chat with no scope of its own', () => 
     expect(store.collectionNamesCache).not.toHaveProperty('kb-1');
   });
 
+  it("restores a list the question left out as the agent's own sources of that kind, and an empty one as none", () => {
+    useChatStore.setState({ agentKnowledgeDefaults: { apps: ['jira-1'], kb: ['kb-9'] } });
+    try {
+      restoreAppliedFilters({ kb: [{ id: 'kb-1' }] } as unknown as AppliedFilters, true);
+      expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: ['jira-1'], kb: ['kb-1'] });
+      restoreAppliedFilters({ kb: [] } as unknown as AppliedFilters, true);
+      expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: ['jira-1'], kb: [] });
+      restoreAppliedFilters({ apps: [], kb: [{ id: 'kb-1' } as AppliedFilterNode] }, true);
+      expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: [], kb: ['kb-1'] });
+      // A selection below app level is the whole scope: a list left out is none, as the server reads it.
+      restoreAppliedFilters({ records: [{ id: 'r-1' }] } as unknown as AppliedFilters, true);
+      expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: [], kb: [], records: ['r-1'] });
+    } finally {
+      useChatStore.setState({ agentKnowledgeDefaults: { apps: [], kb: [] } });
+    }
+  });
+
   it('keeps a shared chat narrowed to sources the viewer cannot read narrowed, not widened to the agent\'s', () => {
     const restricted = { redacted: true, reason: 'no_access', name: 'Restricted source' } as unknown as AppliedFilterNode;
     restoreAppliedFilters({ apps: [restricted], kb: [] }, true);

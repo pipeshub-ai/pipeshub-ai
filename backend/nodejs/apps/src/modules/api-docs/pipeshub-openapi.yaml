@@ -13678,9 +13678,9 @@ components:
       nullable: true
       additionalProperties: false
       description: |
-        `null`, for `filters` or for any list in it, means not given: the request runs as if
-        it were left out. On an agent turn that is the agent's own knowledge of that kind.
-        An empty list keeps its meaning: none of that kind.
+        `null`, for `filters` or for any source list in it, means not given: the request runs as
+        if it were left out. On an agent turn that is the agent's own knowledge of that kind.
+        An empty list keeps its meaning: none of that kind. A `null` `people` is refused.
 
         What retrieval is narrowed to for a turn: whole apps, and selections below app
         level (record groups, folders, records). The keys are a union. For **org assistant**
@@ -13974,8 +13974,9 @@ components:
         On a saved user message it is what the request sent as `appliedFilters`. When the
         request sent none, it holds the ids the turn was narrowed to in `filters`, without
         names, and it is absent when the request sent no `filters` either (in an agent chat:
-        the agent's own knowledge). Its nodes may hold only `id`; such a node is accepted
-        back on a later request.
+        the agent's own knowledge). A list the request left out stays absent (in an agent
+        chat: the agent's own sources of that kind); an empty list stays empty (none of that
+        kind). Its nodes may hold only `id`; such a node is accepted back on a later request.
       properties:
         apps:
           type: array
@@ -14640,9 +14641,9 @@ components:
       additionalProperties: false
       description: |
         First turn of an agent conversation. Used as-is by the non-streaming
-        `POST /agents/{agentKey}/conversations`, where `chatMode` may be
-        omitted; `AgentStreamCreateConversationRequest` additionally requires
-        it. Unknown fields are stripped during validation, except
+        `POST /agents/{agentKey}/conversations`. `chatMode` may be omitted
+        here and on `AgentStreamCreateConversationRequest`; it defaults to
+        `quick`. Unknown fields are stripped during validation, except
         `previousConversations`: history is never accepted from the caller,
         so `previousConversations` with any value but an empty list (`null`,
         a string or an object included) is rejected with 400; an empty list
@@ -14677,9 +14678,16 @@ components:
             be a valid UUID. Omit for agent defaults; send `{ "apps": [], "kb": [] }`
             to force no knowledge sources for this turn.
             Omitted, or `null`, the turn searches the agent's own knowledge and nothing
-            else. A scope sent here can only narrow the agent's knowledge: an id the agent
-            was not given is dropped. What the saved user message carries as
-            `appliedFilters` is described there.
+            else; a list left out of `filters` is all of the agent's sources of that kind,
+            unless `filters` selects record groups, folders or records, which are then the
+            whole scope.
+            Other ids the agent was not given are dropped, with one exception: in `kb`, a
+            hidden collection of the same organization (a project's file collection) is kept
+            when the caller holds a role on it. This holds for an agent that is not a service
+            agent and for a service agent bound to its own service account; an unbound service
+            agent drops it too. The search still runs with the permissions of the identity the
+            agent runs as, so it never returns what that identity cannot read. What the saved
+            user message carries as `appliedFilters` is described there.
         appliedFilters:
           allOf:
             - $ref: '#/components/schemas/AppliedFilters'
@@ -15359,8 +15367,8 @@ components:
       description: |
         Follow-up turn on an agent conversation. Used as-is by the
         non-streaming `POST /agents/{agentKey}/conversations/{conversationId}/messages`,
-        where `chatMode` may be omitted; `AgentAddMessageStreamRequest`
-        additionally requires it. Unknown fields are stripped during validation.
+        `chatMode` may be omitted here and on `AgentAddMessageStreamRequest`;
+        it defaults to `quick`. Unknown fields are stripped during validation.
       required:
         - query
       properties:
@@ -22470,7 +22478,7 @@ components:
 
         `event` carries the AG-UI type name and `data` is a JSON-encoded
         object that includes a `"type"` field matching `event`, plus
-        type-specific fields. The route requires `chatMode`.
+        type-specific fields. A request without `chatMode` runs in `quick`.
         Forwarded lifecycle events may carry `runId`, `threadId`, and
         `parentRunId`; gateway-generated root terminal events do not.
 
@@ -22529,7 +22537,7 @@ components:
 
         `event` carries the AG-UI type name and `data` is a JSON-encoded
         object that includes a `"type"` field matching `event`, plus
-        type-specific fields. The route requires `chatMode`.
+        type-specific fields. A request without `chatMode` runs in `quick`.
         Forwarded lifecycle events may carry `runId`, `threadId`, and
         `parentRunId`. Stable gateway-generated top-level outcomes:
 

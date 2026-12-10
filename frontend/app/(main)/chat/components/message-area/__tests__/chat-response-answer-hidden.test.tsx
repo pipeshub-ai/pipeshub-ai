@@ -145,6 +145,20 @@ describe('ChatResponse hidden answer', () => {
     useChatStore.setState({ agentKnowledgeDefaults: { apps: [], kb: [] } });
   });
 
+  it("Ask again in an agent chat sends a list the question left out as the agent's own sources of that kind", () => {
+    useChatStore.setState({ agentKnowledgeDefaults: { apps: ['jira-1'], kb: ['kb-1', 'kb-2'] } });
+    try {
+      const request: Record<string, unknown> = { query: 'q', agentId: 'agent-1', filters: { apps: ['composer'], kb: [] } };
+      buildRequest.mockReturnValueOnce(request as never);
+      renderRow({ answerHidden: { redacted: true, reason: 'no_longer_accessible' }, appliedFilters: { kb: [{ id: 'kb-2' }] } as never });
+      fireEvent.click(screen.getByRole('button', { name: 'Ask again' }));
+
+      expect(request.filters).toEqual({ apps: ['jira-1'], kb: ['kb-2'] });
+    } finally {
+      useChatStore.setState({ agentKnowledgeDefaults: { apps: [], kb: [] } });
+    }
+  });
+
   describe('where the list sends its questions itself (a group chat)', () => {
     const node = (id: string) => ({ id, name: id, nodeType: '', connector: '' });
     const att = { recordId: 'r1', recordName: 'a.pdf', mimeType: 'application/pdf', extension: 'pdf', virtualRecordId: 'v1' };

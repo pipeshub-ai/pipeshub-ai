@@ -164,9 +164,11 @@ describe('PostgreSQL conversation row shapes', () => {
     expect(s.modelInfo).to.deep.equal({ chatMode: 'quick' })
     // No scope sent: none stored, so a reopened agent chat reads it as the agent's own knowledge.
     expect(s.appliedFilters).to.equal(null)
-    // A scope sent with some lists gets the others filled in, as the document schema does.
+    // A list the scope left out stays absent (not narrowed); an empty one stays empty (none of that kind).
     expect(storedMessage({ messageType: 'user_query', content: 'q', appliedFilters: { kb: [] } }).appliedFilters)
-      .to.deep.equal({ apps: [], kb: [], recordGroups: [], records: [], recordsExact: [] })
+      .to.deep.equal({ kb: [] })
+    expect(storedMessage({ messageType: 'user_query', content: 'q', appliedFilters: { kb: [{ id: 'kb-1' }] } }).appliedFilters)
+      .to.deep.equal({ kb: [{ id: 'kb-1' }] })
     expect(s.metadata).to.equal(null)
     expect(storedModelInfo({ modelKey: 'k', modelName: null as never })).to.deep.equal({ modelKey: 'k', chatMode: 'quick' })
     expect(storedModelInfo({ modelKey: 'k', modelNote: 'n' })).to.deep.equal({ modelKey: 'k', chatMode: 'quick' })

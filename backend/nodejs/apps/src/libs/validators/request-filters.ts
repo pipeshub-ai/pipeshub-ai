@@ -316,16 +316,17 @@ export const REQUEST_FILTER_KEYS = Object.keys(filtersShape).filter(
  */
 /**
  * `null` means "not given": JSON clients and generated SDKs send an unset field as null. A null
- * `filters`, or a null list in it, is dropped before the schema reads it, so the request runs as if
- * the field were left out (in an agent chat: the agent's own sources). An empty list keeps its
- * meaning: nothing of that kind.
+ * `filters`, or a null source list in it, is dropped before the schema reads it, so the request runs
+ * as if the field were left out (in an agent chat: the agent's own sources). An empty list keeps its
+ * meaning: nothing of that kind. A null `people` is still refused, as the query service refuses it
+ * (tests/contract/people-filter-cases.json).
  */
 const withoutNulls = (value: unknown): unknown => {
   if (value === null) return undefined;
   if (typeof value !== 'object' || Array.isArray(value)) return value;
   return Object.fromEntries(
     Object.entries(value as Record<string, unknown>).filter(
-      ([, v]) => v !== null,
+      ([k, v]) => v !== null || k === 'people',
     ),
   );
 };

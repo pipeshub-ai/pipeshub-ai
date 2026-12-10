@@ -762,6 +762,22 @@ describe('Chat page — opening a conversation', () => {
     }
   });
 
+  it('a chat without an agent reopens unnarrowed when its latest question carried no scope, not on an older one', async () => {
+    fetchConversation.mockResolvedValue(
+      conversationDetail({
+        messages: [
+          apiMessage({ _id: 'u1', content: 'What changed?', appliedFilters: { apps: [{ id: 'drive-1', name: 'Drive', nodeType: 'app', connector: 'DRIVE' }], kb: [] } }),
+          apiMessage({ _id: 'b1', messageType: 'bot_response', content: 'One policy.' }),
+          apiMessage({ _id: 'u2', content: 'And since?' }),
+          apiMessage({ _id: 'b2', messageType: 'bot_response', content: 'Two policies.' }),
+        ],
+      }),
+    );
+    renderPage('conversationId=conv-1');
+    await screen.findByText('Two policies.');
+    expect(useChatStore.getState().settings.filters).toEqual({ apps: [], kb: [] });
+  });
+
   describe('an agent chat reopens with the scope of its latest question', () => {
     const hosts = { apps: [], kb: [{ id: 'kb-1', name: 'Hosts', nodeType: 'app', connector: 'KB' }] };
     const open = async (latest: Partial<ConversationMessage>) => {
