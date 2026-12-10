@@ -1282,6 +1282,7 @@
         "backend/python/app/harness/inline.py",
         "backend/python/app/harness/interaction_wakeup.py",
         "backend/python/app/harness_main.py",
+        "backend/python/app/harness/run_usage.py",
         "backend/python/app/harness/assembly/**",
         "backend/python/harness_core/kernel/**",
         "backend/python/harness_core/driver/**",
