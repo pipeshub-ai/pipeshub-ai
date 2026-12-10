@@ -46,6 +46,8 @@ interface HeldRun {
   nextCovers: number;
   /** Moves each time what is held is let go: a read that began before throws its page away and starts over. */
   generation: number;
+  /** The highest `rev` of the events held: one above it means a redaction rewrote the run since. */
+  rev: number;
 }
 
 interface Follower {
@@ -154,6 +156,7 @@ export class RunJournalReader {
         reading: null,
         covers: 0,
         generation: 0,
+        rev: 0,
         next: null,
         nextCovers: 0,
       };
@@ -290,13 +293,19 @@ export class RunJournalReader {
         generation = run.generation;
         continue;
       }
+      // A deleted record's text left the run since what is held was read: its events were rewritten under the same
+      // seqs, and every event from the first rewritten one on carries a `rev` above any held (on any page of a read).
+      const rev = Math.max(0, ...page.map((event) => event.rev ?? 0));
+      if (run.events.length > 0 && rev > run.rev) {
+        this.release(run);
+        anchor = undefined;
+        after = 0;
+        generation = run.generation;
+        continue;
+      }
       if (anchor !== undefined) {
-        if (
-          page[0]?.seq !== anchor.seq ||
-          (page[0].rev ?? 0) !== (anchor.rev ?? 0)
-        ) {
-          // The last event held is not in the store (a journal restored in place), or a deleted record's text left
-          // the run since it was read (its events were rewritten under the same seqs): read the run again.
+        if (page[0]?.seq !== anchor.seq) {
+          // The last event held is not in the store (a journal restored in place): read the run again.
           this.release(run);
           anchor = undefined;
           after = 0;
@@ -319,6 +328,7 @@ export class RunJournalReader {
         let bytes = 0;
         for (const event of resolved) bytes += freezeAndWeigh(event);
         run.events.push(...resolved);
+        run.rev = Math.max(run.rev, rev);
         run.bytes += bytes;
         if (this.isHeld(run)) this.bytes += bytes;
         after = last.seq;
@@ -345,6 +355,7 @@ export class RunJournalReader {
   /** Lets go of every event held of `run`; a read in flight on it starts over. */
   private release(run: HeldRun): void {
     run.generation += 1;
+    run.rev = 0;
     if (this.isHeld(run)) this.bytes -= run.bytes;
     run.events.length = 0;
     run.bytes = 0;

@@ -163,9 +163,17 @@ export class MongoJournalRecordIndex implements JournalRecordIndex<Tx> {
     runId: string,
     fromSeq: number,
   ): Promise<void> {
+    const [top] = await SessionEventModel.collection
+      .find(
+        { orgId, runId, rev: { $exists: true } },
+        { projection: { _id: 0, rev: 1 } },
+      )
+      .sort({ rev: -1 })
+      .limit(1)
+      .toArray();
     await SessionEventModel.collection.updateMany(
       { orgId, runId, seq: { $gte: fromSeq } },
-      { $inc: { rev: 1 } },
+      { $set: { rev: (typeof top?.rev === 'number' ? top.rev : 0) + 1 } },
       MAJORITY_WRITE,
     );
   }

@@ -69,8 +69,8 @@ export interface JournalRecordIndex<Tx = unknown> {
     next: { sealed: SealedContent } | { payloadRef: PayloadRef },
   ): Promise<boolean>;
   /**
-   * Moves `rev` on the run's events from `fromSeq` on: a reader holding a rewritten event holds one of them as its
-   * last, and reads the run again when it sees it move.
+   * Sets `rev` on the run's events from `fromSeq` on to one more than any of the run's events carries: a reader that
+   * meets a `rev` above the highest it holds reads the run again, whichever page it meets it on.
    */
   markRewritten(orgId: string, runId: string, fromSeq: number): Promise<void>;
   /** Deletes stored payloads by their payload store refs (a ref of another org or store is ignored). */

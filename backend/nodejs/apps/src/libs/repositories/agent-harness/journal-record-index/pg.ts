@@ -199,7 +199,9 @@ export class PgJournalRecordIndex implements JournalRecordIndex<Tx> {
     await orgOrJobsUnit(undefined, orgId, REASON, { write: true }, (k) =>
       k.query(
         `/* pipeshub:harness.session_events_mark_rewritten */ UPDATE harness.session_events
-            SET doc = doc || jsonb_build_object('rev', COALESCE((doc->>'rev')::int, 0) + 1)
+            SET doc = doc || jsonb_build_object('rev', (
+              SELECT COALESCE(MAX((e.doc->>'rev')::int), 0) + 1 FROM harness.session_events e
+               WHERE e.org_id = $1 AND e.run_id = $2))
           WHERE org_id = $1 AND run_id = $2 AND seq >= $3`,
         [orgId, runId, fromSeq],
       ),

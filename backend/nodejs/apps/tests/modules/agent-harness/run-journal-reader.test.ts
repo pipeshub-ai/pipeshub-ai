@@ -177,6 +177,32 @@ describe('RunJournalReader', () => {
     expect(JSON.stringify(await reader.read(ORG, 'run-1'))).to.not.include(CANARY);
   });
 
+  it('a rewrite between two pages of one read is seen on the later page, and an append after it does not hide it', async () => {
+    const w = new World();
+    const reader = w.reader({ pageSize: 2 });
+    await w.append('run-1', [outcome('c1', { body: CANARY }), turnStarted(1), turnStarted(2), turnStarted(3)]);
+    const stored = (w.store as unknown as { streams: Map<string, JournalEvent[]> }).streams;
+    const readRun = w.store.readRun.bind(w.store);
+    let pages = 0;
+    w.store.readRun = async (...args) => {
+      const page = await readRun(...args);
+      pages += 1;
+      if (pages === 1) {
+        // The first page (with the canary) is taken; a redaction on another Node rewrites and moves the run's rev.
+        for (const events of stored.values())
+          for (const event of events) if (event.type === 'tool.outcome') event.data = { ...event.data, receipt: { body: 'gone' } };
+        w.store.bumpRevision(ORG, 'run-1', 1);
+      }
+      return page;
+    };
+    const read = await reader.read(ORG, 'run-1');
+    expect(JSON.stringify(read)).to.not.include(CANARY);
+    expect(read).to.deep.equal(await w.whole('run-1'));
+    // A later append carries no rev; what is held stays the store's.
+    await w.append('run-1', [turnStarted(4)]);
+    expect(JSON.stringify(await reader.read(ORG, 'run-1'))).to.not.include(CANARY);
+  });
+
   it('a run whose rewritten events moved its last event\'s rev is read again, on any Node', async () => {
     const w = new World();
     const reader = w.reader();
