@@ -6936,6 +6936,7 @@
           "not_found": "Diese Code-Anfrage wurde nicht gefunden. Fordern Sie einen neuen Code an.",
           "already_licensed": "Diese Installation oder E-Mail-Adresse hat bereits eine bezahlte Lizenz.",
           "development_used": "Diese E-Mail-Adresse oder diese Installation hatte bereits einen Entwicklungsschlüssel. Entwicklungsschlüssel gelten einmalig und werden nicht verlängert.",
+          "paid_install": "Diese Installation hatte ein bezahltes Abonnement und gilt daher als Produktivinstallation; sie erhält keinen Entwicklungsschlüssel. Kaufen Sie Business, um es weiter zu nutzen, oder holen Sie einen Entwicklungsschlüssel auf einer separaten Testinstallation.",
           "email_not_verified": "Bestätigen Sie Ihre E-Mail-Adresse erneut. Die Bestätigung gilt eine Stunde.",
           "seats_in_use": "Mehr Personen haben bereits einen Platz. Wählen Sie eine größere Zahl oder entfernen Sie zuerst Personen.",
           "payment_failed": "Die Karte wurde abgelehnt, daher hat sich nichts geändert. Aktualisieren Sie sie unter Abonnement verwalten.",
