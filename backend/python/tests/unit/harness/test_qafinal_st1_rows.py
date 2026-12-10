@@ -13,13 +13,17 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+from e2e_isolation import e2e_on_path, e2e_scripts
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 REPO = Path(__file__).resolve().parents[5]
 E2E = REPO / "integration-tests" / "harness" / "e2e"
 
-from e2e_isolation import e2e_on_path, e2e_scripts
 
 with e2e_on_path(E2E, REPO / "scripts"):
     import checks
@@ -34,7 +38,7 @@ scripts = e2e_scripts(E2E)
 
 
 @pytest.fixture(autouse=True)
-def _runner_on_path():
+def _runner_on_path() -> Iterator[None]:
     with e2e_on_path(E2E, REPO / "scripts"):
         yield
 
