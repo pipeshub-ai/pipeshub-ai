@@ -801,6 +801,20 @@ const withoutUnselectedFields = (session: object): Record<string, unknown> => {
 };
 
 /**
+ * A session's owner as text, the person whose turn a row that names no sender is; undefined when it has none. A
+ * detail read selects `initiator`, not `userId` (`SessionDetailDto`), so the owner falls back to it; never the viewer.
+ */
+export const ownerIdOf = (session: unknown): string | undefined => {
+  type Id = { toString(): string } | null | undefined;
+  const { userId, initiator } = (session ?? {}) as {
+    userId?: Id;
+    initiator?: Id;
+  };
+  const owner = userId ?? initiator;
+  return owner === undefined || owner === null ? undefined : owner.toString();
+};
+
+/**
  * `viewerId` is who the response goes to: each message passes through the message view extension for that viewer,
  * and the conversation through the conversation view unless `asStored` (a detail or list that shapes it itself).
  */
@@ -837,6 +851,7 @@ export const attachMessages = (
         conversationExtensions().views.viewMessage(
           withoutLabelFields(shaped),
           viewerId,
+          ownerIdOf(session),
         ),
       );
     }),
@@ -2559,14 +2574,16 @@ export const buildConversationResponse = (
     projectVisibility: conversation.projectVisibility,
     // Runs on the durable harness (LC2FIX): the chat's commands follow the session, not its latest answer.
     durable: conversation.harnessVersion === 'durable-v1',
-    messages: viewMessages(messages, userId).map((message) => ({
-      ...withoutLabelFields(message),
-      citations:
-        message.citations?.map((citation) => ({
-          citationId: citation.citationId?._id,
-          citationData: citation.citationId,
-        })) || [],
-    })),
+    messages: viewMessages(messages, userId, ownerIdOf(conversation)).map(
+      (message) => ({
+        ...withoutLabelFields(message),
+        citations:
+          message.citations?.map((citation) => ({
+            citationId: citation.citationId?._id,
+            citationData: citation.citationId,
+          })) || [],
+      }),
+    ),
     modelInfo: conversation.modelInfo,
     pagination: {
       page,
