@@ -24,6 +24,9 @@ import weakref
 from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
+from app.connectors.core.sync.run_context import get_run_sync_id
+from app.core.org_context import bound_org_id, for_org
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -88,8 +91,26 @@ def _legacy_reused(value: dict) -> dict[str, str]:
     return reused if isinstance(reused, dict) else dict.fromkeys(reused, "")   # no holder kept: fails closed
 
 
-def _lower(values: dict | None) -> dict[str, str]:
+def _lower(values: dict | None) -> dict:
     return {e.lower(): sid for e, sid in (values or {}).items()}
+
+
+def _users_by_address(links: list) -> dict[str, set[str]]:
+    """The linked PipesHub users (graph node ids) of each address; addresses that differ only in case are one."""
+    users: dict[str, set[str]] = {}
+    for link in links:
+        if getattr(link, "email", None) and link.id:
+            users.setdefault(link.email.lower(), set()).add(link.id)
+    return users
+
+
+def _holder_set(value: str | list[str]) -> set[str]:
+    return set(value) if isinstance(value, list) else {value}
+
+
+def _holder_value(accounts: set[str]) -> str | list[str]:
+    """What ``reused`` keeps for an address: its one account, or the sorted list of the live accounts listed with it."""
+    return next(iter(accounts)) if len(accounts) == 1 else sorted(accounts)
 
 
 _SAVE_ATTEMPTS = 5
@@ -117,12 +138,16 @@ class GrantFence:
         self._admitting = 0        # admissions waiting or running: new writes wait behind them
         self._admission_running = False
         self._held: contextvars.ContextVar[bool] = contextvars.ContextVar(f"grant_fence_{id(self)}", default=False)
+        # Connectors whose sync run's user listing left addresses to judge once it was whole (``SourceAccounts.settle``):
+        # judged before the next grant write starts, whichever path writes it.
+        self.unsettled: set[SourceAccounts] = set()
 
     @contextlib.asynccontextmanager
     async def shared(self) -> "AsyncIterator[None]":
         if self._held.get():       # nested in a write this task already counts
             yield
             return
+        await settle_listings()
         async with self._cond:
             await self._cond.wait_for(lambda: not self._admitting)
             self._writes += 1
@@ -157,6 +182,20 @@ class GrantFence:
                 self._cond.notify_all()
 
 
+async def settle_listings(*, connector_id: str | None = None, org_id: str | None = None, hold: bool = False) -> None:
+    """Judge the user listings left open (``SourceAccounts.settle``) of ``org_id`` (else the bound org; every org when
+    none is bound) and, when given, of ``connector_id``, before a grant write starts. Another org's listing waits for a
+    write or listing of its own. ``hold``: save them instead (``hold_open``), for a sync point saved while the listing
+    may still go on."""
+    fence = grant_fence()
+    if fence._held.get():          # inside a grant write: its admission would wait for itself
+        return
+    org = org_id or bound_org_id()
+    for accounts in list(fence.unsettled):
+        if (connector_id is None or accounts.connector_id == connector_id) and (org is None or accounts.org_id in (None, org)):
+            await (accounts.hold_open() if hold else accounts.settle())
+
+
 _FENCES: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, GrantFence]" = weakref.WeakKeyDictionary()
 
 
@@ -182,9 +221,11 @@ def _account_id(source_user_id: str | None) -> str | None:
 
 class SourceAccounts:
     """Per address, in ``BUCKETS`` config values by address hash: ``linked``, the source id this connector last linked
-    the address to (it stays after the account is withdrawn); ``reused``, for an address another account held before,
-    the source id that holds it now; and ``deleted``, a deleted account the source still lists with the address,
-    kept until a listing shows that address. A run reads and writes only the buckets of the addresses it lists.
+    the address to (it stays after the account is withdrawn); ``shared``, for an address the source lists several live
+    accounts with, those accounts; ``reused``, for an address another account held before, the source id that holds it
+    now (the sorted ids, where several live accounts hold it); and ``deleted``, a deleted account the source still lists
+    with the address, kept until a listing shows that address. A run reads and writes only the buckets of the addresses
+    it lists.
 
     The value at the base key (the marker) says whether the stored links were noted once (``seeded``), whether the
     source's deleted accounts were read (``deletedChecked``, absent for a connector that reads none) and a
@@ -210,7 +251,18 @@ class SourceAccounts:
         self._read: set[int] = set()          # buckets loaded since the marker last changed
         self._epoch = 0                       # bumped when the marker changes: a load begun before marks nothing read
         self._linked: dict[int, dict[str, str]] = {}
-        self._reused: dict[int, dict[str, str]] = {}
+        self._reused: dict[int, dict[str, str | list[str]]] = {}
+        self._shared: dict[int, dict[str, list[str]]] = {}   # the live accounts last listed together with an address
+        # The accounts listed with each address in the sync run under way (``get_run_sync_id``), so a listing paged
+        # over several calls is judged as one: an address whose accounts fall on different pages is no change of hands.
+        self._run: tuple[str | None, dict[str, set[str]]] = (None, {})
+        # Whether that run's listing was a full one (a full sync with no gap): only a full listing proves an account
+        # is gone. An incremental listing names only what changed, so it never judges an address left open.
+        self._run_full = False
+        self._pending: set[str] = set()   # addresses of that run whose remembered accounts were not listed yet
+        self._link_users: dict[str, set[str]] = {}   # address -> the PipesHub users linked with it, as last read
+        self._open: dict[int, dict[str, list[str]]] = {}   # a listing left open, saved: address -> accounts listed so far
+        self._withdrawn: dict[int, dict[str, list[str]]] = {}   # address -> its accounts the connector withdrew
         self._legacy: dict[str, str] = {}     # re-used addresses an earlier version saved in one value
         self._stored: dict[int, dict | None] = {}     # each bucket's value as read, for the compare-and-set
         self._deleted: dict[int, dict[str, str]] = {}  # deleted-account evidence no listing has reconciled yet
@@ -255,6 +307,9 @@ class SourceAccounts:
             stored = _mapping(raw or {}, self.connector_id)
             self._stored[bucket] = raw     # exactly as read: a stored {} is present, and a compare-and-set expecting None (absent) never matches it
             self._linked[bucket], self._reused[bucket] = _lower(stored.get("linked")), _lower(stored.get("reused"))
+            self._shared[bucket] = _lower(stored.get("shared"))
+            self._open[bucket] = _lower(stored.get("open"))
+            self._withdrawn[bucket] = _lower(stored.get("withdrawn"))
             deleted[bucket] = self._deleted[bucket] = _lower(stored.get("deleted"))
             if self._epoch == epoch:   # else read before a change this process has seen: read again when wanted
                 self._read.add(bucket)
@@ -313,6 +368,12 @@ class SourceAccounts:
             value = {"linked": dict(self._linked.get(bucket, {})), "reused": dict(self._reused.get(bucket, {}))}
             if deleted.get(bucket):
                 value["deleted"] = dict(deleted[bucket])
+            if self._shared.get(bucket):
+                value["shared"] = dict(self._shared[bucket])
+            if self._open.get(bucket):
+                value["open"] = dict(self._open[bucket])
+            if self._withdrawn.get(bucket):
+                value["withdrawn"] = dict(self._withdrawn[bucket])
             if not await self.config_service.compare_and_set_config(
                 source_accounts_key(self.connector_id, bucket), self._stored.get(bucket), value,
             ):
@@ -329,7 +390,7 @@ class SourceAccounts:
 
     async def _update_marker(
         self, *, changed: bool, deleted_checked: bool | None, fresh: Iterable[int], saving: bool = False,
-        seeded: bool = True,
+        seeded: bool = True, open_touched: Iterable[int] = (),
     ) -> None:
         """Merge this run into the marker by compare-and-set against what is stored now, not what the run read at its
         start: another replica may have written a newer version meanwhile, and writing an older one back would stop
@@ -352,6 +413,11 @@ class SourceAccounts:
                          "version": uuid.uuid4().hex if changed or stored.get("saving") else stored.get("version")}
                 if deleted_checked is not None or "deletedChecked" in stored:
                     noted["deletedChecked"] = bool(stored.get("deletedChecked")) or bool(deleted_checked)
+                # The buckets that hold a listing left open (``hold_open``): the next listing resumes judging them.
+                touched = set(open_touched)
+                held = (set(stored.get("openBuckets") or ()) - touched) | {b for b in touched if self._open.get(b)}
+                if held:
+                    noted["openBuckets"] = sorted(held)
             if noted == stored or await self.config_service.compare_and_set_config(key, raw, noted):
                 self._take_marker(noted, fresh)
                 return
@@ -378,6 +444,11 @@ class SourceAccounts:
                 for email, sid in noted.items():
                     if self._linked.setdefault(_bucket(email), {}).setdefault(email, sid) == sid:
                         changed.add(_bucket(email))
+                    # Positive evidence the account is gone: a listing that leaves it out judges the address at once.
+                    part = self._withdrawn.setdefault(_bucket(email), {})
+                    if sid not in part.get(email, ()):
+                        part[email] = sorted({*part.get(email, ()), sid})
+                        changed.add(_bucket(email))
                 if changed:
                     await self._update_marker(changed=True, deleted_checked=None, fresh=buckets, saving=True)
                 try:
@@ -388,6 +459,28 @@ class SourceAccounts:
                     await self._update_marker(changed=True, deleted_checked=None, fresh=buckets, seeded=False)
                 return
             raise RuntimeError(f"The account state of connector {self.connector_id} kept changing while it was saved")
+
+    def _seen_this_run(self, listed: list[tuple[str, str]]) -> tuple[str | None, dict[str, set[str]]]:
+        """The sync run under way and the accounts listed with each address so far in it, these included. Outside a
+        run, these only."""
+        run = get_run_sync_id()
+        if run is None:
+            seen: dict[str, set[str]] = {}
+        else:
+            if self._run[0] != run:
+                self._run = (run, {})    # the previous run's accounts go: one run's listing is held at a time
+                self._run_full = False
+            self._run_full = self._run_full or self._listing_is_full()
+            seen = self._run[1]
+        for account, email in listed:
+            seen.setdefault(email, set()).add(account)
+        return run, seen
+
+    def _listing_is_full(self) -> bool:
+        """A full sync of this connector is running and has noted no gap. A connector that cannot tell runs none."""
+        full_sync_run = getattr(self.processor, "_full_sync_run", None)
+        seen = full_sync_run(self.connector_id) if callable(full_sync_run) else None
+        return isinstance(seen, FullSyncSeen) and not seen.has_gap
 
     @property
     def lock(self) -> asyncio.Lock:
@@ -401,6 +494,8 @@ class SourceAccounts:
         to a different account than the one it was linked to before. False when the stored links could not be read:
         then nobody is linked and no grant is written this run (``ensure_loaded`` raises). ``write`` (the link write)
         runs after a successful check under the same lock, so no other listing of the connector runs in between."""
+        if self._pending and self._run[0] != get_run_sync_id():
+            await self.settle()          # an earlier run's listing ended without a grant written after it
         try:
             return await self._admit(users, fenced=False, write=write)
         except _NeedsFence:
@@ -453,6 +548,9 @@ class SourceAccounts:
         touched = {_bucket(email) for _, email in listed} | {_bucket(e) for e in new_deleted}
         if not seeded:
             touched |= {_bucket(e) for part in (by_address, legacy["reused"], legacy["linked"]) for e in part}
+        # A listing an earlier process left open (it saved a sync point, then stopped): this run's listing resumes it.
+        resumed = set(marker.get("openBuckets") or ()) if get_run_sync_id() is not None else set()
+        touched |= resumed
         deleted = await self._load(touched)     # fresh: another process may have written
         changed: set[int] = set()
 
@@ -471,43 +569,210 @@ class SourceAccounts:
                 note(self._reused, email, sid)
         for email, sid in new_deleted.items():
             note(deleted, email, sid)
-        for account, email in listed:
+        stored_links: dict[str, set[str]] = {}   # addresses that differ only in case are one address here
+        for link in links:
+            if getattr(link, "email", None) and (sid := _account_id(link.source_user_id)):
+                stored_links.setdefault(link.email.lower(), set()).add(sid)
+        self._link_users = _users_by_address(links)
+        run, seen = self._seen_this_run(listed)
+        for bucket in resumed:
+            for email, accounts in self._open.get(bucket, {}).items():
+                if email not in self._pending:
+                    self._pending.add(email)
+                    seen.setdefault(email, set()).update(accounts)
+                    grant_fence().unsettled.add(self)
+        for email in dict.fromkeys(email for _, email in listed):
             bucket = _bucket(email)
-            linked, reused = self._linked.setdefault(bucket, {}), self._reused.setdefault(bucket, {})
             old = deleted.get(bucket, {}).pop(email, None)       # the listing reconciles the deleted evidence
             if old is not None:
                 changed.add(bucket)
-            # Each address is compared with the accounts it was linked to: the one this connector remembers, the one
-            # its stored link names (another writer may have rewritten it already), and a deleted account the source
-            # still lists with it. The listed id being linked to some other address says nothing about this one.
-            before = {linked.get(email), by_address.get(email), None if email in reused else old}
-            if before - {None, account} and not fenced:
+            # Also compared: the accounts its stored links name (another writer may have rewritten one already) and a
+            # deleted account the source still lists with it. A listed id linked to some other address says nothing here.
+            holders = self._holders(email)
+            reused = self._reused.get(bucket, {})
+            # A re-used address whose holders are still listed was judged already: a stored link that still names an
+            # account it had before (a second PipesHub user with the address keeps its link) is no new change of hands.
+            judged = email in reused and _holder_set(reused[email]) & holders & seen[email]
+            others = set() if judged else set(stored_links.get(email, ()))
+            if old is not None and email not in reused:
+                others |= {old}
+            # Nothing remembered: shortcut: a change of hands made before this state existed, with the link already
+            # naming the new account, is caught only where ``deleted_users`` lists the old account.
+            # Positive evidence judges at once, on any listing: the source lists the earlier account as deleted, or the
+            # connector withdrew every remembered account (``note_withdrawn``).
+            deleted_holder = old is not None and email not in reused and old not in seen[email]
+            if others - seen[email] - holders or deleted_holder:
+                moved = True
+            elif holders and not holders & seen[email]:
+                if run is not None and holders - self._withdrawn_of(email):
+                    # Only absence: a remembered account not withdrawn may be on a later page of this run's listing,
+                    # or left out of an incremental one. Judged once the listing is done (``settle``).
+                    self._pending.add(email)
+                    grant_fence().unsettled.add(self)
+                    continue
+                moved = True
+            else:
+                moved = False
+            if moved and not fenced:
                 raise _NeedsFence
-            # shortcut: two live accounts listed with one address (Jira Data Center and Salesforce allow it) read as
-            # a change of hands on every run, so the address keeps only the last-linked account's grants and they are
-            # removed and written again each run; keying PipesHub users by source id would tell them apart.
-            if before - {None, account}:
-                removed = await self.processor.remove_user_access_to_connector(self.connector_id, email)
-                reused[email] = account
-                changed.add(bucket)
-                self.logger.info(
-                    "An address of connector %s belongs to a new account now; removed %d grant(s) of the previous one",
-                    self.connector_id, removed,
-                )
-            # else, nothing remembered: shortcut: a change of hands made before this state existed, with the link
-            # already naming the new account, is caught only where ``deleted_users`` lists the old account.
-            if linked.get(email) != account:
-                linked[email] = account
-                changed.add(bucket)
+            await self._judge(email, seen[email], moved=moved, changed=changed)
+            self._pending.discard(email)
         if changed:
             await self._update_marker(changed=True, deleted_checked=None, fresh=touched, saving=True)
         await self._save(changed, deleted)
         await self._update_marker(
             changed=bool(changed),
             deleted_checked=None if self.deleted_users is None else read_deleted is not None,
-            fresh=touched,
+            fresh=touched, open_touched=touched,
         )
         return True
+
+    def _withdrawn_of(self, email: str) -> set[str]:
+        return set(self._withdrawn.get(_bucket(email), {}).get(email) or ())
+
+    def _holders(self, email: str) -> set[str]:
+        """The accounts that held the address: the ones this connector last listed with it (several where the source lists
+        several live accounts with one address, as Jira Data Center and Salesforce allow). While one of them is still
+        listed in a run, the address has not changed hands, whatever else is listed with it."""
+        bucket = _bucket(email)
+        linked = self._linked.get(bucket, {}).get(email)
+        return set(self._shared.get(bucket, {}).get(email) or ()) or ({linked} if linked else set())
+
+    async def _judge(self, email: str, live: set[str], *, moved: bool, changed: set[int]) -> None:
+        """Note that ``live`` are listed with ``email``; when the address ``moved`` (the caller holds the grant fence),
+        first take the earlier accounts' grants from its PipesHub user, fail-closed."""
+        bucket = _bucket(email)
+        linked, reused = self._linked.setdefault(bucket, {}), self._reused.setdefault(bucket, {})
+        shared = self._shared.setdefault(bucket, {})
+        if self._open.get(bucket, {}).pop(email, None) is not None:
+            changed.add(bucket)
+        withdrawn = self._withdrawn.setdefault(bucket, {})
+        if email in withdrawn:
+            # A change of hands settles them; an account listed again is back.
+            still = [] if moved else [sid for sid in withdrawn[email] if sid not in live]
+            if still != withdrawn[email]:
+                if still:
+                    withdrawn[email] = still
+                else:
+                    withdrawn.pop(email)
+                changed.add(bucket)
+        holders = self._holders(email)
+        if moved:
+            # Every linked PipesHub user with the address: a grant naming the address may have reached any of them.
+            removed = await self.processor.remove_user_access_to_connector(
+                self.connector_id, email, also=sorted(self._link_users.get(email, ())))
+            reused[email] = _holder_value(live)
+            changed.add(bucket)
+            self.logger.info(
+                "An address of connector %s belongs to a new account now; removed %d grant(s) of the previous one",
+                self.connector_id, removed,
+            )
+            holders = set(live)
+        else:
+            holders |= live
+            if email in reused and (merged := _holder_value(_holder_set(reused[email]) | live)) != reused[email]:
+                reused[email] = merged       # every live account with a re-used address may be named by its grants
+                changed.add(bucket)
+        account = linked.get(email) if linked.get(email) in holders else min(live)
+        if linked.get(email) != account:
+            linked[email] = account
+            changed.add(bucket)
+        together = sorted(holders) if len(holders) > 1 else None
+        if shared.get(email) != together:
+            if together:
+                shared[email] = together
+            else:
+                shared.pop(email, None)
+            changed.add(bucket)
+
+    @property
+    def org_id(self) -> str | None:
+        org = getattr(self.processor, "org_id", None)
+        return org if isinstance(org, str) and org else None
+
+    async def settle(self) -> None:
+        """Judge the addresses a sync run's listing left open: one whose remembered accounts were not listed by the end
+        of the listing changed hands, and its earlier grants go. The processor calls it before a grant is written, and
+        the next listing before it starts; a failed read or save raises, so no grant is written unjudged."""
+        fence = grant_fence()
+        if not self._pending:
+            fence.unsettled.discard(self)
+            return
+        # Under this connector's own org, whichever path asked (``settle_listings`` never asks across bound orgs).
+        own = for_org(self.org_id, job="source_accounts.settle") if self.org_id and bound_org_id() is None else contextlib.nullcontext()
+        with own:
+            await self._settle_locked(fence)
+
+    async def _settle_locked(self, fence: GrantFence) -> None:
+        async with fence.exclusive(), self._lock:
+            for _ in range(_SAVE_ATTEMPTS):
+                if not self._pending:
+                    fence.unsettled.discard(self)
+                    return
+                try:
+                    await self._settle_pending()
+                    return
+                except _Conflict:
+                    continue
+            raise RuntimeError(f"The account state of connector {self.connector_id} kept changing while it was saved")
+
+    async def hold_open(self) -> None:
+        """Save the listing left open with the accounts listed so far, for a sync point that moves past them: after a
+        restart the next listing resumes judging it (``_before_link``) rather than losing it. Not judged here: the
+        listing may go on, and an account on a later page keeps its address."""
+        if not self._pending:
+            return
+        async with self._lock:
+            for _ in range(_SAVE_ATTEMPTS):
+                buckets = {_bucket(e) for e in self._pending}
+                deleted = await self._load(buckets)
+                changed: set[int] = set()
+                for email in self._pending:
+                    accounts = sorted(self._run[1].get(email, ()))
+                    part = self._open.setdefault(_bucket(email), {})
+                    if accounts and part.get(email) != accounts:
+                        part[email] = accounts
+                        changed.add(_bucket(email))
+                if not changed:
+                    return
+                await self._update_marker(changed=True, deleted_checked=None, fresh=buckets, saving=True)
+                try:
+                    await self._save(changed, deleted)
+                except _Conflict:
+                    continue
+                await self._update_marker(changed=True, deleted_checked=None, fresh=buckets, open_touched=changed)
+                return
+            raise RuntimeError(f"The account state of connector {self.connector_id} kept changing while it was saved")
+
+    async def _settle_pending(self) -> None:
+        self._link_users = _users_by_address(await self.processor.get_app_user_links(self.connector_id))
+        seen = self._run[1]
+        touched = {_bucket(e) for e in self._pending}
+        deleted = await self._load(touched)
+        changed: set[int] = set()
+        for email in sorted(self._pending):
+            live = seen.get(email, set())
+            holders = self._holders(email)
+            if not live:
+                continue
+            if not holders or holders & live:
+                await self._judge(email, live, moved=False, changed=changed)
+            elif self._run_full or not holders - self._withdrawn_of(email):
+                # A full listing without any remembered account, or every one of them withdrawn: a change of hands.
+                await self._judge(email, live, moved=True, changed=changed)
+            else:
+                # Only absence from an incremental listing: an account it did not list may still be there. Kept open,
+                # saved with what was listed, for a full listing to judge; the earlier account keeps its grants.
+                part = self._open.setdefault(_bucket(email), {})
+                if part.get(email) != sorted(live):
+                    part[email] = sorted(live)
+                    changed.add(_bucket(email))
+        if changed:
+            await self._update_marker(changed=True, deleted_checked=None, fresh=touched, saving=True)
+        await self._save(changed, deleted)
+        await self._update_marker(changed=bool(changed), deleted_checked=None, fresh=touched, open_touched=touched)
+        self._pending.clear()
+        grant_fence().unsettled.discard(self)
 
     def may_grant(self, email: str, object_id: str | None) -> bool:
         """Whether a grant to ``email`` reaches the account that holds it now. ``object_id`` is the source id the
@@ -536,7 +801,7 @@ class SourceAccounts:
         """For a loaded state: whether a grant naming ``email`` and ``source_id`` reaches the account holding the
         address. Only a re-used address is checked; there the grant must name the current account by id."""
         holder = self._holder(email.lower())
-        return holder is None or (source_id is not None and source_id == holder)
+        return holder is None or (source_id is not None and source_id in _holder_set(holder))
 
     def admits(self, email: str, source_id: str | None) -> bool:
         """For a loaded state: ``holds``, and an address with unreconciled deleted-account evidence takes only a grant
@@ -553,7 +818,7 @@ class SourceAccounts:
         # The linked account may be the deleted one itself (not listed again yet): refused until a listing shows it.
         return source_id is not None and source_id == linked and source_id != deleted[email]
 
-    def _holder(self, email: str) -> str | None:
+    def _holder(self, email: str) -> str | list[str] | None:
         part = self._reused.get(_bucket(email), {})
         return part[email] if email in part else self._legacy.get(email)
 

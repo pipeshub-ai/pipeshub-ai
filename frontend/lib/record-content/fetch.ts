@@ -12,7 +12,8 @@ export async function fetchRecordContent(args: FetchArgs): Promise<FetchResult> 
   const { recordId, variant, ifNoneMatch, signal, onProgress, suppressErrorToast, wantsValidator } = args;
   const response = await apiClient.get<Blob>(`${STREAM_PATH}/${encodeURIComponent(recordId)}`, {
     responseType: 'blob',
-    params: variant === 'pdf' ? { convertTo: 'application/pdf' } : {},
+    // The viewer asks for a scanned PDF's OCR text layer; the server sends the original when it keeps none.
+    params: variant === 'pdf' ? { convertTo: 'application/pdf' } : { textLayer: 'true' },
     // The server computes a validator only for a request that asks for one.
     headers: {
       ...(ifNoneMatch ? { 'If-None-Match': ifNoneMatch } : {}),

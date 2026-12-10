@@ -10,7 +10,8 @@ A call yields one :class:`GraphCallSample`:
 * ``server_ms``: work the database reports for itself. Neo4j: ``result_available_after + result_consumed_after`` of the result
   summary. ArangoDB: the cursor's ``extra.stats.executionTime``. ``None`` where the driver does not say (PostgreSQL).
 * ``pool_ms``: time before the server started on the statement. The async Neo4j driver does not expose its pool, so this is the
-  time ``run`` took minus the server's ``result_available_after``: connection acquisition plus one network round trip.
+  time ``run`` took minus the server's ``result_available_after``: connection acquisition plus one network round trip plus any lateness of
+  the event loop. It is not the wait for a pooled connection; that is timed where the pool is asked (``neo4j.pool_wait``).
   ``None`` where it cannot be told apart.
 * ``loop_late_ms``: how long the event loop took to run a zero-delay callback scheduled when the call started, that is how
   far behind the loop was while this call began. It is a probe, not the lateness of the resume itself.
@@ -80,9 +81,6 @@ _SINK_MAX_MB_ENV = "GRAPH_CALL_METRICS_SINK_MAX_MB"
 _DEFAULT_SINK_MAX_MB = 64.0
 _SINK_FLUSH_EVERY = 64
 _SINK_QUEUE_MAX = 10_000
-
-#: Frames that only forward a call: the statement is named after whoever called them.
-_PASSTHROUGH = frozenset({"execute_query", "_execute_hinted", "execute_aql", "_kh_query"})
 
 # Bucket upper edges (ms): 0.05 ms growing by 1.25x, up to about six minutes. A percentile is the upper edge of the bucket
 # it falls in, so it is at most 25 % above the true value.
@@ -449,10 +447,9 @@ _NAMES: dict[CodeType, str] = {}
 
 
 def _statement_name(skip: tuple[str, ...], op: str, name: str | None) -> str:
-    """``module.Class.method`` of the first caller outside the client, past plain forwarders; ``unattributed.<op>`` when there is none."""
+    """``module.Class.method`` of the first caller outside the client, past provider forwarders (``db_query_log.FORWARDERS``);
+    ``unattributed.<op>`` when there is none."""
     frame = db_query_log.caller_origin((*skip, __name__))
-    while frame is not None and frame.f_code.co_name in _PASSTHROUGH and frame.f_back is not None:
-        frame = frame.f_back
     if frame is None:
         base = f"unattributed.{op}"  # a client coroutine run as its own task (gather, create_task): no caller frame survives
     else:

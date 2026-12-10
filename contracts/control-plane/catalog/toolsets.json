@@ -10082,11 +10082,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/lumos@c.d567297531d8",
+      "ref": "toolset:pipeshub/lumos@c.813becae3434",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "lumos",
-      "version": "c.d567297531d8",
+      "version": "c.813becae3434",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -10119,7 +10119,7 @@
             "API_TOKEN": {
               "fields": [
                 {
-                  "name": "apiKey",
+                  "name": "apiToken",
                   "displayName": "Lumos API Key",
                   "placeholder": "lumos_your_api_key_here",
                   "description": "The Lumos API Key from your application settings",

@@ -682,7 +682,7 @@ describe('lost access hides the whole answer, for the owner too', () => {
 
     expect(question.content).to.equal(QUESTION)
     expect(a.answerHidden).to.deep.equal(lost)
-    expect(a.content).to.equal('This answer used content you can no longer access.')
+    expect(a.content).to.equal("This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.")
     for (const k of ['citations', 'attachments', 'referenceData', 'followUpQuestions', 'reasoning', 'tools', 'parts']) expect(a[k], k).to.deep.equal([])
     const wire = JSON.stringify(a)
     for (const leaked of [SECRET, 'The answer', 'readable text', 'I looked at', 'And the budget', 'visible answer text', TOOL_TEXT, R_NO]) expect(wire).to.not.contain(leaked)
@@ -735,7 +735,7 @@ describe('lost access hides the whole answer, for the owner too', () => {
 
     expect(question.content).to.equal(QUESTION)
     expect(a.answerHidden).to.deep.equal({ redacted: true, reason: 'access_check_unavailable' })
-    expect(a.content).to.equal("We couldn't confirm your access. Try again.")
+    expect(a.content).to.equal("We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.")
     expect(JSON.stringify(a)).to.not.contain(SECRET)
     expect(JSON.stringify(a)).to.not.contain('The answer')
   })

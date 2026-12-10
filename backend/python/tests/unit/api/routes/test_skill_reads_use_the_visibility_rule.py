@@ -60,12 +60,16 @@ STORE_NAME_READS = {
 }
 STORE_LIST_READS = {"list_skills", "sharings", "labels"}
 # Reads of a run's pinned content, whatever the skill's visibility is now: never a person's read of a skill.
-STORE_PINNED_READS = {"content_files", "content_versions", "in_force"}
+STORE_PINNED_READS = {
+    "content_files", "content_versions", "in_force", "content_manifest", "content_document", "document_file_bytes",
+}
 STORE_WRITES = {
     # Decided by `_get_writable_doc`, the create's unscoped check or the bound delete.
     "create_skill", "finish_relations", "update_skill", "patch_skill", "deletion_binding", "delete_skill",
     "detach_from_agents", "write_resource", "remove_resource", "deprecate_skill",
-    "set_skill_status", "rollback", "share", "rename",
+    "set_skill_status", "rollback", "share", "rename", "ensure_name_available",
+    # The startup move of inline files to blob storage: every skill of the org, whoever can see it.
+    "move_inline_files",
 }
 # Learning-loop candidates are proposals, not skills, and have no creator today.
 STORE_CANDIDATES = {"queue_candidate", "get_pending_candidates", "remove_candidate"}

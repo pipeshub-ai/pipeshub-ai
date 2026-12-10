@@ -125,8 +125,8 @@ async def test_the_consistency_check_expects_a_path_for_every_indexed_record(mon
     )
 
     class Graph:
-        async def get_records_by_status(self, org_id, connector_id, statuses, limit, offset):
-            return [record] if offset == 0 else []
+        async def get_records_by_status(self, org_id, connector_id, statuses, limit, after_key=None):
+            return [record] if after_key is None else []
 
     async def path_of(rec, _graph, **_kw):
         return f"records/{rec.connector_id}/{rec.record_name}"

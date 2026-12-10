@@ -339,10 +339,10 @@ async def _call_with_token_endpoint_error(
     owner = service.credential_owner(instance, "user-1")
     expired = OAuthTokens(access_token="old", refresh_token="r1", expires_in=60,
                           created_at=datetime.now(timezone.utc) - timedelta(hours=1))
-    await store.save_credentials(instance.id, owner, ApiToolsetCredentials(client_id="acme-client", client_secret="s", oauth=expired))
     if scheme == "oauth2SignIn":
-        # A sign-in action always has its OAuth app; executors are refused without it.
+        # A sign-in action always has its OAuth app, before anyone signs in; executors are refused without it.
         await store.save_oauth_client(instance.id, OAuthClient(client_id="acme-client", client_secret="s"))
+    await store.save_credentials(instance.id, owner, ApiToolsetCredentials(client_id="acme-client", client_secret="s", oauth=expired))
     executor = await service.build_executor(store, instance, owner)
     adapter = OpenAPIToolAdapter(instance, instance.operations[0], executor, name="api_acme_list_tickets")
     return await adapter.execute(), token_calls, api_calls

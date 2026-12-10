@@ -36,8 +36,14 @@ const api = vi.hoisted(() => ({
   portal: vi.fn(),
 }));
 vi.mock('../api', async (importOriginal) => ({ ...(await importOriginal<typeof import('../api')>()), LicenseApi: api }));
+const revalidate = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/api/swr-cache', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/swr-cache')>()),
+  revalidateSwrNamespace: revalidate,
+}));
 
 import LicensePage from '../page';
+import { SWR_NS } from '@/lib/api/swr-cache';
 import type { InstallResult, LicenseStatusView, LicenseView, SubscriptionView } from '../types';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -63,6 +69,7 @@ const view = (over: Partial<LicenseStatusView> = {}): LicenseStatusView => ({
   upcoming: null,
   permissionSync: null,
   ignored: 0,
+  hadDevelopmentKey: false,
   upgradeGrace: null,
   ...over,
 });
@@ -239,11 +246,11 @@ describe('License page: the 14-day trial', () => {
     // A paid key is pasted and answered while the trial's answer is still on its way.
     type('License key', JSON.stringify({ license: { licenseId: 'lic-paid' }, signature: 'sig' }));
     click('Install key');
-    expect(await screen.findByText('Pro')).toBeTruthy();
+    expect(await screen.findByText('Business')).toBeTruthy();
     api.getStatus.mockResolvedValue(installed('pro').status);
     answerTrial(installed('trial'));
     await waitFor(() => expect(api.getStatus).toHaveBeenCalledTimes(2));
-    expect(await screen.findByText('Pro')).toBeTruthy();
+    expect(await screen.findByText('Business')).toBeTruthy();
     expect(screen.queryByText('Trial')).toBeNull();
   });
 
@@ -278,8 +285,22 @@ describe('License page: the development key', () => {
     expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Development key installed' }));
   });
 
-  it('is still offered with a development key in force, to renew it, but not with a purchased key in force', async () => {
-    api.getStatus.mockResolvedValue(view({ status: 'active', license: license({ type: 'development' }) }));
+  it('is not offered once a development key was installed here, nor with a purchased key in force', async () => {
+    // In force, ended, or ended behind a later purchase that has lapsed too: billing gives a development key once.
+    for (const current of [
+      view({ status: 'active', license: license({ type: 'development' }), hadDevelopmentKey: true }),
+      view({ status: 'expired', license: license({ type: 'development' }), hadDevelopmentKey: true }),
+      view({ status: 'expired', license: license({ type: 'pro' }), hadDevelopmentKey: true }),
+    ]) {
+      api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
+      api.getStatus.mockResolvedValue(current);
+      renderPage();
+      await screen.findAllByText('Buy Business');
+      expect(screen.queryByRole('button', { name: 'Get a free development key' })).toBeNull();
+      cleanup();
+    }
+    // A lapsed purchase on an install that never had one still gets the offer.
+    api.getStatus.mockResolvedValue(view({ status: 'expired', license: license({ type: 'pro' }) }));
     renderPage();
     expect(await screen.findByRole('button', { name: 'Get a free development key' })).toBeTruthy();
     cleanup();
@@ -301,7 +322,7 @@ describe('License page: the development key', () => {
     await screen.findByLabelText('6-digit code');
     type('6-digit code', '654321');
     click('Verify and install');
-    expect((await screen.findByRole('alert')).textContent).toMatch(/A development key already belongs/);
+    expect((await screen.findByRole('alert')).textContent).toMatch(/already had a development key/);
   });
 });
 
@@ -498,5 +519,16 @@ describe('License page: the subscription', () => {
     api.subscription.mockResolvedValue({ subscription: sub(), revoked: false, keyUpdated: true });
     renderPage();
     await waitFor(() => expect(api.getStatus).toHaveBeenCalledTimes(2));
+    // The sidebar and General settings name the plan from their own cached read: it is refreshed too.
+    await waitFor(() => expect(revalidate).toHaveBeenCalledWith(SWR_NS.licenseStatus));
+    expect(revalidate).toHaveBeenCalledWith(SWR_NS.licenseNotice);
+  });
+
+  it('leaves the cached plan alone when the subscription read installed nothing', async () => {
+    api.subscription.mockResolvedValue({ subscription: sub(), revoked: false, keyUpdated: false });
+    renderPage();
+    // The subscription's answer is on screen, so the read has finished.
+    await screen.findByRole('button', { name: 'Manage subscription' });
+    expect(revalidate).not.toHaveBeenCalledWith(SWR_NS.licenseStatus);
   });
 });

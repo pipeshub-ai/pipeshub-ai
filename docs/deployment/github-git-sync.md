@@ -27,3 +27,10 @@ probe, or a repository git cannot list is served by REST, and a sync never fails
 Per repository, the cache keeps the listing (the trees of the head, compacted every few syncs) and the blobs of files whose
 records are still waiting to be indexed; both are evicted as soon as they are not needed, and an idle repository's cache is
 removed after a multiple of the longest gap between two of its syncs. Deleting a connector removes its cache.
+
+File dates: when more than 100 files of a repository have no created/modified date yet (its first sync), the date backfill
+fetches the repository's commit history without file contents (`history.git`, commits and trees only) and reads the dates from
+it. For a repository the size of torvalds/linux that is a one-time download of about 1.8 GiB, about 2.2 GB on disk per
+repository per connector while the backfill runs, and about 2.2 GB of memory at the peak of the fetch. It is removed once every
+file is dated, and first when the cache runs short of space. When the disk budget or free memory cannot hold it, or git mode is
+off, the dates come from the GitHub API as before. Incremental syncs never fetch it: they date their changed files over the API.

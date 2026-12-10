@@ -217,6 +217,25 @@ class TestThePinsHold:
         with pytest.raises(SkillWithdrawn):
             _ = await reader.files("col-secret", colleague or "")
 
+    async def test_a_colleagues_skill_does_not_hold_through_its_head_either(self) -> None:
+        from app.harness.assembly.items.run import SkillReader
+
+        graph = await _world()
+        colleague = await GraphSkillSource(graph).content_digest(ORG, SimpleNamespace(name="col-secret", version=None))  # type: ignore[arg-type]
+        mine = await GraphSkillSource(graph).content_digest(ORG, SimpleNamespace(name="my-notes", version=None))  # type: ignore[arg-type]
+        reader = PinnedSkills(graph, ORG, ASSISTANT_AGENT_KEY, viewers=VIEWERS)  # type: ignore[arg-type]
+
+        with pytest.raises(SkillWithdrawn):
+            _ = await reader.head("col-secret", colleague or "")
+        assert (await reader.head("my-notes", mine or "")).skill_md
+
+        async def graph_now() -> object:
+            return graph
+
+        holds = SkillReader(graph_now, ASSISTANT_AGENT_KEY, viewers=VIEWERS)
+        assert not await holds.holds(ORG, "col-secret", colleague or "")
+        assert await holds.holds(ORG, "my-notes", mine or "")
+
     async def test_a_pack_disabled_after_admission_is_withdrawn(self) -> None:
         graph = await _world()
         pinned = {s.name: s.bundle_digest for s in (await _pinned(graph, _assistant())).skills}

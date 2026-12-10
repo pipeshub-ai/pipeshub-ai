@@ -434,6 +434,37 @@ export function createSkillsImportRateLimiter(
   });
 }
 
+/**
+ * Files added to a skill one at a time. Its own bucket: adding the files of a
+ * skill is a burst of uploads, and must not use up the import allowance.
+ */
+export function createSkillFileUploadRateLimiter(
+  logger: Logger,
+  maxRequestsPerMinute = 60,
+): RequestHandler {
+  return createKeyedRateLimiter(logger, {
+    prefix: 'skills-file-upload',
+    maxRequestsPerMinute,
+    message: 'Too many skill file uploads. Please try again later.',
+  });
+}
+
+/**
+ * Skills created with their files in one request (`POST /skills/with-files`).
+ * Its own bucket: one create carries up to 500 files, so it must not use up
+ * the per-file upload allowance, nor the other way round.
+ */
+export function createSkillCreateWithFilesRateLimiter(
+  logger: Logger,
+  maxRequestsPerMinute = 10,
+): RequestHandler {
+  return createKeyedRateLimiter(logger, {
+    prefix: 'skills-create-files',
+    maxRequestsPerMinute,
+    message: 'Too many skills created with files. Please try again later.',
+  });
+}
+
 // Per-IP auth buckets admit this many times the per-account auth limit, so
 // several people signing in from one office or VPN address are not throttled.
 const AUTH_PER_IP_MULTIPLIER = 6;

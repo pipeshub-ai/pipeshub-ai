@@ -5891,6 +5891,15 @@ class TestRemoveNodesByField:
         )
         assert result == 1
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("field", ["_key", "_id", "id"])
+    async def test_a_key_field_is_refused(self, connected_provider, field) -> None:
+        with pytest.raises(ValueError, match="delete_nodes"):
+            await connected_provider.remove_nodes_by_field(
+                "virtualRecordToDocIdMapping", field, field_value="v1"
+            )
+        connected_provider.http_client.execute_aql.assert_not_awaited()
+
 
 # ===========================================================================
 # NEW TESTS: get_edges_to_node
@@ -7267,7 +7276,11 @@ class TestEnsureIndexesExtended:
         connected_provider.http_client.ensure_persistent_index = AsyncMock()
         await connected_provider._ensure_indexes()
         calls = connected_provider.http_client.ensure_persistent_index.await_args_list
-        assert sum(1 for c in calls if c.args[0] == "namedEntities") == 3
+        # Three of its own, and (orgId, _key) for the entity index rebuild's pages.
+        assert sum(1 for c in calls if c.args[0] == "namedEntities") == 4
+        assert any(
+            c.args[:2] == ("namedEntities", ["orgId", "_key"]) and c.kwargs.get("in_background") for c in calls
+        )
         assert sum(1 for c in calls if c.args[0] == "valueMentions") == 6
 
     @pytest.mark.asyncio

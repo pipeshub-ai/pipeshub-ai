@@ -443,6 +443,7 @@ PYTHON_CONDITIONAL_ADMIN = {
     "api/routes/skills.py::delete_skill": "a shared command is an admin's to change",
     "api/routes/skills.py::rollback_skill": "a shared command is an admin's to change",
     "api/routes/skills.py::write_resource": "a shared command is an admin's to change",
+    "api/routes/skills.py::upload_resource": "a shared command is an admin's to change",
     "api/routes/skills.py::remove_resource": "a shared command is an admin's to change",
     "api/routes/skills.py::publish_command": "only an admin shares with the org",
     "api/routes/skills.py::command_share_targets": "the org is offered to admins only",

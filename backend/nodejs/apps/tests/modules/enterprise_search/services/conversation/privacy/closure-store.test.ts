@@ -168,7 +168,8 @@ describe('closures kept beside the rows', () => {
     const w = world({ [DANA]: everything, [CAROL]: everything, [BOB]: (id) => id !== 'rec-r' })
     const carols = answer(CAROL, ['rec-r'])
     await w.write(carols)
-    const bobs = answer(BOB, ['rec-s'], [parentOf(carols)])
+    // Dana's, read by Bob: an asker's own answer is never hidden from them, so another reader shows the closure at work.
+    const bobs = answer(DANA, ['rec-s'], [parentOf(carols)])
     await w.write(bobs)
     expect((await visibleRows(reader(BOB), session, [bobs], { member: true })).get(String(bobs._id))?.verdict).to.equal('hidden')
     carols.consent = { by: CAROL, at: new Date(), ver: carols.labelVer, scope: 'everyone' }
@@ -194,16 +195,17 @@ describe('closures kept beside the rows', () => {
     }
     expect((danas.labelHistory as Array<{ ver: string }>).some((e) => e.ver === first)).to.equal(false)
     const forCarol = await visibleRows(reader(CAROL), session, [carols], { member: true })
-    expect(forCarol.get(String(carols._id))?.verdict).to.equal('visible')
+    // By the closure's evidence, not only as her own: a closure lost would still show it to her, as the asker.
+    expect(forCarol.get(String(carols._id))).to.include({ verdict: 'visible', basis: 'label' })
     const forBob = await visibleRows(reader(BOB), session, [carols], { member: true })
     expect(forBob.get(String(carols._id))?.verdict).to.equal('hidden')
-    // The walk found the version gone and hid Carol's own follow-up from her.
-    const before = await walk.visibleRows(reader(CAROL), session, [carols], { member: true, deps: w.deps })
-    expect(before.get(String(carols._id))?.verdict).to.equal('hidden')
+    // The walk finds the version gone, so hides the follow-up from Bob; Carol's own, it never hides from her.
+    expect((await walk.visibleRows(reader(BOB), session, [carols], { member: true, deps: w.deps })).get(String(carols._id))?.verdict).to.equal('hidden')
+    expect((await walk.visibleRows(reader(CAROL), session, [carols], { member: true, deps: w.deps })).get(String(carols._id))).to.include({ verdict: 'visible', basis: 'asker' })
   })
 
-  it(`a closure past ${String(CLOSURE_IDS_MAX)} ids is not kept whole: what is built on it hides, from its asker too`, async () => {
-    const w = world({ [DANA]: everything })
+  it(`a closure past ${String(CLOSURE_IDS_MAX)} ids is not kept whole: what is built on it hides, but never from its asker`, async () => {
+    const w = world({ [DANA]: everything, [CAROL]: everything })
     const many = (prefix: string, count: number) => Array.from({ length: count }, (_, i) => `${prefix}-${String(i)}`)
     const a1 = answer(DANA, many('a', 30_000))
     await w.write(a1)
@@ -211,9 +213,10 @@ describe('closures kept beside the rows', () => {
     await w.write(a2)
     const a3 = answer(DANA, ['rec-c'], [parentOf(a2, 'full')])
     await w.write(a3)
-    const verdicts = await visibleRows(reader(DANA), session, [a2, a3], { member: true })
+    const verdicts = await visibleRows(reader(CAROL), session, [a2, a3], { member: true })
     expect(verdicts.get(String(a2._id))?.verdict).to.equal('visible')
     expect(verdicts.get(String(a3._id))).to.include({ verdict: 'hidden', reason: 'parent' })
+    expect((await visibleRows(reader(DANA), session, [a3], { member: true })).get(String(a3._id))).to.include({ verdict: 'visible', basis: 'asker' })
   })
 
   it('50 readers at once of an answer stored without its closure: it is made once, and each gets their own verdict', async () => {
@@ -323,7 +326,7 @@ describe('closures kept beside the rows', () => {
       })
     }
 
-    it('once the share with its asker ends, the follow-up built on it hides from them, and stays the first asker\'s', async () => {
+    it('once the share with its asker ends, the follow-up built on it is still theirs, and the first asker\'s', async () => {
       const w = world({ [DANA]: everything })
       const first = answer(DANA, ['rec-r'])
       await w.write(first)
@@ -336,7 +339,9 @@ describe('closures kept beside the rows', () => {
       expect((await read(BOB, followUp))?.verdict).to.equal('visible')
       delete shared.consent
       delete shared.consentTo
-      expect(await read(BOB, followUp)).to.include({ verdict: 'hidden', reason: 'parent' })
+      // An answer is never hidden from its own asker; Carol, who opens nothing, no longer reads it.
+      expect(await read(BOB, followUp)).to.include({ verdict: 'visible', basis: 'asker' })
+      expect(await read(CAROL, followUp)).to.include({ verdict: 'hidden', reason: 'parent' })
       expect((await read(DANA, followUp))?.verdict).to.equal('visible')
     })
   })

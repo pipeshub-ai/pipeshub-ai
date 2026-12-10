@@ -10,7 +10,7 @@ metadata:
     status: active
     source: builtin
     pack_name: xlsx
-    pack_version: 1.2.1
+    pack_version: 1.2.2
 ---
 
 # Excel spreadsheets (.xlsx)
@@ -22,6 +22,8 @@ metadata:
 | Create / edit a workbook | `exceljs` — write a TypeScript program (packages: ["exceljs"]) and run it via your coding tool; pre-installed in the standard sandbox image | `openpyxl` — reach for this only when the workbook is a byproduct of a larger pandas-based analysis already running in Python (see `data-analysis`), not as a first choice |
 | Bulk tabular data in/out | `exceljs` (`worksheet.addRows(records)`) | `pandas` (`pd.read_excel`/`DataFrame.to_excel`) when the data is already a DataFrame |
 | Static formula sanity-check | `node skills/xlsx/scripts/verify_formulas.ts <file.xlsx>` (via `tsx`, already installed by the sandbox's TypeScript runtime) | `python skills/xlsx/scripts/verify_formulas.py <file.xlsx>` |
+
+**A template from another skill comes first.** If a skill you loaded provides a workbook template (for example `assets/template.xlsx`) and says how to fill it, follow that skill instead of building the file from scratch: the template carries the organization's layouts, styles and branding.
 
 **Default to `exceljs` in TypeScript** for any new spreadsheet-creation task, per this environment's Node-first policy for office-document generation — reach for `openpyxl`/`pandas` only when the workbook is genuinely a byproduct of Python-side data work you're already doing (e.g. exporting a `data-analysis` result), not as a starting point. Both are already installed/allowlisted — no extra setup either way.
 

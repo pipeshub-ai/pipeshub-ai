@@ -731,6 +731,12 @@ config:
   # and cloud metadata addresses are refused either way; OLLAMA_API_URL stays allowed.
   # Model traffic sent through HTTP(S)_PROXY is not address-checked: filter it on the proxy.
   blockPrivateAddresses: ""
+  # "true" sends untrusted web fetches (pages the assistant reads, the Web and RSS connectors)
+  # through HTTP(S)_PROXY too, honouring NO_PROXY; empty: they connect to the checked address
+  # directly. Addresses PipesHub can resolve are still checked; a name only the proxy resolves
+  # is left to the proxy. Set the proxy variables, and for a TLS-inspecting proxy SSL_CERT_FILE
+  # (a bundle with the public CAs and the proxy's), on the pod, and set WEB_FETCH_RENDER_JS=off.
+  webFetchViaProxy: ""
   # Private AI modes (Settings → AI Models → Mode): lets an admin choose a Private mode, which saves
   # the mode and its settings and moves model defaults and roles to models marked local after a health
   # check; in a Private mode every model call stays on models marked local. Off by default; a mode
@@ -1576,6 +1582,20 @@ parsing:
       memory: 8Gi
   # A parse in flight when a pod is stopped gets this long to finish.
   terminationGracePeriodSeconds: 120
+  # How a pod hands off at shutdown, in this order. The Service keeps routing to a pod for a few seconds after it is told to
+  # stop, so: (1) /health/ready answers 503 and the pod serves as usual for delaySeconds; (2) then it stops accepting and
+  # the requests in flight get up to inflightSeconds, within which (3) a parse still running after answerSeconds is
+  # answered "stopping, send it again" (the caller sends it to another pod); (4) the join of cut parses (20 s) and
+  # Docling's stop (10 s) follow. Whole seconds. Empty inflightSeconds = terminationGracePeriodSeconds - delaySeconds - 30;
+  # empty answerSeconds = inflightSeconds - 10. The chart refuses a grace period that cannot hold the sequence; an
+  # extraEnv entry with one of the PARSING_DRAIN_* names replaces the value and is the one checked. delaySeconds: 0
+  # stops at once, with no in-flight bound and the answer window the grace period less 20 s, as before.
+  # An empty delaySeconds is "not set": 10, or less (down to 0) when the grace period is too short to hold the sequence, so a
+  # release that does not set it always renders (NOTES says when it was shortened). Values you set are refused when they do not fit.
+  drain:
+    delaySeconds: ""
+    inflightSeconds: ""
+    answerSeconds: ""
   # Dedicated node pool: select and tolerate its taint here.
   nodeSelector: {}
   tolerations: []
@@ -1600,6 +1620,9 @@ parsing:
       timeoutSeconds: 5
       failureThreshold: 3
     livenessProbe:
+      # Empty: /health/live when image.capabilities lists live-probes (the image answers it without taking any lock),
+      # otherwise the deep /health. A value set here is used as it is.
+      path: ""
       periodSeconds: 20
       timeoutSeconds: 10
       failureThreshold: 6

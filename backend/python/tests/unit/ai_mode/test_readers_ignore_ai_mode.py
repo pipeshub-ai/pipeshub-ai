@@ -56,11 +56,13 @@ READERS = {
     "embedding_main.py",
     "events/processor.py",
     "harness/credentials/sources.py",
+    "modules/ocr/selection.py",
     "modules/parsers/pdf/page_ocr.py",
     "modules/retrieval/retrieval_service.py",
     "modules/transformers/entity_vectorstore.py",
     "modules/transformers/vectorstore.py",
     "services/extraction/client.py",
+    "utils/entity_vector_store.py",
     "utils/llm.py",
 }
 # Walks over the whole document's values, each checked: the walk skips anything that is not a list of entries.

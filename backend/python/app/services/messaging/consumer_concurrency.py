@@ -79,9 +79,11 @@ from app.services.resource_governor.shape_estimate import (  # noqa: F401 - Reco
     RecordNeedsMoreMemory,
     RecordShape,
 )
+from app.services.resource_governor.signals import LeaseWaitMeter, LeaseWaitReading
 from app.utils.error_class import log_failure
 from app.utils.loop_bridge import run_on_loop
 from app.utils.request_context import reset_admitted_in, set_admitted_in
+from app.utils.user_errors import WAITING_FOR_PARSING_CAPACITY
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -105,6 +107,7 @@ if TYPE_CHECKING:
     from app.services.messaging.config import StreamMessage
     from app.services.messaging.lease import LeaseHandle, LeaseRenewer
     from app.services.resource_governor import ResourceGovernor
+    from app.services.resource_governor.gate import Permit
     from app.services.resource_governor.shared_slots import SlotHold
 
 logger = logging.getLogger(__name__)
@@ -258,7 +261,7 @@ class AdmissionBacklog:
     the record that is waiting.
     """
 
-    __slots__ = ("_lock", "_totals", "_lease_waiting", "observer", "_observer_reported")
+    __slots__ = ("_lock", "_totals", "_lease_waiting", "observer", "_observer_reported", "lease_meter")
 
     def __init__(self, observer: Any = None) -> None:  # noqa: ANN401 - any object with entered/left
         self._lock = threading.Lock()
@@ -266,6 +269,8 @@ class AdmissionBacklog:
         self._lease_waiting: dict[str, int] = {}
         self.observer = observer
         self._observer_reported = False
+        # Read-only: how long records wait at the lease phase (the age of the oldest one included). Nothing here decides anything.
+        self.lease_meter = LeaseWaitMeter()
 
     def _observed(self, call: str, tier: ParseTier, phase: str, message: Any) -> None:  # noqa: ANN401
         try:
@@ -312,6 +317,7 @@ class AdmissionBacklog:
         with self._lock:
             self._totals = [0] * _SUM
             self._lease_waiting.clear()
+        self.lease_meter = LeaseWaitMeter()
 
 
 @types.coroutine
@@ -335,11 +341,16 @@ def _counted(
     try:
         yielded = next(steps)
     except StopIteration as done:
+        if token is None and phase == PHASE_LEASE:
+            backlog.lease_meter.immediate(pool)  # type: ignore[union-attr]
         return done.value
+    lease_token: int | None = None
     if token is not None:
         token.enter_gate()
     else:
         backlog.add(tier, phase, pool, message)  # type: ignore[union-attr]
+        if phase == PHASE_LEASE:
+            lease_token = backlog.lease_meter.entered(pool)  # type: ignore[union-attr]
     try:
         while True:
             try:
@@ -355,7 +366,30 @@ def _counted(
         return done.value
     finally:
         if token is None:
+            if lease_token is not None:
+                backlog.lease_meter.left(lease_token)  # type: ignore[union-attr]
             backlog.remove(tier, phase, pool, message)  # type: ignore[union-attr]
+
+
+class HostLeaseWait:
+    """``SignalSource`` over one consumer's lease waits: reads the host's meter when asked, so a meter the host replaces is still the one read.
+
+    ``snapshot()`` is ``None`` while the host measures nothing (a missing signal, never a wait of zero)."""
+
+    def __init__(self, host: object) -> None:
+        self._host = host
+
+    def snapshot(self) -> LeaseWaitReading | None:
+        meter = lease_meter_of(self._host)
+        return None if meter is None else meter.snapshot()
+
+
+def lease_meter_of(host: object) -> LeaseWaitMeter | None:
+    """The meter of how long this host's records wait for a cluster lease, wherever the host keeps it: on its admission backlog, or (a
+    broker with none) on the host itself. None when the host measures nothing: a missing signal, never a wait of zero."""
+    backlog = getattr(host, "admission_backlog", None)
+    meter = backlog.lease_meter if isinstance(backlog, AdmissionBacklog) else getattr(host, "lease_meter", None)
+    return meter if isinstance(meter, LeaseWaitMeter) else None
 
 
 def in_phase(
@@ -1570,6 +1604,8 @@ class Admission:
     tier: ParseTier | None = None
     cost: int = 1
     released: bool = False
+    # The gate's permit, for an index admission: the record's identity from admission to landing (``Permit.land``).
+    permit: Permit | None = None
 
 
 @dataclass
@@ -1613,12 +1649,12 @@ async def acquire_index_slot(
         # No timeout is passed here, so False is unreachable today — the point
         # is that adding one can't silently corrupt the gate's accounting.
         try:
-            granted = await gate.acquire(**_priority_kwargs(host))
+            permit = await gate.acquire(**_priority_kwargs(host))
         except BaseException:
             if ordered is not None:
                 ordered.release()
             raise
-        if not granted:
+        if permit is None:
             if ordered is not None:
                 ordered.release()
             raise RuntimeError(
@@ -1628,7 +1664,8 @@ async def acquire_index_slot(
         if ordered is not None:
             admission = Admission(
                 tier=resolved_tier,
-                _release=lambda: (gate.release(held_seconds=time.monotonic() - admitted_at), ordered.release()),
+                _release=lambda: (gate.release(held_seconds=time.monotonic() - admitted_at, permit=permit), ordered.release()),
+                permit=permit,
             )
             # Not a dataclass field: the class gate's permit, so the index permit can move to its class in place.
             admission.ordered = ordered  # type: ignore[attr-defined]
@@ -1638,7 +1675,8 @@ async def acquire_index_slot(
         # few very large records would drag up (policy._track_hold_time).
         return Admission(
             tier=resolved_tier,
-            _release=lambda: gate.release(held_seconds=time.monotonic() - admitted_at),
+            _release=lambda: gate.release(held_seconds=time.monotonic() - admitted_at, permit=permit),
+            permit=permit,
         )
 
     legacy_semaphore = host.indexing_semaphore
@@ -1772,6 +1810,7 @@ class ParseAdmissionTimeout(RequeueWithoutAttempt):
         super().__init__(f"no {pool} parse slot within {waited:.0f}s")
         self.pool = pool
         self.waited = waited
+        self.queued_reason = WAITING_FOR_PARSING_CAPACITY
 
 
 class BigAdmissionTimeout(ParseAdmissionTimeout):

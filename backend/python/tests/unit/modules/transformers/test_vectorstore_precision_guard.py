@@ -17,6 +17,7 @@ from app.services.vector_db.collection_pin import FP32, INT8, CollectionPinStore
 from app.services.vector_db.precision_guard import PrecisionGuard
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
 from app.utils.precision_witness import PrecisionWitness, set_precision_witness
+from tests.support.write_batch import write_batch
 from tests.unit.modules.transformers.test_vectorstore_point_ids import (
     _make_vectorstore,
     _meta,
@@ -108,7 +109,7 @@ def _store(db: _FakeDb, sequence: list[tuple[str, bool]]):  # noqa: ANN202
 
 
 async def _batch(store, name="alpha"):  # noqa: ANN202
-    await store._embed_and_upsert_documents([Document(page_content=name, metadata=_meta())], "r1", "records")
+    await write_batch(store, [Document(page_content=name, metadata=_meta())], "r1", "records")
 
 
 @pytest.mark.asyncio

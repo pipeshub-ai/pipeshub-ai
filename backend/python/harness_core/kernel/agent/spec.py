@@ -37,6 +37,8 @@ class ModelSpec(BaseModel):
     # The deployment's configured window for this model, in tokens. None falls
     # back to the built-in table (`get_context_window`).
     context_window: int | None = None
+    # Tokens of the window kept for the answer; None keeps the budget's default reserve.
+    reserved_output_tokens: int | None = None
 
     model_config = {"frozen": True}
 
