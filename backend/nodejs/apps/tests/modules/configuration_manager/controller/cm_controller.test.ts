@@ -568,18 +568,20 @@ describe('ConfigurationManager Controller', () => {
       expect(res.json.firstCall.args[0]).to.deep.equal({})
     })
 
-    it('should call next with error when storageType is missing', async () => {
+    it('should answer a service with local config when no storage settings are saved', async () => {
       const kvs = createMockKeyValueStore({
-        get: sinon.stub().resolves('{}'),
+        get: sinon.stub().resolves(null),
       })
       const handler = getStorageConfig(kvs)
-      const req = createMockRequest()
+      const req = createMockRequest({ user: undefined })
       const res = createMockResponse()
       const next = createMockNext()
 
       await handler(req, res, next)
 
-      expect(next.calledOnce).to.be.true
+      expect(next.called).to.be.false
+      expect(res.status.calledWith(200)).to.be.true
+      expect(res.json.firstCall.args[0]).to.deep.equal({})
     })
 
     it('should return local config when storageType is local', async () => {

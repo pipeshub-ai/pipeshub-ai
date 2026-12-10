@@ -84155,7 +84155,9 @@ paths:
         - oauth2: [config:read]
       responses:
         '200':
-          description: A storage configuration is stored. The body is always an empty object.
+          description: |
+            A storage configuration is stored, or none is and Local is assumed. The body is
+            always an empty object.
           content:
             application/json:
               schema:
@@ -84165,9 +84167,9 @@ paths:
               example: {}
         '400':
           description: |
-            The stored configuration has no storage type or lacks the settings for its type
+            The stored configuration lacks the settings for its S3 or Azure Blob storage type
             (standard error envelope), or names a storage type this server does not support
-            (a bare `message`).
+            (a bare `message`). A configuration with no storage type is read as Local.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
