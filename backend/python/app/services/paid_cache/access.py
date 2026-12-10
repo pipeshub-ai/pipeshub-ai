@@ -71,11 +71,15 @@ def ambient_identity() -> tuple[str, str] | None:
 
 async def _redis_locks_of(config_service: "ConfigurationService") -> RedisLocks:
     """Locks on a client of the messaging provider, keyed under the ``<ns>:`` of its ``REDIS_KEY_NAMESPACE``."""
+    from app.services.redis.advisory import ADVISORY_OPTIONS, Outage
     from app.services.redis.config import ClientOptions, RedisConnectionConfig
     from app.services.redis.connection_provider_factory import get_redis_provider
 
     provider = get_redis_provider(RedisConnectionConfig.from_redis_config(await config_service.get_redis_config()))
-    return RedisLocks(provider.create_client(ClientOptions(decode_responses=True)), provider.key_namespace)
+    return RedisLocks(
+        provider.create_client(ClientOptions(decode_responses=True)), provider.key_namespace,
+        advisory=provider.create_client(ADVISORY_OPTIONS), outage=Outage(logging.getLogger(__name__), "Paid-result delete markers"),
+    )
 
 
 def _redis_locks(config_service: "ConfigurationService", logger: logging.Logger) -> Any:  # noqa: ANN401 - a JSON value, model response or caller callable of any shape
