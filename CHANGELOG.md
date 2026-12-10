@@ -35,6 +35,7 @@ This file is the release registry: each entry is a condensed summary linking to 
 Changes merged to `main` since the last release: [`v1.0.0...HEAD`](https://github.com/pipeshub-ai/pipeshub-ai/compare/v1.0.0...HEAD).
 
 ### Breaking changes & upgrade notes
+- **API: a local repository with some failed files reports `ready`, not `partial`.** `GET /api/v1/local-repos`, `GET /api/v1/local-repos/{repoKey}` and the PUT answer: read `indexing.failed` (or `note`) to know whether files are missing; `failedFiles` on the single GET lists up to 50 with their reasons. A failed file stays failed until "Reindex failed", so a repository with one never reached `ready`.
 - **API: a request that conflicts with the target's current state answers 409, not 400.** Archiving a conversation, agent conversation or search that is already archived, or unarchiving one that is not (SDK `archiveConversation`, `unarchiveConversation`, `archiveAgentConversation`, `unarchiveAgentConversation`, `archiveSearch`, `unarchiveSearch`), suspending a suspended or activating an active OAuth app (SDK `suspendOAuthApp`, `activateOAuthApp`), pausing a paused crawling schedule or resuming one that is not paused, a duplicate Slack bot, and a document stored on another storage vendor answer 409 `HTTP_CONFLICT` with the same message. Scheduling a one-time crawling run while the previous one is still running answers 409 instead of 500. Pausing a connector with no schedule answers 404. Sending a crawling schedule with `isEnabled: false` removes it and answers 200 `{ success: true, message: "Schedule turned off", data: null }` instead of 400, so a client that reads `data.jobId` on success must allow `data: null`. A gated chat turn the agent harness does not serve answers 409 `HTTP_AGENT_HARNESS_GATES_NEED_RUNTIME` instead of 400 `gates_need_harness`.
 - **API: a non-streaming chat whose run ends on an error answer answers that error's status, not 201/200.** When the model provider fails partway (or the run's spending limit stops it), `POST /api/v1/conversations/create`, `POST /api/v1/conversations/{conversationId}/messages`, their agent twins (SDK `createConversation`, `addMessage`, `createAgentConversation`, `addAgentConversationMessage`) and the scoped-token `/api/v1/conversations/internal/create` and `…/internal/{conversationId}/messages` answer 429 (rate limit, quota, spending limit, `budget_exceeded`), 403 (`model_access_denied`: no access to the selected model), 409 (`needs_reconciliation`), 400, 413, 422, 424, 502 or 504. A 4xx carries the answer's words as the error message; a 5xx carries a generic message unless the words are on the reader-safety allowlist (messages PipesHub wrote for the reader), and the words stay in the saved conversation either way. The conversation is saved as before (status `Failed`, the error answer as its last message, with its `errorCode`), and `X-Conversation-Id` names it. A 5xx from the AI service on these routes is 502 instead of 500, with 501, 503 and 504 kept. Clients that read a success body and checked `answerMatchType: "Error"` must handle the error status instead.
 - **API: three refusals to a signed-in caller are no longer 401**, which clients read as a bad token. A signed-in password change (`POST /api/v1/userAccount/password/reset`, SDK `resetPassword`) answers 400 for a wrong current password or a failed CAPTCHA; resending an invite to a user outside the caller's organization answers 404 "User not found"; the Slack identity routes on a deployment with several organizations answer 403. SDK users who caught 401 from `resetPassword` catch 400 ([#6995](https://github.com/pipeshub-ai/pipeshub-ai/pull/6995)).
@@ -99,6 +100,7 @@ the table of what it changes is in [HARNESS-OFF.md](docs/agent-harness-v2/guides
 The largest release so far, 719 PRs since 0.10.0: code repositories get a code graph, retrieval gains focused reading and timeline search, agents can call an organization's REST APIs, and permissions move onto one access check. SAML and generic OAuth sign-in are removed and the graph database is migrated one way, so read the upgrade notes first.
 
 ### Breaking changes & upgrade notes
+- **API: a local repository with some failed files reports `ready`, not `partial`.** `GET /api/v1/local-repos`, `GET /api/v1/local-repos/{repoKey}` and the PUT answer: read `indexing.failed` (or `note`) to know whether files are missing; `failedFiles` on the single GET lists up to 50 with their reasons. A failed file stays failed until "Reindex failed", so a repository with one never reached `ready`.
 - **Back up the graph database first.** Permissions and the Knowledge Hub use a reworked graph model, migrated one way when the connector service starts; run a full sync of each connector afterwards. Some access results change, Collection `ORGANIZER` / `FILEORGANIZER` roles read as `READER`, Knowledge Hub listings page by cursor, and five unused connector-service record routes are removed ([#4255](https://github.com/pipeshub-ai/pipeshub-ai/pull/4255)). Details in the [full changelog](changelog/1.0.0.md#breaking-changes--upgrade-notes).
 - **A saved agent whose knowledge source lists `filters.recordGroups` or `filters.records` now searches only those nodes** ([#4255](https://github.com/pipeshub-ai/pipeshub-ai/pull/4255)).
 - **SAML and generic OAuth sign-in are removed, and Azure AD sign-in is now Microsoft sign-in.** Affected workspaces move to password sign-in on first start ([#4217](https://github.com/pipeshub-ai/pipeshub-ai/pull/4217)).
@@ -142,6 +144,7 @@ The largest release so far, 719 PRs since 0.10.0: code repositories get a code g
 A large release, 373 PRs since 0.9.1. It adds recoverable trash, knowledge-graph tools for agents, AI model discovery and prompt caching, and a security sweep that locks down the code sandbox and MCP.
 
 ### Breaking changes & upgrade notes
+- **API: a local repository with some failed files reports `ready`, not `partial`.** `GET /api/v1/local-repos`, `GET /api/v1/local-repos/{repoKey}` and the PUT answer: read `indexing.failed` (or `note`) to know whether files are missing; `failedFiles` on the single GET lists up to 50 with their reasons. A failed file stays failed until "Reindex failed", so a repository with one never reached `ready`.
 - `SANDBOX_MODE` must be set. `local` needs `SANDBOX_ALLOW_LOCAL=true`, and `SANDBOX_ALLOW_NETWORK` now defaults to `false`. In Helm these are `config.sandboxMode`, `config.sandboxAllowLocal` and `config.sandboxAllowNetwork` ([#3725](https://github.com/pipeshub-ai/pipeshub-ai/pull/3725), [#3803](https://github.com/pipeshub-ai/pipeshub-ai/pull/3803), [#3780](https://github.com/pipeshub-ai/pipeshub-ai/pull/3780))
 - Custom STDIO MCP servers need `MCP_ALLOW_CUSTOM_STDIO=true` (Helm: `config.mcpAllowCustomStdio: true`) ([#3887](https://github.com/pipeshub-ai/pipeshub-ai/pull/3887))
 - The parsing and extraction services require a service token, and the query and connector services drop wildcard credentialed CORS ([#3818](https://github.com/pipeshub-ai/pipeshub-ai/pull/3818), [#3890](https://github.com/pipeshub-ai/pipeshub-ai/pull/3890))
@@ -177,6 +180,7 @@ A large release, 373 PRs since 0.9.1. It adds recoverable trash, knowledge-graph
 A 20-PR security and reliability patch on top of 0.9.0, published the same day. The 1.7.0 SDKs, released on October 12, 2026, are compatible with 0.9.1. Upgrade from 0.9.0 is recommended.
 
 ### Breaking changes & upgrade notes
+- **API: a local repository with some failed files reports `ready`, not `partial`.** `GET /api/v1/local-repos`, `GET /api/v1/local-repos/{repoKey}` and the PUT answer: read `indexing.failed` (or `note`) to know whether files are missing; `failedFiles` on the single GET lists up to 50 with their reasons. A failed file stays failed until "Reindex failed", so a repository with one never reached `ready`.
 - OAuth access tokens and personal access tokens get `403` on the OAuth app, PAT, consent and device-flow routes ([#3626](https://github.com/pipeshub-ai/pipeshub-ai/pull/3626))
 - PKCE `plain` is rejected, and public clients must send an `S256` challenge on the consent `POST` ([#3630](https://github.com/pipeshub-ai/pipeshub-ai/pull/3630))
 - **SDK 1.7.0 is a minor version with breaking changes** for TypeScript, Python and Go. The fix for each change, in each language, is in the [full changelog](changelog/0.9.1.md#sdks--170-typescript-python-go)
@@ -199,6 +203,7 @@ A 20-PR security and reliability patch on top of 0.9.0, published the same day. 
 About 290 PRs since 0.8.0. Projects, identities for automation and three new connectors arrive; the rest makes failures visible instead of silent.
 
 ### Breaking changes & upgrade notes
+- **API: a local repository with some failed files reports `ready`, not `partial`.** `GET /api/v1/local-repos`, `GET /api/v1/local-repos/{repoKey}` and the PUT answer: read `indexing.failed` (or `note`) to know whether files are missing; `failedFiles` on the single GET lists up to 50 with their reasons. A failed file stays failed until "Reindex failed", so a repository with one never reached `ready`.
 - Each GitHub and GitLab connector instance syncs exactly one repository; split an instance that syncs several ([#3251](https://github.com/pipeshub-ai/pipeshub-ai/pull/3251))
 - Each organization is limited to 5 admins, counting pending invites ([#3284](https://github.com/pipeshub-ai/pipeshub-ai/pull/3284))
 - Sign-in no longer reveals whether an email has an account; clients that matched on the old answers need to change ([#3529](https://github.com/pipeshub-ai/pipeshub-ai/pull/3529))
@@ -227,6 +232,7 @@ About 290 PRs since 0.8.0. Projects, identities for automation and three new con
 103 PRs since 0.7.0, centred on the indexing pipeline and on Redis. Several Redis, TLS and vector-store settings now fail at startup instead of being ignored.
 
 ### Breaking changes & upgrade notes
+- **API: a local repository with some failed files reports `ready`, not `partial`.** `GET /api/v1/local-repos`, `GET /api/v1/local-repos/{repoKey}` and the PUT answer: read `indexing.failed` (or `note`) to know whether files are missing; `failedFiles` on the single GET lists up to 50 with their reasons. A failed file stays failed until "Reindex failed", so a repository with one never reached `ready`.
 - Redis TLS is enforced in every client, TLS values parse strictly, `REDIS_DB` is deprecated, and the crawling queue moves to the `{crawling}` prefix ([#3155](https://github.com/pipeshub-ai/pipeshub-ai/pull/3155))
 - MD5 deduplication is per organization, so content shared across orgs re-indexes once per org ([#3112](https://github.com/pipeshub-ai/pipeshub-ai/pull/3112))
 - Python services accept scoped-secret tokens only as service tokens with service scopes ([#3283](https://github.com/pipeshub-ai/pipeshub-ai/pull/3283))
@@ -254,6 +260,7 @@ About 290 PRs since 0.8.0. Projects, identities for automation and three new con
 ~100 PRs since 0.6.0. PipesHub opens up to external tooling: scoped personal access tokens for the API and MCP server, an MCP server on the new agent loop, and a one-command Docker installer for self-hosting, alongside a GitHub teams connector, a code parser, multimodal embeddings, and AWS Bedrock.
 
 ### Breaking changes & upgrade notes
+- **API: a local repository with some failed files reports `ready`, not `partial`.** `GET /api/v1/local-repos`, `GET /api/v1/local-repos/{repoKey}` and the PUT answer: read `indexing.failed` (or `note`) to know whether files are missing; `failedFiles` on the single GET lists up to 50 with their reasons. A failed file stays failed until "Reindex failed", so a repository with one never reached `ready`.
 - Admin privilege migrates from admin user groups to `User.role` on first boot; users without a role in their JWT must re-login ([#2939](https://github.com/pipeshub-ai/pipeshub-ai/pull/2939)). A storage-record `orgId` backfill also runs at startup ([#3059](https://github.com/pipeshub-ai/pipeshub-ai/pull/3059)).
 - Compose containers are recreated and renamed to `{project}-{service}-1`; `docker exec pipeshub-ai` becomes `docker compose -p pipeshub-ai exec -T pipeshub-ai …` ([#2634](https://github.com/pipeshub-ai/pipeshub-ai/pull/2634)).
 - MCP is toggled from Labs only (`PIPESHUB_ENABLE_MCP` removed), code execution is env-only, and Actions sit behind a new `ENABLE_ACTIONS` flag ([#3044](https://github.com/pipeshub-ai/pipeshub-ai/pull/3044), [#3045](https://github.com/pipeshub-ai/pipeshub-ai/pull/3045)). Legacy Docling PDF/block endpoints were removed ([#2950](https://github.com/pipeshub-ai/pipeshub-ai/pull/2950)).
@@ -287,6 +294,7 @@ About 290 PRs since 0.8.0. Projects, identities for automation and three new con
 Finalizes [0.6.0-beta](#060-beta--2026-08-01) with ~50 additional hardening PRs (~195 total since 0.5.0). The rewritten agent runtime becomes the sole execution mode, and a query-service performance overhaul roughly doubles chat throughput.
 
 ### Breaking changes & upgrade notes
+- **API: a local repository with some failed files reports `ready`, not `partial`.** `GET /api/v1/local-repos`, `GET /api/v1/local-repos/{repoKey}` and the PUT answer: read `indexing.failed` (or `note`) to know whether files are missing; `failedFiles` on the single GET lists up to 50 with their reasons. A failed file stays failed until "Reindex failed", so a repository with one never reached `ready`.
 - Knowledge-base record groups migrate to connectors on upgrade ([#2650](https://github.com/pipeshub-ai/pipeshub-ai/pull/2650)).
 - Parsing and extraction run as separate flag-gated services ([#2541](https://github.com/pipeshub-ai/pipeshub-ai/pull/2541), [#2734](https://github.com/pipeshub-ai/pipeshub-ai/pull/2734)).
 - `GRAPH_DB_TYPE` removed; Helm chart defaults the message broker to Redis with Kafka/ZooKeeper conditional ([#2887](https://github.com/pipeshub-ai/pipeshub-ai/pull/2887)).
@@ -427,6 +435,7 @@ First patch series on 0.4.x, ~90 PRs.
 A very large release — 380+ PRs since 0.3.0.
 
 ### Breaking changes & upgrade notes
+- **API: a local repository with some failed files reports `ready`, not `partial`.** `GET /api/v1/local-repos`, `GET /api/v1/local-repos/{repoKey}` and the PUT answer: read `indexing.failed` (or `note`) to know whether files are missing; `failedFiles` on the single GET lists up to 50 with their reasons. A failed file stays failed until "Reindex failed", so a repository with one never reached `ready`.
 - Legacy React frontend removed — Next.js is the only UI ([#2169](https://github.com/pipeshub-ai/pipeshub-ai/pull/2169)).
 - Python services moved to Python 3.12 ([#1755](https://github.com/pipeshub-ai/pipeshub-ai/pull/1755)); single backend URL; SMTP step removed from onboarding; backend switched to the new custom MCP server ([#2185](https://github.com/pipeshub-ai/pipeshub-ai/pull/2185)); dev compose defaults to Neo4j.
 
@@ -467,6 +476,7 @@ The pre-release cut of the 0.4.0 cycle (350+ PRs). Previews the Next.js frontend
 150+ PRs; squarely an AI-platform release.
 
 ### Breaking changes & upgrade notes
+- **API: a local repository with some failed files reports `ready`, not `partial`.** `GET /api/v1/local-repos`, `GET /api/v1/local-repos/{repoKey}` and the PUT answer: read `indexing.failed` (or `note`) to know whether files are missing; `failedFiles` on the single GET lists up to 50 with their reasons. A failed file stays failed until "Reindex failed", so a repository with one never reached `ready`.
 - Deprecated endpoints and the signed-URL download route removed ([#1470](https://github.com/pipeshub-ai/pipeshub-ai/pull/1470)); `connector_disabled`/`paused` indexing statuses removed; manual-sync connectors no longer sync on startup.
 
 ### New features
@@ -498,6 +508,7 @@ The pre-release cut of the 0.4.0 cycle (350+ PRs). Previews the Next.js frontend
 260+ PRs turning the connector layer into a real platform.
 
 ### Breaking changes & upgrade notes
+- **API: a local repository with some failed files reports `ready`, not `partial`.** `GET /api/v1/local-repos`, `GET /api/v1/local-repos/{repoKey}` and the PUT answer: read `indexing.failed` (or `note`) to know whether files are missing; `failedFiles` on the single GET lists up to 50 with their reasons. A failed file stays failed until "Reindex failed", so a repository with one never reached `ready`.
 - KB → connector migration runs on upgrade; "Public connector URL" setting removed; individual account creation removed; new env vars for rate limiting and token lifetimes.
 
 ### New features
