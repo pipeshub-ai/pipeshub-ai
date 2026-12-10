@@ -1,9 +1,12 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
+import { toast } from '@/lib/store/toast-store';
 import { useChatStore } from '@/chat/store';
+import { useComposerFilterGroups } from '@/config';
 import {
   EMPTY_COMPOSER_FILTERS,
+  composerValueCount,
   isNewChatKey,
   useComposerFiltersStore,
   type ComposerFilters,
@@ -17,6 +20,31 @@ export function useComposerFilters(): { key: string; filters: ComposerFilters } 
   const key = activeSlotId || newChatKey;
   const filters = useComposerFiltersStore((s) => s.bySlot[key] ?? EMPTY_COMPOSER_FILTERS);
   return { key, filters };
+}
+
+/** The toast offering to undo "Clear all". It goes as soon as anything is chosen again, so Undo is always exactly the filters from before. */
+let undoToastId: string | null = null;
+
+export function holdUndoToast(id: string): void {
+  undoToastId = id;
+}
+
+export function releaseUndoToast(): void {
+  undoToastId = null;
+}
+
+/** Every value chosen in the active conversation's filters, the edition's extra groups included. */
+export function useComposerFilterCount(): number {
+  const { filters } = useComposerFilters();
+  const extras = useComposerFilterGroups({ query: '', open: false });
+  const count = composerValueCount(filters) + extras.chosen.length;
+  useEffect(() => {
+    if (count > 0 && undoToastId) {
+      toast.dismiss(undoToastId);
+      undoToastId = null;
+    }
+  }, [count]);
+  return count;
 }
 
 /**

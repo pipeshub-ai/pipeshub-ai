@@ -34,6 +34,8 @@ export async function serveChatShell(page: Page, theme: 'light' | 'dark', seen?:
     json(route, { _id: ME.userId, userId: ME.userId, orgId: ME.orgId, fullName: 'Mei Lin', firstName: 'Mei', lastName: 'Lin', email: 'mei@example.test', hasLoggedIn: true, role: 'admin' }),
   );
   await page.route('**/api/v1/users/by-ids', (route) => json(route, []));
+  // No licence notice: the catch-all's `{}` is not a notice, and the page's banner reads `connectors` from it.
+  await page.route('**/api/v1/license/notice', (route) => json(route, { error: { message: 'Not found' } }, 404));
   await page.route('**/api/v1/configurationManager/platform/feature-flags/effective', (route) =>
     json(route, { featureFlags: {}, agentHarness: { useHarness: false, harnessMajor: 2, reason: 'disabled', resumeInFlightRuns: false, harnessOn: false } }),
   );

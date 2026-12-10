@@ -24,6 +24,12 @@ vi.mock('react-i18next', () => {
   };
 });
 
+// This build's own slot: the popover as the default build draws it, whatever an edition plugs in through `@/config`.
+vi.mock('@/config', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/config')>()),
+  useComposerFilterGroups: (await import('../filter-groups')).useComposerFilterGroups,
+}));
+
 const searchPeople = vi.fn();
 vi.mock('@/chat/api', () => ({ ChatApi: { searchPeople: (...args: unknown[]) => searchPeople(...args) } }));
 
@@ -50,11 +56,24 @@ beforeEach(() => {
   useComposerFiltersStore.getState().reset();
   searchPeople.mockReset();
   searchPeople.mockResolvedValue([]);
+  toastSuccess.mockReset().mockReturnValue('toast-1');
+  toastDismiss.mockReset();
 });
 afterEach(() => cleanup());
 
+const toastSuccess = vi.fn(() => 'toast-1');
+const toastDismiss = vi.fn();
+vi.mock('@/lib/store/toast-store', () => ({
+  toast: { success: (...args: unknown[]) => (toastSuccess as (...a: unknown[]) => string)(...args), dismiss: (id: string) => toastDismiss(id) },
+}));
+
+const ME = { id: 'u-me', name: 'Alex Kim', isCurrentUser: true };
+const PRIYA = { id: 'p-priya', name: 'Priya Shah', isCurrentUser: false };
+const SAM = { id: 'p-sam', name: 'Sam Lee', isCurrentUser: false };
+const search = () => screen.getByRole('combobox');
+
 describe('Composer filters popover', () => {
-  it('popover titled Answer only from with helper text', () => {
+  it('popover titled Answer only from, with one search field focused', () => {
     wrap(
       <ComposerFiltersPopover open onOpenChange={() => undefined}>
         <ComposerFiltersButton iconColor="var(--gray-11)" />
@@ -62,46 +81,70 @@ describe('Composer filters popover', () => {
     );
     expect(screen.getByText('Answer only from')).toBeTruthy();
     expect(screen.getByText('Applies to your next question and stays until you remove it.')).toBeTruthy();
-    expect(screen.getAllByText('Author').length).toBeGreaterThan(0);
-    // Author only in this release: no Type or date control.
-    for (const control of ['Type', 'Date created', 'Last updated']) {
+    expect(search().getAttribute('placeholder')).toBe('Search people');
+    expect(document.activeElement).toBe(search());
+    // One group in this build, and no per-field controls.
+    expect(screen.getAllByText('People').length).toBeGreaterThan(0);
+    for (const control of ['Type', 'Date created', 'Last updated', 'Author']) {
       expect(screen.queryAllByText(control)).toHaveLength(0);
     }
   });
 
-  it('the Filters button names how many filters are set', () => {
-    filters().setModifiers(NEW_CHAT_KEY, [{ id: 'p-arjun', name: 'Arjun Rao' }]);
-    filters().setPeople(NEW_CHAT_KEY, [{ id: 'u1', name: 'Priya Shah' }]);
-    wrap(<ComposerFiltersButton iconColor="var(--gray-11)" />);
-    expect(screen.getByRole('button', { name: 'Filters, 2 set' })).toBeTruthy();
+  it('the extension point adds no group here', () => {
+    searchPeople.mockResolvedValue([ME]);
+    wrap(<ComposerFiltersPanel />);
+    expect(screen.getAllByRole('group')).toHaveLength(1);
   });
 });
 
-describe('Author picker', () => {
-  it('picker queries searchPeople with agentKey in agent chat', async () => {
-    searchPeople.mockResolvedValue([{ id: 'u-me', name: 'Priya Shah', isCurrentUser: true }]);
-    wrap(<ComposerFiltersPanel agentKey="agent-1" />);
-    fireEvent.click(screen.getByRole('button', { name: /Author/ }));
-    await waitFor(() => expect(searchPeople).toHaveBeenCalled());
-    expect(searchPeople.mock.calls[0][0]).toEqual({ q: '', agentKey: 'agent-1' });
-    expect(await screen.findByText('Priya Shah (you)')).toBeTruthy();
+describe('Filters button badge', () => {
+  it('shows nothing when no value is chosen, and never moves the button', () => {
+    wrap(<ComposerFiltersButton iconColor="var(--gray-11)" />);
+    expect(screen.queryByTestId('composer-filters-badge')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Filters' })).toBeTruthy();
   });
 
-  it('asks nothing for one letter, then looks up two, and picks a person', async () => {
+  it('counts the chosen values, not the controls that hold them', () => {
+    filters().setPeople(NEW_CHAT_KEY, [
+      { id: 'u1', name: 'Priya Shah' },
+      { id: 'u2', name: 'Sam Lee' },
+    ]);
+    filters().setModifiers(NEW_CHAT_KEY, [{ id: 'p-arjun', name: 'Arjun Rao' }]);
+    wrap(<ComposerFiltersButton iconColor="var(--gray-11)" />);
+    expect(screen.getByTestId('composer-filters-badge').textContent).toBe('3');
+    expect(screen.getByRole('button', { name: 'Filters, 3 set' })).toBeTruthy();
+  });
+});
+
+describe('People search', () => {
+  it('lists you first, then the others, for an empty field', async () => {
+    searchPeople.mockResolvedValue([PRIYA, ME, SAM]);
+    wrap(<ComposerFiltersPanel agentKey="agent-1" />);
+    await screen.findByText('Alex Kim (you)');
+    expect(searchPeople.mock.calls[0][0]).toEqual({ q: '', agentKey: 'agent-1' });
+    const names = screen.getAllByRole('option').map((o) => o.textContent);
+    expect(names).toEqual(['AKAlex Kim (you)', 'PSPriya Shah', 'SLSam Lee']);
+  });
+
+  it('a list with only you still renders', async () => {
+    searchPeople.mockResolvedValue([ME]);
+    wrap(<ComposerFiltersPanel />);
+    expect(await screen.findByText('Alex Kim (you)')).toBeTruthy();
+  });
+
+  it('asks nothing for one letter, then looks up two, and ticks a person', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       wrap(<ComposerFiltersPanel agentKey={null} />);
-      fireEvent.click(screen.getByRole('button', { name: /Author/ }));
       await waitFor(() => expect(searchPeople).toHaveBeenCalledTimes(1));
       searchPeople.mockResolvedValue([{ id: 'p-arjun', name: 'Arjun Rao', isCurrentUser: false }]);
-      const box = screen.getByRole('textbox');
-      fireEvent.change(box, { target: { value: 'a' } });
+      fireEvent.change(search(), { target: { value: 'a' } });
       await act(async () => {
         vi.advanceTimersByTime(400);
       });
       expect(searchPeople).toHaveBeenCalledTimes(1);
       expect(screen.getByText('Type at least 2 letters to find people.')).toBeTruthy();
-      fireEvent.change(box, { target: { value: 'ar' } });
+      fireEvent.change(search(), { target: { value: 'ar' } });
       await act(async () => {
         vi.advanceTimersByTime(400);
       });
@@ -109,18 +152,177 @@ describe('Author picker', () => {
       expect(searchPeople.mock.calls[1][0]).toEqual({ q: 'ar', agentKey: null });
       fireEvent.click(await screen.findByText('Arjun Rao'));
       expect(filters().get(NEW_CHAT_KEY).people).toEqual([{ id: 'p-arjun', name: 'Arjun Rao' }]);
+      // The popover stays open for more: the row is ticked and a chip sits under the field.
+      expect(screen.getByRole('option', { name: /Arjun Rao/ }).getAttribute('aria-selected')).toBe('true');
+      expect(screen.getByRole('button', { name: 'Remove Arjun Rao' })).toBeTruthy();
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('a failed lookup says so and keeps the chosen filters (TS-FAIL-04)', async () => {
+  it('says so when nobody matches, and when the lookup fails, keeping the chosen filters (TS-FAIL-04)', async () => {
     filters().setModifiers(NEW_CHAT_KEY, [{ id: 'p-arjun', name: 'Arjun Rao' }]);
+    searchPeople.mockResolvedValueOnce([]);
+    const { unmount } = wrap(<ComposerFiltersPanel />);
+    expect(await screen.findByText('No authors match')).toBeTruthy();
+    unmount();
     searchPeople.mockRejectedValue(new Error('503'));
     wrap(<ComposerFiltersPanel />);
-    fireEvent.click(screen.getByRole('button', { name: /Author/ }));
     expect(await screen.findByText("Couldn't load people. Try again.")).toBeTruthy();
     expect(filters().get(NEW_CHAT_KEY).modifiers).toEqual([{ id: 'p-arjun', name: 'Arjun Rao' }]);
+  });
+
+  it('Up and Down move through the rows, Enter and Space tick, Backspace removes the last chip', async () => {
+    searchPeople.mockResolvedValue([ME, PRIYA, SAM]);
+    wrap(<ComposerFiltersPanel />);
+    await screen.findByText('Sam Lee');
+    // The first row is active; Enter ticks it.
+    fireEvent.keyDown(search(), { key: 'Enter' });
+    expect(filters().get(NEW_CHAT_KEY).people.map((p) => p.id)).toEqual(['u-me']);
+    fireEvent.keyDown(search(), { key: 'ArrowDown' });
+    fireEvent.keyDown(search(), { key: ' ' });
+    expect(filters().get(NEW_CHAT_KEY).people.map((p) => p.id)).toEqual(['u-me', 'p-priya']);
+    fireEvent.keyDown(search(), { key: 'ArrowUp' });
+    fireEvent.keyDown(search(), { key: 'ArrowUp' });
+    fireEvent.keyDown(search(), { key: 'Enter' });
+    // Up from the first row wraps to the last: Sam is ticked.
+    expect(filters().get(NEW_CHAT_KEY).people.map((p) => p.id)).toEqual(['u-me', 'p-priya', 'p-sam']);
+    fireEvent.keyDown(search(), { key: 'Backspace' });
+    expect(filters().get(NEW_CHAT_KEY).people.map((p) => p.id)).toEqual(['u-me', 'p-priya']);
+  });
+
+  it('Backspace with letters typed edits the text and removes no chip', async () => {
+    filters().setPeople(NEW_CHAT_KEY, [{ id: 'u1', name: 'Priya Shah' }]);
+    wrap(<ComposerFiltersPanel />);
+    fireEvent.change(search(), { target: { value: 'a' } });
+    fireEvent.keyDown(search(), { key: 'Backspace' });
+    expect(filters().get(NEW_CHAT_KEY).people).toHaveLength(1);
+  });
+
+  it('Space is a space once you have typed', async () => {
+    searchPeople.mockResolvedValue([PRIYA]);
+    wrap(<ComposerFiltersPanel />);
+    await screen.findByText('Priya Shah');
+    fireEvent.change(search(), { target: { value: 'priya' } });
+    fireEvent.keyDown(search(), { key: ' ' });
+    expect(filters().get(NEW_CHAT_KEY).people).toEqual([]);
+  });
+
+  it('footer counts what is chosen, and Clear all is undone from the toast', async () => {
+    searchPeople.mockResolvedValue([ME]);
+    filters().setPeople(NEW_CHAT_KEY, [
+      { id: 'u1', name: 'Priya Shah' },
+      { id: 'u2', name: 'Sam Lee' },
+    ]);
+    wrap(<ComposerFiltersPanel />);
+    expect(screen.getByText('2 selected')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+    expect(filters().get(NEW_CHAT_KEY).people).toEqual([]);
+    expect(toastSuccess).toHaveBeenCalledTimes(1);
+    const [title, options] = toastSuccess.mock.calls[0] as [string, { description: string; action: { label: string; onClick: () => void } }];
+    expect(title).toBe('Filters cleared');
+    expect(options.description).toBe('Your next question is no longer limited by author.');
+    expect(options.action.label).toBe('Undo');
+    act(() => options.action.onClick());
+    expect(filters().get(NEW_CHAT_KEY).people.map((p) => p.id)).toEqual(['u1', 'u2']);
+  });
+
+  it('a new pick after Clear all dismisses the Undo toast, so Undo is always exactly the filters from before', async () => {
+    searchPeople.mockResolvedValue([ME]);
+    filters().setPeople(NEW_CHAT_KEY, [{ id: 'u1', name: 'Priya Shah' }]);
+    wrap(
+      <>
+        <ComposerFiltersButton iconColor="var(--gray-11)" />
+        <ComposerFiltersPanel />
+      </>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+    expect(toastDismiss).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByText('Alex Kim (you)'));
+    await waitFor(() => expect(toastDismiss).toHaveBeenCalledWith('toast-1'));
+  });
+
+  it('Undo itself does not dismiss anything', async () => {
+    searchPeople.mockResolvedValue([ME]);
+    filters().setPeople(NEW_CHAT_KEY, [{ id: 'u1', name: 'Priya Shah' }]);
+    wrap(
+      <>
+        <ComposerFiltersButton iconColor="var(--gray-11)" />
+        <ComposerFiltersPanel />
+      </>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+    const [, options] = toastSuccess.mock.calls[0] as unknown as [string, { action: { onClick: () => void } }];
+    act(() => options.action.onClick());
+    expect(filters().get(NEW_CHAT_KEY).people.map((p) => p.id)).toEqual(['u1']);
+    expect(toastDismiss).not.toHaveBeenCalled();
+  });
+
+  it('C3: a key the field handles never reaches the composer, and Enter never sends the message', async () => {
+    searchPeople.mockResolvedValue([ME, PRIYA]);
+    const seen = vi.fn();
+    const onSubmit = vi.fn((e: React.FormEvent) => e.preventDefault());
+    wrap(
+      <form onSubmit={onSubmit} onKeyDown={(e) => seen(e.key)}>
+        <ComposerFiltersPanel />
+      </form>,
+    );
+    await screen.findByText('Priya Shah');
+    for (const key of ['ArrowDown', 'ArrowUp', 'Enter', 'Backspace', ' ', 'Enter']) {
+      const proceed = fireEvent.keyDown(search(), { key });
+      // preventDefault was called, so the browser would not submit the form or scroll.
+      expect(proceed).toBe(false);
+    }
+    // Typing a letter is not the field's to stop: the page still sees it (and nothing handled it).
+    fireEvent.keyDown(search(), { key: 'a' });
+    expect(seen.mock.calls.map((c) => c[0])).toEqual(['a']);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('C3: typing starts the highlight again at the first row', async () => {
+    searchPeople.mockResolvedValue([ME, PRIYA, SAM]);
+    wrap(<ComposerFiltersPanel />);
+    await screen.findByText('Sam Lee');
+    fireEvent.keyDown(search(), { key: 'ArrowDown' });
+    fireEvent.keyDown(search(), { key: 'ArrowDown' });
+    expect(search().getAttribute('aria-activedescendant')).toBe('composer-filter-opt-people-p-sam');
+    fireEvent.change(search(), { target: { value: 'pr' } });
+    expect(search().getAttribute('aria-activedescendant')).toBe('composer-filter-opt-people-u-me');
+  });
+
+  it('C5: the listbox holds only groups and options, never a status or a spinner', async () => {
+    searchPeople.mockRejectedValue(new Error('503'));
+    wrap(<ComposerFiltersPanel />);
+    await screen.findByText("Couldn't load people. Try again.");
+    const list = screen.getByRole('listbox');
+    expect(list.querySelectorAll('[role="status"]')).toHaveLength(0);
+    expect(list.querySelector('[aria-live]')?.textContent).toBe("Couldn't load people. Try again.");
+  });
+
+  it('C4: in the popover the list is the one scroller; the box around it does not scroll', async () => {
+    searchPeople.mockResolvedValue([ME]);
+    wrap(
+      <ComposerFiltersPopover open onOpenChange={() => undefined}>
+        <ComposerFiltersButton iconColor="var(--gray-11)" />
+      </ComposerFiltersPopover>,
+    );
+    await screen.findByText('Alex Kim (you)');
+    const content = screen.getByTestId('composer-filters-panel').closest('.rt-PopoverContent') as HTMLElement;
+    expect(content.style.overflow).toBe('hidden');
+    expect(screen.getByRole('listbox').style.overflowY).toBe('auto');
+  });
+
+  it('C11: the phone sheet shows its own title, so the panel leaves its own out', () => {
+    wrap(<ComposerFiltersPanel hideTitle />);
+    expect(screen.queryByText('Answer only from')).toBeNull();
+    expect(screen.queryByText('Applies to your next question and stays until you remove it.')).toBeNull();
+  });
+
+  it('no footer while nothing is chosen', async () => {
+    searchPeople.mockResolvedValue([ME]);
+    wrap(<ComposerFiltersPanel />);
+    await screen.findByText('Alex Kim (you)');
+    expect(screen.queryByTestId('composer-filters-footer')).toBeNull();
   });
 });
 
@@ -166,14 +368,12 @@ describe('Chips above the message box', () => {
 });
 
 describe('fix round 1 (review S8)', () => {
-  it('4: the Author picker stops at 20 people and says why', async () => {
+  it('4: the picker stops at 20 people and says why', async () => {
     const twenty = Array.from({ length: 20 }, (_, i) => ({ id: `p-${i}`, name: `Person ${i}` }));
     filters().setPeople(NEW_CHAT_KEY, twenty);
     searchPeople.mockResolvedValue([{ id: 'p-extra', name: 'Extra Person', isCurrentUser: false }]);
     wrap(<ComposerFiltersPanel />);
     expect(screen.getByText('You can choose up to 20 authors.')).toBeTruthy();
-    // With people chosen, the trigger is the "is any of" segment (the ✕ beside it clears).
-    fireEvent.click(screen.getByText('is any of'));
     fireEvent.click(await screen.findByText('Extra Person'));
     expect(filters().get(NEW_CHAT_KEY).people).toHaveLength(20);
     expect(filters().get(NEW_CHAT_KEY).people.some((p) => p.id === 'p-extra')).toBe(false);
@@ -198,10 +398,10 @@ describe('fix round 1 (review S8)', () => {
     expect(filters().get('slot-o').others ?? []).toEqual([]);
   });
 
-  it('7: one person picked reads "Author is", not "is any of 1 Authors"', () => {
+  it('7: one person picked reads as one chip under the field, not "is any of"', () => {
     filters().setPeople(NEW_CHAT_KEY, [{ id: 'u1', name: 'Priya Shah' }]);
     wrap(<ComposerFiltersPanel />);
     expect(screen.queryByText('is any of')).toBeNull();
-    expect(screen.queryByText('Authors')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Remove Priya Shah' })).toBeTruthy();
   });
 });

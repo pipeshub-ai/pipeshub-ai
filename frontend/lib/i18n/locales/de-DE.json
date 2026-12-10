@@ -2286,7 +2286,14 @@
       "unnamedPerson": "Person ohne Namen",
       "otherPeople": "Personen",
       "peopleLimit_one": "Du kannst bis zu {{count}} Autoren wählen.",
-      "peopleLimit_other": "Du kannst bis zu {{count}} Autoren wählen."
+      "peopleLimit_other": "Du kannst bis zu {{count}} Autoren wählen.",
+      "searchPeople": "Personen suchen",
+      "groupPeople": "Personen",
+      "cleared": "Filter gelöscht",
+      "clearedDescription": "Ihre nächste Frage ist nicht mehr auf Autoren beschränkt.",
+      "removeChip": "{{name}} entfernen",
+      "selectedCount_one": "{{count}} ausgewählt",
+      "selectedCount_other": "{{count}} ausgewählt"
     },
     "quickFilters": {
       "tab": "Schnellfilter",
