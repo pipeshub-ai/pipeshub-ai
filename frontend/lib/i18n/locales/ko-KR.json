@@ -14,74 +14,6 @@
       "retryClassificationError": "분류 재시도에 실패했습니다",
       "retryEntitiesStart": "개체 추출 재시도가 대기열에 추가되었습니다",
       "retryEntitiesError": "개체 추출 재시도에 실패했습니다"
-    },
-    "trash": {
-      "menuLabel": "최근 삭제한 항목",
-      "title": "최근 삭제한 항목",
-      "back": "컬렉션으로 돌아가기",
-      "retentionNote": "삭제한 항목은 최소 {{days}}일 동안 여기에 보관됩니다. 그 후 예약된 정리 작업이 항목을 영구적으로 삭제하며, 이후에는 복원할 수 없습니다.",
-      "columns": {
-        "name": "이름",
-        "type": "유형",
-        "location": "위치",
-        "deletedAt": "삭제한 날짜",
-        "deletedBy": "삭제한 사람",
-        "removedAfter": "영구 삭제"
-      },
-      "typeFolder": "폴더",
-      "typeFile": "파일",
-      "folderWithItems_one": "항목 {{count}}개가 있는 폴더",
-      "folderWithItems_other": "항목 {{count}}개가 있는 폴더",
-      "fileWithAttachments_one": "첨부 파일 {{count}}개가 있는 파일",
-      "fileWithAttachments_other": "첨부 파일 {{count}}개가 있는 파일",
-      "topLevel": "최상위",
-      "unknownUser": "알 수 없음",
-      "untitled": "제목 없음",
-      "removedAfterDate": "{{date}} 이후",
-      "removedAfterDays": "{{days}}일 후",
-      "parentInTrash": "폴더 '{{folder}}'도 삭제되었습니다. 먼저 해당 폴더를 복원하세요.",
-      "restore": "복원",
-      "restoreSelected_one": "항목 {{count}}개 복원",
-      "restoreSelected_other": "항목 {{count}}개 복원",
-      "selected_one": "{{count}}개 선택됨",
-      "selected_other": "{{count}}개 선택됨",
-      "clearSelection": "선택 해제",
-      "selectAll": "이 페이지의 모든 항목 선택",
-      "selectItem": "{{name}} 선택",
-      "restoring": "복원 중…",
-      "emptyTitle": "최근에 삭제한 항목이 없습니다",
-      "empty": "이 컬렉션에서 삭제한 파일과 폴더가 여기에 표시되므로 복원할 수 있습니다.",
-      "loadFailed": "최근 삭제한 항목을 불러오지 못했습니다. 연결을 확인한 후 다시 시도하세요.",
-      "noPermission": "이 항목을 복원할 권한이 없습니다. 컬렉션 소유자에게 편집 권한을 요청하세요.",
-      "gone": "이 항목은 더 이상 휴지통에 없습니다. 이미 복원되었거나 영구 삭제되었을 수 있습니다. 목록을 새로고침하세요.",
-      "changed": "복원하는 동안 이 항목이 변경되었습니다. 목록을 새로고침한 후 다시 시도하세요.",
-      "restoreFailed": "이 항목을 복원하지 못했습니다. 잠시 후 다시 시도하세요.",
-      "failureLine": "'{{name}}': {{reason}}",
-      "moreFailures_one": "…외 {{count}}개",
-      "moreFailures_other": "…외 {{count}}개",
-      "restoreFailedTitle": "'{{name}}'을(를) 복원하지 못했습니다",
-      "noneRestored_one": "항목 {{count}}개를 복원하지 못했습니다",
-      "noneRestored_other": "항목 {{count}}개를 복원하지 못했습니다",
-      "reindexPending": "복원되었지만 일부 파일은 인덱싱 대기열에 추가하지 못해 아직 검색되지 않습니다. PipesHub가 약 1시간 안에 자동으로 다시 대기열에 추가합니다. 더 빨리 하려면 각 파일의 메뉴를 열고 {{action}}을(를) 선택하세요.",
-      "searchableAfterIndexing": "복원된 항목은 원래 위치로 돌아갔으며, 인덱싱이 끝나면 다시 검색에 표시됩니다.",
-      "renamed": "같은 위치에 이미 같은 이름의 항목이 있어 '{{from}}'이(가) '{{to}}'(으)로 복원되었습니다.",
-      "partiallyRestored": "항목 {{total}}개 중 {{restored}}개를 복원했습니다",
-      "restoredOne": "'{{name}}'을(를) 복원했습니다",
-      "restoredMany_one": "항목 {{count}}개를 복원했습니다",
-      "restoredMany_other": "항목 {{count}}개를 복원했습니다",
-      "showing": "{{total}}개 중 {{from}}–{{to}}",
-      "showingAtLeast": "{{total, number}}+개 중 {{from}}–{{to}}",
-      "previous": "이전",
-      "next": "다음",
-      "nameAndMore_one": "{{name}} 외 {{count}}개",
-      "nameAndMore_other": "{{name}} 외 {{count}}개",
-      "deletedTogether_one": "함께 삭제된 항목 {{count}}개",
-      "deletedTogether_other": "함께 삭제된 항목 {{count}}개",
-      "withOthers": "{{names}}와(과) 함께",
-      "withOthersAndMore_one": "{{names}} 외 {{count}}개와 함께",
-      "withOthersAndMore_other": "{{names}} 외 {{count}}개와 함께",
-      "restoredOneAndMore_one": "'{{name}}' 외 {{count}}개를 복원했습니다",
-      "restoredOneAndMore_other": "'{{name}}' 외 {{count}}개를 복원했습니다"
     }
   },
   "resetPassword": {
@@ -269,6 +201,7 @@
       "modelBusyCpu": "로컬 AI 모델이 다른 질문에 답하느라 바빠서 이 질문을 제때 처리하지 못했습니다. 1분 후에 다시 시도하세요. 자주 발생하면 관리자에게 GPU 배포에 대해 문의하세요.",
       "modelUnreachable": "PipesHub가 AI 모델에 연결하지 못했습니다. 1분 후에 다시 시도하세요. 계속 발생하면 관리자에게 모델 서버가 실행 중인지 확인해 달라고 요청하세요."
     },
+    "errorDetail": "제공업체 메시지: {{detail}}",
     "providerWait": "AI 모델을 기다리는 중(사용량이 많거나 요청이 너무 많음), {{seconds}}초 후 다시 시도합니다…",
     "providerWaitNow": "AI 모델을 기다리는 중(사용량이 많거나 요청이 너무 많음), 다시 시도하고 있습니다…",
     "sandboxWait": "사용 가능한 샌드박스를 기다리는 중…",
@@ -1034,6 +967,7 @@
     "record": "레코드"
   },
   "chat": {
+    "waitingForUpload": "업로드가 끝나기를 기다리는 중…",
     "promptLibrary": {
       "title": "프롬프트 라이브러리",
       "newTitle": "새 프롬프트",
@@ -1165,6 +1099,8 @@
     "recents": "최근 항목",
     "sharedChats": "공유된 채팅",
     "sharedBy": "{{name}}님이 공유함",
+    "sharedReadOnly": "공유받은 채팅입니다. 읽을 수는 있지만 답장할 수는 없습니다.",
+    "sharedReadOnlyBy": "{{name}}님이 이 채팅을 공유했습니다. 읽을 수는 있지만 답장할 수는 없습니다.",
     "noSharedChats": "공유된 채팅이 없습니다",
     "yourChats": "내 채팅",
     "noChatsFound": "채팅을 찾을 수 없습니다",
@@ -4223,10 +4159,10 @@
         "dismiss": "닫기",
         "failed": "선택을 저장하지 못했습니다. 다시 시도하세요.",
         "changes": {
-          "asks": "회사 콘텐츠를 조직 외부로 보내기 전에(Slack 게시물, 이메일, 새 이슈) 에이전트가 먼저 사용자에게 확인합니다.",
+          "asks": "에이전트가 채팅에서 조직의 데이터를 읽은 뒤에는 Slack 게시물, 이메일, 새 이슈처럼 무언가가 조직 밖으로 나가기 전에 사용자에게 승인을 요청합니다.",
           "steering": "에이전트가 작업하는 동안 보낸 메시지는 실행 중인 작업에 추가되며, 중지하면 지금까지 작성된 답변이 유지됩니다.",
           "screens": "새 설정 페이지: 승인, 기억, 그리고 관리자용 알 수 없는 결과.",
-          "legacy": "계획 후 실행, 유니버설 에이전트 모드, 프로젝트 채팅은 이전과 같이 실행됩니다. 이 모드에서는 에이전트가 회사 콘텐츠를 읽은 후 외부로 보내지 않으며 그 사실을 알려 줍니다."
+          "legacy": "계획 후 실행, 유니버설 에이전트 모드, 프로젝트 채팅은 기존 채팅 방식을 유지합니다. 이 채팅에서는 승인을 요청할 수 없으므로, 에이전트가 조직의 데이터를 읽은 뒤에는 조직 밖으로 아무것도 보내지 않고 사용자에게 그 이유를 알려 줍니다."
         }
       },
       "conflict": {
@@ -6251,6 +6187,13 @@
         "offForEveryone": "관리자가 모든 사용자에 대해 껐습니다.",
         "everyoneLabel": "모두에게 데모 제공",
         "everyoneDescription": "끄면 모든 사용자의 답변, 검색, 레코드에서 데모가 숨겨지고 샘플 계정은 로그인할 수 없습니다. 삭제되는 것은 없습니다."
+      },
+      "chatPanel": {
+        "description": "모든 채팅 옆에 각 답변의 출처, 인용 및 결과물을 보여 주는 패널을 엽니다. 어느 채팅에서든 계속 직접 열거나 닫을 수 있습니다.",
+        "failed": "이 설정을 저장하지 못했습니다. 다시 시도하세요.",
+        "label": "기본적으로 컨텍스트 패널 표시",
+        "loadFailed": "이 설정을 불러오지 못했습니다.",
+        "title": "채팅"
       }
     },
     "services": {
@@ -6903,7 +6846,7 @@
         "planMonthly": "월간",
         "continue": "계속",
         "devTitle": "무료 Business 개발 키",
-        "devDescription": "개발 및 테스트용: 1년 동안 최대 10명, 운영 환경에서는 사용할 수 없습니다. 주소를 확인하기 위해 코드를 이메일로 보내 드립니다. 같은 주소로 다시 받으면 1년 더 갱신됩니다.",
+        "devDescription": "개발 및 테스트용: 6개월 동안 최대 10명, 운영 환경에서는 사용할 수 없습니다. 주소를 확인하기 위해 코드를 이메일로 보내 드립니다. 한 번만 발급되며 갱신되지 않습니다. 만료 후에도 Business를 계속 사용하려면 라이선스를 구매하세요.",
         "getDevKey": "무료 개발 키 받기",
         "devInstalled": "개발 키가 설치되었습니다",
         "processing": "은행 결제를 처리하고 있습니다. 결제가 완료되면 키를 이메일로 보내 드립니다. 그때 다시 확인을 선택하세요.",
@@ -6934,7 +6877,7 @@
           "code_expired": "이 코드는 만료되었습니다. 새 코드를 보내세요.",
           "not_found": "해당 코드 요청을 찾을 수 없습니다. 새 코드를 보내세요.",
           "already_licensed": "이 설치 또는 이메일에는 이미 유료 라이선스가 있습니다.",
-          "development_used": "개발 키가 이미 다른 설치에서 이 이메일에, 또는 이 설치에서 다른 이메일에 발급되어 있습니다.",
+          "development_used": "이 이메일 또는 이 설치는 이미 개발 키를 받은 적이 있습니다. 개발 키는 한 번만 발급되며 갱신되지 않습니다.",
           "email_not_verified": "이메일을 다시 확인하세요. 확인은 1시간 동안 유효합니다.",
           "seats_in_use": "이미 그보다 많은 사람이 좌석을 사용 중입니다. 더 큰 수를 선택하거나 먼저 사람을 제거하세요.",
           "payment_failed": "카드가 거절되어 아무것도 변경되지 않았습니다. 구독 관리에서 카드를 업데이트하세요.",
@@ -7214,8 +7157,8 @@
     "svcAcctAckKnowledge": "어떤 지식이 적용되는지, 검색에 이 에이전트를 저장한 사람인 본인의 권한이 사용된다는 점, 그리고 조직의 사용자가 해당 소스에서 본인이 접근할 수 있는 콘텐츠를 기반으로 한 답변을 볼 수 있다는 점을 이해합니다.",
     "svcAcctAckToolsets": "툴셋이 이 에이전트에 저장된 자격 증명(팔레트의 열쇠 아이콘)을 사용하며, 에이전트를 사용하는 사람들이 자신의 개인 로그인으로 툴셋을 실행하지 않는다는 점을 이해합니다.",
     "svcAcctAckOrg": "이 에이전트를 조직의 모든 구성원이 사용할 수 있다는 점을 이해합니다.",
-    "svcAcctCheckboxHintConvert": "전환하려면 세 개의 체크박스를 모두 선택하세요.",
-    "svcAcctCheckboxHintCreate": "생성하려면 세 개의 체크박스를 모두 선택하세요.",
+    "svcAcctCheckboxHintConvert": "전환하려면 모든 체크박스를 선택하세요.",
+    "svcAcctCheckboxHintCreate": "생성하려면 모든 체크박스를 선택하세요.",
     "toolsetCredentialsTitle": "에이전트 툴셋 자격 증명",
     "toolsetCredentialsBadge": "서비스 에이전트",
     "toolsetCredentialsDesc": "이 에이전트에만 저장됩니다. 모든 사용자의 실행에 이 자격 증명이 사용됩니다.",
@@ -7926,7 +7869,7 @@
       "titleTo": "{{destination}}(으)로 {{action}}할까요?",
       "titleIn": "{{app}}에서 {{action}}할까요?",
       "titleAction": "{{action}}할까요?",
-      "whyPrivate": "이 대화에서 에이전트가 앞서 비공개 콘텐츠를 읽었으며, 이 작업은 조직 외부로 무언가를 보냅니다. 결정하기 전에는 아무것도 보내지 않습니다.",
+      "whyPrivate": "이 대화에서 에이전트가 앞서 조직의 데이터를 읽었으며, 이 작업은 조직 외부로 무언가를 보냅니다. 결정하기 전에는 아무것도 보내지 않습니다.",
       "whyUnknown": "이 대화에서 에이전트가 앞서 출처를 확인할 수 없는 연결된 앱이나 도구의 콘텐츠를 사용했으며, 이 작업은 조직 외부로 무언가를 보냅니다. 결정하기 전에는 아무것도 보내지 않습니다.",
       "willSend": "보낼 내용",
       "nothingToSend": "콘텐츠 없이 작업만 수행합니다.",
@@ -10106,8 +10049,8 @@
     "why": {
       "flowReadUnknown_one": "이 작업은 {{destination}}에 단어를 보냅니다. 이전 단계에서 확인할 수 없는 콘텐츠를 가져왔으므로 조직 밖으로 나가기 전에 묻습니다.",
       "flowReadUnknown_other": "이 작업들은 {{destination}}에 단어를 보냅니다. 이전 단계에서 확인할 수 없는 콘텐츠를 가져왔으므로 조직 밖으로 나가기 전에 묻습니다.",
-      "flowReadPrivate_one": "이 작업은 {{destination}}에 단어를 보냅니다. 이 대화에서 에이전트가 앞서 비공개 콘텐츠를 읽었으므로 조직 밖으로 나가기 전에 묻습니다.",
-      "flowReadPrivate_other": "이 작업들은 {{destination}}에 단어를 보냅니다. 이 대화에서 에이전트가 앞서 비공개 콘텐츠를 읽었으므로 조직 밖으로 나가기 전에 묻습니다.",
+      "flowReadPrivate_one": "이 작업은 {{destination}}에 단어를 보냅니다. 이 대화에서 에이전트가 앞서 조직의 데이터를 읽었으므로 조직 밖으로 나가기 전에 묻습니다.",
+      "flowReadPrivate_other": "이 작업들은 {{destination}}에 단어를 보냅니다. 이 대화에서 에이전트가 앞서 조직의 데이터를 읽었으므로 조직 밖으로 나가기 전에 묻습니다.",
       "siteUpload": "이 대화가 비공개 데이터를 읽었으므로 {{destination}}(으)로의 요청은 승인을 기다립니다. 링크나 업로드에 읽은 내용이 담길 수 있습니다. 그동안 패키지 설치는 계속 작동합니다."
     },
     "paused": "일시 중지됨, 결정을 기다리는 중",
@@ -10140,6 +10083,7 @@
       "decided": "내가 결정함",
       "answered": "내 답변: {{answer}}",
       "skipped": "건너뜀 (새 메시지를 보냄)",
+      "answeredWithheld": "답변됨",
       "named": "{{title}} · {{decision}}",
       "deniedBecause": "내가 거부함, 사유: “{{reason}}”",
       "approvedWithChanges": "변경 사항으로 승인됨"

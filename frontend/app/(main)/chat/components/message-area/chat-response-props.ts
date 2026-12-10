@@ -140,6 +140,7 @@ export function chatResponseProps(
     runId: pair.runId,
     persistedAskUserQuestion: pair.persistedAskUserQuestion,
     persistedAskUserQuestionAnswers: pair.persistedAskUserQuestionAnswers,
+    persistedAskUserQuestionAnswerWithheld: pair.persistedAskUserQuestionAnswerWithheld,
     feedbackInfo: pair.feedbackInfo,
     status: pair.status,
     truncatedBy: pair.truncatedBy,

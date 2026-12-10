@@ -39,6 +39,7 @@ from app.services.graph_db.conditions import EQ, NOT_TRUE, ONE_OF, Cond
 from app.services.graph_db.interface.graph_db_provider import OWED_MARKER_FIELDS
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
+from app.services.vector_db import membership_seq
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
     RECORD_GROUP_IDS_FIELD,
@@ -343,8 +344,9 @@ class SwapCommitter:
         empty = {CONNECTOR_IDS_FIELD: [], RECORD_GROUP_IDS_FIELD: [], ROOT_RECORD_GROUP_IDS_FIELD: []}
         cleared_failure: Exception | None = None
         try:
-            for collection in await vs.collection_locator.all_collections(fresh=True, strict=True):
-                await db.set_payload(collection, empty, flt)
+            async with membership_seq.bump_before_write([swap.old_vrid]):
+                for collection in await vs.collection_locator.all_collections(fresh=True, strict=True):
+                    await db.set_payload(collection, empty, flt)
             await mark_scope_stale(db, vs.collection_locator, swap.old_vrid, self.logger)
         except Exception as exc:  # partway: a record that attached meanwhile may have lost its membership in the collections already cleared
             cleared_failure = exc

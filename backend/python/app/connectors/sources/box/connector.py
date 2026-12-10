@@ -5196,7 +5196,9 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     root_ids = [child.id for child in children or []]
                 if not root_ids:
                     continue
-                result = await self.data_entities_processor.on_records_deleted_cascade(root_ids, self.connector_id)
+                result = await self.data_entities_processor.on_records_deleted_cascade(
+                    root_ids, self.connector_id, include_trashed_roots=True
+                )
                 # The graph reports a failed cascade in the result ({success: False, reason}) rather than raising.
                 if not result or not result.get("success") or result.get("failed_count"):
                     self.logger.error(

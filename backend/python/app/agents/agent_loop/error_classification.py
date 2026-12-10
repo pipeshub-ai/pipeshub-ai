@@ -35,6 +35,8 @@ from typing import TYPE_CHECKING
 
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.services.model_identity.errors import (
+    BUDGET_EXCEEDED_CODE,
+    MODEL_ACCESS_DENIED_CODE,
     GatewayPolicyKind,
     classify_for_user,
     policy_error_from_exception,
@@ -235,6 +237,16 @@ _ERROR_PAYLOAD_RE = re.compile(
     r"Error code:\s*\d+\s*-\s*(\{.*\})\s*$",
     re.DOTALL | re.IGNORECASE,
 )
+# Google's genai SDK: `400 INVALID_ARGUMENT. {...}`. Read only for `error_detail`, so the answers `classify_error`
+# words from the OpenAI-shaped form above stay as they were.
+_GOOGLE_PAYLOAD_RE = re.compile(r"\b\d{3}\s+[A-Z][A-Z_]+\.\s*(\{.*\})\s*$", re.DOTALL)
+# A bare credential a provider can quote back in its answer (`Invalid API key: 0123…cdef`), which has no prefix
+# `redact_secrets_in_text` knows: a run of 20+ letters and digits with both in it, or 32+ with `-`/`_` too. A model
+# name (`claude-3-5-sonnet-20241022`, `gpt-4o-2024-08-06`) is shorter than either.
+_BARE_KEY_RE = re.compile(
+    r"\b(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{20,}\b"
+    r"|\b(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9][A-Za-z0-9_-]{31,}\b"
+)
 _MAX_PROVIDER_MESSAGE_LEN = 240
 # Provider account metadata that has no business in front of an end user:
 # OpenAI-style organization/project ids ("in organization org-abc123 on
@@ -253,14 +265,19 @@ def _sanitize_provider_message(message: str) -> str | None:
     return text
 
 
-def _extract_provider_message(error_msg: str) -> str | None:
+def _extract_provider_message(
+    error_msg: str,
+    *,
+    payloads: tuple[re.Pattern[str], ...] = (_ERROR_PAYLOAD_RE,),
+    mask: re.Pattern[str] | None = None,
+) -> str | None:
     """Pull the provider's `error.message` out of an OpenAI-shaped error body.
 
     LangChain wraps these as ``Error code: NNN - {'error': {'message': '...', ...}}``
     (Python dict repr) or the JSON equivalent. Returns ``None`` when nothing
     extractable is present so callers can fall back to the canned string.
     """
-    payload_match = _ERROR_PAYLOAD_RE.search(error_msg.strip())
+    payload_match = next((m for pattern in payloads if (m := pattern.search(error_msg.strip()))), None)
     parsed: object = None
     if payload_match:
         raw = payload_match.group(1)
@@ -281,7 +298,8 @@ def _extract_provider_message(error_msg: str) -> str | None:
         if not candidate:
             candidate = parsed.get("message")
         if isinstance(candidate, str) and candidate.strip():
-            return _sanitize_provider_message(candidate)
+            # Masked whole, before the length cap could cut a key down to a fragment no pattern knows.
+            return _sanitize_provider_message(candidate if mask is None else mask.sub("[redacted]", candidate))
     return None
 
 
@@ -339,7 +357,9 @@ def classify_error(error_msg: str, *, strict_gateway_body: bool = False) -> tupl
     else:
         error_code = "unknown"
 
-    if error_code in ("invalid_request", "request_too_large"):
+    # A key's failure keeps the canned words even when its text reads as another class (a key named like a hint):
+    # the provider can quote the key back, in a shape no mask knows.
+    if error_code in ("invalid_request", "request_too_large") and not any(h in lower for h in _KEY_FAILURE_HINTS):
         provider_msg = _extract_provider_message(error_msg)
         if provider_msg:
             prefix = _USER_MESSAGES[error_code].split(".")[0]
@@ -349,6 +369,46 @@ def classify_error(error_msg: str, *, strict_gateway_body: bool = False) -> tupl
         return error_code, _MODEL_CALL_FAILED_MESSAGE
 
     return error_code, _USER_MESSAGES[error_code]
+
+
+# Failures someone has to fix in the model's settings or its provider account: an account out of credit, a model
+# the endpoint doesn't have, a request the model refuses, a usage limit or model access the gateway enforces, or a
+# refusal nothing here recognises. The provider's own words say exactly which, so the answer carries them beside
+# its code. A passing failure (rate limit, provider outage, timeout) carries none: waiting fixes it, and its text
+# changes from call to call. Nor does a rejected key (`auth_error`): a provider can quote the key back in any shape,
+# and only its value, which is not known here, could be masked for sure. Its code already says the key was
+# rejected, and the AI model check in Workspace → AI Models shows the provider's reason with the configured
+# credentials masked by value.
+# What marks a failure as a key's, whatever class its other words give it (a key named like a quota hint): an
+# answer whose text has any of these keeps no provider reason either.
+_KEY_FAILURE_HINTS = (*_AUTH_HINTS, "api key", "api_key", "apikey", "api-key", "invalid_api_key")
+_DETAIL_CODES = frozenset({
+    "quota_exceeded",
+    "model_not_found",
+    "invalid_request",
+    "request_too_large",
+    "unknown",
+    BUDGET_EXCEEDED_CODE,
+    MODEL_ACCESS_DENIED_CODE,
+})
+
+
+def error_detail(error_msg: str | None) -> str | None:
+    """The provider's own reason for a failure an admin has to fix, for the answer's `errorDetail`.
+
+    The web app words an error answer from its code, in the reader's language; this is what it shows beside
+    those words, so the person sees why (`Budget has been exceeded`, `The model gpt-9 does not exist`). Read only
+    from the provider's error body (its `error.message`), with links, keys (a bare one too) and account ids
+    removed and the length capped. ``None`` for a passing failure, a rejected key, or a body with no message.
+    """
+    if not error_msg:
+        return None
+    if classify_error(error_msg)[0] not in _DETAIL_CODES:
+        return None
+    lower = error_msg.lower()
+    if any(hint in lower for hint in _KEY_FAILURE_HINTS):
+        return None
+    return _extract_provider_message(error_msg, payloads=(_ERROR_PAYLOAD_RE, _GOOGLE_PAYLOAD_RE), mask=_BARE_KEY_RE)
 
 
 def _status_phrase(status_code: int) -> str | None:
@@ -582,6 +642,7 @@ __all__ = [
     "classify_error",
     "classify_exception",
     "classify_model_exception",
+    "error_detail",
     "model_call_failure_message",
     "model_call_failure_kind",
     "model_failure_answer",

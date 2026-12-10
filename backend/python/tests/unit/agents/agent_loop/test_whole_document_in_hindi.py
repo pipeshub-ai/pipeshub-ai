@@ -17,7 +17,7 @@ from app.agents.agent_loop.router import _whole_in_hindi, select_loop_and_goal
 from app.agents.chat_modes.hindi_intent import whole_document_in_hindi
 from app.agents.chat_modes.private_mode import CLOUD_PROFILE
 from app.modules.agents.record_escalation.policy import needs_whole_document
-from tests.unit.agents.actions.knowledge_graph.test_fetch_private_budget import _cpu
+from tests.support.knowledge_fetch import cpu_profile as _cpu
 from tests.unit.agents.adapter.conftest import FakeChatModel, make_context
 from tests.unit.agents.adapter.support.scripted_transport import ScriptedTransport
 

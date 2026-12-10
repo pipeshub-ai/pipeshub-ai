@@ -66,6 +66,7 @@ from app.modules.agents.qna.chat_state import (
 )
 from app.modules.retrieval.context.builder import KnowledgeContextBuilder
 from app.modules.retrieval.context.ordering import relevance_ordered_context
+from app.modules.retrieval.context.ranking import code_first
 from app.modules.retrieval.context.renderer import KnowledgeRenderer, Selection
 from app.modules.retrieval.context.targeted import (
     PassageCap,
@@ -1249,6 +1250,9 @@ async def _execute_search(
             max_units=None if per_source_fan_out else adjusted_limit,
             evidence=evidence_plan,
         )
+        ranked = code_first(knowledge.ranked, virtual_to_record_map)
+        reaches_repository = ranked is not knowledge.ranked
+        knowledge.ranked = ranked
         virtual_record_id_to_result = knowledge.virtual_record_id_to_result
         # Before the merge adds grep-only records to the map.
         loaded_grep_hits = grep_hits_on_loaded_records(raw_pattern_records, virtual_record_id_to_result)
@@ -1399,7 +1403,8 @@ async def _execute_search(
                 for item in (unit, *unit_children(unit))
                 if is_base64_image(content := item.get("content"))
             ])
-        by_relevance = relevance_ordered_context()
+        # Records read by id would put a repository's docs back ahead of its code.
+        by_relevance = relevance_ordered_context() or reaches_repository
         renderer = KnowledgeRenderer(
             virtual_record_id_to_result,
             ref_mapper=ref_mapper,

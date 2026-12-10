@@ -59,6 +59,7 @@ from app.services.permissions.structure_generation import (
     structure_generation_of,
     whole_number,
 )
+from app.services.vector_db import membership_seq
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
     RECORD_GROUP_IDS_FIELD,
@@ -458,8 +459,8 @@ class ScopeRewriteJob:
                     todo[pid] = plans[v].payload
                 elif self._needs_fence(held[pid], fence):
                     touch[pid] = plans[v].payload  # right already, written again so a stale writer's fields are refused over it
-            await self._put(org_id, connector_id, name, todo, epoch, fence, at)
-            await self._put(org_id, connector_id, name, touch, epoch, fence, at)
+            await self._put(org_id, connector_id, name, todo, epoch, fence, at, vrid_of={pid: written[(name, pid)] for pid in todo})
+            await self._put(org_id, connector_id, name, touch, epoch, fence, at, vrid_of={pid: written[(name, pid)] for pid in touch})
             result.points_written += len(todo)
             result.points_touched += len(touch)
         return written
@@ -470,8 +471,9 @@ class ScopeRewriteJob:
         return _fenced_by_time(self._vdb)  # pgvector's fence is a time on the group row, which a read of the point does not show
 
     async def _put(self, org_id: str, connector_id: str, name: str, updates: Mapping[str, dict[str, Any]], epoch: Epoch, fence: int | None,
-                   at: datetime) -> None:
-        """One guarded request per batch. `fence` None: no fence (the stores that have a conditional write then write unconditionally); pgvector
+                   at: datetime, *, vrid_of: Mapping[str, str]) -> None:
+        """One guarded request per batch, each preceded by one bump of the virtual records whose points that batch writes (`vrid_of`: point id
+        -> virtual record). `fence` None: no fence (the stores that have a conditional write then write unconditionally); pgvector
         always has `computed_at`, and a row computed later still refuses it."""
         if not updates:
             return
@@ -479,7 +481,9 @@ class ScopeRewriteJob:
         ids = list(updates)
         for i in range(0, len(ids), WRITE_BATCH):
             await self._guard(connector_id, epoch)
-            await self._vdb.update_payloads_by_ids(name, {p: updates[p] for p in ids[i:i + WRITE_BATCH]}, org_id=org_id, **extra)
+            batch = ids[i:i + WRITE_BATCH]
+            async with membership_seq.bump_before_write(sorted({vrid_of[p] for p in batch})):
+                await self._vdb.update_payloads_by_ids(name, {p: updates[p] for p in batch}, org_id=org_id, **extra)
 
     async def _differs(self, org_id: str, plans: Mapping[str, _Plan], written: Mapping[tuple[str, str], str],
                        keys: Sequence[str] | None = None) -> tuple[list[str], int]:
@@ -524,7 +528,7 @@ class ScopeRewriteJob:
         marker, at = STALE_SCOPE.to_payload(), await self._now()
         for name in set(await self._locator.all_collections(fresh=True, strict=True)):
             found = await self._scan(org_id, name, list(vrids))
-            await self._put(org_id, connector_id, name, dict.fromkeys(found, marker), epoch, None, at)
+            await self._put(org_id, connector_id, name, dict.fromkeys(found, marker), epoch, None, at, vrid_of={p: _vrid_of(x) for p, x in found.items()})
             left = [pid for pid, payload in (await self._stored(name, list(found))).items() if not _holds(payload, marker)]
             if left:
                 raise RewriteIncomplete(f"the stale marker did not land on {len(left)} point(s) of {name} (a fence or a computed_at above this "
@@ -553,7 +557,7 @@ class ScopeRewriteJob:
         for name in collections:
             found = ({p: x for p, x in scanned[name].items() if _vrid_of(x) == vrid} if scanned and name in scanned
                      else await self._scan(org_id, name, [vrid]))
-            await self._put(org_id, connector_id, name, dict.fromkeys(found, payload), epoch, fence, at)
+            await self._put(org_id, connector_id, name, dict.fromkeys(found, payload), epoch, fence, at, vrid_of=dict.fromkeys(found, vrid))
             held = await self._stored(name, list(found))
             bad = [p for p in held.values() if not _holds(p, payload)]
             refused |= bool(bad)

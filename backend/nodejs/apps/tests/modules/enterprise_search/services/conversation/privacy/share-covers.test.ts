@@ -4,6 +4,7 @@ import {
   consentCovers,
   fullOK,
   includableRows,
+  isAbsent,
   readerView,
   resetVisibility,
   shareCovers,
@@ -116,9 +117,9 @@ describe('whom a share covers', () => {
           const { carols, bobs, w } = chain()
           for (const who of [BOB, PRIYA]) expect(await verdictOf(way, w, who, room, bobs), who).to.equal('visible')
           stop(carols)
-          for (const who of [BOB, PRIYA]) expect(await verdictOf(way, w, who, room, bobs), who).to.equal('hidden')
-          // Dana and Carol open R themselves: the answer is theirs to read whole.
-          for (const who of [DANA, CAROL]) expect(await verdictOf(way, w, who, room, bobs), who).to.equal('visible')
+          expect(await verdictOf(way, w, PRIYA, room, bobs)).to.equal('hidden')
+          // Dana and Carol open R themselves: the answer is theirs to read whole. Bob asked it: it is never hidden from him.
+          for (const who of [DANA, CAROL, BOB]) expect(await verdictOf(way, w, who, room, bobs), who).to.equal('visible')
         })
 
         it('a share whose own sources only its asker opens covers the rest by its consent, while what it counts on stands', async () => {
@@ -161,7 +162,8 @@ describe('whom a share covers', () => {
           expect(await verdictOf(way, w, PRIYA, room, built)).to.equal('visible')
           stop(first)
           expect(await verdictOf(way, w, PRIYA, room, built)).to.equal('hidden')
-          expect(await verdictOf(way, w, BOB, room, built)).to.equal('hidden')
+          // Its own asker still reads it.
+          expect(await verdictOf(way, w, BOB, room, built)).to.equal('visible')
         })
 
         it('a share with one person counts on another as a share with everyone does', async () => {
@@ -381,7 +383,8 @@ describe('whom a share covers', () => {
         stop(carols)
         for (const who of [BOB, PRIYA, DANA]) {
           expect(await verdictOf(way, w, who, room, copy), who).to.equal('hidden')
-          expect(await verdictOf(way, w, who, room, later), who).to.equal('hidden')
+          // Bob asked the answer built on it: it is never hidden from him.
+          expect(await verdictOf(way, w, who, room, later), who).to.equal(who === BOB ? 'visible' : 'hidden')
         }
       })
     }
@@ -407,11 +410,23 @@ describe('whom a share covers', () => {
       expect(JSON.stringify(rows[0])).to.not.match(/"on"|removedFrom|again/)
     })
 
-    it('a hidden copy stays a copy: who shared it and when, with no word of it, no question, and nothing it names', async () => {
+    it('a hidden copy is not there for anyone but its sharer: no locked row, nothing it names', async () => {
       const { carols, copy, original, w } = told()
       copy.sharedQuestion = 'What does R say?'
       stop(carols)
-      const { rows } = await readerView({ userId: PRIYA, orgId: ORG, member: true }, room, [copy], { deps: w.deps, member: true, perRecordView })
+      for (const who of [PRIYA, BOB]) {
+        const { rows, verdicts } = await readerView({ userId: who, orgId: ORG, member: true }, room, [copy], { deps: w.deps, member: true, perRecordView })
+        expect(isAbsent(rows[0] as object), who).to.equal(true)
+        expect(verdicts.get(String(copy._id))?.absent, who).to.equal(true)
+        expect(JSON.stringify(rows[0]), who).to.not.match(new RegExp(`CANARY|What does R|${String(original._id)}|${String(carols._id)}|${DANA}`))
+      }
+    })
+
+    it('its sharer still sees a hidden copy as a copy: who shared it and when, with no word of it, no question, and nothing it names', async () => {
+      const { carols, copy, original, w } = told()
+      copy.sharedQuestion = 'What does R say?'
+      stop(carols)
+      const { rows } = await readerView({ userId: DANA, orgId: ORG, member: true }, room, [copy], { deps: w.deps, member: true, perRecordView })
       const shown = rows[0] as Record<string, unknown>
       expect(shown).to.deep.include({ messageType: 'shared_answer', sharedQuestion: '', authorUserId: DANA, content: "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it." })
       expect(shown.answerHidden).to.deep.include({ redacted: true })
@@ -443,7 +458,8 @@ describe('whom a share covers', () => {
         stop(first)
         for (const who of [PRIYA, BOB]) {
           expect(await verdictOf(way, w, who, room, message), who).to.equal('hidden')
-          expect(await verdictOf(way, w, who, room, later), who).to.equal('hidden')
+          // Bob asked the answer built on it: it is never hidden from him.
+          expect(await verdictOf(way, w, who, room, later), who).to.equal(who === BOB ? 'visible' : 'hidden')
         }
         // What it counts on is Carol's own, so it holds for her.
         expect(await verdictOf(way, w, CAROL, room, message)).to.equal('consented')
