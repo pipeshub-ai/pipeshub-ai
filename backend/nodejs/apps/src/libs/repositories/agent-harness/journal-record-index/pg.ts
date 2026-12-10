@@ -39,6 +39,14 @@ export class PgJournalRecordIndex implements JournalRecordIndex<Tx> {
     tx?: Tx,
   ): Promise<void> {
     if (refs.length === 0) return;
+    // One row per key: an upsert that meets its own key twice is refused.
+    const rows = new Map<string, JournalRecordRef>();
+    for (const ref of refs) {
+      const key = JSON.stringify([ref.recordId, ref.streamId, ref.runId]);
+      const held = rows.get(key);
+      if (held === undefined || held.seq < ref.seq) rows.set(key, ref);
+    }
+    const unique = [...rows.values()];
     // An update, not DO NOTHING: it locks the row, so a concurrent forget waits for this append and keeps its ref.
     await orgOrJobsUnit(tx, orgId, REASON, { write: true }, (k) =>
       k.query(
@@ -49,11 +57,11 @@ export class PgJournalRecordIndex implements JournalRecordIndex<Tx> {
          ON CONFLICT (org_id, record_id, stream_id, run_id) DO UPDATE SET last_seq = greatest(r.last_seq, excluded.last_seq)`,
         [
           orgId,
-          refs.map((r) => r.recordId),
-          refs.map((r) => r.streamId),
-          refs.map((r) => r.runId),
-          refs.map((r) => r.sessionId),
-          refs.map((r) => r.seq),
+          unique.map((r) => r.recordId),
+          unique.map((r) => r.streamId),
+          unique.map((r) => r.runId),
+          unique.map((r) => r.sessionId),
+          unique.map((r) => r.seq),
           rowRegion(),
         ],
       ),
