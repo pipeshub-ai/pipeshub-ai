@@ -51938,6 +51938,21 @@ paths:
           schema:
             type: integer
             minimum: 0
+        - name: textLayer
+          in: query
+          description: |
+            For viewing. `true` asks for a scanned PDF with the text layer that OCR added during
+            indexing, so its text can be selected, copied and searched; the pages look the same.
+            It is sent only when one was kept and the file the source holds now is the one it was
+            made from; otherwise, for a file over 32 MiB, and while the server is busy with other such
+            requests, the original is returned unchanged.
+            Every access check runs first, and the file is read from its source as for the original. Such an answer
+            is `application/pdf` with no `ETag` and is never answered in parts. Leave it out to get
+            the original file (downloads). With `convertTo` it is ignored: leave `convertTo` out to get the
+            layer. `true` and `false` are the only values; anything else, or sending it more than once, is refused
+            with `400`.
+          schema:
+            type: boolean
       responses:
         '200':
           description: |
@@ -51954,8 +51969,8 @@ paths:
                 format: binary
         '400':
           description: |
-            - `version` not written as digits, or `convertTo`/`version` sent more than once
-              (`VALIDATION_ERROR`)
+            - `version` not written as digits, `textLayer` other than `true` or `false`, or
+              `convertTo`/`version`/`textLayer` sent more than once (`VALIDATION_ERROR`)
             - `recordId` holds a character that cannot stand in a URL path segment (`/`, `\`,
               `?`, `#`, `%`, a control character) or is `.` or `..` (`HTTP_BAD_REQUEST`)
 

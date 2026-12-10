@@ -730,6 +730,8 @@ INTERNAL_RECORD_FIELDS = frozenset({
     "indexingAttempts",
     "pageCount",
     "indexedMd5",
+    "ocrLayerDocumentId",
+    "ocrLayerRev",
     "pendingTaxonomyRefs",
     "duplicateReconcilePending",
     "duplicateReconcileAttempts",

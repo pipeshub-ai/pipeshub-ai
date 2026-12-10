@@ -128,6 +128,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/named_entities/strategies/agentic.py', 'dict', 'None'): 1,
     ('modules/named_entities/strategies/agentic.py', 'subscript', "'finish_ok'"): 1,
     ('modules/named_entities/strategies/agentic.py', 'subscript', "'no_progress'"): 1,
+    ('modules/ocr/selection.py', 'dict', 'status.reason'): 1,  # a log field: why the optional backend is not ready
+    ('modules/ocr/text_layer.py', 'attribute', 'reason'): 1,  # TextLayerError's cause (timed_out, failed), never a record's
     ('modules/parsers/excel/excel_parser.py', 'dict', 'detail'): 1,
     ('modules/parsers/excel/workbook_model.py', 'attribute', 'reason'): 1,
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', "'gutter window too narrow'"): 1,
@@ -146,6 +148,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', "'too few valid words'"): 1,
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', "f'raster failed: {e!r}'"): 1,
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', 'hard_reject_reason'): 1,
+    ('modules/parsers/pdf/page_ocr.py', 'dict', "'ai_mode'"): 1,  # a log field: page OCR skipped for the AI mode
     ('modules/parsers/pdf/page_ocr.py', 'dict', "'model_returned_no_text'"): 1,  # a log line's field, never a record's
     ('modules/parsers/pptx/chat_presentation.py', 'attribute', 'reason'): 1,
     ('modules/pipeline/coordinator.py', 'keyword', 'reason'): 3,
@@ -156,6 +159,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/pipeline/followers.py', 'subscript', 'ENRICHMENT_FAILED'): 1,
     ('modules/pipeline/followers.py', 'subscript', 'None'): 1,
     ('modules/pipeline/followers.py', 'subscript', 'reason'): 1,
+    ('modules/pipeline/ingress.py', 'dict', 'ai_mode_reason(skipped)'): 1,  # on the embed stage once done: never a wait
     ('modules/pipeline/models.py', 'keyword', 'None'): 1,
     ('modules/pipeline/models.py', 'keyword', 'reason'): 4,
     ('modules/pipeline/models.py', 'keyword', "reason or f'Waiting for {MODEL_BUDGET}: the model gateway refused the call for budget'"): 1,

@@ -304,6 +304,22 @@ jobs:
           fi
           sudo apt-get install -y --no-install-recommends "${packages[@]}"
 
+      # The OCR route's real-tool suite (tests/unit/modules/ocr/real_tools) runs Tesseract on generated scans; the
+      # package lists are fresh from the LibreOffice step. OCRmyPDF comes from the hashed lock, with no Ghostscript.
+      - name: Install Tesseract
+        if: ${{ matrix.shard == 'modules' }}
+        timeout-minutes: 5
+        run: sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd
+
+      # The default CPU OCR engine's models, pinned by sha256 (the script refuses a file that does not match), as the
+      # image bakes them in.
+      - name: Fetch the OCR models
+        if: ${{ matrix.shard == 'modules' }}
+        timeout-minutes: 5
+        run: |
+          python3 backend/python/app/modules/ocr/models.py fetch "$RUNNER_TEMP/ocr-models"
+          echo "OCR_MODEL_DIR=$RUNNER_TEMP/ocr-models" >> "$GITHUB_ENV"
+
       - name: Install dependencies
         run: |
           cd backend/python
@@ -421,6 +437,19 @@ jobs:
           python3 ../../scripts/assert_no_skips.py junit-libreoffice.xml --min-tests 1 \
             --expect-suite 'tests.unit.modules.parsers.real_files.test_realfile_libreoffice_types=15' \
             --expect-suite 'tests.unit.modules.parsers.real_files.test_chat_ppt=13'
+
+      # The OCR suite runs again with the tools required, so a runner without Tesseract fails instead of skipping it.
+      - name: OCR suite ran in full
+        if: ${{ matrix.shard == 'modules' }}
+        working-directory: backend/python
+        env:
+          PIPESHUB_REQUIRE_OCR_TOOLS: '1'
+        run: |
+          pytest -p no:cacheprovider tests/unit/modules/ocr/real_tools --timeout=600 --junitxml=junit-ocr.xml
+          python3 ../../scripts/assert_no_skips.py junit-ocr.xml --min-tests 23 \
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_real_tools=12' \
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_engines_real=10' \
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_view_real_tools=1'
 
       # upload-artifact skips dotfiles unless told otherwise, and every coverage
       # data file is one. Not named python-coverage-report-*: weekly-coverage.yml

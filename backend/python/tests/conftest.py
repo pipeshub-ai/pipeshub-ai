@@ -533,6 +533,16 @@ def _gone_cleanup_state_is_per_test() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _indexing_gate_is_per_test() -> Iterator[None]:
+    """The AI-mode gate a service installs at start is process-wide (``app.modules.pipeline.ai_mode``). One a test left
+    behind, over a stubbed configuration, would make every later indexing test in the worker refuse its model steps."""
+    yield
+    module = sys.modules.get("app.modules.pipeline.ai_mode")
+    if module is not None:
+        module.reset_indexing_gate()
+
+
+@pytest.fixture(autouse=True)
 def _sse_shutdown_state_is_per_test() -> Iterator[None]:
     """sse_starlette ends every SSE stream in the process once a uvicorn server it watched saw an exit
     (``AppStatus.should_exit``, a process-wide flag nothing resets). A test that stops a server must not end a

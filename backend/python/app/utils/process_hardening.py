@@ -1,9 +1,10 @@
+import contextlib
 import ctypes
 import importlib.util
 import logging
 import os
 import sys
-from collections.abc import MutableMapping
+from collections.abc import Iterator, MutableMapping
 
 from app.utils.env_utils import hf_hub_offline
 
@@ -77,3 +78,35 @@ def mark_process_non_dumpable() -> bool:
         logger.warning("prctl(PR_SET_DUMPABLE, 0) unavailable: %s", e)
         return False
     return True
+
+
+@contextlib.contextmanager
+def memory_cap(extra_bytes: int | None) -> Iterator[None]:
+    """Limit the address space to what is in use now plus ``extra_bytes``, so an allocation past it raises
+    ``MemoryError`` here instead of the kernel's OOM killer picking a victim.
+
+    Soft limit only, restored afterwards, so a long-lived pool worker is not left capped. Where the size in use
+    cannot be read, or ``extra_bytes`` is None or 0, no cap is set.
+    """
+    if not extra_bytes:
+        yield
+        return
+    try:
+        import resource
+
+        with open("/proc/self/statm") as statm:
+            in_use = int(statm.read().split()[0]) * resource.getpagesize()
+        soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    except (ImportError, OSError, ValueError):
+        yield
+        return
+    cap = in_use + extra_bytes
+    if hard != resource.RLIM_INFINITY:
+        cap = min(cap, hard)
+    if soft != resource.RLIM_INFINITY:
+        cap = min(cap, soft)
+    resource.setrlimit(resource.RLIMIT_AS, (cap, hard))
+    try:
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_AS, (soft, hard))
