@@ -53,9 +53,8 @@ async def test_pg2_a_run_with_no_plan_gate_offers_no_submit_plan() -> None:
 async def _capped_tools(monkeypatch: pytest.MonkeyPatch, cap: int, offered: list) -> list[str]:  # type: ignore[type-arg]
     """The shaped tools with one request's limit at ``cap``, both where the run's own tools are cut and where the
     shaper adds the kernel's beside them."""
-    from harness_core.kernel.agent import tool_loop
-
     from app.harness.assembly import loop
+    from harness_core.kernel.agent import tool_loop
 
     monkeypatch.setattr(tool_loop, "MAX_TOOLS_PER_REQUEST", cap)
     monkeypatch.setattr(loop, "MAX_TOOLS_PER_REQUEST", cap, raising=False)

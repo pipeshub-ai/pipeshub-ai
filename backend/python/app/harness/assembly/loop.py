@@ -31,16 +31,18 @@ from app.harness.assembly.code_task import PROMPT_SECTION as CODE_TASK_SECTION
 from app.harness.assembly.deep_route import ROUTE_KEY
 from app.harness.assembly.prompt_shown import PROMPT_SHOWN_SLOT, prompt_shown
 from harness_core.gates.plan import SUBMIT_PLAN
-from harness_core.tools.budget import MAX_TOOLS_PER_REQUEST
 from harness_core.kernel.durable.slots import PRE_RUN_SLOT_PREFIX
+from harness_core.tools.budget import MAX_TOOLS_PER_REQUEST
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
 
     from pydantic import JsonValue
 
+    from app.agent_loop_lib.agent.spec import AgentSpec
     from app.agent_loop_lib.core.messages import AssistantMessage, Message, ToolCall
     from app.agent_loop_lib.core.types import AgentTurn, Goal
+    from app.agent_loop_lib.runtime.runtime import AgentRuntime
     from app.agent_loop_lib.tools.registry import ToolRegistry
     from app.agents.agent_loop.domain_agents import DomainAgentPlan
     from app.agents.agent_loop.mcp_lazy import LazyMcpServers
@@ -431,7 +433,9 @@ def goal_from_slot(slot: JsonValue, query: str) -> Goal:
 _KERNEL_TOOLS = frozenset({CODE_TASK, SUBMIT_PLAN})
 
 
-def _turn_tools(disclosure: Any, spec: Any, runtime: Any, offered: list[Any] | None) -> list[Any]:
+def _turn_tools(
+    disclosure: Disclosure, spec: AgentSpec, runtime: AgentRuntime, offered: list[Any] | None
+) -> list[Any]:
     """The disclosed tools plus the kernel's own (``_KERNEL_TOOLS``) it offers beside them, within the one request's
     limit (``MAX_TOOLS_PER_REQUEST``): the kernel's tools always go, so the disclosed ones are cut to leave them room."""
     from app.agent_loop_lib.agent.tool_loop import tool_schemas_for_turn
