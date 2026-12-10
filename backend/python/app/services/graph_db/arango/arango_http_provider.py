@@ -17393,10 +17393,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """The edge collections a build adds (``ADDED_EDGE_COLLECTIONS``) that exist. They join the knowledge graph's nodes
         without being edge definitions of the graph, so every cleanup names them itself. One ``ensure_schema`` has not
         created yet is left out: it holds no edge to remove, and naming it would fail the statement and its transaction.
-        A collection seen once is remembered; a missing one is looked for again on the next call."""
+        A collection seen once is remembered; a missing one is looked for again on the next call. A check that fails
+        raises: an outage is not a missing collection, and a delete that left one out would leave its edges behind."""
         found: set[str] = self.__dict__.setdefault("_added_edge_collections_seen", set())
         for name in ADDED_EDGE_COLLECTIONS:
-            if name not in found and await self.http_client.has_collection(name):
+            if name not in found and await self.http_client.has_collection(name, raise_on_error=True):
                 found.add(name)
         return [name for name in ADDED_EDGE_COLLECTIONS if name in found]
 

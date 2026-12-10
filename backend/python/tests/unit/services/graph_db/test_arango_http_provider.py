@@ -1421,7 +1421,7 @@ class TestEnsureSchema:
         connected_provider._edge_collections_by_graph = {}
         client = connected_provider.http_client
         client.get_graph = AsyncMock(return_value={"graph": {"edgeDefinitions": [{"collection": "permission"}]}})
-        client.has_collection = AsyncMock(side_effect=lambda name: name != "notYetCreated")
+        client.has_collection = AsyncMock(side_effect=lambda name, **_: name != "notYetCreated")
         client.execute_aql = AsyncMock(return_value=[])
         connected_provider.begin_transaction = AsyncMock(return_value="txn-1")
         connected_provider.commit_transaction = AsyncMock()
@@ -1438,6 +1438,13 @@ class TestEnsureSchema:
         # the connector, recursive and trash deletes read the same list
         assert "extraEdge" in await connected_provider._get_all_edge_collections()
         assert "notYetCreated" not in await connected_provider._get_all_edge_collections()
+        assert all(c.kwargs == {"raise_on_error": True} for c in client.has_collection.await_args_list)
+        # a check that fails is no missing collection: the delete stops before it removes anything
+        client.has_collection = AsyncMock(side_effect=RuntimeError("Could not check collection 'notYetCreated' (HTTP 503)"))
+        connected_provider.delete_nodes.reset_mock()
+        with pytest.raises(RuntimeError, match="HTTP 503"):
+            await connected_provider.delete_nodes_and_edges(["u2"], "users")
+        connected_provider.delete_nodes.assert_not_awaited()
         # once created, it is named
         client.has_collection = AsyncMock(return_value=True)
         assert await connected_provider._edge_collections_of_graph("knowledgeGraph") == ["permission", "extraEdge", "notYetCreated"]

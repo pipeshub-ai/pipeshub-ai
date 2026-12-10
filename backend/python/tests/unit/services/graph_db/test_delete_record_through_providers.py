@@ -321,7 +321,7 @@ class _ArangoDriver(_Driver):
             return [self.record_role] if self.record_role else []
         return []
 
-    async def has_collection(self, name: str) -> bool:
+    async def has_collection(self, name: str, **_: object) -> bool:
         return True
 
     async def get_graph(self, graph_name: str) -> dict | None:
