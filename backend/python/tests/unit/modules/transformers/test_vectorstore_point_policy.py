@@ -142,7 +142,7 @@ async def test_model_window_asks_the_server_only_for_texts_that_may_not_fit(monk
 
 
 @pytest.mark.asyncio
-async def test_model_window_is_none_without_a_limit_and_under_policy_a(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_model_window_is_none_without_a_limit_and_known_under_policy_a(monkeypatch: pytest.MonkeyPatch) -> None:
     class NoLimit:
         async def max_input_tokens(self) -> None:
             return None
@@ -157,8 +157,9 @@ async def test_model_window_is_none_without_a_limit_and_under_policy_a(monkeypat
     monkeypatch.setenv("EMBED_POINT_POLICY", "C")
     assert await vs._model_window(NoLimit()) is None
     assert await vs._model_window(object()) is None
+    # A repository's docs take B under any policy, so the window is known under A too.
     monkeypatch.setenv("EMBED_POINT_POLICY", "A")
-    assert await vs._model_window(Local()) is None
+    assert (await vs._model_window(Local())).limit == 512
 
 
 def test_rows_group_five_to_a_point_per_table(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -699,7 +700,7 @@ def test_w_ignores_the_model_window_and_rows_stay_one_per_point(monkeypatch: pyt
 
 
 @pytest.mark.asyncio
-async def test_model_window_is_none_under_policy_w(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_model_window_is_known_under_policy_w(monkeypatch: pytest.MonkeyPatch) -> None:
     class Local:
         async def max_input_tokens(self) -> int:
             return 512
@@ -708,7 +709,7 @@ async def test_model_window_is_none_under_policy_w(monkeypatch: pytest.MonkeyPat
             return [1 for _ in texts]
 
     monkeypatch.setenv("EMBED_POINT_POLICY", "W")
-    assert await vs._model_window(Local()) is None
+    assert (await vs._model_window(Local())).limit == 512
 
 
 def test_embed_key_of_other_policies_ignores_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1130,6 +1131,23 @@ async def test_a_repo_doc_file_is_one_point_a_block(monkeypatch: pytest.MonkeyPa
     store = _Store()
     await _index_text(store, _repo_record("README.rst", "README.rst"))
     assert [p.payload["page_content"] for p in store.points.values()] == [LONG]
+
+
+@pytest.mark.asyncio
+async def test_a_repo_doc_file_is_cut_to_the_local_models_window_under_policy_a(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Local:
+        async def max_input_tokens(self) -> int:
+            return 64
+
+        def count_tokens(self, texts: list[str]) -> list[int]:
+            return [len(t) // 4 for t in texts]
+
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    store = _Store()
+    store.vs.model_window = await vs._model_window(Local())
+    await _index_text(store, _repo_record("README.rst", "README.rst"))
+    pieces = [p.payload["page_content"] for p in store.points.values()]
+    assert len(pieces) > 1 and all(len(p) // 4 <= 64 for p in pieces)
 
 
 @pytest.mark.asyncio

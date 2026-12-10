@@ -537,12 +537,13 @@ def _server_counts(
 async def _model_window(embeddings: object) -> _Window | None:
     """The window of the local embedding model, or None for any other provider.
 
+    Resolved under every policy: a repository's docs take B whatever ``EMBED_POINT_POLICY`` says.
     shortcut: hosted providers expose neither a limit nor a tokenizer, so they
     use the ceiling (``PIPESHUB_EMBED_TOKEN_LIMIT``, default 8191) counted with
     cl100k; set that variable for a hosted model with a smaller window.
     """
     ask = getattr(embeddings, "max_input_tokens", None)
-    if _point_policy() not in _BLOCK_POLICIES or not inspect.iscoroutinefunction(ask):
+    if not inspect.iscoroutinefunction(ask):
         return None
     limit = await ask()
     if not isinstance(limit, int) or limit <= 0:
@@ -1780,7 +1781,7 @@ def _throttle_in_chain(gateway: EmbeddingGateway, exc: BaseException) -> BaseExc
 
 
 class VectorStore(Transformer):
-    # The embedding model's input window, once known; None until then and under policy A.
+    # The embedding model's input window, once known; None until then and for a hosted model.
     model_window: _Window | None = None
     # Releases an abandoned virtual record (points, stored content, mapping row); bound by the sink orchestrator.
     release_abandoned_virtual_record: Callable[[str, str], Awaitable[Any]] | None = None
