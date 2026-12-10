@@ -7896,7 +7896,7 @@
       "titleTo": "{{action}} an {{destination}}?",
       "titleIn": "{{action}} in {{app}}?",
       "titleAction": "{{action}}?",
-      "whyPrivate": "Der Agent hat in dieser Unterhaltung zuvor private Inhalte gelesen, und dies würde etwas außerhalb Ihrer Organisation senden. Es wird nichts gesendet, bis Sie entscheiden.",
+      "whyPrivate": "Der Agent hat in dieser Unterhaltung zuvor Daten Ihrer Organisation gelesen, und dies würde etwas außerhalb Ihrer Organisation senden. Es wird nichts gesendet, bis Sie entscheiden.",
       "whyUnknown": "Der Agent hat in dieser Unterhaltung zuvor Inhalte aus einer verbundenen App oder einem Tool verwendet, deren Herkunft nicht geprüft werden kann, und dies würde etwas außerhalb Ihrer Organisation senden. Es wird nichts gesendet, bis Sie entscheiden.",
       "willSend": "Was gesendet wird",
       "nothingToSend": "Kein Inhalt, nur die Aktion selbst.",
@@ -10108,8 +10108,8 @@
     "why": {
       "flowReadUnknown_one": "Dabei werden Wörter an {{destination}} gesendet. Ein früherer Schritt hat Inhalte geholt, die wir nicht prüfen konnten, daher fragen wir, bevor etwas Ihre Organisation verlässt.",
       "flowReadUnknown_other": "Dabei werden Wörter an {{destination}} gesendet. Ein früherer Schritt hat Inhalte geholt, die wir nicht prüfen konnten, daher fragen wir, bevor etwas Ihre Organisation verlässt.",
-      "flowReadPrivate_one": "Dabei werden Wörter an {{destination}} gesendet. Der Agent hat in dieser Unterhaltung private Inhalte gelesen, daher fragen wir, bevor etwas Ihre Organisation verlässt.",
-      "flowReadPrivate_other": "Dabei werden Wörter an {{destination}} gesendet. Der Agent hat in dieser Unterhaltung private Inhalte gelesen, daher fragen wir, bevor etwas Ihre Organisation verlässt.",
+      "flowReadPrivate_one": "Dabei werden Wörter an {{destination}} gesendet. Der Agent hat in dieser Unterhaltung Daten Ihrer Organisation gelesen, daher fragen wir, bevor etwas Ihre Organisation verlässt.",
+      "flowReadPrivate_other": "Dabei werden Wörter an {{destination}} gesendet. Der Agent hat in dieser Unterhaltung Daten Ihrer Organisation gelesen, daher fragen wir, bevor etwas Ihre Organisation verlässt.",
       "siteUpload": "Diese Unterhaltung hat private Daten gelesen, daher warten Anfragen an {{destination}} auf Sie: Ein Link oder ein Upload kann mitnehmen, was gelesen wurde. Paketinstallationen funktionieren weiterhin."
     },
     "paused": "Pausiert, wartet auf Sie",

@@ -7883,7 +7883,7 @@
       "titleTo": "{{action}} to {{destination}}?",
       "titleIn": "{{action}} in {{app}}?",
       "titleAction": "{{action}}?",
-      "whyPrivate": "Earlier in this conversation the agent read private content, so it asks before it sends anything outside your organization, such as a message, an email or a file written to another app. Nothing is sent until you decide.",
+      "whyPrivate": "Earlier in this conversation the agent read your organization's data, so it asks before it sends anything outside your organization, such as a message, an email or a file written to another app. Nothing is sent until you decide.",
       "whyUnknown": "Earlier in this conversation the agent used a result from a connected app or an outside tool whose origin cannot be checked, so it asks before it sends anything outside your organization, such as a message, an email or a file written to another app. Nothing is sent until you decide.",
       "willSend": "What will be sent",
       "nothingToSend": "No content, only the action itself.",
@@ -10108,8 +10108,8 @@
     "why": {
       "flowReadUnknown_one": "This sends words to {{destination}}. An earlier step used a result from a connected app or an outside tool whose origin cannot be checked, so we ask before anything leaves your organization.",
       "flowReadUnknown_other": "These send words to {{destination}}. An earlier step used a result from a connected app or an outside tool whose origin cannot be checked, so we ask before anything leaves your organization.",
-      "flowReadPrivate_one": "This sends words to {{destination}}. Earlier in this conversation the agent read private content, so we ask before anything leaves your organization.",
-      "flowReadPrivate_other": "These send words to {{destination}}. Earlier in this conversation the agent read private content, so we ask before anything leaves your organization.",
+      "flowReadPrivate_one": "This sends words to {{destination}}. Earlier in this conversation the agent read your organization's data, so we ask before anything leaves your organization.",
+      "flowReadPrivate_other": "These send words to {{destination}}. Earlier in this conversation the agent read your organization's data, so we ask before anything leaves your organization.",
       "siteUpload": "This conversation read private data, so requests to {{destination}} wait for you: a link or an upload can carry what it read. Package installs keep working meanwhile."
     },
     "paused": "Paused, waiting for you",

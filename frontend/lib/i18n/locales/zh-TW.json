@@ -7869,7 +7869,7 @@
       "titleTo": "{{action}}到 {{destination}}？",
       "titleIn": "在 {{app}} 中{{action}}？",
       "titleAction": "{{action}}？",
-      "whyPrivate": "在此對話中，代理先前讀取了私人內容，而此操作會將內容傳送到您的組織之外。在您決定之前不會傳送任何內容。",
+      "whyPrivate": "在此對話中，代理先前讀取了貴組織的資料，而此操作會將內容傳送到您的組織之外。在您決定之前不會傳送任何內容。",
       "whyUnknown": "在此對話中，代理先前使用了來自已連結應用程式或工具、無法核實來源的內容，而此操作會將內容傳送到您的組織之外。在您決定之前不會傳送任何內容。",
       "willSend": "將傳送的內容",
       "nothingToSend": "沒有內容，只有操作本身。",
@@ -10049,8 +10049,8 @@
     "why": {
       "flowReadUnknown_one": "這會把文字發送到 {{destination}}。之前的步驟帶入了無法核實的內容，因此在任何內容離開您的組織之前先詢問您。",
       "flowReadUnknown_other": "這些會把文字發送到 {{destination}}。之前的步驟帶入了無法核實的內容，因此在任何內容離開您的組織之前先詢問您。",
-      "flowReadPrivate_one": "這會把文字發送到 {{destination}}。此對話中代理之前讀取了私密內容，因此在任何內容離開您的組織之前先詢問您。",
-      "flowReadPrivate_other": "這些會把文字發送到 {{destination}}。此對話中代理之前讀取了私密內容，因此在任何內容離開您的組織之前先詢問您。",
+      "flowReadPrivate_one": "這會把文字發送到 {{destination}}。此對話中代理之前讀取了貴組織的資料，因此在任何內容離開您的組織之前先詢問您。",
+      "flowReadPrivate_other": "這些會把文字發送到 {{destination}}。此對話中代理之前讀取了貴組織的資料，因此在任何內容離開您的組織之前先詢問您。",
       "siteUpload": "此對話讀取過私人資料，因此傳往 {{destination}} 的請求需等待您的核准：連結或上傳可能帶走它讀到的內容。在此期間，套件安裝照常進行。"
     },
     "paused": "已暫停，等待您決定",
