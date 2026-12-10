@@ -47,6 +47,7 @@ from app.harness.mcp_runner.process import process_mcp_runner
 from app.harness.provider_gate import provider_admission
 from app.harness.run_policy.live import worker_live_layer
 from app.harness.run_policy.select import RunPolicies
+from app.harness.run_usage import run_usage
 from app.harness.sandbox.client import process_broker_client
 from app.harness.supply_chain.revocations import RevocationRefresher, revocations_url
 from app.harness.telemetry import harness_tracer
@@ -305,28 +306,35 @@ async def run_worker(
     await pusher.start()
     # Everything imported and built so far lives as long as the process: no gen-2 collection walks it again (WP-77).
     _ = freeze_startup_heap(log)
-    claimer.start()
-    log_capabilities(log, capabilities)
-    # After the first claim can go out: the chat's runs start now, whatever the broker does.
-    engines_joining = spawn_detached(joining(pending)) if pending is not None else None  # pyright: ignore[reportUnknownVariableType]
-    log.info(
-        "worker.started",
-        slots=slots,
-        leaseMs=lease_ms,
-        livebus="redis" if live is not None else "none",
-    )
-    # The worker serves by polling from here; hints only wake it, and joining a Kafka group takes seconds.
-    hints = spawn_detached(consumer.start(DispatchHints(claimer).handle))
-    stop = spawn_in_request(stopped.wait())
-    _ = await asyncio.wait({hints, stop}, return_when=asyncio.FIRST_COMPLETED)
-    if hints.done() and (failure := hints.exception()) is not None:
-        log.warning("worker.hints_unavailable", reason="broker_down_polling_only", errorType=type(failure).__name__)
-    elif not hints.done():
-        _ = hints.cancel()
+    # Right before the first claim: what a run's model spend is recorded and checked as beyond its ledger account. From
+    # here every exit, a startup step that fails included, reaches the ``finally`` below, which stops it.
+    usage = run_usage()
+    await usage.start(services.config_service())
+    engines_joining = None
+    stop = None
     try:
+        claimer.start()
+        log_capabilities(log, capabilities)
+        # After the first claim can go out: the chat's runs start now, whatever the broker does.
+        engines_joining = spawn_detached(joining(pending)) if pending is not None else None  # pyright: ignore[reportUnknownVariableType]
+        log.info(
+            "worker.started",
+            slots=slots,
+            leaseMs=lease_ms,
+            livebus="redis" if live is not None else "none",
+        )
+        # The worker serves by polling from here; hints only wake it, and joining a Kafka group takes seconds.
+        hints = spawn_detached(consumer.start(DispatchHints(claimer).handle))
+        stop = spawn_in_request(stopped.wait())
+        _ = await asyncio.wait({hints, stop}, return_when=asyncio.FIRST_COMPLETED)
+        if hints.done() and (failure := hints.exception()) is not None:
+            log.warning("worker.hints_unavailable", reason="broker_down_polling_only", errorType=type(failure).__name__)
+        elif not hints.done():
+            _ = hints.cancel()
         await stopped.wait()
     finally:
-        _ = stop.cancel()
+        if stop is not None:
+            _ = stop.cancel()
         if engines_joining is not None:
             # A broker still waited for is given up; whatever already joined closes with `serving` below.
             _ = engines_joining.cancel()
@@ -335,6 +343,8 @@ async def run_worker(
         for fills in jobs:
             await fills.stop()
         await claimer.stop()
+        # After the claimer: the runs it drained have recorded their spend.
+        await usage.stop()
         try:
             _ = await process_mcp_hub.aclose()
         except Exception as exc:
