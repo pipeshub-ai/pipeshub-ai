@@ -206,16 +206,17 @@ class TestTextAfterTheLastHunk:
         assert repair_diff_blocks(_block(diff)) == _block(diff)
         assert _applies(tmp_path, {"f.txt": "old\n-- a/x\n"}, diff)
 
-    def test_header_like_pairs_naming_no_file_never_recount_the_hunk(self, monkeypatch) -> None:
-        # Each recount scans the hunk so far; doing it per pair made a hunk of such pairs quadratic.
+    @pytest.mark.parametrize("pair", ["--- x{k}\n+++ y{k}\n", "--- a/x\n+++ b/x\n"])
+    def test_header_like_pairs_never_recount_the_hunk(self, monkeypatch, pair: str) -> None:
+        # Recounting the hunk so far at each pair made a hunk of such pairs quadratic; the scan keeps running counts.
         n = 200
-        body = "".join(f"--- x{k}\n+++ y{k}\n" for k in range(n))
+        body = "".join(pair.format(k=k) for k in range(n))
         diff = f"--- a/f\n+++ b/f\n@@ -1,{n} +1,{n} @@\n" + body
         calls = []
         real = diff_blocks._counts
         monkeypatch.setattr(diff_blocks, "_counts", lambda body: calls.append(1) or real(body))
         assert repair_diff_blocks(_block(diff)) == _block(diff)
-        assert len(calls) < n
+        assert len(calls) < 5
 
     @needs_git
     def test_a_lone_rule_after_a_header_over_counted_by_two_is_not_counted(self, tmp_path) -> None:

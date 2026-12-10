@@ -91,9 +91,12 @@ def _repair_diff(diff: str) -> str:
             continue
         declared_old, declared_new = int(m.group(2) or 1), int(m.group(4) or 1)
         body: list[str] = []
+        counted = [0, 0]  # _counts(body), kept as lines are added so the scan stays linear
         i += 1
-        while i < len(lines) and _is_body_line(lines[i]) and not _starts_section(lines, i, body, declared_old, declared_new):
+        while i < len(lines) and _is_body_line(lines[i]) and not _starts_section(lines, i, counted, declared_old, declared_new):
             body.append(lines[i])
+            counted[0] += lines[i][:1] in (" ", "-")
+            counted[1] += lines[i][:1] in (" ", "+")
             i += 1
         after: list[str] = []
         # Not hunk lines: blank separators, and a "---" rule the answer's confidence trailer starts, which a model
@@ -135,7 +138,7 @@ def _is_body_line(line: str) -> bool:
     return line == "" or line[0] in (" ", "-", "+", "\\")
 
 
-def _starts_section(lines: list[str], i: int, body: list[str], declared_old: int, declared_new: int) -> bool:
+def _starts_section(lines: list[str], i: int, counted: list[int], declared_old: int, declared_new: int) -> bool:
     """A new hunk or file. A ``--- ``/``+++ `` pair is a file header when it names a file (both sides the same path
     under any one leading directory, or ``/dev/null``) and a hunk, another file or the end of the block follows; or,
     followed by a hunk, when the current hunk has no room left. Otherwise it is a line ``-- old`` replaced by
@@ -150,15 +153,13 @@ def _starts_section(lines: list[str], i: int, body: list[str], declared_old: int
     if following is not None and following.startswith("@@ "):
         if names:
             return True
-        old, new = _counts(body)
-        return old >= declared_old and new >= declared_new
+        return counted[0] >= declared_old and counted[1] >= declared_new
     # A file header with no hunk under it (an empty file section): it ends the hunk, and _drop_empty_files removes it.
     if not (names and (following is None or following.startswith(("--- ", "diff --git ")) or not _is_body_line(following))):
         return False
     # Not while the hunk still owes both lines: then it is "-- x" replaced by "++ x", as git reads it by the counts, a/ b/
-    # prefixes or not. Counted only here, so a hunk of many such pairs stays linear.
-    old, new = _counts(body)
-    return not (old < declared_old and new < declared_new)
+    # prefixes or not.
+    return not (counted[0] < declared_old and counted[1] < declared_new)
 
 
 def _names_a_file(old: str, new: str) -> bool:
