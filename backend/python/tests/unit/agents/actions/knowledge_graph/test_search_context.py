@@ -901,3 +901,57 @@ class TestAGrepOnlyHitsConnectorName:
         })
 
         assert meta["connectorInstanceName"] == ""
+
+
+class TestThePeopleScopeReachesTheSearchContext:
+    """The checks the search builds over the turn's people are the turn's own: its state, graph and org."""
+
+    @staticmethod
+    async def _run(state: dict[str, Any], enrich: AsyncMock, then: Any, **patched: Any) -> None:  # noqa: ANN401
+        """Search, then ``then()`` while the stand-ins are still in place (the checks look the gate up when called)."""
+        records, units = _five_records()
+
+        async def flatten(_results, _blob, _org, _mm, vr_map, *_a, **_kw) -> list[dict[str, Any]]:
+            vr_map.update(records)
+            return [dict(unit) for unit in units]
+
+        with patch(f"{_BUILDER}.get_flattened_results", side_effect=flatten), \
+                patch(f"{_BUILDER}.enrich_records_with_graph_context", enrich), \
+                patch(f"{_SEARCH}.BlobStorage"), \
+                patch(f"{_SEARCH}.ids_by_turn_people", patched.pop("gate")), \
+                patch(f"{_SEARCH}.keep_record_text_inside_connection", patched.pop("keep", AsyncMock())):
+            await execute_search(state, "annual fee")
+            await then()
+
+    @pytest.mark.asyncio
+    async def test_the_context_builder_is_given_a_check_over_the_turns_state(self) -> None:
+        state = _state(config_service=MagicMock())
+        enrich = AsyncMock()
+        gate = AsyncMock(return_value={"rec-a"})
+
+        async def then() -> None:
+            assert await enrich.await_args.kwargs["admit_ids"]({"rec-a", "rec-b"}) == {"rec-a"}
+
+        await self._run(state, enrich, then, gate=gate)
+        gate.assert_awaited_once_with(state, state["graph_provider"], "o1", {"rec-a", "rec-b"})
+
+    @pytest.mark.asyncio
+    async def test_the_keyword_hits_are_given_a_check_over_the_turns_state(self) -> None:
+        state = _state(config_service=MagicMock())
+        gate = AsyncMock(return_value={"rec-a"})
+        keep = AsyncMock()
+
+        async def merge(**kwargs: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+            kwargs["virtual_record_id_to_result"]["g1"] = {"_key": "rec-g1", "block_containers": {}}
+            return [{"virtual_record_id": "g1", "source": "pattern_match"}]
+
+        with patch(f"{_SEARCH}.run_pattern_match_with_llm_grep", AsyncMock(return_value=[{"virtual_record_id": "g1"}])), \
+                patch(f"{_SEARCH}.merge_pattern_match_results", side_effect=merge):
+            async def then() -> None:
+                grep_call = next(c for c in keep.await_args_list if c.kwargs.get("admit_ids") is not None
+                                 and any(r.get("_key") == "rec-g1" for r in c.args[0]))
+                assert await grep_call.kwargs["admit_ids"]({"rec-a", "rec-b"}) == {"rec-a"}
+
+            await self._run(state, AsyncMock(), then, gate=gate, keep=keep)
+
+        gate.assert_awaited_with(state, state["graph_provider"], "o1", {"rec-a", "rec-b"})

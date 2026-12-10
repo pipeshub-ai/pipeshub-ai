@@ -23,6 +23,7 @@ from app.config.constants.arangodb import (
     Connectors,
     DeleteSource,
     OriginTypes,
+    PermissionModel,
     ProgressStatus,
     RecordRelations,
 )
@@ -267,6 +268,12 @@ CONTAINER_SCOPE_FILTER_KEYS = ("apps", "kb")
 #: `ChatQuery.strictScope` (see `api/routes/chatbot.py`).
 STRICT_SCOPE_FILTER_KEY = "strictScope"
 
+#: Record-level filters no container can express: who holds a role on a record
+#: (``people``). Present, even empty, it keeps the record-id path: a container
+#: would widen it to everything.
+PEOPLE_FILTER_KEY = "people"
+RECORD_PREDICATE_FILTER_KEYS = (PEOPLE_FILTER_KEY,)
+
 #: Filter keys that select below app level: a record group with its nested
 #: groups, a folder or record with everything under it, and one record alone.
 SELECTION_FILTER_KEYS = ("recordGroups", "records", "recordsExact")
@@ -434,6 +441,33 @@ def copy_enrichment_fields(
     return fields
 
 
+def record_filter_scope(filters: "Mapping[str, Any] | None", connector_ids: "Iterable[str]") -> dict[str, Any]:
+    """``filters`` with its scope keys replaced by ``connector_ids``: what ``record_filter_readable`` reads the
+    enumeration with. The engine's connectors are already the ones the enumeration would read for the search (the
+    scope, the gated apps, the demo exclusion, a Collection named or not hidden), so naming them as the scope keeps
+    the enumeration's own rules and only narrows its walks to those connectors."""
+    out = {k: v for k, v in (filters or {}).items() if k not in CONTAINER_SCOPE_FILTER_KEYS}
+    out["apps"] = sorted({str(c) for c in connector_ids if c})
+    return out
+
+
+def gate_opens_every_record(gated_apps: "Iterable[Mapping[str, Any]]", connector_ids: "Iterable[str]",
+                            exclude_app_ids: "Iterable[str]" = ()) -> list[str]:
+    """Of the apps a user passes the gate of (``get_gated_apps``' docs), the ones among ``connector_ids`` that open
+    every record of theirs to whoever passes it: a Collection, an app-level connector, or one whose ``accessLimit`` is
+    set (written app-level). ``check_access`` admits any record of those, whichever grant passed the gate, so
+    ``record_filter_readable`` reads them whole."""
+    wanted = {str(c) for c in connector_ids if c} - {str(a) for a in exclude_app_ids}
+    out: set[str] = set()
+    for app in gated_apps or ():
+        app_id = str(app.get("_key") or app.get("id") or "")
+        if app_id in wanted and (app.get("type") == Connectors.KNOWLEDGE_BASE.value
+                                 or app.get("permissionModel") == PermissionModel.APP_LEVEL.value
+                                 or app.get("accessLimit") is not None):
+            out.add(app_id)
+    return sorted(out)
+
+
 def requested_scope_ids(filters: "Mapping[str, Any] | None") -> tuple[str, ...] | None:
     """The app ids a request is scoped to, or None when it is unscoped.
 
@@ -476,14 +510,15 @@ def _unsupported_container_filters(
     is a control flag the container query honours too (an empty scope under it
     reaches nothing rather than everything). The rest — departments,
     categories, languages, topics — and any time range are record-level
-    predicates with no container equivalent at all.
+    predicates with no container equivalent at all, and so is ``people``
+    (``RECORD_PREDICATE_FILTER_KEYS``), even as an empty list.
     """
     if time_range:
         return "unsupported_filter:time_range"
     present = sorted(
         key
         for key, values in (filters or {}).items()
-        if values
+        if (values or (key in RECORD_PREDICATE_FILTER_KEYS and values is not None))
         and key not in CONTAINER_SCOPE_FILTER_KEYS
         and key != STRICT_SCOPE_FILTER_KEY
     )
@@ -588,6 +623,7 @@ if TYPE_CHECKING:
     from app.modules.named_entities.graph_ops import NamedEntityQuery
     from app.modules.retrieval.record_query.pushdown import Pushdown
     from app.services.graph_db.common.full_sync_unlink import FullSyncRemovalPlan
+    from app.services.graph_db.common.record_filter_spec import RecordFilterSpec
     from app.services.graph_db.common.record_query_rows import RecordCandidates
     from app.services.graph_db.common.utils import (
         EntityCandidateRows,
@@ -5995,6 +6031,24 @@ class IGraphDBProvider(ABC):
         """
         pass
 
+    @abstractmethod
+    async def get_accessible_virtual_record_copies(
+        self,
+        user_id: str,
+        org_id: str,
+        filters: dict[str, list[str]] | None = None,
+        time_range: dict[str, int] | None = None,
+        *,
+        exclude_app_ids: frozenset[str] = frozenset(),
+    ) -> dict[str, tuple[str, ...]]:
+        """``get_accessible_virtual_record_ids`` with every record kept: ``{virtualRecordId: (recordId, ...)}``, the
+        ids sorted, of each record that passes the whole enumeration (apps and selection, metadata filters, the
+        demo-app exclusion, dates, indexed, live and not internal). Several records can share a virtual record
+        id; the one-record map keeps whichever it met first, so which record it names depends on the others. This
+        one does not choose: a search under people checks each record and lets the smallest readable one
+        decide. Never cached; raises on any failure (an incomplete list would read as fewer records)."""
+        pass
+
     async def get_accessible_containers(
         self,
         user_id: str,
@@ -8059,8 +8113,11 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None,
         names_only: bool = False,
         exclude_app_ids: frozenset[str] = frozenset(),
+        author_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         """The root listing (Apps), and a global search's Apps partition.
+
+        An App has no author, so ``author_ids`` leaves no row.
 
         Returns the partitioned envelope every v2 read returns:
         ``{"partitions": [{partitionId, partitionKind, appId, rows, hasMore,
@@ -9254,7 +9311,7 @@ class IGraphDBProvider(ABC):
     # it never matches one.
     _KH_CONTENT_FILTERS = (
         "search_query", "node_types", "record_types", "indexing_status",
-        "created_at", "updated_at", "size", "origins",
+        "created_at", "updated_at", "size", "origins", "author_ids",
     )
 
     @classmethod
@@ -9857,6 +9914,16 @@ class IGraphDBProvider(ABC):
             counts[app_type] = counts.get(app_type, 0) + 1
         return counts
 
+    @abstractmethod
+    async def count_records_by_indexing_status(self, *, timeout: float | None = None) -> dict[str, int]:
+        """Records per ``indexingStatus``, ``unknown`` for those without one, for the records_by_indexing_status gauge.
+
+        Every record node counts, deleted (trashed), internal and placeholder ones too: Neo4j and ArangoDB answer from
+        their ``indexingStatus`` index without reading a record, which a filter on any other field would defeat.
+        PostgreSQL has no such index and counts each org's records, every org's under a system context. ``timeout``:
+        seconds the server may run the count (each org's statement on PostgreSQL); None keeps the store's own limits.
+        Raises when a read fails or times out; never answers a partial count."""
+
     async def get_knowledge_hub_connector_grants(
         self,
         user_key: str,
@@ -10100,6 +10167,109 @@ class IGraphDBProvider(ABC):
         """
         pass
 
+    # ==================== Record filters (people) ====================
+
+    async def record_filter_indexes_ready(self) -> bool:
+        """Whether the indexes the record-filter pages read are built and serving on this store
+        (``common.record_filter_indexes``). False makes the engine walk the reader's readable records itself, which is
+        exact but slower; a store that has not implemented the reads below answers False."""
+        return False
+
+    async def record_filter_estimate(
+        self, org_id: str, spec: "RecordFilterSpec", *, connector_ids: Sequence[str], ceiling: int,
+    ) -> int:
+        """How many records of ``org_id`` in ``connector_ids`` ``spec`` may match, counted up to ``ceiling`` (a bounded
+        probe). It may count records no reader can open: it only picks which filter drives a search, never an outcome.
+
+        Raises:
+            GraphQueryError or the store's error: the read failed (never answered as 0).
+        """
+        raise NotImplementedError
+
+    async def record_filter_page(
+        self, org_id: str, spec: "RecordFilterSpec", *, connector_ids: Sequence[str], after: object, limit: int,
+    ) -> tuple[list[tuple[str, str]], object]:
+        """One page of the records of ``org_id`` in ``connector_ids`` that ``spec`` may match, as ``(record id, virtual
+        record id)``: live, indexed (or holding an indexed copy) and with a virtual record id. ``after`` is the cursor the
+        previous page returned (None for the first); the next cursor is None when nothing is left. A page holds at most
+        ``limit`` rows per index range the store reads (Neo4j: its read window, ``RECORD_FILTER_NEO4J_WINDOW``, which is
+        at least ``limit``), and may hold records the predicate then rejects or no
+        reader can open; across all pages, no matching record is left out. The cursor is opaque to the caller.
+
+        Raises:
+            GraphQueryError or the store's error: the read failed (never answered as an empty page).
+        """
+        raise NotImplementedError
+
+    async def record_filter_access(self, user_key: str, org_id: str, connector_id: str) -> dict[str, Any] | None:
+        """``access`` for ``check_access`` on records of one connector, read once per search and connector; None lets
+        each check read the grants it needs itself. It must hold no list that grows with the user's grants where the
+        store can test a grant from the node instead (``check_access``'s ``probe``)."""
+        return None
+
+    async def record_filter_readable(
+        self,
+        user_id: str,
+        org_id: str,
+        *,
+        connector_ids: Sequence[str],
+        filters: Mapping[str, Any] | None,
+        time_range: Mapping[str, Any] | None,
+        exclude_app_ids: frozenset[str] = frozenset(),
+        ceiling: int,
+    ) -> tuple[list[str], bool]:
+        """The virtual record ids of ``get_accessible_virtual_record_copies(user_id, org_id, filters, time_range,
+        exclude_app_ids=...)`` restricted to ``connector_ids`` (the connectors and Collections the search reads), read by
+        a walk that stops past ``ceiling``: ``(sorted vrids, True)`` when there are at most ``ceiling``, ``([], False)``
+        otherwise. The same access semantics as that enumeration (gated apps, permission models, record-group and
+        Collection inheritance, group, team and org grants, the source accounts a user authenticated as, the stores'
+        handling of restricted pages, the metadata filters and dates); only the read is bounded: each sub-walk reads at
+        most ``ceiling + 1`` rows, and a sub-walk that reaches that answers incomplete. The user is the one of
+        ``user_id`` in ``org_id``; ``filters``' own scope keys are replaced by ``connector_ids``.
+
+        The record-filter engine drives from it when every filter is too wide to drive from: it lists every record
+        a readable copy could decide by, and the engine's access check still decides each one.
+
+        Raises:
+            GraphQueryError or the store's error: the read failed (never answered as nothing readable). On PostgreSQL,
+            a call with no org bound raises.
+        """
+        raise NotImplementedError
+
+    async def record_filter_matching(
+        self, org_id: str, spec: "RecordFilterSpec", record_ids: Sequence[str],
+    ) -> set[str]:
+        """The ids among ``record_ids`` (records of ``org_id``) that ``spec``'s predicate admits, read from each record
+        alone (its own fields and edges, never another record's). No access check. One read for the whole list: the
+        caller bounds its size.
+
+        Raises:
+            GraphQueryError or the store's error: the read failed (never answered as no match).
+        """
+        raise NotImplementedError
+
+    async def get_vrid_copies(
+        self,
+        org_id: str,
+        vrids: Sequence[str],
+        *,
+        metadata_filters: Mapping[str, list[str]] | None,
+        time_range: Mapping[str, Any] | None,
+        after: tuple[str, str] | None,
+        limit: int,
+    ) -> list[tuple[str, str, str, str]]:
+        """The records of ``org_id`` carrying one of ``vrids`` that pass the enumeration's own conditions on one record
+        (live, indexed or holding an indexed copy, neither a placeholder nor internal, the metadata filters and the
+        source-date bounds, read as ``get_accessible_virtual_record_ids`` reads them), as ``(record id, virtual record
+        id, connector id, origin)``
+        in ``(virtual record id, record id)`` order: at most ``limit`` rows past ``after`` (the last row of the
+        previous call; None for the first). No access check: the caller checks each copy.
+
+        Raises:
+            GraphQueryError or the store's error: the read failed (never answered as no copies).
+        """
+        raise NotImplementedError
+
     @abstractmethod
     async def get_entity_candidate_records(
         self,
@@ -10163,6 +10333,28 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
+    async def get_record_ids_matching(
+        self,
+        record_ids: "Sequence[str]",
+        org_id: str,
+        *,
+        people: "Sequence[dict[str, Any]] | None" = None,
+    ) -> frozenset[str]:
+        """The ids of ``record_ids`` whose record passes a request's people. **No permission check and
+        no indexing gate**: the caller checks access itself.
+
+        A returned record has ``orgId == org_id``, is live, is neither a placeholder nor internal, and passes every
+        clause of ``people`` (one person ref per clause, as ``people_filter.resolve_people_refs`` builds them: the
+        record and one of the clause's nodes of ``org_id`` share an ``entityRelations`` edge of the clause's types in
+        its direction). An empty ``record_ids`` reads nothing.
+
+        Raises:
+            ValueError: more than ``RECORDS_MATCHING_MAX_IDS`` ids.
+            Exception: on any query failure; never answered as no match.
+        """
+        pass
+
+    @abstractmethod
     async def get_record_people(self, record_id: str, org_id: str) -> list[dict[str, Any]]:
         """Members of ``org_id`` linked to the record, itself of ``org_id``, by an ``entityRelations``
         edge in either direction (record -> user from ``record_people``,
@@ -10172,6 +10364,27 @@ class IGraphDBProvider(ABC):
 
         Raises:
             Exception: on query failure.
+        """
+        pass
+
+    @abstractmethod
+    async def get_records_people_summary(
+        self, record_ids: Sequence[str], org_id: str, *,
+        author_edges: Sequence[str], modifier_edges: Sequence[str],
+    ) -> dict[str, dict[str, dict[str, Any] | None]]:
+        """The Author and Last modified by of each record of ``org_id`` in ``record_ids``, in one query:
+        ``{record_id: {"author": {"id", "collection", "name"} | None, "lastModifiedBy": {...} | None}}``.
+
+        A role's person is a ``users`` or ``person`` node of ``org_id`` the record points at by an ``entityRelations``
+        edge whose ``edgeType`` is in ``author_edges`` (``modifier_edges`` for Last modified by). The pick and the
+        name are ``common.record_people_summary.pick_people_summary``'s: nameless nodes are left out, the earliest
+        edge ``sourceTimestamp`` wins, then the node id. A record with no named person is absent. The caller decides
+        which records the reader may see; this read checks no access.
+
+        Raises:
+            ValueError: an empty ``org_id``, an unknown edge type, or more than
+                ``RECORDS_PEOPLE_SUMMARY_MAX_IDS`` ids, before any query.
+            Exception: on query failure; never answered as "no people".
         """
         pass
 
@@ -10224,6 +10437,9 @@ class IGraphDBProvider(ABC):
         window: int = 200,
         timeout_seconds: float | None = None,
         within: list[dict[str, list[str]]] | None = None,
+        any_order: bool = False,
+        by_key: bool = False,
+        listed: bool = False,
     ) -> "dict[tuple[str, str], PermittedEntityRows]":
         """One window of each entity's candidate records, filtered inside the
         query by connector or permission role. Not the access decision: the
@@ -10266,6 +10482,27 @@ class IGraphDBProvider(ABC):
                 belongs directly to a record group in ``groups``. Narrowing
                 before the cap keeps a small selection inside a large app from
                 being crowded out by records outside it. None narrows nothing.
+            any_order: The first ``window`` candidates in whatever order the
+                store finds them, with no newest-first sort and no scan cap,
+                so the read stops after ``window`` candidates however many the
+                entity has. Only ``offset`` 0 is allowed. For an existence
+                check: a row found is a candidate, and a ``window_size`` below
+                ``window`` means every candidate was read. ``capped`` is False.
+            by_key: Person refs only. Each ref's candidates in record id order
+                (the store's string order), after the id the ref gives as
+                ``after`` (none: from the start), the first ``window`` of
+                them, with no scan cap: a ref's whole candidate set can be
+                walked window by window, each resuming after the last id of the
+                one before (the ``_key`` of the last row of the window). Only
+                ``offset`` 0 is allowed, and not with ``any_order``. A
+                ``window_size`` below ``window`` means every candidate was
+                read. ``capped`` is False.
+            listed: Person refs in an ``any_order`` or ``by_key`` window only (else
+                ``ValueError``). The candidates are the records the Knowledge
+                listing shows (live, never a placeholder or an internal
+                record) whether or not their content is indexed, in place of
+                the indexed records: the people filter's picker offers a
+                person by the records the listing's Author filter finds.
 
         Returns:
             ``{(entity_type, entity_id): PermittedEntityRows}`` for every ref
@@ -10314,6 +10551,74 @@ class IGraphDBProvider(ABC):
 
         Returns:
             ``{"id", "fullName", "email"}`` ordered by name, at most ``limit``.
+
+        Raises:
+            Exception: on any query failure.
+        """
+        pass
+
+    @abstractmethod
+    async def find_named_nodes(
+        self, org_id: str, fragment: str, *, limit: int, after: tuple[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """One page of the user and person nodes of ``org_id`` whose lower-cased full name, first + last name or email
+        contains ``fragment`` (lower-cased by the caller): the same text match as ``find_people_linked_to_records``,
+        without the records. For a lookup that applies its own name rules and access check (``people_lookup``): no
+        exact-match preference, no permission check and no active-member filter.
+
+        Returns:
+            ``{"id", "collection", "fullName", "firstName", "lastName", "email"}`` ordered by collection, then id
+            (byte order), after the ``(collection, id)`` keyset ``after`` when given; at most ``limit``. An empty
+            ``fragment`` reads nothing.
+
+        Raises:
+            Exception: on any query failure; never answered as "no one".
+        """
+        pass
+
+    @abstractmethod
+    async def find_nodes_by_emails(
+        self, org_id: str, emails: Sequence[str], *, limit: int | None = None, after: tuple[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """One page of the user and person nodes of ``org_id`` whose email, trimmed and lower-cased, is one of
+        ``emails`` (given trimmed and lower-cased). No permission check and no active-member filter, as
+        :meth:`find_named_nodes`. At most ``limit`` rows (``EMAIL_NODES_MAX``, ``graph_db.common.utils``, when None)
+        are read: a caller that gets that many reads the next page with ``after`` and does not take one page as all.
+
+        Returns:
+            ``{"id", "collection", "fullName", "firstName", "lastName", "email"}`` ordered by collection, then id
+            (byte order), after the ``(collection, id)`` keyset ``after`` when given. No ``emails`` reads nothing.
+
+        Raises:
+            Exception: on any query failure; never answered as "no one".
+        """
+        pass
+
+    @abstractmethod
+    async def find_people_linked_to_records(
+        self,
+        org_id: str,
+        fragment: str,
+        *,
+        record_ids: Sequence[str],
+        edge_types: Sequence[str],
+    ) -> list[dict[str, Any]]:
+        """The user and person nodes of ``org_id`` linked to at least one of
+        ``record_ids`` by an ``entityRelations`` edge of one of ``edge_types``,
+        each in the direction it is stored in (Record->node for
+        ``PERSON_EDGES_TO_USER``, node->Record for ``PERSON_EDGES_FROM_USER``),
+        whose lower-cased full name, first + last name or email contains
+        ``fragment`` (lower-cased; empty: no name test). No limit and no scan
+        cap: the set is bounded by ``record_ids``, which the caller has already
+        checked the reader may read, so who comes back never depends on a
+        record outside them. A node of another org is never returned, whatever
+        the edges say. The name test is coarse on purpose: the caller applies
+        the exact name rules (``people_filter.readable_people_named``).
+
+        Returns:
+            ``{"id", "collection" ("users" or "person"), "fullName",
+            "firstName", "lastName", "email"}``, one per node, ordered by
+            collection then id.
 
         Raises:
             Exception: on any query failure.

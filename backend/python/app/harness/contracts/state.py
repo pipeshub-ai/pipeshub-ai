@@ -144,6 +144,13 @@ class RunInputSnapshot(WireModel):
     # How long each knowledge search waits for its keyword matches (the chat turn's ``keywordSearchBudget``,
     # R33JGAPS-FU-1). Sent only to a worker that advertises ``keyword_search_budget``.
     keyword_search_budget: Literal["short", "full"] | None = Field(default=None, alias="keywordSearchBudget")
+    # The chat turn's date bounds ("YYYY-MM-DD" or an ISO 8601 datetime with an offset) and ``strictDates``: every
+    # knowledge search of the run stays inside them. Sent only in a run that requires ``turn_filters``.
+    created_after: str | None = Field(default=None, alias="createdAfter", max_length=64)
+    created_before: str | None = Field(default=None, alias="createdBefore", max_length=64)
+    modified_after: str | None = Field(default=None, alias="modifiedAfter", max_length=64)
+    modified_before: str | None = Field(default=None, alias="modifiedBefore", max_length=64)
+    strict_dates: bool = Field(default=False, alias="strictDates")
 
 
 class HarnessRun(WireModel):

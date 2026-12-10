@@ -28,6 +28,7 @@ from app.modules.ocr.result import (
     line_of,
     normalized_box,
 )
+from app.modules.parsers.pdf.pdfium_lock import PDFIUM_LOCK
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -132,7 +133,8 @@ def tesseract_pages(pdf: bytes, page_numbers: Sequence[int], limits: OcrLimits, 
     identity = tesseract_identity(version, limits)
     started = time.monotonic()
     try:
-        document = pypdfium2.PdfDocument(pdf)
+        with PDFIUM_LOCK:
+            document = pypdfium2.PdfDocument(pdf)
     except Exception as exc:
         raise OcrBackendError("pdfium could not open the PDF for OCR") from exc
     pages: list[OcrPage] = []
@@ -141,18 +143,20 @@ def tesseract_pages(pdf: bytes, page_numbers: Sequence[int], limits: OcrLimits, 
     with tempfile.TemporaryDirectory(prefix="ocr-") as workdir, ThreadPoolExecutor(limits.jobs) as pool:
         try:
             for number in page_numbers:
-                if time.monotonic() - started > deadline_s or not 1 <= number <= len(document):
-                    failed.append(number)
-                    continue
-                # pdfium is not thread safe: pages are rendered here, one at a time, and only Tesseract runs in the pool.
-                page = document[number - 1]
-                try:
-                    width_pt, height_pt = page.get_size()
-                    scale = render_scale(width_pt, height_pt, limits.max_ocr_mpixels, image_dpi(page))
-                    image = page.render(scale=scale, grayscale=True)
-                    pil = image.to_pil()
-                finally:
-                    page.close()
+                # pdfium is not thread safe: pages are rendered here, one at a time under the process-wide lock, and
+                # only Tesseract runs in the pool.
+                with PDFIUM_LOCK:
+                    if time.monotonic() - started > deadline_s or not 1 <= number <= len(document):
+                        failed.append(number)
+                        continue
+                    page = document[number - 1]
+                    try:
+                        width_pt, height_pt = page.get_size()
+                        scale = render_scale(width_pt, height_pt, limits.max_ocr_mpixels, image_dpi(page))
+                        # One expression: the bitmap is freed (a pdfium call) here, under the lock.
+                        pil = page.render(scale=scale, grayscale=True).to_pil()
+                    finally:
+                        page.close()
                 png = os.path.join(workdir, f"{number}.png")
                 with io.open(png, "wb") as fh:
                     pil.save(fh, format="PNG", dpi=(round(scale * 72), round(scale * 72)))
@@ -160,14 +164,15 @@ def tesseract_pages(pdf: bytes, page_numbers: Sequence[int], limits: OcrLimits, 
                     failed.append(number)
                     continue
                 pending.append((number, pool.submit(_read_page, png, number, pil.size, limits)))
-                del pil, image
+                del pil
         except BaseException:
             # The call raises: the pool does not wait on the way out for pages still queued.
             for _, queued in pending:
                 queued.cancel()
             raise
         finally:
-            document.close()
+            with PDFIUM_LOCK:
+                document.close()
         for index, (number, future) in enumerate(pending):
             wait([future], timeout=max(0.0, deadline_s - (time.monotonic() - started)))
             if time.monotonic() - started >= deadline_s:

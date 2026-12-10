@@ -42,8 +42,15 @@ export interface PreviousToolResult {
 export interface ConversationViewExtension {
   /** The title a list row or detail shows for a stored title. */
   displayTitle(title: string | undefined): string | undefined;
-  /** One stored message as `viewerId` may see it; left out, as anyone may. */
-  viewMessage<T extends object>(message: T, viewerId?: string): T;
+  /**
+   * One stored message as `viewerId` may see it; left out, as anyone may. `ownerId` is its conversation's owner, whose
+   * turn a row that names no sender is.
+   */
+  viewMessage<T extends object>(
+    message: T,
+    viewerId?: string,
+    ownerId?: string,
+  ): T;
   /** A stored conversation, without its messages, as `viewerId` may see it; left out, as anyone may. */
   viewConversation<T extends object>(conversation: T, viewerId?: string): T;
   /**
@@ -472,9 +479,10 @@ export function useConversationExtensions(
 export const viewMessages = <T extends object>(
   messages: readonly T[],
   viewerId?: string,
+  ownerId?: string,
 ): T[] =>
   messages.map((m) =>
     sanitizeAnswerMessage(
-      conversationExtensions().views.viewMessage(m, viewerId),
+      conversationExtensions().views.viewMessage(m, viewerId, ownerId),
     ),
   );

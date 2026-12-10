@@ -54,6 +54,8 @@ flowchart LR
 
 **Reset process-wide state you add.** A new module-level singleton, memo or budget that one test can change needs a reset, as the autouse fixtures in `conftest.py` do for theirs, or later tests on the same worker inherit it.
 
+**Undo a test's own patches with `monkeypatch.context()`, not `monkeypatch.undo()`.** Autouse fixtures, in `conftest.py` and in the test's own module, patch through the same `monkeypatch` the test gets, so `undo()` also drops their patches: after it, a scope back-fill reached the real membership token store with nothing registered and failed (`test_scope_rewrite_stores.py`, held-up writer).
+
 **Wait on an event, never a fixed sleep.** Use `until(...)` or `done_without_waiting(...)` from `support/eventually.py`, a done callback or an `asyncio.Event`.
 
 **Run the repo-wide checks before a pull request.** `unit/core/test_org_context_guards.py` scans every file under `app/` and fails when a per-file count rises, so a change anywhere can trip it. Record an intended change with `ORG_CONTEXT_UPDATE_BASELINE=1` and review the diff of `org_context_baseline.json`. `unit/schema/` checks that the graph schemas agree across backends and that the stored record schema gains no field.

@@ -167,6 +167,7 @@ export const bindChildRuns: HarnessBinder = ({
             AGENT_HARNESS_EXECUTION_STORE,
           ),
           children: childRuns,
+          inputs: journal.runInput,
           journals: journal.service,
           logger,
           workspaces: boundOrNull<WorkspaceService>(

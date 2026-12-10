@@ -46,7 +46,7 @@ import {
 import { JwtConfig, getJwtKeyFromConfig } from '../../../libs/utils/jwtConfig';
 import {
   FIRST_PARTY_DEVICE_CLIENT_ID,
-  isPatClientId,
+  hasEditableKnowledgeLimit,
   stripTokenDisplayPrefix,
 } from '../constants/constants';
 import {
@@ -498,10 +498,10 @@ export class OAuthTokenService {
         throw new InvalidTokenError('Token has been revoked');
       }
 
-      // A personal access token's owner can change its limit after it is
-      // signed, so the stored one is the limit. An OAuth app's token keeps the
-      // limit its user agreed to, which is the one it was signed with.
-      if (isPatClientId(payload.client_id)) {
+      // An editable limit (a personal access token's) can change after the
+      // token is signed, so the stored one is the limit. An OAuth app's token
+      // keeps the limit its user agreed to, which is the one it was signed with.
+      if (hasEditableKnowledgeLimit(payload.client_id)) {
         const stored = readStoredKnowledgeLimit(storedToken.knowledgeLimit);
         if (stored === 'unreadable') {
           throw new InvalidTokenError("Token's access limit could not be read");
@@ -1181,7 +1181,7 @@ export class OAuthTokenService {
 
   /**
    * Replace the knowledge limit stored on one live access token, scoped to the
-   * owning client and user. Only a personal access token's limit is read back
+   * owning client and user. Only an editable limit (hasEditableKnowledgeLimit) is read back
    * from storage on each request; every other token keeps the one it was
    * signed with. Returns the updated token, or null when there is none.
    */
