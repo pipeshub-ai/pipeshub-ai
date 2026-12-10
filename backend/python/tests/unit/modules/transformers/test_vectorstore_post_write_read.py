@@ -110,6 +110,7 @@ async def test_a_present_record_is_read_once_after_the_write_and_its_membership_
     assert chain.db.collections["records"], "the points were written"
     assert _reads_after_last_upsert(graph) == 1
     sync.assert_awaited_once()
+    assert sync.await_args.args[3] == VRID
     release.assert_not_awaited()
 
 
@@ -144,6 +145,7 @@ async def test_after_a_failed_check_the_retry_completes_and_keeps_the_points() -
     assert len(errors) == 1 and MessageErrorClassifier.classify_by_exception(errors[0]) == MessageErrorType.TRANSIENT
     release.assert_not_awaited()
     sync.assert_awaited_once()  # by the retry
+    assert sync.await_args.args[3] == VRID
     assert chain.db.collections["records"], "the points are kept"
 
 

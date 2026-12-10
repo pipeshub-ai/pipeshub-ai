@@ -30,7 +30,7 @@ async def test_a_finished_record_asks_for_its_edge_build_from_the_row_read_after
     final = {**CODE, "indexingStatus": ProgressStatus.COMPLETED.value}
     harness.handler._release_queued_copies = AsyncMock(return_value=final)
     await harness.run(_payload(parseNow=False))
-    harness.handler._release_queued_copies.assert_awaited_once()
+    harness.handler._release_queued_copies.assert_awaited_once_with("rec-1")
     assert _edge_request(harness).kwargs.get("final") is final
 
 
@@ -72,7 +72,7 @@ async def test_the_copy_release_returns_the_row_it_read() -> None:
     harness.graph.get_document = AsyncMock(return_value=row)
     handler._trigger_next_queued_duplicate = AsyncMock()
     assert await handler._release_queued_copies("rec-1") is row
-    harness.graph.get_document.assert_awaited_once()
+    harness.graph.get_document.assert_awaited_once_with("rec-1", "records", raise_on_error=True)
 
 
 async def test_the_copy_release_of_a_gone_record_returns_nothing() -> None:
