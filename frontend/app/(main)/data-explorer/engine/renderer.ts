@@ -111,6 +111,7 @@ function caption(label: string, max: number): string {
  */
 export class Renderer {
   private sigma: Sigma<NodeAttrs, EdgeAttrs> | null = null;
+  private nativeEdgeLabels = true;
   private layout: FA2Layout<NodeAttrs, EdgeAttrs> | null = null;
   private stopTimer: ReturnType<typeof setTimeout> | null = null;
   private selected: string | null = null;
@@ -465,7 +466,7 @@ export class Renderer {
   private edgeLabelsForZoom(): void {
     const s = this.sigma;
     if (!s) return;
-    const show = s.getCamera().ratio < EDGE_LABELS_UNTIL * this.naturalRatio();
+    const show = this.nativeEdgeLabels && s.getCamera().ratio < EDGE_LABELS_UNTIL * this.naturalRatio();
     if (s.getSetting('renderEdgeLabels') !== show) s.setSetting('renderEdgeLabels', show);
   }
 
@@ -531,6 +532,22 @@ export class Renderer {
   onFrame(f: () => void): () => void {
     this.frameListeners.add(f);
     return () => this.frameListeners.delete(f);
+  }
+
+  /**
+   * Sigma draws edge labels at one pixel size whatever the zoom, so they shrink beside the discs when zoomed in and drop
+   * out once the middle of their edge leaves the picture. A caller that draws its own (a label that grows with the zoom and
+   * stays on the visible part of its edge) turns these off.
+   */
+  useNativeEdgeLabels(on: boolean): void {
+    this.nativeEdgeLabels = on;
+    this.edgeLabelsForZoom();
+  }
+
+  /** How many times larger than at the natural scale (a disc RICH_RADIUS px) the picture is drawn now; 1 at the fitted view of a small graph. */
+  zoomScale(): number {
+    const s = this.sigma;
+    return s ? 1 / this.sizeRatio(s.getCamera().ratio) : 1;
   }
 
   /** Where a node is drawn now, in pixels from the container's top left, with its drawn radius; null when not drawn. */

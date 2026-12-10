@@ -10,6 +10,7 @@ import type { EngineLabels } from './model-diff';
 import { familyOf } from '../model/families';
 import { drawnKind, FAMILY_COLOUR, nodeColour } from './colours';
 import type { GraphNode, NodeId } from '../types';
+import { EdgeLabelOverlay } from './edge-labels';
 import type { EngineHandlers } from './types';
 import type { Quality } from './tiers';
 
@@ -40,6 +41,8 @@ export function createSigmaEngine(appearance: 'light' | 'dark', options?: { labe
   let drawnView = 0;
   let handlers: EngineHandlers | null = null;
   let mounted = false;
+  let overlay: EdgeLabelOverlay | null = null;
+  let stopOverlay: (() => void) | null = null;
 
   const sync = (model: GraphModel): { added: string[]; from: string | null } => {
     const wanted = new Set(Object.keys(model.nodes));
@@ -148,6 +151,17 @@ export function createSigmaEngine(appearance: 'light' | 'dark', options?: { labe
         onHover: (id, x, y) => handlers?.onHover(id, id ? { x, y } : undefined),
         onHoverEdge: (id, x, y) => handlers?.onHoverEdge(id, id ? { x, y } : undefined),
       });
+      // Sigma's own edge labels keep one pixel size and drop out when zoomed in; these grow with the discs and follow the visible line.
+      renderer.useNativeEdgeLabels(false);
+      overlay = new EdgeLabelOverlay(
+        container,
+        graph,
+        (id) => renderer.screenPosition(id),
+        () => renderer.zoomScale(),
+        { text: THEMES[appearance].edgeLabel, background: THEMES[appearance].background },
+      );
+      stopOverlay = renderer.onFrame(() => overlay?.update());
+      overlay.update();
       mounted = true;
     },
     setModel(model: GraphModel) {
@@ -181,6 +195,9 @@ export function createSigmaEngine(appearance: 'light' | 'dark', options?: { labe
     },
     destroy() {
       mounted = false;
+      stopOverlay?.();
+      overlay?.destroy();
+      overlay = null;
       renderer.destroy();
     },
   };
