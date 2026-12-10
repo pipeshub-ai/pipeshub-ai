@@ -45,6 +45,7 @@ from app.services.resource_governor.explain import (
     project,
 )
 from app.services.resource_governor.probe import memory_domain_id, read_pressure
+from app.services.vector_db.membership_seq import MARK_RESULTS
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -207,6 +208,12 @@ SERIES: dict[str, SeriesSpec] = {
     ),
     "pipeshub_load_evaluator_last_tick_timestamp_seconds": _g((), "max", "Last evaluator tick.", fleet=True),
     "pipeshub_load_clock_regressions_total": _c((), "Clock regressions the evaluator re-anchored.", fleet=True),
+    # The membership token (app/services/vector_db/membership_seq.py): what the post-write resync did, and the refused bumps behind the alert.
+    "pipeshub_membership_seq_bump_failed_total": _c((), "Membership token bumps the coordination store did not take."),
+    # only the result the alert reads: the series budget (MAX_SERIES) has two series of room, and the resync outcomes stay on the telemetry backend
+    "pipeshub_membership_refused_mark_total": _c(
+        ("result",), "Refused-mark writes that did not land after a refused bump.", allowed={"result": frozenset({"failed"})}
+    ),
     # The embedding rate limit, as the process sees it (the key is never a label).
     "pipeshub_embed_rate_limit_used_ratio": _g(
         ("service",), "max", "Share of the key's rate limit the process's embedding batches use, estimated for the fleet."),
@@ -233,6 +240,7 @@ CLOSED_LABELS: dict[str, frozenset[str]] = {
     "engine": frozenset({"docling", "cpu", "vlm"}),
     "outcome": frozenset({"ok", "failed", "retried", "abandoned_shutdown", "stale", "skipped", "completed",
                           "partial", "off", "sequential_fallback"}),
+    "result": MARK_RESULTS,
     "rule": frozenset({"A1", "A2", "A3", "A4"}),
     "edge": frozenset({"enter", "recover", "email", "reminder", "event"}),
     "state": frozenset({"strict", "compatible", "ok", "pending", "open", "suppressed", "unknown"}),
@@ -311,6 +319,13 @@ def embed_rate_metrics(service: str) -> dict[str, list[list[Any]]]:
     return out
 
 
+def membership_metrics() -> dict[str, list[list[Any]]]:
+    """The membership token counters of this process (resync outcomes, refused bumps, refused-mark writes); absent until one is counted."""
+    from app.services.vector_db.membership_seq import metrics_snapshot
+
+    return {name: rows for name, rows in metrics_snapshot().items() if name in SERIES}
+
+
 def derive_metrics(service: str, signal: Mapping[str, Any]) -> dict[str, list[list[Any]]]:
     """The gauge series one process's signal gives, as ``{name: [[label values, value], ...]}``."""
     out: dict[str, list[list[Any]]] = {}
@@ -347,6 +362,7 @@ def derive_metrics(service: str, signal: Mapping[str, Any]) -> dict[str, list[li
     put("pipeshub_cgroup_oom_kills_total", (service,), mem.get("oomKillsTotal"))
     put("pipeshub_draining", (service,), signal.get("draining"))
     out.update(embed_rate_metrics(service))
+    out.update(membership_metrics())
     return out
 
 
@@ -1273,6 +1289,22 @@ class OpsExporter:
         if server is not None:
             server.shutdown()
             server.server_close()
+
+
+def publish_counters_at_exit(service: str, metrics: Callable[[], dict[str, list[list[Any]]]]) -> bool:
+    """For a short-lived process with no exporter of its own (a command-line job that writes membership): when ``PIPESHUB_METRICS_ENABLED``
+    is on, write its counters as a snapshot and fold it into the container's carry at once, so the service's exporter counts them after
+    the job has gone. True when they were published."""
+    if os.environ.get("PIPESHUB_METRICS_ENABLED", "").strip().lower() not in ("1", "true", "yes", "on"):
+        return False
+    run_dir = Path(os.environ.get("PIPESHUB_RUN_DIR", DEFAULT_RUN_DIR))
+    writer = SnapshotWriter(run_dir, service, lambda: ({}, metrics()))
+    if not writer.write():
+        return False
+    writer.retire()
+    with contextlib.suppress(Exception):
+        SignalCollector(run_dir).retire(writer.path)
+    return True
 
 
 def exporter_from_env(governor: ResourceGovernor, service: str, identity: Callable[[], Mapping[str, Any]] | None = None) -> OpsExporter | None:

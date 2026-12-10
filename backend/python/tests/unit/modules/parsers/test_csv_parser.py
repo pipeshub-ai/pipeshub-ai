@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.modules.parsers.csv.csv_parser import CSVParser
+from app.utils.indexing_helpers import deduplicate_headers
 from tests.support.table_model import keyed_answer
 
 
@@ -83,33 +84,33 @@ class TestParseValue:
 
 
 # ---------------------------------------------------------------------------
-# _deduplicate_headers
+# deduplicate_headers
 # ---------------------------------------------------------------------------
 class TestDeduplicateHeaders:
     def test_duplicates_get_suffix(self, parser):
         headers = ["A", "B", "A"]
-        result = parser._deduplicate_headers(headers)
+        result = deduplicate_headers(headers)
         assert result == ["A", "B", "A_2"]
 
     def test_no_duplicates_unchanged(self, parser):
         headers = ["X", "Y", "Z"]
-        result = parser._deduplicate_headers(headers)
+        result = deduplicate_headers(headers)
         assert result == ["X", "Y", "Z"]
 
     def test_triple_duplicate(self, parser):
         headers = ["Col", "Col", "Col"]
-        result = parser._deduplicate_headers(headers)
+        result = deduplicate_headers(headers)
         assert result == ["Col", "Col_2", "Col_3"]
 
     def test_empty_list(self, parser):
-        assert parser._deduplicate_headers([]) == []
+        assert deduplicate_headers([]) == []
 
     def test_single_header(self, parser):
-        assert parser._deduplicate_headers(["Only"]) == ["Only"]
+        assert deduplicate_headers(["Only"]) == ["Only"]
 
     def test_multiple_different_duplicates(self, parser):
         headers = ["A", "B", "A", "B", "C"]
-        result = parser._deduplicate_headers(headers)
+        result = deduplicate_headers(headers)
         assert result == ["A", "B", "A_2", "B_2", "C"]
 
 
@@ -1734,3 +1735,27 @@ class TestTableDetectionModule:
 
         with pytest.raises(DelimitedReadError, match="field larger than field limit"):
             read_csv_tables(b'a,b\n"' + b"x" * 200_000)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (
+            b"Quarterly sales,,\nRegion,Q1,Q2\nNorth,10,20\n",
+            ["Quarterly sales: Region, Column_2: Q1, Column_3: Q2", "Quarterly sales: North, Column_2: 10, Column_3: 20"],
+        ),
+        (b"Name,Alice\nAge,30\nCity,Oslo\n", ["Name: Age, Alice: 30", "Name: City, Alice: Oslo"]),
+    ],
+    ids=["title-row", "key-value"],
+)
+async def test_a_title_row_or_a_key_value_csv_keeps_every_value_under_the_first_row(
+    parser: CSVParser, content: bytes, expected: list[str],
+) -> None:
+    """With no model the first row names the columns, even when it is a title or the first pair of a key-value file.
+    Golden: every value reaches the text; the labels are the first row's."""
+    from app.models.blocks import BlockType
+
+    container = await parser.parse_to_blocks_lightweight(content)
+
+    assert [b.data["row_natural_language_text"] for b in container.blocks if b.type == BlockType.TABLE_ROW] == expected

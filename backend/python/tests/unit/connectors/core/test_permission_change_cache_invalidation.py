@@ -626,7 +626,7 @@ class TestTrashingDropsTheConnector:
         with patch(
             "app.connectors.core.base.data_processor.data_source_entities_processor.notify_kb_records_changed",
             new=AsyncMock(),
-        ), patch.object(proc, "_publish_soft_delete_events", new=AsyncMock(return_value=[])):
+        ):
             await proc.on_records_soft_deleted(["rec-1"], CONNECTOR, delete_source="CONNECTOR")
 
         _dropped_after_commit(events)
@@ -636,8 +636,7 @@ class TestTrashingDropsTheConnector:
         tx.soft_delete_records = AsyncMock(return_value={"soft_deleted_records": [], "virtual_record_ids": []})
         proc = _processor(tx, events)
 
-        with patch.object(proc, "_publish_soft_delete_events", new=AsyncMock(return_value=[])):
-            await proc.on_records_soft_deleted(["rec-1"], CONNECTOR, delete_source="CONNECTOR")
+        await proc.on_records_soft_deleted(["rec-1"], CONNECTOR, delete_source="CONNECTOR")
 
         notify.assert_not_called()
 

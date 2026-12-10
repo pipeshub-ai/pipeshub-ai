@@ -222,7 +222,8 @@ class SmartPDFParser:
         result = await self._parse_text(content, record_name, config, page_count, ocr_fallback=False)
         if not _has_text(result):
             raise no_model
-        result.metadata = {**(result.metadata or {}), "ocr_skipped": "no multimodal model"}
+        reason = getattr(no_model, "ocr_skipped", "no multimodal model")
+        result.metadata = {**(result.metadata or {}), "ocr_skipped": reason}
         return result
 
     async def _parse_text(

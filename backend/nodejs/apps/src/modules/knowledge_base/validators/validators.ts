@@ -22,6 +22,8 @@ export const getRecordByIdSchema = z.object({
     // storage-layer version index further downstream. Validated as a
     // plain non-negative integer string; never passed through unchecked.
     version: z.string().regex(/^\d+$/).optional(),
+    // For viewing: a scanned PDF with its OCR text layer, when one is kept. Downloads leave it out.
+    textLayer: z.enum(['true', 'false']).optional(),
   }),
 });
 
@@ -58,7 +60,7 @@ export const restoreRecordsSchema = z.object({
   }),
 });
 
-// Matches MAX_TRASH_PAGE_SIZE in the connector service.
+// The largest trash page a request may ask for.
 export const MAX_TRASH_PAGE_SIZE = 100;
 // Matches MAX_TRASH_CURSOR_LENGTH in the connector service.
 export const MAX_TRASH_CURSOR_LENGTH = 1024;
