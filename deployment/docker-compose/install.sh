@@ -773,7 +773,8 @@ launch_env_val() {
   local v
   v="$(_unquote "$(_saved_env_val "$1")")"
   if [[ -z "$v" && -n "${PIPESHUB_ENV_EXTRA:-}" && -f "$PIPESHUB_ENV_EXTRA" ]]; then
-    v="$(_unquote "$(grep -E "^$1=" "$PIPESHUB_ENV_EXTRA" | tail -1 | cut -d= -f2- || true)")"
+    # Through env_assignments: a line inside a multi-line quoted value is part of that value, not a setting.
+    v="$(_unquote "$(env_assignments "$PIPESHUB_ENV_EXTRA" | grep -E "^$1=" | tail -1 | cut -d= -f2- || true)")"
   fi
   printf '%s' "${v:-${!1:-}}"
 }
