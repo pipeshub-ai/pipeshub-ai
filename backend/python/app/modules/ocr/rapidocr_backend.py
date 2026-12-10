@@ -8,6 +8,7 @@ parse worker, like OnnxTR.
 
 from __future__ import annotations
 
+import logging
 import time
 from functools import cache
 from pathlib import Path
@@ -17,6 +18,7 @@ from app.modules.ocr.models import RAPIDOCR_BUNDLED
 from app.modules.ocr.provider import OcrBackendError
 from app.modules.ocr.render import page_images
 from app.modules.ocr.result import (
+    MEMORY_LIMIT,
     OcrIdentity,
     OcrLine,
     OcrPage,
@@ -24,12 +26,14 @@ from app.modules.ocr.result import (
     OcrWord,
     normalized_box,
 )
-from app.utils.process_hardening import memory_cap
+from app.utils.process_hardening import is_memory_failure, resident_budget
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from app.modules.ocr.limits import OcrLimits
+
+logger = logging.getLogger(__name__)
 
 ENGINE: Final = "rapidocr"
 DET_FILE, REC_FILE = RAPIDOCR_BUNDLED
@@ -108,22 +112,33 @@ def rapidocr_pages(pdf: bytes, page_numbers: Sequence[int], limits: OcrLimits, d
     import numpy as np
 
     started = time.monotonic()
-    pages, failed = [], []
-    # As OnnxTR: the job's images and model are bounded by OCR_MEMORY_MB in this worker.
-    with memory_cap(limits.memory_bytes):
-        try:
-            engine = _engine(limits.jobs)
-            for number, image, _dpi in page_images(pdf, page_numbers, limits, deadline_s):
-                if image is None or time.monotonic() - started > deadline_s:
+    pages, failed, lost = [], [], []
+    # The page images and the model live in this worker. Past OCR_MEMORY_MB of resident memory the job stops between
+    # pages and names the rest ``memory_limit``; never an address-space limit, which the engine's per-CPU thread
+    # reservations exhaust long before its memory (``resident_budget``).
+    over_budget = resident_budget(limits.memory_bytes)
+    try:
+        engine = _engine(limits.jobs)
+        for number, image, _dpi in page_images(pdf, page_numbers, limits, deadline_s):
+            if image is None or time.monotonic() - started > deadline_s:
+                failed.append(number)
+                continue
+            if over_budget():
+                lost.append(number)
+                continue
+            try:
+                output = engine(np.asarray(image), return_word_box=True)
+            except Exception as exc:
+                if is_memory_failure(exc):
+                    lost.append(number)
+                else:
+                    logger.warning("ocr.page_failed", extra={"ocr_engine": "rapidocr", "error_class": type(exc).__name__})
                     failed.append(number)
-                    continue
-                try:
-                    output = engine(np.asarray(image), return_word_box=True)
-                except Exception:
-                    failed.append(number)
-                    continue
-                pages.append(page_from_output(output, number, *image.size))
-        except MemoryError:
-            done = {p.page_number for p in pages} | set(failed)
-            failed.extend(n for n in page_numbers if n not in done)
-    return OcrResult(rapidocr_identity(), tuple(pages), tuple(failed))
+                continue
+            pages.append(page_from_output(output, number, *image.size))
+    except MemoryError:
+        done = {p.page_number for p in pages} | set(failed) | set(lost)
+        lost.extend(n for n in page_numbers if n not in done)
+    failed.extend(lost)
+    # A page the job's memory budget stopped says so, rather than "not read".
+    return OcrResult(rapidocr_identity(), tuple(pages), tuple(sorted(failed)), tuple((n, MEMORY_LIMIT) for n in lost))

@@ -21,6 +21,8 @@ BoxSource = Literal["native", "estimated"]
 BACKENDS: Final[tuple[Backend, ...]] = ("cpu_local", "gpu_local", "api")
 _BOX_SOURCES: Final[tuple[BoxSource, ...]] = ("native", "estimated")
 SCHEMA_VERSION: Final = 1
+# Why a page was not read when the engine job's memory budget (``OCR_MEMORY_MB``) stopped it.
+MEMORY_LIMIT: Final = "memory_limit"
 
 
 class InvalidOcrResult(ValueError):
@@ -113,7 +115,8 @@ class OcrResult:
     pages: tuple[OcrPage, ...]
     # Pages the backend was asked for and could not read (a page time-out), 1-based.
     failed_pages: tuple[int, ...] = field(default=())
-    # Why some of ``failed_pages`` were not read, when the backend knows ("unsupported_script", "low_confidence").
+    # Why some of ``failed_pages`` were not read, when the backend knows ("unsupported_script", "low_confidence"); a
+    # page also in ``pages`` was read in part.
     unread: tuple[tuple[int, str], ...] = field(default=())
 
     def page(self, page_number: int) -> OcrPage | None:

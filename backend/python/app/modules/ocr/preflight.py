@@ -2,8 +2,8 @@
 
 Pixel sizes come from the image dictionaries, so a decompression bomb (a 300 KB file that inflates to gigabytes)
 is refused in milliseconds without being decoded. The cap is on a page's images together, not on its largest one: a
-page renders with all its images decoded at once, so forty images each under the cap cost forty times one. Run in a
-parse worker.
+page renders with all its images decoded at once, so forty images each under the cap cost forty times one. The
+images an annotation's appearance draws count too: the page is rendered with its annotations. Run in a parse worker.
 """
 
 from __future__ import annotations
@@ -47,10 +47,10 @@ def preflight(pdf: bytes | str, max_pages: int, max_page_mpixels: float, candida
             try:
                 page = document[number - 1]
                 try:
-                    pixels = 0
-                    for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE], max_depth=MAX_FORM_DEPTH):
-                        width, height = obj.get_px_size()
-                        pixels += int(width) * int(height)
+                    pixels = sum(_pixels(obj) for obj in page.get_objects(
+                        filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE], max_depth=MAX_FORM_DEPTH,
+                    ))
+                    pixels += _annotation_pixels(document, page)
                 finally:
                     page.close()
             except Exception:
@@ -63,3 +63,35 @@ def preflight(pdf: bytes | str, max_pages: int, max_page_mpixels: float, candida
         return Preflight(total, tuple(allowed), skipped)
     finally:
         document.close()
+
+
+def _pixels(image: object) -> int:
+    width, height = image.get_px_size()  # type: ignore[attr-defined]
+    return int(width) * int(height)
+
+
+def _annotation_pixels(document: object, page: object) -> int:
+    """The pixels of the images the page's annotations draw in their appearance streams, nested forms included."""
+    import pypdfium2
+    import pypdfium2.raw as pdfium_c
+
+    pixels = 0
+    for index in range(pdfium_c.FPDFPage_GetAnnotCount(page.raw)):  # type: ignore[attr-defined]
+        annot = pdfium_c.FPDFPage_GetAnnot(page.raw, index)  # type: ignore[attr-defined]
+        if not annot:
+            continue
+        try:
+            for position in range(pdfium_c.FPDFAnnot_GetObjectCount(annot)):
+                raw = pdfium_c.FPDFAnnot_GetObject(annot, position)
+                if not raw:
+                    continue
+                obj = pypdfium2.PdfObject(raw, page=page, pdf=document)
+                if obj.type == pdfium_c.FPDF_PAGEOBJ_IMAGE:
+                    pixels += _pixels(obj)
+                elif obj.type == pdfium_c.FPDF_PAGEOBJ_FORM:
+                    pixels += sum(_pixels(inner) for inner in page.get_objects(  # type: ignore[attr-defined]
+                        filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE], max_depth=MAX_FORM_DEPTH, form=obj, level=1,
+                    ))
+        finally:
+            pdfium_c.FPDFPage_CloseAnnot(annot)
+    return pixels

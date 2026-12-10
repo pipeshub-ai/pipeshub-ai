@@ -289,6 +289,22 @@ async def test_a_page_the_engine_could_not_trust_is_marked_with_its_reason() -> 
     assert outcome.skipped == {2: "unsupported_script"}
 
 
+async def test_a_page_read_in_part_is_layered_and_makes_the_record_partial() -> None:
+    """A page that kept its Latin lines but not a line in another script: layered, and listed with its reason."""
+
+    class PartlyRead(FakeProvider):
+        async def recognize(self, pdf, page_numbers, *, timeout_s, script=None):  # noqa: ANN202
+            result = await super().recognize(pdf, page_numbers, timeout_s=timeout_s, script=script)
+            return OcrResult(IDENTITY, result.pages, (), ((page_numbers[0], "unsupported_script"),))
+
+    with patch("app.modules.ocr.pipeline.write_text_layer", _fake_layer):
+        outcome = await add_text_layer(scan_pdf([["a"], ["b"]], dpi=50), PartlyRead(), OcrLimits(), LOG)
+
+    assert outcome.status == "partial"
+    assert outcome.pages_read == (1, 2)
+    assert outcome.skipped == {1: "unsupported_script"}
+
+
 async def test_a_cancelled_document_keeps_its_slot_until_its_layer_writer_stops() -> None:
     """A lost record lease cancels the handler while OCRmyPDF writes: the slot is given back only once the writer
     thread has stopped, so a replacement document never adds a writer past the limit."""

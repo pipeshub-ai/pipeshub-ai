@@ -238,3 +238,75 @@ def cyclic_form_pdf() -> bytes:
         _stream(b"q 612 0 0 792 0 0 cm /Fm0 Do Q"),
         _stream(b"/Fm0 Do", "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /Fm0 5 0 R >> >>"),
     ])
+
+
+def annotation_images_pdf(count: int, width: int, height: int, *, nested: bool = False) -> bytes:
+    """One page with a small scanned image of its own and a stamp annotation whose appearance draws ``count`` images
+    of ``width`` x ``height`` pixels (inside one more form when ``nested``). The page renders with them."""
+    names = " ".join(f"/Im{i} {7 + i} 0 R" for i in range(count))
+    draw = b"".join(f"q 612 0 0 792 0 0 cm /Im{i} Do Q ".encode() for i in range(count))
+    appearance = f"/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /XObject << {names} >> >>"
+    if nested:
+        inner = 7 + count + 1
+        appearance_obj = _stream(b"/Fm0 Do", f"/Type /XObject /Subtype /Form /BBox [0 0 612 792] "
+                                            f"/Resources << /XObject << /Fm0 {inner} 0 R >> >>")
+    else:
+        appearance_obj = _stream(draw, appearance)
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [6 0 R] "
+        f"/Resources << /XObject << /S0 {7 + count} 0 R >> >> /Contents 4 0 R >>".encode(),
+        _stream(b"q 612 0 0 792 0 0 cm /S0 Do Q"),
+        appearance_obj,
+        b"<< /Type /Annot /Subtype /Stamp /Rect [0 0 612 792] /F 4 /AP << /N 5 0 R >> >>",
+        *([_gray_image(width, height)] * count),
+        _gray_image(1000, 1000),
+    ]
+    if nested:
+        objects.append(_stream(draw, appearance))
+    return _pdf(objects)
+
+
+def font_file(name: str = "DejaVuSans.ttf") -> str | None:
+    """A system font with Latin, Greek and Cyrillic glyphs (Pillow's own default font has Latin only)."""
+    import glob
+
+    found = sorted(glob.glob(f"/usr/share/fonts/**/{name}", recursive=True))
+    return found[0] if found else None
+
+
+def degraded_scan_pdf(
+    lines: list[str] | list[tuple[float, list[str]]], font: str, *, dpi: int = 200, pt: float = 11.0,
+    degrade: dict[str, float] | None = None, seed: int = 0,
+) -> bytes:
+    """One page in ``font``, optionally degraded as a poor scanner would: rotated, blurred, speckled and saved as a
+    low-quality JPEG (``degrade``: rot, blur, noise share of pixels, JPEG q). ``lines`` is one column of lines, or
+    columns as ``(left edge in inches, lines)``."""
+    from PIL import ImageFilter
+
+    columns = lines if lines and isinstance(lines[0], tuple) else [(0.8, lines)]
+    rnd = random.Random(seed)
+    width, height = int(8.27 * dpi), int(11.69 * dpi)
+    background = 232 if degrade else 255
+    image = Image.new("L", (width, height), background)
+    draw = ImageDraw.Draw(image)
+    face = ImageFont.truetype(font, int(pt / 72 * dpi))
+    for left, column in columns:  # type: ignore[misc]
+        y = dpi
+        for line in column:
+            draw.text((int(dpi * left), y), line, fill=20 if degrade else 0, font=face)
+            y += int(pt / 72 * dpi * 1.8)
+    quality = 75
+    if degrade:
+        image = image.rotate(degrade.get("rot", 0.0), fillcolor=background, expand=False)
+        image = image.filter(ImageFilter.GaussianBlur(degrade.get("blur", 0.0)))
+        pixels = image.load()
+        for _ in range(int(width * height * degrade.get("noise", 0.0))):
+            pixels[rnd.randrange(width), rnd.randrange(height)] = rnd.choice((0, 255))
+        quality = int(degrade.get("q", 40))
+    jpeg = io.BytesIO()
+    image.convert("RGB").save(jpeg, "JPEG", quality=quality)
+    out = io.BytesIO()
+    Image.open(io.BytesIO(jpeg.getvalue())).save(out, "PDF", resolution=dpi)
+    return out.getvalue()

@@ -38,7 +38,7 @@ class OcrOutcome:
     content: bytes
     identity: OcrIdentity | None = None
     pages_read: tuple[int, ...] = ()
-    # 1-based page -> why it was not read ("page_cap", "image_too_large", "not_read", "unsupported_script",
+    # 1-based page -> why it was not read, or not read whole ("page_cap", "image_too_large", "not_read", "unsupported_script",
     # "low_confidence", "timed_out", "failed", ...).
     skipped: dict[int, str] = field(default_factory=dict)
     verdicts: tuple[PageVerdict, ...] = ()
@@ -85,6 +85,9 @@ async def add_text_layer(
         reasons = dict(result.unread)
         for number in result.failed_pages:
             skipped[number] = reasons.get(number, "not_read")
+        # A page read in part (a line in a script no engine reads) is layered and still listed: the record is partial.
+        for number, reason in result.unread:
+            skipped.setdefault(number, reason)
         readable = {p.page_number for p in result.pages if p.lines}
         passes = passes_for(verdicts, readable)
         if not passes:
