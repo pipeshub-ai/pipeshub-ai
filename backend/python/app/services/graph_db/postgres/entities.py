@@ -17,6 +17,7 @@ from app.modules.named_entities.graph_ops import (
     PERSIST_RETRY_MAX_MS,
 )
 from app.modules.named_entities.keys import value_mention_key
+from app.services.graph_db.copy_fence import CopyFence, CopyFenceError
 from app.services.graph_db.postgres.base import (
     _VALIDATOR,
     MENTIONS_BOUND,
@@ -136,12 +137,20 @@ class EntityMixin(PgBase):
             raise ValueError("a value row names a record other than the one being replaced")
         await self._q(lambda tx: _replace_values(tx, org, record_id, docs), transaction, write=True)
 
-    async def copy_named_entity_mentions(self, source_key: str, target_key: str) -> int:
+    async def copy_named_entity_mentions(self, source_key: str, target_key: str, *, fence: CopyFence | None = None) -> int:
         """Give ``target_key`` the mention edges of ``source_key`` (a target of the same org as the edge) and, when the target is a live record of the
-        org the source's values name, make the source's values its values. In one transaction. Returns the edges and values copied."""
+        org the source's values name, make the source's values its values. In one transaction. Returns the edges and values copied.
+
+        With ``fence`` both records are read ``FOR SHARE`` first, so neither can move to another revision until the copy commits, and a record
+        on another revision raises ``CopyFenceError`` with nothing written."""
         org = current_org_id()
 
         async def go(tx: Tx) -> int:
+            if fence is not None:
+                held = {r["id"]: r["rev"] for r in await tx.fetch("""/* pipeshub:graph.copy_named_entity_mentions_fence */ SELECT id, coalesce(doc->>'contentRev', '') AS rev
+                    FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[]) ORDER BY id FOR SHARE""", org, [source_key, target_key])}
+                if held.get(source_key) != fence.source_rev or held.get(target_key) != fence.target_rev:
+                    raise CopyFenceError(f"record {target_key} or its source is no longer on the revision the copy was read against")
             found = None
             if 0 < len(source_key) <= 200:      # the vetted read of graph_0007
                 found = await tx.fetch("/* pipeshub:graph.value_mentions_by_records */ SELECT doc FROM graph.value_mentions_by_records($1::text[]) ORDER BY node_id", [source_key])
@@ -312,6 +321,10 @@ class EntityMixin(PgBase):
 
 
 async def _replace_values(tx: Tx, org: str, record_id: str, docs: list[dict]) -> None:
+    # The record's row first: a fenced copy holds it FOR SHARE until it commits, so a newer revision's replace of the record's rows waits for the
+    # copy and lands after it, instead of being deleted by the copy's own replace (it conflicts with nothing of a reader).
+    await tx.execute("""/* pipeshub:graph.replace_named_entity_values_lock */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = $2
+        FOR NO KEY UPDATE""", org, record_id)
     rows = {d["id"]: {k: v for k, v in d.items() if v is not None} for d in docs}      # a repeated id: the last one wins; a null is not stored (``SET v = doc``)
     held = None
     if 0 < len(record_id) <= 200:

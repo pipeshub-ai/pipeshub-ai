@@ -145,7 +145,9 @@
       "imageUntrusted": "Das Sandbox-Image dieses Agenten ist nicht mit einem Schlüssel signiert, dem dieser Server vertraut, daher wurde nichts gestartet. Wenden Sie sich an Ihren Administrator.",
       "outOfMemory": "Dieser Auftrag hatte nicht genug Arbeitsspeicher und wurde beendet. Versuchen Sie einen kleineren Auftrag oder fragen Sie Ihren Administrator nach dem Speicher der Coding-Engine.",
       "outOfMemoryLimit": "Dieser Auftrag hatte nicht genug Arbeitsspeicher (Limit {{limit}}) und wurde beendet. Versuchen Sie einen kleineren Auftrag oder fragen Sie Ihren Administrator nach dem Speicher der Coding-Engine.",
-      "engineNotSetUp": "Coding-Engines sind noch nicht eingerichtet. Ihr Admin kann die Einrichtung in den KI-Einstellungen abschließen."
+      "engineNotSetUp": "Coding-Engines sind noch nicht eingerichtet. Ihr Admin kann die Einrichtung in den KI-Einstellungen abschließen.",
+      "aiModeAgentsOff": "Agenten sind im KI-Modus dieses Workspaces ausgeschaltet. Fragen Sie stattdessen im Assistenten oder bitten Sie einen Administrator, einen Modus zu wählen, der Agenten erlaubt.",
+      "aiModePlacementRefused": "Der private KI-Modus dieses Workspaces erlaubt das ausgewählte Modell nicht, daher wurde nichts an es gesendet. Wählen Sie ein Modell, das in diesem Netzwerk läuft, oder wenden Sie sich an einen Administrator."
     },
     "toolFailure": {
       "unavailable": "{{tool}} war nicht erreichbar.",
@@ -173,7 +175,14 @@
       "deadlineExceeded": "Dieser Lauf hat zu lange gedauert und wurde gestoppt. Senden Sie Ihre Nachricht erneut, um es noch einmal zu versuchen.",
       "budgetExhausted": "Diese Antwort wurde beendet, weil ihr Ausgabenlimit erreicht wurde. Bitten Sie Ihren Administrator, das Limit zu erhöhen, oder fragen Sie nach weniger auf einmal.",
       "budgetInsufficient": "Diese Antwort wurde beendet, weil ihr Ausgabenlimit für den nächsten Schritt nicht mehr ausreichte. Bitten Sie Ihren Administrator, das Limit zu erhöhen, oder fragen Sie nach weniger auf einmal.",
-      "approvalExpired": "Diese Aufgabe hat auf eine Freigabe gewartet, die niemand rechtzeitig erteilt hat, daher wurde die Aktion nicht ausgeführt. Senden Sie Ihre Nachricht erneut, um es noch einmal zu versuchen."
+      "approvalExpired": "Diese Aufgabe hat auf eine Freigabe gewartet, die niemand rechtzeitig erteilt hat, daher wurde die Aktion nicht ausgeführt. Senden Sie Ihre Nachricht erneut, um es noch einmal zu versuchen.",
+      "modelTimeout": "Das KI-Modell hat zu lange gebraucht, um mit der Antwort zu beginnen. Versuchen Sie es erneut oder stellen Sie eine kürzere Frage.",
+      "modelTimeoutCpu": "Das lokale KI-Modell hat zu lange gebraucht, um mit der Antwort zu beginnen. Versuchen Sie es erneut oder stellen Sie eine kürzere Frage. Wenn das weiterhin passiert, fragen Sie Ihren Administrator nach einer Bereitstellung mit GPU.",
+      "answerCutOff": "Das KI-Modell hat mitten in der Antwort aufgehört zu reagieren, daher ist diese Antwort unvollständig. Versuchen Sie es erneut oder stellen Sie eine kürzere Frage.",
+      "answerCutOffCpu": "Das lokale KI-Modell hat mitten in der Antwort aufgehört zu reagieren, daher ist diese Antwort unvollständig. Versuchen Sie es erneut oder stellen Sie eine kürzere Frage. Wenn das weiterhin passiert, fragen Sie Ihren Administrator nach einer Bereitstellung mit GPU.",
+      "modelBusy": "Das KI-Modell beantwortet gerade andere Fragen und konnte diese nicht rechtzeitig übernehmen. Versuchen Sie es in einer Minute erneut.",
+      "modelBusyCpu": "Das lokale KI-Modell beantwortet gerade andere Fragen und konnte diese nicht rechtzeitig übernehmen. Versuchen Sie es in einer Minute erneut. Wenn das häufig passiert, fragen Sie Ihren Administrator nach einer Bereitstellung mit GPU.",
+      "modelUnreachable": "PipesHub konnte keine Verbindung zum KI-Modell herstellen. Versuchen Sie es in einer Minute erneut; wenn das weiterhin passiert, bitten Sie Ihren Administrator zu prüfen, ob der Server des Modells läuft."
     },
     "providerWait": "Warten auf das KI-Modell (ausgelastet oder zu viele Anfragen), neuer Versuch in {{seconds}} s…",
     "providerWaitNow": "Warten auf das KI-Modell (ausgelastet oder zu viele Anfragen), neuer Versuch…",
@@ -370,7 +379,7 @@
     },
     "stepAiMode": {
       "title": "Wo sollen KI-Aufrufe laufen?",
-      "intro": "Cloud-Modelle bleiben in Gebrauch, sofern diese Bereitstellung keinen privaten Modus vorgibt und Sie nicht zu einem wechseln. Sie können das später unter Einstellungen → KI-Modelle ändern."
+      "intro": "Cloud-Modelle bleiben in Gebrauch, sofern diese Bereitstellung keinen privaten Modus vorgibt und Sie nicht zu einem wechseln. Der CPU-Modus dient der Evaluierung; verwenden Sie in der Produktion einen GPU-Modus. Sie können das später unter Einstellungen → KI-Modelle ändern."
     }
   },
   "nav": {
@@ -1719,6 +1728,8 @@
       "medium": "Mittel",
       "high": "Hoch",
       "max": "Maximal",
+      "off": "Aus",
+      "localHint": "Nachdenken macht Antworten bei einem selbst gehosteten Modell langsamer, vor allem auf der CPU.",
       "effortLabel": "Aufwand",
       "faster": "Schneller",
       "smarter": "Gründlicher",
@@ -3310,15 +3321,15 @@
           },
           "cpu": {
             "name": "Privat · CPU",
-            "description": "Für Server ohne GPU ausgelegt."
+            "description": "Für Evaluierung und Machbarkeitsnachweise auf Servern ohne GPU. Antworten kommen langsamer und weniger Personen können gleichzeitig fragen; verwenden Sie in der Produktion einen GPU-Modus."
           },
           "gpu_small": {
             "name": "Privat · kleine GPU",
-            "description": "Für eine kleine GPU ausgelegt."
+            "description": "Für eine kleine GPU ausgelegt. Für die Produktion empfohlen."
           },
           "gpu_large": {
             "name": "Privat · große GPU",
-            "description": "Für eine oder mehrere große GPUs ausgelegt."
+            "description": "Für eine oder mehrere große GPUs ausgelegt. Für die Produktion mit mehr Nutzern empfohlen."
           },
           "unrecognised": "Unbekannter Modus ({{mode}})"
         },
@@ -6303,21 +6314,30 @@
         "toggleError": "Verfügbarkeit des Skills konnte nicht aktualisiert werden",
         "conflict": "Dieser Skill wurde an anderer Stelle geändert",
         "conflictDescription": "Laden Sie die neueste Version und wenden Sie Ihre Änderungen anschließend erneut an.",
-        "conflictReload": "Neu laden"
+        "conflictReload": "Neu laden",
+        "fileRefused": "{{path}} konnte nicht hinzugefügt werden, daher wurde der Skill nicht erstellt",
+        "resourceReplaced": "{{path}} ersetzt",
+        "resourceRemoved": "{{path}} entfernt"
       },
       "builtinReadOnly": "Dieser Skill ist integriert und kann nicht bearbeitet werden.",
       "editorPanel": {
         "createTitle": "Neuer Skill",
         "reviewTitle": "Vorschlag prüfen und bearbeiten",
-        "requiredHint": "Erforderlich: {{fields}}",
-        "bodyHint": "Beschreiben Sie die Anweisungen, die der Agent bei der Verwendung dieses Skills befolgen soll. Verwenden Sie Markdown-Überschriften, Listen und Codeblöcke."
+        "bodyHint": "Beschreiben Sie die Anweisungen, die der Agent bei der Verwendung dieses Skills befolgen soll. Verwenden Sie Markdown-Überschriften, Listen und Codeblöcke.",
+        "uploading": "Wird hochgeladen: {{percent}} %",
+        "creating": "Wird erstellt…",
+        "closeWhileSaving": "Der Skill wird gespeichert. Sie können dies schließen, sobald es fertig ist.",
+        "discardTitle": "Änderungen verwerfen?",
+        "discardBody": "Ihre Änderungen an diesem Skill sind nicht gespeichert. Wenn Sie ihn jetzt schließen, gehen sie verloren.",
+        "keepEditing": "Weiter bearbeiten"
       },
       "tabs": {
         "content": "Inhalt",
         "metadata": "Metadaten",
         "resources": "Ressourcen",
         "versions": "Versionen",
-        "command": "Befehl"
+        "command": "Befehl",
+        "resourcesCount": "Ressourcen ({{count}})"
       },
       "form": {
         "name": "Name",
@@ -6339,7 +6359,10 @@
         "replacedBy": "Ersetzt durch",
         "noReplacement": "Kein Ersatz",
         "typeNameToConfirm": "Geben Sie zur Bestätigung „{{name}}“ ein",
-        "replacedBy_withName": "Ersetzt durch {{name}}"
+        "replacedBy_withName": "Ersetzt durch {{name}}",
+        "nameTooLong": "Ein Name darf höchstens {{max}} Zeichen lang sein.",
+        "nameReserved": "{{name}} ist der Name eines integrierten Skills. Wählen Sie einen anderen Namen.",
+        "nameTaken": "Es gibt bereits einen Skill namens {{name}}. Wählen Sie einen anderen Namen."
       },
       "dangerZone": {
         "title": "Kritische Aktionen",
@@ -6357,7 +6380,32 @@
         "empty": "Noch keine Ressourcen enthalten.",
         "addNew": "Ressource hinzufügen",
         "path": "Pfad",
-        "content": "Inhalt"
+        "content": "Inhalt",
+        "download": "{{path}} herunterladen",
+        "remove": "{{path}} entfernen",
+        "downloadError": "Die Datei konnte nicht heruntergeladen werden",
+        "replaceTitle": "{{path}} ersetzen?",
+        "replaceBody": "{{path}} ist bereits vorhanden. Wenn Sie diesen Text hinzufügen, wird die vorhandene Datei ersetzt.",
+        "stagedHint": "Diese Dateien werden mit dem Skill gespeichert, wenn Sie ihn erstellen.",
+        "addText": "Textdatei hinzufügen",
+        "refused": "Diese Art von Datei kann einem Skill nicht hinzugefügt werden.",
+        "pathAbsolute": "{{path}}: Ein Pfad darf nicht mit / beginnen.",
+        "pathBackslash": "{{path}}: Verwenden Sie im Pfad Schrägstriche (/).",
+        "pathTraversal": "{{path}}: Ein Pfad darf keine leeren Teile und keine Teile . oder .. enthalten.",
+        "pathReserved": "SKILL.md ist die eigene Datei des Skills. Verwenden Sie einen anderen Namen.",
+        "fileTooLarge": "{{path}} ist größer als 25 MB.",
+        "totalTooLarge": "Die Dateien eines Skills und SKILL.md dürfen zusammen höchstens 50 MB groß sein.",
+        "tooManyFiles": "Ein Skill kann höchstens {{max}} Dateien haben.",
+        "replaceStagedBody": "{{path}} ist bereits in der Liste. Wenn Sie diese Datei hinzufügen, wird sie ersetzt.",
+        "pathTooLong": "{{path}}: Ein Pfad darf höchstens 255 Zeichen lang sein.",
+        "pathHiddenChars": "{{path}}: Ein Pfad darf keine Steuer- oder unsichtbaren Zeichen enthalten.",
+        "pathTooDeep": "{{path}}: Ein Pfad darf höchstens 32 Ordner tief sein.",
+        "pathAlias": "{{path}} und {{other}} unterscheiden sich nur in Groß-/Kleinschreibung oder Unicode-Form, daher kann ein Skill nicht beide enthalten.",
+        "view": "{{path}} anzeigen",
+        "previewCut": "Die ersten 200 KB werden angezeigt. Laden Sie die Datei herunter, um alles zu sehen.",
+        "previewError": "Die Datei konnte nicht geöffnet werden",
+        "removeTitle": "{{path}} löschen?",
+        "removeBody": "Dadurch wird {{path}} aus dem Skill entfernt. Frühere Versionen im Verlauf des Skills behalten die Datei."
       },
       "versions": {
         "empty": "Noch kein Versionsverlauf.",
@@ -6365,7 +6413,11 @@
         "updatedBy": "Aktualisiert von {{who}}",
         "rollback": "Zurücksetzen",
         "rollbackTitle": "Auf Version {{version}} zurücksetzen?",
-        "rollbackBody": "Dadurch wird eine neue Version mit dem Inhalt von Version {{version}} erstellt. Der Versionsverlauf bleibt erhalten."
+        "rollbackBody": "Dadurch wird eine neue Version mit den Anweisungen und Dateien von v{{version}} erstellt. Dateien, die nach v{{version}} hinzugefügt wurden, werden aus dem Skill entfernt, bleiben aber im Versionsverlauf erhalten.",
+        "view": "Anzeigen",
+        "viewLabel": "v{{version}} anzeigen",
+        "viewTitle": "Anweisungen in v{{version}}",
+        "viewError": "Diese Version konnte nicht geladen werden"
       },
       "import": {
         "title": "Skill importieren",
@@ -6384,11 +6436,12 @@
         "source": "Quelle: {{source}}",
         "resourceCount_one": "{{count}} Ressource",
         "resourceCount_other": "{{count}} Ressourcen",
-        "skippedBinary_one": "{{count}} Binärdatei wurde übersprungen (noch nicht unterstützt)",
-        "skippedBinary_other": "{{count}} Binärdateien wurden übersprungen (noch nicht unterstützt)",
         "nameHint": "Kleinbuchstaben im Kebab-Case. Ändern Sie den Namen, wenn der ursprüngliche Name bereits von einem integrierten Skill verwendet wird (z. B. pptx).",
         "nameInvalid": "Der Name darf nur Kleinbuchstaben, Zahlen und einzelne Bindestriche enthalten.",
-        "originalName": "Ursprünglicher Name: {{name}}"
+        "originalName": "Ursprünglicher Name: {{name}}",
+        "skippedBinary_one": "{{count}} Datei wurde nicht importiert. Siehe die Warnungen.",
+        "skippedBinary_other": "{{count}} Dateien wurden nicht importiert. Siehe die Warnungen.",
+        "filesLabel": "Dateien im Paket"
       },
       "candidates": {
         "title": "Ausstehende Skill-Vorschläge",

@@ -230,7 +230,9 @@
       "imageUntrusted": "此智能体的沙箱镜像未使用本服务器信任的密钥签名，因此未启动任何内容。请联系管理员。",
       "outOfMemory": "此任务内存不足，已停止。请尝试较小的任务，或向管理员询问编码引擎的内存。",
       "outOfMemoryLimit": "此任务内存不足（上限 {{limit}}），已停止。请尝试较小的任务，或向管理员询问编码引擎的内存。",
-      "engineNotSetUp": "编程引擎尚未设置。你的管理员可以在 AI 设置中完成设置。"
+      "engineNotSetUp": "编程引擎尚未设置。你的管理员可以在 AI 设置中完成设置。",
+      "aiModeAgentsOff": "此工作区的 AI 模式已关闭智能体。请改为在助手中提问，或请管理员选择允许智能体的模式。",
+      "aiModePlacementRefused": "此工作区的私有 AI 模式不允许所选模型，因此没有向它发送任何内容。请选择在此网络中运行的模型，或联系管理员。"
     },
     "toolFailure": {
       "unavailable": "无法连接 {{tool}}。",
@@ -258,7 +260,14 @@
       "deadlineExceeded": "此运行耗时过长，已被停止。请重新发送你的消息再试一次。",
       "budgetExhausted": "此回复已停止，因为已达到其支出上限。请让管理员提高上限，或每次少问一些。",
       "budgetInsufficient": "此回复已停止，因为其支出上限剩余不足以完成下一步。请让管理员提高上限，或每次少问一些。",
-      "approvalExpired": "此任务一直在等待一项无人及时给出的批准，因此未执行该操作。请重新发送你的消息再试一次。"
+      "approvalExpired": "此任务一直在等待一项无人及时给出的批准，因此未执行该操作。请重新发送你的消息再试一次。",
+      "modelTimeout": "AI 模型开始回答的时间过长。请重试，或提一个更简短的问题。",
+      "modelTimeoutCpu": "本地 AI 模型开始回答的时间过长。请重试或提一个更简短的问题。如果问题持续出现，请向你的管理员咨询 GPU 部署。",
+      "answerCutOff": "AI 模型在回答中途停止了响应，因此这个回答不完整。请重试，或提一个更简短的问题。",
+      "answerCutOffCpu": "本地 AI 模型在回答中途停止了响应，因此这个回答不完整。请重试或提一个更简短的问题。如果问题持续出现，请向你的管理员咨询 GPU 部署。",
+      "modelBusy": "AI 模型正忙于回答其他问题，未能及时处理这个问题。请一分钟后重试。",
+      "modelBusyCpu": "本地 AI 模型正忙于回答其他问题，未能及时处理这个问题。请一分钟后重试。如果经常出现，请向你的管理员咨询 GPU 部署。",
+      "modelUnreachable": "PipesHub 无法连接到 AI 模型。请一分钟后重试；如果问题持续出现，请让你的管理员检查模型服务器是否在运行。"
     },
     "providerWait": "正在等待 AI 模型（繁忙或请求过多），{{seconds}} 秒后重试…",
     "providerWaitNow": "正在等待 AI 模型（繁忙或请求过多），正在重试…",
@@ -455,7 +464,7 @@
     },
     "stepAiMode": {
       "title": "AI 调用应在哪里运行？",
-      "intro": "除非此部署指定了私有模式或你切换到私有模式，否则将继续使用云端模型。你可以稍后在 设置 → AI 模型 中更改。"
+      "intro": "除非此部署指定了私有模式或你切换到私有模式，否则将继续使用云端模型。CPU 模式用于评估；生产环境请使用 GPU 模式。你可以稍后在 设置 → AI 模型 中更改。"
     }
   },
   "nav": {
@@ -1847,6 +1856,8 @@
       "medium": "中",
       "high": "高",
       "max": "最高",
+      "off": "关闭",
+      "localHint": "在自托管模型上，思考会让回答变慢，在 CPU 上尤其明显。",
       "effortLabel": "强度",
       "faster": "更快",
       "smarter": "更聪明",
@@ -3457,15 +3468,15 @@
           },
           "cpu": {
             "name": "私有 · CPU",
-            "description": "适用于没有 GPU 的服务器。"
+            "description": "用于在没有 GPU 的服务器上进行评估和概念验证。回答较慢，能同时提问的人也较少；生产环境请使用 GPU 模式。"
           },
           "gpu_small": {
             "name": "私有 · 小型 GPU",
-            "description": "适用于一块小型 GPU。"
+            "description": "适用于一块小型 GPU。推荐用于生产环境。"
           },
           "gpu_large": {
             "name": "私有 · 大型 GPU",
-            "description": "适用于一块或多块大型 GPU。"
+            "description": "适用于一块或多块大型 GPU。推荐用于用户较多的生产环境。"
           },
           "unrecognised": "无法识别的模式（{{mode}}）"
         },
@@ -5744,21 +5755,30 @@
         "candidateGone": "该候选技能已审核过",
         "conflict": "此技能已在其他位置被更改",
         "conflictDescription": "请重新加载最新版本，然后再次应用您的编辑。",
-        "conflictReload": "重新加载"
+        "conflictReload": "重新加载",
+        "fileRefused": "无法添加 {{path}}，因此未创建技能",
+        "resourceReplaced": "已替换 {{path}}",
+        "resourceRemoved": "已移除 {{path}}"
       },
       "builtinReadOnly": "这是内置技能，无法编辑。",
       "editorPanel": {
         "createTitle": "新建技能",
         "reviewTitle": "审核并编辑候选技能",
-        "requiredHint": "必填：{{fields}}",
-        "bodyHint": "编写智能体使用此技能时要遵循的指令。可使用 Markdown 标题、列表和代码块。"
+        "bodyHint": "编写智能体使用此技能时要遵循的指令。可使用 Markdown 标题、列表和代码块。",
+        "uploading": "正在上传 {{percent}}%",
+        "creating": "正在创建…",
+        "closeWhileSaving": "正在保存技能，完成后即可关闭。",
+        "discardTitle": "放弃更改？",
+        "discardBody": "你对此技能的更改尚未保存。现在关闭，这些更改将会丢失。",
+        "keepEditing": "继续编辑"
       },
       "tabs": {
         "content": "内容",
         "metadata": "元数据",
         "resources": "资源",
         "versions": "版本",
-        "command": "命令"
+        "command": "命令",
+        "resourcesCount": "资源（{{count}}）"
       },
       "form": {
         "name": "名称",
@@ -5780,7 +5800,10 @@
         "replacedBy": "替代技能",
         "noReplacement": "无替代",
         "typeNameToConfirm": "输入“{{name}}”以确认",
-        "replacedBy_withName": "由 {{name}} 替代"
+        "replacedBy_withName": "由 {{name}} 替代",
+        "nameTooLong": "名称最多 {{max}} 个字符。",
+        "nameReserved": "{{name}} 是内置技能的名称。请换一个名称。",
+        "nameTaken": "已有名为 {{name}} 的技能。请换一个名称。"
       },
       "dangerZone": {
         "title": "危险操作区",
@@ -5798,7 +5821,32 @@
         "empty": "暂无捆绑资源。",
         "addNew": "添加资源",
         "path": "路径",
-        "content": "内容"
+        "content": "内容",
+        "download": "下载 {{path}}",
+        "remove": "移除 {{path}}",
+        "downloadError": "无法下载该文件",
+        "replaceTitle": "替换 {{path}}？",
+        "replaceBody": "{{path}} 已存在。添加此文本会替换现有文件。",
+        "stagedHint": "创建技能时，这些文件会随技能一起保存。",
+        "addText": "添加文本文件",
+        "refused": "此类文件无法添加到技能中。",
+        "pathAbsolute": "{{path}}：路径不能以 / 开头。",
+        "pathBackslash": "{{path}}：路径中请使用正斜杠（/）。",
+        "pathTraversal": "{{path}}：路径不能包含空的部分、. 或 ..。",
+        "pathReserved": "SKILL.md 是技能自身的文件，请使用其他名称。",
+        "fileTooLarge": "{{path}} 超过 25 MB。",
+        "totalTooLarge": "技能的文件和 SKILL.md 合计最多 50 MB。",
+        "tooManyFiles": "一个技能最多可包含 {{max}} 个文件。",
+        "replaceStagedBody": "{{path}} 已在列表中。添加此文件将替换它。",
+        "pathTooLong": "{{path}}：路径最多 255 个字符。",
+        "pathHiddenChars": "{{path}}：路径不能包含控制字符或不可见字符。",
+        "pathTooDeep": "{{path}}：路径最多 32 层文件夹。",
+        "pathAlias": "{{path}} 和 {{other}} 仅大小写或 Unicode 形式不同，一个技能不能同时包含两者。",
+        "view": "查看 {{path}}",
+        "previewCut": "仅显示前 200 KB。下载文件可查看全部内容。",
+        "previewError": "无法打开文件",
+        "removeTitle": "删除 {{path}}？",
+        "removeBody": "这会从技能中移除 {{path}}。技能历史中的早期版本仍保留该文件。"
       },
       "versions": {
         "empty": "暂无版本历史。",
@@ -5806,7 +5854,11 @@
         "updatedBy": "由 {{who}} 更新",
         "rollback": "回滚",
         "rollbackTitle": "回滚至 v{{version}}？",
-        "rollbackBody": "这将以 v{{version}} 的内容创建一个新版本。版本历史将保留。"
+        "rollbackBody": "这会用 v{{version}} 的说明和文件创建一个新版本。v{{version}} 之后添加的文件会从技能中移除，但仍保留在版本历史中。",
+        "view": "查看",
+        "viewLabel": "查看 v{{version}}",
+        "viewTitle": "v{{version}} 的说明",
+        "viewError": "无法加载此版本"
       },
       "import": {
         "title": "导入技能",
@@ -5827,7 +5879,8 @@
         "nameInvalid": "名称只能包含小写字母、数字和单个连字符。",
         "originalName": "原始名称：{{name}}",
         "resourceCount_other": "{{count}} 个资源",
-        "skippedBinary_other": "已跳过 {{count}} 个二进制文件（暂不支持）"
+        "skippedBinary_other": "有 {{count}} 个文件未导入。请查看警告。",
+        "filesLabel": "包中的文件"
       },
       "candidates": {
         "title": "待审核的候选技能",

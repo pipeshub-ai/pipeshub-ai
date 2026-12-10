@@ -47,7 +47,10 @@ async def _assistant_query_dict(**body: Any) -> dict[str, Any]:  # noqa: ANN401
     async def _fake_run_chat_stream(*_args: Any, **_kwargs: Any):  # noqa: ANN401, ANN202
         yield "event: complete\ndata: {}\n\n"
 
-    with patch(
+    from tests.support.ai_mode_config import cloud_mode
+
+    # The route reads the org's AI mode before it builds the model; these tests are about the turn dict, so cloud.
+    with cloud_mode(), patch(
         "app.api.routes.chatbot.get_llm_for_chat",
         new=AsyncMock(return_value=(MagicMock(), {"provider": "openai", "isMultimodal": False}, {})),
     ), patch("app.api.routes.chatbot.run_chat_stream", side_effect=_fake_run_chat_stream) as run:

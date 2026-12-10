@@ -196,7 +196,7 @@ describe('clicking a citation', () => {
         initialCitationId: 'c3',
       });
       expect(preview()?.citations?.map((c) => c.id)).toEqual(['c1', 'c3']);
-      expect(api.sent.find((r) => r.url.includes('/stream/'))?.config.params).toEqual({});
+      expect(api.sent.find((r) => r.url.includes('/stream/'))?.config.params).toEqual({ textLayer: 'true' }); // the viewer asks for the OCR text layer; the server sends the original when there is none
     });
 
     it('asks for a PDF conversion of a slide deck', async () => {

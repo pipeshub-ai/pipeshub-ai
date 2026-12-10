@@ -21,7 +21,7 @@ import { MongoSemanticSearchRepository } from '../../src/libs/repositories/seman
 import { PgSemanticSearchRepository } from '../../src/libs/repositories/semantic-search/pg';
 import type { ConversationRepository, NewMessage, SessionListQuery } from '../../src/libs/repositories/conversation';
 import type { SemanticSearchRepository } from '../../src/libs/repositories/semantic-search';
-import { HEX24, OrgLedger, PG_BINS, PgStack, haveStack, newId, scoped, startPgStack } from './pg-store-harness';
+import { HEX24, OrgLedger, PG_BINS, PgStack, haveStack, inOrg, newId, scoped, startPgStack } from './pg-store-harness';
 
 interface Repos {
   conv: ConversationRepository;
@@ -243,8 +243,9 @@ async function script(r: Repos, step: <T>(label: string, p: Promise<T>) => Promi
   await step('read the copy', conv.listMessages(forkId, { orgId: ORG }));
   await step('softDelete the copy', conv.softDelete(forkId, actor(ALICE)));
 
-  await step('set project link', conv.setProjectLink(CHAT, s1._id, { projectId: PROJECT2, projectVisibility: 'private' }));
-  await step('set project visibility', conv.setProjectVisibility(CHAT, s1._id, 'project'));
+  // These act for the org the request runs as.
+  await step('set project link', inOrg(ORG, () => conv.setProjectLink(CHAT, s1._id, { projectId: PROJECT2, projectVisibility: 'private' })));
+  await step('set project visibility', inOrg(ORG, () => conv.setProjectVisibility(CHAT, s1._id, 'project')));
   await step('unlink from another project', conv.unlinkFromProject(ORG, s1._id, PROJECT));
   await step('unlink project', conv.unlinkProject(PROJECT));
   await step('after unlink', conv.listSessions(q({ projectFilter: { kind: 'unassigned' } })));

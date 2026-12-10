@@ -25,6 +25,7 @@ from app.agents.actions.storage_search.storage_search import (
     _validate_command,
     is_local_storage,
 )
+from app.agents.chat_modes.private_mode import side_call_allowed, side_call_label
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import config_node_constants
@@ -1402,15 +1403,17 @@ async def _run_pattern_match_with_llm_grep(
         "small_store": searcher is not None and await _is_small_store(searcher, org_id, user_id, logger_instance),
     }
     llm_grep_cmds: list[str] | None = list(commands) if commands else None
-    if llm is not None and not commands:
+    # A Private mode that keeps side calls off builds the commands from the query alone (below).
+    if llm is not None and not commands and side_call_allowed("grep"):
         cache_key = (org_id, query.strip(), (user_query or "").strip())
         llm_grep_cmds = _grep_commands_cache.get(cache_key)
         if llm_grep_cmds is None:
-            llm_grep_cmds = await generate_grep_command_via_llm(
-                query=query, llm=await _grep_generation_llm(config_service, org_id, llm),
-                logger_instance=logger_instance, user_query=user_query,
-                on_llm_usage=on_llm_usage,
-            )
+            with side_call_label("grep"):
+                llm_grep_cmds = await generate_grep_command_via_llm(
+                    query=query, llm=await _grep_generation_llm(config_service, org_id, llm),
+                    logger_instance=logger_instance, user_query=user_query,
+                    on_llm_usage=on_llm_usage,
+                )
             if llm_grep_cmds:
                 _grep_commands_cache[cache_key] = llm_grep_cmds
 

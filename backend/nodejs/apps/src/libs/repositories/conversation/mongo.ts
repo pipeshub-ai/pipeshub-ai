@@ -19,6 +19,7 @@ import { CONVERSATION_STATUS } from '../../../modules/enterprise_search/constant
 import { ConflictError, NotFoundError } from '../errors';
 import { InternalServerError } from '../../errors/http.errors';
 import { Logger } from '../../services/logger.service';
+import { currentOrgContext } from '../../context/orgContext';
 import { toPlain } from '../plain';
 import { sessionOf } from '../mongo';
 import { withoutLabelFields } from '../../../modules/enterprise_search/services/conversation/privacy/label';
@@ -102,6 +103,9 @@ const logger = new Logger({ service: 'conversation-repository' });
 const oid = (id: string): mongoose.Types.ObjectId =>
   new mongoose.Types.ObjectId(id);
 const oids = (ids: string[]): mongoose.Types.ObjectId[] => ids.map(oid);
+/** The ambient org, as PostgreSQL's unit of work takes it: throws when none or a system context is bound. */
+const ambientOrg = (): mongoose.Types.ObjectId =>
+  oid(currentOrgContext().orgId as string);
 const opts = (tx?: Tx): { session: mongoose.ClientSession } | undefined => {
   const session = sessionOf(tx);
   return session ? { session } : undefined;
@@ -1791,7 +1795,7 @@ export class MongoConversationRepository implements ConversationRepository {
         }
       : { $unset: { projectId: '', projectVisibility: '' } };
     const updated = await ChatSession.findOneAndUpdate(
-      { _id: id, ...scopeFilter(scope) },
+      { _id: id, orgId: ambientOrg(), ...scopeFilter(scope) },
       update,
       { returnDocument: 'after' },
     );
@@ -1804,7 +1808,7 @@ export class MongoConversationRepository implements ConversationRepository {
     visibility: 'private' | 'project',
   ): Promise<ChatSessionDto | null> {
     const updated = await ChatSession.findOneAndUpdate(
-      { _id: id, ...scopeFilter(scope) },
+      { _id: id, orgId: ambientOrg(), ...scopeFilter(scope) },
       { $set: { projectVisibility: visibility } },
       { returnDocument: 'after' },
     );

@@ -310,6 +310,6 @@ class TestPackVersions:
         versions = {name: version for name, (version, _) in _digests().items()}
         assert versions["pdf"] == "1.4.1"
         assert versions["office-utils"] == "1.1.1"
-        assert versions["docx"] == "1.2.0"
-        assert versions["pptx"] == "1.3.0"
+        assert versions["docx"] == "1.2.1"
+        assert versions["pptx"] == "1.3.1"
         assert versions["file-conversion"] == "1.2.0"

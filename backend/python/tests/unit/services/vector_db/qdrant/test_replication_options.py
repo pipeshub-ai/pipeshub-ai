@@ -220,20 +220,11 @@ async def test_prepare_points_keeps_waiting_for_a_cancelled_build_so_the_caller_
     monkeypatch.setattr("app.services.vector_db.qdrant.qdrant.QdrantUtils.vector_points_to_grpc", staticmethod(slow_build))
     task = asyncio.create_task(svc.prepare_points([_point()]))
     await asyncio.get_running_loop().run_in_executor(None, started.wait, 5)
-    drained = asyncio.Event()
-    shields: list[int] = []
-    real_shield = asyncio.shield
-
-    def spy(awaitable: object) -> object:
-        shields.append(1)
-        drained.set()  # installed after the first wait began, so the first call here is the drain after the cancellation
-        return real_shield(awaitable)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(asyncio, "shield", spy)
-    task.cancel()
-    await asyncio.wait_for(drained.wait(), 5)
-    await asyncio.sleep(0)  # let the task enter that wait
-    assert not task.done(), "the cancelled call returned while its build was still running"
+    for _ in range(2):  # a second cancellation, while the first one's wait for the build runs, must not end that wait either
+        task.cancel()
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert not task.done(), "the cancelled call returned while its build was still running"
     finish.set()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, 5)

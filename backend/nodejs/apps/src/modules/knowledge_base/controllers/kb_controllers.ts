@@ -2142,9 +2142,10 @@ export const getRecordBuffer =
     try {
       const { recordId } = req.params as { recordId: string };
       const { userId, orgId } = req.user || {};
-      const { convertTo, version } = req.query as {
+      const { convertTo, version, textLayer } = req.query as {
         convertTo: string;
         version?: string;
+        textLayer?: string;
       };
       if (!userId || !orgId) {
         throw new BadRequestError('User authentication is required');
@@ -2157,6 +2158,9 @@ export const getRecordBuffer =
       if (version !== undefined) {
         // Already validated as `^\d+$` by getRecordByIdSchema.
         queryParams.append('version', version);
+      }
+      if (textLayer === 'true') {
+        queryParams.append('textLayer', 'true');
       }
       const forwarded: Record<string, string> = {
         Authorization: req.headers.authorization as string,

@@ -1,6 +1,7 @@
 import asyncio
 import contextvars
 import dataclasses
+import functools
 import logging
 import math
 import os
@@ -16,7 +17,7 @@ from collections.abc import (
 )
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any, Final
 
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
@@ -24,9 +25,10 @@ from langchain_core.language_models.chat_models import BaseChatModel
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.ai_models import (
-    DEFAULT_EMBEDDING_MODEL,
     LOCAL_QUERY_EMBEDDING_DEADLINE_SECONDS,
     QUERY_EMBEDDING_ATTEMPT_TIMEOUT_SECONDS,
+    embedder_in_use,
+    fallback_embedding_model,
 )
 
 # from langchain_cohere import CohereEmbeddings
@@ -146,6 +148,7 @@ from app.services.vector_db.const.const import (
     RECORD_GROUP_IDS_FIELD,
     ROOT_RECORD_GROUP_IDS_FIELD,
 )
+from app.services.vector_db.embedder_fingerprint import EmbedderMismatchError
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import (
     FusionMethod,
@@ -185,7 +188,7 @@ from app.utils.llm import (
     require_embeddings_placement,
 )
 from app.utils.query_instruction import instruct_query
-from app.utils.stage_timer import span, spanned
+from app.utils.stage_timer import nested_spans, span, spanned
 from app.utils.user_lookup import get_caller_user
 from harness_core.knowledge.publications import (
     Publication,
@@ -197,6 +200,10 @@ from harness_core.knowledge.publications import (
 _user_cache: dict[tuple[str, str], tuple] = {}  # {(user_id, org_id): (user_data, timestamp)}
 USER_CACHE_TTL = 300  # 5 minutes
 MAX_USER_CACHE_SIZE = 1000  # Max number of users to keep in cache
+
+
+if TYPE_CHECKING:
+    from app.modules.retrieval.context.evidence import EvidencePlan
 
 
 @dataclass(frozen=True)
@@ -346,6 +353,7 @@ _OVERFETCH_MAX_MULTIPLIER = 3.0
 # bounds one leg; the product is bounded by the retry cap. The record cut's
 # deeper fusion (`record_cut.py`) stays under it as well.
 _OVERFETCH_ABSOLUTE_CAP = 300
+_OVERFETCH_MAX_MULTIPLIER_INT = int(_OVERFETCH_MAX_MULTIPLIER)
 
 # How long a search scope that the container filter could not fill keeps going
 # straight to the record-id filter. Matches the accessible-records cache TTL, so
@@ -456,6 +464,8 @@ class _QueryPlan:
 
     dense: list | None = None
     sparse: list | None = None
+    # The model that produced ``dense``: a settings refresh during the embed may already have replaced the cached one.
+    embedding_model: str | None = None
     collections: list[str] | None = None
     access_notices: list[dict[str, str]] = field(default_factory=list)  # codes for the viewer; the client words them
     access_apps: list[dict[str, Any]] = field(default_factory=list)  # the connectors those codes came from, for the empty-result variant
@@ -482,6 +492,9 @@ class _QueryPlan:
     served_exact: bool = False
     #: An edition's narrowing of the vector filter could not be built in full, so the search ran without it (the access check still decided every hit).
     narrowing_incomplete: bool = False
+    # Under an evidence plan the record-id searches fetch past the page and cut it after the access check, so the
+    # page holds that many readable passages however many denied ones ranked above them.
+    fill_after_check: bool = False
 
     def incomplete_notice(self) -> str | None:
         if self.failed_collections:
@@ -527,6 +540,10 @@ SEARCH_TIMED_OUT_MESSAGE = (
 SEARCH_INDEX_UNREACHABLE_MESSAGE = (
     "We couldn't reach the search index just now, so no results are shown. "
     "Please try again in a minute."
+)
+EMBEDDER_MISMATCH_MESSAGE = (
+    "Search can't run because the knowledge base was indexed with a different embedding model than the one now "
+    "configured. An admin can switch back to that model, or reindex."
 )
 _SEARCH_INDEX_FAILURE_MESSAGES = {
     SearchFailureKind.TIMEOUT: SEARCH_INDEX_TIMEOUT_MESSAGE,
@@ -591,6 +608,11 @@ def _record_cut_for(scope_virtual_ids: list[str] | None) -> RecordCut | None:
     if all(vid == first for vid in scope_virtual_ids):
         return None
     return record_cut
+
+
+def _record_id_fetch(limit: int, plan: "_QueryPlan") -> int:
+    """What a record-id search asks the vector store for: the page, or past it when the page is cut after the check."""
+    return min(limit * _OVERFETCH_MAX_MULTIPLIER_INT, max(limit, _OVERFETCH_ABSOLUTE_CAP)) if plan.fill_after_check else limit
 
 
 def _vary_sources(
@@ -761,6 +783,30 @@ def _naming_rate_limits() -> Iterator[None]:
         raise QueryEmbeddingRateLimitedError from exc
 
 
+
+# The search's spans an evidence plan reports, as the names its log fields take.
+_EVIDENCE_STAGES: Final = {"embed": "query_embed_ms", "vector": "first_stage_ms", "access": "permission_check_ms"}
+
+
+def _evidence_timed(search: Callable[..., Awaitable[dict[str, Any]]]) -> Callable[..., Awaitable[dict[str, Any]]]:
+    """For a search with an evidence plan, the time of its query embedding, vector search and permission checks on
+    the plan (``EvidencePlan.timings_ms``), which ``evidence.selected`` logs. Any other search runs as before."""
+
+    @functools.wraps(search)
+    async def timed(self: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
+        if not kwargs.get("evidence_for"):
+            return await search(self, *args, **kwargs)
+        with nested_spans() as spans:
+            result = await search(self, *args, **kwargs)
+        plan = result.get("evidencePlan") if isinstance(result, dict) else None
+        if plan is not None:
+            plan.timings_ms.update(
+                {field: round(sum(spans.get(name, ()))) for name, field in _EVIDENCE_STAGES.items()}
+            )
+        return result
+
+    return timed
+
 class RetrievalService:
     # Local models may load or download on first use, so their queries get no deadline.
     # A class default, so an instance built without __init__ (as some tests do) has it too.
@@ -770,6 +816,7 @@ class RetrievalService:
     _cached_rate_secret_bound = False
     _shadow = None
     _planner = None
+    _ai_mode_resolver = None
 
     def __init__(
         self,
@@ -869,6 +916,24 @@ class RetrievalService:
             self._shadow.submit(org_id, user_key or "", returned_vids, set(accessible), run_scoped, check, served=_served(plan, scope_connector_ids))
         except Exception as exc:  # the shadow must never cost a search
             self.logger.warning("acl shadow comparison not started: %s", type(exc).__name__)
+
+    async def evidence_plan(self, org_id: str, query: str) -> "EvidencePlan | None":
+        """How the chat path should rerank and cut this query's results; None (today's behaviour) outside a Private
+        mode. Raises what chat raises when the org's mode cannot be read: nothing is sent while it is unknown."""
+        from app.ai_mode.probe import CapsBudgetProbe
+        from app.modules.reranker.factory import reranker_for_class
+        from app.modules.retrieval.evidence_plan import evidence_plan_for
+
+        if self._ai_mode_resolver is None:
+            from app.ai_mode.runtime import shared_resolver
+
+            # The process's one resolver: it holds each org's last mode and listens for changes.
+            self._ai_mode_resolver = shared_resolver(self.config_service)
+        resolved = await self._ai_mode_resolver.resolve_for_chat(org_id)
+        return await evidence_plan_for(
+            resolved, query, reranker_for=lambda cls: reranker_for_class(cls, self.config_service),
+            probe=CapsBudgetProbe(self.config_service),
+        )
 
     @property
     def _result_merger(self) -> ResultMerger:
@@ -1013,31 +1078,28 @@ class RetrievalService:
                 config_node_constants.AI_MODELS.value,
                 use_cache=use_cache
             )
-            embedding_configs = (ai_models or {}).get("embedding") or []
-            if embedding_configs:
-                # The model that embeds: the default one, else the first, as
-                # get_embedding_model_instance picks it.
-                config = next(
-                    (c for c in embedding_configs if c.get("isDefault", False)),
-                    embedding_configs[0],
-                )
-                model = (config.get("configuration") or {}).get("model")
-                if model:
-                    return model
-
-            # Return default model if no embedding config found
-            return DEFAULT_EMBEDDING_MODEL
+            # The default entry, else the first, as get_embedding_model_instance picks it; none saved: the default model.
+            return embedder_in_use(ai_models)[1]
         except Exception as e:
             self.logger.error(f"Error getting current embedding model name: {str(e)}")
-            return DEFAULT_EMBEDDING_MODEL
+            return fallback_embedding_model()
+
+    def _query_embedding_model(self, dense: Embeddings | None = None) -> str | None:
+        """The model this search's query vectors come from: the given instance, else the one built just before."""
+        if dense is None:
+            dense = getattr(self, "_cached_dense_embeddings", None)
+        if dense is None:
+            return None
+        # Named as the write path names it: an embedder that names no model matches no collection of a known model.
+        return self.get_embedding_model_name(dense) or "unknown"
 
     def get_embedding_model_name(self, dense_embeddings: Embeddings) -> str | None:
-        if hasattr(dense_embeddings, "model_name"):
-            return dense_embeddings.model_name
-        elif hasattr(dense_embeddings, "model"):
-            return dense_embeddings.model
-        else:
-            return None
+        # Bedrock's embeddings name their model in ``model_id`` only.
+        return (
+            getattr(dense_embeddings, "model_name", None)
+            or getattr(dense_embeddings, "model", None)
+            or getattr(dense_embeddings, "model_id", None)
+        )
 
     @staticmethod
     def to_qdrant_sparse(sparse: Any) -> Any:
@@ -1547,6 +1609,7 @@ class RetrievalService:
         return kept
 
     @search_trace.traced_call
+    @_evidence_timed
     async def search_with_filters(
         self,
         queries: list[str],
@@ -1561,6 +1624,7 @@ class RetrievalService:
         people_self_user_id: str | None = None,
         scope_flights: ScopeFlights | None = None,
         code_vector_scope: str | None = None,
+        evidence_for: str | None = None,
     ) -> dict[str, Any]:
         """Perform semantic search on records the given user may access (graph permission checks).
 
@@ -1575,6 +1639,10 @@ class RetrievalService:
         search, so only its record-summary point can match (every other record is searched as before).
         ``"units"`` or None changes nothing. It only narrows: access is decided as it always was.
 
+        ``evidence_for``: the question the results will be evidence for (the chat path). In a Private mode the
+        search then returns the first stage's readable passages and, under ``evidencePlan``, how the context
+        builder is to rerank and cut them; elsewhere it changes nothing.
+
         An edition's narrowing whose ids do not fit one query (``VectorNarrowing.chunks``) makes this run the search once per chunk, inside one deadline
         (``NARROWING_REQUEST_SECONDS``), and merge the answers; each chunk is a full search under the same permission filter."""
         started = time.monotonic()
@@ -1582,7 +1650,9 @@ class RetrievalService:
         args = (queries, user_id, org_id, filter_groups, limit, virtual_record_ids_from_tool)
         opts = {"knowledge_search": knowledge_search, "time_range": time_range, "caller_user_id": caller_user_id,
                 "people_self_user_id": people_self_user_id, "scope_flights": scope_flights,
-                "code_vector_scope": code_vector_scope}
+                "code_vector_scope": code_vector_scope,
+                # Only when set, so a search without it makes the calls it always made.
+                **({"evidence_for": evidence_for} if evidence_for else {})}
         deadline = started + _NARROWING_REQUEST_SECONDS
         # The first chunk runs inside the same deadline as the others, but only once the narrowing is known to be chunked (the sink says so):
         # a search without chunks keeps its own timing.
@@ -1622,6 +1692,10 @@ class RetrievalService:
             except asyncio.TimeoutError:
                 cut = True                              # one slow chunk is bounded by what is left of the deadline
                 break
+        # The first stage's depth, as each run widened its own limit to it: the reranker is to see every readable passage found.
+        evidence = next((a["evidencePlan"] for a in answers if a.get("evidencePlan") is not None), None)
+        if evidence is not None:
+            size = max(size, evidence.search_limit)
         merged = merge_chunk_responses(answers, size, incomplete=cut)
         candidates = candidate_virtual_ids(answers, _NARROWING_FUSE_CANDIDATES)
         # Only a record-level narrowing can be fused by the records the chunks found; any other key would lose its own condition. Alternatives are fused too:
@@ -1661,6 +1735,7 @@ class RetrievalService:
         people_self_user_id: str | None = None,
         scope_flights: ScopeFlights | None = None,
         code_vector_scope: str | None = None,
+        evidence_for: str | None = None,
         _narrowing: VectorNarrowing | None = None,
         _chunk_sink: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
@@ -1682,6 +1757,10 @@ class RetrievalService:
             # retrieved context and no visible error.
             if limit is None:
                 limit = DEFAULT_SEARCH_LIMIT
+            evidence_plan = await self.evidence_plan(org_id, evidence_for) if evidence_for else None
+            if evidence_plan is not None:
+                # The first stage is a count of readable passages: the permission filter below fills it.
+                limit = max(limit, evidence_plan.search_limit)
 
             filter_groups = filter_groups or {}
 
@@ -1718,6 +1797,7 @@ class RetrievalService:
             )
             memo_key = scope.memo_key
             plan = _QueryPlan()
+            plan.fill_after_check = evidence_plan is not None
             plan.access_apps = notice_apps
             plan.access_notices = access_status.notices(notice_apps)
             degraded_notice.note_access(plan.access_notices)
@@ -1898,7 +1978,7 @@ class RetrievalService:
                         )
             if not use_containers:
                 search_results = await self._execute_parallel_searches(
-                    queries, filter, limit, org_id, user_id, plan=plan, record_cut=record_cut
+                    queries, filter, _record_id_fetch(limit, plan), org_id, user_id, plan=plan, record_cut=record_cut
                 )
                 try:
                     enumerated = enumerated_map = accessible_virtual_id_to_record_id
@@ -1941,6 +2021,8 @@ class RetrievalService:
                         if not isinstance(result, dict)
                         or (result.get("metadata") or {}).get("virtualRecordId") not in denied
                     ]
+                    if plan.fill_after_check:
+                        search_results = search_results[:limit]
                 except Exception as exc:
                     log_failure(self.logger, "search.hit_check_failed", exc, include_error_text=False)
                     return self._create_empty_response(
@@ -2450,6 +2532,8 @@ class RetrievalService:
                     "message": "Query processed successfully. Relevant records retrieved.",
                     "virtual_to_record_map": virtual_to_record_map,
                 }
+                if evidence_plan is not None:
+                    response_data["evidencePlan"] = evidence_plan
                 if omitted_passages:
                     # recordId -> passages left out, so a caller can say how many
                     # each record matched in all.
@@ -2480,6 +2564,9 @@ class RetrievalService:
             return self._create_empty_response(
                 _SEARCH_INDEX_FAILURE_MESSAGES[exc.kind], Status.SEARCH_INDEX_UNAVAILABLE,
             )
+        except EmbedderMismatchError:
+            self.logger.error("search.embedder_mismatch", extra={"org_id": org_id})
+            return self._create_empty_response(EMBEDDER_MISMATCH_MESSAGE, Status.SEARCH_INDEX_UNAVAILABLE)
         except VectorDBEmptyError:
             self.logger.error("VectorDBEmptyError")
             return self._create_empty_response(
@@ -3095,7 +3182,7 @@ class RetrievalService:
             return _RecordIdSearch(empty_scope=True)
         id_filter, scope_virtual_ids = permission_filter
         results = await self._execute_parallel_searches(
-            queries, id_filter, limit, org_id, user_id, plan=plan,
+            queries, id_filter, _record_id_fetch(limit, plan), org_id, user_id, plan=plan,
             record_cut=_record_cut_for(scope_virtual_ids),
         )
         accessible = await self._keep_permitted_hits(
@@ -3108,6 +3195,8 @@ class RetrievalService:
             if not isinstance(result, dict)
             or (result.get("metadata") or {}).get("virtualRecordId") not in denied
         ]
+        if plan.fill_after_check:
+            results = results[:limit]
         return _RecordIdSearch(results=results, accessible=accessible)
 
     @staticmethod
@@ -3845,7 +3934,7 @@ class RetrievalService:
         return names or None
 
     async def _resolve_search_collections(
-        self, org_id: str, user_id: str | None = None
+        self, org_id: str, user_id: str | None = None, *, embedding_model: str | None = None
     ) -> list[str]:
         """Which collection(s) this org's search should fan out to.
 
@@ -3855,10 +3944,15 @@ class RetrievalService:
         nothing in. Falling back to a fabricated name would, under a strategy
         that resolves per org or per connector, name a collection belonging to
         nobody.
+
+        ``embedding_model`` is the model of the query vectors to search with; without it, the cached instance's.
         """
         connector_names = await self._accessible_connector_names(user_id, org_id)
         return await self.collection_registry.resolve_for_query(
-            QueryContext(org_id=org_id, accessible_connector_names=connector_names)
+            QueryContext(
+                org_id=org_id, accessible_connector_names=connector_names,
+                embedding_model=embedding_model or self._query_embedding_model(),
+            )
         )
 
     def _query_embed_bounds(self) -> tuple[float | None, float | None]:
@@ -3896,11 +3990,13 @@ class RetrievalService:
             return await self._run_searches(
                 queries, filter, limit, org_id, user_id,
                 dense_query_embeddings, sparse_query_embeddings, plan=plan, record_cut=record_cut,
+                embedding_model=plan.embedding_model,
             )
 
         dense_embeddings = await self.get_embedding_model_instance()
         if not dense_embeddings:
             raise ValueError("No dense embeddings found")
+        embedding_model = self._query_embedding_model(dense_embeddings)
         # Read before the next await, while it still describes the instance just returned.
         attempt_timeout, deadline = self._query_embed_bounds()
         # Read with it: the config the vectors below come from, the key they are cached under.
@@ -3949,10 +4045,12 @@ class RetrievalService:
         if plan is not None:
             plan.dense = dense_query_embeddings
             plan.sparse = sparse_query_embeddings
+            plan.embedding_model = embedding_model
 
         return await self._run_searches(
             queries, filter, limit, org_id, user_id,
             dense_query_embeddings, sparse_query_embeddings, plan=plan, record_cut=record_cut,
+            embedding_model=embedding_model,
         )
 
     async def _run_searches(
@@ -3967,6 +4065,7 @@ class RetrievalService:
         *,
         plan: "_QueryPlan | None" = None,
         record_cut: RecordCut | None = None,
+        embedding_model: str | None = None,
     ) -> list[dict[str, Any]]:
         """Everything downstream of embedding: build requests, fan out, dedupe.
 
@@ -4003,7 +4102,7 @@ class RetrievalService:
         if plan is not None and plan.collections is not None:
             collections = plan.collections
         else:
-            collections = await self._resolve_search_collections(org_id, user_id)
+            collections = await self._resolve_search_collections(org_id, user_id, embedding_model=embedding_model)
             if plan is not None:
                 plan.collections = collections
         search_trace.note_path(collections=collections)

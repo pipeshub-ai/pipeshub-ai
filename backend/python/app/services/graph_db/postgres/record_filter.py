@@ -1,5 +1,5 @@
 """The record-filter engine's reads (``app.modules.retrieval.record_filter``) on PostgreSQL: a people clause's candidate
-pages over the partial entity-relation indexes graph_0039 builds, the clause's predicate on given records, and the
+pages over the partial entity-relation indexes graph_0041 builds, the clause's predicate on given records, and the
 copies of virtual record ids. Every statement is scoped to the bound org (row-level security, and ``org_id`` in each
 predicate)."""
 from __future__ import annotations
@@ -88,7 +88,7 @@ _NODE_COLLECTIONS = (("users", "user_ids"), ("person", "person_ids"))
 
 class RecordFilterMixin(PgBase):
     async def record_filter_indexes_ready(self) -> bool:
-        """Both partial indexes valid and ready (built online by db.migrate, ``graph_0039``)."""
+        """Both partial indexes valid and ready (built online by db.migrate, ``graph_0041``)."""
         if getattr(self, "_rf_ready", False):
             return True
         want = list(POSTGRES_RECORD_FILTER_INDEXES)

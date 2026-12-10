@@ -235,7 +235,9 @@ async def test_replayed_people_filter_matches_only_readable(
 def _real_retrieval(logger, config, vector_db, graph, blob):  # noqa: ANN202
     """A real ``RetrievalService`` over the shared fakes, with no sparse model and nothing published."""
     from app.modules.retrieval.retrieval_service import RetrievalService
+    from tests.support.ai_mode_config import resolver_ready
 
+    config = resolver_ready(config)  # the search reads the org's AI mode through it; a bare AsyncMock reads wrong
     registry = MagicMock()
     registry.strategy_name = "single"
     registry.resolve_for_query = AsyncMock(return_value=["test_collection"])

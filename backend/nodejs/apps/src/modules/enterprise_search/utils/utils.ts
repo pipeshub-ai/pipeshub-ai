@@ -132,6 +132,9 @@ import { stripSignedUrlLinks } from './signed-url';
 import { sanitizeAnswerMessage } from './answer-sanitizer';
 import { sanitizeUnavailableTools } from './unavailable-tools';
 import { adminRefusals, AIRequestRefusedError } from './ai-stream';
+import { CUT_OFF_FAIL_REASON, isCutOffAnswer } from './cut-off-answer';
+
+export { CUT_OFF_FAIL_REASON } from './cut-off-answer';
 import {
   answerLabelFrom,
   sealAnswerForStorage,
@@ -1055,6 +1058,12 @@ export const isClassifiedFailureAnswer = (
   data.answerMatchType === 'Error' ||
   (typeof data.errorCode === 'string' && data.errorCode.length > 0);
 
+/** What a classified failure records on its session: the answer's fixed sentence, never the model's own text. */
+export const classifiedFailureReason = (
+  data: Pick<IAIResponse, 'answer'> & { errorCode?: string },
+): string =>
+  isCutOffAnswer(data.errorCode) ? CUT_OFF_FAIL_REASON : data.answer;
+
 /** The status (and failure record) a finished run leaves on its session. */
 export const classifiedFailureChange = (
   completeData: IAIResponse,
@@ -1066,11 +1075,12 @@ export const classifiedFailureChange = (
     return { status: CONVERSATION_STATUS.COMPLETE };
   }
   const code = completeData.errorCode || 'unknown_error';
+  const reason = classifiedFailureReason(completeData);
   return {
     status: CONVERSATION_STATUS.FAILED,
-    failReason: completeData.answer,
+    failReason: reason,
     appendError: buildSessionError(
-      completeData.answer,
+      reason,
       code,
       undefined,
       undefined,
@@ -1099,10 +1109,11 @@ export const recordClassifiedFailureOnSession = (
   conversation.status = CONVERSATION_STATUS.FAILED;
   conversation.failedRunBy = askerOfTurn(run, conversation);
   if (!failsOnConversation(run, conversation)) return;
-  conversation.failReason = completeData.answer;
+  const reason = classifiedFailureReason(completeData);
+  conversation.failReason = reason;
   addErrorToConversation(
     conversation,
-    completeData.answer,
+    reason,
     code,
     undefined,
     undefined,

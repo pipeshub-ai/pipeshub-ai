@@ -8,6 +8,7 @@ import { expect } from 'chai';
 import { MAX_ANSWER_LOOKUP, MAX_CONVERSATION_ERRORS } from '../../../src/libs/repositories/conversation';
 import type { ConversationListPart, ConversationRepository, ListAccess, MessageDto, NewMessage, NewSession, SessionListQuery, SessionScope } from '../../../src/libs/repositories/conversation';
 import { SessionExistsError } from '../../../src/libs/repositories/conversation';
+import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
 
 export interface ConversationFixture {
@@ -67,6 +68,9 @@ export function describeConversationContract(fx: ConversationFixture): void {
       first,
     );
   const actor = (org: string, user: string) => ({ orgId: org, userId: user });
+  /** Runs `fn` as a request of `org` does: methods that take no org argument act for the bound one. */
+  const asOrg = <T>(org: string, user: string, fn: () => Promise<T>): Promise<T> =>
+    runWithOrgContext(makeOrgContext({ orgId: org, userId: user, kind: 'user', source: 'jwt' }), fn);
 
   describe('create and read', () => {
     it('openSession returns string ids and stores the first message at seq 1', async () => {
@@ -519,14 +523,26 @@ export function describeConversationContract(fx: ConversationFixture): void {
     it('softDeleteAgent, project link and visibility', async () => {
       const org = fx.newId(), user = fx.newId(), project = fx.newId();
       const s = await open(org, user, { sessionType: 'agent', agentKey: 'ag', conversationSource: 'agent_chat' });
-      const linked = await repo.setProjectLink(agent('ag'), s._id, { projectId: project, projectVisibility: 'private' });
+      const linked = await asOrg(org, user, () => repo.setProjectLink(agent('ag'), s._id, { projectId: project, projectVisibility: 'private' }));
       expect(linked).to.include({ projectId: project, projectVisibility: 'private' });
-      expect((await repo.setProjectVisibility(agent('ag'), s._id, 'project'))!.projectVisibility).to.equal('project');
-      const unlinked = await repo.setProjectLink(agent('ag'), s._id, null);
+      expect((await asOrg(org, user, () => repo.setProjectVisibility(agent('ag'), s._id, 'project')))!.projectVisibility).to.equal('project');
+      const unlinked = await asOrg(org, user, () => repo.setProjectLink(agent('ag'), s._id, null));
       expect(unlinked).to.not.have.property('projectId');
       const del = await repo.softDeleteAgent(s._id, org, user, 'ag');
       expect(del).to.include({ isDeleted: true, deletedBy: user });
-      expect(await repo.setProjectLink(CHAT, s._id, null)).to.equal(null);
+      expect(await asOrg(org, user, () => repo.setProjectLink(CHAT, s._id, null))).to.equal(null);
+    });
+
+    it('project link and visibility write only a session of the org the call runs as', async () => {
+      const orgA = fx.newId(), orgB = fx.newId(), user = fx.newId(), project = fx.newId(), other = fx.newId();
+      const b = await open(orgB, user);
+      await asOrg(orgB, user, () => repo.setProjectLink(CHAT, b._id, { projectId: project, projectVisibility: 'private' }));
+      await asOrg(orgA, user, async () => {
+        expect(await repo.setProjectLink(CHAT, b._id, { projectId: other, projectVisibility: 'project' }), 'link').to.equal(null);
+        expect(await repo.setProjectLink(CHAT, b._id, null), 'unlink').to.equal(null);
+        expect(await repo.setProjectVisibility(CHAT, b._id, 'project'), 'visibility').to.equal(null);
+      });
+      expect(await repo.findById(b._id)).to.include({ projectId: project, projectVisibility: 'private' });
     });
 
     it('softDeleteAgent: one conditional write, of a live chat of the org and the agent', async () => {

@@ -58,6 +58,8 @@ export const getRecordByIdSchema = z.object({
     // storage-layer version index further downstream. Validated as a
     // plain non-negative integer string; never passed through unchecked.
     version: z.string().regex(/^\d+$/).optional(),
+    // For viewing: a scanned PDF with its OCR text layer, when one is kept. Downloads leave it out.
+    textLayer: z.enum(['true', 'false']).optional(),
   }),
 });
 

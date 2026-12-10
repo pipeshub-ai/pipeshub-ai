@@ -151,7 +151,7 @@ async def test_stored_overrides_apply_and_unknown_ones_are_dropped(clock: Clock)
     ).resolve(ORG)
     assert resolved.policy.web_search_default is True
     assert resolved.policy.retrieval.keep_max == 5
-    assert resolved.policy.retrieval.rerank_top_n == 24  # out of range: the mode's own value stays
+    assert resolved.policy.retrieval.rerank_top_n == 16  # out of range: the mode's own value stays
 
 
 @pytest.mark.asyncio

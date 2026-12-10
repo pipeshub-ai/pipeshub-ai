@@ -77,6 +77,8 @@ READS = frozenset("""
     has_records_indexed_since is_named_entity_write_retryable is_record_descendant_of is_record_folder is_transaction_timeout is_transient_error
     is_trash_walk_index_ready is_write_conflict list_accessible_artifacts list_kb_permissions code_path_scope_pending
     list_unsupported_page get_records_with_refresh_intent get_waiting_record_page get_waiting_split_page mark_waiting_records get_virtual_record_mappings_page
+    accepts_owed_copy_fields has_owed_copy_schema_gate
+    get_extraction_waiting_page owed_copies_due owed_copies_for_revision stage_states_followers_due
     deterministic_edge_key transaction_memory_cap transaction_timeout_seconds
     get_record_group_organization get_record_organizations get_record_people get_records_people_summary
     get_person_nodes get_record_query_candidates get_record_query_rows get_role_carriers serves
@@ -117,6 +119,7 @@ HARMLESS = frozenset("""
     stamp_kh_children_order stamp_kh_listing_state store_page_token sweep_deleted_connector_writes update_drive_sync_state update_indexing_status_for_record_ids update_kb_permission update_record_fields_for_ids
     update_knowledge_base update_queued_duplicates_status update_sync_point_if update_user_sync_state upsert_authenticated_as
     upsert_person_by_email upsert_person_by_source_key upsert_sync_point
+    remove_orphan_owed_markers set_owed_due_time settle_owed_copy stage_state_followers_cas
 """.split())
 
 STRUCTURAL = frozenset("""
