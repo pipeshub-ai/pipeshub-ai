@@ -24,6 +24,7 @@ from pdfminer.utils import apply_matrix_pt
 
 from app.modules.parsers.encryption import open_pdfium_document
 from app.modules.parsers.pdf.ocr_handler import OCRStrategy
+from app.modules.parsers.pdf.pdfium_lock import PDFIUM_LOCK
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -112,19 +113,20 @@ def quick_facts(content: bytes | str, sample_pages: int = 8) -> PdfFacts:
 def text_layer_char_counts(content: bytes) -> list[int] | None:
     """pdfium's count of text-layer characters on each page; None when pdfium cannot read it."""
     try:
-        document = pypdfium2.PdfDocument(content)
-        try:
-            counts: list[int] = []
-            for page in document:
-                textpage = page.get_textpage()
-                try:
-                    counts.append(textpage.count_chars())
-                finally:
-                    textpage.close()
-                    page.close()
-            return counts
-        finally:
-            document.close()
+        with PDFIUM_LOCK:
+            document = pypdfium2.PdfDocument(content)
+            try:
+                counts: list[int] = []
+                for page in document:
+                    textpage = page.get_textpage()
+                    try:
+                        counts.append(textpage.count_chars())
+                    finally:
+                        textpage.close()
+                        page.close()
+                return counts
+            finally:
+                document.close()
     except Exception:
         _logger.warning(
             "Could not read the PDF's text layer with pdfium; checking every page with pdfplumber",
@@ -414,15 +416,16 @@ def textless_pages(content: bytes, max_pages: int) -> TextlessScan:
 
 def extract_pages(content: bytes, page_numbers: Sequence[int]) -> bytes:
     """A PDF holding only the 1-based *page_numbers* of *content*, in the order given."""
-    source = open_pdfium_document(content)
-    try:
-        target = pypdfium2.PdfDocument.new()
+    with PDFIUM_LOCK:
+        source = open_pdfium_document(content)
         try:
-            target.import_pages(source, [n - 1 for n in page_numbers])
-            out = io.BytesIO()
-            target.save(out)
-            return out.getvalue()
+            target = pypdfium2.PdfDocument.new()
+            try:
+                target.import_pages(source, [n - 1 for n in page_numbers])
+                out = io.BytesIO()
+                target.save(out)
+                return out.getvalue()
+            finally:
+                target.close()
         finally:
-            target.close()
-    finally:
-        source.close()
+            source.close()

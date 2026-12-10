@@ -134,8 +134,10 @@ class Kv:
         return [k for k in self.kv if k.startswith(directory)]
 
 
-def _graph(*held: str, fails: bool = False) -> AsyncMock:
+def _graph(*held: str, fails: bool = False, connector: dict | None = None) -> AsyncMock:
     graph = AsyncMock()
+    # The deleted connector's app row: gone by default, as after a delete that finished.
+    graph.get_document.return_value = connector
     if fails:
         graph.get_existing_keys.side_effect = ConnectionError("graph down")
     else:
@@ -168,6 +170,28 @@ async def test_after_the_cascade_the_gone_records_are_redacted_and_the_intent_go
     assert kv.kv == {}
 
 
+@pytest.mark.parametrize(("connector", "kept"), [({"_key": "c1", "status": "DELETING"}, True), ({"_key": "c1"}, False), (None, False)])
+async def test_records_a_stopped_cascade_left_stay_in_the_intent_while_the_connector_is_being_deleted(
+    node_call: list[dict], connector: dict | None, kept: bool,
+) -> None:
+    """A cascade that stopped part way can leave records a later listing no longer finds (their type edge went): they
+    stay until the connector is gone or its delete was reverted."""
+    kv, node = Kv(), Node()
+    keys = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=["gone", "left"])
+
+    async def redact(c: Any, o: str, ids: list[str], _t: Any = None) -> int:  # noqa: ANN401
+        return await mod.redact_record_text(c, o, ids, node)
+
+    with patch.object(intents, "redact_record_text", new=redact):
+        await intents.settle_after_delete(kv, _graph("left", connector=connector), MagicMock(), keys)
+
+    assert [c[1]["recordIds"] for c in node.calls] == [["gone"]]
+    if kept:
+        assert kv.kv[keys[0]]["recordIds"] == ["left"] and kv.kv[keys[0]]["armed"] is True
+    else:
+        assert kv.kv == {}
+
+
 async def test_a_settle_that_fails_leaves_the_intent_armed_for_the_janitor_and_never_raises(node_call: list[dict]) -> None:
     kv = Kv()
     keys = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=["gone"])
@@ -195,3 +219,27 @@ async def test_the_janitor_settles_armed_intents_and_unarmed_ones_a_day_old() ->
 
     assert sorted(k for k, _ in due) == sorted([armed[0], stale[0]])
     assert len(await intents.due_entries(kv, now_ms=now, limit=1)) == 1
+
+
+async def test_a_record_moved_to_the_trash_keeps_its_conversation_text_until_it_is_purged() -> None:
+    """A source delete moves a record to the trash (``softDeleteRecords``, vectors only): it can be restored, so its
+    answers keep their text. Its purge sends the hard delete's ``deleteRecord`` (``trash_purge``), which redacts."""
+    from app.config.constants.arangodb import EventTypes
+    from app.services.messaging.config import IndexingEvent
+    from tests.support.record_handler import make_record_handler
+
+    handler = make_record_handler()
+    handler.event_processor.processor.indexing_pipeline.bulk_delete_embeddings = AsyncMock(return_value={"success": True})
+
+    events = [
+        e.event async for e in handler.process_event(
+            EventTypes.SOFT_DELETE_RECORDS.value, {"orgId": ORG, "virtualRecordIds": ["vr1"], "batchId": "b"},
+        ) if e.event != IndexingEvent.START_DOWNLOAD
+    ]
+
+    assert events == ["parsing_complete", "indexing_complete"]
+    handler._redact_conversations.assert_not_awaited()
+
+    world = World([None])
+    await world.delete()
+    world.handler._redact_conversations.assert_awaited_once_with(ORG, [REC])

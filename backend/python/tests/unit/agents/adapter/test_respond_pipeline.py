@@ -87,6 +87,108 @@ class TestErrorPath:
         assert result["answer"] == (
             "The AI model rejected this request: invalid Qwen3.8 reasoning_effort"
         )
+        assert result["errorDetail"] == "invalid Qwen3.8 reasoning_effort"
+
+    async def test_a_used_up_budget_answers_with_the_providers_reason_beside_its_code(self) -> None:
+        """The web app words the code itself; `errorDetail` is what it shows after those words, so the person sees
+        what the provider said was wrong (here, which limit), with links and account ids removed."""
+        context = make_context()
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        sink = _RecordingSink()
+
+        result = await finalizer.run(
+            agent_success=False,
+            agent_error=(
+                "LLM call failed: OpenAI API error (complete): Error code: 429 - {'error': {'message': "
+                "'You exceeded your current quota for organization org-AbC123xyz, please check your plan and billing "
+                "details. See https://platform.openai.com/docs/guides/error-codes.', 'type': 'insufficient_quota'}}"
+            ),
+            event_sink=sink,
+        )
+
+        assert result["errorCode"] == "quota_exceeded"
+        assert result["answer"] == _USER_MESSAGES["quota_exceeded"]
+        assert result["errorDetail"].startswith("You exceeded your current quota")
+        assert "org-AbC123xyz" not in result["errorDetail"]
+        assert "platform.openai.com" not in result["errorDetail"]
+        completion = next(e["data"] for e in sink.events if e["event"] == "complete")
+        assert completion["errorDetail"] == result["errorDetail"]
+
+    async def test_a_rejected_key_answers_with_its_codes_words_alone(self) -> None:
+        """A provider can quote the rejected key back, in a shape no mask knows: the answer carries no detail."""
+        context = make_context()
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        sink = _RecordingSink()
+
+        result = await finalizer.run(
+            agent_success=False,
+            agent_error=(
+                "LLM call failed: Error code: 401 - {'error': {'message': 'Incorrect API key provided: abc.def.ghi.', "
+                "'code': 'invalid_api_key'}}"
+            ),
+            event_sink=sink,
+        )
+
+        assert result["errorCode"] == "auth_error"
+        assert result["answer"] == _USER_MESSAGES["auth_error"]
+        assert "errorDetail" not in result
+
+    async def test_a_rejected_key_that_reads_as_too_large_keeps_the_canned_words(self) -> None:
+        """A key named like a too-large hint makes a 401 read as request_too_large, whose answer otherwise quotes the
+        provider: here neither the answer nor its detail carries the provider's text."""
+        context = make_context()
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        sink = _RecordingSink()
+
+        result = await finalizer.run(
+            agent_success=False,
+            agent_error=(
+                "LLM call failed: Error code: 401 - {'error': {'message': 'Incorrect API key provided: "
+                "context_length_exceeded.', 'code': 'invalid_api_key'}}"
+            ),
+            event_sink=sink,
+        )
+
+        assert result["errorCode"] == "request_too_large"
+        assert result["answer"] == _USER_MESSAGES["request_too_large"]
+        assert "errorDetail" not in result
+
+    async def test_a_passing_failure_carries_no_detail(self) -> None:
+        context = make_context()
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        sink = _RecordingSink()
+
+        result = await finalizer.run(
+            agent_success=False,
+            agent_error=(
+                "LLM call failed: Error code: 429 - {'error': {'message': 'Your requests to gpt-5.4 have "
+                "exceeded rate limit.'}}"
+            ),
+            event_sink=sink,
+        )
+
+        assert result["errorCode"] == "rate_limit"
+        assert "errorDetail" not in result
+
+    async def test_a_model_call_that_never_connected_carries_no_detail(self) -> None:
+        """A timeout, cut-off or unreachable model is answered from the run's code: waiting fixes it, so no provider
+        text rides along even when the error text holds a body that would otherwise give one."""
+        context = make_context()
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        sink = _RecordingSink()
+
+        result = await finalizer.run(
+            agent_success=False,
+            agent_error=(
+                "LLM call failed: Error code: 429 - {'error': {'message': 'You exceeded your current quota, please "
+                "check your plan and billing details.', 'type': 'insufficient_quota'}}"
+            ),
+            agent_error_code="model_unreachable",
+            event_sink=sink,
+        )
+
+        assert result["errorCode"] == "model_unreachable"
+        assert "errorDetail" not in result
 
 
 def _failure_line(context: object) -> tuple:

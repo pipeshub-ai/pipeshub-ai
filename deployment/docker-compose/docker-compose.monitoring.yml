@@ -12,6 +12,8 @@ services:
   pipeshub-ai:
     environment:
       - HARNESS_METRICS_CREDENTIAL_FILE=/run/pxh-monitoring/worker-credential
+      # the indexing service's operator metrics, which indexing.scrape.yml reads (port 9091, compose network only)
+      - PIPESHUB_METRICS_ENABLED=true
     volumes:
       - pxh_monitoring_credential:/run/pxh-monitoring
 
@@ -31,6 +33,8 @@ services:
     volumes:
       - ../monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ../monitoring/prometheus/agent-harness.rules.yml:/etc/prometheus/rules/agent-harness.rules.yml:ro
+      - ../monitoring/prometheus/indexing.rules.yml:/etc/prometheus/rules/indexing.rules.yml:ro
+      - ../monitoring/prometheus/indexing.scrape.yml:/etc/prometheus/scrape.d/indexing.yml:ro
       - pxh_monitoring_credential:/run/pxh-monitoring:ro
       - prometheus_data:/prometheus
     ports:

@@ -267,6 +267,7 @@ class GraphNavigator:
         node_types: list[str] | None = None,
         app_names: dict[str, str] | None = None,
         cursor: str | None = None,
+        author_ids: list[str] | None = None,
     ) -> NavigationView:
         """Build a NavigationView for the given node.
 
@@ -280,7 +281,14 @@ class GraphNavigator:
 
         `cursor` is a previous page's `next_cursor`: it decides the page, the
         filters and the sort, and `page` is ignored.
+
+        `author_ids` lists only records below the node, at any depth, an
+        author of which is one of these graph nodes (the listing's `authorIds`
+        filter); `depth` then bounds nothing. It may not be empty or hold a
+        blank id: the listing reads those as no author filter.
         """
+        if author_ids is not None and (not author_ids or not all(isinstance(i, str) and i.strip() for i in author_ids)):
+            raise ValueError("author_ids must name at least one author")
         limit = min(max(_MIN_LIMIT, limit), _MAX_LIMIT)
         page = max(1, page)
         depth = min(max(1, depth), _MAX_DEPTH)
@@ -369,12 +377,15 @@ class GraphNavigator:
             record_group_ids=record_group_ids,
             created_at=created_at,
             updated_at=updated_at,
-            flattened=depth > 1,
-            depth=depth,
+            # An Author filter lists records from the whole subtree, as the listing's own Author filter does: a depth
+            # bound would cut it to the levels the browse reaches (none below the Apps at the root).
+            flattened=True if author_ids else depth > 1,
+            depth=None if author_ids else depth,
             include_typed_records=True,
             node_types=node_types,
             include=["breadcrumbs"] if crumbs_wanted else None,
             cursor=cursor,
+            **({"author_ids": author_ids} if author_ids is not None else {}),
         )
         # Gathered so the extra record read costs no extra latency.
         if crumbs_wanted and parent_type in ("record", "folder"):

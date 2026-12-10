@@ -122,6 +122,7 @@ import { unusedCitationIds } from './citations';
 import {
   REDACT_PAGE,
   namesGraphRecord,
+  readRecordIds,
   partsWithoutToolResults,
   redactableRecordIds,
   redactedCitationMetadata,
@@ -2281,9 +2282,18 @@ export class PgConversationRepository
     agentKey: string,
     deletedBy: string | null,
     tx?: Tx,
+    keep: readonly string[] = [],
   ): Promise<number> {
     if (!agentKey) return 0;
-    return this.softDeleteWhere(orgId, 'agent', agentKey, deletedBy, tx);
+    return this.softDeleteWhere(
+      orgId,
+      'agent',
+      agentKey,
+      deletedBy,
+      tx,
+      undefined,
+      keep,
+    );
   }
 
   async liveSessionIdsOfProject(
@@ -2337,15 +2347,17 @@ export class PgConversationRepository
     deletedBy: string | null,
     tx?: Tx,
     deletedAt?: number,
+    keep: readonly string[] = [],
   ): Promise<number> {
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const now = new Date();
+      const kept = keep.flatMap((id) => oidOf(id) ?? []);
       const { rowCount } = await k.query(
         by === 'agent'
           ? `/* pipeshub:conversation.soft_delete_by_agent */ UPDATE conversation.chat_sessions SET is_deleted = true,
               deleted_by = COALESCE($3, deleted_by), last_activity_at = $4, updated_at = $4, deleted_at = $5
-              WHERE org_id = $1 AND agent_key = $2 AND NOT is_deleted`
+              WHERE org_id = $1 AND agent_key = $2 AND NOT is_deleted AND id <> ALL($6::text[])`
           : by === 'project'
             ? `/* pipeshub:conversation.soft_delete_by_project */ UPDATE conversation.chat_sessions SET is_deleted = true,
               deleted_by = COALESCE($3, deleted_by), last_activity_at = $4, updated_at = $4, deleted_at = $5
@@ -2359,6 +2371,7 @@ export class PgConversationRepository
           (deletedBy && oidOf(deletedBy)) || null,
           now,
           deletedAt ?? now.getTime(),
+          ...(by === 'agent' ? [kept] : []),
         ],
       );
       return rowCount ?? 0;
@@ -3370,6 +3383,7 @@ export class PgConversationRepository
       state: ClosedShareRequestState;
       by?: readonly string[];
       notSince?: string | null;
+      quiet?: boolean;
     },
     tx?: Tx,
   ): Promise<string[]> {
@@ -3908,6 +3922,29 @@ export class PgConversationRepository
       return {
         recordIds,
         next: rows.length === limit && last !== undefined ? last : null,
+      };
+    });
+  }
+
+  async listReadRecordIds(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<{ recordIds: string[]; next: string | null }> {
+    if (!oidOf(orgId) || limit <= 0) return { recordIds: [], next: null };
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{ id: string; ids: unknown }>(
+        `/* pipeshub:conversation.read_records */ SELECT m.id, m.harness->'sourcesRead'->'recordIds' AS ids
+          FROM conversation.chat_messages m
+          WHERE m.org_id = $1 AND m.harness ? 'sourcesRead' AND ($2::text IS NULL OR m.id > $2::text)
+          ORDER BY m.id LIMIT $3`,
+        [k.orgId, after, limit],
+      );
+      const last = rows[rows.length - 1];
+      return {
+        recordIds: readRecordIds(rows.map((r) => r.ids)),
+        next: rows.length === limit && last !== undefined ? last.id : null,
       };
     });
   }

@@ -41,12 +41,16 @@ from typing import (
     Tuple,
     cast,
 )
-from urllib.parse import urldefrag, urljoin, urlparse
+from urllib.parse import urldefrag, urljoin, urlparse, urlsplit
 
 import aiohttp
 
 from app.config.constants.http_status_code import HttpStatusCode
-from app.connectors.sources.web.address_guard import UnsafeAddressError, resolve_target
+from app.connectors.sources.web.address_guard import (
+    UnsafeAddressError,
+    check_proxied_target,
+    resolve_target,
+)
 from app.services.base_client import parse_retry_after
 from app.utils.url_fetcher import (
     PublicTarget,
@@ -55,6 +59,7 @@ from app.utils.url_fetcher import (
     _require_pinned_peer,
 )
 from app.utils.url_redaction import redact_urls_in_text
+from app.utils.web_fetch_proxy import WebFetchProxy, web_fetch_proxy
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -679,10 +684,11 @@ def _read_sync_hop(
 
 def _curl_hop(
     session: _RequestsLike, busy: AbstractContextManager[object], url: str, headers: dict, timeout: int,
-    max_bytes: int | None, pin: PublicTarget, watch: _HopWatch | None = None,
+    max_bytes: int | None, pin: PublicTarget | None, watch: _HopWatch | None = None,
 ) -> _Hop:
     """One GET on a curl_cffi Session, redirects not followed. The answer must have come from
-    ``pin``'s address (curl reports it as ``primary_ip``).
+    ``pin``'s address (curl reports it as ``primary_ip``); None only when the hop goes through
+    the deployment's proxy, whose address curl then reports.
 
     Not streamed: in curl_cffi 0.14 a streamed request that fails before its headers arrive (a
     timeout, a refused connection) resets one curl handle from two threads at once, which
@@ -725,7 +731,8 @@ def _curl_hop(
         peer_ip = response.primary_ip
         hop_headers = dict(response.headers)
         status_code = response.status_code
-    _require_pinned_peer(peer_ip, pin)
+    if pin is not None:
+        _require_pinned_peer(peer_ip, pin)
     if status_code in _HEAD_REDIRECT_CODES:
         return _Hop(status_code, hop_headers)
     if too_large or _declared_too_large(hop_headers, max_bytes):
@@ -795,6 +802,13 @@ async def _hops_curl_cffi(walk: _HopWalk, timeout: int, logger: logging.Logger) 
             session: Any = session, busy: _SessionGuard = busy,  # noqa: ANN401
             pins: dict[tuple[str, int], PublicTarget] = pins,
         ) -> _Hop:
+            proxy = web_fetch_proxy(url)
+            if proxy is not None:
+                session.curl_options = _curl_proxy_options(proxy)
+                return await _hop_in_thread(
+                    url, timeout, logger, "curl_cffi",
+                    functools.partial(_curl_hop, session, busy, url, headers, timeout, walk.max_bytes, None),
+                )
             if pin is None:
                 raise ConnectionError(f"{url} did not resolve")
             pin = pins.setdefault((pin.host, pin.port), pin)
@@ -819,10 +833,68 @@ async def _hops_curl_cffi(walk: _HopWalk, timeout: int, logger: logging.Logger) 
     return None
 
 
+def _curl_proxy_options(proxy: WebFetchProxy) -> dict[Any, Any]:
+    """curl options that send a hop through the deployment's proxy, verified against its CA bundle."""
+    from curl_cffi import CurlOpt
+
+    options: dict[Any, Any] = {CurlOpt.PROXY: proxy.url}
+    if proxy.ca_file:
+        options[CurlOpt.CAINFO] = proxy.ca_file
+    return options
+
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    parts = urlsplit(url)
+    return parts.scheme, (parts.hostname or "").lower().removesuffix("."), parts.port or _DEFAULT_PORTS.get(parts.scheme)
+
+
+def _checked_proxy_adapter(base: Any, hop_url: str, **adapter_kwargs: object) -> Any:  # noqa: ANN401 -- requests adapters
+    """An adapter of class ``base`` that sends a request through the proxy only if it goes to the
+    hop's own origin (scheme, host and port), each URL checked first. cloudscraper sends a solved
+    challenge's follow-up and its ``Location`` itself, before ``_walk_hops`` can ask the caller's
+    ``allow_hop``. Pinned, those requests could only reach the hop's checked address; through the
+    proxy they may only reach the hop's own origin. Anything else is refused before it is sent,
+    so a cross-host ``Location`` never reaches a host the caller's policy forbids."""
+    origin = _origin(hop_url)
+
+    class CheckedProxyAdapter(base):  # type: ignore[misc,valid-type]
+        def send(self, request: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            if _origin(request.url) != origin:
+                raise UnsafeAddressError(
+                    f"{redact_urls_in_text(request.url)} is not on the origin of {redact_urls_in_text(hop_url)}"
+                )
+            check_proxied_target(request.url)
+            return super().send(request, *args, **kwargs)
+
+    return CheckedProxyAdapter(**adapter_kwargs)
+
+
+def _proxy_scraper(scraper: Any, tls_adapter: Any, proxy: WebFetchProxy, hop_url: str) -> None:  # noqa: ANN401 -- cloudscraper is untyped
+    """Send every request the scraper makes for this hop through the deployment's proxy, only to
+    the hop's own origin and each URL checked first. https keeps cloudscraper's TLS context,
+    which carries its cipher suite."""
+    from requests.adapters import HTTPAdapter
+
+    scraper.trust_env = False
+    scraper.proxies = {"http": proxy.url, "https": proxy.url}
+    scraper.verify = proxy.verify
+    tls = {"ssl_context": tls_adapter.ssl_context} if hasattr(tls_adapter, "ssl_context") else {}
+    for prefix, adapter in (
+        ("http://", _checked_proxy_adapter(HTTPAdapter, hop_url)),
+        ("https://", _checked_proxy_adapter(type(tls_adapter), hop_url, **tls)),
+    ):
+        adapter.proxy_manager_for(proxy.url).pool_classes_by_scheme = _watched_pools()
+        scraper.mount(prefix, adapter)
+
+
 def _pin_scraper(scraper: Any, tls_adapter: Any, pin: PublicTarget) -> None:  # noqa: ANN401 -- cloudscraper is untyped
     """Send every request the scraper makes, a solved challenge's own follow-up included, to
     ``pin``'s address. https keeps cloudscraper's TLS context, which carries its cipher suite."""
     scraper.trust_env = False  # a proxy would resolve the host again, past the pin
+    scraper.proxies = {}  # an earlier hop may have gone through the deployment's proxy
     tls = {"ssl_context": tls_adapter.ssl_context} if hasattr(tls_adapter, "ssl_context") else {}
     for prefix, adapter in (
         ("http://", _pinned_requests_adapter(pin)),
@@ -852,9 +924,13 @@ async def _hops_cloudscraper(walk: _HopWalk, timeout: int, logger: logging.Logge
     busy = _SessionGuard(scraper)
 
     async def get(url: str, headers: dict, pin: PublicTarget | None) -> _Hop:
-        if pin is None:
+        proxy = web_fetch_proxy(url)
+        if proxy is not None:
+            _proxy_scraper(scraper, tls_adapter, proxy, url)
+        elif pin is None:
             raise ConnectionError(f"{url} did not resolve")
-        _pin_scraper(scraper, tls_adapter, pin)
+        else:
+            _pin_scraper(scraper, tls_adapter, pin)
         return await _hop_in_thread(
             url, timeout, logger, "cloudscraper",
             functools.partial(_sync_hop, scraper, busy, url, headers, timeout, walk.max_bytes),

@@ -2,8 +2,9 @@
 
     python -m app.scripts.conversation_record_redaction [--org ORG] [--dry-run] [--max-batches N]
 
-Runs the ``conversationRecordRedaction`` janitor task's batches (the delete intents left, then the sweep) from the first org (or only ``--org``) to the end and
-prints the totals as one JSON line. It keeps no cursor of its own, so it can be stopped and run again: a second run
+Runs the ``conversationRecordRedaction`` janitor task's batches (the delete intents left, then the sweep) to the end,
+over every org or only ``--org`` (its intents and records alone, never another org's), and prints the totals as one
+JSON line. It keeps no cursor of its own, so it can be stopped and run again: a second run
 finds nothing left. Exit code 1 when a batch failed (Node or the graph could not answer); nothing of that batch was
 redacted.
 """
@@ -48,16 +49,15 @@ async def sweep(
     config: ConfigurationService,
     logger: Logger,
     *,
-    org: str | None = None,
     dry_run: bool = False,
     max_batches: int = 100_000,
 ) -> dict[str, Any]:
-    """The task's batches until it is done, ``org`` is done or a batch fails; the totals and whether it finished."""
+    """The task's batches until it is done or a batch fails; the totals and whether it finished."""
     from app.core.org_context import system
     from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
     totals: dict[str, Any] = {"processed": 0, "redacted": 0, "skipped": 0, "failed": 0, "finished": False}
-    cursor: dict[str, Any] = {"org": org} if org else {}
+    cursor: dict[str, Any] = {}
     for _ in range(max_batches):
         ctx = SimpleNamespace(
             graph_provider=graph, raw_config_service=config, cursor=cursor, dry_run=dry_run, logger=logger,
@@ -78,7 +78,7 @@ async def sweep(
         if result.failed:
             return totals
         nxt = result.cursor or {}
-        if not result.more or (org is not None and nxt.get("org") != org):
+        if not result.more:
             totals["finished"] = True
             return totals
         cursor = nxt
@@ -96,8 +96,9 @@ async def _main(argv: list[str]) -> int:
     graph_provider = await container.graph_provider()
     try:
         totals = await sweep(
-            ConversationRecordRedactionTask(), graph_provider, container.config_service(), container.logger(),
-            org=args.org, dry_run=args.dry_run, max_batches=args.max_batches,
+            ConversationRecordRedactionTask(only_org=args.org), graph_provider, container.config_service(),
+            container.logger(),
+            dry_run=args.dry_run, max_batches=args.max_batches,
         )
     finally:
         await graph_provider.disconnect()

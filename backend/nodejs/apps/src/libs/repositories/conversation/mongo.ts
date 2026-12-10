@@ -19,6 +19,7 @@ import { CONVERSATION_STATUS } from '../../../modules/enterprise_search/constant
 import { ConflictError, NotFoundError } from '../errors';
 import { InternalServerError } from '../../errors/http.errors';
 import { Logger } from '../../services/logger.service';
+import { currentOrgContext } from '../../context/orgContext';
 import { toPlain } from '../plain';
 import { sessionOf } from '../mongo';
 import { withoutLabelFields } from '../../../modules/enterprise_search/services/conversation/privacy/label';
@@ -38,6 +39,7 @@ import { unusedCitationIds } from './citations';
 import {
   REDACT_PAGE,
   namesGraphRecord,
+  readRecordIds,
   partsWithoutToolResults,
   redactableRecordIds,
   redactedCitationMetadata,
@@ -144,6 +146,9 @@ const logger = new Logger({ service: 'conversation-repository' });
 const oid = (id: string): mongoose.Types.ObjectId =>
   new mongoose.Types.ObjectId(id);
 const oids = (ids: string[]): mongoose.Types.ObjectId[] => ids.map(oid);
+/** The ambient org, as PostgreSQL's unit of work takes it: throws when none or a system context is bound. */
+const ambientOrg = (): mongoose.Types.ObjectId =>
+  oid(currentOrgContext().orgId as string);
 const opts = (tx?: Tx): { session: mongoose.ClientSession } | undefined => {
   const session = sessionOf(tx);
   return session ? { session } : undefined;
@@ -1745,9 +1750,19 @@ export class MongoConversationRepository implements ConversationRepository {
     agentKey: string,
     deletedBy: string | null,
     tx?: Tx,
+    keep: readonly string[] = [],
   ): Promise<number> {
     if (!agentKey) return 0;
-    return this.softDeleteWhere({ orgId: oid(orgId), agentKey }, deletedBy, tx);
+    const kept = keep.filter((id) => validIds(id)).map((id) => oid(id));
+    return this.softDeleteWhere(
+      {
+        orgId: oid(orgId),
+        agentKey,
+        ...(kept.length > 0 && { _id: { $nin: kept } }),
+      },
+      deletedBy,
+      tx,
+    );
   }
 
   async liveSessionIdsOfProject(
@@ -1833,7 +1848,7 @@ export class MongoConversationRepository implements ConversationRepository {
         }
       : { $unset: { projectId: '', projectVisibility: '' } };
     const updated = await ChatSession.findOneAndUpdate(
-      { _id: id, ...scopeFilter(scope) },
+      { _id: id, orgId: ambientOrg(), ...scopeFilter(scope) },
       update,
       { returnDocument: 'after' },
     );
@@ -1846,7 +1861,7 @@ export class MongoConversationRepository implements ConversationRepository {
     visibility: 'private' | 'project',
   ): Promise<ChatSessionDto | null> {
     const updated = await ChatSession.findOneAndUpdate(
-      { _id: id, ...scopeFilter(scope) },
+      { _id: id, orgId: ambientOrg(), ...scopeFilter(scope) },
       { $set: { projectVisibility: visibility } },
       { returnDocument: 'after' },
     );
@@ -2532,6 +2547,7 @@ export class MongoConversationRepository implements ConversationRepository {
       state: ClosedShareRequestState;
       by?: readonly string[];
       notSince?: string | null;
+      quiet?: boolean;
     },
     tx?: Tx,
   ): Promise<string[]> {
@@ -3103,6 +3119,38 @@ export class MongoConversationRepository implements ConversationRepository {
     return {
       recordIds,
       next: docs.length === limit && last !== undefined ? last : null,
+    };
+  }
+
+  async listReadRecordIds(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<{ recordIds: string[]; next: string | null }> {
+    if (!validIds(orgId) || limit <= 0) return { recordIds: [], next: null };
+    if (after !== null && !mongoose.Types.ObjectId.isValid(after))
+      return { recordIds: [], next: null };
+    const rows = await ChatSessionMessage.find(
+      {
+        orgId: oid(orgId),
+        'sourcesRead.recordIds.0': { $exists: true },
+        ...(after !== null ? { _id: { $gt: oid(after) } } : {}),
+      },
+      { _id: 1, 'sourcesRead.recordIds': 1 },
+    )
+      .sort({ _id: 1 })
+      .limit(limit)
+      .lean<
+        Array<{
+          _id: mongoose.Types.ObjectId;
+          sourcesRead?: { recordIds?: unknown };
+        }>
+      >();
+    const last = rows[rows.length - 1];
+    return {
+      recordIds: readRecordIds(rows.map((r) => r.sourcesRead?.recordIds)),
+      next:
+        rows.length === limit && last !== undefined ? String(last._id) : null,
     };
   }
 

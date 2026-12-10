@@ -53,6 +53,7 @@ WRITERS: dict[tuple[str, str], str] = {
     ("migrations/local_repo_browse_migration.py", "_membership_events"): "an event payload",
     ("modules/indexing/page_limit.py", "apply_keep"): "a match condition",
     ("modules/indexing/pdf_page_limit_audit.py", "_note"): "a match condition",
+    ("modules/ocr/viewing.py", "keep_layer"): "a match condition (names the viewing copy only while the record is on this copy)",
     ("modules/transformers/graphdb.py", "GraphDBTransformer.apply"): "the record's own vrid, unchanged",
     ("modules/transformers/graphdb.py", "GraphDBTransformer._write_record_metadata"): "the record's own vrid, unchanged",
     ("modules/transformers/sink_orchestrator.py", "sink_only_end_fields"): "the record's own vrid, unchanged",

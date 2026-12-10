@@ -1,5 +1,6 @@
 import type { useAui } from '@assistant-ui/react';
 import { useChatStore } from './store';
+import { useComposerFiltersStore } from './stores/composer-filters-store';
 import { showRemoteRunInProgressToast } from './utils/remote-run-toast';
 import type { MentionNode } from './utils/node-mentions';
 import type { AttachmentRef, ChatCollectionAttachment } from './types';
@@ -48,6 +49,7 @@ export function sendChatMessage(
   if (!activeSlotId) {
     activeSlotId = store.createSlot(null);
     store.setActiveSlot(activeSlotId);
+    useComposerFiltersStore.getState().adoptNewChat(activeSlotId);
     const urlParams =
       typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     const rawAgentId = urlParams?.get('agentId');

@@ -1964,6 +1964,10 @@ def _reasoning_effort_kwargs(
 
     if provider == LLMProvider.OLLAMA.value:
         return {"reasoning": _OLLAMA_EFFORT_MAP.get(effort_input, effort_input)}
+    if local and effort_input == "none" and provider == LLMProvider.LM_STUDIO.value:
+        # LM Studio has no "none" effort (its map floors it to "low", which asks the model to think): a local model
+        # with thinking off sends no effort at all.
+        return {}
 
     # Model-family first, not host: Qwen 3.8+ 400s on 'xhigh' whether the
     # caller reached OpenRouter, LiteLLM, or a self-hosted endpoint.

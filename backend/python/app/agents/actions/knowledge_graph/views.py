@@ -261,7 +261,10 @@ def render_navigation_view_with_ids(
     if cited_rows:
         lines.append("\n" + CITE_NOTE.format(ref=cited_rows[0]))
     if view.rows:
-        shown_start = (pag.start_index or ((pag.page - 1) * pag.limit + 1 if pag.page else None)) if pag else None
+        shown_start = (
+            (pag.start_index or ((pag.page - 1) * pag.limit + 1 if pag.page else None))
+            if pag and not view.rows_filtered else None
+        )
         if shown_start:
             shown_end = shown_start + len(view.rows) - 1
             total_label = f" of {'at least ' if pag.total_capped else ''}{pag.total}" if pag.total > 0 else ""
@@ -273,6 +276,8 @@ def render_navigation_view_with_ids(
             lines.append(_row_line(row, shortener, cite=cite_refs.get(row.id)))
     elif view.preparing:
         lines.append(f"\n({PREPARING})")
+    elif view.rows_filtered and pag and pag.has_next:
+        lines.append("\n(no matching children on this page; later pages may hold matches)")
     elif view.current:
         lines.append("\n(no children)")
     else:
@@ -323,7 +328,7 @@ def render_navigation_view_with_ids(
         # The cursor resumes where this page ended, at any depth; page numbers stop at 50.
         at = f'node_id="{_short(view.current.id, shortener)}", ' if view.current else ""
         more = f'cursor="{pag.next_cursor}"' if pag.next_cursor else f"page={pag.page + 1}"
-        hints.append(f"navigate({at}{more}) for more")
+        hints.append(f"navigate({at}{more}) for more" + (" (later pages may hold matches)" if view.rows_filtered else ""))
     # Only a numbered page can name the one before it: a page reached by cursor has no number and no cursor back.
     if pag and pag.has_prev and view.current and pag.page and pag.page > 2:
         hints.append(

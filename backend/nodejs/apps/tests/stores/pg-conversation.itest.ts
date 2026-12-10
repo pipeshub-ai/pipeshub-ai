@@ -34,7 +34,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           appendFeedback: 1, findMessage: 1, findOpeningMessage: 1, replaceTitle: 1, countMessages: 1, findLatestQuestionBefore: 1, findAnswers: 1, getCitations: 1, deleteCitations: 1, discardSession: 1,
           listMessageLabels: 0, listMessagesOfRuns: 0, listAnswerClosures: 0, saveAnswerClosures: 0, listShareMarks: 0,
           findGranted: 2, findHarnessSession: 1, setHarnessFields: 1, listIdleSessions: 0, expireIdleSession: 0, sessionDeletionStates: 0,
-          listUserSessionsAfter: 0, markAttachmentsRemoved: 0, findAttachmentCarriers: 0, redactRecordText: 0, listCitedRecordIds: 0,
+          listUserSessionsAfter: 0, markAttachmentsRemoved: 0, findAttachmentCarriers: 0, redactRecordText: 0, listCitedRecordIds: 0, listReadRecordIds: 0,
           listOwnedForHandover: 0, transferOwners: 0, markDeletedForErasure: 0, listSessionIdsAfter: 0, deleteOrgCitations: 0, bumpAclVersion: 0,
           softDeleteByAgent: 0, softDeleteByProject: 0, softDeleteByOwner: 0, citationIdsInUse: 0, markAccessRevoked: 0, markEphemeral: 0,
           listSessionAttachmentRefs: 0, listCarriedAttachments: 0, liveSessionIdsOfProject: 0,
@@ -44,6 +44,23 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         stripsNul: true,
         aclVersions: false,
         newId,
+        storeRawAppliedFilters: (sessionId, appliedFilters) =>
+          stack.admin(async (c) => {
+            const { rowCount } = await c.query(
+              'UPDATE conversation.chat_messages SET applied_filters = $2::jsonb WHERE session_id = $1',
+              [sessionId, JSON.stringify(appliedFilters)],
+            );
+            expect(rowCount).to.be.greaterThan(0);
+          }),
+        stampsOf: (ref) =>
+          stack.admin(async (c) => {
+            const { rows } = await c.query<{ rev: string; change_rev: string; updated_at: Date }>(
+              `SELECT s.rev, m.change_rev, m.updated_at FROM conversation.chat_sessions s JOIN conversation.chat_messages m ON m.session_id = s.id AND m.org_id = s.org_id
+                WHERE s.id = $1 AND m.id = $2`,
+              [ref.sessionId, ref.messageId],
+            );
+            return { rev: Number(rows[0]?.rev), changeRev: Number(rows[0]?.change_rev), updatedAt: rows[0]?.updated_at.getTime() };
+          }),
       });
     });
 

@@ -5,12 +5,14 @@ inline, and a connector or knowledge base delete through the intent it records b
 (``app.connectors.services.conversation_redaction_intents``). Each batch first settles the intents a delete could not
 settle itself, which name their records whatever the graph holds now.
 
-Then it sweeps for what no delete named: records deleted before this existed, a fork that copied a citation while
-its record's redaction ran, and a run that wrote a record's text into its journal after the record's redaction. Per
-org, Node lists a page of the records it still holds text of (``/conversations/internal/records/cited``), in three
-phases: those its unredacted citations name, those the journal streams begun before the journal's record index name
-(Node indexes a batch of those streams per call), and those the record index names. The ones the graph does not hold
-are redacted through the same route a delete uses (``app.modules.indexing.conversation_redaction``).
+Then it sweeps for what no delete named: records deleted before this existed, a record delete whose redaction ran out
+of retries, a fork that copied a citation while its record's redaction ran, and a run that wrote a record's text into
+its journal after the record's redaction. Per org, Node lists a page of the records its unredacted citations name
+(``/conversations/internal/records/cited``), then of those its answers read without citing them
+(``/conversations/internal/records/read``, from their ``sourcesRead``), then those the journal streams begun before the
+journal's record index name (Node indexes a batch of those streams per call), then those the record index names (both
+``cited`` with a ``source``); the ones the graph does not hold are redacted through the same route a delete uses
+(``app.modules.indexing.conversation_redaction``).
 
 It fails closed: a graph read or a Node call that fails raises, so the runner keeps the cursor and retries, with nothing
 redacted. In the sweep, an org whose graph holds no record at all is skipped, not redacted: that is a graph not filled
@@ -43,12 +45,19 @@ if TYPE_CHECKING:
 
 NAME = "conversationRecordRedaction"
 CITED_PATH = "/api/v1/conversations/internal/records/cited"
+READ_PATH = "/api/v1/conversations/internal/records/read"
 # Citations Node reads for one page; it answers the distinct record ids among them.
 PAGE = 1000
+# Answers Node reads for one page of the records they read (`READ_RECORD_ROWS_MAX` in Node).
+READ_PAGE = 500
 # Delete intents settled per batch, before the sweep's page.
 INTENTS_PER_BATCH = 20
-# The `source` of each page Node lists, in the order they are walked.
-_PHASES = ("citations", "journalIndex", "journal")
+# The records unredacted citations name, then those answers read without citing (`sourcesRead`): an answer's tool
+# results can hold a record it never cites. Then the agent journal's: its older streams indexed, then its record index.
+_PHASES = ("citations", "readers", "journalIndex", "journal")
+_PATHS = {"citations": CITED_PATH, "readers": READ_PATH, "journalIndex": CITED_PATH, "journal": CITED_PATH}
+# The journal phases ask the cited route for another `source`.
+_SOURCES = {"journalIndex": "journalIndex", "journal": "journal"}
 _RECORDS = CollectionNames.RECORDS.value
 
 
@@ -65,9 +74,14 @@ class ConversationRecordRedactionTask:
     default_dry_run = False
     setting_keys: tuple[str, ...] = ()
 
-    def __init__(self, transport: NodeTransport | None = None, *, page: int = PAGE) -> None:
+    def __init__(
+        self, transport: NodeTransport | None = None, *, page: int = PAGE, read_page: int = READ_PAGE,
+        only_org: str | None = None,
+    ) -> None:
         self._transport = transport
-        self._page = page
+        self._pages = {"citations": page, "readers": read_page, "journalIndex": page, "journal": page}
+        # The operator command's `--org`: this org's intents and records only, never another's by a cursor's fallback.
+        self._only_org = only_org
 
     async def run_batch(self, ctx: JanitorContext) -> BatchResult:
         graph = ctx.graph_provider
@@ -75,7 +89,9 @@ class ConversationRecordRedactionTask:
             raise RuntimeError("the graph provider is not ready")
         result = BatchResult()
         # A delete's intent first: a failure raises, and the entry stays for the next attempt.
-        due = await due_entries(ctx.raw_config_service, now_ms=ctx.now_ms, limit=INTENTS_PER_BATCH)
+        due = await due_entries(
+            ctx.raw_config_service, now_ms=ctx.now_ms, limit=INTENTS_PER_BATCH, org_id=self._only_org,
+        )
         for key, entry in due:
             if ctx.dry_run:
                 result.deleted += len(entry.get("recordIds") or [])
@@ -87,6 +103,8 @@ class ConversationRecordRedactionTask:
             result.more = True
             return result
         orgs = await org_ids(graph)
+        if self._only_org is not None:
+            orgs = [o for o in orgs if o == self._only_org]
         where = position(ctx.cursor, orgs, _PHASES)
         if where is None:
             result.cursor = {}
@@ -97,15 +115,17 @@ class ConversationRecordRedactionTask:
         with for_org(org, job=f"janitor.{NAME}"):
             try:
                 answer: Any = await post_to_node(
-                    ctx.raw_config_service, org, TokenScopes.CONVERSATION_PURGE, CITED_PATH,
-                    {"after": after, "limit": self._page, "source": phase}, self._transport,
+                    ctx.raw_config_service, org, TokenScopes.CONVERSATION_PURGE, _PATHS[phase],
+                    {"after": after, "limit": self._pages[phase],
+                     **({"source": _SOURCES[phase]} if phase in _SOURCES else {})},
+                    self._transport,
                 )
             except Exception as exc:
                 raise SweepFailedError("Node could not list the records it holds text of") from exc
             record_ids = answer.get("recordIds") if isinstance(answer, dict) else None
             nxt = answer.get("next") if isinstance(answer, dict) else None
             if not isinstance(record_ids, list) or not (nxt is None or isinstance(nxt, str)):
-                raise SweepFailedError("Node answered no page of cited records")
+                raise SweepFailedError("Node answered no page of records")
             result.processed = len(record_ids)
             # An outage is not a deletion: a failed graph read raises, and nothing is redacted.
             gone = await _gone(graph, org, [r for r in record_ids if isinstance(r, str) and r])
@@ -138,4 +158,4 @@ async def _gone(graph: IGraphDBProvider, org: str, record_ids: list[str]) -> lis
     return gone
 
 
-__all__ = ["CITED_PATH", "NAME", "ConversationRecordRedactionTask", "SweepFailedError"]
+__all__ = ["CITED_PATH", "NAME", "READ_PATH", "ConversationRecordRedactionTask", "SweepFailedError"]

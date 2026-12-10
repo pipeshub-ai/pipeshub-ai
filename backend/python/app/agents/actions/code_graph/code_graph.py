@@ -491,6 +491,16 @@ class CodeGraph:
     def _in_scope(self, connector_id: str) -> dict[str, Any] | None:
         if self._scope_unknown:
             return {"error": "This agent's knowledge sources could not be read; try again."}
+        from app.agents.actions.knowledge_graph.ops.turn_people import (
+            turn_people_clauses,
+        )
+
+        if turn_people_clauses(self._state) is not None:
+            # A repository is admitted only whole, as under a partial bound, and none is wholly by the turn's people.
+            return {"error": (
+                "The code graph cannot be held to the people this conversation is filtered to. "
+                "Use knowledgegraph__search, which is."
+            )}
         # An empty list means every connector, unless a bound emptied it.
         if (self._allowed_connector_ids or self._bounded) and connector_id not in self._allowed_connector_ids:
             return {"error": (

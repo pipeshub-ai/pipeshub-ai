@@ -25,6 +25,7 @@ No FastAPI types here: `query_info`/`user_info` are plain dicts.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import re
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ from typing import TYPE_CHECKING, Any, Final
 import regex
 
 from app.agents.actions.knowledge_graph.ops.scope import ATTACHMENT_RECORD_IDS_KEY
+from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
 from app.agents.agent_loop.answer_rules import (
     READ_RECORDS_IN_FULL_STATE_KEY,
     answer_composition_rules_enabled,
@@ -76,6 +78,7 @@ from app.modules.demo_data.chat import (
     note_org_real_data,
 )
 from app.modules.retrieval.provenance import note_retrieved_by
+from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_KEY
 from app.services.featureflag.platform_settings import response_language
 from app.utils.chat_helpers import CitationRefMapper, ImageBudget
 from app.utils.connector_instances import fetch_user_connector_instances
@@ -534,7 +537,10 @@ def start_prefetch(
             # Set by `apply_mode_instructions` before this runs: under the
             # full-read policy the fetch tool takes no `query`.
             read_in_full=bool(context.tool_state.get(READ_RECORDS_IN_FULL_STATE_KEY)),
+            time_range=query_info.get(TURN_TIME_RANGE_KEY),
             code_vector_scope=query_info.get("codeVectorScope"),
+            # The turn's people: the graph context added to the hits names only what they admit.
+            admit_ids=lambda ids: ids_by_turn_people(context.tool_state, graph_provider, context.org_id, ids),
         )
     )
 
@@ -981,6 +987,12 @@ async def read_whole_target(context: AgentContext, goal: Goal, *, log: logging.L
         if shrunk:
             await restore_history(agent, context)
     goal.attachment_text = f"{goal.attachment_text}\n\n{part}" if goal.attachment_text else part
+    if not read and fallback is not None:
+        from app.agents.agent_loop.private_turn import PLACED_TOKENS_STATE_KEY
+        from app.ai_mode.tokens import estimate_tokens
+
+        # The hint is in the message too: what a later fetch's room is measured against.
+        state[PLACED_TOKENS_STATE_KEY] = estimate_tokens(goal.request_text())
     log.debug("prefetch.private whole_read=%s", bool(read))
 
 
@@ -1033,6 +1045,7 @@ def _restore_ordinary_evidence(context: AgentContext, goal: Goal, fallback: dict
     """Replaces the evidence a server-read turn shrank with the ordinary turn's, keeping every passage already shown
     (their ids are minted, so they stay in the message)."""
     from app.agents.agent_loop.private_turn import (
+        PARTIAL_EVIDENCE_STATE_KEY,
         PLACED_TOKENS_STATE_KEY,
         SHOWN_STATE_KEY,
     )
@@ -1041,21 +1054,41 @@ def _restore_ordinary_evidence(context: AgentContext, goal: Goal, fallback: dict
     state = context.tool_state
     before: list[ShownPassage] = state.get(SHOWN_STATE_KEY) or []
     mapper = state.get("citation_ref_mapper") or fallback["mapper"]
+    # Planned on a copy: an id is minted only for a passage the restore keeps, so the answer cannot cite one it
+    # never shows.
+    plan = mapper.copy()
     ordinary = passages_from_units(
-        fallback["units"], fallback["records"], mapper, max_tokens=fallback["share"],
+        fallback["units"], fallback["records"], plan, max_tokens=fallback["share"],
         first_max_tokens=fallback["share"], trim_first=True,
     )
-    refs = {p.ref for p in ordinary}
-    passages = [*ordinary, *(p for p in before if p.ref not in refs)]
     shown_before = {p.ref for p in before}
+    # The passages already shown stay (their ids are in the message) and are charged first, each once; new ones
+    # fill only what is left of the ordinary share, so the restored evidence never grows past it.
+    room = fallback["share"] - sum(p.tokens for p in before) if fallback["share"] is not None else None
+    admitted: list[ShownPassage] = []
+    for passage in ordinary:
+        if passage.ref in shown_before:
+            admitted.append(passage)
+            continue
+        if room is not None:
+            if passage.tokens > room:
+                continue
+            room -= passage.tokens
+        admitted.append(dataclasses.replace(passage, ref=mapper.get_or_create_ref(plan.ref_to_url[passage.ref])))
+    ordinary = admitted
+    kept_before = [p for p in before if p.ref not in {o.ref for o in ordinary}]
+    passages = [*ordinary, *kept_before]
     newly_shown = [p for p in ordinary if p.ref not in shown_before]
     _record_shown(context, fallback["prefetch"], fallback["units"], newly_shown, mapper)
+    # What is shown in part after the restore, and the counts of a record still partial.
+    state[PARTIAL_EVIDENCE_STATE_KEY] = _shown_in_part(context, passages, mapper)
     _note_lead_coverage(context, passages, mapper)
     shown = _evidence_message(fallback["notes"], passages, "")
     if fallback["shown"] and fallback["shown"] in (goal.attachment_text or ""):
         goal.attachment_text = goal.attachment_text.replace(fallback["shown"], shown, 1)
     state[SHOWN_STATE_KEY] = passages
-    state[PLACED_TOKENS_STATE_KEY] = estimate_tokens(goal.request_text()) + estimate_tokens(shown)
+    # Measured once, on the message as it now stands (the restored evidence is already in it).
+    state[PLACED_TOKENS_STATE_KEY] = estimate_tokens(goal.request_text())
 
 
 def _evidence_message(notes: list[str], passages: list[ShownPassage], hint: str) -> str:
@@ -1121,10 +1154,13 @@ def _note_lead_coverage(context: AgentContext, passages: list[ShownPassage], map
     if not passages:
         return
     coverage = _shown_coverage(context, passages, mapper)
-    first = _unit_records([u for u in context.tool_state.get("final_results") or ()
-                           if u.get("block_web_url") == mapper.ref_to_url.get(passages[0].ref)])
-    if first and first[0] in coverage:
-        note_partial_coverage(context, *coverage[first[0]])
+    units = context.tool_state.get("final_results") or ()
+    # The first passage whose record is still shown only in part: a record shown whole needs no note.
+    for passage in passages:
+        record = _unit_records([u for u in units if u.get("block_web_url") == mapper.ref_to_url.get(passage.ref)])
+        if record and record[0] in coverage and coverage[record[0]][0] < coverage[record[0]][1]:
+            note_partial_coverage(context, *coverage[record[0]])
+            return
 
 
 def _shown_in_part(context: AgentContext, passages: list[ShownPassage], mapper: CitationRefMapper) -> set[str]:

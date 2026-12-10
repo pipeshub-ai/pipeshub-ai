@@ -84,6 +84,7 @@ import {
   priorityClassOf,
   priorityFields,
   priorityRank,
+  unrankedIsAbove,
   type ClaimOrder,
 } from '../../../../modules/agent-harness/domain/priority-class';
 import {
@@ -519,9 +520,13 @@ export class MongoExecutionStore
     const candidates = await AgentRunModel.find(
       {
         ...this.dueFor(role),
-        // `$not` keeps a run admitted before classes (no rank): it reads as interactive.
+        // A run admitted before classes (no rank) reads as interactive: `$not` keeps it above every lower class.
         ...(order.above !== undefined
-          ? { priorityRank: { $not: { $gte: priorityRank(order.above) } } }
+          ? {
+              priorityRank: unrankedIsAbove(order.above)
+                ? { $not: { $gte: priorityRank(order.above) } }
+                : { $lt: priorityRank(order.above) },
+            }
           : {}),
         $expr: {
           $and: [

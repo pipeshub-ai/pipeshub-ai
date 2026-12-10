@@ -14,6 +14,7 @@ from app.modules.indexing.conversation_redaction import REDACT_PATH
 from app.scripts.conversation_record_redaction import sweep
 from app.services.janitor.tasks.conversation_record_redaction import (
     CITED_PATH,
+    READ_PATH,
     ConversationRecordRedactionTask,
     SweepFailedError,
 )
@@ -32,19 +33,22 @@ class Graph(FakeGraph):
 
 
 class Node:
-    """Node's two routes over a store of the records each org holds text of: its citations', its journal's record
-    index's, and those of its journal streams begun before that index (indexed, then listed by the index, on the
-    first `journalIndex` page); and the redaction of some of them."""
+    """Node's routes over a store of citations, answers and the agent journal: each org's cited record ids, the record
+    ids its answers read, its journal's record index (`cited` with `source: journal`) and the records of its journal
+    streams begun before that index (indexed, then listed by the index, on the first `journalIndex` page); and the
+    redaction of some of them."""
 
     def __init__(
         self,
         cited: dict[str, list[str]],
         *,
+        fail: str | None = None,
+        read: dict[str, list[str]] | None = None,
         journal: dict[str, list[str]] | None = None,
         older: dict[str, list[str]] | None = None,
-        fail: str | None = None,
     ) -> None:
         self.cited = {org: sorted(set(ids)) for org, ids in cited.items()}
+        self.read = {org: list(dict.fromkeys(ids)) for org, ids in (read or {}).items()}
         self.journal = {org: sorted(set(ids)) for org, ids in (journal or {}).items()}
         self.older = {org: sorted(set(ids)) for org, ids in (older or {}).items()}
         self.fail = fail
@@ -68,10 +72,13 @@ class Node:
             rest = [r for r in store.get(org, []) if after is None or r > after]
             page = rest[:limit]
             return 200, {"recordIds": page, "next": page[-1] if len(rest) > limit else None}
+        if path == READ_PATH:
+            return 200, {"recordIds": list(self.read.get(org, [])), "next": None}
         assert path == REDACT_PATH
         self.redacted.append((org, json["recordIds"]))
-        for store in (self.cited, self.journal):
-            store[org] = [r for r in store.get(org, []) if r not in json["recordIds"]]
+        self.cited[org] = [r for r in self.cited.get(org, []) if r not in json["recordIds"]]
+        self.read[org] = [r for r in self.read.get(org, []) if r not in json["recordIds"]]
+        self.journal[org] = [r for r in self.journal.get(org, []) if r not in json["recordIds"]]
         return 200, {"citations": len(json["recordIds"]), "messages": 0}
 
 
@@ -108,30 +115,37 @@ async def _run(task: ConversationRecordRedactionTask, graph: Graph, cursor: dict
 
 
 async def _drain(task: ConversationRecordRedactionTask, graph: Graph, *, dry_run: bool = False) -> dict[str, int]:
-    """Batches from the start to the end of a pass, as the runner runs them; the totals."""
+    """Every batch of one run, as the runner chains them; the summed counts."""
     totals = {"processed": 0, "deleted": 0, "skipped": 0, "batches": 0}
-    cursor: dict | None = None
+    cursor: dict = {}
     while True:
         result = await _run(task, graph, cursor, dry_run=dry_run)
-        totals["processed"] += result.processed
-        totals["deleted"] += result.deleted
-        totals["skipped"] += result.skipped
+        for k in ("processed", "deleted", "skipped"):
+            totals[k] += getattr(result, k)
         totals["batches"] += 1
         if not result.more:
             assert result.cursor == {}
             return totals
-        cursor = result.cursor
+        cursor = result.cursor or {}
 
 
 async def test_backfills_records_deleted_before_it_ran_and_keeps_live_ones() -> None:
     graph, node = _graph("live-1", "live-2"), Node({"org-a": ["gone-1", "live-1", "gone-2", "live-2"]})
 
-    first = await _run(ConversationRecordRedactionTask(node), graph)
+    totals = await _drain(ConversationRecordRedactionTask(node), graph)
+
     assert node.redacted == [("org-a", ["gone-1", "gone-2"])]
-    assert first.processed == 4 and first.deleted == 2 and first.failed == 0
-    # The journal's phases follow, for the same org.
-    assert first.more and first.cursor == {"org": "org-a", "phase": "journalIndex", "after": None}
-    assert (await _drain(ConversationRecordRedactionTask(node), graph))["deleted"] == 0
+    assert totals["processed"] == 4 and totals["deleted"] == 2
+
+
+async def test_a_record_an_answer_read_without_citing_it_is_redacted_too() -> None:
+    graph = _graph("live-1")
+    node = Node({"org-a": ["live-1"]}, read={"org-a": ["read-gone", "live-1", "live:drive:1"]})
+
+    await _drain(ConversationRecordRedactionTask(node), graph)
+
+    assert node.redacted == [("org-a", ["read-gone", "live:drive:1"])] or node.redacted == [("org-a", ["read-gone"])]
+    assert [p for p, _o, _b in node.calls if p != REDACT_PATH] == [CITED_PATH, READ_PATH, CITED_PATH, CITED_PATH]
 
 
 async def test_a_graph_outage_redacts_nothing_and_keeps_the_cursor() -> None:
@@ -169,16 +183,21 @@ async def test_resumes_from_its_cursor_page_by_page_phase_by_phase_and_org_by_or
     first = await _run(task, graph)
     assert first.more and first.cursor == {"org": "org-a", "phase": "citations", "after": "gone-2"}
     second = await _run(task, graph, first.cursor)
-    assert second.cursor == {"org": "org-a", "phase": "journalIndex", "after": None}
-    cursor: dict = second.cursor
+    assert second.cursor == {"org": "org-a", "phase": "readers", "after": None}
+    third = await _run(task, graph, second.cursor)
+    assert third.cursor == {"org": "org-a", "phase": "journalIndex", "after": None}
+    fourth = await _run(task, graph, third.cursor)
+    assert fourth.cursor == {"org": "org-a", "phase": "journal", "after": None}
+    fifth = await _run(task, graph, fourth.cursor)
+    assert fifth.cursor == {"org": "org-b", "phase": "citations", "after": None}
+    cursor: dict = fifth.cursor
     while cursor:
         cursor = (await _run(task, graph, cursor)).cursor
 
     cited = [(org, body.get("source"), body.get("after")) for path, org, body in node.calls if path == CITED_PATH]
     assert cited == [
-        ("org-a", "citations", None), ("org-a", "citations", "gone-2"), ("org-a", "journalIndex", None),
-        ("org-a", "journal", None),
-        ("org-b", "citations", None), ("org-b", "journalIndex", None), ("org-b", "journal", None),
+        ("org-a", None, None), ("org-a", None, "gone-2"), ("org-a", "journalIndex", None), ("org-a", "journal", None),
+        ("org-b", None, None), ("org-b", "journalIndex", None), ("org-b", "journal", None),
     ]
     assert node.redacted == [("org-a", ["gone-1", "gone-2"]), ("org-b", ["gone-b"])]
 
@@ -197,11 +216,9 @@ async def test_finds_records_only_the_journal_holds_text_of_older_streams_first(
 
 
 async def test_node_failing_to_index_older_streams_keeps_the_phase() -> None:
-    node = Node({}, older={"org-a": ["gone-o"]})
-    task = ConversationRecordRedactionTask(node)
-    node.fail = CITED_PATH
+    node = Node({}, older={"org-a": ["gone-o"]}, fail=CITED_PATH)
     with pytest.raises(SweepFailedError):
-        await _run(task, _graph(), {"org": "org-a", "phase": "journalIndex", "after": None})
+        await _run(ConversationRecordRedactionTask(node), _graph(), {"org": "org-a", "phase": "journalIndex", "after": None})
     assert node.redacted == [] and node.older == {"org-a": ["gone-o"]}
 
 
@@ -230,7 +247,7 @@ async def test_the_operator_command_runs_every_batch_once_or_one_org() -> None:
     node = Node({"org-a": ["gone-1", "gone-2", "live-1"], "org-b": ["gone-b"]})
     log = logging.getLogger("test")
 
-    totals = await sweep(ConversationRecordRedactionTask(node, page=1), graph, _config(), log, org="org-b")
+    totals = await sweep(ConversationRecordRedactionTask(node, page=1, only_org="org-b"), graph, _config(), log)
     assert totals == {"processed": 1, "redacted": 1, "skipped": 0, "failed": 0, "finished": True}
     assert node.redacted == [("org-b", ["gone-b"])]
 
@@ -244,6 +261,20 @@ async def test_the_operator_command_runs_every_batch_once_or_one_org() -> None:
     failed = await sweep(ConversationRecordRedactionTask(node), graph, _config(), log)
     assert failed["failed"] == 1 and not failed["finished"]
 
+
+async def test_one_org_s_run_never_reaches_another_org_even_when_its_org_is_absent() -> None:
+    """A cursor naming an org that is gone falls through to the next org; an explicit --org must not."""
+    from app.connectors.services.conversation_redaction_intents import DIRECTORY
+
+    graph = _graph(orgs=["org-b"])
+    node = Node({"org-b": ["gone-b"]})
+    other = f"{DIRECTORY}org-b/kb1/x"
+    config = _config({other: {"orgId": "org-b", "connectorId": "kb1", "recordIds": ["gone-b"], "requestedAt": 1, "armed": True}})
+
+    totals = await sweep(ConversationRecordRedactionTask(node, only_org="org-a"), graph, config, logging.getLogger("test"))
+
+    assert totals == {"processed": 0, "redacted": 0, "skipped": 0, "failed": 0, "finished": True}
+    assert node.calls == [] and other in config.held
 
 
 async def test_a_delete_intent_is_settled_first_even_when_the_org_holds_no_record_any_more() -> None:

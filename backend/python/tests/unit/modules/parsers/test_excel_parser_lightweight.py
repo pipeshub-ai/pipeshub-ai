@@ -160,3 +160,60 @@ async def test_create_blocks_lightweight_gradient_fills(parser: ExcelParser) -> 
     assert len(rows) == 1
     # Values survive; the gradient data cell is present in the row text/metadata.
     assert any("North" in str(getattr(b, "data", "")) for b in rows)
+
+
+def _texts(container) -> list[str]:
+    return [b.data["row_natural_language_text"] for b in container.blocks if b.type == BlockType.TABLE_ROW]
+
+
+@pytest.mark.asyncio
+async def test_repeated_headers_keep_every_value(parser: ExcelParser) -> None:
+    """Two columns called Name: each value is kept under its own key, as the CSV path names them."""
+    parser.load_workbook_from_binary(_xlsx_bytes([["Name", "Name", "Total"], ["a", "b", 1], ["c", "d", 2]]))
+    container = await parser.create_blocks_lightweight()
+
+    assert _texts(container) == ["Name: a, Name_2: b, Total: 1", "Name: c, Name_2: d, Total: 2"]
+    [table] = [g for g in container.block_groups if g.type == GroupType.TABLE]
+    assert table.data["column_headers"] == ["Name", "Name_2", "Total"]
+
+
+@pytest.mark.asyncio
+async def test_leading_empty_rows_are_skipped_before_the_header(parser: ExcelParser) -> None:
+    rows = [[None, None], [None, None], ["Owner", "Asset"], ["Ana", "Laptop 7"], ["Bo", "Phone 3"]]
+    parser.load_workbook_from_binary(_xlsx_bytes(rows))
+    container = await parser.create_blocks_lightweight()
+
+    assert _texts(container) == ["Owner: Ana, Asset: Laptop 7", "Owner: Bo, Asset: Phone 3"]
+    assert [b.data["row_number"] for b in container.blocks] == [4, 5]
+
+
+@pytest.mark.asyncio
+async def test_a_sheet_with_unique_headers_reads_as_before(parser: ExcelParser) -> None:
+    """Golden: unique, empty and non-text headers name their cells exactly as they did."""
+    parser.load_workbook_from_binary(_xlsx_bytes([["Region", None, 2025, 0], ["Nordics", "x", 10, 1.5]]))
+    container = await parser.create_blocks_lightweight()
+
+    assert _texts(container) == ["Region: Nordics, col_1: x, 2025: 10, 0: 1.5"]
+    assert [b.data["row_number"] for b in container.blocks] == [2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [
+        (
+            [["Quarterly sales", None, None], ["Region", "Q1", "Q2"], ["North", 10, 20]],
+            ["Quarterly sales: Region, col_1: Q1, col_2: Q2", "Quarterly sales: North, col_1: 10, col_2: 20"],
+        ),
+        ([["Name", "Alice"], ["Age", 30], ["City", "Oslo"]], ["Name: Age, Alice: 30", "Name: City, Alice: Oslo"]),
+    ],
+    ids=["title-row", "key-value"],
+)
+async def test_a_title_row_or_a_key_value_sheet_keeps_every_value_under_the_first_row(
+    parser: ExcelParser, rows: list[list[object]], expected: list[str],
+) -> None:
+    """With no model the first row with a value names the columns, even when it is a title or the first pair of a
+    key-value sheet. Golden: every value reaches the text; the labels are the first row's."""
+    parser.load_workbook_from_binary(_xlsx_bytes(rows))
+
+    assert _texts(await parser.create_blocks_lightweight()) == expected

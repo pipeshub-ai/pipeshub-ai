@@ -41,14 +41,14 @@ FOLDER = f"/* pipeshub:kg.kb_folder */ SELECT r.sk, r.app_sk, r.file_kind, r.kb_
 # The walk's subfolders (``graph.children_folder_folders``) of the folder $2 (an sk; $7: it is typed as a folder itself), by name, each page folder with its subfolders and live
 # records and the path of its folder file read as the walk reads them.
 FOLDERS = f"""/* pipeshub:kg.kb_folder_folders */ WITH kids AS MATERIALIZED ({_kids("$2")}),
-    fo AS MATERIALIZED (SELECT k.sk, k.id, k.name FROM kids k WHERE $7 AND k.file_kind = {FILE_DIR} AND ($4::text IS NULL OR position(lower($4::text) IN lower(k.name)) > 0))
+    fo AS MATERIALIZED (SELECT k.sk, k.id, k.name FROM kids k WHERE $7 AND NOT k.deleted AND k.file_kind = {FILE_DIR} AND ($4::text IS NULL OR position(lower($4::text) IN lower(k.name)) > 0))
     SELECT (SELECT count(*) FROM fo) AS total, (SELECT coalesce({_ODD}, false) FROM kids k) AS odd, p.doc, p.path, p.subs, p.recs, p.odd AS sub_odd, p.rn FROM (SELECT 1) one
     LEFT JOIN LATERAL (SELECT n.doc, q.rn, cnt.subs, cnt.recs, cnt.odd,
                               (SELECT f.doc->>'path' FROM {_edges('isOfType', 'from_id', 'q.id', 'e.from_coll, e.to_id')} te CROSS JOIN LATERAL {_node(_FILES, 'te.to_id')} f
                                WHERE te.from_coll = 'records' AND f.doc->>'isFile' = 'false' ORDER BY f.id LIMIT 1) AS path
                        FROM (SELECT x.sk, x.id, row_number() OVER (ORDER BY x.name COLLATE "C", x.id) AS rn FROM fo x ORDER BY x.name COLLATE "C", x.id OFFSET $5 LIMIT $6) q
                        CROSS JOIN LATERAL {_node(_RECS, 'q.id')} n
-                       CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE k.file_kind = {FILE_DIR}) AS subs,
+                       CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE NOT k.deleted AND k.file_kind = {FILE_DIR}) AS subs,
                                                   count(*) FILTER (WHERE NOT k.deleted AND (k.file_kind IS NULL OR k.file_kind IN (1, 2))) AS recs, coalesce({_ODD}, false) AS odd
                                            FROM ({_kids("q.sk")}) k) cnt) p ON true ORDER BY p.rn"""
 # The walk's records (``graph.children_folder_records``) of the folder $2, with the filters they offer and a page in the asked order ($9 the key, $10 ascending).

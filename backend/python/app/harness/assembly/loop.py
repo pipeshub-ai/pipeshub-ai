@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from pydantic import JsonValue
 
     from app.agent_loop_lib.core.messages import AssistantMessage, Message, ToolCall
-    from app.agent_loop_lib.core.types import Goal
+    from app.agent_loop_lib.core.types import AgentTurn, Goal
     from app.agent_loop_lib.tools.registry import ToolRegistry
     from app.agents.agent_loop.domain_agents import DomainAgentPlan
     from app.agents.agent_loop.mcp_lazy import LazyMcpServers
@@ -640,6 +640,13 @@ class PipesHubTurnShaper:
             await self._resume(state)
         return self._scope
 
+    def record_turns(self, turn: int, state: RunState) -> None:
+        """``Agent.step``'s ``RunScope.turns`` before ``turn``, from the journal, for the hooks that decide on the
+        run's past turns (what it looked up, what failed). Rebuilt, not appended, so a resumed attempt has them too
+        and the journal records nothing new."""
+        if self._scope is not None:
+            self._scope.turns[:] = run_turns(state, turn)
+
     def preloaded_skills(self) -> tuple[str, ...]:
         """The skills the run's start loaded in full (``skill_preloading``); none before the run scope is open."""
         from app.agent_loop_lib.hooks.middleware.builtin.skill_preloading import (
@@ -757,6 +764,7 @@ class PipesHubTurnShaper:
         hint = period_summary_section(scope, self._run.query)
         if hint is not None:
             scope.extra_prompt_sections[PERIOD_SUMMARY_SECTION] = hint
+        self.record_turns(turn, state)
         # Legacy's turn index counts the model's turns (a strategy's own turn is none).
         self._turn = TurnScope(run=scope, turn_index=model_turn_index(state, turn))
         self._opened = turn
@@ -917,6 +925,33 @@ class PipesHubTurnShaper:
         )
 
 
+def run_turns(state: RunState, before: int) -> list[AgentTurn]:
+    """The turns ``Agent.step`` appends to ``RunScope.turns``, for the run's turns before ``before``: each model turn
+    whose batch completed, with its calls and their outcomes, and each no-tool turn the response review continued
+    (a run's answer ends it, so a no-tool turn before ``before`` was continued). A synthetic turn is a strategy's
+    dispatch, never a model turn (``model_turn_index``). The journal keeps no arguments or result text, so the calls
+    carry none: the hooks that read these turns go by tool name and outcome."""
+    from app.agent_loop_lib.core.types import AgentTurn, ToolResult
+    from harness_core.kernel.core.messages import ToolCall
+    from harness_core.kernel.durable.director import is_synthetic
+
+    batches = {turn: state.invocations_for(turn) for turn in {i.turn for i in state.invocations.values()}}
+    turns: list[AgentTurn] = []
+    for response in sorted(state.responses, key=lambda r: r.turn):
+        if response.turn >= before or is_synthetic(response):
+            continue
+        batch = batches.get(response.turn, [])
+        if response.tool_calls and (not batch or any(i.state != "completed" for i in batch)):
+            continue
+        turns.append(AgentTurn(
+            tool_calls=[ToolCall(id=ref.call_id, name=ref.name) for ref in response.tool_calls],
+            tool_results=[
+                ToolResult(tool_call_id=i.call_id, name=i.name, content="", is_error=i.status != "ok") for i in batch
+            ],
+        ))
+    return turns
+
+
 def _attachment_images(blocks: list[dict[str, Any]]) -> tuple[Any, ...]:
     """The attachment images legacy's L0 injects (``shape_image_injection``), as parts."""
     from app.utils.chat_helpers import image_dict_to_part
@@ -949,6 +984,7 @@ class PipesHubResponseReview:
         from harness_core.kernel.durable.transcript import text_of
 
         scope = await self._shaper.scope(state)
+        self._shaper.record_turns(turn, state)
         index = model_turn_index(state, turn)
         ctx = await hook_dispatch.dispatch_post_model(
             self._hooks.registry,
@@ -1066,4 +1102,5 @@ __all__ = [
     "goal_from_slot",
     "model_name",
     "run_transports",
+    "run_turns",
 ]
