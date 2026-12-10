@@ -1,26 +1,18 @@
-"""A record delete removes the record's text from stored conversations: inline on ``deleteRecord``, and through
-``redactConversationRecords`` for the records a connector or knowledge base delete listed. A failure raises, so the
-broker redelivers; an outage of the graph never reads as a deletion."""
+"""A record delete removes the record's text from stored conversations: inline on ``deleteRecord``, where a failure
+raises so the broker redelivers, and through the intent a connector or knowledge base delete records before its graph
+cascade. An outage of the graph never reads as a deletion."""
 
 from __future__ import annotations
 
-import logging
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.config.constants.arangodb import CollectionNames, EventTypes
-from app.connectors.services.vector_cleanup_events import (
-    build_conversation_redaction_events,
-    publish_conversation_redaction,
-)
-from app.exceptions.indexing_exceptions import IndexingError, ProcessingError
+from app.config.constants.arangodb import CollectionNames
+from app.connectors.services import conversation_redaction_intents as intents
+from app.exceptions.indexing_exceptions import IndexingError
 from app.modules.indexing import conversation_redaction as mod
-from app.services.messaging.cleanup_lane import CLEANUP_EVENT_TYPES
-from app.services.messaging.config import IndexingEvent
-from tests.support.log_capture import assert_not_logged
-from tests.support.record_handler import make_record_handler
 from tests.unit.services.messaging.test_record_delete_guard import LIVE, ORG, REC, World
 
 pytestmark = pytest.mark.unit
@@ -114,100 +106,92 @@ async def test_a_late_delete_of_an_id_live_again_still_redacts_the_earlier_life_
     world.handler._redact_conversations.assert_awaited_once_with(ORG, [REC])
 
 
-# --- redactConversationRecords ----------------------------------------------------------------------------------
+# --- the intent of a connector or knowledge base delete ---------------------------------------------------------
 
 
-async def _redact_event(handler: Any, payload: dict) -> list[str]:  # noqa: ANN401
-    return [
-        e.event async for e in handler.process_event(EventTypes.REDACT_CONVERSATION_RECORDS.value, payload)
-        if e.event != IndexingEvent.START_DOWNLOAD
-    ]
+class Kv:
+    """A key-value store: what set_config, get_config, delete_config and list_keys_in_directory do."""
+
+    def __init__(self, *, refuse_writes: bool = False) -> None:
+        self.kv: dict[str, Any] = {}
+        self.refuse_writes = refuse_writes
+
+    async def set_config(self, key: str, value: Any, **_kw: Any) -> bool:  # noqa: ANN401
+        if self.refuse_writes:
+            return False
+        self.kv[key] = value
+        return True
+
+    async def get_config(self, key: str, default: Any = None, **_kw: Any) -> Any:  # noqa: ANN401
+        if key == "/services/secretKeys":
+            return {"scopedJwtSecret": "secret"}
+        return self.kv.get(key, default)
+
+    async def delete_config(self, key: str) -> bool:
+        return self.kv.pop(key, None) is not None
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        return [k for k in self.kv if k.startswith(directory)]
 
 
-async def test_the_event_redacts_only_what_the_graph_no_longer_holds() -> None:
-    handler = make_record_handler()
-    handler.event_processor.graph_provider.get_existing_keys = AsyncMock(return_value={"still-there"})
-
-    events = await _redact_event(handler, {"orgId": ORG, "recordIds": ["gone-1", "still-there", "gone-2"]})
-
-    assert events == ["parsing_complete", "indexing_complete"]
-    handler._redact_conversations.assert_awaited_once_with(ORG, ["gone-1", "gone-2"])
-
-
-async def test_the_event_redacts_nothing_when_every_record_is_still_there() -> None:
-    handler = make_record_handler()
-    handler.event_processor.graph_provider.get_existing_keys = AsyncMock(return_value={"a", "b"})
-
-    await _redact_event(handler, {"orgId": ORG, "recordIds": ["a", "b"]})
-
-    handler._redact_conversations.assert_not_awaited()
+def _graph(*held: str, fails: bool = False) -> AsyncMock:
+    graph = AsyncMock()
+    if fails:
+        graph.get_existing_keys.side_effect = ConnectionError("graph down")
+    else:
+        graph.get_existing_keys.side_effect = lambda _c, keys: {k for k in keys if k in held}
+    return graph
 
 
-async def test_a_graph_outage_raises_and_redacts_nothing() -> None:
-    handler = make_record_handler()
-    handler.event_processor.graph_provider.get_existing_keys = AsyncMock(side_effect=ConnectionError("down"))
+async def test_a_delete_records_its_ids_in_chunks_before_the_graph_and_refuses_to_start_when_it_cannot() -> None:
+    kv = Kv()
+    keys = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=[f"r{i}" for i in range(5001)])
+    assert len(keys) == 2 and all(k.startswith(f"{intents.DIRECTORY}{ORG}/c1/") for k in keys)
+    assert [len(kv.kv[k]["recordIds"]) for k in keys] == [5000, 1]
+    assert {kv.kv[k]["armed"] for k in keys} == {False}
 
-    with pytest.raises(ConnectionError):
-        await _redact_event(handler, {"orgId": ORG, "recordIds": ["a"]})
-    handler._redact_conversations.assert_not_awaited()
-
-
-async def test_an_event_without_its_org_or_ids_is_refused() -> None:
-    handler = make_record_handler()
-    for payload in ({"recordIds": ["a"]}, {"orgId": ORG, "recordIds": "a"}):
-        with pytest.raises(ProcessingError):
-            await _redact_event(handler, payload)
-    handler._redact_conversations.assert_not_awaited()
+    with pytest.raises(intents.RedactionIntentError):
+        await intents.record_redaction_intent(Kv(refuse_writes=True), org_id=ORG, connector_id="c1", record_ids=["r1"])
 
 
-# --- the events a connector or knowledge base delete publishes ---------------------------------------------------
+async def test_after_the_cascade_the_gone_records_are_redacted_and_the_intent_goes(node_call: list[dict]) -> None:
+    kv, node = Kv(), Node()
+    keys = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=["gone", "kept"])
+
+    async def redact(c: Any, o: str, ids: list[str], _t: Any = None) -> int:  # noqa: ANN401
+        return await mod.redact_record_text(c, o, ids, node)
+
+    with patch.object(intents, "redact_record_text", new=redact):
+        await intents.settle_after_delete(kv, _graph("kept"), MagicMock(), keys)
+
+    assert [c[1]["recordIds"] for c in node.calls] == [["gone"]]
+    assert kv.kv == {}
 
 
-def test_the_events_are_chunked_cleanup_events() -> None:
-    ids = [f"r{i}" for i in range(5001)] + ["r0", "", None]
+async def test_a_settle_that_fails_leaves_the_intent_armed_for_the_janitor_and_never_raises(node_call: list[dict]) -> None:
+    kv = Kv()
+    keys = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=["gone"])
+    logger = MagicMock()
 
-    events = build_conversation_redaction_events(org_id=ORG, record_ids=ids)  # type: ignore[arg-type]
+    async def redact(c: Any, o: str, ids: list[str], _t: Any = None) -> int:  # noqa: ANN401
+        return await mod.redact_record_text(c, o, ids, Node(status=503))
 
-    assert [e["eventType"] for e in events] == [EventTypes.REDACT_CONVERSATION_RECORDS.value] * 2
-    assert [len(e["payload"]["recordIds"]) for e in events] == [5000, 1]
-    assert {e["payload"]["orgId"] for e in events} == {ORG}
-    assert EventTypes.REDACT_CONVERSATION_RECORDS.value in CLEANUP_EVENT_TYPES
-    assert build_conversation_redaction_events(org_id=ORG, record_ids=[]) == []
+    with patch.object(intents, "redact_record_text", new=redact):
+        await intents.settle_after_delete(kv, _graph(), logger, keys)
+    await intents.settle_after_delete(kv, _graph(fails=True), logger, keys)
 
-
-async def test_a_failed_publish_is_logged_without_the_broker_error_text_never_raised(caplog: pytest.LogCaptureFixture) -> None:
-    published: list[dict] = []
-
-    async def publish(event: dict) -> None:
-        if published:
-            raise RuntimeError("broker down at kafka-7.internal:9092")
-        published.append(event)
-
-    logger = logging.getLogger("test.redaction.publish")
-    with caplog.at_level(logging.ERROR, logger=logger.name):
-        await publish_conversation_redaction(
-            publish, logger, org_id=ORG, record_ids=[f"r{i}" for i in range(5001)], subject="connector c1",
-        )
-
-    assert [e["eventType"] for e in published] == [EventTypes.REDACT_CONVERSATION_RECORDS.value]
-    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
-    assert [r.getMessage() for r in errors] == ["conversation_redaction.publish_failed"]
-    assert errors[0].records == 1 and errors[0].error_type == "RuntimeError"
-    assert_not_logged(caplog.records, "kafka-7.internal", "broker down")
+    assert kv.kv[keys[0]]["armed"] is True and kv.kv[keys[0]]["recordIds"] == ["gone"]
+    assert logger.warning.call_count == 2
 
 
-async def test_a_record_delete_hands_its_shared_copy_over_before_it_redacts() -> None:
-    world = World([None])
-    order: list[str] = []
-    world.handler._hand_over_shared_copy = AsyncMock(side_effect=lambda *_a: order.append("hand_over"))
+async def test_the_janitor_settles_armed_intents_and_unarmed_ones_a_day_old() -> None:
+    kv = Kv()
+    armed, fresh, stale = [await intents.record_redaction_intent(kv, org_id=ORG, connector_id=c, record_ids=["r"]) for c in ("a", "b", "c")]
+    kv.kv[armed[0]]["armed"] = True
+    now = kv.kv[fresh[0]]["requestedAt"]
+    kv.kv[stale[0]]["requestedAt"] = now - intents.STALE_MS
 
-    async def redact(*_a: object) -> None:
-        order.append("redact")
-        raise IndexingError("Node down")
+    due = await intents.due_entries(kv, now_ms=now, limit=10)
 
-    world.handler._redact_conversations.side_effect = redact
-
-    with pytest.raises(IndexingError):
-        await world.delete()
-
-    assert order == ["hand_over", "redact"]
+    assert sorted(k for k, _ in due) == sorted([armed[0], stale[0]])
+    assert len(await intents.due_entries(kv, now_ms=now, limit=1)) == 1

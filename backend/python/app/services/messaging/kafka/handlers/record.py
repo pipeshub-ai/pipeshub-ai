@@ -80,10 +80,7 @@ from app.modules.indexing.connector_off_events import (
 from app.modules.indexing.connector_off_events import (
     resuming_enrichment as record_resuming_enrichment,
 )
-from app.modules.indexing.conversation_redaction import (
-    gone_record_ids,
-    redact_record_text,
-)
+from app.modules.indexing.conversation_redaction import redact_record_text
 from app.modules.indexing.deleted_org import org_deleted
 from app.modules.indexing.duplicate_reconcile import (
     DuplicateReconciler,
@@ -2718,22 +2715,6 @@ class RecordEventHandler(BaseEventService):
                     raise ProcessingError(str(exc), details={"payload_keys": sorted(payload.keys())}) from exc
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=batch_org))
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=batch_org))
-                return
-
-            if event_type == EventTypes.REDACT_CONVERSATION_RECORDS.value:
-                org_id = payload.get("orgId")
-                record_ids = payload.get("recordIds") or []
-                if not org_id or not isinstance(record_ids, list):
-                    raise ProcessingError(
-                        "redactConversationRecords carries no orgId or recordIds",
-                        details={"payload_keys": sorted(payload.keys())},
-                    )
-                # Only what the graph no longer holds: a connector delete that stopped part way publishes these too.
-                gone = await gone_record_ids(self.event_processor.graph_provider, record_ids)
-                if gone:
-                    await self._redact_conversations(org_id, gone)
-                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id="conversation_redaction", count=len(record_ids)))
-                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id="conversation_redaction", count=len(record_ids)))
                 return
 
             if event_type == EventTypes.DELETE_STORED_DOCUMENTS.value:

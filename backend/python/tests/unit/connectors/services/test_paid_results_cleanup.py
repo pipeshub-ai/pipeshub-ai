@@ -156,26 +156,28 @@ async def test_a_knowledge_base_delete_lists_with_its_config_service_before_the_
     with pytest.raises(RuntimeError, match="stop here"):
         await svc._run_delete("kb1", "o1", restore_status=kb_module._KEEP_STATUS)
 
-    listed.assert_awaited_once_with(svc.graph_provider, svc.config_service, svc.logger, "o1", "kb1")
+    listed.assert_awaited_once_with(svc.graph_provider, svc.config_service, svc.logger, "o1", "kb1", raise_on_error=True)
 
 
-async def test_a_knowledge_base_delete_publishes_its_listed_records_for_redaction_whatever_the_outcome(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_knowledge_base_delete_records_its_listed_records_before_the_graph_delete_and_settles_after(monkeypatch: pytest.MonkeyPatch) -> None:
     import contextlib
 
-    from app.config.constants.arangodb import EventTypes
     from app.connectors.sources.localKB.handlers import kb_service as kb_module
 
+    order: list[str] = []
     svc = kb_module.KnowledgeBaseService.__new__(kb_module.KnowledgeBaseService)
     svc.logger, svc.config_service = MagicMock(), MagicMock()
     svc.graph_provider = MagicMock(
-        delete_connector_instance=AsyncMock(return_value={"success": False, "error": "x"}),
+        delete_connector_instance=AsyncMock(side_effect=lambda **k: order.append("graph") or {"success": False, "error": "x"}),
         get_document=AsyncMock(return_value={"_key": "kb1"}),
         get_existing_keys=AsyncMock(return_value={"r2"}),
     )
     svc._schedule_upload_removal = AsyncMock(return_value=None)
-    published: list[dict] = []
-    svc._publish_with_retry = AsyncMock(side_effect=lambda event, _kb: published.append(event))
     monkeypatch.setattr(kb_module, "connector_record_ids", AsyncMock(return_value=["r1", "r2"]))
+    record = AsyncMock(side_effect=lambda *_a, **k: order.append("record") or ["k1"])
+    settle = AsyncMock(side_effect=lambda *_a, **_k: order.append("settle"))
+    monkeypatch.setattr(kb_module, "record_redaction_intent", record)
+    monkeypatch.setattr(kb_module, "settle_after_delete", settle)
     monkeypatch.setattr(kb_module, "hold_delete_lease", lambda *_a, **_k: contextlib.nullcontext())
     monkeypatch.setattr(kb_module, "notify_principals_changed", AsyncMock())
     monkeypatch.setattr(kb_module, "notify_kb_records_changed", AsyncMock())
@@ -183,6 +185,29 @@ async def test_a_knowledge_base_delete_publishes_its_listed_records_for_redactio
     result = await svc._run_delete("kb1", "o1", restore_status=kb_module._KEEP_STATUS)
 
     assert result["success"] is False
-    assert [(e["eventType"], e["payload"]["recordIds"]) for e in published] == [
-        (EventTypes.REDACT_CONVERSATION_RECORDS.value, ["r1", "r2"]),
-    ]
+    assert order == ["record", "graph", "settle"]
+    assert record.await_args.kwargs == {"org_id": "o1", "connector_id": "kb1", "record_ids": ["r1", "r2"]}
+
+
+async def test_a_knowledge_base_delete_whose_records_cannot_be_recorded_does_not_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    import contextlib
+
+    from app.connectors.services.conversation_redaction_intents import (
+        RedactionIntentError,
+    )
+    from app.connectors.sources.localKB.handlers import kb_service as kb_module
+
+    svc = kb_module.KnowledgeBaseService.__new__(kb_module.KnowledgeBaseService)
+    svc.logger, svc.config_service = MagicMock(), MagicMock()
+    svc.graph_provider = MagicMock(delete_connector_instance=AsyncMock())
+    svc._schedule_upload_removal = AsyncMock(return_value=None)
+    svc._restore_status = AsyncMock()
+    monkeypatch.setattr(kb_module, "connector_record_ids", AsyncMock(return_value=["r1"]))
+    monkeypatch.setattr(kb_module, "record_redaction_intent", AsyncMock(side_effect=RedactionIntentError("kv down")))
+    monkeypatch.setattr(kb_module, "hold_delete_lease", lambda *_a, **_k: contextlib.nullcontext())
+
+    with pytest.raises(RedactionIntentError):
+        await svc._run_delete("kb1", "o1", restore_status="ACTIVE")
+
+    svc.graph_provider.delete_connector_instance.assert_not_awaited()
+    svc._restore_status.assert_awaited_once_with("kb1", "ACTIVE")

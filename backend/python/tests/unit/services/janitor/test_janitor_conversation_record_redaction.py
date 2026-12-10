@@ -17,7 +17,7 @@ from app.services.janitor.tasks.conversation_record_redaction import (
     ConversationRecordRedactionTask,
     SweepFailedError,
 )
-from tests.unit.services.janitor.support import FakeGraph, make_ctx
+from tests.unit.services.janitor.support import NOW, FakeGraph, make_ctx
 
 if TYPE_CHECKING:
     from app.services.janitor.task import BatchResult
@@ -64,9 +64,14 @@ def _endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.services.janitor.node_call.mint_service_token", lambda _secret, claims: claims["orgId"])
 
 
-def _config() -> AsyncMock:
+def _config(intents: dict[str, Any] | None = None) -> AsyncMock:
+    """The secret Node's token is minted with, and the delete intents the key-value store holds."""
+    held = dict(intents or {})
     config = AsyncMock()
-    config.get_config.return_value = {"scopedJwtSecret": "secret"}
+    config.get_config.side_effect = lambda key, *a, **k: held.get(key, {"scopedJwtSecret": "secret"})
+    config.list_keys_in_directory.side_effect = lambda d: [k for k in held if k.startswith(d)]
+    config.delete_config.side_effect = lambda key: held.pop(key, None) is not None
+    config.held = held
     return config
 
 
@@ -177,3 +182,43 @@ async def test_the_operator_command_runs_every_batch_once_or_one_org() -> None:
     failed = await sweep(ConversationRecordRedactionTask(node), graph, _config(), log)
     assert failed["failed"] == 1 and not failed["finished"]
 
+
+
+async def test_a_delete_intent_is_settled_first_even_when_the_org_holds_no_record_any_more() -> None:
+    """Deleting an org's only knowledge base leaves its graph empty: the sweep's guard skips such an org, the intent
+    named its records and is settled."""
+    from app.connectors.services.conversation_redaction_intents import DIRECTORY
+
+    key = f"{DIRECTORY}org-a/kb1/x"
+    config = _config({key: {"orgId": "org-a", "connectorId": "kb1", "recordIds": ["gone-1", "gone-2"], "requestedAt": 1, "armed": True}})
+    node = Node({"org-a": ["gone-1", "gone-2"]})
+
+    result = await ConversationRecordRedactionTask(node).run_batch(make_ctx(Graph(["org-a"]), config=config))
+
+    assert node.redacted[0] == ("org-a", ["gone-1", "gone-2"])
+    assert key not in config.held
+    assert result.deleted >= 2
+
+
+async def test_a_delete_intent_whose_redaction_fails_stays_and_the_batch_raises_for_the_runner() -> None:
+    from app.connectors.services.conversation_redaction_intents import DIRECTORY
+
+    key = f"{DIRECTORY}org-a/kb1/x"
+    config = _config({key: {"orgId": "org-a", "connectorId": "kb1", "recordIds": ["gone-1"], "requestedAt": 1, "armed": True}})
+
+    with pytest.raises(IndexingError):
+        await ConversationRecordRedactionTask(Node({}, fail=REDACT_PATH)).run_batch(make_ctx(_graph(), config=config))
+
+    assert key in config.held
+
+
+async def test_an_unarmed_intent_of_a_delete_still_running_is_left_alone() -> None:
+    from app.connectors.services.conversation_redaction_intents import DIRECTORY
+
+    key = f"{DIRECTORY}org-a/kb1/x"
+    config = _config({key: {"orgId": "org-a", "connectorId": "kb1", "recordIds": ["r"], "requestedAt": NOW, "armed": False}})
+    node = Node({})
+
+    await ConversationRecordRedactionTask(node).run_batch(make_ctx(_graph(), config=config))
+
+    assert key in config.held and node.redacted == []
