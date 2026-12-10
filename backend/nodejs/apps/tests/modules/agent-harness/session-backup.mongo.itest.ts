@@ -13,9 +13,16 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import mongoose, { Connection } from 'mongoose';
-import { ObjectId } from 'mongodb';
+import { BSON, ObjectId } from 'mongodb';
 import { MongoSessionBackup } from '../../../src/libs/repositories/agent-harness/session-backup/mongo';
-import { SessionBackupRefused } from '../../../src/modules/agent-harness/domain/session-backup';
+import {
+  archiveFileDigest,
+  manifestDigest,
+  SessionBackupManifest,
+  SessionBackupRefused,
+} from '../../../src/modules/agent-harness/domain/session-backup';
+
+const { EJSON } = BSON;
 import { runSessionBackupCli } from '../../../src/modules/agent-harness/ops/session-backup-cli';
 import { harnessMongoUri } from './support/harness-mongo';
 
@@ -157,6 +164,57 @@ describe('session backup and restore (P9, Mongo replica set)', function () {
       await fresh.dropDatabase();
       await fresh.close();
     }
+  });
+
+  /** The archive with one more document in `name`, its digests made to match, restored into a fresh database. */
+  async function restoreWithAdded(name: string, document: Record<string, unknown>): Promise<{ refused: unknown; written: number }> {
+    const copy = await mkdtemp(join(tmpdir(), 'pxh-p9-added-'));
+    const fresh = await mongoose
+      .createConnection(harnessMongoUri(), { dbName: `pxh_p9_backup_added_${process.pid}` })
+      .asPromise();
+    try {
+      for (const file of await readdir(archive)) await writeFile(join(copy, file), await readFile(join(archive, file)));
+      const manifest = JSON.parse(await readFile(join(copy, 'manifest.json'), 'utf-8')) as SessionBackupManifest;
+      const file = join(copy, `${name}.ndjson`);
+      const before = name in manifest.collections ? await readFile(file, 'utf-8') : '';
+      const text = [before, EJSON.stringify(document, { relaxed: false })].filter((line) => line !== '').join('\n');
+      await writeFile(file, text);
+      manifest.collections[name] = { documents: (manifest.collections[name]?.documents ?? 0) + 1, sha256: archiveFileDigest(text) };
+      manifest.digest = manifestDigest(manifest.collections, archiveFileDigest);
+      await writeFile(join(copy, 'manifest.json'), JSON.stringify(manifest));
+      const refused = await new MongoSessionBackup(fresh.db!).restore(copy).then(() => null, (error: unknown) => error);
+      let written = 0;
+      for (const collection of await fresh.db!.listCollections().toArray()) {
+        written += await fresh.db!.collection(collection.name).countDocuments({});
+      }
+      return { refused, written };
+    } finally {
+      await fresh.dropDatabase();
+      await fresh.close();
+      await rm(copy, { recursive: true, force: true });
+    }
+  }
+
+  it("a document of another org in the archive is refused before any write, as on PostgreSQL", async () => {
+    const foreign = new ObjectId().toHexString();
+    for (const [name, document] of [
+      ['agentRuns', { orgId: foreign, sessionId: KEEP, runId: 'run-foreign', status: 'queued' }],
+      ['chatSessionMessages', { sessionId: new ObjectId(KEEP), orgId: new ObjectId(foreign) }],
+      ['citations', { _id: new ObjectId(), metadata: { orgId: foreign } }],
+      ['agentHarnessDataKeys', { orgId: foreign, version: 1, wrapped: 'w' }],
+    ] as const) {
+      const { refused, written } = await restoreWithAdded(name, document);
+      expect(refused, name).to.be.instanceOf(SessionBackupRefused);
+      expect((refused as SessionBackupRefused).reasonCode, name).to.equal('archive_corrupt');
+      expect(written, name).to.equal(0);
+    }
+  });
+
+  it('a collection the backup does not write is refused before any write, as on PostgreSQL', async () => {
+    const { refused, written } = await restoreWithAdded('users', { orgId: new ObjectId(ORG), email: 'x' });
+    expect(refused).to.be.instanceOf(SessionBackupRefused);
+    expect((refused as SessionBackupRefused).reasonCode).to.equal('archive_format');
+    expect(written).to.equal(0);
   });
 
   it('the CLI exports and refuses with exit codes', async () => {

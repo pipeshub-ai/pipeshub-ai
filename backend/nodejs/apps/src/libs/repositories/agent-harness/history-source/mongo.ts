@@ -237,14 +237,13 @@ export async function appendAccounted(
     ...(Object.keys($set).length > 0 ? { $set } : {}),
     ...(write.$push !== undefined ? { $push: write.$push } : {}),
   };
+  // A string: the id-filter guard takes no other form, and the model casts it.
+  const own = { _id: before._id, orgId: String(before.orgId) };
   await transactionWrites.update(
     tx,
     ChatSession,
-    { name: 'updateOne', filter: { _id: before._id }, update },
-    () =>
-      ChatSession.updateOne({ _id: before._id }, update, {
-        session: tx ?? undefined,
-      }),
+    { name: 'updateOne', filter: own, update },
+    () => ChatSession.updateOne(own, update, { session: tx ?? undefined }),
   );
   return stored;
 }
