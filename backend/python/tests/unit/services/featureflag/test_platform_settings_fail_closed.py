@@ -67,4 +67,4 @@ class TestDefaultBehaviourIsUnchanged:
     async def test_an_unreadable_store_still_answers_the_default(self) -> None:
         store = _Store(fail=True)
         assert await read_platform_feature_flag("ENABLE_MCP", store) is True
-        assert await read_platform_feature_flag("ENABLE_SOFT_DELETE", store) is False
+        assert await read_platform_feature_flag("ENABLE_SOFT_DELETE", store) is True

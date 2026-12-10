@@ -2768,7 +2768,7 @@ class IGraphDBProvider(ABC):
             status_filters (Optional[List[str]]): List of status values to filter by.
                         A None or empty list returns records regardless of status.
             limit (Optional[int]): Maximum number of records to return
-            offset (int): Number of records to skip
+            offset (int): Must be 0. A listing pages by after_key; an offset re-reads every earlier page, and a provider raises ValueError for one.
             transaction (Optional[Any]): Optional transaction context
             record_group_id (Optional[str]): Scope results to a specific record group
             is_placeholder (Optional[bool]): Filter on placeholder flag - True returns only 

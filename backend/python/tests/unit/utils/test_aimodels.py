@@ -2132,3 +2132,14 @@ class TestModelDefaultReasoningEffort:
             "medium", config, provider_in_bedrock="openai", model_name="openai.gpt-oss-120b-1:0",
         )
         assert fields == {"reasoning_effort": "medium"}
+
+
+def test_a_local_lm_studio_model_with_thinking_off_asks_for_no_effort() -> None:
+    # LM Studio has no "none" effort: mapping it to "low" would ask the model to think.
+    local = {"provider": "lmStudio", "locality": "local", "isReasoning": True,
+             "configuration": {"model": "qwen3-4b", "endpoint": "http://10.0.0.5:1234/v1"}}
+    assert _reasoning_effort_kwargs(None, local, provider="lmStudio", base_url="http://10.0.0.5:1234/v1",
+                                    model_name="qwen3-4b") == {}
+    asked = _reasoning_effort_kwargs("medium", local, provider="lmStudio", base_url="http://10.0.0.5:1234/v1",
+                                     model_name="qwen3-4b")
+    assert asked.get("reasoning_effort") == "medium"

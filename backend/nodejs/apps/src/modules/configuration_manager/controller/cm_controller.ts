@@ -4421,10 +4421,20 @@ export const updateAIModelProvider =
           return;
         }
         if (error instanceof AiModelsWriteAborted && activeChangedDuringSave) {
-          // Through the error middleware, so the refusal is logged once with the request's fields.
-          throw new ConflictError(
-            'The embedding model changed while this was being saved. Reload it and try again.',
-          );
+          // Answered here in the documented {status, message} shape, so this branch does what the error
+          // middleware would: classify the access line (even if the response is cut off) and log the refusal.
+          markRequestError(res, 'conflict');
+          logger.warn('ai_model.rate_limit_save.conflict', {
+            model_type: targetModelType,
+            provider: targetModel.provider,
+            reason: 'active_embedding_changed',
+          });
+          res.status(409).json({
+            status: 'error',
+            message:
+              'The embedding model changed while this was being saved. Reload it and try again.',
+          });
+          return;
         }
         if (error instanceof AiModelsWriteAborted) {
           res.status(404).json({

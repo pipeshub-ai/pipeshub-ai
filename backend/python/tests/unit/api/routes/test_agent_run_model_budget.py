@@ -24,7 +24,9 @@ def _profile() -> ChatProfile:
     return ChatProfile(resolved, STARTING_BUDGETS["gpu_large"])
 
 
-async def _run(body: dict[str, Any], agent_models: list[Any], llm_config: dict[str, Any]) -> tuple[dict, list]:
+async def _run(
+    body: dict[str, Any], agent_models: list[Any], llm_config: dict[str, Any], llm_calls: list[dict] | None = None,
+) -> tuple[dict, list]:
     from app.api.routes.agent import chat_stream
 
     captured: dict[str, Any] = {}
@@ -41,6 +43,11 @@ async def _run(body: dict[str, Any], agent_models: list[Any], llm_config: dict[s
         assert profile is resolved_profile
         budgeted_for.append(model_key)
         return rebudgeted
+
+    async def get_llm_for_chat(*args: object, **kwargs: object) -> tuple[Any, dict[str, Any], dict]:
+        if llm_calls is not None:
+            llm_calls.append(dict(kwargs))
+        return MagicMock(), llm_config, {}
 
     graph = AsyncMock()
     graph.check_agent_permission = AsyncMock(return_value={"can_edit": False, "role": "viewer"})
@@ -59,7 +66,7 @@ async def _run(body: dict[str, Any], agent_models: list[Any], llm_config: dict[s
         "_get_user_context": {"return_value": {"userId": "caller", "orgId": "o1"}},
         "_get_user_document": {"new_callable": AsyncMock, "return_value": {"email": "u@x.com", "_key": "caller-key"}},
         "_get_org_info": {"new_callable": AsyncMock, "return_value": {"orgId": "o1", "accountType": "individual"}},
-        "get_llm_for_chat": {"new_callable": AsyncMock, "return_value": (MagicMock(), llm_config, {})},
+        "get_llm_for_chat": {"new": get_llm_for_chat},
         "load_entity_vector_store": {"new_callable": AsyncMock, "return_value": None},
         "get_assistant_agent": {"new_callable": AsyncMock, "return_value": (assistant, {})},
         "resolve_web_search": {"new_callable": AsyncMock, "return_value": None},
@@ -97,3 +104,13 @@ class TestTheRunIsBudgetedForItsModel:
     async def test_the_requested_model_keeps_the_budget_already_resolved(self) -> None:
         _, budgeted_for = await _run({"modelKey": "asked"}, [{"modelKey": "agent-model"}], {"modelKey": "asked"})
         assert budgeted_for == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("asked", "built_with"), [(None, "high"), ("low", "low")])
+async def test_the_modes_reasoning_default_applies_when_none_is_asked(asked: str | None, built_with: str) -> None:
+    # gpu_large's policy thinks by default (`high`); an effort the request names is kept.
+    calls: list[dict] = []
+    body = {"modelKey": "asked", **({"reasoningEffort": asked} if asked else {})}
+    await _run(body, [], {"modelKey": "asked"}, llm_calls=calls)
+    assert calls and calls[0]["reasoning_effort"] == built_with

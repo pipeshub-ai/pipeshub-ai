@@ -150,6 +150,8 @@ def _upload_analysis(*, parent_folder_id=None):
 
 from app.connectors.sources.localKB.upload_grant import GrantedDocument  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("hard_delete_by_default")  # these cover the hard delete
+
 
 class _AnyGrant(dict):
     """Stands for a grant that names every record key and gives it the document ``ext-<key>``: these tests are about
@@ -4021,3 +4023,58 @@ class TestKeepCreator:
         await service._keep_creator(record)
 
         assert record.created_by is None
+
+
+class TestTrashedItemsAnswerLikeMissingOnes:
+    """A folder or record in the trash is opened, renamed, replaced and moved only after a restore."""
+
+    @pytest.mark.asyncio
+    async def test_a_trashed_folders_children_answer_like_an_unknown_folder(self, service) -> None:
+        _setup_writer(service)
+        service.graph_provider.validate_folder_in_kb = _folder_in_trash()
+
+        result = await service.get_folder_children("kb1", "f1", "user1")
+
+        assert result == {"success": False, "code": 404, "reason": "Folder not found in knowledge base"}
+        service.graph_provider.get_folder_children.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_trashed_folder_is_not_renamed(self, service) -> None:
+        _setup_writer(service)
+        service.graph_provider.validate_folder_in_kb = _folder_in_trash()
+
+        result = await service.updateFolder("f1", "kb1", "user1", "New Name")
+
+        assert result == {"success": False, "code": 404, "reason": "Folder not found in knowledge base"}
+        service.processor_for_kb.return_value.on_record_metadata_update.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("file_metadata", [None, {"size": 3}])
+    @pytest.mark.parametrize("stored", [None, {"recordName": "old", "isDeleted": True}])
+    async def test_a_trashed_record_is_not_updated(self, service, file_metadata, stored) -> None:
+        _setup_writer(service)
+        service.graph_provider._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1"})
+        service.graph_provider.get_document = AsyncMock(side_effect=[{}, stored])  # the KB, then the record
+
+        result = await service.update_record("user1", "rec1", {"recordName": "new"}, file_metadata)
+
+        assert result == {"success": False, "code": 404, "reason": "Record not found"}
+        service.graph_provider.get_file_record_by_id.assert_not_awaited()
+        service.processor_for_kb.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("current_parent", ["old-parent", "new-folder"])
+    async def test_a_trashed_record_is_not_moved(self, service, current_parent) -> None:
+        """Also not answered as already in place when it is."""
+        _setup_writer(service)
+        service.graph_provider._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1"})
+        service.graph_provider.get_record_parent_info = AsyncMock(return_value={"id": current_parent})
+        service.graph_provider.validate_folder_in_kb = AsyncMock(return_value=True)
+        service.graph_provider.get_document = AsyncMock(
+            side_effect=[{}, {"recordName": "a.pdf", "isDeleted": True}]  # the KB, then the record
+        )
+
+        result = await service.move_record("kb1", "rec1", "new-folder", "user1")
+
+        assert result == {"success": False, "code": 404, "reason": "Record rec1 not found"}
+        service.processor_for_kb.return_value.on_records_moved.assert_not_awaited()

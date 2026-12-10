@@ -453,7 +453,6 @@ class TestDeletes:
         tx_store = _make_tx_store()
         tx_store.soft_delete_records = AsyncMock(return_value={"soft_deleted_records": _deleted("child")})
         proc, flag = self._proc(tx_store, soft=True)
-        proc._publish_soft_delete_events = AsyncMock(return_value=[])
 
         with _run() as stats, flag:
             await proc.on_records_deleted_cascade(["root"], "conn-1", include_trashed_roots=True)
@@ -465,7 +464,6 @@ class TestDeletes:
         tx_store.get_record_by_key = AsyncMock(return_value=_stored_doc())
         tx_store.soft_delete_records = AsyncMock(return_value={"soft_deleted_records": _deleted("r1")})
         proc, flag = self._proc(tx_store, soft=True)
-        proc._publish_soft_delete_events = AsyncMock(return_value=[])
 
         with _run() as stats, flag:
             assert await proc.on_record_deleted("r1") is True

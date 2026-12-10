@@ -22,6 +22,7 @@ from app.modules.indexing.vrid_guard import (
 )
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.messaging.config import messaging_env
+from app.services.vector_db import membership_seq
 from app.services.vector_db.collection_locator import VirtualRecordCollectionLocator
 from app.services.vector_db.collection_registry import CollectionRegistry
 from app.services.vector_db.collections import CollectionType
@@ -155,6 +156,9 @@ class IndexingPipeline:
         self.config_service = config_service
         self.graph_provider = graph_provider
         self.stored_content = stored_content
+        # this pipeline's sync, purge and scope jobs are bump points: a refused bump leaves its mark in this graph, and Redis is found
+        # from this configuration
+        membership_seq.register(graph_provider, config_service)
 
         try:
             self.vector_db_service = vector_db_service
