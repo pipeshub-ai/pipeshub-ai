@@ -658,6 +658,31 @@ export async function fetchSubscription(
   };
 }
 
+const plansAnswer = z.object({
+  plans: z.array(
+    z.object({
+      id: z.enum(['enterprise_monthly', 'enterprise_annual']),
+      unitAmount: z.number().int().nonnegative(),
+      currency: z.string().regex(/^[a-z]{3}$/),
+    }),
+  ),
+  launchOffer: z
+    .object({
+      percentOff: z.number().positive().max(100),
+      // A real calendar date with a timezone, so every browser hides the offer at the same instant.
+      endsAt: z.iso.datetime({ offset: true }),
+    })
+    .nullable(),
+});
+export type PlansAnswer = z.infer<typeof plansAnswer>;
+
+/** The plans' prices per seat and the launch offer while it runs, shown on the buy form. Display only: Stripe charges. */
+export async function plans(): Promise<PlansAnswer> {
+  const answer = plansAnswer.safeParse(await call('GET', '/v1/plans'));
+  if (!answer.success) throw unusable();
+  return answer.data;
+}
+
 /** Changes the seats; refused below the people already holding one. Answers with the new key to install. */
 export async function changeSeats(
   store: LicenseStore,
