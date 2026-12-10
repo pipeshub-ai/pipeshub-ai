@@ -320,14 +320,16 @@ async def test_a_read_fetch_counts_its_packs_against_the_cache_cap(rig: SyncRig)
     git._own = await git._footprint()
     git.cap_bytes = git._own[0] + 64 * 2**20  # the cap, not free disk, sets the budget
     before_budget, before_files = git._measure().disk_bytes, git._own[1]
-    before = {p.name for p in packs.iterdir()}
+    before = {p.name: p.stat().st_size for p in packs.iterdir()}
     record = blobs_of(rig.proc, 1)["src/b.c"]
     assert await git._read_fetch(key, {record.file_hash: [record.file_path]}) is True
-    new = [p for p in packs.iterdir() if p.name not in before]
-    added = sum(p.stat().st_size for p in new if p.suffix == ".pack")
-    assert added > 0
+    after = {p.name: p.stat().st_size for p in packs.iterdir()}
+    new = sorted(set(after) - set(before))
+    assert {name.rsplit(".", 1)[-1] for name in new} >= {"pack", "idx", "members"}, new
+    added = sum(after.values()) - sum(before.values())  # every file the admission added, net of any it replaced
+    assert added > sum(after[name] for name in new if name.endswith(".pack")), "the .idx and members count too"
     assert git._measure().disk_bytes == before_budget - added
-    assert git._own[1] - before_files == len(new) >= 3, [p.name for p in new]  # .pack, .idx, members (and .rev)
+    assert git._own[1] - before_files == len(after) - len(before)
 
 
 async def test_a_sync_runs_stop_also_stops_a_read_fetch_of_its_repository(rig: SyncRig) -> None:

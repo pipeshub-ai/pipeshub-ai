@@ -44,11 +44,7 @@ from urllib.parse import urlsplit
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.base.content_cache import layout, learned, lifecycle
 from app.connectors.core.base.content_cache import owner as owner_mod
-from app.connectors.core.base.content_cache.content_fetch import (
-    PACK_FILES,
-    ContentCache,
-    GitRemote,
-)
+from app.connectors.core.base.content_cache.content_fetch import ContentCache, GitRemote
 from app.connectors.core.base.content_cache.git_spawn import is_sha
 from app.connectors.core.base.content_cache.owner import HeartbeatWatcher
 from app.connectors.core.base.content_cache.probe import probe_git_mode
@@ -1539,9 +1535,7 @@ class GitSync:
             beating.cancel()
             _READ_OWNERS.reset(token)
         # the next batch of this drain sizes its budget from ``_own``, which is measured once per drain
-        packs = layout.content_dir(self.cache_root, key) / "objects" / "pack"
-        files = sum((packs / f"{base}{suffix}").exists() for base in result.packs for suffix in PACK_FILES)
-        self._own = (self._own[0] + result.bytes_received, self._own[1] + files)
+        self._own = (self._own[0] + result.disk_bytes, self._own[1] + result.disk_files)
         failure = result.failure
         shown = "none" if failure is None else f"{failure.kind}:{failure.detail}" if failure.detail else failure.kind
         logger.info("github.git_sync.read_fetch failure=%s blobs=%d", shown, len(shas))

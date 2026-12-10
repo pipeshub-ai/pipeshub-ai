@@ -21,8 +21,15 @@ import os
 import re
 import shutil
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Mapping,
+    Sequence,
+)
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Final
 
 from app.connectors.core.base.content_cache import layout
@@ -60,7 +67,6 @@ if TYPE_CHECKING:
 
 _PACK_PARTS: Final = (".pack", ".rev", ".idx")  # a pack is visible to git only through its .idx: moved last
 MEMBERS_SUFFIX: Final = ".members"
-PACK_FILES: Final = (*_PACK_PARTS, MEMBERS_SUFFIX)  # the files one admitted pack can add to content.git
 # A refused want list: the host's limit on the request body.
 _REFUSED_WANTS: Final = frozenset({"400", "413"})
 
@@ -97,6 +103,9 @@ class ChunkResult:
     # Members given up on after a second "not our ref": a fresh listing at the next sync decides them.
     deferred: tuple[str, ...] = ()
     packs: tuple[str, ...] = ()
+    # What admitting ``packs`` added to content.git, net of files it replaced: bytes and files of every part and manifest.
+    disk_bytes: int = 0
+    disk_files: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -353,6 +362,7 @@ class ContentCache:
         moved: list[str] = []
         received = 0
         fetched = 0
+        disk_bytes = disk_files = 0
         for idx in indexes:
             listed = await self._read(staging, ["show-index"], stdin=(pack_dir / idx).read_bytes())
             if listed.returncode != 0:
@@ -364,11 +374,16 @@ class ContentCache:
             wanted_here = set(wanted)
             manifest = {s: list((members or {}).get(s, ())) for s in shas if s in wanted_here}
             manifest_path = content / f"{base}{MEMBERS_SUFFIX}"
+            targets = [content / f"{base}{suffix}" for suffix in (*_PACK_PARTS, MEMBERS_SUFFIX)]
+            before = _footprint_of(targets)  # the same objects make the same pack: one may be there already
             _write_json(manifest_path, {"version": 1, "members": merged_members(manifest_path, manifest)})
             for suffix in _PACK_PARTS:
                 part = pack_dir / f"{base}{suffix}"
                 if part.exists():
                     os.replace(part, content / part.name)
+            after = _footprint_of(targets)
+            disk_bytes += after[0] - before[0]
+            disk_files += after[1] - before[1]
             moved.append(base)
         if plan.index >= 0:  # a read's own fetch (index -1) is no sync chunk: its packs go by their manifests
             self._chunks.setdefault((key, plan.index), []).extend(moved)
@@ -379,14 +394,19 @@ class ContentCache:
         )
         if checked.returncode != 0:
             # Exit status, not stderr text, says the answer cannot be trusted: nothing is claimed present.
-            return _Once(ChunkResult(fetched, wanted, received, GitFailure("other", "batch_check"), packs=tuple(moved)))
+            return _Once(ChunkResult(
+                fetched, wanted, received, GitFailure("other", "batch_check"), packs=tuple(moved), disk_bytes=disk_bytes,
+                disk_files=disk_files,
+            ))
         sizes: dict[str, int] = {}
         for line in checked.stdout.decode("ascii", "replace").splitlines():
             parts = line.split()
             if len(parts) == 3 and parts[1] == "blob" and parts[0] in wanted:
                 sizes[parts[0]] = int(parts[2])
         missing = tuple(s for s in wanted if s not in sizes)
-        return _Once(ChunkResult(fetched, missing, received, None, sizes=sizes, packs=tuple(moved)))
+        return _Once(ChunkResult(
+            fetched, missing, received, None, sizes=sizes, packs=tuple(moved), disk_bytes=disk_bytes, disk_files=disk_files,
+        ))
 
     async def fetch_plan(
         self,
@@ -647,16 +667,7 @@ class _Server:
 
 def _merged(once: _Once | ChunkResult, dropped: Sequence[str], deferred: Sequence[str]) -> ChunkResult:
     result = once.result if isinstance(once, _Once) else once
-    return ChunkResult(
-        result.fetched,
-        result.missing,
-        result.bytes_received,
-        result.failure,
-        result.sizes,
-        tuple(dropped),
-        result.deferred or tuple(deferred),
-        result.packs,
-    )
+    return replace(result, not_our_ref=tuple(dropped), deferred=result.deferred or tuple(deferred))
 
 
 def _p99(values: list[int]) -> int:
@@ -681,6 +692,18 @@ def merged_members(path: Path, fresh: Mapping[str, Sequence[str]]) -> dict[str, 
                 known = merged.setdefault(sha, [])
                 known.extend(i for i in ids if isinstance(i, str) and i not in known)
     return merged
+
+
+def _footprint_of(paths: Iterable[Path]) -> tuple[int, int]:
+    """Bytes and count of those of ``paths`` that exist."""
+    total = files = 0
+    for path in paths:
+        try:
+            total += path.stat().st_size
+        except FileNotFoundError:
+            continue
+        files += 1
+    return total, files
 
 
 def _write_json(path: Path, data: object) -> None:
