@@ -867,11 +867,6 @@ async def test_record_query_candidates(world: _World) -> None:
     assert {key.id for key in got.keys} & {world.ids["live"], world.ids["trashed"]} == {world.ids["live"]}
 
 
-async def test_recent_record_keys(world: _World) -> None:
-    got = await world.graph.get_recent_record_keys(world.org_id, connector_ids=[world.connector_id], limit=50)
-    assert {key.id for key in got} & {world.ids["live"], world.ids["trashed"]} == {world.ids["live"]}
-
-
 async def test_record_query_rows(world: _World) -> None:
     rows = await world.graph.get_record_query_rows(
         world.org_id, record_ids=[world.ids["live"], world.ids["trashed"]], pushdown={},
@@ -1405,3 +1400,8 @@ async def test_address_links(world: _World) -> None:
     links = await g.get_address_links_batch([world.ids["live_shared"]], world.org_id)
 
     assert links[world.ids["live_shared"]]["mentioned_in"] == [world.ids["live"]]
+
+
+async def test_recent_record_keys(world: _World) -> None:
+    got = await world.graph.get_recent_record_keys(world.org_id, connector_ids=[world.connector_id], limit=50)
+    assert {key.id for key in got} & {world.ids["live"], world.ids["trashed"]} == {world.ids["live"]}
