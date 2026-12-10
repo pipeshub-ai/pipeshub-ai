@@ -65,7 +65,7 @@ describe('ApprovalCard for the flow guard (UX1)', () => {
   it('CA-2: it says why it asks, and the region is described by it', () => {
     renderCard();
     const why = screen.getByTestId('approval-why');
-    expect(why.textContent).toContain('read private content');
+    expect(why.textContent).toContain("read your organization's data");
     // FLOWTRUST: a search asks too, and the card says that its words are what would leave.
     expect(why.textContent).toContain('it asks before it sends anything outside your organization');
     expect(why.textContent).toContain('Nothing is sent until you decide');

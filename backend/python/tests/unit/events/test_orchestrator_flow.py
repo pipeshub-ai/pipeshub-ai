@@ -96,6 +96,7 @@ def _make_event_processor(
         graph_provider.update_node = AsyncMock(return_value=True)
         graph_provider.write_attempt_start = attempt_start_via(graph_provider)
         graph_provider.find_duplicate_records = AsyncMock(return_value=[])
+        graph_provider.accepts_owed_copy_fields = AsyncMock(return_value=True)
 
     if stage_ingress is None:
         stage_ingress = MagicMock()
@@ -432,6 +433,7 @@ async def test_duplicate_record_skips_service_pipeline() -> None:
         "extractionStatus": "COMPLETED",
     }
     graph_provider = MagicMock()
+    graph_provider.accepts_owed_copy_fields = AsyncMock(return_value=True)
     graph_provider.get_document = AsyncMock(
         side_effect=lambda key, *_a, **_k: dict(twin) if key == "rec-2" else dict(record)
     )

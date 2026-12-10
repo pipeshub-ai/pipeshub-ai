@@ -36,6 +36,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.core import org_context
 from app.core.org_context import spawn_detached, spawn_in_request
 from harness_core.journal.types import (
+    CAPABILITY_ANNOUNCEMENTS,
     PRIORITY_PREEMPTION,
     JournalError,
     JournalUnavailable,
@@ -52,6 +53,7 @@ from harness_core.models.transports.opik_tracing import (
     opik_tracing_settings as opik_tracing,
 )
 from harness_core.priority import (
+    PRIORITY_CLASSES,
     PreemptRequests,
     PriorityClass,
     preemptible,
@@ -229,6 +231,13 @@ class RunClaimer:
         self._held: dict[str, tuple[PriorityClass | None, float, bool]] = {}
         # The Node of the latest claim takes ``above`` and ``preempted`` (its capabilities named them).
         self._node_preempts = False
+        # The Node of the latest claim hands no run to a claim above the highest class (``capability_announcements``).
+        self._node_announces = False
+        # When the journal's advertisement last changed (``capabilities_changed``); ``None`` while it is the first.
+        self._advertised_at: float | None = None
+        # When each running attempt's claim was sent: the advertisement it named is the one in force then, however
+        # late Node's answer came.
+        self._asked: dict[str, float] = {}
 
     @property
     def free(self) -> int:
@@ -249,6 +258,16 @@ class RunClaimer:
 
     def wake(self) -> None:
         self._wake.set()
+
+    def capabilities_changed(self) -> None:
+        """The journal advertises more than this worker's claims so far named (its engines joined). Node reads a
+        worker's features from its claims, and a renewal repeats its claim's: a full worker announces them with a
+        claim only above the highest class, until it holds a run whose claim was sent since. Only under a Node that
+        names ``capability_announcements`` (no run is above that class there, not even one admitted before classes);
+        under any other a full worker waits for a free slot, whose next claim names them (as before the engines
+        joined late), rather than risk a run it has no slot for."""
+        self._advertised_at = self._clock.monotonic()
+        self.wake()
 
     async def claim_run(self, org_id: str, run_id: str) -> bool:
         """A hinted run, claimed by id if a slot is free; otherwise the queue has it.
@@ -359,6 +378,9 @@ class RunClaimer:
                 if (self.free > 0 or victim is not None) and await self._claim(None, None, victim):
                     delay = self._idle_poll_s
                     continue
+                if victim is None and self._unannounced() and await self._claim(None, None, above=PRIORITY_CLASSES[0]):
+                    delay = self._idle_poll_s
+                    continue
             except Exception as exc:  # this task is the worker's only poller: one failed poll must not end it
                 self._log.error("slots.poll_failed", exc=exc, errorType=type(exc).__name__)
             if await self._woken_within(delay):
@@ -376,6 +398,16 @@ class RunClaimer:
         finally:
             _ = wake.cancel()
             _ = timer.cancel()
+
+    def _unannounced(self) -> bool:
+        """Full, with the advertisement changed since the claim of every run it holds was sent (a claim answered
+        after the change still named the old one), at a Node whose claims above the highest class take no run: Node
+        has not seen the advertisement within its window, and no other claim will name it."""
+        if self._advertised_at is None or self.free > 0 or not self._node_announces or self._stopping:
+            return False
+        return all(
+            self._asked.get(run_id, since) <= self._advertised_at for run_id, (_, since, _) in self._held.items()
+        )
 
     def _victim(self) -> tuple[str, PriorityClass] | None:
         """The run a higher class would take the slot of: the lowest class first, a native-loop run before an engine
@@ -403,33 +435,47 @@ class RunClaimer:
         return run_id, cls
 
     async def _claim(
-        self, run_id: str | None, org_id: str | None, victim: tuple[str, PriorityClass] | None = None
+        self,
+        run_id: str | None,
+        org_id: str | None,
+        victim: tuple[str, PriorityClass] | None = None,
+        *,
+        above: PriorityClass | None = None,
     ) -> bool:
+        """``above``: a claim for a run above that class with no victim, only to announce (a run it gets runs)."""
         self._claiming += 1
         self._claims_settled.clear()
         try:
-            return await self._claim_once(run_id, org_id, victim)
+            return await self._claim_once(run_id, org_id, victim, above=victim[1] if victim is not None else above)
         finally:
             self._claiming -= 1
             if self._claiming == 0:
                 self._claims_settled.set()
 
     async def _claim_once(
-        self, run_id: str | None, org_id: str | None, victim: tuple[str, PriorityClass] | None = None
+        self,
+        run_id: str | None,
+        org_id: str | None,
+        victim: tuple[str, PriorityClass] | None = None,
+        *,
+        above: PriorityClass | None = None,
     ) -> bool:
         via = "poll" if run_id is None else "hint"
         sent_at = self._clock.suspend_aware()
+        asked = self._clock.monotonic()
         self._busy += 1
         claim: Claim | None = None
         started = False
         if run_id is None:
             self._poll_settled.clear()
         try:
-            claim = await self._request(run_id, org_id, via, above=victim[1] if victim is not None else None)
+            claim = await self._request(run_id, org_id, via, above=above)
             if claim is not None:
                 self._node_preempts = claim.journal_accepts(PRIORITY_PREEMPTION)
+                self._node_announces = claim.journal_accepts(CAPABILITY_ANNOUNCEMENTS)
                 engine = getattr(claim.spec.executor, "engine", None) is not None
                 self._held[claim.run_id] = (claim.priority_class, self._clock.monotonic(), engine)
+                self._asked[claim.run_id] = asked
                 # Detached: the run binds the org its claim names, never the poll's or the hint consumer's.
                 self._runs[claim.run_id] = spawn_detached(self._run(claim, sent_at), name=f"run-{claim.run_id}")
                 started = True
@@ -442,7 +488,7 @@ class RunClaimer:
                 self._busy -= 1
         if claim is None:
             if run_id is None:
-                self._log.debug("slots.poll_empty", free=self.free, above=victim[1] if victim else None)
+                self._log.debug("slots.poll_empty", free=self.free, above=above)
             return False
         self._log.info(
             "slots.claimed",
@@ -522,6 +568,7 @@ class RunClaimer:
             self._journal.forget(claim.token)
             self._runs.pop(claim.run_id, None)
             self._held.pop(claim.run_id, None)
+            self._asked.pop(claim.run_id, None)
             if self._preempt is not None:
                 self._preempt.clear(claim.run_id)
             self._busy -= 1

@@ -85,6 +85,7 @@
       "messageType": "error",
       "content": "The AI model's provider is limiting requests right now. Wait a minute, then try again.",
       "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
       "errorCode": "rate_limit",
       "citations": [],
       "confidence": "Low",

@@ -58,6 +58,7 @@ CALL_SITES: Final[dict[str, Site]] = {
     # indexing record path
     "modules/transformers/vectorstore.py::VectorStore._embed_once": admit("text batches of an indexing record, and a batch resent one text at a time"),
     "modules/transformers/vectorstore.py::VectorStore._process_image_embeddings": admit("images of an indexing record, in sequential chunks"),
+    "modules/transformers/embed_admission.py::embed_images_admitted": admit("images of an indexing record, sent in chunks under an admission"),
     "modules/transformers/vectorstore.py::VectorStore._build_embedding_model": debit("query", "one probe request to learn the vector size"),
     "modules/transformers/vectorstore.py::VectorStore._compute_sparse_embeddings": exempt(_SPARSE),
     # entity store: writes and queries
@@ -77,6 +78,10 @@ CALL_SITES: Final[dict[str, Site]] = {
     "api/routes/health.py::verify_embedding_health": debit("query", "an admin's health check"),
     "api/routes/health.py::_probe_image_embedding": exempt(
         "image providers build their own SDK clients, which the embeddings wrapper does not wrap: nothing is charged to the key"
+    ),
+    "utils/aimodels.py::_bedrock_embeddings_class._DocumentTypedBedrockEmbeddings.aembed_documents": exempt(
+        "the Bedrock client beneath the embeddings wrapper: the wrapper charges the key once for the whole call, "
+        "so the client's own per-text sends are not charged again"
     ),
     "services/llm_gateway/embedding_gateway.py::EmbeddingGateway._query": debit("query", "the vector-size probe"),
 }

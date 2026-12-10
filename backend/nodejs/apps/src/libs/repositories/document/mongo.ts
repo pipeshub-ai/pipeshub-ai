@@ -38,6 +38,17 @@ const MAX_WRITERS = 64;
 /** How long the offset between the pod's clock and the server's clock is trusted. */
 const CLOCK_OFFSET_TTL_MS = 5000;
 
+/** Sends a write-state query bounded by `TOKEN_MAX_TIME_MS`; a timeout is a 504, as on PostgreSQL, so the caller retries. */
+async function tokenCall<T>(q: {
+  maxTimeMS(ms: number): PromiseLike<T>;
+}): Promise<T> {
+  try {
+    return await q.maxTimeMS(TOKEN_MAX_TIME_MS);
+  } catch (error) {
+    throw mapMongoError(error);
+  }
+}
+
 /** Per repository: the offset between the pod's clock and the server's, and when it was measured (a field would make the class differ structurally from the PostgreSQL one). */
 const clockOffsets = new WeakMap<object, { offsetMs: number; at: number }>();
 
@@ -189,25 +200,27 @@ export class MongoDocumentRepository implements DocumentRepository {
   ): Promise<{ writeSeq: number } | null> {
     const now = await this.serverClockMs();
     // Only expired tokens go; a live token of another writer stays.
-    await DocumentModel.updateOne(
-      { _id: id, orgId },
-      { $pull: { writers: { until: { $lt: now } } } },
-      { timestamps: false },
-    ).maxTimeMS(TOKEN_MAX_TIME_MS);
-    const begun = await DocumentModel.findOneAndUpdate(
-      {
-        _id: id,
-        orgId,
-        [`writers.${String(MAX_WRITERS - 1)}`]: { $exists: false },
-      },
-      {
-        $inc: { writeSeq: 1 },
-        $push: { writers: { t: token, until: now + windowMs } },
-      },
-      { returnDocument: 'after', timestamps: false },
-    )
-      .select('+writeSeq')
-      .maxTimeMS(TOKEN_MAX_TIME_MS);
+    await tokenCall(
+      DocumentModel.updateOne(
+        { _id: id, orgId },
+        { $pull: { writers: { until: { $lt: now } } } },
+        { timestamps: false },
+      ),
+    );
+    const begun = await tokenCall(
+      DocumentModel.findOneAndUpdate(
+        {
+          _id: id,
+          orgId,
+          [`writers.${String(MAX_WRITERS - 1)}`]: { $exists: false },
+        },
+        {
+          $inc: { writeSeq: 1 },
+          $push: { writers: { t: token, until: now + windowMs } },
+        },
+        { returnDocument: 'after', timestamps: false },
+      ).select('+writeSeq'),
+    );
     if (begun) return { writeSeq: seqOf(begun) };
     if (await DocumentModel.exists({ _id: id, orgId }))
       throw new DocumentBusy();
@@ -222,32 +235,36 @@ export class MongoDocumentRepository implements DocumentRepository {
   ): Promise<void> {
     const now = await this.serverClockMs();
     // `$max`: a delayed older renew cannot shorten a token. The filter needs the token: an ended one is not brought back.
-    await DocumentModel.updateOne(
-      { _id: id, orgId, 'writers.t': token },
-      { $max: { 'writers.$.until': now + windowMs } },
-      { timestamps: false },
-    ).maxTimeMS(TOKEN_MAX_TIME_MS);
+    await tokenCall(
+      DocumentModel.updateOne(
+        { _id: id, orgId, 'writers.t': token },
+        { $max: { 'writers.$.until': now + windowMs } },
+        { timestamps: false },
+      ),
+    );
   }
 
   async endWrite(orgId: string, id: string, token: string): Promise<void> {
-    await DocumentModel.updateOne(
-      { _id: id, orgId },
-      { $pull: { writers: { t: token } }, $inc: { writeSeq: 1 } },
-      { timestamps: false },
-    ).maxTimeMS(TOKEN_MAX_TIME_MS);
+    await tokenCall(
+      DocumentModel.updateOne(
+        { _id: id, orgId },
+        { $pull: { writers: { t: token } }, $inc: { writeSeq: 1 } },
+        { timestamps: false },
+      ),
+    );
   }
 
   async bumpSeq(
     orgId: string,
     id: string,
   ): Promise<{ writeSeq: number } | null> {
-    const bumped = await DocumentModel.findOneAndUpdate(
-      { _id: id, orgId },
-      { $inc: { writeSeq: 1 } },
-      { returnDocument: 'after', timestamps: false },
-    )
-      .select('+writeSeq')
-      .maxTimeMS(TOKEN_MAX_TIME_MS);
+    const bumped = await tokenCall(
+      DocumentModel.findOneAndUpdate(
+        { _id: id, orgId },
+        { $inc: { writeSeq: 1 } },
+        { returnDocument: 'after', timestamps: false },
+      ).select('+writeSeq'),
+    );
     return bumped ? { writeSeq: seqOf(bumped) } : null;
   }
 

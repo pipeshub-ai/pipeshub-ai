@@ -2299,11 +2299,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/codegraph@c.5b06f25d51fa",
+      "ref": "toolset:pipeshub/codegraph@c.62a735200ddc",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "codegraph",
-      "version": "c.5b06f25d51fa",
+      "version": "c.62a735200ddc",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -2536,7 +2536,7 @@
                 {
                   "name": "include_tests",
                   "type": "boolean",
-                  "description": "Include test files and test symbols in results. False by default.",
+                  "description": "Not needed here: a file you name is read even if it is a test file.",
                   "required": false,
                   "default": false
                 },
@@ -2551,7 +2551,7 @@
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:26d457b34d8e953329781be93bd17e89ac9d9bed2c980060c398954eaebe9aa6"
+            "digest": "sha256:1dd3dc10c19cea8c778560619a5b3c82e77a59fc357f1269659a26676ef7a71d"
           },
           {
             "name": "find_symbol_path",
@@ -2979,7 +2979,7 @@
           }
         ]
       },
-      "descriptorSetDigest": "sha256:187267af526c573a43eec6fb543ddd815157ed4efc7a594e6a0efd020e53276b",
+      "descriptorSetDigest": "sha256:81019781035e5551810d10d54561ff7dbd238662c685ac3578fa432b8de78640",
       "deprecated": false,
       "createdAt": 0
     },
@@ -10082,11 +10082,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/lumos@c.d567297531d8",
+      "ref": "toolset:pipeshub/lumos@c.813becae3434",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "lumos",
-      "version": "c.d567297531d8",
+      "version": "c.813becae3434",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -10119,7 +10119,7 @@
             "API_TOKEN": {
               "fields": [
                 {
-                  "name": "apiKey",
+                  "name": "apiToken",
                   "displayName": "Lumos API Key",
                   "placeholder": "lumos_your_api_key_here",
                   "description": "The Lumos API Key from your application settings",

@@ -4524,8 +4524,9 @@ class TestFullSyncUnlink:
                     del records[key]
             return False
 
-        async def get_records_by_status(connector_id, statuses, limit=None, offset=0, **kw) -> list[Record]:
-            return list(records.values())[offset : offset + limit]
+        async def get_records_by_status(connector_id, statuses, limit=None, after_key=None, **kw) -> list[Record]:
+            ordered = sorted(records.values(), key=lambda r: r.id)
+            return [r for r in ordered if after_key is None or r.id > after_key][:limit]
 
         async def get_record_by_external_id(connector_id, external_record_id) -> Record | None:
             if lookup_fails and external_record_id == ext("docs/locked.pdf"):

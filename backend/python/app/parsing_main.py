@@ -8,9 +8,10 @@ returns a ``BlocksContainer`` JSON.  All parser implementations live in
 import asyncio
 import logging
 import os
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from typing import Any
 
 import uvicorn
 from fastapi import FastAPI
@@ -24,6 +25,7 @@ from app.api.validation_errors import input_free_422
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.ai_models import OCRProvider
 from app.containers.parsing import ParsingAppContainer, initialize_container
+from app.core.org_context import spawn_in_request
 from app.edition import check_runtime_settings
 from app.edition_services import configure_app
 from app.modules.parsers.blocks.blocks_parser import BlocksParser
@@ -72,6 +74,13 @@ from app.services.llm_gateway.fleet_redis import bind_fleet_redis, bind_service_
 from app.services.llm_gateway.gateway import get_llm_gateway
 from app.services.llm_gateway.wire import hook_status as wire_hook_status
 from app.services.messaging.config import messaging_env
+from app.services.parsing.drain import (
+    CANCEL_CLEANUP_WAIT_S,
+    UNWIND_JOIN_SECONDS,
+    drain_answer_seconds,
+    join_unwinding_parses,
+    set_drain_notice,
+)
 from app.services.parsing.interface import ParserProvider
 from app.services.parsing.load import parse_load, render_metrics
 from app.services.parsing.providers.docling_service_parser import DoclingServiceParser
@@ -80,6 +89,11 @@ from app.services.parsing.providers.ocr_parser import OCRParser
 from app.services.parsing.providers.pdfplumber_parser import PdfPlumberParser
 from app.services.parsing.providers.smart_pdf_parser import SmartPDFParser
 from app.services.parsing.registry import ParserRegistry
+from app.services.parsing.shutdown_gate import (
+    get_shutdown_gate,
+    inflight_drain_seconds,
+    install_shutdown_gate,
+)
 from app.services.resource_governor import ResourceGovernor
 from app.services.resource_governor.controller import run_for_health
 from app.services.resource_governor.lanes import lanes_health
@@ -88,6 +102,7 @@ from app.services.resource_governor.probe import (
     effective_cpu_source,
 )
 from app.utils.env_utils import bind_host, bind_port, uvicorn_worker_healthcheck_timeout
+from app.utils.error_class import log_failure
 from app.utils.gc_startup import freeze_startup_heap
 from app.utils.llm import is_local_cpu_embedding_configured
 from app.utils.logger import install_log_redaction
@@ -102,9 +117,12 @@ logger = logging.getLogger("parsing_main")
 PARSE_THREAD_POOL_HEADROOM = 4
 
 
-# No SIGTERM/SIGINT handler is installed here. uvicorn installs its own while it serves and drains
+# No SIGTERM/SIGINT handler is installed at import. uvicorn installs its own while it serves and drains
 # in-flight requests before it exits; this module is imported again behind uvicorn's import string
-# (``app.parsing_main:app``), so a handler set at import would be a second owner of those signals.
+# (``app.parsing_main:app``), so a handler set at import would be a second owner of those signals. The lifespan startup
+# (which runs once uvicorn has installed its handlers) only wraps them, so that a stop runs in one order: not ready
+# first, serving for ``PARSING_DRAIN_DELAY_SECONDS``, then the stop notice for the parse route (``app.services.parsing.drain``)
+# and uvicorn's own shutdown (``app.services.parsing.shutdown_gate``). uvicorn stays the owner of the shutdown.
 
 # Stop at load on a store setting this edition does not run.
 check_runtime_settings()
@@ -160,8 +178,11 @@ def _build_registry(config_service: ConfigurationService, app_logger: logging.Lo
 
     from app.modules.parsers.pdf.ocr_handler import OCRHandler  # noqa: PLC0415
     ocr_handler = OCRHandler(app_logger, OCRProvider.VLM_OCR.value, config=config_service)
-    default_ocr_parser = OCRParser(ocr_handler, docling_md_parser)
-    docling_ocr_parser = OCRParser(ocr_handler, docling_md_parser)
+    from app.ai_mode.runtime import shared_resolver
+    # A private AI mode's OCR policy is applied by the in-process indexing path; here OCR is refused for it.
+    ai_mode_resolver = shared_resolver(config_service)
+    default_ocr_parser = OCRParser(ocr_handler, docling_md_parser, ai_mode_resolver)
+    docling_ocr_parser = OCRParser(ocr_handler, docling_md_parser, ai_mode_resolver)
     
     registry.register("blocks", ParserProvider.DEFAULT, BlocksParser(app_logger, config_service))
 
@@ -291,6 +312,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # What the imports built lives as long as the process: frozen out of the cyclic collector, so no generation-2 collection
     # walks it again (up to 700 ms each on the imported app). Frozen before anything starts, so no work in flight is kept for good.
     _ = freeze_startup_heap(HarnessLog(logging.getLogger(__name__)))
+    install_shutdown_gate(on_stop=set_drain_notice)
     app_container = await _get_initialized_container()
     app.container = app_container  # type: ignore[attr-defined]
 
@@ -299,6 +321,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.modules.indexing.replay_set import check_main_redis_eviction_policy
 
     await check_main_redis_eviction_policy(config_service, app_logger, "parsing")
+    from app.modules.pipeline.ai_mode import install_indexing_gate
+
+    # Table summaries made while parsing follow the org's AI mode.
+    install_indexing_gate(config_service)
 
     app.state.parser_registry = _build_registry(config_service, app_logger)
 
@@ -361,6 +387,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     yield
 
     app_logger.info("🔄 Parsing Service shutting down")
+    # A parse cut at the drain deadline may still be flushing its manifest through the stores closed below.
+    await join_unwinding_parses(UNWIND_JOIN_SECONDS)
     bind_fleet_redis(None)
     await fleet_registry.aclose()
     # The pool goes first: its workers hold leases and tokens of the governor's
@@ -416,6 +444,70 @@ async def metrics() -> PlainTextResponse:
     )
 
 
+def _health_deadline_seconds() -> float:
+    """One deadline over every statistics section of ``/health``; below the 5 s startup-probe timeout."""
+    try:
+        value = float(os.getenv("PARSING_HEALTH_STATS_DEADLINE_SECONDS", "2"))
+    except ValueError:
+        return 2.0
+    return value if value > 0 else 2.0
+
+
+# Sections whose job from an earlier /health call is still running. A section in here is not submitted again, so
+# jobs stuck behind a held lock cannot queue up on the two health threads.
+_PENDING_HEALTH_SECTIONS: dict[str, asyncio.Future] = {}
+
+
+def _start_health_section(name: str, fn: Callable[..., Any], *args: object) -> asyncio.Future | None:
+    """Run ``fn`` on the health executor. ``None`` when this section's earlier job has not finished."""
+    if name in _PENDING_HEALTH_SECTIONS:
+        return None
+    job = spawn_in_request(run_for_health(fn, *args), name=f"health-{name}")
+    _PENDING_HEALTH_SECTIONS[name] = job
+
+    def _finished(done: asyncio.Future) -> None:
+        if _PENDING_HEALTH_SECTIONS.get(name) is done:
+            del _PENDING_HEALTH_SECTIONS[name]
+        if not done.cancelled():
+            done.exception()  # retrieved, so a late failure is not reported as "never retrieved"
+
+    job.add_done_callback(_finished)
+    return job
+
+
+def _gateway_stats() -> dict:
+    return {"llm_gateway": get_llm_gateway().stats(), "llm_wire_hooks": wire_hook_status()}
+
+
+async def _gather_health_sections(jobs: dict[str, asyncio.Future | None]) -> dict[str, tuple[bool, Any]]:
+    """Wait once, up to the deadline, for every started section. ``(ok, value_or_error)`` per section.
+
+    A finished section keeps its data; an unfinished one (or one not started) is not ok. A job still running
+    is left alone: its thread cannot be stopped, and its entry in ``_PENDING_HEALTH_SECTIONS`` stops a resubmit.
+    """
+    started = [job for job in jobs.values() if job is not None]
+    if started:
+        await asyncio.wait(started, timeout=_health_deadline_seconds())
+    out: dict[str, tuple[bool, Any]] = {}
+    for name, job in jobs.items():
+        if job is None or not job.done():
+            out[name] = (False, TimeoutError("statistics did not answer in time"))
+        elif job.cancelled():
+            out[name] = (False, asyncio.CancelledError())
+        elif job.exception() is not None:
+            out[name] = (False, job.exception())
+        else:
+            out[name] = (True, job.result())
+    return out
+
+
+@app.get("/health/live", include_in_schema=False)
+async def liveness() -> JSONResponse:
+    """The process answers. It reads no state, takes no lock, uses no executor and awaits nothing, so nothing a
+    parse holds can make it late. The chart's liveness probe uses it where the image has it."""
+    return JSONResponse(content={"status": "alive"})
+
+
 @app.get("/health")
 async def health_check() -> JSONResponse:
     registry: ParserRegistry = app.state.parser_registry
@@ -431,35 +523,50 @@ async def health_check() -> JSONResponse:
         },
     }
     governor: ResourceGovernor | None = getattr(app.state, "governor", None)
-    try:
-        content["lanes"] = await run_for_health(lanes_health, governor, effective_cpu_count())
-    except Exception as lanes_error:
-        container.logger().warning("Lane plan failed: %s", lanes_error)
+    # Every section reads in a thread of the health executor, and all share one deadline: a held governor lock or
+    # a slow statistic cannot hold the event loop, and cannot hold this answer past the startup probe's timeout.
+    jobs: dict[str, asyncio.Future | None] = {
+        "lanes": _start_health_section("lanes", lanes_health, governor, effective_cpu_count()),
+        "parse_admission": _start_health_section("parse_admission", parse_admission_stats),
+        "gateway": _start_health_section("gateway", _gateway_stats),
+    }
+    if governor is not None:
+        jobs["resource_governor"] = _start_health_section("resource_governor", governor.stats)
+        jobs["governor_admission"] = _start_health_section("governor_admission", governor.admission_explain)
+    results = await _gather_health_sections(jobs)
+
+    ok, value = results["lanes"]
+    if ok:
+        content["lanes"] = value
+    else:
+        log_failure(container.logger(), "parsing.health.lanes_unavailable", value, level=logging.WARNING, include_error_text=False)
         content["lanes"] = {"error": "unavailable"}
     if governor is not None:
-        try:
-            content["resource_governor"] = await run_for_health(governor.stats)
-        except Exception as stats_error:
-            # Observability failure must not fail the liveness probe — the
-            # service itself is still healthy.
-            container.logger().warning("Resource governor stats failed: %s", stats_error)
+        ok, value = results["resource_governor"]
+        if ok:
+            content["resource_governor"] = value
+        else:
+            # Observability failure must not fail the liveness probe: the service itself is still healthy.
+            log_failure(container.logger(), "parsing.health.governor_stats_unavailable", value, level=logging.WARNING, include_error_text=False)
             content["resource_governor"] = {"error": "unavailable"}
-    try:
-        # Why the pools admit what they admit, and which requests were refused and why.
-        content["admission"] = {
-            "governor": governor.admission_explain() if governor is not None else None,
-            "parse": parse_admission_stats(),
-        }
-    except Exception as stats_error:
-        container.logger().warning("Admission stats failed: %s", stats_error)
+    # Why the pools admit what they admit, and which requests were refused and why.
+    parse_ok, parse_value = results["parse_admission"]
+    governor_ok, governor_value = results.get("governor_admission", (True, None))
+    if parse_ok and governor_ok:
+        content["admission"] = {"governor": governor_value, "parse": parse_value}
+    else:
+        log_failure(
+            container.logger(), "parsing.health.admission_unavailable",
+            governor_value if not governor_ok else parse_value, level=logging.WARNING, include_error_text=False,
+        )
         content["admission"] = {"error": "unavailable"}
-    try:
-        # Table summaries, image descriptions and VLM OCR call models through this process's gateway.
-        content["llm_gateway"] = get_llm_gateway().stats()
-        content["llm_wire_hooks"] = wire_hook_status()
-    except Exception as stats_error:
+    # Table summaries, image descriptions and VLM OCR call models through this process's gateway.
+    ok, value = results["gateway"]
+    if ok:
+        content.update(value)
+    else:
         # Logged, not returned: exception text does not belong in /health.
-        container.logger().warning("LLM gateway stats failed: %s", stats_error)
+        log_failure(container.logger(), "parsing.health.gateway_stats_unavailable", value, level=logging.WARNING, include_error_text=False)
         content["llm_gateway"] = {"error": "unavailable"}
     return JSONResponse(content=content)
 
@@ -472,9 +579,13 @@ async def readiness() -> JSONResponse:
     """Ready to take parses: this process is up and the Docling service it calls on localhost answers.
 
     ``/health`` stays the liveness signal and does not look at Docling, so a busy Docling cannot get a
-    pod restarted; this one is for readiness probes, which only take the pod out of rotation.
+    pod restarted; this one is for readiness probes, which only take the pod out of rotation. Once the process has been
+    told to stop it answers 503 at once, so the router stops sending work while the service still serves what arrives.
     """
     import httpx
+
+    if get_shutdown_gate().draining:
+        return JSONResponse(status_code=503, content={"status": "draining"})
 
     url = os.getenv("DOCLING_SERVICE_URL", "http://localhost:8081").rstrip("/") + "/health"
     try:
@@ -483,10 +594,39 @@ async def readiness() -> JSONResponse:
         ready = response.status_code == 200
     except httpx.HTTPError:
         ready = False
+    # A stop signal can land while Docling is being asked; the probe must not report ready after it.
+    if get_shutdown_gate().draining:
+        return JSONResponse(status_code=503, content={"status": "draining"})
     return JSONResponse(
         status_code=200 if ready else 503,
         content={"status": "ready" if ready else "unavailable", "docling": "ok" if ready else "unavailable"},
     )
+
+
+# Room kept inside the in-flight bound beyond the answer window and the wait for a cancelled parse to unwind: uvicorn
+# starts its bound a moment after the stop begins, and the event loop can lag at the answer deadline.
+DRAIN_BOUND_MARGIN_SECONDS = 5.0
+
+
+def _graceful_shutdown_seconds() -> int | None:
+    """The in-flight bound given to uvicorn, in whole seconds; None (unset) waits without a bound.
+
+    uvicorn cancels what is still running when the bound ends, and a parse can only be answered with the marked 503
+    (``until_drain_deadline``) if the answer window, the wait for the cancelled parse to unwind and a safety margin end first. A bound
+    that leaves no room for that is refused at start, so the cut is never silent."""
+    seconds = inflight_drain_seconds()
+    if seconds is None:
+        return None
+    bound = max(1, int(seconds))
+    needed = drain_answer_seconds() + CANCEL_CLEANUP_WAIT_S + DRAIN_BOUND_MARGIN_SECONDS
+    if needed > bound:
+        raise ValueError(
+            f"PARSING_DRAIN_INFLIGHT_SECONDS={bound} is shorter than PARSING_DRAIN_ANSWER_SECONDS plus "
+            f"{CANCEL_CLEANUP_WAIT_S:g} s plus a {DRAIN_BOUND_MARGIN_SECONDS:g} s margin ({needed:g} s): a parse still running "
+            "could be cut before it could be answered. "
+            "Raise the bound or lower the answer window."
+        )
+    return bound
 
 
 def run(host: str | None = None, port: int | None = None, workers: int | None = None, *, reload: bool = False) -> None:
@@ -522,6 +662,8 @@ def run(host: str | None = None, port: int | None = None, workers: int | None = 
         reload=reload,
         workers=workers,
         timeout_worker_healthcheck=uvicorn_worker_healthcheck_timeout(),
+        # None (the default) waits for in-flight requests without a bound.
+        timeout_graceful_shutdown=_graceful_shutdown_seconds(),
     )
 
 

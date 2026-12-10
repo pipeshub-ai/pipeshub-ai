@@ -1,9 +1,9 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { useTranslation } from 'react-i18next';
+import { Trans, useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
-import { Badge, Box, Button, Callout, Flex, Heading, Text, TextArea } from '@radix-ui/themes';
+import { Badge, Box, Button, Callout, Flex, Heading, Link, Text, TextArea } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { useToastStore } from '@/lib/store/toast-store';
@@ -15,6 +15,9 @@ import { LicenseApi, licenseErrorReason } from './api';
 import type { InstallResult, LicenseStatusView, LicenseView } from './types';
 import { BuyFlow, CheckoutReturn, DevelopmentFlow, SubscriptionPanel, TrialFlow } from './procurement-flows';
 import { installErrorMessage, STATUS_COLOR, statusLabel, typeLabel, upgradeGraceEnd } from './license-text';
+
+/** Where an admin asks for more time on a key: sales can issue one for any term. */
+const SALES_EMAIL = 'sales@pipeshub.com';
 
 function Detail({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -99,6 +102,12 @@ export default function LicensePage() {
     if (isProfileInitialized && isAdmin === true) void load();
   }, [isProfileInitialized, isAdmin, load]);
 
+  // The banners, connector notices and the plan named in the sidebar and General settings change with the key.
+  const keyChanged = () => {
+    revalidateSwrNamespace(SWR_NS.licenseNotice);
+    revalidateSwrNamespace(SWR_NS.licenseStatus);
+  };
+
   const installed = (result: InstallResult, title: string) => {
     shown.current += 1;
     setView(result.status);
@@ -106,9 +115,14 @@ export default function LicensePage() {
     setLoadFailed(false);
     // From the second install on, an earlier one may have answered last: ask the server what is in force now.
     if (++installs.current > 1) void load();
-    // The banners and connector notices change with the key.
-    revalidateSwrNamespace(SWR_NS.licenseNotice);
+    keyChanged();
     addToast({ variant: 'success', title });
+  };
+
+  // Reading the subscription installed a newer key (a renewal or a seat change made elsewhere).
+  const renewed = () => {
+    void load();
+    keyChanged();
   };
 
   const install = async () => {
@@ -230,10 +244,19 @@ export default function LicensePage() {
               {!view.permissionSync && (
                 <Text size="1" style={{ color: 'var(--slate-11)' }}>{t('workspace.license.notEnforced')}</Text>
               )}
+              {(view.status === 'expiring' || view.status === 'grace' || view.status === 'expired') && (
+                <Text size="2" style={{ color: 'var(--slate-11)' }}>
+                  <Trans
+                    i18nKey="workspace.license.needMoreTime"
+                    values={{ email: SALES_EMAIL }}
+                    components={{ mail: <Link href={`mailto:${SALES_EMAIL}`} /> }}
+                  />
+                </Text>
+              )}
             </SettingsSection>
           )}
 
-          {purchased && <SubscriptionPanel key={view?.license?.licenseId} onInstalled={installed} onKeyUpdated={load} />}
+          {purchased && <SubscriptionPanel key={view?.license?.licenseId} onInstalled={installed} onKeyUpdated={renewed} />}
 
           {neverHadKey && <TrialFlow onInstalled={installed} />}
 

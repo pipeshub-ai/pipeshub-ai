@@ -656,10 +656,15 @@ def _header_context(known_headers: Optional[list[str]]) -> str:
 
 
 async def indexing_llm_or_none(config_service: Any, logger: Logger) -> Optional[BaseChatModel]:  # noqa: ANN401
-    """The indexing-role model, or None when no model is set up.
+    """The indexing-role model, or None when no model is set up or the org's AI mode turns table summaries off.
 
-    A model that is set up but cannot be built still raises, so the record retries.
+    A model that is set up but cannot be built still raises, so the record retries, and so does an AI mode that
+    cannot be read.
     """
+    from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows
+
+    if not await indexing_allows(TABLE_LLM):
+        return None
     try:
         llm, _ = await get_llm_for_role(
             config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
@@ -683,6 +688,40 @@ def _plain_enrichment(
         descriptions=_simple_texts(data_rows, headers),
         degraded=degraded,
     )
+
+
+def _flagged_header_rows(grid: Sequence[Sequence[Any]]) -> Optional[int]:
+    """How many rows at the top of a Docling grid are its column header, from the cells' ``column_header`` flags;
+    None when the grid carries no flags. The header is the first run of flagged rows, under at most one title row,
+    which joins it; 0 when nothing at the top is flagged (a key-value table)."""
+    if not any(isinstance(cell, dict) and "column_header" in cell for row in grid for cell in row):
+        return None
+    flags = [any(isinstance(cell, dict) and cell.get("column_header") for cell in row) for row in grid]
+    if True not in flags[:2]:
+        return 0
+    end = flags.index(True)
+    while end < len(flags) and flags[end]:
+        end += 1
+    return end
+
+
+def header_first_table_enrichment(grid: Sequence[Sequence[Any]]) -> TableEnrichmentResult:
+    """A table's row text with no model, its header read from Docling's ``column_header`` flags where the grid has
+    them, else from its first row (as the CSV, Excel and pdfplumber plain paths read it): every data row carries the
+    column names, and the header is not a row of its own. Several header rows name a column together ("2025 Q1"); a
+    table with no flagged header (key-value pairs) has none. For an org whose AI mode turns table summaries off,
+    where no model can say which row is the header."""
+    rows = normalize_grid(grid)
+    flagged = _flagged_header_rows(grid)
+    header_rows = 1 if flagged is None else flagged
+    if header_rows == 0 or len(rows) <= header_rows:
+        return simple_table_enrichment(grid)
+    width = max(len(row) for row in rows[:header_rows])
+    headers = [
+        " ".join(dict.fromkeys(row[i] for row in rows[:header_rows] if i < len(row) and row[i]))
+        for i in range(width)
+    ]
+    return _plain_enrichment(rows, header_rows, headers, degraded=False)
 
 
 def simple_table_enrichment(grid: Sequence[Sequence[Any]]) -> TableEnrichmentResult:
@@ -1414,6 +1453,28 @@ async def get_rows_text(
         else:
             texts.extend(a if _usable(a) else fallback[start + i] for i, a in enumerate(answer))
     return texts, table_rows
+
+
+async def tables_without_model(config: Optional[Mapping[str, Any]]) -> bool:
+    """Whether a parse builds its tables with no model call: the caller asked (``skip_table_enrichment``, which
+    indexing sends when the org's AI mode turns table summaries off), or the org bound to the work runs such a mode."""
+    if (config or {}).get("skip_table_enrichment"):
+        return True
+    from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows
+
+    return not await indexing_allows(TABLE_LLM)
+
+
+def with_plain_table_summaries(container: Any) -> Any:  # noqa: ANN401 - a BlocksContainer
+    """``container`` with a summary written without the model on every table that has none."""
+    from app.models.blocks import GroupType
+
+    for group in container.block_groups:
+        if group.type != GroupType.TABLE or not isinstance(group.data, dict) or group.data.get("table_summary"):
+            continue
+        rows = group.table_metadata.num_of_rows if group.table_metadata is not None else 0
+        group.data["table_summary"] = fallback_table_summary(group.data.get("column_headers") or [], rows or 0)
+    return container
 
 
 def fallback_table_summary(headers: "Sequence[object]", row_count: int) -> str:

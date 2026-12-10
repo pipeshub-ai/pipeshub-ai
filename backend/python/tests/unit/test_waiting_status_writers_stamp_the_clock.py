@@ -26,7 +26,6 @@ STAMPED = {
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "_process_record_body"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "drop_indexed_copies"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "_reset_indexing_status_to_queued"),
-    ("connectors/sources/localKB/handlers/kb_service.py", "restore_record"),
     ("events/events.py", "write"),                    # the cut writer's inner write
     ("events/events.py", "_check_duplicate_by_md5"),
     ("indexing_main.py", "process_single_record"),    # the recovery restore

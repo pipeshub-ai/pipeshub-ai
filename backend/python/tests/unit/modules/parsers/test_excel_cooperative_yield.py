@@ -4,7 +4,7 @@
 * no stretch of parser work longer than 20 ms of CPU time between yields on a 16,000-column
   and a tall workbook (CPU time of the thread, so a busy host cannot fail it);
 * ``value_positions`` (one synchronous pass over every cell key) runs on a thread;
-* the loop's heartbeat keeps ticking during a real parse.
+* the event loop takes turns during a real parse (counted per pause, not timed).
 """
 from __future__ import annotations
 
@@ -181,42 +181,43 @@ async def test_value_positions_not_called_on_loop(monkeypatch: pytest.MonkeyPatc
     assert threading.get_ident() not in calls
 
 
-async def test_loop_ticks_during_xlsx_parse(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Ticks are counted, not timed: a loop held by the parse gives almost none, a free one dozens.
-    A real workbook, real parse; only the model calls are stubbed. The control run with the yields
-    disabled shows the heartbeat does see the stall."""
+class TurnCountingPacer(CooperativeYield):
+    """A pacer that counts the pauses after which the event loop really took a turn.
+
+    A callback queued just before a pause runs on the loop's next iteration, so it has run when the pause returns only if the pause
+    handed the loop back. The count follows the workbook and the pacer's budget, never the speed of the host.
+    """
+
+    def __init__(self, **kwargs: Any) -> None:  # noqa: ANN401
+        super().__init__(**kwargs)
+        self.pauses = 0
+        self.loop_turns = 0
+
+    async def pause(self) -> None:
+        turned: list[bool] = []
+        asyncio.get_running_loop().call_soon(turned.append, True)
+        await super().pause()
+        self.pauses += 1
+        self.loop_turns += bool(turned)
+
+
+async def test_loop_takes_turns_during_xlsx_parse(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Loop turns are counted, not timed: a parse that pauses at every unit of work hands the loop back dozens of times on a real
+    workbook (only the model calls are stubbed), and the same parse with pauses disabled hands it back not once. Neither count depends on
+    how fast the host runs the parse: the pacer's own 10 ms budget is judged by ``test_excel_no_unyielded_stretch_over_budget``, on
+    CPU time."""
     patch_model_calls(monkeypatch)
     grid = wide_grid(2_000, 30)
 
-    async def ticks_during(pacer: CooperativeYield) -> tuple[int, float]:
-        parser = make_parser(grid, pacer=pacer)
-        count = 0
-        running = True
+    async def turns_during(pacer: TurnCountingPacer) -> int:
+        await _blocks(make_parser(grid, pacer=pacer))
+        return pacer.loop_turns
 
-        async def heartbeat() -> None:
-            nonlocal count
-            while running:
-                await asyncio.sleep(0.001)
-                count += 1
+    with_yields = await turns_during(TurnCountingPacer(budget_seconds=0.0, check_every=1))
+    without = await turns_during(TurnCountingPacer(budget_seconds=float("inf"), check_every=1))
 
-        beat = asyncio.create_task(heartbeat())
-        await asyncio.sleep(0.01)
-        count = 0
-        started = time.monotonic()
-        try:
-            await _blocks(parser)
-        finally:
-            running = False
-            await beat
-        return count, time.monotonic() - started
-
-    with_yields, took = await ticks_during(CooperativeYield())
-    without, took_without = await ticks_during(CooperativeYield(budget_seconds=float("inf")))
-
-    # counts, not times, so a busy host cannot flip it: a parse that yields gives the heartbeat dozens of
-    # turns, the same parse held on the loop gives it a handful
-    assert with_yields >= 30, (with_yields, took)
-    assert without * 2 < with_yields, (without, with_yields, took_without)
+    assert with_yields >= 30, with_yields
+    assert without == 0, without
 
 
 @pytest.mark.parametrize("width", [0, 1, 1024, 1025, 5000])

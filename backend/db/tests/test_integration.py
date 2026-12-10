@@ -665,6 +665,22 @@ def test_a_downgrade_to_the_previous_revision_leaves_a_clean_catalog_and_upgrade
     assert epochs(cluster, name) == BUILT_HEADS
 
 
+def test_the_conversation_downgrade_keeps_an_extension_the_graph_indexes_still_use(db):
+    cluster, name = db
+    url = cluster.url(name, MIGRATE)
+    assert run_migrate(url).returncode == 0
+    # only the conversation module goes down: graph stays at its head, and its record indexes keep using btree_gin and pg_trgm
+    r = run_migrate(url, "downgrade", "conversation_0001", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    assert r.returncode == 0, r.stdout
+    with connect(cluster, name) as c:
+        assert c.execute("SELECT to_regclass('conversation.chat_sessions')").fetchone()[0] is None
+        assert c.execute("SELECT to_regclass('graph.nodes_record_name_trgm')").fetchone()[0] is not None
+        assert {x[0] for x in c.execute("SELECT extname FROM pg_extension WHERE extname IN ('btree_gin', 'pg_trgm')")} == {"btree_gin", "pg_trgm"}
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    assert epochs(cluster, name) == BUILT_HEADS
+
+
 def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_the_revisions_round_trip(db):
     cluster, name = db
     url = cluster.url(name, MIGRATE)
@@ -1190,6 +1206,11 @@ KV_MATRIX = [
     # the class admission's live numbers: indexing reads them; kv never does
     ("indexing", "/services/indexing/parseAdmission", True, False), ("kv", "/services/indexing/parseAdmission", False, False),
     ("indexing", "/services/indexing/parseAdmissionx", False, False),
+    # the AI mode's probed endpoint capacities (platform_0022): query's health route writes them; every service that resolves an
+    # org's AI mode reads them; only the exact key
+    ("query", "/services/aiEndpointCaps", True, True), ("connectors", "/services/aiEndpointCaps", True, False),
+    *[(r, "/services/aiEndpointCaps", True, False) for r in ("indexing", "kv")],
+    *[(r, "/services/aiEndpointCapsx", False, False) for r in ("indexing", "kv")], ("query", "/services/aiEndpointCapsx", True, False),
     *[("kv", k, False, False) for k in ("/services/connectors/c1/config", "/services/oauth/jira", "/services/toolset-instances",
                                         "/services/mcp/credentials/i1/u1", "/services/webSearch", "/services/smtp", "crawl:reconcile:c1",
                                         "state:lock:x:leader", "/services/connectors/c1/metadataSchemas/latest",
@@ -1510,6 +1531,33 @@ def test_platform_0021_downgrades_to_the_matrix_of_platform_0020_and_upgrades_ag
     with _as(cluster, name, "indexing") as c:
         c.execute(UPSERT, (checkpoint,))
         c.rollback()
+
+
+def test_platform_0022_downgrades_to_the_matrix_of_platform_0021_and_upgrades_again(kv_db):
+    cluster, name = kv_db
+    url = cluster.url(name, MIGRATE)
+    caps = "/services/aiEndpointCaps"
+    read = "SELECT value FROM platform.kv_entries WHERE key = %s"
+    assert run_migrate(url, "downgrade", "platform_0021", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "query") as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (caps,))
+    for role in ("indexing", "kv"):
+        with _as(cluster, name, role) as c:
+            assert c.execute(read, (caps,)).fetchone() is None
+    with _as(cluster, name, "connectors") as c:                                  # platform_0021's grants are kept
+        c.execute(UPSERT, ("/services/recordIndex/catalog/o1/jira-1/00000",))
+        c.rollback()
+    _set_mode(cluster, name, False)
+    assert run_migrate(url).returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "query") as c:
+        c.execute(UPSERT, (caps,))
+        c.rollback()
+    for role in ("indexing", "kv"):
+        with _as(cluster, name, role) as c:
+            assert c.execute(read, (caps,)).fetchone() is not None
 
 
 def test_a_service_role_cannot_create_anything_a_policy_function_could_resolve_to(kv_db):

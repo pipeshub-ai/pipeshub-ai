@@ -38,6 +38,13 @@ from app.agents.agent_loop.turn_log import log_turn_end
 from app.agents.capability_sync import CapabilitySync
 from app.agents.chat_modes.custom_instructions import resolve_custom_instructions
 from app.agents.chat_modes.policy import AgentCapabilities, resolve_agent_policy
+from app.agents.chat_modes.private_mode import (
+    AGENTS_OFF_CODE,
+    AGENTS_OFF_MESSAGE,
+    ChatProfile,
+    budget_for_model,
+    chat_profile,
+)
 from app.agents.engine_settings import (
     AgentEngineSettings,
     EngineSettingsRefused,
@@ -129,8 +136,10 @@ from app.modules.agents.capability_summary import (
 from app.modules.agents.knowledge_scope import (
     NO_KB_SELECTED_FILTER,
     admit_caller_project_collections,
+    hide_gone_nodes,
     hide_limited_names,
     hide_names_the_viewer_cannot_open,
+    keep_gone_nodes,
     keep_hidden_titles,
     project_files_knowledge,
     resolve_agent_filters,
@@ -1612,7 +1621,7 @@ async def _create_from_body(
 
 
 def _write_hooks(
-    request: Request, services: dict[str, Any], body: dict[str, Any], user_key: str,
+    request: Request, services: dict[str, Any], body: dict[str, Any], user_key: str, *, keep_gone: bool = True,
 ) -> AgentWriteHooks:
     """What this API checks and adds around a save of ``body``: the MCP tools the build lets an agent attach, and
     the engine settings, role models, run gates, environment and owner team the body asks for."""
@@ -1624,6 +1633,10 @@ def _write_hooks(
         return await _agent_document_fields(request, services, org_key, agent_key, body, stored, user_key)
 
     async def keep_titles(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
+        # The nodes in the trash came to the editor left out (hide_gone_nodes): put them back. A rollback writes a stored
+        # version, which no editor filtered: it stands as it is.
+        if keep_gone:
+            await keep_gone_nodes(services["graph_provider"], incoming, stored_knowledge, current_org_id())
         # A source the limit refuses this editor came to them without its saved titles: keep the stored ones.
         await keep_hidden_titles(
             services["graph_provider"], incoming, stored_knowledge, _get_user_context(request)["userId"],
@@ -1812,6 +1825,7 @@ async def get_agent(request: Request, agent_id: str) -> JSONResponse:
             services["graph_provider"], [agent.get("knowledge") or []], user_context["userId"], org_key,
             is_admin=is_request_admin(request),
         )
+        await hide_gone_nodes(services["graph_provider"], [agent.get("knowledge") or []], org_key, services["logger"])
         agent["skills"] = await _skills_as_the_caller_may_see_them(
             agent.get("skills") or [], user_doc["_key"], services["graph_provider"],
         )
@@ -1937,6 +1951,11 @@ async def get_agent_version(request: Request, agent_id: str, version: int) -> JS
                 [s for s in wire["definition"]["skills"] if isinstance(s, dict)],
                 user_doc["_key"], graph,
             )
+        # Records in the trash are left out here as in the draft and the list; the stored version keeps them.
+        wire["definition"] = copy.deepcopy(wire["definition"])
+        await hide_gone_nodes(
+            services["graph_provider"], [wire["definition"].get("knowledge") or []], current_org_id(), services["logger"],
+        )
         await _hide_frozen_names(request, services["graph_provider"], wire["definition"], user_context["userId"])
         return JSONResponse(status_code=200, content={"version": wire})
     except HTTPException:
@@ -2030,7 +2049,7 @@ async def rollback_agent_version(request: Request, agent_id: str, version: int) 
         discarded = definition_digest(agent_definition(draft)) != latest.digest
         note = _version_note(await request.body())
         try:
-            await _write_draft(request, agent_id, await _draft_body(services, target.definition, draft))
+            await _write_draft(request, agent_id, await _draft_body(services, target.definition, draft), keep_gone=False)
         except HTTPException:
             raise
         except Exception as e:
@@ -2617,6 +2636,12 @@ async def get_agents(
             org_key,
             is_admin=is_request_admin(request),
         )
+        await hide_gone_nodes(
+            services["graph_provider"],
+            [agent.get("knowledge") or [] for agent in agents if isinstance(agent, dict)],
+            org_key,
+            services["logger"],
+        )
 
         creator_keys = {
             str(agent["createdBy"])
@@ -2681,7 +2706,7 @@ async def get_agents(
 
 
 async def _write_draft(
-    request: Request, agent_id: str, body: dict[str, Any],
+    request: Request, agent_id: str, body: dict[str, Any], *, keep_gone: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any], str, dict[str, Any]]:
     """Writes ``body`` over the agent (the draft) through the agent service: its document, then each of its
     toolsets, knowledge, MCP servers and skills that ``body`` names, each replaced whole. Publishes nothing.
@@ -2696,7 +2721,7 @@ async def _write_draft(
     )
     try:
         result = await _agent_service(
-            services, request, hooks=_write_hooks(request, services, body, actor.user_key),
+            services, request, hooks=_write_hooks(request, services, body, actor.user_key, keep_gone=keep_gone),
         ).update(actor, agent_id, patch)
     except Exception:
         # The agent's document may already be written when a later step (a toolset, knowledge, MCP
@@ -3213,6 +3238,43 @@ async def _resolve_mcp_server_configs(
     )
 
 
+def refuse_agents_off_by_mode(profile: ChatProfile, agent_id: str) -> None:
+    """400 ``AI_MODE_AGENTS_OFF`` for a built agent's turn in an AI mode that turns agents off. The assistant
+    (``agentIdPlaceholder``) is not refused: `assistant_as_quick_search` serves it. A 400 whose ``detail.code`` names
+    the refusal is what Node relays to the web app, the REST API and MCP clients as that code (``ai-stream.ts``
+    ``refusalFrom``); a 403 reached them as ``internal_error``."""
+    if agent_id != UNIVERSAL_AGENT_ID and not profile.built_agents:
+        raise HTTPException(status_code=400, detail={"code": AGENTS_OFF_CODE, "message": AGENTS_OFF_MESSAGE})
+
+
+def assistant_as_quick_search(
+    request: Request,
+    body: dict[str, Any],
+    resolved: Any,  # noqa: ANN401 - the turn Node resolved, or None
+    *,
+    retrieval_service: Any,  # noqa: ANN401
+    graph_provider: Any,  # noqa: ANN401
+    config_service: ConfigurationService,
+    cancellation_registry: Any,  # noqa: ANN401
+) -> StreamingResponse:
+    """The assistant's agent-mode turn (the web chat's agent mode, the OpenAI-compatible API) as the quick search
+    `/chat/stream` runs, for an AI mode that serves agent chat that way."""
+    from app.api.routes.chatbot import ChatQuery as AssistantQuery
+    from app.api.routes.chatbot import _generate_chat_stream_via_agent_loop
+
+    # An agent-mode turn: the chat route runs it as a quick search (`private_mode_policy`), keeping the caller's
+    # capabilities and the workspace's agent instructions.
+    query = get_chat_extension().chat_query_model(AssistantQuery)(**{**body, "chatMode": "agent"})
+    stream = with_resolved_stages(resolved, _generate_chat_stream_via_agent_loop(
+        request=request, query_info=query, retrieval_service=retrieval_service, graph_provider=graph_provider,
+        config_service=config_service, cancellation_registry=cancellation_registry, resolved=resolved,
+    ))
+    return StreamingResponse(stream, media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache", "Connection": "keep-alive",
+        "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Cache-Control",
+    })
+
+
 @router.post(
     "/{agent_id}/chat/stream",
     dependencies=[
@@ -3254,6 +3316,8 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
             request, agent_id=agent_id, conversation_id=chat_query.conversationId,
         )
         bind_resolved_stages(resolved)
+        mode_profile = await chat_profile(config_service, org_key, chat_query.modelKey)
+        refuse_agents_off_by_mode(mode_profile, agent_id)
         # Optional, and resolved here rather than in get_services: it costs a
         # vector-DB round trip, which the list/read/template routes never need.
         entity_vector_store = await load_entity_vector_store(
@@ -3272,6 +3336,13 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
         if chat_query.runId and await cancellation_registry.is_active(chat_query.runId):
             raise HTTPException(
                 status_code=409, detail=f"runId '{chat_query.runId}' is already active",
+            )
+        if agent_id == UNIVERSAL_AGENT_ID and mode_profile.agent_chat_as_quick:
+            # The quick turn skips the reads below, and with them this route's live-person check.
+            _require_live_person(await get_user_or_503(graph_provider, user_context["userId"]))
+            return assistant_as_quick_search(
+                request, body, resolved, retrieval_service=retrieval_service, graph_provider=graph_provider,
+                config_service=config_service, cancellation_registry=cancellation_registry,
             )
 
         record_event("agent_run", {
@@ -3453,7 +3524,11 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
 
                 # Get LLM for chat. Explicit per-request effort wins; otherwise fall back
                 # to the agent's configured default (if any).
-                effective_reasoning_effort = chat_query.reasoningEffort or agent.get("defaultReasoningEffort")
+                # In a Private mode, with no effort asked for, the mode's default applies (off on cpu and gpu_small),
+                # as on the chat route.
+                effective_reasoning_effort = mode_profile.reasoning_effort(
+                    chat_query.reasoningEffort or agent.get("defaultReasoningEffort"),
+                )
                 # Independent of each other, and both sit before the first streamed byte.
                 llm_result, system_prompts_config = await asyncio.gather(
                     get_llm_for_chat(
@@ -3475,6 +3550,11 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 llm = llm_result[0]
                 llm_config = llm_result[1]
                 is_multimodal_llm = llm_config.get("isMultimodal", False)
+                # The mode was budgeted for the requested model; the agent may run another (its own, or one named).
+                run_profile = mode_profile
+                run_model_key = llm_config.get("modelKey") or model_key
+                if run_model_key != chat_query.modelKey:
+                    run_profile = await budget_for_model(mode_profile, services["config_service"], run_model_key)
 
                 # Get and filter toolsets — gated on the `ENABLE_ACTIONS` platform flag:
                 # when disabled, this is forced empty so `PipesHubToolLoader` (which only
@@ -3892,6 +3972,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     stage_timer=timer,
                     cancellation_registry=cancellation_registry,
                     entity_vector_store=entity_vector_store,
+                    chat_profile=run_profile,
                 )
 
                 # Close the bridge with this generator so its producer task is

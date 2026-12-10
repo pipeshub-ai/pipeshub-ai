@@ -18,6 +18,7 @@ and the system prompt (``PipesHubPromptBuilder`` over that spec and goal).
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
 from typing import TYPE_CHECKING, Any, cast
 
@@ -32,12 +33,12 @@ from app.harness.assembly.prompt_shown import PROMPT_SHOWN_SLOT, prompt_shown
 from harness_core.kernel.durable.slots import PRE_RUN_SLOT_PREFIX
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Awaitable, Callable, Mapping
 
     from pydantic import JsonValue
 
     from app.agent_loop_lib.core.messages import AssistantMessage, Message, ToolCall
-    from app.agent_loop_lib.core.types import Goal
+    from app.agent_loop_lib.core.types import AgentTurn, Goal
     from app.agent_loop_lib.tools.registry import ToolRegistry
     from app.agents.agent_loop.domain_agents import DomainAgentPlan
     from app.agents.agent_loop.mcp_lazy import LazyMcpServers
@@ -49,7 +50,7 @@ if TYPE_CHECKING:
     from app.harness.assembly.tool_environment import ToolEnvironment
     from harness_core.context.types import HostBands
     from harness_core.kernel.durable.ports import ModelCall
-    from harness_core.kernel.fold import RunState
+    from harness_core.kernel.fold import Invocation, RunState
     from harness_core.kernel.task_ledger import TaskLedger
     from harness_core.logs import HarnessLog
     from harness_core.models.transports.base import LLMTransport
@@ -452,6 +453,7 @@ class PipesHubTurnShaper:
         sub_agent: Any = None,  # noqa: ANN401 - the AgentSpec a child run is (K-L)
         deep: bool = False,
         plan: TaskLedger | None = None,
+        content: Callable[[], Awaitable[Any]] | None = None,  # the run's content store: a resume reads failed results' error codes
         log: HarnessLog,
     ) -> None:
         from app.agent_loop_lib.runtime.runtime import AgentRuntime
@@ -474,6 +476,7 @@ class PipesHubTurnShaper:
         self._sub_agent = sub_agent
         self._deep = deep
         self._plan = plan
+        self._content = content
         self._log = log
         self._builder = PipesHubPromptBuilder(env.context)
         # Deep mode's planning tools resolve the run's model through the runtime (K-L).
@@ -597,6 +600,7 @@ class PipesHubTurnShaper:
         goal = goal_from_slot(goal_slot, self._run.query)
         await self.begin(goal.model_copy(deep=True), goal_slot if isinstance(goal_slot, dict) else {})
         self._scope.goal = goal
+        from app.agents.agent_loop.hooks.tool_blocking import SERVICE_DOWN
         from harness_core.tools.executor import ToolExecutor
 
         resolve = ToolExecutor(self._registry).resolve_tool_name
@@ -606,7 +610,10 @@ class PipesHubTurnShaper:
                 continue
             # The executor's path for a name it cannot resolve, as its hooks saw it.
             path = self._registry.path_for_name(resolve(inv.name)) or f"/unresolved/{inv.name}"
-            self._hooks.tracker.record(path, is_error=inv.status != "ok", turn_index=inv.turn - 1)
+            self._hooks.tracker.record(
+                path, is_error=inv.status != "ok", turn_index=inv.turn - 1,
+                outage=await self._error_code(inv) in SERVICE_DOWN,
+            )
             self._hooks.repeated_reads.replay(
                 self._scope, path, inv.args_digest, inv.turn - 1, ok=inv.status == "ok"
             )
@@ -615,10 +622,30 @@ class PipesHubTurnShaper:
         continued = sum(1 for r in state.responses if not r.tool_calls and r.turn < state.turn)
         self._log.info("hook.state_rebuilt", outcomes=tracked, continuedTurns=continued)
 
+    async def _error_code(self, inv: Invocation) -> str | None:
+        """A failed call's journaled ``ToolErrorCode`` (the live hook saw it on the response), or None."""
+        if inv.status == "ok" or inv.result_ref is None or self._content is None:
+            return None
+        try:
+            doc = json.loads(await (await self._content()).get(inv.result_ref))
+        except Exception as exc:
+            # Unreadable: replayed as an ordinary failure, as before outages had their own streak.
+            self._log.warning("hook.failed", stage="replay_error_code", errorType=type(exc).__name__)
+            return None
+        code = doc.get("errorCode") if isinstance(doc, dict) else None
+        return code if isinstance(code, str) else None
+
     async def scope(self, state: RunState) -> Any:  # noqa: ANN401 - RunScope
         if self._scope is None:
             await self._resume(state)
         return self._scope
+
+    def record_turns(self, turn: int, state: RunState) -> None:
+        """``Agent.step``'s ``RunScope.turns`` before ``turn``, from the journal, for the hooks that decide on the
+        run's past turns (what it looked up, what failed). Rebuilt, not appended, so a resumed attempt has them too
+        and the journal records nothing new."""
+        if self._scope is not None:
+            self._scope.turns[:] = run_turns(state, turn)
 
     def preloaded_skills(self) -> tuple[str, ...]:
         """The skills the run's start loaded in full (``skill_preloading``); none before the run scope is open."""
@@ -737,6 +764,7 @@ class PipesHubTurnShaper:
         hint = period_summary_section(scope, self._run.query)
         if hint is not None:
             scope.extra_prompt_sections[PERIOD_SUMMARY_SECTION] = hint
+        self.record_turns(turn, state)
         # Legacy's turn index counts the model's turns (a strategy's own turn is none).
         self._turn = TurnScope(run=scope, turn_index=model_turn_index(state, turn))
         self._opened = turn
@@ -897,6 +925,33 @@ class PipesHubTurnShaper:
         )
 
 
+def run_turns(state: RunState, before: int) -> list[AgentTurn]:
+    """The turns ``Agent.step`` appends to ``RunScope.turns``, for the run's turns before ``before``: each model turn
+    whose batch completed, with its calls and their outcomes, and each no-tool turn the response review continued
+    (a run's answer ends it, so a no-tool turn before ``before`` was continued). A synthetic turn is a strategy's
+    dispatch, never a model turn (``model_turn_index``). The journal keeps no arguments or result text, so the calls
+    carry none: the hooks that read these turns go by tool name and outcome."""
+    from app.agent_loop_lib.core.types import AgentTurn, ToolResult
+    from harness_core.kernel.core.messages import ToolCall
+    from harness_core.kernel.durable.director import is_synthetic
+
+    batches = {turn: state.invocations_for(turn) for turn in {i.turn for i in state.invocations.values()}}
+    turns: list[AgentTurn] = []
+    for response in sorted(state.responses, key=lambda r: r.turn):
+        if response.turn >= before or is_synthetic(response):
+            continue
+        batch = batches.get(response.turn, [])
+        if response.tool_calls and (not batch or any(i.state != "completed" for i in batch)):
+            continue
+        turns.append(AgentTurn(
+            tool_calls=[ToolCall(id=ref.call_id, name=ref.name) for ref in response.tool_calls],
+            tool_results=[
+                ToolResult(tool_call_id=i.call_id, name=i.name, content="", is_error=i.status != "ok") for i in batch
+            ],
+        ))
+    return turns
+
+
 def _attachment_images(blocks: list[dict[str, Any]]) -> tuple[Any, ...]:
     """The attachment images legacy's L0 injects (``shape_image_injection``), as parts."""
     from app.utils.chat_helpers import image_dict_to_part
@@ -929,6 +984,7 @@ class PipesHubResponseReview:
         from harness_core.kernel.durable.transcript import text_of
 
         scope = await self._shaper.scope(state)
+        self._shaper.record_turns(turn, state)
         index = model_turn_index(state, turn)
         ctx = await hook_dispatch.dispatch_post_model(
             self._hooks.registry,
@@ -1046,4 +1102,5 @@ __all__ = [
     "goal_from_slot",
     "model_name",
     "run_transports",
+    "run_turns",
 ]

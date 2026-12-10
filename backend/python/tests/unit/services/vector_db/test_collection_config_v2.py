@@ -1,5 +1,6 @@
 """CollectionConfig v2: quantization encodings, memory tiers, the operator knobs, and how each store maps or refuses them."""
 
+import logging
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
@@ -46,6 +47,8 @@ from app.services.vector_db.qdrant.utils import (
     QDRANT_OVERSAMPLING_ENV,
     dense_search_params,
 )
+from app.utils.logger import log_record_fields
+from tests.support.log_capture import assert_not_logged
 
 if TYPE_CHECKING:
     from app.services.vector_db.opensearch.opensearch import OpenSearchService
@@ -175,6 +178,7 @@ def _qdrant(version: str | None = "1.20.2") -> q.QdrantService:
         client.info = AsyncMock(return_value=SimpleNamespace(version=version))
     svc._client_override = client
     svc._client_kwargs = None
+    svc._reconcile_deferred_logged = set()
     return svc
 
 
@@ -492,6 +496,41 @@ class TestQdrantReconcile:
         with pytest.raises(UnsupportedStorageLayout):
             await svc.reconcile_storage_layout("c", CollectionConfig(tiers=StorageTiers(hnsw=MemoryTier.CACHED)))
         svc.client.update_collection.assert_not_awaited()
+
+    async def test_a_deferral_with_pending_changes_is_logged_once_at_info(self, caplog) -> None:
+        svc = _qdrant()
+        busy = _info(_int8(), hnsw=HnswConfig(m=16, ef_construct=256, full_scan_threshold=10000, on_disk=False))
+        busy.optimizer_status = "indexing"
+        svc.client.get_collection = AsyncMock(return_value=busy)
+        with caplog.at_level(logging.INFO, logger="qdrant_service"):
+            for _ in range(3):
+                assert await svc.reconcile_storage_layout("c", CollectionConfig()) is None
+        deferred = [r for r in caplog.records if r.getMessage() == "vector_db.storage_reconcile.deferred"]
+        assert len(deferred) == 1 and deferred[0].levelno == logging.INFO
+        assert log_record_fields(deferred[0]) == {"collection": "c", "pending": "hnsw.on_disk"}
+        svc.client.update_collection.assert_not_awaited()
+
+    async def test_nothing_pending_logs_no_deferral_and_rearms_it(self, caplog) -> None:
+        svc = _qdrant()
+        svc._reconcile_deferred_logged.add("c")
+        settled = _info(_int8())
+        settled.optimizer_status = "indexing"
+        svc.client.get_collection = AsyncMock(return_value=settled)
+        with caplog.at_level(logging.DEBUG, logger="qdrant_service"):
+            logging.getLogger("qdrant_service").debug("test.control")  # a capture that sees nothing would pass assert_not_logged by accident
+            assert await svc.reconcile_storage_layout("c", CollectionConfig()) is None
+        assert_not_logged(caplog.records, "vector_db.storage_reconcile")
+        assert "c" not in svc._reconcile_deferred_logged
+
+    async def test_an_applied_change_is_logged_at_info(self, caplog) -> None:
+        svc = _qdrant()
+        info = _info(_int8(), hnsw=HnswConfig(m=16, ef_construct=256, full_scan_threshold=10000, on_disk=False))
+        svc.client.get_collection = AsyncMock(return_value=info)
+        with caplog.at_level(logging.INFO, logger="qdrant_service"):
+            assert await svc.reconcile_storage_layout("c", CollectionConfig()) == "hnsw.on_disk"
+        (applied,) = [r for r in caplog.records if r.getMessage() == "vector_db.storage_reconcile.applied"]
+        assert applied.levelno == logging.INFO
+        assert log_record_fields(applied) == {"collection": "c", "field": "hnsw.on_disk", "remaining": 0}
 
 
 # ---- Qdrant: search ----------------------------------------------------------------------------------------------------------

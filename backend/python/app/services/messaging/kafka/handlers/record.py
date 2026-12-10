@@ -54,7 +54,8 @@ from app.exceptions.indexing_exceptions import (
 )
 from app.models.blocks import BlocksContainer, SemanticMetadata
 from app.models.entities import FIELDS_ONLY_RECORD_TYPES, EntityType
-from app.models.record_convert import convert_record_dict_to_record
+from app.models.record_convert import convert_record_dict_to_record, stamp_parse_outcome
+from app.modules.authz.chat_content_access import is_chat_content
 from app.modules.code_graph import deleted_files, edge_build_trigger
 from app.modules.code_graph import enabled as code_graph_switch
 from app.modules.code_graph.build_state import (
@@ -82,6 +83,8 @@ from app.modules.indexing.connector_off_events import (
 from app.modules.indexing.deleted_org import org_deleted
 from app.modules.indexing.duplicate_reconcile import (
     DuplicateReconciler,
+    clear_pending_reconcile,
+    read_reconcile_token,
     rearm_failed_reconcile,
 )
 from app.modules.indexing.embed_resume import chain_end_fields, end_attempt
@@ -118,6 +121,12 @@ from app.modules.indexing.record_republish import record_event as rebuilt_record
 from app.modules.indexing.taxonomy_cleanup import delete_unreached_taxonomy_points
 from app.modules.parsers.text.source_text import is_repository_connector
 from app.modules.pipeline import parser_identity
+from app.modules.pipeline.duplicates import (
+    QueuedCopiesNotReleasedError,
+    ReleaseSteps,
+    ReleaseTrigger,
+    release_queued_copies,
+)
 from app.modules.pipeline.parse_now import (
     ELIGIBLE_STATUSES as PARSE_NOW_ELIGIBLE_STATUSES,
 )
@@ -126,14 +135,14 @@ from app.modules.pipeline.parse_now import (
     terminal_marker_status,
 )
 from app.modules.transformers.transformer import TransformContext
-from app.services.cache.invalidation_hooks import notify_record_indexed
+from app.services.cache.invalidation_hooks import notify_record_indexed  # noqa: F401 - the record handler's tests patch it here
 from app.services.graph_db.common.record_visibility import (
     is_live_record,
     is_searchable_record,
 )
 from app.services.graph_db.common.utils import record_incarnation_write
 from app.services.graph_db.interface.graph_db_provider import (
-    DUPLICATE_RECONCILE_PENDING_FIELD,
+    DUPLICATE_RECONCILE_PENDING_FIELD,  # noqa: F401 - imported from here by the record handler's tests
 )
 from app.services.messaging import record_budget
 from app.services.messaging.config import (
@@ -238,6 +247,15 @@ if TYPE_CHECKING:
 
 RECONCILE_ATTEMPTS = 2
 RECONCILE_RETRY_DELAY_SECONDS = 1.0
+
+
+async def _no_copies(_record_id: str, _virtual_record_id: str | None) -> bool:
+    """The index-end release never looks for first-use copies: only the classify end does."""
+    return False
+
+
+async def _never_armed(_record_id: str) -> None:
+    return None
 
 
 def _seconds_from_env(name: str, default: float) -> float:
@@ -425,19 +443,6 @@ class RecordEventHandler(BaseEventService):
             )
         except RuntimeError:
             self._producer_loop = None
-        sink = getattr(event_processor, "sink_orchestrator", None) or getattr(
-            getattr(event_processor, "processor", None), "sink_orchestrator", None
-        )
-        if producer is not None and sink is not None:
-            sink.trash_cleanup_publisher = self._publish_record_events
-
-    async def _publish_record_events(self, events: list[dict]) -> bool:
-        """Publish whole record events (``eventType``, ``timestamp``, ``payload``); True when the broker took every one."""
-        acked = await run_on_loop(
-            self._producer_loop,
-            self.producer.send_messages(Topic.RECORD_EVENTS.value, [(None, event) for event in events]),
-        )
-        return all(acked)
 
     def _start_event(
         self, event_data: dict, spool_handle: SpoolHandle | None
@@ -1093,15 +1098,14 @@ class RecordEventHandler(BaseEventService):
         leaves it for ``retry_pending_duplicate_reconciles`` in stale-record
         recovery.
         """
+        # The arm token this reconcile starts from: a promotion made meanwhile keeps its flag.
+        token = await read_reconcile_token(self.event_processor.graph_provider, record_id)
         for attempt in range(RECONCILE_ATTEMPTS):
             if attempt:
                 await asyncio.sleep(RECONCILE_RETRY_DELAY_SECONDS)
             if await self._reconcile_promoted_duplicates(record_id, virtual_record_id):
                 try:
-                    await self.event_processor.graph_provider.update_node(
-                        record_id, CollectionNames.RECORDS.value,
-                        {DUPLICATE_RECONCILE_PENDING_FIELD: False},
-                    )
+                    await clear_pending_reconcile(self.event_processor.graph_provider, record_id, token)
                 except Exception as e:
                     # Only costs one redundant reconcile on the next event.
                     self.logger.warning(
@@ -1365,6 +1369,12 @@ class RecordEventHandler(BaseEventService):
             self.logger.error("Could not hand record %s back to stale recovery: %s", record_id, e)
         return False
 
+    async def _entities_owed(self) -> bool:
+        """Whether promoted copies owe named-entity mentions (``named_entities_owed``)."""
+        from app.services.featureflag.platform_settings import named_entities_owed
+
+        return await named_entities_owed(self.event_processor.config_service)
+
     async def _release_queued_copies(self, record_id: str) -> None:
         """Promote the QUEUED copies of a record that has just finished.
 
@@ -1382,32 +1392,25 @@ class RecordEventHandler(BaseEventService):
         indexing_status = record.get("indexingStatus")
         virtual_record_id = record.get("virtualRecordId")
         if indexing_status == ProgressStatus.COMPLETED.value or indexing_status == ProgressStatus.EMPTY.value:
-            # Read before the promotion, which sets it afresh.
-            had_pending = bool(record.get(DUPLICATE_RECONCILE_PENDING_FIELD))
-            promoted = await self.event_processor.graph_provider.update_queued_duplicates_status(record_id, indexing_status, virtual_record_id)
-            if promoted < 0:
+            try:
+                await release_queued_copies(
+                    self.event_processor.graph_provider,
+                    record_id,
+                    record,
+                    trigger=ReleaseTrigger.INDEX_END,
+                    entities_owed=await self._entities_owed(),
+                    steps=ReleaseSteps(
+                        reconcile=self._reconcile_pending_duplicates,
+                        has_copies=_no_copies,
+                        arm_pending=_never_armed,
+                        after_promotion=self.request_code_edge_builds_for_copies,
+                    ),
+                )
+            except QueuedCopiesNotReleasedError as e:
                 raise IndexingError(
                     f"Could not release the queued copies of record {record_id}",
                     details={"record_id": record_id},
-                )
-            # Reconciliation walks every sibling of the vrid, so running it
-            # when nothing was promoted costs the whole duplicate group on
-            # each completion. The flag covers a promotion whose reconcile
-            # failed or was cut short: a redelivery finds nothing QUEUED.
-            if promoted > 0 or had_pending:
-                await self._reconcile_pending_duplicates(record_id, virtual_record_id)
-            if promoted > 0:
-                await self.request_code_edge_builds_for_copies(record_id, virtual_record_id)
-            if indexing_status == ProgressStatus.COMPLETED.value:
-                # Duplicates just became searchable too. They can live in
-                # a different KB than this record, which only the TTL
-                # covers — the provider returns a count, not the ids.
-                await notify_record_indexed(
-                    connector_name=record.get("connectorName"),
-                    connector_id=record.get("connectorId"),
-                    external_record_group_id=record.get("externalGroupId"),
-                    org_id=record.get("orgId"),
-                )
+                ) from e
         elif indexing_status == ProgressStatus.ENABLE_MULTIMODAL_MODELS.value:
             # Find and trigger indexing for the next queued duplicate
             self.logger.debug(f"Current record {record_id} has status {indexing_status}, triggering next queued duplicate")
@@ -2049,7 +2052,9 @@ class RecordEventHandler(BaseEventService):
         registry = self.event_processor.processor.indexing_pipeline.collection_registry
         reset_strategy_cache()
         current = await resolve_persisted_strategy_name(self.config_service, self.logger)
-        recreated = await registry.recreate_records_collections(embedding_size, current_strategy=current)
+        recreated = await registry.recreate_records_collections(
+            embedding_size, current_strategy=current, embedding_model=vector_store.model_name,
+        )
         # A rebuild is also the supported way to change the strategy, and the
         # resolved one is memoised per process. Without this the collections
         # are rebuilt but every later resolution still uses the outgoing
@@ -2172,6 +2177,8 @@ class RecordEventHandler(BaseEventService):
                 record_obj.semantic_metadata = SemanticMetadata.model_validate(
                     raw_semantic
                 )
+            # The stored blocks were read the way the blob record says; the graph document may still carry an older parse's flag.
+            stamp_parse_outcome(record_obj, whole_document_ocr=blob.get("is_vlm_ocr_processed") is True)
             ctx = TransformContext(
                 record=record_obj,
                 settings={"skip_blob": True},
@@ -2594,6 +2601,7 @@ class RecordEventHandler(BaseEventService):
                 return
 
             if event_type == EventTypes.SOFT_DELETE_RECORDS.value:
+                # Nothing publishes this any more (the trash keeps vectors until the purge); kept for queued events.
                 # Records moved to the trash: their vectors go, through the same
                 # duplicate-safe check as a hard delete, and nothing else. The
                 # mapping row, stored content, uploaded file and Mongo document
@@ -2878,6 +2886,17 @@ class RecordEventHandler(BaseEventService):
                     event=IndexingEvent.INDEXING_COMPLETE,
                     data=PipelineEventData(record_id=record_id),
                 )
+                return
+
+            if is_chat_content(record):
+                # A chat attachment or agent artifact is read where it was made and never indexed. Its
+                # per-org connector id names no app, so a run could only fail it as a deleted connector.
+                note(outcome="skipped", reason="not_indexed")
+                self.logger.info("Record %s is chat content, which is not indexed; dropping its %s event", record_id, event_type)
+                in_trash = True
+                record = None
+                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 return
 
             if await org_deleted(self.event_processor.graph_provider, str(record.get("orgId") or ""), cached=True):

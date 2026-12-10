@@ -116,7 +116,7 @@ describe('replacing the file of a pushed record', () => {
     })
     execute.onSecondCall().resolves({ statusCode: 200, data: { userRole: 'WRITER' } })
     execute.onThirdCall().resolves({ statusCode: 200, data: { updatedRecord: { _key: 'r1', recordName: 'report' } } })
-    const upload = sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves()
+    const upload = sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves({ documentId: 'ext-doc-123', documentName: 'report' })
     const next = sinon.stub()
     await updateRecord(kvStore, appConfig)(
       request({ params: { recordId: 'r1' }, body: { recordName: 'report', ...FILE } }),

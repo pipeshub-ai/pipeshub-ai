@@ -231,6 +231,13 @@ class TestAbstractMethodInventory:
         "stage_state_create",
         "stage_state_compare_and_set",
         "stage_states_stale",
+        "owed_copies_for_revision",
+        "owed_copies_due",
+        "settle_owed_copy",
+        "set_owed_due_time",
+        "remove_orphan_owed_markers",
+        "stage_state_followers_cas",
+        "stage_states_followers_due",
         "stage_states_delete_for_virtual_records",
         "get_stage_states_with_records",
         "stage_states_unheld_revisions",
@@ -561,6 +568,7 @@ class TestAbstractMethodInventory:
         # Authenticated-as (creator -> source account)
         "upsert_authenticated_as",
         "remove_authenticated_as",
+        "set_directory_link",
         # User operations
         "get_organization_users",
         # Agent permission operations

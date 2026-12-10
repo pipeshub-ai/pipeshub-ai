@@ -2,6 +2,7 @@ import asyncio
 import base64
 import contextlib
 import copy
+import hashlib
 import io
 import json
 import logging
@@ -10,7 +11,9 @@ import os
 import re
 import tempfile
 import time
-from collections.abc import AsyncGenerator, Mapping
+import weakref
+from collections import deque
+from collections.abc import AsyncGenerator, Callable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from pathlib import Path
@@ -33,6 +36,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from googleapiclient.errors import HttpError
 from googleapiclient.http import HttpRequest, MediaIoBaseDownload
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 
 from app import edition_services
 from app.agents.actions.knowledge_graph.catalog import ConnectorCatalog
@@ -90,7 +94,6 @@ from app.config.constants.arangodb import (
     AppStatus,
     CollectionNames,
     Connectors,
-    DeleteSource,
     MimeTypes,
     OriginTypes,
     ProgressStatus,
@@ -185,7 +188,6 @@ from app.connectors.services.kafka_service import KafkaService
 from app.connectors.services.reindex_events import build_reindex_event
 from app.connectors.services.storage_release import read_pending_storage_release
 from app.connectors.services.vector_cleanup_events import (
-    build_soft_delete_events,
     build_stored_document_cleanup_events,
 )
 from app.connectors.services.vector_store_rebuild import (
@@ -248,6 +250,7 @@ from app.modules.authz.chat_content_access import (
 )
 from app.modules.demo_data.access import refuse_hidden_demo_record
 from app.modules.indexing import refresh_intent
+from app.modules.ocr import viewing as ocr_viewing
 from app.modules.pipeline.models import RETRYABLE_STAGES
 from app.modules.pipeline.parse_now import ParseNow, optional_redis
 from app.modules.pipeline.state import stage_summaries
@@ -258,10 +261,7 @@ from app.services.artifact_registry.viewer_access import (
 )
 from app.services.cache.invalidation_hooks import notify_kb_records_changed
 from app.services.featureflag.config.config import CONFIG
-from app.services.featureflag.platform_settings import (
-    is_soft_delete_enabled,
-    read_platform_feature_flag,
-)
+from app.services.featureflag.platform_settings import read_platform_feature_flag
 from app.services.graph_db.common.utils import api_record, org_id_from_app_edge
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -286,7 +286,6 @@ from app.sources.client.http.address_guard import (
     AddressNotAllowedError,
     check_url_allowed,
 )
-from app.telemetry.modules.soft_delete_metrics import record_soft_deleted
 from app.utils.api_call import ResponseTooLargeError, make_api_call, relay_stored_file
 from app.utils.byte_range import ByteRange, resolve_range
 from app.utils.chat_helpers import (
@@ -309,6 +308,7 @@ from app.utils.fetch_full_record import _fetch_multiple_records_impl
 from app.utils.filename_utils import upload_extension
 from app.utils.jwt import generate_jwt
 from app.utils.logger import create_logger
+from app.utils.logging_fields import log_once
 from app.utils.not_indexed import not_indexed_note
 from app.utils.oauth_config import (
     OAUTH_APP_OWNER_FIELD,
@@ -825,6 +825,7 @@ async def _resolve_record_content_response(
     if_none_match: str | None = None,
     range_header: str | None = None,
     if_range: str | None = None,
+    text_layer: bool = False,
 ) -> Response | StreamingResponse:
     """Shared dispatch: UPLOAD/ARTIFACT/ATTACHMENTS → blob storage;
     CONNECTOR → lazy-init connector + stream_record.
@@ -865,6 +866,24 @@ async def _resolve_record_content_response(
         is_admin=is_admin,
         logger=logger,
     )
+
+    if text_layer and convert_to is None and not _over_layer_cap(record):
+        named = await ocr_viewing.layer_name(
+            graph_provider, config_service, logger, org_id=org_id, record_id=record.id,
+        )
+        if named is not None and not ocr_viewing.LAYERED_OPENS.locked():
+            await ocr_viewing.LAYERED_OPENS.acquire()
+            try:
+                served = await _serve_text_layer(
+                    connector_obj, record, user_id, org_id, config_service, named, emit_validators=emit_validators,
+                )
+            except BaseException:
+                ocr_viewing.LAYERED_OPENS.release()
+                raise
+            # The response holds the layer, or the original it replays: the permit goes with it until it is sent.
+            return _released_when_sent(served, ocr_viewing.LAYERED_OPENS.release)
+        if named is not None and log_once("connectors.stream.layer_busy"):
+            logger.info("ocr.layer_busy record_id=%s max_concurrent=%d", record.id, ocr_viewing.MAX_LAYERED_OPENS)
 
     if not emit_validators:
         return await _serve_record_bytes(connector_obj, record, user_id, convert_to)
@@ -915,6 +934,167 @@ async def _resolve_record_content_response(
     if isinstance(response, Response):
         response.headers.update(_validator_headers(etag))
     return response
+
+
+def _over_layer_cap(record: object) -> bool:
+    """Whether the record says its original is over the layer cap: such an original is never compared with a layer
+    (it would be read whole to learn that), so it takes its own path, byte ranges included. Read only for a request
+    that asks for the layer."""
+    size = getattr(record, "size_in_bytes", None)
+    return isinstance(size, int) and size > ocr_viewing.max_layer_bytes()
+
+
+def _released_when_sent(
+    response: Response | StreamingResponse, release: Callable[[], None],
+) -> Response | StreamingResponse:
+    """``response``, with ``release`` called once when it has been sent: after its body and background task, when a
+    client that went away closes its body, or when it is dropped unsent."""
+    released = False
+
+    def once() -> None:
+        nonlocal released
+        if not released:
+            released = True
+            release()
+
+    background = response.background
+
+    async def after() -> None:
+        try:
+            if background is not None:
+                await background()
+        finally:
+            once()
+
+    response.background = BackgroundTask(after)
+    if isinstance(response, StreamingResponse):
+        body = response.body_iterator
+
+        async def held() -> AsyncGenerator[bytes | str, None]:
+            try:
+                async for chunk in body:
+                    yield chunk
+            finally:
+                try:
+                    close = getattr(body, "aclose", None)
+                    if callable(close):
+                        await close()
+                finally:
+                    once()
+
+        response.body_iterator = held()
+    weakref.finalize(response, once)
+    return response
+
+
+async def _serve_text_layer(
+    connector_obj: BaseConnector,
+    record: Record,
+    user_id: str,
+    org_id: str,
+    config_service: ConfigurationService,
+    named: tuple[str, str],
+    *,
+    emit_validators: bool,
+) -> Response | StreamingResponse:
+    """The layered copy the record names, when the source holds exactly the bytes it was made from; else the original.
+
+    The source is read first, as for any read of the original, so its refusals answer as they always do and nothing
+    of the layer is read before them. The layer is served only when those bytes hash to the revision it was made from
+    (``content_revision``, as indexing computes ``contentRev``): bytes the source changed since, or that it exports
+    differently each time, get the original.
+    """
+    from app.modules.transformers.blob_storage import BlobStorage
+
+    document_id, rev = named
+    served, original = await _revision_of(
+        await _serve_record_bytes(connector_obj, record, user_id, None), ocr_viewing.max_layer_bytes(),
+    )
+    layered = None
+    if served is None and log_once("connectors.stream.layer_original_over_cap"):
+        logger.info("ocr.layer_over_cap record_id=%s max_bytes=%d", record.id, ocr_viewing.max_layer_bytes())
+    if served is not None and served == rev:
+        layered = await ocr_viewing.read_layer(
+            BlobStorage(logger, config_service), logger, org_id=org_id, record_id=record.id, document_id=document_id,
+        )
+    if layered is None:
+        if emit_validators:
+            original.headers.update(_validator_headers(None))
+        return original
+    await _discard(original)
+    return Response(content=layered, media_type=MimeTypes.PDF.value, headers=_validator_headers(None))
+
+
+# A chunk at least this large is hashed in a worker thread (hashlib releases the GIL), so the loop never waits on it.
+_HASH_IN_THREAD_BYTES = 64 * 1024
+
+
+async def _revision_of(
+    response: Response | StreamingResponse, cap: int,
+) -> tuple[str | None, Response | StreamingResponse]:
+    """``(content_revision of the body, a response that still sends it)``; the revision is None for a body over ``cap``.
+
+    A body is hashed as it arrives and never joined. A streamed one is held chunk by chunk only until it is sent again:
+    the returned response lets go of each chunk once yielded, and past the cap it streams the rest untouched.
+    """
+    from app.modules.pipeline.fingerprint import content_revision
+
+    if not isinstance(response, StreamingResponse):
+        body = response.body
+        if len(body) > cap:
+            return None, response
+        return await asyncio.to_thread(content_revision, body), response
+    digest = hashlib.sha256()
+    held: deque[bytes] = deque()
+    size = 0
+    over = False
+    iterator = response.body_iterator
+    try:
+        async for chunk in iterator:
+            part = chunk.encode() if isinstance(chunk, str) else bytes(chunk)
+            held.append(part)
+            size += len(part)
+            if size > cap:
+                over = True
+                break
+            if len(part) >= _HASH_IN_THREAD_BYTES:
+                await asyncio.to_thread(digest.update, part)
+            else:
+                digest.update(part)
+    except BaseException:
+        # Not sent after all (a cancelled hash, a failed read): the source's stream and its cleanup end here.
+        await _discard(response)
+        raise
+
+    async def replay() -> AsyncGenerator[bytes, None]:
+        try:
+            while held:
+                yield held.popleft()
+            if over:
+                async for rest in iterator:
+                    yield rest
+        finally:
+            # A client that goes away closes this; the source's own stream (an open file, a connection) closes with it.
+            close = getattr(iterator, "aclose", None)
+            if callable(close):
+                await close()
+
+    # The same value as content_revision of the joined bytes.
+    revision = None if over else digest.hexdigest()[:16]
+    return revision, StreamingResponse(
+        replay(), status_code=response.status_code, headers=dict(response.headers),
+        media_type=response.media_type, background=response.background,
+    )
+
+
+async def _discard(response: object) -> None:
+    """Close a response that will not be sent: its body iterator and any background task it carries."""
+    close = getattr(getattr(response, "body_iterator", None), "aclose", None)
+    if callable(close):
+        await close()
+    background = getattr(response, "background", None)
+    if background is not None:
+        await background()
 
 
 async def _serve_bound(
@@ -1130,7 +1310,10 @@ def _published_record_details(record_id: str, doc: dict | None) -> dict:
     record = {key: value for key, value in api_record(doc).items() if key not in ("_key", "_id", "_rev")}
     record["id"] = doc.get("_key") or doc.get("id") or record_id
     return {
-        "record": {**record, "fileRecord": None, "mailRecord": None, "ticketRecord": None},
+        "record": {
+            **dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **record,
+            "fileRecord": None, "mailRecord": None, "ticketRecord": None,
+        },
         "knowledgeBase": None,
         "folder": None,
         "metadata": None,
@@ -2049,6 +2232,8 @@ async def stream_record(
     record_id: str,
     convertTo: str = Query(None, description="Convert file to this format"),
     version: int | None = Query(None, ge=0, description="Registry version to pin the artifact's content to (ARTIFACT records only)"),
+    *,
+    textLayer: bool = Query(False, description="For viewing: a scanned PDF with the text layer OCR added, when one is kept for its current revision"),
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
     config_service: ConfigurationService = Depends(Provide[ConnectorAppContainer.config_service])
 ) -> dict | StreamingResponse | None:
@@ -2125,6 +2310,8 @@ async def stream_record(
             if_none_match=request.headers.get("if-none-match"),
             range_header=request.headers.get("range"),
             if_range=request.headers.get("if-range"),
+            # Called without FastAPI the parameter is its `Query` default, which is truthy.
+            text_layer=textLayer is True,
         )
 
     except HTTPException as e:
@@ -2389,6 +2576,13 @@ async def _refuse_connector_state_for_open(graph_provider: IGraphDBProvider, doc
     refuse_connector_state(connector_instance)
 
 
+# Required and nullable in GetRecordByIdResponseSchema. Neo4j stores no null property, so a
+# record without a value (a ticket's size) comes back without the key and the SDKs reject the 200.
+RECORD_FIELDS_ANSWERED_AS_NULL = (
+    "isVLMOcrProcessed", "mimeType", "sizeInBytes", "webUrl", "fileRecord", "mailRecord", "ticketRecord",
+)
+
+
 # Node's record update (kb:write) reads the record here first.
 @router.get("/api/v1/records/{record_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ, OAuthScopes.KB_WRITE))])
 @inject
@@ -2436,7 +2630,7 @@ async def get_record_by_id(
         if isinstance(record, dict):
             if isinstance(served, int):
                 record = await _record_as_of(graph_provider, record, served)
-            has_access["record"] = api_record(record)
+            has_access["record"] = {**dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **api_record(record)}
         has_access["stageStates"] = await _stage_states_of(graph_provider, record)
         return has_access
     except HTTPException:
@@ -2940,16 +3134,14 @@ async def delete_record(
                 "synced from a connector, delete the item in the source app or remove the connector.",
             )
 
-        soft_delete = await is_soft_delete_enabled(container.config_service())
-        if not soft_delete:
-            # The trash keeps the uploaded file until the purge.
-            await _schedule_upload_removal(graph_provider, kafka_service, logger, record_id, org_id)
+        # A collection delete is permanent: the trash only holds what a connector's source deleted.
+        await _schedule_upload_removal(graph_provider, kafka_service, logger, record_id, org_id)
 
         result = await graph_provider.delete_record(
             record_id=record_id,
             user_id=user_id,
             org_id=org_id,
-            soft_delete=soft_delete,
+            soft_delete=False,
         )
         if result["success"]:
             # a structural write made outside the transaction store: move the connector's structure generation (never fails the
@@ -2957,55 +3149,6 @@ async def delete_record(
             # a KB is an app whose records carry its id as their connector, so the KB the access check found is the last resort
             kb = has_access.get("knowledgeBase") or {}
             await note_structure_change(graph_provider, result.get("connectorId") or record.get("connectorId") or kb.get("id"), logger)
-
-        if result["success"] and result.get("softDeleted"):
-            # In the trash: vectors go now, the record and its files at the purge.
-            failed_ids: list[str] = []
-            for event in build_soft_delete_events(
-                org_id=result.get("orgId") or org_id,
-                connector_id=result.get("connectorId"),
-                virtual_record_ids=result.get("virtualRecordIds"),
-                batch_id=result.get("batchId") or "",
-                delete_source=DeleteSource.USER.value,
-            ):
-                async def publish(event: dict = event) -> None:
-                    if await kafka_service.publish_event("record-events", event) is False:
-                        raise RuntimeError("the message broker did not accept the event")
-
-                try:
-                    await retry_async(
-                        publish,
-                        logger=logger,
-                        description=f"publish softDeleteRecords for record {record_id}",
-                    )
-                except Exception as e:
-                    logger.error(
-                        f"❌ Giving up publishing softDeleteRecords for record {record_id}; "
-                        f"its vectors stay until the purge: {str(e)}"
-                    )
-                    failed_ids.extend(event["payload"]["virtualRecordIds"])
-            record_soft_deleted(DeleteSource.USER.value, len(result.get("softDeletedRecords") or []))
-            await _publish_title_deletes(
-                kafka_service,
-                org_id=result.get("orgId") or org_id,
-                connector_id=result.get("connectorId"),
-                record_ids=[r["record_id"] for r in result.get("softDeletedRecords") or [] if r.get("record_id")],
-                logger=logger,
-            )
-            if result.get("isKb") and result.get("connectorId"):
-                await notify_kb_records_changed(result["connectorId"], result.get("orgId"))
-            response = {
-                "success": True,
-                "message": f"Record {record_id} moved to the trash",
-                "recordId": record_id,
-                "connector": result.get("connector"),
-                "softDeleted": True,
-                "batchId": result.get("batchId"),
-            }
-            if failed_ids:
-                response["vectorCleanupPending"] = True
-                response["vectorCleanupFailedVirtualRecordIds"] = failed_ids
-            return response
 
         if result["success"]:
             # Publish deletion event. The graph deletion above has already
@@ -3265,6 +3408,23 @@ def _parse_stages(request_body: dict[str, Any] | None) -> list[str] | None:
     return list(dict.fromkeys(names))
 
 
+async def _refuse_reindex_of_chat_content(
+    graph_provider: IGraphDBProvider, record_id: str, user_id: str, org_id: str, result: dict,
+) -> None:
+    """A chat attachment or agent artifact is in no knowledge base, so the provider answers 404 for it;
+    a reader is told why instead. Asked only of a reader, so no one else learns the record exists."""
+    if str(result.get("code")) != str(HttpStatusCode.NOT_FOUND.value):
+        return
+    doc = await get_document_or_503(graph_provider, record_id, CollectionNames.RECORDS.value)
+    if doc and is_chat_content(doc) and await read_or_503(
+        can_read_record(graph_provider, user_id=user_id, org_id=org_id, record=doc)
+    ):
+        raise HTTPException(
+            status_code=HttpStatusCode.BAD_REQUEST.value,
+            detail="This file was attached or made in a chat and is read from there. It is not indexed, so it cannot be reindexed.",
+        )
+
+
 @router.post(
     "/api/v1/records/{record_id}/reindex",
     dependencies=[
@@ -3371,6 +3531,7 @@ async def reindex_single_record(
             }
         else:
             logger.error("❌ Failed to reindex record %s: %s", record_id, result.get("reason"))
+            await _refuse_reindex_of_chat_content(graph_provider, record_id, user_id, org_id, result)
             status_code, detail = provider_failure(result, "reindex this file")
             raise HTTPException(status_code=status_code, detail=detail)
 
@@ -5675,7 +5836,11 @@ async def create_connector_instance(
         if config and isinstance(config.get(OAuthConfigKeys.AUTH), dict):
             _require_valid_auth_config(connector_type, config[OAuthConfigKeys.AUTH])
         # Before the instance exists, so a refused save leaves nothing behind.
-        _reject_auth_the_connector_refuses(connector_type, _auth_section(config) or None, None)
+        # The auth type the instance gets is the body's, not a field of its auth section.
+        create_auth = _auth_section(config)
+        _reject_auth_the_connector_refuses(
+            connector_type, {**create_auth, "authType": selected_auth_type} if create_auth else None, None,
+        )
         # Filters can arrive with the new connector too: the same Exclude Paths admission as on every save (a new connector
         # has no stored value, so every entry is judged).
         if isinstance(config, dict):
@@ -5983,7 +6148,7 @@ async def get_connector_instance_config(
             )
 
         # The config carries the owner's credentials, so being able to see a personal
-        # connector (as a share recipient can, in the enterprise edition) is not enough to read it.
+        # connector (as a share recipient can, where connectors are shared) is not enough to read it.
         if instance.get("scope") == ConnectorScope.PERSONAL.value and instance.get("createdBy") != user_id:
             logger.warning(f"Config read refused for personal connector {connector_id}: caller is not its creator")
             raise HTTPException(
@@ -6360,7 +6525,9 @@ async def update_connector_instance_auth_config(
         auth_config_raw = _without_masked_secrets(
             _without_server_set_auth_fields(body.get(OAuthConfigKeys.AUTH, {})), secret_auth_fields
         )
-        _reject_auth_the_connector_refuses(connector_type, auth_config_raw, _auth_section(cast(object, existing_config)))
+        _reject_auth_the_connector_refuses(
+            connector_type, auth_config_raw, _auth_section(cast(object, existing_config)), instance.get("authType"),
+        )
 
         # Auto-create or update OAuth config if OAuth fields are provided and user is admin
         # This happens when admin updates connector auth with OAuth credentials directly
@@ -6875,7 +7042,10 @@ async def update_connector_instance_config(
                     new_config[section] = body[section]
 
         if auth_updated:
-            _reject_auth_the_connector_refuses(connector_type, _auth_section(cast(object, body)), _auth_section(cast(object, existing_config)))
+            _reject_auth_the_connector_refuses(
+                connector_type, _auth_section(cast(object, body)), _auth_section(cast(object, existing_config)),
+                instance.get("authType"),
+            )
         await _validate_sync_custom_fields(connector_registry, instance.get("type", ""), body.get("sync"), new_config)
         if isinstance((body.get("filters") or {}).get("sync"), dict):
             await _validate_sync_filter_selections(
@@ -10024,15 +10194,22 @@ def _auth_section(config: object) -> dict[str, Any]:
 
 
 def _auth_save_problem(
-    connector_type: str, auth: object, stored_auth: dict[str, Any] | None
+    connector_type: str, auth: object, stored_auth: dict[str, Any] | None, auth_type: object = None
 ) -> str | None:
-    """What the connector has against saving ``auth`` over ``stored_auth`` (None while creating)."""
+    """What the connector has against saving ``auth`` over ``stored_auth`` (None while creating).
+
+    ``auth_type`` is the instance's own, which an update cannot change: a request's ``authType`` must
+    not pick which checks the settings get.
+    """
     if not isinstance(auth, dict):
         return None
     connector_cls = ConnectorFactory.get_connector_class(connector_type.replace(" ", ""))
     if connector_cls is None:
         return None
-    return connector_cls.auth_save_problem({**(stored_auth or {}), **cast(dict[str, Any], auth)}, stored_auth)
+    merged = {**(stored_auth or {}), **cast(dict[str, Any], auth)}
+    if isinstance(auth_type, str) and auth_type.strip():
+        merged["authType"] = auth_type
+    return connector_cls.auth_save_problem(merged, stored_auth)
 
 
 async def _store_config_action_items(
@@ -10059,9 +10236,9 @@ async def _store_config_action_items(
 
 
 def _reject_auth_the_connector_refuses(
-    connector_type: str, auth: object, stored_auth: dict[str, Any] | None
+    connector_type: str, auth: object, stored_auth: dict[str, Any] | None, auth_type: object = None
 ) -> None:
-    problem = _auth_save_problem(connector_type, auth, stored_auth)
+    problem = _auth_save_problem(connector_type, auth, stored_auth, auth_type)
     if problem:
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=problem)
 

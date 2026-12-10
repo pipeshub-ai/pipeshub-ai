@@ -123,7 +123,7 @@ class JsonLinesChannel:
             await self._process.write(data)
 
     async def close(self) -> None:
-        """Close stdin (the engine exits on EOF) and stop reading."""
+        """Close stdin (the engine exits on EOF) and stop reading; ``on_end(None)`` if the reader had not ended."""
         with contextlib.suppress(Exception):
             await self._process.close_stdin()
         for task in self._tasks:
@@ -131,7 +131,10 @@ class JsonLinesChannel:
         for task in self._tasks:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
-        self.ended = True
+        if not self.ended:
+            # The cancelled reader never reported its end, so an owner's turn still reading would wait forever.
+            self.ended = True
+            await self._on_end(None)
 
 
 __all__ = ["STDERR_TAIL_BYTES", "JsonLinesChannel", "OversizedLine", "StreamEnd", "split_lines"]
