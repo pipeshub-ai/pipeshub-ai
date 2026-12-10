@@ -19,7 +19,17 @@ describeJournalRecordRedactionContract<unknown>('in memory', () => {
     journal,
     payloads,
     index,
-    transact: (work) => work(undefined),
+    // What a store's transaction gives: payloads an attempt stored are gone when it fails.
+    transact: async (work) => {
+      const before = new Map(payloads.objects);
+      try {
+        return await work(undefined);
+      } catch (error) {
+        payloads.objects.clear();
+        for (const [ref, bytes] of before) payloads.objects.set(ref, bytes);
+        throw error;
+      }
+    },
     asOrg: (_orgId, work) => work(),
     beganBeforeIndex: (orgId, streamId) => {
       index.beganBeforeIndex(orgId, streamId);

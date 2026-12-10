@@ -30,6 +30,7 @@ import type {
   PayloadStore,
   TransactionalPayloadStore,
 } from '../../../../src/modules/agent-harness/ports/payload-store';
+import { ConflictError } from '../../../../src/libs/errors/http.errors';
 import { testCipher } from './data-protection';
 import { workerEvent } from './journal-fixtures';
 
@@ -307,6 +308,79 @@ export function describeJournalRecordRedactionContract<Tx>(
       expect(await asOrg(() => redaction.indexOlderStreams(orgId, 10))).to.deep.equal({ recordIds: [], more: false });
       expect((await asOrg(() => redaction.recordIds(orgId, null, 100))).recordIds).to.deep.equal([GONE, KEPT]);
 
+      await asOrg(() => redaction.redact(orgId, [GONE]));
+      expect((await plaintexts()).texts.filter((t) => t.includes(GONE_TEXT))).to.deep.equal([]);
+    });
+
+    /** Every payload the store keeps is one an event names: none left over from an attempt that was rolled back. */
+    const unnamedPayloads = async (): Promise<number> => {
+      const named = new Set<string>();
+      for (const event of await raw()) if (event.payloadRef !== undefined) named.add(event.payloadRef.ref);
+      for (const event of await read())
+        for (const match of JSON.stringify(event.data).matchAll(/"sealed:[^/"]+\/([^"]+)"/g)) named.add(match[1] as string);
+      const present = await Promise.all(
+        [...named].map(async (ref) => (await asOrg(() => backend.payloads.get(orgId, ref))) !== null),
+      );
+      return (await backend.storedPayloads(orgId)).length - present.filter(Boolean).length;
+    };
+
+    it('keeps the ref of an event appended while it ran, and redacts that event on the next call', async () => {
+      await seed();
+      const forget = backend.index.forget.bind(backend.index);
+      let raced = false;
+      backend.index.forget = async (...args) => {
+        if (!raced) {
+          raced = true;
+          // A worker commits a delta naming the deleted record after the stream was read, before its refs go.
+          await append('run-3', [citationsRecorded('c4', [GONE])]);
+        }
+        return forget(...args);
+      };
+      await asOrg(() => redaction.redact(orgId, [GONE]));
+      backend.index.forget = forget;
+      expect((await asOrg(() => backend.index.find(orgId, [GONE]))).map((r) => r.runId)).to.deep.equal(['run-3']);
+      expect((await plaintexts()).texts.filter((t) => t.includes(GONE_TEXT)).length).to.be.greaterThan(0);
+
+      await asOrg(() => redaction.redact(orgId, [GONE]));
+      expect(await asOrg(() => backend.index.find(orgId, [GONE]))).to.deep.equal([]);
+      expect((await plaintexts()).texts.filter((t) => t.includes(GONE_TEXT))).to.deep.equal([]);
+    });
+
+    it('rolls back what an attempt stored when the event changed under it, and reads it again', async () => {
+      await seed();
+      const rewrite = backend.index.rewrite.bind(backend.index);
+      let conflicts = 0;
+      backend.index.rewrite = async (...args) => {
+        // The claim-checked delta: its attempt has stored a new payload by now.
+        if (conflicts === 0 && 'payloadRef' in args[4]) {
+          conflicts += 1;
+          return false;
+        }
+        return rewrite(...args);
+      };
+      await asOrg(() => redaction.redact(orgId, [GONE]));
+      backend.index.rewrite = rewrite;
+      expect(conflicts).to.equal(1);
+      expect(await unnamedPayloads(), 'no payload of the rolled-back attempt is left').to.equal(0);
+      const after = await plaintexts();
+      expect(after.unopened).to.equal(0);
+      expect(after.texts.filter((t) => t.includes(GONE_TEXT))).to.deep.equal([]);
+    });
+
+    it('keeps the refs and fails, to be retried, when the event keeps changing under it', async () => {
+      await seed();
+      const rewrite = backend.index.rewrite.bind(backend.index);
+      backend.index.rewrite = () => Promise.resolve(false);
+      let failed: unknown;
+      try {
+        await asOrg(() => redaction.redact(orgId, [GONE]));
+      } catch (error) {
+        failed = error;
+      }
+      backend.index.rewrite = rewrite;
+      expect(failed).to.be.instanceOf(ConflictError);
+      expect((await asOrg(() => backend.index.find(orgId, [GONE]))).length).to.be.greaterThan(0);
+      expect(await unnamedPayloads()).to.equal(0);
       await asOrg(() => redaction.redact(orgId, [GONE]));
       expect((await plaintexts()).texts.filter((t) => t.includes(GONE_TEXT))).to.deep.equal([]);
     });

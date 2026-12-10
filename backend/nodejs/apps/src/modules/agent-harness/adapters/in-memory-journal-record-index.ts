@@ -37,7 +37,12 @@ export class InMemoryJournalRecordIndex implements JournalRecordIndex {
   ): Promise<void> {
     for (const ref of refs) {
       const key = keyOf(orgId, ref);
-      if (!this.refs.has(key)) this.refs.set(key, { orgId, ...ref });
+      const held = this.refs.get(key);
+      this.refs.set(key, {
+        orgId,
+        ...ref,
+        seq: Math.max(ref.seq, held?.seq ?? 0),
+      });
     }
   }
 
@@ -55,13 +60,15 @@ export class InMemoryJournalRecordIndex implements JournalRecordIndex {
     orgId: string,
     streamId: string,
     recordIds: readonly string[],
+    throughSeq: number,
   ): Promise<void> {
     for (const recordId of recordIds) {
       for (const [key, ref] of this.refs) {
         if (
           ref.orgId === orgId &&
           ref.streamId === streamId &&
-          ref.recordId === recordId
+          ref.recordId === recordId &&
+          ref.seq <= throughSeq
         )
           this.refs.delete(key);
       }

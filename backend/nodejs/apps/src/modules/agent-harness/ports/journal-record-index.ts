@@ -8,6 +8,8 @@ export interface JournalRecordRef {
   streamId: string;
   /** '' for a session's own events, which belong to no run. */
   runId: string;
+  /** The last event of the stream that named the record. */
+  seq: number;
 }
 
 /** What an event's content was when it was read: the rewrite is refused if it changed since. */
@@ -24,7 +26,7 @@ export interface StoredEventContent {
  * so this is how a record's events are found without opening the org's journal.
  */
 export interface JournalRecordIndex<Tx = unknown> {
-  /** Records each ref; one recorded already is left as it is. */
+  /** Records each ref; one recorded already keeps the higher `seq`. */
   record(
     orgId: string,
     refs: readonly JournalRecordRef[],
@@ -35,11 +37,15 @@ export interface JournalRecordIndex<Tx = unknown> {
     orgId: string,
     recordIds: readonly string[],
   ): Promise<JournalRecordRef[]>;
-  /** Drops the refs of these records in one stream: its events no longer hold their text. */
+  /**
+   * Drops the refs of these records in one stream whose events up to `throughSeq` no longer hold their text; a ref an
+   * event after it named stays.
+   */
   forget(
     orgId: string,
     streamId: string,
     recordIds: readonly string[],
+    throughSeq: number,
   ): Promise<void>;
   /** Record ids the index names, in order after `after`, from at most `limit` refs; `next` is null at the end. */
   recordIdsAfter(

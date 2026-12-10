@@ -12,6 +12,7 @@ export interface JournalRecordRefDocument {
   sessionId: string;
   streamId: string;
   runId: string;
+  lastSeq: number;
 }
 
 export const RECORD_REFS_BY_RECORD_INDEX = 'org_record';
@@ -25,6 +26,7 @@ const journalRecordRefSchema = new Schema<JournalRecordRefDocument>(
     sessionId: { type: String, required: true },
     streamId: { type: String, required: true },
     runId: { type: String, default: '' },
+    lastSeq: { type: Number, required: true },
   },
   { collection: 'agentJournalRecordRefs', versionKey: false, autoIndex: false },
 );

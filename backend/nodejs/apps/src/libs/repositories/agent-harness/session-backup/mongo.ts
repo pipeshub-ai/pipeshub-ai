@@ -91,10 +91,6 @@ const SELECTORS: ReadonlyArray<[string, (s: Selection) => Filter<Document>]> = [
     'agentJournalPayloads',
     (s) => ({ orgId: s.orgId, 'owner.sessionId': s.sessionId }),
   ],
-  [
-    'agentJournalRecordRefs',
-    (s) => ({ orgId: s.orgId, sessionId: s.sessionId }),
-  ],
   ...(
     [
       'agentWorkspaceManifests',
@@ -168,6 +164,9 @@ export class MongoSessionBackup {
         .find(select(selection))
         .toArray();
       this.learn(name, documents, selection);
+      // A restored stream is indexed again from its restored events (SESSION_BACKUP_COVERAGE: agentJournalRecordRefs).
+      if (name === 'sessionStreamCounters')
+        for (const doc of documents) delete doc['refsIndexed'];
       const text = documents
         .map((doc) => EJSON.stringify(doc, { relaxed: false }))
         .join('\n');

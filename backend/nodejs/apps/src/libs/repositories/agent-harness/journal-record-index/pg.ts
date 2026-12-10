@@ -17,6 +17,7 @@ interface RefRow {
   session_id: string;
   stream_id: string;
   run_id: string;
+  last_seq: string;
 }
 
 const refOf = (row: RefRow): JournalRecordRef => ({
@@ -24,6 +25,7 @@ const refOf = (row: RefRow): JournalRecordRef => ({
   sessionId: row.session_id,
   streamId: row.stream_id,
   runId: row.run_id,
+  seq: Number(row.last_seq),
 });
 
 /**
@@ -37,18 +39,21 @@ export class PgJournalRecordIndex implements JournalRecordIndex<Tx> {
     tx?: Tx,
   ): Promise<void> {
     if (refs.length === 0) return;
+    // An update, not DO NOTHING: it locks the row, so a concurrent forget waits for this append and keeps its ref.
     await orgOrJobsUnit(tx, orgId, REASON, { write: true }, (k) =>
       k.query(
-        `/* pipeshub:harness.journal_record_refs_record */ INSERT INTO harness.journal_record_refs
-           (org_id, record_id, stream_id, run_id, session_id, region)
-         SELECT $1, r, st, ru, se, $6 FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) AS u(r, st, ru, se)
-         ON CONFLICT (org_id, record_id, stream_id, run_id) DO NOTHING`,
+        `/* pipeshub:harness.journal_record_refs_record */ INSERT INTO harness.journal_record_refs AS r
+           (org_id, record_id, stream_id, run_id, session_id, last_seq, region)
+         SELECT $1, rec, st, ru, se, sq, $7
+           FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::bigint[]) AS u(rec, st, ru, se, sq)
+         ON CONFLICT (org_id, record_id, stream_id, run_id) DO UPDATE SET last_seq = greatest(r.last_seq, excluded.last_seq)`,
         [
           orgId,
           refs.map((r) => r.recordId),
           refs.map((r) => r.streamId),
           refs.map((r) => r.runId),
           refs.map((r) => r.sessionId),
+          refs.map((r) => r.seq),
           rowRegion(),
         ],
       ),
@@ -67,7 +72,7 @@ export class PgJournalRecordIndex implements JournalRecordIndex<Tx> {
       { write: false },
       async (k) => {
         const { rows } = await k.query<RefRow>(
-          `/* pipeshub:harness.journal_record_refs_find */ SELECT record_id, session_id, stream_id, run_id
+          `/* pipeshub:harness.journal_record_refs_find */ SELECT record_id, session_id, stream_id, run_id, last_seq::text
            FROM harness.journal_record_refs WHERE org_id = $1 AND record_id = ANY($2::text[])`,
           [orgId, [...recordIds]],
         );
@@ -80,13 +85,14 @@ export class PgJournalRecordIndex implements JournalRecordIndex<Tx> {
     orgId: string,
     streamId: string,
     recordIds: readonly string[],
+    throughSeq: number,
   ): Promise<void> {
     if (recordIds.length === 0) return;
     await orgOrJobsUnit(undefined, orgId, REASON, { write: true }, (k) =>
       k.query(
         `/* pipeshub:harness.journal_record_refs_forget */ DELETE FROM harness.journal_record_refs
-          WHERE org_id = $1 AND record_id = ANY($2::text[]) AND stream_id = $3`,
-        [orgId, [...recordIds], streamId],
+          WHERE org_id = $1 AND record_id = ANY($2::text[]) AND stream_id = $3 AND last_seq <= $4`,
+        [orgId, [...recordIds], streamId, throughSeq],
       ),
     );
   }

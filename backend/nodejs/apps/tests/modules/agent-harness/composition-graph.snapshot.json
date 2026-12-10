@@ -2534,6 +2534,7 @@
      "payloads": {
       "class": "MongoPayloadStore"
      },
+     "rewritten": "function",
      "transaction": "function"
     }
    },
@@ -11798,6 +11799,7 @@
       "time": "Object"
      },
      "payloads": "fake:payloads",
+     "rewritten": "function",
      "transaction": "function"
     }
    },

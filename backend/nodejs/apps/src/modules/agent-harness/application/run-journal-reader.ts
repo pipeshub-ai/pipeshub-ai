@@ -305,6 +305,17 @@ export class RunJournalReader {
     }
   }
 
+  /**
+   * A deleted record's text left these runs' events, rewritten in place under the same seqs: what is held of them is
+   * let go, so the next read takes them from the store again.
+   */
+  forgetRuns(orgId: string, runIds: readonly string[]): void {
+    for (const runId of runIds) {
+      const run = this.held.get(`${orgId}:${runId}`);
+      if (run !== undefined) this.release(run);
+    }
+  }
+
   private isHeld(run: HeldRun): boolean {
     return this.held.get(`${run.orgId}:${run.runId}`) === run;
   }

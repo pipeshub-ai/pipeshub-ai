@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { canonicalJsonBytes } from '../contracts/canonical-json';
+import { ConflictError } from '../../../libs/errors/http.errors';
 import { SealedContentError } from '../domain/errors';
 import {
   JournalEvent,
@@ -44,20 +45,21 @@ export function recordIndexRecorder<Tx>(
       return ids.length > 0 ? ids : null;
     },
     record: async (tx, appended, taken) => {
-      const ids = new Set(
-        taken.flatMap((item) =>
-          Array.isArray(item)
-            ? item.filter((id): id is string => typeof id === 'string')
-            : [],
-        ),
-      );
+      // The last event of the batch that names each record: a redaction keeps a ref named after what it read.
+      const seqs = new Map<string, number>();
+      taken.forEach((item, index) => {
+        if (!Array.isArray(item)) return;
+        for (const id of item)
+          if (typeof id === 'string') seqs.set(id, appended.firstSeq + index);
+      });
       await index.record(
         appended.orgId,
-        [...ids].map((recordId) => ({
+        [...seqs].map(([recordId, seq]) => ({
           recordId,
           sessionId: appended.sessionId,
           streamId: appended.streamId,
           runId: appended.runId ?? '',
+          seq,
         })),
         tx,
       );
@@ -72,13 +74,19 @@ export interface JournalRecordRedactionDependencies<Tx> {
   cipher: EnvelopeCipher;
   payloads: PayloadStore & Partial<PayloadReferences<Tx>>;
   transaction: <T>(work: (tx: Tx) => Promise<T>) => Promise<T>;
+  /** Told the runs whose events it rewrote, so a reader holding them in memory reads them again. */
+  rewritten?: (orgId: string, runIds: readonly string[]) => void;
 }
+
+/** A rewrite found the event changed since it was read; the transaction is rolled back and the event read again. */
+class EventChangedError extends Error {}
 
 /**
  * A deleted record's text leaves the journal (`domain/journal-record-redaction.ts`): the events its record index
  * names are opened, rewritten without it and sealed again under the same envelope; a claim-checked event gets a new
  * payload, and the payloads the rewrite no longer names are deleted in the same transaction. The index rows go last,
- * so a call that stopped part way is found again by a retry or the deleted-record sweep. Idempotent.
+ * and only those named by events this call read: a ref an append wrote meanwhile stays, so a call that stopped part way
+ * or raced a worker is found again by a retry or the deleted-record sweep. Idempotent.
  */
 export class JournalRecordRedaction<Tx> {
   constructor(private readonly deps: JournalRecordRedactionDependencies<Tx>) {}
@@ -106,15 +114,21 @@ export class JournalRecordRedaction<Tx> {
       streams.set(ref.streamId, stream);
     }
     let events = 0;
+    const rewrittenRuns = new Set<string>();
     for (const [streamId, { deleted, runs }] of streams) {
-      await this.eachEvent(orgId, streamId, async (event) => {
+      const through = await this.eachEvent(orgId, streamId, async (event) => {
         const naming = RECORD_NAMING_EVENTS.has(event.type);
         const inScope = runs.has(event.runId ?? '');
         if (!naming && !(inScope && TOOL_RESULT_EVENTS.has(event.type))) return;
-        if (await this.rewrite(event, deleted, inScope)) events += 1;
+        if (await this.rewrite(event, deleted, inScope)) {
+          events += 1;
+          if (event.runId !== undefined) rewrittenRuns.add(event.runId);
+        }
       });
-      await this.deps.index.forget(orgId, streamId, [...deleted]);
+      await this.deps.index.forget(orgId, streamId, [...deleted], through);
     }
+    if (rewrittenRuns.size > 0)
+      this.deps.rewritten?.(orgId, [...rewrittenRuns]);
     return { events };
   }
 
@@ -149,6 +163,7 @@ export class JournalRecordRedaction<Tx> {
             sessionId: event.sessionId,
             streamId,
             runId: event.runId ?? '',
+            seq: event.seq,
           });
         }
       });
@@ -158,11 +173,12 @@ export class JournalRecordRedaction<Tx> {
     return { recordIds: [...found].sort(), more: streams.length > limit };
   }
 
+  /** Visits the stream's events; the seq of the last one read. */
   private async eachEvent(
     orgId: string,
     streamId: string,
     visit: (event: JournalEvent) => Promise<void>,
-  ): Promise<void> {
+  ): Promise<number> {
     let after = 0;
     for (;;) {
       const page = await this.deps.journal.readStream(
@@ -172,24 +188,19 @@ export class JournalRecordRedaction<Tx> {
         STREAM_PAGE,
       );
       for (const event of page) if (event.erased !== true) await visit(event);
-      const last = page[page.length - 1];
-      if (last === undefined || page.length < STREAM_PAGE) return;
-      after = last.seq;
+      after = page[page.length - 1]?.seq ?? after;
+      if (page.length < STREAM_PAGE) return after;
     }
   }
 
-  /** Whether it rewrote the event. */
+  /** Whether it rewrote the event; raises when other writers kept changing it, so the caller is retried. */
   private async rewrite(
     read: JournalEvent,
     deleted: ReadonlySet<string>,
     inScope: boolean,
   ): Promise<boolean> {
-    let event: JournalEvent | undefined = read;
-    for (
-      let attempt = 0;
-      attempt < REWRITE_ATTEMPTS && event !== undefined;
-      attempt++
-    ) {
+    let event: JournalEvent = read;
+    for (let attempt = 0; attempt < REWRITE_ATTEMPTS; attempt++) {
       const data = await this.open(event);
       const next =
         data === null
@@ -197,28 +208,36 @@ export class JournalRecordRedaction<Tx> {
           : redactEventData(event.type, data, deleted, inScope);
       if (next === null) return false;
       const current: JournalEvent = event;
-      const written = await this.deps.transaction(async (tx) => {
-        const content = await this.seal(
-          current,
-          canonicalJsonBytes(next.data),
-          tx,
-        );
-        if (
-          !(await this.deps.index.rewrite(
-            tx,
-            current.orgId,
+      const written = await this.deps
+        .transaction(async (tx) => {
+          const content = await this.seal(
             current,
-            content.was,
-            content.next,
-          ))
-        )
-          return false;
-        await this.deps.index.dropPayloads(tx, current.orgId, [
-          ...next.droppedRefs,
-          ...(current.payloadRef !== undefined ? [current.payloadRef.ref] : []),
-        ]);
-        return true;
-      });
+            canonicalJsonBytes(next.data),
+            tx,
+          );
+          // A failed compare rolls the transaction back, so the payload this attempt stored goes with it.
+          if (
+            !(await this.deps.index.rewrite(
+              tx,
+              current.orgId,
+              current,
+              content.was,
+              content.next,
+            ))
+          )
+            throw new EventChangedError();
+          await this.deps.index.dropPayloads(tx, current.orgId, [
+            ...next.droppedRefs,
+            ...(current.payloadRef !== undefined
+              ? [current.payloadRef.ref]
+              : []),
+          ]);
+          return true;
+        })
+        .catch((error: unknown) => {
+          if (error instanceof EventChangedError) return false;
+          throw error;
+        });
       if (written) return true;
       // Another redaction rewrote it, or the session was erased: read it again.
       const [again] = await this.deps.journal.readStream(
@@ -227,10 +246,13 @@ export class JournalRecordRedaction<Tx> {
         current.seq - 1,
         1,
       );
-      event =
-        again?.seq === current.seq && again.erased !== true ? again : undefined;
+      if (again?.seq !== current.seq || again.erased === true) return false;
+      event = again;
     }
-    return false;
+    // Its index refs stay: a later call finds the event again.
+    throw new ConflictError(
+      'A journal event changed while a deleted record was being removed from it. Try again.',
+    );
   }
 
   private async seal(

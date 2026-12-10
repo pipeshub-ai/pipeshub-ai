@@ -1,12 +1,14 @@
 -- The journal's record index: which records a run's journal events hold text of, written in the append's unit, so a
 -- deleted record's events are found without opening the org's sealed journal. One row per record, stream and run
--- (run_id '' for a session's own events).
+-- (run_id '' for a session's own events); last_seq is the last event that named the record, so a redaction drops only
+-- the refs of events it read.
 CREATE TABLE harness.journal_record_refs (
   org_id text NOT NULL,
   record_id text COLLATE "C" NOT NULL,
   stream_id text COLLATE "C" NOT NULL,
   run_id text COLLATE "C" NOT NULL,
   session_id text COLLATE "C" NOT NULL,
+  last_seq bigint NOT NULL CHECK (last_seq > 0),
   region text NOT NULL,
   PRIMARY KEY (org_id, record_id, stream_id, run_id)
 );

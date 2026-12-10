@@ -95,11 +95,6 @@ const TABLES: ReadonlyArray<{
     mongo: 'agentJournalPayloads',
     select: (s) => ({ where: 'owner_session_id = $2', values: [s.sessionId] }),
   },
-  {
-    table: 'harness.journal_record_refs',
-    mongo: 'agentJournalRecordRefs',
-    select: bySession,
-  },
   ...(
     [
       'harness.workspace_manifests',
@@ -191,6 +186,9 @@ export class PgSessionBackup {
           [orgId, ...values],
         );
         const found = rows.map((r) => r.row);
+        // A restored stream is indexed again from its restored events (SESSION_BACKUP_COVERAGE: agentJournalRecordRefs).
+        if (table === 'harness.stream_counters')
+          for (const row of found) row['refs_indexed'] = null;
         learn(table, found, selection);
         out.push([table, found]);
       }

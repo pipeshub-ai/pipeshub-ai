@@ -715,6 +715,11 @@ export function createHarnessJournal(
     audit,
   );
   const service = new JournalService(payloads, cipher, undefined, recorders);
+  const runJournal = new RunJournalReader({
+    journal: store,
+    journals: service,
+    logger,
+  });
   return {
     keys,
     cipher,
@@ -725,21 +730,19 @@ export function createHarnessJournal(
       hasPayloadReferences(payloads) ? payloads : null,
     ),
     runInput: new RunInputSeal(cipher),
-    runJournal: new RunJournalReader({
-      journal: store,
-      journals: service,
-      logger,
-    }),
-    audit,
-    anchors,
-    verifier: new AuditVerifier(audit, anchors, logger),
+    runJournal,
     records: new JournalRecordRedaction({
       index: recordIndex,
       journal: createJournalStore(),
       cipher,
       payloads,
       transaction: (work) => inDurableTransaction(work),
+      // Another Node holding one of these runs lets it go once nobody reads it (RUN_JOURNAL_IDLE_MS).
+      rewritten: (orgId, runIds) => runJournal.forgetRuns(orgId, runIds),
     }),
+    audit,
+    anchors,
+    verifier: new AuditVerifier(audit, anchors, logger),
     store,
     service,
   };

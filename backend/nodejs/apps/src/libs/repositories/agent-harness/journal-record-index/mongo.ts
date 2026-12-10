@@ -16,14 +16,16 @@ import {
 import { mongoPayloadId } from '../payload-store/mongo';
 import {
   AgentJournalRecordRefModel,
+  type JournalRecordRefDocument,
   recordRefId,
 } from './schema/journal-record-index.schema';
 
-const refOf = (doc: JournalRecordRef): JournalRecordRef => ({
+const refOf = (doc: JournalRecordRefDocument): JournalRecordRef => ({
   recordId: doc.recordId,
   sessionId: doc.sessionId,
   streamId: doc.streamId,
   runId: doc.runId,
+  seq: doc.lastSeq,
 });
 
 /** The journal's record index on MongoDB (`agentJournalRecordRefs`) and the content rewrite of `sessionEvents`. */
@@ -39,7 +41,17 @@ export class MongoJournalRecordIndex implements JournalRecordIndex<Tx> {
       refs.map((ref) => ({
         updateOne: {
           filter: { _id: recordRefId(orgId, ref) },
-          update: { $setOnInsert: { orgId, ...ref } },
+          update: {
+            $setOnInsert: {
+              orgId,
+              recordId: ref.recordId,
+              sessionId: ref.sessionId,
+              streamId: ref.streamId,
+              runId: ref.runId,
+            },
+            // A later event's seq always moves it: the write an appender makes is one a concurrent forget waits for.
+            $max: { lastSeq: ref.seq },
+          },
           upsert: true,
         },
       })),
@@ -67,10 +79,16 @@ export class MongoJournalRecordIndex implements JournalRecordIndex<Tx> {
     orgId: string,
     streamId: string,
     recordIds: readonly string[],
+    throughSeq: number,
   ): Promise<void> {
     if (recordIds.length === 0) return;
     await AgentJournalRecordRefModel.deleteMany(
-      { orgId, streamId, recordId: { $in: [...recordIds] } },
+      {
+        orgId,
+        streamId,
+        recordId: { $in: [...recordIds] },
+        lastSeq: { $lte: throughSeq },
+      },
       MAJORITY_WRITE,
     );
   }
