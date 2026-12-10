@@ -87,6 +87,8 @@ on:
       - 'backend/python/app/services/graph_db/graph_db_provider_factory.py'
       - 'backend/python/app/models/permission.py'
       - 'backend/python/tests/integration/graph_db/postgres/**'
+      # postgres/test_jira_dc_restricted_comments_pg.py runs these worlds
+      - 'backend/python/tests/integration/graph_db/test_jira_dc_restricted_comments_real_backends.py'
       - 'backend/python/tests/integration/test_duplicate_copies_found_by_real_search_e2e.py'
       - 'backend/python/tests/integration/test_duplicate_handoff_window_e2e.py'
       - 'backend/python/tests/integration/test_duplicate_handoff_window_fuzz_e2e.py'
@@ -150,11 +152,14 @@ on:
       - 'scripts/test_pg_runtime_shards.py'
       - 'scripts/pg_runtime_shards.py'
       - 'scripts/pg_runtime_shard_durations.json'
-      # tests/integration/graph_db/postgres/test_jira_issue_security_pg.py runs these worlds through the Jira connector and the processor
+      # tests/integration/graph_db/postgres/test_jira_{,dc_}issue_security_pg.py run these worlds through the Jira connectors and the processor
       - 'backend/python/tests/integration/graph_db/test_jira_issue_security_real_backends.py'
+      - 'backend/python/tests/integration/graph_db/test_jira_dc_issue_security_real_backends.py'
       - 'backend/python/app/ee/permission_sync/jira_issue_security.py'
       - 'backend/python/app/ee/permission_sync/jira_cloud.py'
+      - 'backend/python/app/ee/permission_sync/jira_data_center.py'
       - 'backend/python/app/connectors/sources/atlassian/jira_cloud/connector.py'
+      - 'backend/python/app/connectors/sources/atlassian/jira_data_center/connector.py'
       - 'backend/python/app/connectors/core/base/data_processor/data_source_entities_processor.py'
       - 'backend/python/app/connectors/core/base/connector/listed_authenticators.py'
       # the stored row the git source's listing reads (tests/integration/graph_db/postgres/test_stored_row_equality_pg.py)

@@ -62,6 +62,7 @@ def _make_connector() -> JiraDataCenterConnector:
     dep.reindex_existing_records = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[])
     dep.get_all_app_users = AsyncMock(return_value=[])
+    dep.get_records_by_parent = AsyncMock(return_value=[])  # no comment records stored
     # Read when the field list is unknown, to keep the sprints and points stored: a stored ticket reads back
     # (an untyped stand-in, so nothing is kept). None would mean a stored ticket that cannot be built.
     dep.get_typed_record_by_external_id = AsyncMock(return_value=MagicMock())
