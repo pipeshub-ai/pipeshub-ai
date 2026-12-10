@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { AGENT_ID, ask, serveComposerWorld, type ComposerWorld } from './support/composer-world';
 
-const EDITION = 'people';
+const GROUPS = 'people';
 const THEME = process.env.AF_THEME === 'dark' ? 'dark' : 'light';
 
 // ---------------------------------------------------------------- data
@@ -152,7 +152,7 @@ async function visibleScrollbars(root: Locator): Promise<string[]> {
 async function shot(page: Page, name: string) {
   const dir = process.env.FILTERC_SHOTS;
   if (!dir) return;
-  await page.screenshot({ path: path.join(dir, `${EDITION}-${name}-${THEME}-${page.viewportSize()?.width ?? 0}.png`) });
+  await page.screenshot({ path: path.join(dir, `${GROUPS}-${name}-${THEME}-${page.viewportSize()?.width ?? 0}.png`) });
 }
 
 const peopleOf = (body: Record<string, unknown>) =>
@@ -161,10 +161,10 @@ const sortedIds = (body: Record<string, unknown>) => (peopleOf(body) ?? []).flat
 
 // ================================================================ desktop
 
-test.describe(`FILTER-C desktop (${EDITION}, ${THEME})`, () => {
+test.describe(`FILTER-C desktop (${GROUPS}, ${THEME})`, () => {
   test.use({ viewport: { width: 1280, height: 860 } });
 
-  test('FC-01 tooltip, title, focused field with the edition placeholder', async ({ page }) => {
+  test('FC-01 tooltip, title, focused field with its placeholder', async ({ page }) => {
     await setup(page);
     await page.goto('/chat');
     await filtersButton(page).hover();
@@ -497,7 +497,7 @@ test.describe(`FILTER-C desktop (${EDITION}, ${THEME})`, () => {
 
 // ================================================================ phone
 
-test.describe(`FILTER-C phone (${EDITION}, ${THEME})`, () => {
+test.describe(`FILTER-C phone (${GROUPS}, ${THEME})`, () => {
   test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true });
 
   async function openSheet(page: Page) {

@@ -33,7 +33,7 @@ export function releaseUndoToast(): void {
   undoToastId = null;
 }
 
-/** Every value chosen in the active conversation's filters, the edition's extra groups included. */
+/** Every value chosen in the active conversation's filters, extra groups from `@/config` included. */
 export function useComposerFilterCount(): number {
   const { filters } = useComposerFilters();
   const extras = useComposerFilterGroups({ query: '', open: false });

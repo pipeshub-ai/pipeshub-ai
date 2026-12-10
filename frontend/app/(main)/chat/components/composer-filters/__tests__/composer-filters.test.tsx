@@ -24,7 +24,7 @@ vi.mock('react-i18next', () => {
   };
 });
 
-// This build's own slot: the popover as the default build draws it, whatever an edition plugs in through `@/config`.
+// This build's own slot: the popover as the default build draws it, whatever a build plugs in through `@/config`.
 vi.mock('@/config', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/config')>()),
   useComposerFilterGroups: (await import('../filter-groups')).useComposerFilterGroups,
