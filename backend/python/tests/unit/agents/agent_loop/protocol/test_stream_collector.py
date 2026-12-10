@@ -21,6 +21,7 @@ from app.agents.agent_loop.protocol.stream_collector import (
     StreamOutcome,
     collect_stream_outcome,
 )
+from tests.support.log_capture import assert_text_free
 
 
 def _frame(event: str, data: dict) -> str:
@@ -268,8 +269,7 @@ class TestRunDeadline:
         failed = [r for r in caplog.records if r.getMessage() == "chat.run_close_failed"]
         assert len(failed) == 1
         assert (failed[0].error_type, failed[0].outcome, failed[0].levelno) == ("OSError", "failure", logging.WARNING)
-        assert getattr(failed[0], "error_message", None) is None
-        assert "10.0.0.7" not in caplog.text
+        assert_text_free(caplog.records, "10.0.0.7")
         assert not stream_collector._PENDING_CLOSES
 
     async def test_a_close_that_keeps_tearing_down_does_not_hold_the_reply(
