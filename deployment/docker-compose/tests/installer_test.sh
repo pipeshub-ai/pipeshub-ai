@@ -396,6 +396,8 @@ check "wizard port scan skips this project's own port" "$inner" 'port_in_use "$A
 check "reconfigure seeds port from existing .env" "$inner" 'get_existing_val APP_PORT "$DEFAULT_APP_PORT"'
 check "reconfigure keeps the private-address switch" "$inner" 'get_existing_val PIPESHUB_BLOCK_PRIVATE_ADDRESSES'
 check "the private-address switch is written to .env" "$inner" 'optional_env_line PIPESHUB_BLOCK_PRIVATE_ADDRESSES'
+check "reconfigure keeps the page-fetch proxy switch" "$inner" 'get_existing_val PIPESHUB_WEB_FETCH_VIA_PROXY'
+check "the page-fetch proxy switch is written to .env" "$inner" 'optional_env_line PIPESHUB_WEB_FETCH_VIA_PROXY'
 check "reconfigure keeps Qdrant's memory limit" "$inner" 'get_existing_val QDRANT_MEMORY_LIMIT'
 # install.sh supports bash 3.2 (macOS); case-conversion expansions need bash 4.
 if grep -vE '^[[:space:]]*#' "$INNER_INSTALLER" | grep -E '\$\{[A-Za-z_0-9]+(,,?|\^\^?)[^}]*\}' >/dev/null; then
