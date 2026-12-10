@@ -269,6 +269,7 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
         INTERNAL_SEARCH_DELEGATE_NAME,
         INTERNAL_SEARCH_TOOL_NAMES,
     )
+    from app.agents.agent_loop.hooks.flow_guard import ARTIFACT_RECEIPTS
     from app.agents.agent_loop.lazy_tools_wiring import META_TOOL_NAMES
     from app.agents.agent_loop.skills_wiring import DOMAIN_SHARED_SKILL_TOOL_NAMES
     from app.harness.assembly.deep import ROUTED_TOOLS
@@ -290,9 +291,11 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     # same text the start hooks preload into the prompt and an engine mounts in its workspace. What an agent wrote
     # into a skill is journaled with the read as its writing run's label (``skill_labels``). The write surface,
     # ``skill_manage``, is not among them. ``call_tool`` is unwrapped into the call it makes.
+    # Saving, updating or promoting an artifact answers with a receipt (its id, name and version): the content is the
+    # model's own, already labelled by what the run read and was shown, as the chat loop's flow guard counts it.
     meta = frozenset(META_TOOL_NAMES) - {CALL_TOOL}
     no_content = (
-        ASKS_USER | frozenset(ROUTED_TOOLS) | frozenset(ROUTED) | DOMAIN_SHARED_SKILL_TOOL_NAMES | meta
+        ASKS_USER | frozenset(ROUTED_TOOLS) | frozenset(ROUTED) | DOMAIN_SHARED_SKILL_TOOL_NAMES | meta | ARTIFACT_RECEIPTS
         | {REMEMBER_TOOL, RECALL_MEMORIES_TOOL, PLAN_TOOL, SCHEDULE_CREATE_TOOL, *TOOL_IDS}
     )
     return frozenset(records), no_content, frozenset(WEB_TOOLS)
