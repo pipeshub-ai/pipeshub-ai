@@ -19,6 +19,10 @@ from app.services import pg_state
 from app.services.vector_db import membership_seq as seq
 from tests.support.membership_seq import InMemoryMarkGraph, RecordingCounter
 
+#: The real store factory, taken at import (before any fixture runs): the autouse fixture in tests/conftest.py replaces it with an
+#: in-memory store, and a test that asks the real one patches this back on its own, leaving every other fixture's patches in place.
+REAL_MEMBERSHIP_SEQ = seq.membership_seq
+
 pytestmark = pytest.mark.asyncio
 
 
@@ -285,6 +289,42 @@ async def test_a_mark_write_that_fails_after_a_refused_bump_stops_the_operation(
     assert not ran
 
 
+@pytest.mark.parametrize("result", [None, False], ids=["error", "refused"])
+async def test_a_mark_write_without_a_positive_acknowledgement_fails_and_stops_the_operation(
+    mark_graph: InMemoryMarkGraph, monkeypatch: pytest.MonkeyPatch, result: bool | None
+) -> None:
+    """The provider contract is True on success, False when refused and None on error: neither of the last two moved the mark."""
+    async def upsert(*a: Any, **k: Any) -> bool | None:
+        return result
+
+    counted = RecordingCounter()
+    monkeypatch.setattr(seq, "refused_mark_writes", counted)
+    mark_graph.batch_upsert_nodes = upsert  # type: ignore[method-assign]
+    assert await seq.write_refused_mark() is None
+    assert counted.count("failed") == 1 and counted.count("written") == 0
+    seq.membership_seq().fail_bump = True  # type: ignore[attr-defined]
+    ran = False
+    with pytest.raises(seq.MembershipFenceUnavailable):
+        async with seq.bump_before_write(["a"]):
+            ran = True
+    assert not ran
+
+
+async def test_a_mark_write_that_raises_is_logged_once_as_a_classified_failure_without_its_text(
+    mark_graph: InMemoryMarkGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def upsert(*a: Any, **k: Any) -> bool:
+        raise ConnectionError("driver text that may echo what was sent")
+
+    logged: list[tuple[str, BaseException, dict[str, Any]]] = []
+    monkeypatch.setattr(seq.error_class, "log_failure", lambda _lg, event, exc, **kw: logged.append((event, exc, kw)))
+    mark_graph.batch_upsert_nodes = upsert  # type: ignore[method-assign]
+    assert await seq.write_refused_mark() is None
+    assert [(e, type(x), kw) for e, x, kw in logged] == [
+        ("membership.refused_mark.write_failed", ConnectionError, {"include_error_text": False})
+    ]
+
+
 async def test_a_refused_bump_with_no_registered_writer_stops_the_operation() -> None:
     store = seq.membership_seq()
     store.fail_bump = True  # type: ignore[attr-defined]
@@ -378,7 +418,7 @@ async def test_without_a_registered_configuration_redis_cannot_be_found_and_noth
 ) -> None:
     from app.services.redis import connection_provider_factory as factory
 
-    monkeypatch.undo()  # the autouse fake store out of the way: ask the real factory function
+    monkeypatch.setattr(seq, "membership_seq", REAL_MEMBERSHIP_SEQ)  # the autouse fake store out of the way: ask the real factory
     monkeypatch.setattr(seq._wiring, "config_service", None)
     monkeypatch.setattr(factory, "uses_pg_state", lambda: False)
     monkeypatch.setattr(factory, "get_redis_provider", lambda *a, **k: pytest.fail("the environment was consulted"))
@@ -490,7 +530,7 @@ async def test_an_unreadable_redis_configuration_is_a_refused_bump_not_a_bump_to
         raise ConnectionError("the configuration store is unreachable")
 
     cfg = SimpleNamespace(get_redis_config=get_redis_config)
-    monkeypatch.undo()
+    monkeypatch.setattr(seq, "membership_seq", REAL_MEMBERSHIP_SEQ)  # the real factory, so the stored configuration is read
     monkeypatch.setattr(seq._wiring, "config_service", cfg)
     monkeypatch.setattr(seq._wiring, "graph", mark_graph)
     from app.services.redis import connection_provider_factory as factory

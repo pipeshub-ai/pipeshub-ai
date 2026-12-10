@@ -29,6 +29,7 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("bound_org")]
 VRID = "vr-1"
 ORG = "org-1"
 COLL = "records"
+WAIT_S = 5.0   # the bound on every wait for another task: a hang fails the test instead of stalling it
 
 
 def _record(key: str, connector_id: str) -> dict:
@@ -434,9 +435,51 @@ async def test_a_writer_that_read_the_graph_before_the_skip_has_already_bumped_s
     world.gp.get_document = AsyncMock(side_effect=get_document)
     # another replica: its own process holds no lock of this one
     other = asyncio.create_task(membership_mod._sync_vector_membership_locked(world.vdb, world.locator, world.gp, VRID, MagicMock()))
-    await read_old.wait()
-    await world.sync(bound)          # the first-index run decides while the other writer is paused
-    release.set()
-    await other
+    try:
+        ready = asyncio.create_task(read_old.wait())
+        try:
+            done, _ = await asyncio.wait({ready, other}, timeout=WAIT_S, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            ready.cancel()
+        assert done, "the other writer neither read the graph nor finished"
+        if other in done:
+            other.result()   # an early failure of the other writer is the test's failure
+            pytest.fail("the other writer finished before it read the graph")
+        await asyncio.wait_for(world.sync(bound), WAIT_S)   # the first-index run decides while the other writer is paused
+    finally:
+        release.set()
+        finished, _ = await asyncio.wait({other}, timeout=WAIT_S)
+        if not finished:
+            other.cancel()
+            await asyncio.gather(other, return_exceptions=True)
+    assert finished, "the other writer did not finish after it was released"
+    other.result()
     assert world.outcomes.count("skipped") == 0, "the run skipped although a writer had already read the graph"
     assert world.outcomes.count("changed") == 1
+
+
+async def test_a_refused_skip_writes_the_graph_it_reads_after_its_bump(world: World) -> None:
+    """The skip check reads the graph before any bump. When the skip is refused, what gets written is read again after the bump: a write
+    of the pre-bump read could persist a state older than one a first-index run confirmed between that read and the bump."""
+    bound = await world.opened(sync_token=None)    # refused: no token
+    state = {"connector": "conn-0", "bumped": False}
+
+    async def get_document(key: str, collection: str, *a: Any, **k: Any) -> dict[str, Any] | None:
+        if collection == "syncPoints":
+            return await world.marks.get_document(key, collection)
+        return _record("rec-a", state["connector"]) if key == "rec-a" else None
+
+    real_bump = world.store.bump
+
+    async def bump_then_the_graph_moves(vrids: Any) -> None:
+        await real_bump(vrids)
+        state["bumped"] = True
+        state["connector"] = "conn-1"   # a change that lands after the skip check read the graph, before the write
+
+    world.gp.get_document = AsyncMock(side_effect=get_document)
+    world.store.bump = bump_then_the_graph_moves  # type: ignore[method-assign]
+    await world.sync(bound)
+    assert state["bumped"]
+    assert world.store.bumps() == [(VRID,)]  # type: ignore[attr-defined]
+    written = [c.args[1][membership_mod.CONNECTOR_IDS_FIELD] for c in world.vdb.set_payload.await_args_list]
+    assert written == [["conn-1"]], "the refused skip wrote the graph it read before its bump"

@@ -16,7 +16,7 @@ import os
 import uuid
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.core import org_context
 from app.services.vector_db import membership as membership_mod
@@ -27,9 +27,21 @@ from app.services.vector_db.membership import (
     sync_vector_membership,
 )
 
+if TYPE_CHECKING:
+    import pytest
+
 ORG = "org-two-process"
 RECORD = "rec-two-process"
 COLL = "records"
+HANDSHAKE_S = 60.0   # the bound on every wait for the other process: a lost signal fails the test instead of hanging it
+
+#: What a child step may be expected to end with, besides success.
+PAYLOAD_FAILURE = "payload_failure"
+FENCE_UNAVAILABLE = "fence_unavailable"
+
+
+class InjectedPayloadFailure(Exception):
+    """The vector write failure a step asks for (``fail_after_bump``). Its own type, so no other error passes for it."""
 
 
 @dataclass(frozen=True)
@@ -42,6 +54,16 @@ class Step:
     bumps_off: bool = False         # a process older than the bumps: it never bumps
     skip_on: bool = False
     mark_fails: bool = False        # the graph refuses the refused-mark write too
+    pause_after: bool = False       # after this step, tell process 1 (``stepped``) and wait until it says go on (``resume``)
+
+    @property
+    def expected_failure(self) -> str | None:
+        """How the step must end: both fences failing stops it before its write; otherwise an injected write failure is what it raises."""
+        if self.refuse_bump and self.mark_fails and not self.bumps_off:
+            return FENCE_UNAVAILABLE
+        if self.fail_after_bump:
+            return PAYLOAD_FAILURE
+        return None
 
 
 class SharedGraph:
@@ -85,7 +107,7 @@ class SharedVectorStore:
     async def set_payload(self, name: str, payload: dict[str, Any], flt: Any, refresh: bool = False) -> None:
         await asyncio.sleep(self.delay)
         if self.fail:
-            raise RuntimeError("the vector store failed after the bump")
+            raise InjectedPayloadFailure("the vector store failed after the bump")
         self.writes += 1
         for pid in list(self.points.keys()):
             point = dict(self.points[pid])
@@ -105,18 +127,39 @@ def _bind_org() -> None:
     org_context.push(org_context.OrgContext(ORG, None, "job", "job:test", "-"))
 
 
+async def _wait(event: Any, what: str) -> None:
+    if not await asyncio.to_thread(event.wait, HANDSHAKE_S):
+        raise TimeoutError(f"process 2 waited {HANDSHAKE_S:.0f} s for {what}")
+
+
+async def _run_step(step: Step, vdb: SharedVectorStore, graph: SharedGraph, vrid: str) -> str | None:
+    """Run one step and return how it ended: None, or the one failure it expects. Any other error fails process 2."""
+    try:
+        await sync_vector_membership(vdb, Locator(), graph, vrid, _Quiet())
+    except InjectedPayloadFailure:
+        if step.expected_failure != PAYLOAD_FAILURE:
+            raise
+        return PAYLOAD_FAILURE
+    except seq.MembershipFenceUnavailable:
+        if step.expected_failure != FENCE_UNAVAILABLE:
+            raise
+        return FENCE_UNAVAILABLE
+    return None
+
+
 async def _child(redis: tuple[str, int] | None, shared: Any, points: Any, steps: list[Step], vrid: str, gate: Any) -> None:
     # the barrier: process 2 starts its changes only when process 1 says so, and says when it is done
-    await asyncio.to_thread(gate[0].wait, 120)
+    release, _done, stepped, resume = gate
+    await _wait(release, "the release")
     _bind_org()
     if redis is not None:
         seq.set_redis_config_source(SimpleNamespace(get_redis_config=_redis_config(redis)))
     graph = SharedGraph(shared)
     seq.set_refused_mark_writer(graph)  # type: ignore[arg-type]
-    for step in steps:
+    for i, step in enumerate(steps):
         shared["connector"] = step.connector
         graph.mark_fails = step.mark_fails
-        os.environ[seq.ENV_RESYNC_SKIP] = "on" if step.skip_on else "off"
+        os.environ[seq.ENV_RESYNC_SKIP] = "on" if step.skip_on else "off"   # process 2's own environment
         vdb = SharedVectorStore(points, fail=step.fail_after_bump)
         real = seq.membership_seq()
         if step.refuse_bump:
@@ -124,12 +167,16 @@ async def _child(redis: tuple[str, int] | None, shared: Any, points: Any, steps:
         if step.bumps_off:
             seq.bump_before_write = _no_bump  # type: ignore[assignment]
         try:
-            await sync_vector_membership(vdb, Locator(), graph, vrid, _Quiet())
-        except RuntimeError:
-            pass
+            ended = await _run_step(step, vdb, graph, vrid)
         finally:
+            # both patches end with their step: the next step follows only its own values
             seq.membership_seq = _real_membership_seq  # type: ignore[assignment]
-    gate[1].set()
+            seq.bump_before_write = _real_bump_before_write  # type: ignore[assignment]
+        assert ended == step.expected_failure, f"step {i} ({step}) ended {ended!r}, expected {step.expected_failure!r}"
+        shared["outcomes"] = [*shared["outcomes"], ended]
+        if step.pause_after:
+            stepped.set()
+            await _wait(resume, "process 1 to resume it")
 
 
 def _redis_config(redis: tuple[str, int]) -> Any:
@@ -140,6 +187,7 @@ def _redis_config(redis: tuple[str, int]) -> Any:
 
 
 _real_membership_seq = seq.membership_seq
+_real_bump_before_write = seq.bump_before_write
 
 
 class _RefusingBumps:
@@ -180,14 +228,17 @@ def child_main(redis: tuple[str, int] | None, shared: Any, points: Any, steps: l
 class TwoProcessWorld:
     """Process 1's side, plus the spawn of process 2."""
 
-    def __init__(self, redis: tuple[str, int] | None) -> None:
+    def __init__(self, redis: tuple[str, int] | None, monkeypatch: pytest.MonkeyPatch) -> None:
         self.redis = redis
+        self.monkeypatch = monkeypatch   # process 1's environment changes go through it, so the test's teardown restores them
         self.vrid = f"vr-two-process-{uuid.uuid4().hex[:10]}"   # a key of its own: the store outlives a test
         self.manager = mp.get_context("spawn").Manager()
-        self.shared = self.manager.dict({"connector": "A", "mark_doc": None})
+        self.shared = self.manager.dict({"connector": "A", "mark_doc": None, "outcomes": []})
         self.points = self.manager.dict()
         self.release = self.manager.Event()   # process 1 -> process 2: start your changes
         self.done = self.manager.Event()      # process 2 -> process 1: finished
+        self.stepped = self.manager.Event()   # process 2 -> process 1: a ``pause_after`` step is applied, and process 2 waits
+        self.resume = self.manager.Event()    # process 1 -> process 2: go on after the pause
         self._proc: Any = None
         self.graph = SharedGraph(self.shared)
 
@@ -200,7 +251,7 @@ class TwoProcessWorld:
         if self.redis is not None:
             seq.set_redis_config_source(SimpleNamespace(get_redis_config=_redis_config(self.redis)))
         seq.set_refused_mark_writer(self.graph)  # type: ignore[arg-type]
-        os.environ[seq.ENV_RESYNC_SKIP] = "on"
+        self.monkeypatch.setenv(seq.ENV_RESYNC_SKIP, "on")
         held = await seq.open_first_index_token(self.vrid)
         assert held is not None, "process 1 could not open its token"
         state = await resolve_virtual_record_state(self.graph, self.vrid, org_id=ORG)
@@ -210,15 +261,32 @@ class TwoProcessWorld:
     def start_other(self, steps: list[Step]) -> None:
         """Spawn process 2. It waits for ``release`` before it touches anything."""
         ctx = mp.get_context("spawn")
-        self._proc = ctx.Process(target=child_main, args=(self.redis, self.shared, self.points, steps, self.vrid, (self.release, self.done)))
+        self._proc = ctx.Process(target=child_main, args=(self.redis, self.shared, self.points, steps, self.vrid,
+                                                         (self.release, self.done, self.stepped, self.resume)))
         self._proc.start()
 
     def release_other(self) -> None:
         self.release.set()
 
+    def wait_stepped(self) -> None:
+        """Process 2 has applied its ``pause_after`` step and waits for ``resume_other``."""
+        assert self.stepped.wait(HANDSHAKE_S), "process 2 did not reach its pause"
+        assert not self.done.is_set(), "process 2 ended before its pause"
+
+    def resume_other(self) -> None:
+        self.resume.set()
+
+    def outcomes(self) -> list[str | None]:
+        """How each of process 2's steps ended, in order (None: it wrote)."""
+        return list(self.shared["outcomes"])
+
+    def set_graph(self, connector: str) -> None:
+        """Process 1 changes the graph directly (no sync, no bump): the record now names ``connector``."""
+        self.shared["connector"] = connector
+
     def wait_other(self) -> None:
-        assert self.done.wait(60), "process 2 did not finish"
-        self._proc.join(60)
+        assert self.done.wait(HANDSHAKE_S), "process 2 did not finish"
+        self._proc.join(HANDSHAKE_S)
         assert self._proc.exitcode == 0, f"process 2 exited {self._proc.exitcode}"
 
     def other_process(self, steps: list[Step]) -> None:
@@ -234,7 +302,7 @@ class TwoProcessWorld:
             self.points[f"p{i}"] = {"connectorIds": list(membership)}
 
     async def resync(self, expected: BoundMembership | None, *, skip_on: bool = True) -> SharedVectorStore:
-        os.environ[seq.ENV_RESYNC_SKIP] = "on" if skip_on else "off"
+        self.monkeypatch.setenv(seq.ENV_RESYNC_SKIP, "on" if skip_on else "off")
         vdb = SharedVectorStore(self.points)
         await sync_vector_membership(vdb, Locator(), self.graph, self.vrid, _Quiet(), expected=expected, written_collection=COLL)
         return vdb
@@ -242,4 +310,4 @@ class TwoProcessWorld:
     def memberships(self) -> set[tuple[str, ...]]:
         return {tuple(p["connectorIds"]) for p in self.points.values()}
 
-__all__ = ["COLL", "ORG", "Step", "TwoProcessWorld", "membership_mod"]
+__all__ = ["COLL", "FENCE_UNAVAILABLE", "ORG", "PAYLOAD_FAILURE", "Step", "TwoProcessWorld", "membership_mod"]

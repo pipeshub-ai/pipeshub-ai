@@ -974,10 +974,11 @@ async def _sync_vector_membership_locked(
         # No org to sync under, but a stamp already on the points may now be wrong: invalidate it via the owners, then fail closed.
         await mark_scope_stale(vector_db, locator, virtual_record_id, logger)
         raise
-    # A writer bumps BEFORE it reads the graph (a first-index run's own skip check writes nothing and bumps nothing). Then a first-index run
-    # that confirmed its token and skipped saw no bump before its confirm, so every writer that bumps afterwards resolves the graph after
-    # that confirm and cannot persist a state older than the one the run verified; a writer that read the graph before the run's confirm
-    # has bumped by then, and the run resyncs instead of skipping.
+    # Every write resolves the graph AFTER its bump. A writer without ``expected`` bumps here, then reads. A first-index run's skip check
+    # (``expected`` set) reads first and writes and bumps nothing; when that skip is refused, the write path bumps and resolves the graph
+    # again, so what it writes is never the pre-bump read. Then a first-index run that confirmed its token and skipped saw no bump before
+    # its confirm, so every writer that bumps afterwards resolves the graph after that confirm and cannot persist a state older than the
+    # one the run verified; a writer that read the graph before the run's confirm has bumped by then, and the run resyncs instead.
     async with membership_seq.bump_before_write([virtual_record_id] if expected is None else []):
         return await _resolve_and_write_membership(
             vector_db, locator, graph_provider, virtual_record_id, logger, org_id, expected, written_collection
@@ -1042,10 +1043,17 @@ async def _resolve_and_write_membership(
     if scope_fields_enabled():
         scope_org = scope_org_id()
         scope = await scope_fields_for_state(graph_provider, state, scope_org, logger) if scope_org else STALE_SCOPE
-    if expected is not None and await _resync_may_be_skipped(
-        expected, state, list(collections), scope, filter_org, virtual_record_id, written_collection, logger
-    ):
-        return list(collections)
+    if expected is not None:
+        if await _resync_may_be_skipped(
+            expected, state, list(collections), scope, filter_org, virtual_record_id, written_collection, logger
+        ):
+            return list(collections)
+        # The skip was refused, and ``state`` was read before any bump. Bump first, then resolve again and write that: a write of the
+        # pre-bump read could persist a state older than one a first-index run confirmed between this read and the bump.
+        async with membership_seq.bump_before_write([virtual_record_id]):
+            return await _resolve_and_write_membership(
+                vector_db, locator, graph_provider, virtual_record_id, logger, org_id, None, written_collection
+            )
     # One bump, before the first write; the sync's own scope write and its decline paths see it as already sent.
     async with membership_seq.bump_before_write([virtual_record_id]):
         if scope is not None:

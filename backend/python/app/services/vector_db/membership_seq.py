@@ -33,6 +33,8 @@ from typing import TYPE_CHECKING, Protocol
 
 from app.config.constants.arangodb import CollectionNames
 from app.telemetry.backend import METRICS_BACKEND
+from app.utils import error_class
+from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -301,11 +303,12 @@ async def write_refused_mark() -> str | None:
         async with asyncio.timeout(MARK_READ_TIMEOUT_S):
             ok = await graph.batch_upsert_nodes([{"id": REFUSED_MARK_ID, "mark": mark}], CollectionNames.SYNC_POINTS.value)
     except Exception as exc:
-        logger.error("The membership refused mark was not written: %s", type(exc).__name__)
+        error_class.log_failure(logger, "membership.refused_mark.write_failed", exc, include_error_text=False)
         refused_mark_writes.inc("failed")
         return None
-    if ok is False:
-        logger.error("The membership refused mark was not written (the graph refused it)")
+    # The provider contract is True on success, False when refused and None on error: only a positive acknowledgement counts.
+    if ok is not True:
+        log_event(logger, "membership.refused_mark.write_refused", level=logging.ERROR, result=repr(ok))
         refused_mark_writes.inc("failed")
         return None
     refused_mark_writes.inc("written")

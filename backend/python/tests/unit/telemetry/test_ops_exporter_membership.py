@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from app.services.vector_db import membership_seq as seq
 from app.telemetry import ops_exporter as ox
+from app.telemetry.backend import PrometheusBackend
 from tests.unit.telemetry.test_ops_exporter import _admission, _FakeGovernor, _text
 
 if TYPE_CHECKING:
@@ -137,7 +138,9 @@ def test_scope_projection_publishes_its_counters_when_it_ends() -> None:
     assert "publish_counters_at_exit(" in text
 
 
-def test_the_counters_are_born_with_a_zero_for_every_series_they_can_have() -> None:
+def test_the_counters_are_born_with_a_zero_for_every_series_they_can_have(monkeypatch: pytest.MonkeyPatch) -> None:
+    # a backend of this test's own: the shared one would keep the new counter registered for every later test in the worker
+    monkeypatch.setattr(seq, "METRICS_BACKEND", PrometheusBackend())
     fresh = seq._Counted("pipeshub_x_total", "h", ["result"], [("a",), ("b",)])
     assert fresh.totals == {("a",): 0.0, ("b",): 0.0}
     assert set(seq.bump_failed.totals) >= {()}
